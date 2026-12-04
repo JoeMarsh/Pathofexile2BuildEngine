@@ -1,0 +1,800 @@
+"""CLI entry point for the Path of Exile 2 Build Engine."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.table import Table
+
+from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit
+from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, OUTPUT_DIR
+from poe2_engine.data_extractor import extract_all_data, load_game_data
+from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
+from poe2_engine.leveling import (
+    default_poe2_build_planner_dir,
+    save_leveling_report,
+    solve_leveling_progression,
+)
+from poe2_engine.optimizer import run_endgame_optimization, save_optimization_outputs
+from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.pob_xml import load_xml_or_code
+from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
+from poe2_engine.sim import simulate_build_suite
+from poe2_engine.trainer import (
+    MAPElitesArchive,
+    archive_path_for_budget,
+    query_multi_category_elites,
+    resolve_budget_list,
+    resolve_goal_list,
+    save_multi_category_report,
+    train_on_simulator,
+)
+
+app = typer.Typer(
+    name="poe2-engine",
+    help="Path of Exile 2 Build Generator & Optimizer backed by Headless Path of Building 2.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+@app.command()
+def extract() -> None:
+    """Extract passive tree graph, classes/ascendancies, gems, bases, and uniques from PoB2."""
+    with console.status("Booting headless PoB2 and extracting game data..."):
+        res = extract_all_data(CACHE_DIR)
+    counts = res.get("counts", {})
+    console.print(
+        f"[bold green]Extracted PoB2 tree {res.get('treeVersion')}[/bold green] into [cyan]{CACHE_DIR}[/cyan]\n"
+        f"  Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
+        f"Supports: {counts.get('supportGems')} | Bases: {counts.get('bases')} | Uniques: {counts.get('uniques')}"
+    )
+
+
+@app.command()
+def economy(
+    league: str = typer.Option("Standard", help="PoE2 league name for poe.ninja economy snapshot."),
+) -> None:
+    """Fetch and cache live item/currency prices from poe.ninja PoE2 economy endpoints."""
+    with console.status(f"Fetching poe.ninja economy snapshot for '{league}'..."):
+        snap = fetch_economy_snapshot(league=league, cache_dir=CACHE_DIR)
+    console.print(
+        f"[bold green]Economy snapshot saved[/bold green] (source: [cyan]{snap.source}[/cyan])\n"
+        f"  League: {snap.league} | Divine ≈ {snap.divine_in_exalts:.1f} Exalts | "
+        f"Unique prices cached: {len(snap.unique_prices_divine)}"
+    )
+
+
+@app.command()
+def catalog(
+    skills_limit: int = typer.Option(25, help="Max sample active skills to show."),
+) -> None:
+    """List available PoE2 classes, ascendancies, and sample active skills from extracted PoB2 data."""
+    gd = load_game_data()
+    t = Table(title=f"PoE2 Classes & Ascendancies (Tree {gd.tree_version})")
+    t.add_column("ID", justify="right")
+    t.add_column("Class", style="bold cyan")
+    t.add_column("Ascendancies")
+    for cls in gd.classes.values():
+        t.add_row(str(cls.id), cls.name, ", ".join(a.name for a in cls.ascendancies))
+    console.print(t)
+    console.print(
+        f"\n[bold]Loaded:[/bold] {len(gd.nodes)} tree nodes, {len(gd.active_gems)} active/spirit gems, "
+        f"{len(gd.support_gems)} supports, {len(gd.uniques)} uniques."
+    )
+    sample = [g for g in gd.active_gems if g.spirit_cost == 0][:skills_limit]
+    console.print("[dim]Sample skills:[/dim] " + ", ".join(g.name for g in sample))
+
+
+@app.command()
+def evaluate(
+    source: str = typer.Argument(..., help="Path to a PoB2 XML file, raw XML string, or PoB share code."),
+) -> None:
+    """Evaluate an existing PoB2 build (XML or share code) through Headless PoB2."""
+    xml_text = load_xml_or_code(source)
+    with console.status("Evaluating build in Headless PoB2..."):
+        w = PoBWorker()
+        try:
+            res = w.evaluate_xml(xml_text)
+        finally:
+            w.close()
+    if not res.ok:
+        console.print(f"[bold red]Evaluation failed:[/bold red] {res.error}")
+        raise typer.Exit(code=1)
+    s = res.stats
+    console.print(
+        f"[bold green]{res.class_name} / {res.ascendancy_name}[/bold green] (Lv {res.character_level}) — "
+        f"Main Skill: [cyan]{res.main_skill_name}[/cyan]\n"
+        f"  Effective DPS: [bold]{s.effective_dps:,.1f}[/bold] | Speed: {s.speed:.2f}/s | Crit: {s.crit_chance:.1f}% (x{s.crit_multiplier:.2f})\n"
+        f"  Life: {s.life:,.0f} | ES: {s.energy_shield:,.0f} | EHP: [bold]{s.total_ehp:,.0f}[/bold] | Spirit: {s.spirit_unreserved:.0f}/{s.spirit:.0f}\n"
+        f"  Max Hit (Phys / Min Ele / Chaos): {s.phys_max_hit:,.0f} / {s.min_ele_max_hit:,.0f} / {s.chaos_max_hit:,.0f}\n"
+        f"  Mitigation: Evade {s.evade_chance:.0f}% | Deflect {s.deflect_chance:.0f}% ({s.deflect_effect:.0f}% eff) | Block {s.block_chance:.0f}%\n"
+        f"  Sustain: Life Regen {s.life_regen:.0f}/s | Leech {s.life_leech_rate:.0f} Life/s, {s.mana_leech_rate:.0f} Mana/s | Mana Regen {s.mana_regen:.0f}/s | ES Recharge {s.es_recharge_rate:.0f}/s ({s.es_recharge_delay:.2f}s)\n"
+        f"  Resists (F/C/L/Ch): {s.fire_res:.0f}% / {s.cold_res:.0f}% / {s.lightning_res:.0f}% / {s.chaos_res:.0f}%\n"
+        f"  Passives: {res.used_passives} (WS1: {res.weapon_set1_used}, WS2: {res.weapon_set2_used}) | Asc: {res.used_ascendancy}\n"
+        f"  Attributes (Have / Req): Str {s.str_val:.0f}/{s.req_str:.0f} | Dex {s.dex_val:.0f}/{s.req_dex:.0f} | Int {s.int_val:.0f}/{s.req_int:.0f}"
+    )
+
+
+@app.command()
+def optimize(
+    top: int = typer.Option(5, help="Number of diverse top builds to produce."),
+    budget: str = typer.Option(
+        "league_start",
+        help="Budget tier: ssf, super_budget, league_start, mid_game, or endgame.",
+    ),
+    ssf: bool = typer.Option(False, "--ssf", help="Solo Self-Found mode (pure craftable rares, 0 trade uniques)."),
+    max_divines: Optional[float] = typer.Option(None, "--max-divines", help="Optional custom Divine Orb budget cap."),
+    screen_limit: int = typer.Option(18, help="Max archetypes screened in Stage A."),
+    refine_k: int = typer.Option(8, help="Top candidates promoted to Stage B deep optimization."),
+    iterations: int = typer.Option(25, help="Simulated annealing passive tree steps per Stage B candidate."),
+    class_name: Optional[str] = typer.Option(None, "--class", help="Optional class filter (e.g., Ranger)."),
+    ascendancy: Optional[str] = typer.Option(None, help="Optional ascendancy filter (e.g., Deadeye)."),
+    skill: Optional[str] = typer.Option(None, help="Optional main skill filter (e.g., Lightning Arrow)."),
+    all_skills: bool = typer.Option(False, help="Enumerate all active skills instead of curated archetype seeds."),
+    no_uniques: bool = typer.Option(False, "--no-uniques", help="Disable unique item synergy search."),
+    no_weapon_sets: bool = typer.Option(False, "--no-weapon-sets", help="Disable dual weapon-set passive split."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Run Stage A + Stage B multi-archetype optimization to find the Top N builds."""
+    eff_budget = "ssf" if ssf else budget
+    if eff_budget not in BUDGET_TIERS:
+        console.print(f"[red]Unknown budget '{eff_budget}'. Choose from: {', '.join(BUDGET_TIERS)}[/red]")
+        raise typer.Exit(code=1)
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        task_id = prog.add_task("Starting headless PoB2 optimizer...")
+
+        def _cb(stage: str, cur: int, total: int, label: str) -> None:
+            prefix = "Stage A Screening" if stage == "screen" else "Stage B Deep Opt"
+            prog.update(task_id, description=f"[cyan]{prefix}[/cyan] [{cur}/{total}] {label}")
+
+        winners = run_endgame_optimization(
+            game_data=gd,
+            economy=econ,
+            budget_name=eff_budget,
+            top_n=top,
+            screen_limit=screen_limit,
+            refine_top_k=refine_k,
+            tree_iterations=iterations,
+            class_filter=class_name,
+            ascendancy_filter=ascendancy,
+            skill_filter=skill,
+            all_skills=all_skills,
+            max_divines_override=max_divines,
+            enable_uniques=not no_uniques and not ssf,
+            enable_weapon_sets=not no_weapon_sets,
+            progress_cb=_cb,
+        )
+
+    out_dir = save_optimization_outputs(winners, budget_name=eff_budget, out_dir=OUTPUT_DIR)
+
+    table = Table(title=f"Top {len(winners)} PoE2 Builds ({eff_budget} — Pinnacle Boss Config)")
+    table.add_column("#", justify="right")
+    table.add_column("Niche", style="magenta")
+    table.add_column("Ascendancy", style="bold cyan")
+    table.add_column("Main Skill", style="bold")
+    table.add_column("DPS", justify="right", style="green")
+    table.add_column("EHP", justify="right")
+    table.add_column("Phys/Ele MaxHit", justify="right")
+    table.add_column("Budget / Uniques", justify="left")
+    table.add_column("WS Split", justify="center")
+    table.add_column("Score", justify="right", style="bold yellow")
+
+    for b in winners:
+        s = b.evaluation.stats
+        u_names = ", ".join(u["name"] for u in b.gear_plan.equipped_uniques) if b.gear_plan.equipped_uniques else "Rares"
+        bud = "SSF" if eff_budget == "ssf" else f"~{b.gear_plan.estimated_divines:.1f}d"
+        ws_txt = f"{len(b.weapon_set1_nodes)}/{len(b.weapon_set2_nodes)}" if b.weapon_set2_nodes else "-"
+        table.add_row(
+            str(b.rank),
+            b.niche,
+            b.ascendancy.name,
+            b.main_gem.name,
+            f"{s.effective_dps:,.0f}",
+            f"{s.total_ehp:,.0f}",
+            f"{s.phys_max_hit:,.0f} / {s.min_ele_max_hit:,.0f}",
+            f"{bud} ({u_names})",
+            ws_txt,
+            f"{b.score.overall:.1f}",
+        )
+    console.print(table)
+    console.print(f"\n[bold green]Saved XML, PoB2 Share Codes, PoE2 .build JSON & report to:[/bold green] [cyan]{out_dir}[/cyan]")
+
+
+@app.command()
+def leveling(
+    class_name: str = typer.Option(..., "--class", help="Class name (e.g., Ranger, Sorceress, Warrior)."),
+    ascendancy: str = typer.Option(..., help="Target ascendancy (e.g., Deadeye, Stormweaver, Titan)."),
+    skill: str = typer.Option(..., help="Target endgame skill (e.g., Lightning Arrow, Spark, Earthquake)."),
+    iterations: int = typer.Option(12, help="Passive tree SA steps per checkpoint."),
+    respec_penalty: float = typer.Option(0.35, help="Penalty per respecced passive node between checkpoints."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Solve a smooth Act 1 -> Maps leveling progression with gem unlocks and respec minimization."""
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        task_id = prog.add_task("Solving leveling progression...")
+
+        def _cb(cur: int, total: int, label: str) -> None:
+            prog.update(task_id, description=f"[cyan]Stage C Leveling[/cyan] [{cur}/{total}] {label}")
+
+        cps = solve_leveling_progression(
+            game_data=gd,
+            economy=econ,
+            class_name=class_name,
+            ascendancy_name=ascendancy,
+            target_skill_name=skill,
+            tree_iterations=iterations,
+            respec_penalty=respec_penalty,
+            progress_cb=_cb,
+        )
+
+    out_dir = save_leveling_report(
+        class_name, ascendancy, skill, cps, out_dir=OUTPUT_DIR, tree_version=gd.tree_version
+    )
+
+    table = Table(title=f"Leveling Progression: {class_name}/{ascendancy} -> {skill}")
+    table.add_column("Lv", justify="right")
+    table.add_column("Stage", style="cyan")
+    table.add_column("Active Skill", style="bold")
+    table.add_column("Supports")
+    table.add_column("Passives (Respec)", justify="right")
+    table.add_column("DPS", justify="right", style="green")
+    table.add_column("Life/ES", justify="right")
+    table.add_column("EHP", justify="right")
+
+    for r in cps:
+        s = r.evaluation.stats
+        table.add_row(
+            str(r.checkpoint.level),
+            r.checkpoint.label,
+            r.active_gem.name + (f" (<- {r.pivoted_from})" if r.pivoted_from else ""),
+            ", ".join(g.name for g in r.support_gems) or "-",
+            f"{len(r.main_nodes)} ({r.respecced_nodes})",
+            f"{s.effective_dps:,.0f}",
+            f"{s.life:,.0f} / {s.energy_shield:,.0f}",
+            f"{s.total_ehp:,.0f}",
+        )
+    console.print(table)
+    console.print(f"\n[bold green]Saved leveling roadmap, PoE2 .build pack & unified PoB2 code to:[/bold green] [cyan]{out_dir}[/cyan]")
+
+
+@app.command()
+def guide(
+    budget: str = typer.Option(
+        "endgame",
+        help="Trained archive budget tier to anchor Stage 6 to (ssf, super_budget, league_start, mid_game, endgame).",
+    ),
+    rank: int = typer.Option(1, help="Pick the #N ranked build from the trained archive when --ascendancy/--skill aren't specified."),
+    class_name: Optional[str] = typer.Option(None, "--class", help="Optional class name (auto-inferred from archive when available)."),
+    ascendancy: Optional[str] = typer.Option(None, help="Target ascendancy (e.g., 'Gemling Legionnaire', 'Witchhunter', 'Infernalist')."),
+    skill: Optional[str] = typer.Option(None, help="Target endgame skill (e.g., 'Twister', 'Hexblast', 'Detonate Dead')."),
+    iterations: int = typer.Option(12, help="Passive tree SA steps per leveling checkpoint."),
+    respec_penalty: float = typer.Option(0.35, help="Penalty per respecced passive node between stages."),
+    install_poe2: bool = typer.Option(
+        False,
+        "--install-poe2",
+        help="Copy all 6 annotated .build loadouts directly into Documents\\My Games\\Path of Exile 2\\BuildPlanner\\.",
+    ),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Generate an Act 1 -> Endgame PoE2 in-game importable .build leveling pack + unified multi-stage PoB2 code."""
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    # Resolve target endgame elite from the trained archive (if available)
+    endgame_entry = None
+    arch_path = archive_path_for_budget(budget)
+    if arch_path.exists():
+        arch = MAPElitesArchive(path=arch_path)
+        pool = list(arch.archetypes.values())
+        if ascendancy and skill:
+            key_match = next(
+                (e for e in pool if e.ascendancy_name.lower() == ascendancy.strip().lower() and e.main_skill.lower() == skill.strip().lower()),
+                None,
+            )
+            endgame_entry = key_match
+        elif not ascendancy and not skill and pool:
+            ranked = sorted(pool, key=lambda e: e.fitness, reverse=True)
+            idx = max(0, min(len(ranked) - 1, rank - 1))
+            endgame_entry = ranked[idx]
+        elif ascendancy and not skill and pool:
+            sub = sorted([e for e in pool if e.ascendancy_name.lower() == ascendancy.strip().lower()], key=lambda e: e.fitness, reverse=True)
+            if sub:
+                endgame_entry = sub[max(0, min(len(sub) - 1, rank - 1))]
+        elif skill and not ascendancy and pool:
+            sub = sorted([e for e in pool if e.main_skill.lower() == skill.strip().lower()], key=lambda e: e.fitness, reverse=True)
+            if sub:
+                endgame_entry = sub[max(0, min(len(sub) - 1, rank - 1))]
+
+    if endgame_entry is not None:
+        eff_class = endgame_entry.class_name
+        eff_asc = endgame_entry.ascendancy_name
+        eff_skill = endgame_entry.main_skill
+        console.print(
+            f"[bold cyan]Anchoring Leveling Guide to trained '{budget}' elite:[/bold cyan] "
+            f"[bold]{eff_class}/{eff_asc} — {eff_skill}[/bold] "
+            f"(Endgame DPS: {endgame_entry.effective_dps:,.0f} | Fitness: {endgame_entry.fitness:.1f})"
+        )
+    else:
+        if not ascendancy or not skill:
+            console.print("[red]No matching trained archive entry found. Pass --class, --ascendancy, and --skill.[/red]")
+            raise typer.Exit(code=1)
+        eff_asc = ascendancy
+        eff_skill = skill
+        if class_name:
+            eff_class = class_name
+        else:
+            found_cls = next((c.name for c in gd.classes.values() if any(a.name.lower() == eff_asc.lower() for a in c.ascendancies)), None)
+            if not found_cls:
+                console.print(f"[red]Could not infer class for ascendancy '{eff_asc}'. Pass --class.[/red]")
+                raise typer.Exit(code=1)
+            eff_class = found_cls
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        tid = prog.add_task("Building Act 1 -> Endgame importable leveling guide...")
+
+        def _cb(cur: int, total: int, label: str) -> None:
+            prog.update(tid, description=f"[cyan]Guide Builder[/cyan] [{cur}/{total}] {label}")
+
+        cps = solve_leveling_progression(
+            game_data=gd,
+            economy=econ,
+            class_name=eff_class,
+            ascendancy_name=eff_asc,
+            target_skill_name=eff_skill,
+            tree_iterations=iterations,
+            respec_penalty=respec_penalty,
+            endgame_entry=endgame_entry,
+            budget_name=budget,
+            progress_cb=_cb,
+        )
+
+    out_dir = save_leveling_report(
+        eff_class,
+        eff_asc,
+        eff_skill,
+        cps,
+        out_dir=OUTPUT_DIR,
+        tree_version=gd.tree_version,
+        install_to_poe2=install_poe2,
+    )
+
+    table = Table(title=f"PoE2 Importable Leveling Guide: {eff_class}/{eff_asc} -> {eff_skill}")
+    table.add_column("Stage", justify="right")
+    table.add_column("Lv", justify="right")
+    table.add_column("Milestone", style="cyan")
+    table.add_column("Active Skill", style="bold")
+    table.add_column("Supports")
+    table.add_column("Passives (Respec)", justify="right")
+    table.add_column("DPS", justify="right", style="green")
+    table.add_column("Life / ES", justify="right")
+    table.add_column("EHP", justify="right")
+
+    for i, r in enumerate(cps, start=1):
+        s = r.evaluation.stats
+        table.add_row(
+            str(i),
+            str(r.checkpoint.level),
+            r.checkpoint.label,
+            r.active_gem.name + (f" (<- {r.pivoted_from})" if r.pivoted_from else ""),
+            ", ".join(g.name for g in r.support_gems) or "-",
+            f"{len(r.main_nodes)} ({r.respecced_nodes})",
+            f"{s.effective_dps:,.0f}",
+            f"{s.life:,.0f} / {s.energy_shield:,.0f}",
+            f"{s.total_ehp:,.0f}",
+        )
+    console.print(table)
+    console.print(f"\n[bold green]Saved full guide + PoE2 .build pack + unified PoB2 share code to:[/bold green] [cyan]{out_dir}[/cyan]")
+    console.print(f"  • PoE2 In-Game `.build` pack: [cyan]{out_dir / 'poe2_build_planner'}[/cyan]")
+    console.print(f"  • Unified Multi-Stage PoB2 code: [cyan]{out_dir / 'unified_leveling_guide.pob.txt'}[/cyan]")
+    if install_poe2:
+        console.print(f"  • [bold green]Installed directly into PoE2 BuildPlanner:[/bold green] [cyan]{default_poe2_build_planner_dir()}[/cyan]")
+
+
+@app.command()
+def sim(
+    source: str = typer.Argument(..., help="Path to a PoB2 XML file, raw XML string, or PoB share code."),
+    boss_runs: int = typer.Option(12, help="Monte Carlo runs for Pinnacle Boss encounter."),
+    map_runs: int = typer.Option(8, help="Monte Carlo runs for Juiced T15 Waystone map."),
+) -> None:
+    """Simulate an existing PoB2 build against Pinnacle Bosses and Juiced T15 Waystone Maps."""
+    xml_text = load_xml_or_code(source)
+    gd = load_game_data()
+    with console.status("Evaluating in PoB2 and running Boss + Map Combat Simulator..."):
+        w = PoBWorker()
+        try:
+            res = w.evaluate_xml(xml_text)
+        finally:
+            w.close()
+    if not res.ok:
+        console.print(f"[bold red]Evaluation failed:[/bold red] {res.error}")
+        raise typer.Exit(code=1)
+
+    gem = gd.gems_by_name.get(res.main_skill_name)
+    report = simulate_build_suite(res, main_gem=gem, boss_runs=boss_runs, map_runs=map_runs)
+    b = report.pinnacle_boss
+    m = report.t15_map
+
+    console.print(
+        f"\n[bold cyan]{res.class_name} / {res.ascendancy_name}[/bold cyan] — [bold]{res.main_skill_name}[/bold] "
+        f"(PoB DPS: {res.stats.effective_dps:,.0f} | EHP: {res.stats.total_ehp:,.0f})\n"
+    )
+    t = Table(title="PoE2 Boss & Map Combat Simulation")
+    t.add_column("Encounter", style="bold")
+    t.add_column("Clear / Kill Rate", justify="right")
+    t.add_column("Survival Rate", justify="right")
+    t.add_column("Avg Time", justify="right")
+    t.add_column("Throughput / Sustain", justify="right")
+    t.add_column("Sim Score", justify="right", style="bold yellow")
+
+    t.add_row(
+        b.encounter_name,
+        f"{b.kill_rate * 100:.0f}%",
+        f"{b.survival_rate * 100:.0f}%",
+        f"{b.avg_ttk_seconds:.1f}s TTK",
+        f"Mana {b.mana_uptime * 100:.0f}% | 1-shots: {b.one_shot_deaths}",
+        f"{b.boss_score:.1f}",
+    )
+    t.add_row(
+        m.map_name,
+        f"{m.completion_rate * 100:.0f}%",
+        f"{m.survival_rate * 100:.0f}%",
+        f"{m.avg_clear_seconds:.1f}s",
+        f"{m.maps_per_hour:.1f} maps/hr (cov {m.coverage_factor}x)",
+        f"{m.map_score:.1f}",
+    )
+    console.print(t)
+    console.print(
+        f"[bold]Combined Sim Score:[/bold] {report.combined_sim_score:.1f} "
+        f"(Bosser {report.bosser_sim_score:.1f} | Mapper {report.mapper_sim_score:.1f} | Tank {report.tank_sim_score:.1f})"
+    )
+    for note in report.notes:
+        console.print(f"  [dim]• {note}[/dim]")
+
+
+@app.command()
+def train(
+    episodes: int = typer.Option(
+        400,
+        help="Training episodes per budget tier (200=~3m quick full-skill sweep, 400=~7m recommended default, 1000=~18m deep hunt).",
+    ),
+    budget: str = typer.Option(
+        "league_start",
+        help="Budget tier(s): ssf, super_budget, league_start, mid_game, endgame, comma-separated list, or 'all'.",
+    ),
+    ssf: bool = typer.Option(False, "--ssf", help="Solo Self-Found mode (pure craftable rares, 0 trade uniques)."),
+    max_divines: Optional[float] = typer.Option(None, "--max-divines", help="Optional custom Divine Orb budget cap."),
+    mode: str = typer.Option("seeded", help="Training start mode: 'seeded' (recommended: live PoB2 supports on ep 1) or 'from_zero'."),
+    top: int = typer.Option(10, help="Number of top builds to export per tier."),
+    iterations: int = typer.Option(40, help="Fast PoB2 passive tree SA steps per episode (40 activates 48-hop cross-tree SA + 10-hop Keystones)."),
+    all_skills: bool = typer.Option(
+        True,
+        "--all-skills/--curated",
+        help="Search ALL real PoE2 skills across ALL ascendancies (Day-0 meta discovery) vs curated class seeds.",
+    ),
+    crossover: bool = typer.Option(
+        True,
+        "--crossover/--no-crossover",
+        help="Splice connected passive tree branches between strong same-class elites before SA.",
+    ),
+    workers: int = typer.Option(
+        min(16, max(1, (os.cpu_count() or 4) // 2)),
+        help="Parallel PoB2 LuaJIT worker processes across CPU cores (use 1 for single-threaded).",
+    ),
+    class_name: Optional[str] = typer.Option(None, "--class", help="Optional class filter."),
+    ascendancy: Optional[str] = typer.Option(None, help="Optional ascendancy filter."),
+    skill: Optional[str] = typer.Option(None, help="Optional skill filter."),
+    no_uniques: bool = typer.Option(False, "--no-uniques", help="Disable unique item synergy search."),
+    no_weapon_sets: bool = typer.Option(False, "--no-weapon-sets", help="Disable dual weapon-set passive split."),
+    strict_single_hit: bool = typer.Option(
+        False,
+        "--strict-single-hit",
+        help="Disable patch 0.5 multi-hit overlap multipliers (auto-disabled automatically on PoE2 1.0+ trees).",
+    ),
+    reset: bool = typer.Option(False, help="Reset the target MAP-Elites archive(s) before training."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Train persistent per-tier MAP-Elites archives in parallel (supports single tier, comma list, or --budget all)."""
+    if mode not in ("seeded", "from_zero"):
+        console.print("[red]--mode must be 'seeded' or 'from_zero'[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        target_budgets = ["ssf"] if ssf else resolve_budget_list(budget)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    for tier_idx, eff_budget in enumerate(target_budgets, start=1):
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+            tid = prog.add_task(f"[{tier_idx}/{len(target_budgets)}] Booting {workers} workers for '{eff_budget}'...")
+
+            def _cb(cur: int, total: int, label: str, _b: str = eff_budget, _ti: int = tier_idx) -> None:
+                prog.update(tid, description=f"[cyan][{_ti}/{len(target_budgets)} {_b}] Ep [{cur}/{total}][/cyan] {label}")
+
+            summary = train_on_simulator(
+                game_data=gd,
+                economy=econ,
+                episodes=episodes,
+                budget_name=eff_budget,
+                top_n=top,
+                tree_iterations=iterations,
+                mode=mode,
+                class_filter=class_name,
+                ascendancy_filter=ascendancy,
+                skill_filter=skill,
+                all_skills=all_skills,
+                reset_archive=reset,
+                workers=workers,
+                max_divines_override=max_divines,
+                enable_uniques=not no_uniques and eff_budget != "ssf",
+                enable_weapon_sets=not no_weapon_sets,
+                enable_crossover=crossover,
+                strict_single_hit=strict_single_hit,
+                progress_cb=_cb,
+            )
+
+        eps_sec = summary.episodes_run / max(0.1, summary.elapsed_seconds)
+        scope_lbl = "all-skills" if all_skills else "curated"
+        table = Table(
+            title=f"MAP-Elites Top {len(summary.top_elites)} ({mode}/{scope_lbl}, {eff_budget}, {summary.workers_used} workers, "
+            f"{summary.elapsed_seconds:.1f}s @ {eps_sec:.2f} ep/s) — "
+            f"{summary.total_archive_episodes} total eps | {summary.cells_filled} cells | {summary.archetypes_explored} archetypes"
+        )
+        table.add_column("Niche", style="magenta")
+        table.add_column("Ascendancy", style="bold cyan")
+        table.add_column("Skill", style="bold")
+        table.add_column("Cell", style="dim")
+        table.add_column("PoB DPS", justify="right", style="green")
+        table.add_column("Boss Kill / TTK", justify="right")
+        table.add_column("Mana / Deflect", justify="right")
+        table.add_column("T15 Maps/hr", justify="right")
+        table.add_column("Uniques / WS", justify="left")
+        table.add_column("Fitness", justify="right", style="bold yellow")
+
+        for niche, e in summary.top_elites:
+            u_txt = ", ".join(u["name"] for u in e.equipped_uniques) if e.equipped_uniques else ("SSF" if eff_budget == "ssf" else "Rares")
+            ws_txt = f"WS {len(e.weapon_set1_nodes)}/{len(e.weapon_set2_nodes)}" if e.weapon_set2_nodes else "Unified"
+            table.add_row(
+                niche,
+                e.ascendancy_name,
+                e.main_skill,
+                e.behavior_cell,
+                f"{e.effective_dps:,.0f}",
+                f"{e.pinnacle_kill_rate * 100:.0f}% / {e.pinnacle_ttk:.1f}s",
+                f"{e.mana_uptime * 100:.0f}% / {e.deflect_chance:.0f}%",
+                f"{e.maps_per_hour:.1f}",
+                f"{u_txt} | {ws_txt}",
+                f"{e.fitness:.1f}",
+            )
+        console.print(table)
+        if summary.export_dir:
+            console.print(f"[bold green]Exported '{eff_budget}' Top {len(summary.top_elites)} builds to:[/bold green] [cyan]{summary.export_dir}[/cyan]\n")
+
+
+@app.command()
+def best(
+    budgets: str = typer.Option(
+        "all",
+        help="Comma-separated budget categories (e.g., 'league_start,endgame', 'ssf,mid_game', 'super_budget', or 'all').",
+    ),
+    goals: str = typer.Option(
+        "mapping,bossing",
+        help="Comma-separated playstyle goals (bossing, mapping, tank, value, dps, all_rounder, or 'all').",
+    ),
+    match: str = typer.Option(
+        "all",
+        help="Cross-tier matching mode: 'all' (archetype must excel across ALL listed budgets, e.g. league_start->endgame) or 'any' (union pool).",
+    ),
+    top: int = typer.Option(5, help="Number of top builds to return."),
+    class_name: Optional[str] = typer.Option(None, "--class", help="Optional class filter."),
+    ascendancy: Optional[str] = typer.Option(None, help="Optional ascendancy filter."),
+    skill: Optional[str] = typer.Option(None, help="Optional main skill filter."),
+    unique_skills: bool = typer.Option(
+        False,
+        "--unique-skills",
+        help="Show only the #1 best ascendancy per distinct Main Skill (tier-list overview mode).",
+    ),
+    export: bool = typer.Option(False, "--export", help="Also export PoB2 XML, Share Codes & .build JSON for each matched tier."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing when exporting."),
+) -> None:
+    """Find the best builds combining MULTIPLE budget tiers and playstyle goals from trained MAP-Elites archives."""
+    try:
+        b_list = resolve_budget_list(budgets)
+        g_list = resolve_goal_list(goals)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    if match not in ("all", "any"):
+        console.print("[red]--match must be 'all' or 'any'[/red]")
+        raise typer.Exit(code=1)
+
+    matches = query_multi_category_elites(
+        budgets=b_list,
+        goals=g_list,
+        top_n=top,
+        match_mode=match,
+        class_filter=class_name,
+        ascendancy_filter=ascendancy,
+        skill_filter=skill,
+        diverse=True,
+        unique_skills=unique_skills,
+    )
+    if not matches:
+        console.print(
+            f"[yellow]No trained archive entries found matching budgets={','.join(b_list)} (match={match}). "
+            f"Run `poe2-engine train --budget {','.join(b_list)}` first.[/yellow]"
+        )
+        raise typer.Exit(code=0)
+
+    table = Table(
+        title=f"Best PoE2 Builds — Budgets: {', '.join(b_list)} ({match}) | Goals: {', '.join(g_list)}"
+    )
+    table.add_column("#", justify="right")
+    table.add_column("Ascendancy", style="bold cyan")
+    table.add_column("Main Skill", style="bold")
+    table.add_column("Tier Breakdown (DPS | Maps/hr | Mana | Score)")
+    table.add_column("Combined", justify="right", style="bold yellow")
+
+    for m in matches:
+        parts = []
+        for bname, e in m.entries_by_tier.items():
+            parts.append(
+                f"[cyan]{bname}[/cyan]: {e.effective_dps:,.0f} DPS | {e.maps_per_hour:.1f} m/hr | "
+                f"{e.mana_uptime*100:.0f}% mana | sc {m.per_tier_scores.get(bname, 0.0):.1f}"
+            )
+        table.add_row(
+            str(m.rank),
+            f"{m.class_name}/{m.ascendancy_name}",
+            m.main_skill,
+            "\n".join(parts),
+            f"{m.combined_score:.1f}",
+        )
+    console.print(table)
+
+    gd = load_game_data() if export else None
+    econ = load_economy_snapshot(league=league, allow_network=False) if export else None
+    out_dir = save_multi_category_report(
+        matches,
+        budgets_label=",".join(b_list),
+        goals_label=",".join(g_list),
+        game_data=gd,
+        economy=econ,
+        export_pob=export,
+    )
+    console.print(f"\n[bold green]Saved multi-category report{' + PoB2 exports' if export else ''} to:[/bold green] [cyan]{out_dir}[/cyan]")
+
+
+@app.command()
+def audit(
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Run an automated PoB2 mechanical coverage audit across slots, supports, minions, earned config, & ascendancies."""
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    with console.status("Running Headless PoB2 mechanical coverage audit..."):
+        rep = run_engine_mechanical_audit(gd, econ)
+
+    t = Table(title=f"PoE2 Build Engine Mechanical Coverage Audit (Tree {rep.tree_version})")
+    t.add_column("Subsystem", style="bold")
+    t.add_column("Status", justify="center")
+    t.add_column("Live PoB2 Verification Details")
+    for chk in rep.checks:
+        st_color = "green" if chk.status == "PASS" else ("yellow" if chk.status == "PARTIAL" else "red")
+        t.add_row(chk.subsystem, f"[bold {st_color}]{chk.status}[/bold {st_color}]", chk.details)
+    console.print(t)
+
+
+@app.command("audit-pob")
+def audit_pob(
+    source: str = typer.Argument(..., help="Path to a PoB2 XML file, raw XML string, or poe.ninja/Maxroll PoB share code."),
+    budget: str = typer.Option("endgame", help="Engine archive budget tier to compare against."),
+) -> None:
+    """Inspect any external PoB2 share code / XML and diff its multipliers, slots, uniques, & config vs our engine."""
+    xml_text = load_xml_or_code(source)
+    with console.status("Inspecting reference PoB2 build and diffing against engine archive..."):
+        diff = audit_reference_pob(xml_text, budget_tier=budget)
+
+    rs = diff.reference_stats
+    insp = diff.reference_inspection
+    console.print(
+        f"\n[bold cyan]Reference PoB2 Build:[/bold cyan] {diff.reference_class} / [bold]{diff.reference_ascendancy}[/bold] "
+        f"(Lv {diff.reference_level}) — [bold]{diff.reference_skill}[/bold]\n"
+        f"  DPS: [green]{rs.get('effectiveDPS', 0):,.0f}[/green] (AvgDmg {rs.get('averageDamage', 0):,.0f} × Spd {rs.get('speed', 0):.2f}/s | "
+        f"Crit {rs.get('critChance', 0):.1f}% × {rs.get('critMultiplier', 0):.2f})\n"
+        f"  EHP: {rs.get('totalEHP', 0):,.0f} | Life {rs.get('life', 0):,.0f} | ES {rs.get('energyShield', 0):,.0f} | "
+        f"Deflect {rs.get('deflectChance', 0):.0f}% | Jewel Sockets: {insp.get('jewelSocketsAllocated', 0)}\n"
+        f"  Active Config Inputs: {len(insp.get('configInputs', {}))} | Potential Stat-Padding Flags: "
+        + (", ".join(diff.potential_padding_flags) if diff.potential_padding_flags else "[green]None[/green]")
+    )
+    if diff.engine_stats:
+        es = diff.engine_stats
+        console.print(
+            f"\n[bold magenta]Matched Engine Archive ({diff.engine_match_tier}):[/bold magenta] {es['archetype']}\n"
+            f"  DPS: {es['effective_dps']:,.0f} | EHP: {es['total_ehp']:,.0f} | Maps/hr: {es['maps_per_hour']:.1f} | "
+            f"Mana: {es['mana_uptime']*100:.0f}% | Deflect: {es['deflect_chance']:.0f}% | Anoint: {es.get('anoint') or '-'}"
+        )
+    console.print("\n[bold]Audit Findings & Multiplier Gaps:[/bold]")
+    for g in diff.gaps_detected:
+        console.print(f"  • {g}")
+
+
+@app.command()
+def setup(
+    skip_extract: bool = typer.Option(False, "--skip-extract", help="Skip extracting tree/gems/uniques after cloning PoB2."),
+) -> None:
+    """One-command first-time setup: clones PathOfBuilding-PoE2 (+ bundled LuaJIT) and extracts game data."""
+    with console.status("Bootstrapping PathOfBuilding-PoE2 and extracting game data..."):
+        res = bootstrap_pob2(update=False, extract_cache=not skip_extract)
+    if not res.get("ok"):
+        console.print(f"[bold red]Setup failed:[/bold red] {res.get('error')}")
+        raise typer.Exit(code=1)
+    counts = res.get("counts") or {}
+    console.print(
+        f"[bold green]Setup complete ({res.get('action')})![/bold green]\n"
+        f"  PoB2 Path: [cyan]{res.get('pob_root')}[/cyan]\n"
+        f"  Tree Version: [bold]{res.get('tree_version') or 'ready'}[/bold]"
+        + (
+            f" | Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
+            f"Supports: {counts.get('supportGems')} | Uniques: {counts.get('uniques')}"
+            if counts
+            else ""
+        )
+    )
+    console.print("\nNext steps: run [cyan]poe2-engine audit[/cyan] to verify all 8 subsystems, or [cyan]poe2-engine mcp-config[/cyan] to connect your AI!")
+
+
+@app.command()
+def update() -> None:
+    """Pull the latest PathOfBuilding-PoE2 patch data (e.g. PoE2 1.0 launch day!) and re-extract cache."""
+    with console.status("Pulling latest PathOfBuilding-PoE2 and re-extracting game data..."):
+        res = bootstrap_pob2(update=True, extract_cache=True)
+    if not res.get("ok"):
+        console.print(f"[bold red]Update failed:[/bold red] {res.get('error')}")
+        raise typer.Exit(code=1)
+    counts = res.get("counts") or {}
+    console.print(
+        f"[bold green]Updated PathOfBuilding-PoE2 ({res.get('action')}) — Tree {res.get('tree_version')}![/bold green]\n"
+        f"  Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
+        f"Supports: {counts.get('supportGems')} | Uniques: {counts.get('uniques')}\n"
+        f"  Ready for Day-0 meta discovery: [cyan]poe2-engine train --budget league_start,endgame --episodes 400 --iterations 40 --workers 16 --reset[/cyan]"
+    )
+
+
+@app.command("mcp-config")
+def mcp_config() -> None:
+    """Print ready-to-paste MCP server JSON config for Claude Desktop, Cursor, Antigravity, and Windsurf."""
+    import json as _json
+
+    st = get_engine_status()
+    exe = st["mcp_entrypoint"]
+    snippet = {
+        "mcpServers": {
+            "poe2-build-engine": {
+                "command": exe,
+                "args": [],
+            }
+        }
+    }
+    console.print("[bold cyan]Paste this into your AI client's MCP config (Claude Desktop / Cursor / Antigravity / Windsurf):[/bold cyan]\n")
+    console.print(_json.dumps(snippet, indent=2))
+
+
+if __name__ == "__main__":
+    app()

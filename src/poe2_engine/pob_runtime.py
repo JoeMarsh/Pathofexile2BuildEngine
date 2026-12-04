@@ -1,0 +1,427 @@
+"""Embedded Headless Path of Building 2 runtime via PoB2's bundled lua51.dll."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, TypeVar
+
+T = TypeVar("T")
+R = TypeVar("R")
+
+from poe2_engine.config import CACHE_DIR, LUA_BRIDGE_PATH, POB_RUNTIME, POB_SRC
+
+
+class PoBRuntimeError(RuntimeError):
+    """Raised when the headless PoB2 Lua runtime encounters an error."""
+
+
+@dataclass
+class BuildStats:
+    effective_dps: float
+    total_dps: float
+    combined_dps: float
+    full_dps: float
+    total_dot_dps: float
+    average_damage: float
+    speed: float
+    crit_chance: float
+    crit_multiplier: float
+    hit_chance: float
+    mana_cost: float
+    life: float
+    energy_shield: float
+    mana: float
+    spirit: float
+    spirit_unreserved: float
+    total_ehp: float
+    phys_max_hit: float
+    fire_max_hit: float
+    cold_max_hit: float
+    lightning_max_hit: float
+    chaos_max_hit: float
+    min_ele_max_hit: float
+    fire_res: float
+    cold_res: float
+    lightning_res: float
+    chaos_res: float
+    armour: float
+    evasion: float
+    block_chance: float
+    life_regen: float
+    mana_regen: float
+    move_speed_mod: float
+    str_val: float
+    dex_val: float
+    int_val: float
+    req_str: float
+    req_dex: float
+    req_int: float
+    evade_chance: float = 0.0
+    deflect_chance: float = 0.0
+    deflect_effect: float = 40.0
+    spell_block_chance: float = 0.0
+    es_regen: float = 0.0
+    life_leech_rate: float = 0.0
+    mana_leech_rate: float = 0.0
+    es_leech_rate: float = 0.0
+    life_on_hit_rate: float = 0.0
+    mana_on_hit_rate: float = 0.0
+    life_on_kill: float = 0.0
+    es_on_kill: float = 0.0
+    mana_on_kill: float = 0.0
+    es_recharge_rate: float = 0.0
+    es_recharge_delay: float = 4.0
+    area_of_effect_mod: float = 1.0
+    active_buffs: list[str] = field(default_factory=list)
+    shock_chance: float = 0.0
+    ignite_chance: float = 0.0
+    freeze_chance: float = 0.0
+    bleed_chance: float = 0.0
+    poison_chance: float = 0.0
+    can_gain_rage: bool = False
+    can_armour_break: bool = False
+    can_wither: bool = False
+    additional_ring_slot: bool = False
+    socket_runes_on_character: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
+        buffs = d.get("activeBuffs") or []
+        return cls(
+            effective_dps=float(d.get("effectiveDPS", 0.0)),
+            total_dps=float(d.get("totalDPS", 0.0)),
+            combined_dps=float(d.get("combinedDPS", 0.0)),
+            full_dps=float(d.get("fullDPS", 0.0)),
+            total_dot_dps=float(d.get("totalDotDPS", 0.0)),
+            average_damage=float(d.get("averageDamage", 0.0)),
+            speed=float(d.get("speed", 0.0)),
+            crit_chance=float(d.get("critChance", 0.0)),
+            crit_multiplier=float(d.get("critMultiplier", 0.0)),
+            hit_chance=float(d.get("hitChance", 0.0)),
+            mana_cost=float(d.get("manaCost", 0.0)),
+            life=float(d.get("life", 0.0)),
+            energy_shield=float(d.get("energyShield", 0.0)),
+            mana=float(d.get("mana", 0.0)),
+            spirit=float(d.get("spirit", 0.0)),
+            spirit_unreserved=float(d.get("spiritUnreserved", 0.0)),
+            total_ehp=float(d.get("totalEHP", 0.0)),
+            phys_max_hit=float(d.get("physMaxHit", 0.0)),
+            fire_max_hit=float(d.get("fireMaxHit", 0.0)),
+            cold_max_hit=float(d.get("coldMaxHit", 0.0)),
+            lightning_max_hit=float(d.get("lightningMaxHit", 0.0)),
+            chaos_max_hit=float(d.get("chaosMaxHit", 0.0)),
+            min_ele_max_hit=float(d.get("minEleMaxHit", 0.0)),
+            fire_res=float(d.get("fireRes", 0.0)),
+            cold_res=float(d.get("coldRes", 0.0)),
+            lightning_res=float(d.get("lightningRes", 0.0)),
+            chaos_res=float(d.get("chaosRes", 0.0)),
+            armour=float(d.get("armour", 0.0)),
+            evasion=float(d.get("evasion", 0.0)),
+            block_chance=float(d.get("blockChance", 0.0)),
+            life_regen=float(d.get("lifeRegen", 0.0)),
+            mana_regen=float(d.get("manaRegen", 0.0)),
+            move_speed_mod=float(d.get("moveSpeedMod", 1.0)),
+            str_val=float(d.get("str", 0.0)),
+            dex_val=float(d.get("dex", 0.0)),
+            int_val=float(d.get("int", 0.0)),
+            req_str=float(d.get("reqStr", 0.0)),
+            req_dex=float(d.get("reqDex", 0.0)),
+            req_int=float(d.get("reqInt", 0.0)),
+            evade_chance=float(d.get("evadeChance", 0.0)),
+            deflect_chance=float(d.get("deflectChance", 0.0)),
+            deflect_effect=float(d.get("deflectEffect", 40.0) or 40.0),
+            spell_block_chance=float(d.get("spellBlockChance", 0.0)),
+            es_regen=float(d.get("esRegen", 0.0)),
+            life_leech_rate=float(d.get("lifeLeechRate", 0.0)),
+            mana_leech_rate=float(d.get("manaLeechRate", 0.0)),
+            es_leech_rate=float(d.get("esLeechRate", 0.0)),
+            life_on_hit_rate=float(d.get("lifeOnHitRate", 0.0)),
+            mana_on_hit_rate=float(d.get("manaOnHitRate", 0.0)),
+            life_on_kill=float(d.get("lifeOnKill", 0.0)),
+            es_on_kill=float(d.get("esOnKill", 0.0)),
+            mana_on_kill=float(d.get("manaOnKill", 0.0)),
+            es_recharge_rate=float(d.get("esRechargeRate", 0.0)),
+            es_recharge_delay=float(d.get("esRechargeDelay", 4.0) or 4.0),
+            area_of_effect_mod=float(d.get("areaOfEffectMod", 1.0) or 1.0),
+            active_buffs=[str(b) for b in buffs],
+            shock_chance=float(d.get("shockChance", 0.0)),
+            ignite_chance=float(d.get("igniteChance", 0.0)),
+            freeze_chance=float(d.get("freezeChance", 0.0)),
+            bleed_chance=float(d.get("bleedChance", 0.0)),
+            poison_chance=float(d.get("poisonChance", 0.0)),
+            can_gain_rage=bool(d.get("canGainRage", False)),
+            can_armour_break=bool(d.get("canArmourBreak", False)),
+            can_wither=bool(d.get("canWither", False)),
+            additional_ring_slot=bool(d.get("additionalRingSlot", False)),
+            socket_runes_on_character=bool(d.get("socketRunesOnCharacter", False)),
+        )
+
+
+@dataclass
+class EvaluationResult:
+    ok: bool
+    character_level: int
+    class_name: str
+    ascendancy_name: str
+    main_skill_name: str
+    used_passives: int
+    used_ascendancy: int
+    stats: BuildStats
+    weapon_set1_used: int = 0
+    weapon_set2_used: int = 0
+    active_weapon_set: int = 1
+    pob_xml: str | None = None
+    poe2_build_json: str | None = None
+    error: str | None = None
+
+    @classmethod
+    def from_raw(cls, raw: dict[str, Any]) -> "EvaluationResult":
+        if not raw.get("ok"):
+            return cls(
+                ok=False,
+                character_level=0,
+                class_name="",
+                ascendancy_name="",
+                main_skill_name="",
+                used_passives=0,
+                used_ascendancy=0,
+                stats=BuildStats.from_dict({}),
+                error=str(raw.get("error", "Unknown error")),
+            )
+        return cls(
+            ok=True,
+            character_level=int(raw.get("characterLevel", 1)),
+            class_name=str(raw.get("className", "")),
+            ascendancy_name=str(raw.get("ascendancyName", "None")),
+            main_skill_name=str(raw.get("mainSkillName", "")),
+            used_passives=int(raw.get("usedPassives", 0)),
+            used_ascendancy=int(raw.get("usedAscendancy", 0)),
+            stats=BuildStats.from_dict(raw.get("stats", {})),
+            weapon_set1_used=int(raw.get("weaponSet1Used", 0)),
+            weapon_set2_used=int(raw.get("weaponSet2Used", 0)),
+            active_weapon_set=int(raw.get("activeWeaponSet", 1)),
+            pob_xml=raw.get("pobXml"),
+            poe2_build_json=raw.get("poe2BuildJson"),
+        )
+
+
+LUA_GLOBALSINDEX = -10002
+
+
+class PoBWorker:
+    """In-process warm Path of Building 2 LuaJIT evaluator."""
+
+    def __init__(
+        self,
+        pob_src: Path = POB_SRC,
+        pob_runtime: Path = POB_RUNTIME,
+        bridge_path: Path = LUA_BRIDGE_PATH,
+    ) -> None:
+        self.pob_src = pob_src
+        self.pob_runtime = pob_runtime
+        self.bridge_path = bridge_path
+        self._dll: ctypes.CDLL | None = None
+        self._L: int | None = None
+        self._dll_dir_handle: Any = None
+        self._boot()
+
+    def _boot(self) -> None:
+        if not self.pob_src.exists():
+            raise PoBRuntimeError(f"PathOfBuilding-PoE2 src directory not found: {self.pob_src}")
+        dll_path = self.pob_runtime / "lua51.dll"
+        if not dll_path.exists():
+            raise PoBRuntimeError(f"PoB2 runtime lua51.dll not found: {dll_path}")
+
+        os.chdir(str(self.pob_src))
+        if hasattr(os, "add_dll_directory"):
+            self._dll_dir_handle = os.add_dll_directory(str(self.pob_runtime))
+        os.environ["LUA_PATH"] = "./?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;;"
+        os.environ["LUA_CPATH"] = "../runtime/?.dll;;"
+
+        dll = ctypes.CDLL(str(dll_path))
+        dll.luaL_newstate.restype = ctypes.c_void_p
+        dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
+        dll.lua_close.argtypes = [ctypes.c_void_p]
+        dll.luaL_loadfile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        dll.luaL_loadfile.restype = ctypes.c_int
+        dll.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        dll.lua_pcall.restype = ctypes.c_int
+        dll.lua_getfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+        dll.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+        dll.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+        dll.lua_tolstring.restype = ctypes.c_void_p
+        dll.lua_settop.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+        L = dll.luaL_newstate()
+        if not L:
+            raise PoBRuntimeError("luaL_newstate failed")
+        dll.luaL_openlibs(L)
+
+        self._dll = dll
+        self._L = L
+
+        # Load lua/engine_bridge.lua
+        rc = dll.luaL_loadfile(L, str(self.bridge_path).encode("utf-8"))
+        if rc != 0:
+            err = self._pop_string()
+            raise PoBRuntimeError(f"Failed to load bridge script: {err}")
+        rc = dll.lua_pcall(L, 0, 0, 0)
+        if rc != 0:
+            err = self._pop_string()
+            raise PoBRuntimeError(f"Failed to execute bridge script: {err}")
+
+        # Initialize HeadlessWrapper once
+        init_res = self._call_json("ENGINE_INIT")
+        if not init_res.get("ok"):
+            raise PoBRuntimeError(f"PoB2 init failed: {init_res.get('error')}")
+        self.tree_version: str = str(init_res.get("treeVersion", "0_5"))
+        self.pob_version: str = str(init_res.get("pobVersion", "unknown"))
+
+    def _pop_string(self) -> str:
+        assert self._dll is not None and self._L is not None
+        length = ctypes.c_size_t(0)
+        ptr = self._dll.lua_tolstring(self._L, -1, ctypes.byref(length))
+        val = ctypes.string_at(ptr, length.value).decode("utf-8", "replace") if ptr else ""
+        self._dll.lua_settop(self._L, 0)
+        return val
+
+    def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
+        assert self._dll is not None and self._L is not None
+        dll = self._dll
+        L = self._L
+        dll.lua_settop(L, 0)
+        dll.lua_getfield(L, LUA_GLOBALSINDEX, fn_name.encode("utf-8"))
+        nargs = 0
+        if arg is not None:
+            encoded = arg.encode("utf-8")
+            dll.lua_pushlstring(L, encoded, len(encoded))
+            nargs = 1
+        rc = dll.lua_pcall(L, nargs, 1, 0)
+        raw_str = self._pop_string()
+        if rc != 0:
+            raise PoBRuntimeError(f"Lua error in {fn_name}: {raw_str}")
+        return json.loads(raw_str)
+
+    def extract_game_data(self, cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        res = self._call_json("ENGINE_EXTRACT_DATA", str(cache_dir).replace("\\", "/"))
+        if not res.get("ok"):
+            raise PoBRuntimeError(f"Data extraction failed: {res.get('error')}")
+        return res
+
+    def evaluate_spec(self, spec: dict[str, Any]) -> EvaluationResult:
+        raw = self._call_json("ENGINE_EVAL_SPEC", json.dumps(spec))
+        return EvaluationResult.from_raw(raw)
+
+    def evaluate_tree_fast(
+        self,
+        class_id: int,
+        ascendancy_id: int,
+        nodes: list[int],
+        attribute_choices: dict[str, int] | None = None,
+        weapon_sets: dict[str, int] | None = None,
+        active_weapon_set: int | None = None,
+    ) -> EvaluationResult:
+        payload: dict[str, Any] = {
+            "classId": class_id,
+            "ascendancyId": ascendancy_id,
+            "nodes": nodes,
+            "attributeChoices": attribute_choices or {},
+        }
+        if weapon_sets is not None:
+            payload["weaponSets"] = weapon_sets
+        if active_weapon_set is not None:
+            payload["activeWeaponSet"] = active_weapon_set
+        raw = self._call_json("ENGINE_EVAL_TREE_FAST", json.dumps(payload))
+        return EvaluationResult.from_raw(raw)
+
+    def evaluate_xml(self, xml_text: str) -> EvaluationResult:
+        raw = self._call_json("ENGINE_EVAL_XML", xml_text)
+        return EvaluationResult.from_raw(raw)
+
+    def inspect_xml(self, xml_text: str) -> dict[str, Any]:
+        """Evaluate AND deeply introspect any PoB2 XML (slots, skills, keystones, config, multipliers)."""
+        return self._call_json("ENGINE_INSPECT_XML", xml_text)
+
+    def close(self) -> None:
+        if self._dll is not None and self._L is not None:
+            self._dll.lua_close(self._L)
+            self._L = None
+
+
+# Process-local singleton for ProcessPoolExecutor workers
+_PROCESS_WORKER: PoBWorker | None = None
+
+
+def _get_process_worker() -> PoBWorker:
+    global _PROCESS_WORKER
+    if _PROCESS_WORKER is None:
+        _PROCESS_WORKER = PoBWorker()
+    return _PROCESS_WORKER
+
+
+def _worker_eval_spec(spec: dict[str, Any]) -> EvaluationResult:
+    return _get_process_worker().evaluate_spec(spec)
+
+
+class PoBWorkerPool:
+    """Parallel pool of warm PoB2 LuaJIT workers across CPU cores."""
+
+    def __init__(self, max_workers: int | None = None) -> None:
+        cpu = os.cpu_count() or 2
+        self.max_workers = max_workers or max(1, min(4, cpu // 2))
+        self._executor: ProcessPoolExecutor | None = None
+        self._single: PoBWorker | None = None
+
+    def __enter__(self) -> "PoBWorkerPool":
+        if self.max_workers <= 1:
+            self._single = PoBWorker()
+        else:
+            self._executor = ProcessPoolExecutor(max_workers=self.max_workers)
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=True)
+            self._executor = None
+        if self._single is not None:
+            self._single.close()
+            self._single = None
+
+    def evaluate_one(self, spec: dict[str, Any]) -> EvaluationResult:
+        if self._single is not None:
+            return self._single.evaluate_spec(spec)
+        assert self._executor is not None
+        return self._executor.submit(_worker_eval_spec, spec).result()
+
+    def evaluate_batch(self, specs: list[dict[str, Any]]) -> list[EvaluationResult]:
+        if not specs:
+            return []
+        if self._single is not None or len(specs) == 1:
+            if self._single is not None:
+                return [self._single.evaluate_spec(s) for s in specs]
+            assert self._executor is not None
+            return [self._executor.submit(_worker_eval_spec, specs[0]).result()]
+        assert self._executor is not None
+        return list(self._executor.map(_worker_eval_spec, specs))
+
+    def map_as_completed(
+        self,
+        fn: Callable[[T], R],
+        items: list[T],
+    ) -> Iterator[R]:
+        """Run a top-level picklable worker function across the pool and yield results as each finishes."""
+        if not items:
+            return
+        if self._executor is None:
+            for item in items:
+                yield fn(item)
+            return
+        futures = [self._executor.submit(fn, item) for item in items]
+        for fut in as_completed(futures):
+            yield fut.result()

@@ -1,0 +1,1049 @@
+"""Stage A (Archetype Screener) + Stage B (Joint Endgame Optimizer) + Top-N Finder."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG, OUTPUT_DIR, BudgetTier
+from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
+from poe2_engine.economy import EconomySnapshot
+from poe2_engine.gear import GearPlan, synthesize_gear_plan
+from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
+from poe2_engine.pob_xml import encode_pob_code
+from poe2_engine.scoring import BuildScore, score_evaluation, select_diverse_top_n
+from poe2_engine.tree_optimizer import optimize_passive_tree, optimize_weapon_set_split
+from poe2_engine.uniques import optimize_unique_synergies
+
+
+# Curated high-signal skill pool across all PoE2 weapons & playstyles for fast multi-class screening
+# (Users can also pass --all-skills or filter by specific --class / --ascendancy / --skill)
+DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
+    "Ranger": ["Lightning Arrow", "Ice Shot", "Gas Arrow", "Spiral Volley", "Poisonburst Arrow"],
+    "Huntress": ["Twister", "Lightning Spear", "Glacial Lance", "Rake"],
+    "Mercenary": ["Galvanic Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Shockburst Rounds"],
+    "Warrior": ["Earthquake", "Rolling Slam", "Sunder", "Stampede", "Hammer of the Gods"],
+    "Monk": ["Whirling Assault", "Tempest Flurry", "Ice Strike", "Storm Wave", "Falling Thunder", "Flicker Strike"],
+    "Sorceress": ["Spark", "Arc", "Fireball", "Comet", "Cast on Critical", "Cast on Elemental Ailment"],
+    "Witch": ["Hexblast", "Detonate Dead", "Spark", "Skeletal Arsonist", "Skeletal Frost Mage", "Cast on Critical"],
+    "Druid": ["Tornado", "Volcano", "Entangle", "Maul", "Shred"],
+}
+
+META_TRIGGER_SKILLS = {"cast on critical", "cast on elemental ailment"}
+EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald"}
+
+
+def _is_meta_trigger(gem: GemInfo) -> bool:
+    low = gem.name.lower()
+    if low in META_TRIGGER_SKILLS:
+        return True
+    tags = set(gem.tags)
+    return "meta" in tags and "trigger" in tags and low.startswith("cast on ") and "dodge" not in low
+
+
+def is_viable_main_skill(gem: GemInfo) -> bool:
+    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond)."""
+    if gem.is_support:
+        return False
+    if _is_meta_trigger(gem):
+        return True
+    tags = set(gem.tags)
+    if tags & EXCLUDED_MAIN_SKILL_TAGS:
+        return False
+    # Talisman / Shapeshift innate primary attacks (e.g., Maul, Shred, Rend, Molten Crash) have tier == 0
+    if gem.tier == 0:
+        return "shapeshift" in tags and "attack" in tags
+    # All player-equippable Uncut Skill Gems have tier > 0 (excludes monster/item/ascendancy internal skills)
+    return gem.gem_type in ("Attack", "Spell", "Minion", "Totem")
+
+
+# Conservative realistic multi-hit overlap counts for proven PoE2 multi-hit / shotgunning skills
+# (Minion skills compute exact dynamic count from available Spirit instead!)
+MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
+    "spark": 3,             # conservative 3 bounces/cast vs real 4-6 in boss arenas
+    "twister": 5,           # conservative 5 overlapping twisters with Whirling Slash combo
+    "whirling assault": 5,  # 5 spinning strikes per cast (8 on Martial Artist with Hollow Form clones)
+    "stormblast bolts": 3,  # multi-bolt ground detonation overlap
+    "galvanic shards": 3,   # shotgun shard overlap on bosses
+    "tornado": 2,
+}
+
+# PoE2 0.5 Support gems socketed onto Spirit buffs (with exact Spirit cost overhead where applicable)
+SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
+    "convalescence": [("Prolonged Duration II", 0), ("Vitality II", 20)],
+    "mana remnants": [("Clarity II", 10), ("Mysticism II", 15)],
+    "ghost dance": [("Cannibalism II", 15), ("Precision II", 10)],
+    "wind dancer": [("Blind II", 0), ("Maim", 0), ("Precision II", 10)],
+    "time of need": [("Vitality II", 20), ("Herbalism II", 15)],
+    "herald of thunder": [("Innervate", 0), ("Magnified Area II", 0)],
+    "herald of ice": [("Magnified Area II", 0), ("Culling Strike II", 0)],
+    "herald of ash": [("Magnified Area II", 0)],
+    "withering presence": [("Prolonged Duration II", 0), ("Clarity II", 10)],
+    "grim feast": [("Clarity II", 10), ("Vitality II", 20)],
+    "combat frenzy": [("Profusion", 0), ("Precision II", 10)],
+    "charge regulation": [("Prolonged Duration II", 0), ("Clarity II", 10)],
+    "archmage": [],
+    "berserk": [("Vitality II", 20)],
+    "attrition": [("Precision II", 10)],
+}
+
+# Preferred Offensive Spirit buffs by archetype tag (automatically checked against Spirit budget in PoB2)
+SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
+    ("Herald of Thunder", ["lightning", "attack"]),
+    ("Herald of Ice", ["cold", "attack"]),
+    ("Herald of Ash", ["fire", "attack"]),
+    ("Archmage", ["spell", "lightning"]),
+    ("Berserk", ["melee", "attack"]),
+    ("Attrition", ["attack", "spell"]),
+    ("Withering Presence", ["chaos"]),
+]
+
+# Preferred Defensive & Sustain Spirit buffs by defense profile / skill archetype
+SPIRIT_DEFENSIVE_PRIORITIES: dict[str, list[str]] = {
+    "es_hybrid": ["Convalescence", "Mana Remnants", "Ghost Dance", "Arctic Armour"],
+    "life_evasion": ["Ghost Dance", "Wind Dancer", "Alchemist's Boon"],
+    "life_armour": ["Time of Need", "Scavenged Plating", "Barkskin", "Alchemist's Boon"],
+}
+
+# Backwards-compatible alias
+SPIRIT_BUFF_PRIORITIES = SPIRIT_OFFENSIVE_PRIORITIES
+
+
+@dataclass
+class OptimizedBuild:
+    rank: int
+    niche: str
+    class_info: ClassInfo
+    ascendancy: AscendancyInfo
+    main_gem: GemInfo
+    support_gems: list[GemInfo]
+    spirit_gems: list[GemInfo]
+    gear_plan: GearPlan
+    main_nodes: list[int]
+    ascendancy_nodes: list[int]
+    attribute_choices: dict[str, int]
+    evaluation: EvaluationResult
+    score: BuildScore
+    spec: dict[str, Any]
+    pob_code: str = ""
+    weapon_set1_nodes: list[int] = field(default_factory=list)
+    weapon_set2_nodes: list[int] = field(default_factory=list)
+    ws2_evaluation: EvaluationResult | None = None
+    utility_skills: list[str] = field(default_factory=list)
+    keystones: list[str] = field(default_factory=list)
+
+
+def _pick_utility_skill_groups(
+    game_data: GameData,
+    main_gem: GemInfo,
+    gem_level: int = 20,
+    gem_quality: int = 0,
+    campaign_mode: bool = False,
+) -> list[dict[str, Any]]:
+    """Build honest PoE2 0.5 multi-skill utility/debuff groups (Curse, Mark, Exposure, Sigil, Offering)."""
+    if campaign_mode:
+        return []
+    tags = set(main_gem.tags)
+    is_meta = _is_meta_trigger(main_gem)
+    is_spell = is_meta or ("spell" in tags and "attack" not in tags)
+    is_minion = "minion" in tags
+    is_ele = is_meta or bool(tags & {"fire", "cold", "lightning"})
+    groups: list[dict[str, Any]] = []
+
+    def _gem_entry(name: str, lvl: int = gem_level, qual: int = gem_quality) -> dict[str, Any] | None:
+        g = game_data.gems_by_name.get(name)
+        if not g:
+            return None
+        return {"id": g.id, "name": g.name, "level": 1 if g.is_support else lvl, "quality": 0 if g.is_support else qual}
+
+    # 1. Primary Curse (+ Heightened Curse / Focused Curse)
+    curse_name = "Elemental Weakness" if is_ele else ("Despair" if "chaos" in tags else "Vulnerability")
+    c_gems = [x for x in (_gem_entry(curse_name), _gem_entry("Heightened Curse"), _gem_entry("Focused Curse")) if x]
+    if c_gems:
+        groups.append({
+            "label": f"Curse ({curse_name})",
+            "enabled": True,
+            "includeInFullDPS": False,
+            "gems": c_gems,
+        })
+
+    # 2. Secondary Boss Debuff / Buff / Exposure / Mark / Offering / 2-Skill Synergy
+    mlow = main_gem.name.lower()
+    if mlow == "twister":
+        ws = _gem_entry("Whirling Slash")
+        if ws:
+            groups.append({"label": "Combo (Whirling Slash)", "enabled": True, "includeInFullDPS": False, "gems": [ws]})
+    if mlow in ("galvanic shards", "stormblast bolts"):
+        sb = _gem_entry("Shockburst Rounds")
+        if sb:
+            groups.append({"label": "Boss Payoff (Shockburst Rounds)", "enabled": True, "includeInFullDPS": False, "gems": [sb]})
+    if mlow in ("ice shot", "lightning arrow"):
+        sn = _gem_entry("Snipe")
+        if sn:
+            groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": [sn]})
+
+    if is_minion:
+        po = _gem_entry("Pain Offering")
+        if po:
+            groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": [po]})
+    elif is_spell:
+        sigil = _gem_entry("Sigil of Power")
+        if sigil:
+            groups.append({"label": "Sigil of Power", "enabled": True, "includeInFullDPS": False, "gems": [sigil]})
+        # Elemental exposure orb matching spell element
+        exp_pair = (
+            ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in tags) else
+            ("Orb of Storms", "Lightning Exposure") if "lightning" in tags else
+            ("Solar Orb", "Fire Exposure") if "fire" in tags else
+            None
+        )
+        if exp_pair:
+            e_gems = [x for x in (_gem_entry(exp_pair[0]), _gem_entry(exp_pair[1])) if x]
+            if len(e_gems) == 2:
+                groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
+    else:
+        # Attack builds: Mark (Sniper's Mark for crit/bow/spear, Voltaic Mark for lightning)
+        mark_name = "Voltaic Mark" if "lightning" in tags else ("Freezing Mark" if "cold" in tags else "Sniper's Mark")
+        mk = _gem_entry(mark_name)
+        if mk:
+            groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": [mk]})
+
+    return groups
+
+
+def _pick_spirit_gems(
+    game_data: GameData,
+    main_gem: GemInfo,
+    max_spirit: int = 160,
+    defense_profile: str = "life_evasion",
+) -> list[GemInfo]:
+    """Select balanced offensive + defensive/sustain Spirit buffs that fit within the Spirit pool."""
+    tags = set(main_gem.tags)
+    chosen: list[GemInfo] = []
+    chosen_names: set[str] = set()
+    used = 0
+
+    def _try_add(name: str) -> bool:
+        nonlocal used
+        if name in chosen_names:
+            return False
+        g = game_data.gems_by_name.get(name)
+        if not g:
+            return False
+        cost = max(0, g.spirit_cost)
+        if used + cost > max_spirit:
+            return False
+        chosen.append(g)
+        chosen_names.add(name)
+        used += cost
+        return True
+
+    # Meta-Trigger skills (Cast on Critical / Cast on Elemental Ailment) reserve 100 Spirit in Group 1!
+    if _is_meta_trigger(main_gem):
+        used += max(100, main_gem.spirit_cost)
+        for dname in ("Convalescence", "Mana Remnants", "Ghost Dance"):
+            _try_add(dname)
+        return chosen
+
+    # 1. Pick 1-2 defensive/sustain Spirit buffs first so boss attrition & mana sustain are covered!
+    # Persistent Spirit Minion main skills reserve their own Spirit for minion count, so keep buff Spirit lean!
+    is_spirit_minion = "minion" in tags and main_gem.spirit_cost > 0
+    if is_spirit_minion:
+        _try_add("Grim Feast")
+        if max_spirit >= 220:
+            _try_add("Convalescence")
+        return chosen
+
+    # Charge-driven 0.5 S-tier skills (Whirling Assault, Flicker Strike, Falling Thunder) actively earn Charges!
+    if main_gem.name.lower() in ("whirling assault", "flicker strike", "falling thunder"):
+        _try_add("Combat Frenzy")
+        _try_add("Charge Regulation")
+
+    if "minion" in tags:
+        _try_add("Grim Feast")
+    def_added = 0
+    for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
+        # Skip Mana Remnants on non-spells so attackers don't waste 30 spirit
+        if dname == "Mana Remnants" and "spell" not in tags:
+            continue
+        if _try_add(dname):
+            def_added += 1
+            if def_added >= 2:
+                break
+
+    # 2. Fill remaining Spirit with compatible offensive heralds / buffs
+    off_added = 0
+    for name, req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
+        if any(t in tags for t in req_tags):
+            if _try_add(name):
+                off_added += 1
+                if off_added >= 2 or len(chosen) >= 4:
+                    break
+
+    return chosen
+
+
+def _compute_main_skill_count(
+    main_gem: GemInfo,
+    spirit_gems: list[GemInfo],
+    estimated_spirit: int = 200,
+    ascendancy_name: str = "",
+    tree_version: str = "0_5",
+    strict_single_hit: bool = False,
+) -> int:
+    """Compute honest active count for Spirit-reserved Minions or patch-verified multi-hit skills.
+
+    Spirit Minion army counts are always active (patch-agnostic, refined live via _solve_exact_minion_count).
+    Patch 0.5 hardcoded multi-hit overlaps are automatically disabled when `strict_single_hit=True`
+    or when running on a new PoE2 tree version (e.g. PoE2 1.0) so stale patch assumptions never leak.
+    """
+    tags = set(main_gem.tags)
+    if "minion" in tags and main_gem.spirit_cost > 0:
+        reserved = sum(max(0, g.spirit_cost) for g in spirit_gems)
+        avail = max(main_gem.spirit_cost, estimated_spirit - reserved)
+        # Minion gem reservation scales down with gem level (~38-50 spirit each at Lv 20)
+        eff_cost = max(28, int(main_gem.spirit_cost * 0.44))
+        return max(1, min(14, avail // eff_cost))
+    if strict_single_hit or tree_version != "0_5":
+        return 1
+    mlow = main_gem.name.lower()
+    if mlow == "whirling assault" and ascendancy_name.strip().lower() == "martial artist":
+        # 5 spinning strikes + 3 Hollow Form astral clones (consuming Power Charges)
+        return 8
+    return MULTI_HIT_SKILL_COUNTS.get(mlow, 1)
+
+
+def _solve_exact_minion_count(
+    worker: PoBWorker,
+    spec_template: dict[str, Any],
+    max_cap: int = 16,
+) -> int:
+    """Measure exact per-minion Spirit reservation directly in PoB2 and return max legal count (>= 0 unreserved)."""
+    s1 = dict(spec_template)
+    s1["skills"] = [dict(g) for g in spec_template["skills"]]
+    s1["skills"][0] = dict(s1["skills"][0])
+    s1["skills"][0]["gems"] = [dict(g) for g in s1["skills"][0]["gems"]]
+    s1["skills"][0]["gems"][0]["count"] = 1
+    ev1 = worker.evaluate_spec(s1)
+    if not ev1.ok or ev1.stats.spirit_unreserved <= 0:
+        return 1
+    u1 = ev1.stats.spirit_unreserved
+
+    s2 = dict(s1)
+    s2["skills"] = [dict(g) for g in s1["skills"]]
+    s2["skills"][0] = dict(s2["skills"][0])
+    s2["skills"][0]["gems"] = [dict(g) for g in s2["skills"][0]["gems"]]
+    s2["skills"][0]["gems"][0]["count"] = 2
+    ev2 = worker.evaluate_spec(s2)
+    if not ev2.ok:
+        return 1
+    cost_each = u1 - ev2.stats.spirit_unreserved
+    if cost_each <= 1.0:
+        return 1
+    return max(1, min(max_cap, 1 + int(u1 // cost_each)))
+
+
+def infer_earned_config(
+    base_config: dict[str, Any],
+    main_gem: GemInfo,
+    spirit_gems: list[GemInfo],
+    utility_groups: list[dict[str, Any]] | None = None,
+    eval_stats: Any = None,
+    main_count: int = 1,
+    campaign_mode: bool = False,
+) -> dict[str, Any]:
+    """Build an honest PoB2 config enabling ONLY mechanics the build's equipped kit provably generates.
+
+    Zero fake padding: every condition requires a matching gem, tag, or PoB2-verified flag!
+    """
+    cfg = dict(base_config)
+    if campaign_mode:
+        return cfg
+
+    tags = set(main_gem.tags)
+    mname = main_gem.name.lower()
+    equipped_names: set[str] = {mname}
+    for sg in spirit_gems:
+        equipped_names.add(sg.name.lower())
+    for grp in (utility_groups or []):
+        for g in grp.get("gems", []):
+            equipped_names.add(str(g.get("name", "")).lower())
+
+    # 1. Skill-specific earned stages / combo / minion presence
+    if "sigil of power" in equipped_names:
+        cfg["sigilOfPowerStages"] = 3
+    if "wind dancer" in equipped_names:
+        cfg["windDancerStacks"] = 3
+    if "whirling slash" in equipped_names or mname == "twister":
+        cfg["whirlwindStages"] = 3
+    if mname in ("whirling assault", "tempest bell", "falling thunder"):
+        cfg["multiplierCombo"] = 6
+    if "minion" in tags and main_count > 1:
+        cfg["multiplierMinionsInPresence"] = main_count
+
+    # 2. Earned Ailments (only when skill element / mark / PoB2 chance earns it!)
+    if _is_meta_trigger(main_gem):
+        cfg["conditionEnemyShocked"] = True
+        cfg["conditionEnemyChilled"] = True
+    if "lightning" in tags or "voltaic mark" in equipped_names or (eval_stats and getattr(eval_stats, "shock_chance", 0) >= 10):
+        cfg["conditionEnemyShocked"] = True
+    if "cold" in tags or "freezing mark" in equipped_names:
+        cfg["conditionEnemyChilled"] = True
+    if "fire" in tags or (eval_stats and getattr(eval_stats, "ignite_chance", 0) >= 10):
+        cfg["conditionEnemyIgnited"] = True
+    if "withering presence" in equipped_names or (eval_stats and getattr(eval_stats, "can_wither", False)):
+        cfg["multiplierWitheredStackCount"] = 8
+    if eval_stats and getattr(eval_stats, "can_armour_break", False):
+        cfg["conditionEnemyArmourBroken"] = True
+
+    # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set!)
+    if any(k in equipped_names for k in ("combat frenzy", "sniper's mark")):
+        cfg["useFrenzyCharges"] = True
+    if any(k in equipped_names for k in ("charge regulation", "profane ritual", "siphoning strike")):
+        cfg["usePowerCharges"] = True
+    if any(k in equipped_names for k in ("berserk", "eternal rage")) or (eval_stats and getattr(eval_stats, "can_gain_rage", False)):
+        cfg["multiplierRage"] = 25
+
+    # 4. Earned Crit Recently (mathematically guaranteed if Crit >= 20% and Speed >= 1.0/s)
+    if eval_stats and getattr(eval_stats, "crit_chance", 0) >= 20.0 and getattr(eval_stats, "speed", 0) >= 1.0:
+        cfg["conditionCritRecently"] = True
+
+    return cfg
+
+
+def _build_spec_dict(
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    level: int,
+    main_gem: GemInfo,
+    supports: list[GemInfo],
+    spirit_gems: list[GemInfo],
+    gear: GearPlan,
+    nodes: list[int],
+    attribute_choices: dict[str, int],
+    gem_level: int,
+    gem_quality: int,
+    config: dict[str, Any],
+    include_exports: bool = False,
+    export_name: str = "PoE2 Engine Build",
+    weapon_sets: dict[str, int] | None = None,
+    active_weapon_set: int = 1,
+    utility_groups: list[dict[str, Any]] | None = None,
+    game_data: GameData | None = None,
+    main_count: int = 1,
+) -> dict[str, Any]:
+    if _is_meta_trigger(main_gem) and game_data is not None and "Comet" in game_data.gems_by_name:
+        comet_gem = game_data.gems_by_name["Comet"]
+        spark_gem = game_data.gems_by_name.get("Spark")
+        rc_sup = game_data.gems_by_name.get("Rapid Casting II")
+        pc_sup = game_data.gems_by_name.get("Pinpoint Critical")
+        skills: list[dict[str, Any]] = [
+            {
+                "label": f"{main_gem.name} — Comet",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "mainActiveSkill": 2,
+                "gems": [
+                    {"id": main_gem.id, "name": main_gem.name, "level": gem_level, "quality": gem_quality},
+                    {"id": comet_gem.id, "name": comet_gem.name, "level": gem_level, "quality": gem_quality},
+                    *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in supports],
+                ],
+            }
+        ]
+        if spark_gem:
+            act_gems: list[dict[str, Any]] = [
+                {"id": spark_gem.id, "name": spark_gem.name, "level": gem_level, "quality": gem_quality, "count": 3}
+            ]
+            if rc_sup:
+                act_gems.append({"id": rc_sup.id, "name": rc_sup.name, "level": 1, "quality": 0})
+            if pc_sup and main_gem.name.lower() == "cast on critical":
+                act_gems.append({"id": pc_sup.id, "name": pc_sup.name, "level": 1, "quality": 0})
+            skills.append({
+                "label": "Trigger Activator (Spark)",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "gems": act_gems,
+            })
+    else:
+        skills = [
+            {
+                "label": "Main Skill",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "gems": [
+                    {
+                        "id": main_gem.id,
+                        "name": main_gem.name,
+                        "level": gem_level,
+                        "quality": gem_quality,
+                        "count": max(1, int(main_count)),
+                    },
+                    *[
+                        {"id": s.id, "name": s.name, "level": 1, "quality": 0}
+                        for s in supports
+                    ],
+                ],
+            }
+        ]
+    used_spirit_support_families: set[str] = {
+        s.name.replace(" III", "").replace(" II", "").replace(" I", "").strip() for s in supports
+    }
+    # Budget spare Spirit for Clarity II / Vitality II / Precision II / Cannibalism II without over-reserving
+    extra_spirit_budget = 25 if level >= 85 else 0
+    for sg in spirit_gems:
+        sg_gems: list[dict[str, Any]] = [
+            {"id": sg.id, "name": sg.name, "level": gem_level, "quality": gem_quality}
+        ]
+        if game_data is not None and level >= 70:
+            for sname, scost in SPIRIT_SUPPORT_MAP.get(sg.name.lower(), []):
+                fam = sname.replace(" III", "").replace(" II", "").replace(" I", "").strip()
+                if fam in used_spirit_support_families:
+                    continue
+                sup_obj = game_data.gems_by_name.get(sname)
+                if sup_obj and scost <= extra_spirit_budget:
+                    sg_gems.append({"id": sup_obj.id, "name": sup_obj.name, "level": 1, "quality": 0})
+                    used_spirit_support_families.add(fam)
+                    extra_spirit_budget -= scost
+        skills.append(
+            {
+                "label": sg.name,
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": sg_gems,
+            }
+        )
+    if utility_groups:
+        skills.extend(utility_groups)
+
+    spec_dict: dict[str, Any] = {
+        "level": level,
+        "classId": cls.id,
+        "ascendancyId": asc.id,
+        "nodes": nodes,
+        "attributeChoices": attribute_choices,
+        "items": gear.items,
+        "skills": skills,
+        "mainSocketGroup": 1,
+        "config": config,
+        "includeExports": include_exports,
+        "activeWeaponSet": active_weapon_set,
+        "exportMeta": {
+            "name": export_name,
+            "author": "PoE2 Build Engine",
+            "description": f"Generated by PoE2 Build Engine ({cls.name}/{asc.name} {main_gem.name})",
+        },
+    }
+    if gear.jewel_raw:
+        spec_dict["jewelTemplate"] = gear.jewel_raw
+    if gear.unique_jewel_raw:
+        spec_dict["uniqueJewel"] = gear.unique_jewel_raw
+    if gear.character_runes:
+        spec_dict["characterRunes"] = gear.character_runes
+    if weapon_sets:
+        spec_dict["weaponSets"] = weapon_sets
+    return spec_dict
+
+
+def optimize_support_gems(
+    worker: PoBWorker,
+    game_data: GameData,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    level: int,
+    main_gem: GemInfo,
+    spirit_gems: list[GemInfo],
+    gear: GearPlan,
+    nodes: list[int],
+    attribute_choices: dict[str, int],
+    tier: BudgetTier,
+    max_supports: int,
+    max_gem_level: int = 100,
+    candidate_limit: int = 16,
+    config: dict[str, Any] | None = None,
+    utility_groups: list[dict[str, Any]] | None = None,
+    preferred_supports: set[str] | None = None,
+    continuity_bonus: float = 0.08,
+) -> tuple[list[GemInfo], EvaluationResult]:
+    """Greedily pick the best unique support gems verified directly by PoB2 DPS gain.
+
+    When `preferred_supports` is provided (e.g. supports already cut in a previous leveling act or
+    used in the final endgame 5-link), compatible unlocked preferred supports receive a modest
+    `continuity_bonus` (default +8% marginal tie-breaker) so fresh-start leveling reuses existing
+    supports whenever DPS is comparable while still allowing much stronger early supports to win.
+    """
+    cfg = config or HONEST_BOSS_CONFIG
+    pref_set = set(preferred_supports or ())
+    if _is_meta_trigger(main_gem) and "Comet" in game_data.gems_by_name:
+        payload_gem = game_data.gems_by_name["Comet"]
+        candidates = game_data.get_compatible_supports(payload_gem, max_level=max_gem_level, limit=candidate_limit)
+        for extra_n in ("Boundless Energy II", "Energy Retention"):
+            ex = game_data.gems_by_name.get(extra_n)
+            if ex and ex not in candidates:
+                candidates.insert(0, ex)
+    else:
+        candidates = game_data.get_compatible_supports(main_gem, max_level=max_gem_level, limit=candidate_limit)
+        if pref_set:
+            cand_names = {c.name for c in candidates}
+            for pname in pref_set:
+                pg = game_data.gems_by_name.get(pname)
+                if pg and pg.is_support and pg.name not in cand_names and pg.unlock_level <= max_gem_level:
+                    candidates.append(pg)
+                    cand_names.add(pg.name)
+    chosen: list[GemInfo] = []
+    used_names: set[str] = set()
+
+    base_spec = _build_spec_dict(
+        cls, asc, level, main_gem, chosen, spirit_gems, gear, nodes, attribute_choices,
+        tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
+    )
+    best_eval = worker.evaluate_spec(base_spec)
+    best_dps = best_eval.stats.effective_dps
+
+    # Single-pass screening of candidate supports to find those that actually multiply PoB2 DPS
+    marginal: list[tuple[float, GemInfo]] = []
+    for sup in candidates:
+        test_spec = _build_spec_dict(
+            cls, asc, level, main_gem, [sup], spirit_gems, gear, nodes, attribute_choices,
+            tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
+        )
+        ev = worker.evaluate_spec(test_spec)
+        if ev.ok and ev.stats.effective_dps > best_dps * 1.01:
+            gain = ev.stats.effective_dps - best_dps
+            if sup.name in pref_set:
+                gain *= 1.0 + continuity_bonus
+            marginal.append((gain, sup))
+
+    marginal.sort(key=lambda x: x[0], reverse=True)
+
+    # Greedily stack top supports while enforcing PoE2's unique-support rule (one family per char)
+    for _, sup in marginal:
+        if len(chosen) >= max_supports:
+            break
+        # Avoid stacking Tier I and Tier II of the same support family
+        family = sup.name.replace(" III", "").replace(" II", "").replace(" I", "").strip()
+        if family in used_names:
+            continue
+        trial = chosen + [sup]
+        spec = _build_spec_dict(
+            cls, asc, level, main_gem, trial, spirit_gems, gear, nodes, attribute_choices,
+            tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
+        )
+        ev = worker.evaluate_spec(spec)
+        if ev.ok and ev.stats.effective_dps > best_dps * 1.005:
+            chosen = trial
+            used_names.add(family)
+            best_dps = ev.stats.effective_dps
+            best_eval = ev
+
+    return chosen, best_eval
+
+
+def enumerate_archetypes(
+    game_data: GameData,
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    all_skills: bool = False,
+) -> list[tuple[ClassInfo, AscendancyInfo, GemInfo]]:
+    """Generate (Class, Ascendancy, Main Skill) tuples to screen."""
+    classes = list(game_data.classes.values())
+    if class_filter:
+        classes = [game_data.find_class(class_filter)]
+
+    pairs: list[tuple[ClassInfo, AscendancyInfo, GemInfo]] = []
+    for cls in classes:
+        ascs = cls.ascendancies
+        if ascendancy_filter:
+            ascs = [a for a in ascs if a.name.lower() == ascendancy_filter.strip().lower()]
+        if skill_filter:
+            gems = [game_data.find_gem(skill_filter)]
+        elif all_skills:
+            gems = [g for g in game_data.active_gems if is_viable_main_skill(g)]
+        else:
+            seed_names = DEFAULT_SKILL_SEEDS.get(cls.name, [])
+            gems = [game_data.gems_by_name[n] for n in seed_names if n in game_data.gems_by_name]
+            if not gems:
+                gems = [g for g in game_data.active_gems if is_viable_main_skill(g)][:8]
+
+        for asc in ascs:
+            for g in gems:
+                pairs.append((cls, asc, g))
+    return pairs
+
+
+def run_endgame_optimization(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    budget_name: str = "league_start",
+    top_n: int = 5,
+    screen_limit: int = 18,
+    refine_top_k: int = 8,
+    tree_iterations: int = 25,
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    all_skills: bool = False,
+    max_divines_override: float | None = None,
+    enable_uniques: bool = True,
+    enable_weapon_sets: bool = True,
+    progress_cb: Any = None,
+) -> list[OptimizedBuild]:
+    """Run Stage A (Coarse Screening) -> Stage B (Joint Supports + Uniques + Tree + Weapon-Set Split) -> Top-N."""
+    tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
+    eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
+    spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
+    archetypes = enumerate_archetypes(
+        game_data,
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+    )
+    if screen_limit > 0 and len(archetypes) > screen_limit and not skill_filter:
+        # Spread evenly across classes & ascendancies so we screen diverse builds
+        by_class: dict[str, list[tuple[ClassInfo, AscendancyInfo, GemInfo]]] = {}
+        for item in archetypes:
+            by_class.setdefault(item[0].name, []).append(item)
+        sampled: list[tuple[ClassInfo, AscendancyInfo, GemInfo]] = []
+        idx = 0
+        while len(sampled) < screen_limit:
+            added = False
+            for cname in sorted(by_class.keys()):
+                lst = by_class[cname]
+                if idx < len(lst):
+                    sampled.append(lst[idx])
+                    added = True
+                    if len(sampled) >= screen_limit:
+                        break
+            if not added:
+                break
+            idx += 1
+        archetypes = sampled
+
+    max_passives = max(20, tier.character_level + 18)  # PoE2 level + campaign passive points
+    worker = PoBWorker()
+    try:
+        # === STAGE A: Coarse Screening ===
+        screened: list[dict[str, Any]] = []
+        for i, (cls, asc, gem) in enumerate(archetypes):
+            if progress_cb:
+                progress_cb("screen", i + 1, len(archetypes), f"{cls.name}/{asc.name} — {gem.name}")
+            gear = synthesize_gear_plan(
+                game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
+                economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
+            )
+            spirit_gems = _pick_spirit_gems(
+                game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile
+            )
+            utility_groups = _pick_utility_skill_groups(
+                game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality
+            )
+            main_count = _compute_main_skill_count(
+                gem, spirit_gems, estimated_spirit=spirit_cap + 60,
+                ascendancy_name=asc.name, tree_version=game_data.tree_version,
+            )
+            earned_cfg = infer_earned_config(HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups, main_count=main_count)
+            quick_supports = game_data.get_compatible_supports(gem, limit=6)[: min(3, tier.support_slots)]
+
+            base_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, quick_supports, spirit_gems, gear,
+                [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            worker.evaluate_spec(base_spec)
+
+            # Fast heuristic connected tree + ascendancy (0 SA steps during coarse pass)
+            tree_sol = optimize_passive_tree(
+                worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+                tier, gear.estimated_divines, max_passives=max_passives,
+                ascendancy_points=tier.ascendancy_points, iterations=0,
+            )
+            screened.append({
+                "class_info": cls,
+                "ascendancy": asc,
+                "main_gem": gem,
+                "gear_plan": gear,
+                "spirit_gems": spirit_gems,
+                "utility_groups": utility_groups,
+                "main_count": main_count,
+                "earned_cfg": earned_cfg,
+                "supports": quick_supports,
+                "tree": tree_sol,
+                "eval": tree_sol.evaluation,
+                "score": tree_sol.score,
+            })
+
+        # Keep top K diverse candidates for Stage B deep optimization
+        stage_b_pool = select_diverse_top_n(screened, top_n=min(refine_top_k, len(screened)))
+
+        # === STAGE B: Deep Joint Optimization (Supports + Budget Uniques + Tree SA + Keystones + Weapon-Set Split) ===
+        refined: list[dict[str, Any]] = []
+        for i, cand in enumerate(stage_b_pool):
+            cls = cand["class_info"]
+            asc = cand["ascendancy"]
+            gem = cand["main_gem"]
+            gear = cand["gear_plan"]
+            spirit_gems = list(cand["spirit_gems"])
+            utility_groups = list(cand["utility_groups"])
+            main_count = int(cand["main_count"])
+            earned_cfg = dict(cand["earned_cfg"])
+            tree_sol = cand["tree"]
+            if progress_cb:
+                progress_cb("refine", i + 1, len(stage_b_pool), f"{cls.name}/{asc.name} — {gem.name}")
+
+            # 1. Optimize Support Gems with live PoB2 verification
+            best_supports, _ = optimize_support_gems(
+                worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices, tier,
+                max_supports=tier.support_slots, candidate_limit=14,
+                config=earned_cfg, utility_groups=utility_groups,
+            )
+
+            # 2. Load build with optimized supports + curses/marks + jewels + spirit supports, then run SA + Keystone search
+            loaded_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, best_supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            ev_pre = worker.evaluate_spec(loaded_spec)
+            # Refresh earned config using PoB2's own calculated flags (CritRecently, CanWither, CanArmourBreak, CanGainRage)
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+                eval_stats=ev_pre.stats if ev_pre.ok else None, main_count=main_count,
+            )
+            loaded_spec["config"] = earned_cfg
+            worker.evaluate_spec(loaded_spec)
+
+            opt_tree = optimize_passive_tree(
+                worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+                tier, gear.estimated_divines, max_passives=max_passives,
+                ascendancy_points=tier.ascendancy_points, iterations=tree_iterations,
+                rng_seed=100 + i,
+            )
+
+            # 3. Verify Spirit budget; trim lowest-priority spirit gem until unreserved >= 0
+            while opt_tree.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 1:
+                spirit_gems.pop()
+                loaded_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, best_supports, spirit_gems, gear,
+                    opt_tree.all_nodes, opt_tree.attribute_choices,
+                    tier.gem_level, tier.gem_quality, earned_cfg,
+                    utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                )
+                ev_fix = worker.evaluate_spec(loaded_spec)
+                sc_fix = score_evaluation(ev_fix, tier, gem, gear.estimated_divines)
+                opt_tree.evaluation = ev_fix
+                opt_tree.score = sc_fix
+
+            # 4. Budget-bounded Unique Item & Unique Jewel Synergy Search (strictly skipped on SSF!)
+            if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+                gear, ev_u, sc_u = optimize_unique_synergies(
+                    worker, game_data, economy, cls, asc, gem, best_supports, spirit_gems, gear,
+                    opt_tree.all_nodes, opt_tree.attribute_choices, tier,
+                    opt_tree.evaluation, opt_tree.score, _build_spec_dict,
+                    max_divines_override=eff_max_div, candidate_limit=8,
+                    config=earned_cfg, utility_groups=utility_groups,
+                )
+                opt_tree.evaluation = ev_u
+                opt_tree.score = sc_u
+
+            # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear)
+            if enable_weapon_sets and tier.weapon_set_points >= 4:
+                loaded_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, best_supports, spirit_gems, gear,
+                    opt_tree.all_nodes, opt_tree.attribute_choices,
+                    tier.gem_level, tier.gem_quality, earned_cfg,
+                    utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                )
+                worker.evaluate_spec(loaded_spec)
+                opt_tree = optimize_weapon_set_split(
+                    worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+                    tier, gear.estimated_divines, opt_tree,
+                    ws_points=tier.weapon_set_points, map_iterations=6, rng_seed=500 + i,
+                )
+
+            refined.append({
+                "class_info": cls,
+                "ascendancy": asc,
+                "main_gem": gem,
+                "gear_plan": gear,
+                "spirit_gems": spirit_gems,
+                "utility_groups": utility_groups,
+                "main_count": main_count,
+                "earned_cfg": earned_cfg,
+                "supports": best_supports,
+                "tree": opt_tree,
+                "eval": opt_tree.evaluation,
+                "score": opt_tree.score,
+            })
+
+        # === Final Diverse Top-N Selection + PoB2 XML/Share-Code/.build Export ===
+        winners_raw = select_diverse_top_n(refined, top_n=top_n)
+        winners: list[OptimizedBuild] = []
+        for w in winners_raw:
+            cls = w["class_info"]
+            asc = w["ascendancy"]
+            gem = w["main_gem"]
+            gear = w["gear_plan"]
+            tree_sol = w["tree"]
+            utility_groups = w["utility_groups"]
+            title = f"#{w['rank']} {w['niche']} - {asc.name} {gem.name}"
+
+            final_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, w["supports"], w["spirit_gems"], gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, w["earned_cfg"],
+                include_exports=True, export_name=title,
+                weapon_sets=tree_sol.weapon_sets_map or None,
+                active_weapon_set=1,
+                utility_groups=utility_groups,
+                game_data=game_data,
+                main_count=w["main_count"],
+            )
+            final_eval = worker.evaluate_spec(final_spec)
+            final_score = score_evaluation(final_eval, tier, gem, gear.estimated_divines)
+            pob_code = encode_pob_code(final_eval.pob_xml) if final_eval.pob_xml else ""
+            ks_names = [
+                str(game_data.nodes[nid]["name"])
+                for nid in tree_sol.main_nodes
+                if game_data.nodes.get(nid, {}).get("isKeystone")
+            ]
+
+            winners.append(
+                OptimizedBuild(
+                    rank=w["rank"],
+                    niche=w["niche"],
+                    class_info=cls,
+                    ascendancy=asc,
+                    main_gem=gem,
+                    support_gems=w["supports"],
+                    spirit_gems=w["spirit_gems"],
+                    gear_plan=gear,
+                    main_nodes=tree_sol.main_nodes,
+                    ascendancy_nodes=tree_sol.ascendancy_nodes,
+                    attribute_choices=tree_sol.attribute_choices,
+                    evaluation=final_eval,
+                    score=final_score,
+                    spec=final_spec,
+                    pob_code=pob_code,
+                    weapon_set1_nodes=tree_sol.weapon_set1_nodes,
+                    weapon_set2_nodes=tree_sol.weapon_set2_nodes,
+                    ws2_evaluation=tree_sol.ws2_evaluation,
+                    utility_skills=[g["label"] for g in utility_groups],
+                    keystones=ks_names,
+                )
+            )
+        return winners
+    finally:
+        worker.close()
+
+
+def save_optimization_outputs(
+    winners: list[OptimizedBuild],
+    budget_name: str,
+    out_dir: Path = OUTPUT_DIR,
+) -> Path:
+    """Persist Top-N builds as PoB2 XML, PoB2 Share Codes, PoE2 .build JSON, and a Markdown report."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    run_dir = out_dir / f"top{len(winners)}_{budget_name}_{stamp}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    md_lines = [
+        f"# PoE2 Top {len(winners)} Optimized Builds ({budget_name})",
+        "",
+        "| Rank | Niche | Class / Ascendancy | Main Skill | Pinnacle DPS | Total EHP | Phys / Ele Max Hit | Res (F/C/L/Ch) | Est. Budget | Score |",
+        "|---:|---|---|---|---:|---:|---:|---|---:|---:|",
+    ]
+
+    summary_json: list[dict[str, Any]] = []
+    for b in winners:
+        s = b.evaluation.stats
+        slug = f"rank{b.rank}_{b.ascendancy.name}_{b.main_gem.name}".replace(" ", "_").lower()
+        if b.evaluation.pob_xml:
+            (run_dir / f"{slug}.xml").write_text(b.evaluation.pob_xml, encoding="utf-8")
+        if b.pob_code:
+            (run_dir / f"{slug}.pob.txt").write_text(b.pob_code, encoding="utf-8")
+        if b.evaluation.poe2_build_json:
+            (run_dir / f"{slug}.build").write_text(b.evaluation.poe2_build_json, encoding="utf-8")
+
+        budget_disp = "SSF (0 Div)" if b.gear_plan.estimated_divines <= 0.0 and "ssf" in budget_name.lower() else f"~{b.gear_plan.estimated_divines:.1f} Div"
+        md_lines.append(
+            f"| #{b.rank} | {b.niche} | {b.class_info.name} / **{b.ascendancy.name}** | {b.main_gem.name} "
+            f"| {s.effective_dps:,.0f} | {s.total_ehp:,.0f} | {s.phys_max_hit:,.0f} / {s.min_ele_max_hit:,.0f} "
+            f"| {s.fire_res:.0f}/{s.cold_res:.0f}/{s.lightning_res:.0f}/{s.chaos_res:.0f}% "
+            f"| {budget_disp} | **{b.score.overall:.1f}** |"
+        )
+
+        summary_json.append({
+            "rank": b.rank,
+            "niche": b.niche,
+            "class": b.class_info.name,
+            "ascendancy": b.ascendancy.name,
+            "main_skill": b.main_gem.name,
+            "supports": [g.name for g in b.support_gems],
+            "spirit_gems": [g.name for g in b.spirit_gems],
+            "equipped_uniques": b.gear_plan.equipped_uniques,
+            "weapon_type": b.gear_plan.weapon_type,
+            "passives_used": len(b.main_nodes),
+            "ascendancy_used": len(b.ascendancy_nodes),
+            "weapon_set1_nodes": len(b.weapon_set1_nodes),
+            "weapon_set2_nodes": len(b.weapon_set2_nodes),
+            "estimated_divines": b.gear_plan.estimated_divines,
+            "effective_dps": s.effective_dps,
+            "total_ehp": s.total_ehp,
+            "life": s.life,
+            "energy_shield": s.energy_shield,
+            "phys_max_hit": s.phys_max_hit,
+            "min_ele_max_hit": s.min_ele_max_hit,
+            "deflect_chance": s.deflect_chance,
+            "life_regen": s.life_regen,
+            "life_leech_rate": s.life_leech_rate,
+            "mana_regen": s.mana_regen,
+            "mana_leech_rate": s.mana_leech_rate,
+            "score": b.score.overall,
+            "feasible": b.score.feasible,
+            "violations": b.score.violations,
+            "pob_code_file": f"{slug}.pob.txt",
+            "poe2_build_file": f"{slug}.build",
+        })
+
+    md_lines.append("")
+    for b in winners:
+        s = b.evaluation.stats
+        uniq_str = (
+            ", ".join(f"`{u['name']}` ({u['slot']}, ~{u['divines']:.2f} Div)" for u in b.gear_plan.equipped_uniques)
+            if b.gear_plan.equipped_uniques
+            else "_Pure crafted rares (SSF-ready)_"
+        )
+        ws_str = (
+            f"Set 1 Boss `{len(b.weapon_set1_nodes)}` pts / Set 2 Map `{len(b.weapon_set2_nodes)}` pts"
+            + (
+                f" (Map Set: AoE `{b.ws2_evaluation.stats.area_of_effect_mod:.2f}x`, MS `{b.ws2_evaluation.stats.move_speed_mod*100:.0f}%`)"
+                if b.ws2_evaluation and b.ws2_evaluation.ok
+                else ""
+            )
+            if b.weapon_set2_nodes
+            else "_Unified tree_"
+        )
+        md_lines.extend([
+            f"## #{b.rank} — {b.ascendancy.name} {b.main_gem.name} ({b.niche})",
+            f"- **Weapon / Defense:** `{b.gear_plan.weapon_type}` / `{b.gear_plan.defense_profile}` | **Anoint:** `{b.gear_plan.anoint_notable or 'none'}`",
+            f"- **Main Links:** `{b.main_gem.name}` + " + (", ".join(f"`{g.name}`" for g in b.support_gems) or "_none_"),
+            f"- **Spirit Skills:** " + (", ".join(f"`{g.name}` ({g.spirit_cost} Spirit)" for g in b.spirit_gems) or "_none_"),
+            f"- **Utility / Debuffs:** " + (", ".join(f"`{u}`" for u in b.utility_skills) or "_none_"),
+            f"- **Keystones:** " + (", ".join(f"`{k}`" for k in b.keystones) or "_none_"),
+            f"- **Uniques:** {uniq_str}",
+            f"- **Weapon-Set Passives:** {ws_str}",
+            f"- **Sustain & Mitigation:** Life Regen `{s.life_regen:.0f}/s` | Leech `{s.life_leech_rate:.0f} Life/s, {s.mana_leech_rate:.0f} Mana/s` | Mana Regen `{s.mana_regen:.0f}/s` | Deflect `{s.deflect_chance:.0f}%` | ES Recharge `{s.es_recharge_rate:.0f}/s` ({s.es_recharge_delay:.2f}s delay)",
+            f"- **Stats (Pinnacle Boss):** DPS `{s.effective_dps:,.0f}` (Crit `{s.crit_chance:.1f}%` x`{s.crit_multiplier:.2f}`) | Life `{s.life:,.0f}` | ES `{s.energy_shield:,.0f}` | EHP `{s.total_ehp:,.0f}` | Spirit `{s.spirit_unreserved:.0f}/{s.spirit:.0f}` | Move Speed `{s.move_speed_mod*100:.0f}%`",
+            f"- **Constraints:** " + ("All gates passed" if b.score.feasible else "; ".join(b.score.violations)),
+            "",
+        ])
+
+    (run_dir / "report.md").write_text("\n".join(md_lines), encoding="utf-8")
+    (run_dir / "summary.json").write_text(json.dumps(summary_json, indent=2), encoding="utf-8")
+    return run_dir

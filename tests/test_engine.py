@@ -1,0 +1,656 @@
+"""End-to-end verification tests against real Headless Path of Building 2."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from poe2_engine.config import CACHE_DIR
+from poe2_engine.data_extractor import extract_all_data, load_game_data
+from poe2_engine.economy import load_economy_snapshot
+from poe2_engine.leveling import solve_leveling_progression
+from poe2_engine.optimizer import run_endgame_optimization, save_optimization_outputs
+from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.pob_xml import decode_pob_code, encode_pob_code
+
+
+def test_extract_and_load_game_data() -> None:
+    res = extract_all_data(CACHE_DIR)
+    assert res["ok"] is True
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    assert len(gd.classes) >= 6
+    assert len(gd.nodes) > 4000
+    assert len(gd.active_gems) > 200
+    assert len(gd.support_gems) > 200
+    assert "Lightning Arrow" in gd.gems_by_name
+    assert gd.gems_by_name["Lightning Arrow"].tier >= 1
+
+
+def test_endgame_optimization_and_roundtrip_exports(tmp_path: Path) -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    winners = run_endgame_optimization(
+        game_data=gd,
+        economy=econ,
+        budget_name="league_start",
+        top_n=3,
+        screen_limit=6,
+        refine_top_k=3,
+        tree_iterations=8,
+    )
+    assert len(winners) == 3
+
+    # Verify diversity (distinct ascendancy + skill pairs)
+    pairs = {(w.ascendancy.name, w.main_gem.name) for w in winners}
+    assert len(pairs) == 3
+
+    for w in winners:
+        assert w.evaluation.ok is True
+        assert w.evaluation.stats.effective_dps > 0
+        assert w.evaluation.stats.life + w.evaluation.stats.energy_shield > 500
+        assert len(w.main_nodes) > 10
+        assert w.pob_code
+        # Verify PoB share code round-trip
+        xml_roundtrip = decode_pob_code(w.pob_code)
+        assert "<PathOfBuilding2>" in xml_roundtrip or "<PathOfBuilding>" in xml_roundtrip
+        assert encode_pob_code(xml_roundtrip) == w.pob_code
+        # Verify PoE2 native .build JSON export
+        assert w.evaluation.poe2_build_json
+        parsed = json.loads(w.evaluation.poe2_build_json)
+        assert "skills" in parsed
+
+    # Verify XML re-evaluation via PoBWorker
+    worker = PoBWorker()
+    try:
+        re_eval = worker.evaluate_xml(winners[0].evaluation.pob_xml or "")
+        assert re_eval.ok is True
+        assert re_eval.stats.effective_dps > 0
+    finally:
+        worker.close()
+
+    out_dir = save_optimization_outputs(winners, "league_start", out_dir=tmp_path)
+    assert (out_dir / "report.md").exists()
+    assert (out_dir / "summary.json").exists()
+
+
+def test_leveling_progression_solver() -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    cps = solve_leveling_progression(
+        game_data=gd,
+        economy=econ,
+        class_name="Ranger",
+        ascendancy_name="Deadeye",
+        target_skill_name="Lightning Arrow",
+        tree_iterations=4,
+    )
+    assert len(cps) == 6
+    assert cps[0].checkpoint.level == 14
+    assert cps[-1].checkpoint.level == 92
+    # Final checkpoint should be using the target endgame skill with higher DPS than Lv 14
+    assert cps[-1].evaluation.stats.effective_dps > cps[0].evaluation.stats.effective_dps
+    assert all(cp.evaluation.ok for cp in cps)
+
+
+def test_boss_map_simulator_and_map_elites_training(tmp_path: Path) -> None:
+    from poe2_engine.sim import simulate_build_suite
+    from poe2_engine.trainer import train_on_simulator
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    archive_file = tmp_path / "archive.json"
+    exp_file = tmp_path / "experience.jsonl"
+
+    summary = train_on_simulator(
+        game_data=gd,
+        economy=econ,
+        episodes=4,
+        budget_name="league_start",
+        top_n=3,
+        tree_iterations=4,
+        mode="seeded",
+        archive_path=archive_file,
+        experience_path=exp_file,
+        out_dir=tmp_path,
+    )
+    assert summary.episodes_run == 4
+    assert summary.total_archive_episodes == 4
+    assert summary.cells_filled >= 1
+    assert len(summary.top_elites) >= 1
+    assert archive_file.exists()
+    assert exp_file.exists()
+    assert len(exp_file.read_text(encoding="utf-8").strip().splitlines()) == 4
+    assert summary.export_dir is not None and (summary.export_dir / "report.md").exists()
+
+    # Verify direct sim on an exported XML build
+    xml_files = list(summary.export_dir.glob("*.xml"))
+    assert xml_files
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_xml(xml_files[0].read_text(encoding="utf-8"))
+        sim_rep = simulate_build_suite(ev, boss_runs=4, map_runs=3)
+        assert sim_rep.pinnacle_boss.runs == 4
+        assert sim_rep.t15_map.maps_per_hour > 0
+        assert sim_rep.combined_sim_score >= 0
+    finally:
+        w.close()
+
+
+def test_sustain_deflection_ssf_uniques_and_weapon_sets(tmp_path: Path) -> None:
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_spirit_gems
+    from poe2_engine.tree_optimizer import optimize_passive_tree, optimize_weapon_set_split
+    from poe2_engine.uniques import rank_candidate_uniques
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Verify SSF tier strictly forbids trade uniques and costs 0 Divines
+    ssf_tier = BUDGET_TIERS["ssf"]
+    assert ssf_tier.is_ssf is True
+    assert ssf_tier.allow_uniques is False
+    assert ssf_tier.max_divines == 0.0
+    la_gem = gd.find_gem("Lightning Arrow")
+    assert rank_candidate_uniques(gd, econ, la_gem, "Bow", "life_evasion", ssf_tier, 10.0) == []
+
+    # 2. Verify super_budget strictly blocks chase uniques (> 0.2 Div) and respects budget cap
+    sb_tier = BUDGET_TIERS["super_budget"]
+    sb_cands = rank_candidate_uniques(gd, econ, la_gem, "Bow", "life_evasion", sb_tier, 0.5, limit=15)
+    assert all(c.divine_price <= sb_tier.max_unique_divines for c in sb_cands)
+    assert not any(c.name.lower() in ("astramentis", "headhunter", "temporalis", "ingenuity") for c in sb_cands)
+
+    # 3. Verify mid_game unique ranking finds real synergistic uniques
+    mid_tier = BUDGET_TIERS["mid_game"]
+    mid_cands = rank_candidate_uniques(gd, econ, la_gem, "Bow", "life_evasion", mid_tier, 15.0, limit=10)
+    assert len(mid_cands) >= 3
+
+    # 4. Verify PoB2 live sustain, deflection, defensive Spirit buffs, and Dual Weapon-Set Passive Points!
+    ranger = gd.find_class("Ranger")
+    deadeye = gd.find_ascendancy(ranger, "Deadeye")
+    gear = synthesize_gear_plan(gd, la_gem, tier_name="mid", char_level=92, economy=econ)
+    spirits = _pick_spirit_gems(gd, la_gem, max_spirit=180, defense_profile=gear.defense_profile)
+    spirit_names = {g.name for g in spirits}
+    assert "Ghost Dance" in spirit_names or "Wind Dancer" in spirit_names
+
+    w = PoBWorker()
+    try:
+        spec = _build_spec_dict(
+            ranger, deadeye, 92, la_gem, [], spirits, gear, [], {},
+            20, 20, HONEST_BOSS_CONFIG,
+        )
+        ev0 = w.evaluate_spec(spec)
+        assert ev0.ok is True
+        assert ev0.stats.deflect_chance > 0.0
+        assert ev0.stats.life_leech_rate > 0.0 or ev0.stats.life_on_kill > 0.0
+        assert len(ev0.stats.active_buffs) >= 2
+
+        tree = optimize_passive_tree(
+            w, gd, ranger, deadeye, la_gem, gear.weapon_type, gear.defense_profile,
+            mid_tier, gear.estimated_divines, max_passives=105, ascendancy_points=8, iterations=4,
+        )
+        ws_tree = optimize_weapon_set_split(
+            w, gd, ranger, deadeye, la_gem, gear.weapon_type, gear.defense_profile,
+            mid_tier, gear.estimated_divines, tree, ws_points=16, map_iterations=4,
+        )
+        # Verify weapon-set spec exports cleanly into PoB2 XML
+        export_spec = _build_spec_dict(
+            ranger, deadeye, 92, la_gem, [], spirits, gear, ws_tree.all_nodes,
+            ws_tree.attribute_choices, 20, 20, HONEST_BOSS_CONFIG,
+            include_exports=True, weapon_sets=ws_tree.weapon_sets_map or None, active_weapon_set=1,
+        )
+        ev_exp = w.evaluate_spec(export_spec)
+        assert ev_exp.ok is True
+        assert ev_exp.pob_xml is not None
+        if ws_tree.weapon_set2_nodes:
+            assert ev_exp.weapon_set1_used > 0
+            assert ev_exp.weapon_set2_used > 0
+            assert "WeaponSet1" in ev_exp.pob_xml and "WeaponSet2" in ev_exp.pob_xml
+    finally:
+        w.close()
+
+
+def test_parallel_map_elites_training(tmp_path: Path) -> None:
+    from poe2_engine.trainer import train_on_simulator
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    archive_file = tmp_path / "parallel_archive.json"
+    exp_file = tmp_path / "parallel_exp.jsonl"
+
+    summary = train_on_simulator(
+        game_data=gd,
+        economy=econ,
+        episodes=4,
+        budget_name="ssf",
+        top_n=3,
+        tree_iterations=3,
+        mode="seeded",
+        workers=2,
+        archive_path=archive_file,
+        experience_path=exp_file,
+        out_dir=tmp_path,
+    )
+    assert summary.episodes_run == 4
+    assert summary.workers_used == 2
+    assert summary.total_archive_episodes == 4
+    assert len(summary.top_elites) >= 1
+    # SSF guarantee: zero equipped uniques across all elites
+    for _, elite in summary.top_elites:
+        assert elite.equipped_uniques == []
+        assert elite.estimated_divines == 0.0
+    assert summary.export_dir is not None and (summary.export_dir / "report.md").exists()
+
+
+def test_per_tier_archives_and_multi_category_search(tmp_path: Path) -> None:
+    from poe2_engine.trainer import (
+        ArchiveEntry,
+        MAPElitesArchive,
+        archive_path_for_budget,
+        query_multi_category_elites,
+        save_multi_category_report,
+    )
+
+    def _entry(asc: str, skill: str, tier: str, bosser: float, mapper: float, tank: float, pob: float, dps: float) -> ArchiveEntry:
+        return ArchiveEntry(
+            archetype_key=f"{asc}::{skill}",
+            behavior_cell="boss_mid|map_fast|tank_mid",
+            class_id=2,
+            class_name="Ranger",
+            ascendancy_id=1,
+            ascendancy_name=asc,
+            main_skill=skill,
+            supports=["Rapid Attacks II"],
+            spirit_gems=["Ghost Dance"],
+            main_nodes=[1, 2],
+            ascendancy_nodes=[3],
+            attribute_choices={},
+            budget_tier=tier,
+            estimated_divines=1.5 if tier == "league_start" else 90.0,
+            pob_score=pob,
+            sim_combined=0.42 * bosser + 0.38 * mapper + 0.20 * tank,
+            sim_bosser=bosser,
+            sim_mapper=mapper,
+            sim_tank=tank,
+            effective_dps=dps,
+            total_ehp=20000.0,
+            pinnacle_ttk=45.0,
+            pinnacle_kill_rate=0.8,
+            maps_per_hour=19.0,
+            map_survival_rate=1.0,
+            fitness=0.45 * pob + 0.55 * (0.42 * bosser + 0.38 * mapper + 0.20 * tank),
+        )
+
+    ls_arch = MAPElitesArchive(path=archive_path_for_budget("league_start", tmp_path))
+    eg_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", tmp_path))
+
+    # Archetype A excels at BOTH league_start & endgame for mapping+bossing
+    ls_arch.record(_entry("Deadeye", "Lightning Arrow", "league_start", 68.0, 82.0, 70.0, 55.0, 60000.0))
+    eg_arch.record(_entry("Deadeye", "Lightning Arrow", "endgame", 85.0, 92.0, 80.0, 75.0, 320000.0))
+
+    # Archetype B is great in endgame ONLY, terrible in league_start
+    ls_arch.record(_entry("Stormweaver", "Spark", "league_start", 18.0, 22.0, 35.0, 15.0, 8000.0))
+    eg_arch.record(_entry("Stormweaver", "Spark", "endgame", 90.0, 94.0, 82.0, 80.0, 410000.0))
+
+    # Archetype C is tanky & solid in both
+    ls_arch.record(_entry("Infernalist", "Detonate Dead", "league_start", 75.0, 64.0, 88.0, 60.0, 75000.0))
+    eg_arch.record(_entry("Infernalist", "Detonate Dead", "endgame", 88.0, 72.0, 92.0, 72.0, 290000.0))
+
+    ls_arch.save()
+    eg_arch.save()
+
+    # Cross-tier query: league_start + high_budget (alias for endgame) with mapping + bossing goals!
+    matches = query_multi_category_elites(
+        budgets="league_start,high_budget",
+        goals="mapping,bossing",
+        top_n=3,
+        match_mode="all",
+        cache_dir=tmp_path,
+    )
+    assert len(matches) == 3
+    assert matches[0].archetype_key == "Deadeye::Lightning Arrow"
+    assert set(matches[0].budgets_matched) == {"league_start", "endgame"}
+    # Stormweaver Spark should rank below both Deadeye & Infernalist because of its weak league_start
+    assert matches[-1].archetype_key == "Stormweaver::Spark"
+
+    # Union mode query: best tanky bosser from either tier
+    union_matches = query_multi_category_elites(
+        budgets="league_start,endgame",
+        goals="bossing,tank",
+        top_n=2,
+        match_mode="any",
+        cache_dir=tmp_path,
+    )
+    assert len(union_matches) == 2
+    assert union_matches[0].archetype_key == "Infernalist::Detonate Dead"
+
+    rep_dir = save_multi_category_report(
+        matches, budgets_label="league_start,endgame", goals_label="mapping,bossing", out_dir=tmp_path
+    )
+    assert (rep_dir / "report.md").exists()
+    assert (rep_dir / "summary.json").exists()
+
+
+def test_endgame_scaling_curses_crit_runes_jewels_anoint_and_seeds() -> None:
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import DEFAULT_SKILL_SEEDS, _build_spec_dict, _pick_spirit_gems, _pick_utility_skill_groups
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # Verify 0.5 S-tier skill seeds are present
+    assert "Whirling Assault" in DEFAULT_SKILL_SEEDS["Monk"]
+    assert "Spark" in DEFAULT_SKILL_SEEDS["Witch"]
+
+    witch = gd.find_class("Witch")
+    bm = gd.find_ascendancy(witch, "Blood Mage")
+    spark = gd.find_gem("Spark")
+    gear = synthesize_gear_plan(gd, spark, tier_name="endgame", char_level=95, economy=econ)
+    assert gear.anoint_notable != ""
+    assert gear.jewel_raw != ""
+    assert any("Rune:" in it["raw"] for it in gear.items)
+    assert any("Allocates " in it["raw"] for it in gear.items)
+
+    spirits = _pick_spirit_gems(gd, spark, max_spirit=190, defense_profile=gear.defense_profile)
+    utilities = _pick_utility_skill_groups(gd, spark, gem_level=20, gem_quality=20)
+    assert any("Elemental Weakness" in g["label"] for g in utilities)
+
+    w = PoBWorker()
+    try:
+        ev_no_util = w.evaluate_spec(_build_spec_dict(
+            witch, bm, 95, spark, [], spirits, gear, [], {}, 20, 20, HONEST_BOSS_CONFIG,
+        ))
+        ev_with_util = w.evaluate_spec(_build_spec_dict(
+            witch, bm, 95, spark, [], spirits, gear, [], {}, 20, 20, HONEST_BOSS_CONFIG,
+            utility_groups=utilities,
+        ))
+        assert ev_no_util.ok and ev_with_util.ok
+        # Curses + Sigil of Power + Archmage (enableGlobal1/2) must substantially boost real PoB2 DPS!
+        assert ev_with_util.stats.effective_dps > ev_no_util.stats.effective_dps * 1.4
+        # Crit gear must elevate crit multiplier well above base 2.0
+        assert ev_with_util.stats.crit_multiplier > 2.8
+    finally:
+        w.close()
+
+
+def test_mechanical_audit_minion_counts_earned_config_and_pob_diff() -> None:
+    from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    rep = run_engine_mechanical_audit(gd, econ)
+    assert rep.tree_version
+    status_by_sub = {c.subsystem: c.status for c in rep.checks}
+    # Core new mechanics must all PASS live PoB2 introspection!
+    assert any("Ring 3" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Catalysts" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Spirit Skill Support" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Dynamic Minion Counts" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Earned Combat Conditions" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Hollow Palm" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert any("Meta-Trigger Loops" in k and v == "PASS" for k, v in status_by_sub.items())
+    assert all(c.status == "PASS" for c in rep.checks)
+    assert rep.sample_builds["Infernalist::Skeletal Arsonist"]["count"] >= 6
+    assert rep.sample_builds["Infernalist::Skeletal Arsonist"]["dps"] > 15_000
+    assert rep.sample_builds["Stormweaver::Cast on Critical"]["dps"] > 30_000
+
+    # Verify audit_reference_pob works cleanly on a real exported XML build
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_spirit_gems, _pick_utility_skill_groups, infer_earned_config
+
+    ranger = gd.find_class("Ranger")
+    de = gd.find_ascendancy(ranger, "Deadeye")
+    gem = gd.find_gem("Ice Shot")
+    gear = synthesize_gear_plan(gd, gem, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
+    sp = _pick_spirit_gems(gd, gem, max_spirit=190, defense_profile=gear.defense_profile)
+    ut = _pick_utility_skill_groups(gd, gem, gem_level=20, gem_quality=20)
+    cfg = infer_earned_config(HONEST_BOSS_CONFIG, gem, sp, ut)
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_spec(_build_spec_dict(
+            ranger, de, 95, gem, gd.get_compatible_supports(gem, limit=5)[:5], sp, gear,
+            [], {}, 20, 20, cfg, include_exports=True, utility_groups=ut, game_data=gd,
+        ))
+        assert ev.ok and ev.pob_xml
+    finally:
+        w.close()
+
+    diff = audit_reference_pob(ev.pob_xml, budget_tier="endgame")
+    assert diff.reference_ascendancy == "Deadeye"
+    assert diff.reference_skill == "Ice Shot"
+    assert diff.potential_padding_flags == []
+
+
+def test_day0_all_skills_factorized_bandit_and_tree_crossover(tmp_path: Path) -> None:
+    import random
+    import networkx as nx
+
+    from poe2_engine.optimizer import enumerate_archetypes
+    from poe2_engine.trainer import ArchiveEntry, MAPElitesArchive, train_on_simulator
+    from poe2_engine.tree_optimizer import (
+        _keywords_for_skill,
+        build_initial_connected_tree,
+        crossover_passive_trees,
+    )
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Unrestricted patch-agnostic skill catalog
+    archs = enumerate_archetypes(gd, all_skills=True)
+    distinct_skills = {g.name for _, _, g in archs}
+    assert len(distinct_skills) >= 140
+    assert len(archs) >= 2500
+    # Includes real endgame archetypes (Meta-Triggers, Minions, Shapeshift, Off-Meta Spells/Totems)
+    for must_have in ("Cast on Critical", "Skeletal Arsonist", "Maul", "Plasma Blast", "Dark Effigy", "Whirling Assault"):
+        assert must_have in distinct_skills
+    # Excludes tier==0 internal/monster gems and pure utility/curse/mark/aura gems
+    for must_exclude in ("Acidic Concoction", "Despair", "Sniper's Mark", "Ghost Dance", "Pain Offering"):
+        assert must_exclude not in distinct_skills
+
+    # 2. Factorized Skill x Ascendancy UCB1 cross-breeds breakout skill + breakout ascendancy
+    arch = MAPElitesArchive(path=tmp_path / "bandit.json")
+    ascs = [f"Asc{i}" for i in range(12)]
+    skills = [f"Skill{j}" for j in range(30)]
+    all_keys = [f"{a}::{s}" for s in skills for a in ascs]  # 360 > 250 triggers factorized mode
+    # Seed all 30 skills once at mediocre baseline, except Skill0 (breakout on Asc0) & Asc5 (strong on Skill1)
+    for idx, s in enumerate(skills):
+        a = ascs[idx % len(ascs)]
+        k = f"{a}::{s}"
+        arch.arm_pulls[k] = 1
+        arch.arm_reward_sum[k] = 35.0
+        arch.total_episodes += 1
+    arch.arm_reward_sum["Asc0::Skill0"] = 95.0
+    arch.arm_pulls["Asc5::Skill1"] = 1
+    arch.arm_reward_sum["Asc5::Skill1"] = 90.0
+    arch.total_episodes += 1
+
+    wave = arch.select_batch_ucb1(all_keys, batch_size=6, rng=random.Random(7))
+    assert "Asc5::Skill0" in wave  # Immediately cross-breeds breakout Skill0 with breakout Asc5!
+
+    # 3. Connected Tree Crossover preserves connectivity, budget, and protected Hollow Palm node
+    monk = gd.find_class("Monk")
+    wa = gd.find_gem("Whirling Assault")
+    kws = _keywords_for_skill(wa, "Unarmed", "es_hybrid")
+    g = gd.main_graph
+    root = monk.start_node_id
+    hp_path = [n for n in nx.shortest_path(g, root, 64601) if n != root]
+    tree_a = build_initial_connected_tree(gd, monk, 60, kws, seed_nodes=hp_path)
+    tree_b = build_initial_connected_tree(gd, monk, 60, _keywords_for_skill(gd.find_gem("Spark"), "Wand", "es_hybrid"))
+    child = crossover_passive_trees(
+        g, root, tree_a, tree_b, max_passives=60, rng=random.Random(123),
+        keywords=kws, nodes_meta=gd.nodes, protected=set(hp_path),
+    )
+    assert 20 <= len(child) <= 60
+    assert 64601 in child
+    sub = g.subgraph({root} | set(child))
+    assert nx.is_connected(sub)
+
+    # 4. End-to-end Day-0 unrestricted from_zero + crossover training smoke test
+    summary = train_on_simulator(
+        game_data=gd,
+        economy=econ,
+        episodes=4,
+        budget_name="league_start",
+        top_n=3,
+        tree_iterations=6,
+        mode="from_zero",
+        all_skills=True,
+        enable_crossover=True,
+        workers=2,
+        archive_path=tmp_path / "day0_arch.json",
+        experience_path=tmp_path / "day0_exp.jsonl",
+        out_dir=tmp_path,
+    )
+    assert summary.episodes_run == 4
+    assert summary.archetypes_explored == 4
+    assert len(summary.top_elites) >= 1
+
+
+def test_deflection_scoring_patch10_neutrality_defense_override_and_unique_skills(tmp_path: Path) -> None:
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _compute_main_skill_count
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+    tier = BUDGET_TIERS["endgame"]
+
+    # 1. Deflection-aware Max Hit scoring rewards Evasion+Deflection fairly vs 0% Deflect glass cannon
+    twister = gd.find_gem("Twister")
+    base_raw = {
+        "effectiveDPS": 600_000.0, "combinedDPS": 600_000.0, "totalDPS": 600_000.0, "life": 3400.0, "energyShield": 400.0,
+        "totalEHP": 35_000.0, "physMaxHit": 6500.0, "minEleMaxHit": 23_000.0, "fireMaxHit": 23_000.0, "coldMaxHit": 23_000.0,
+        "lightningMaxHit": 23_000.0, "chaosMaxHit": 15_000.0,
+        "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 75.0,
+        "spirit": 200.0, "spiritUnreserved": 20.0, "str": 150.0, "dex": 200.0, "int": 150.0,
+        "reqStr": 100.0, "reqDex": 150.0, "reqInt": 100.0, "moveSpeedMod": 1.3, "speed": 3.5,
+        "manaRegen": 80.0, "manaCost": 20.0, "lifeRegen": 50.0, "lifeLeechRate": 400.0,
+        "deflectEffect": 40.0,
+    }
+    ev_meta = dict(character_level=95, class_name="Huntress", ascendancy_name="Ritualist", main_skill_name="Twister", used_passives=100, used_ascendancy=8)
+    ev_glass = EvaluationResult(ok=True, stats=BuildStats.from_dict({**base_raw, "evadeChance": 0.0, "deflectChance": 0.0}), **ev_meta)
+    ev_defl = EvaluationResult(ok=True, stats=BuildStats.from_dict({**base_raw, "evadeChance": 72.0, "deflectChance": 60.0}), **ev_meta)
+    sc_glass = score_evaluation(ev_glass, tier, twister, 70.0)
+    sc_defl = score_evaluation(ev_defl, tier, twister, 70.0)
+    assert sc_defl.overall > sc_glass.overall + 12.0
+    assert sc_defl.defense_score > sc_glass.defense_score
+
+    # 2. Patch 1.0 auto-disables hardcoded 0.5 overlaps while keeping Spirit Minions active
+    arsonist = gd.find_gem("Skeletal Arsonist")
+    assert _compute_main_skill_count(twister, [], tree_version="0_5", strict_single_hit=False) == 5
+    assert _compute_main_skill_count(twister, [], tree_version="1_0", strict_single_hit=False) == 1
+    assert _compute_main_skill_count(twister, [], tree_version="0_5", strict_single_hit=True) == 1
+    assert _compute_main_skill_count(arsonist, [], estimated_spirit=260, tree_version="1_0", strict_single_hit=True) >= 4
+
+    # 3. Searchable Defense Profile override (CI/ES Deadeye Bow) + Structural Relative Rare Cost
+    ice_shot = gd.find_gem("Ice Shot")
+    g_es_bow = synthesize_gear_plan(gd, ice_shot, tier_name="endgame", char_level=95, economy=econ, defense_profile_override="es_hybrid")
+    assert g_es_bow.defense_profile == "es_hybrid"
+    assert any("Energy Shield" in it["raw"] for it in g_es_bow.items if it["slot"] == "Body Armour")
+
+    g_unarmed = synthesize_gear_plan(gd, gd.find_gem("Whirling Assault"), tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Martial Artist")
+    g_ritualist = synthesize_gear_plan(gd, twister, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Ritualist")
+    g_ssf = synthesize_gear_plan(gd, twister, tier_name="ssf", char_level=92, economy=econ, ascendancy_name="Ritualist")
+    assert g_unarmed.estimated_divines < g_ritualist.estimated_divines
+    assert g_ssf.estimated_divines == 0.0
+
+
+def test_importable_poe2_guide_and_unified_pob_xml(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+    from poe2_engine.leveling import save_leveling_report, solve_leveling_progression
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    cps = solve_leveling_progression(
+        game_data=gd,
+        economy=econ,
+        class_name="Mercenary",
+        ascendancy_name="Gemling Legionnaire",
+        target_skill_name="Twister",
+        tree_iterations=3,
+    )
+    assert len(cps) == 6
+    install_dir = tmp_path / "PoE2_BuildPlanner"
+    out_dir = save_leveling_report(
+        "Mercenary",
+        "Gemling Legionnaire",
+        "Twister",
+        cps,
+        out_dir=tmp_path,
+        tree_version=gd.tree_version,
+        install_to_poe2=True,
+        poe2_planner_dir=install_dir,
+    )
+
+    # 1. Verify all 6 annotated .build loadouts were created & installed cleanly
+    installed = sorted(install_dir.glob("*.build"))
+    assert len(installed) == 6
+    parsed_stage1 = json.loads(installed[0].read_text(encoding="utf-8"))
+    assert parsed_stage1["author"] == "PoE2 Build Engine"
+    assert "Stage 1/6" in parsed_stage1["description"]
+    assert parsed_stage1["passives"] and "additional_text" in parsed_stage1["passives"][0]
+    assert parsed_stage1["skills"] and "Uncut Tier" in parsed_stage1["skills"][0]["additional_text"]
+
+    # 2. Verify unified multi-stage PoB2 XML + share code bundles all 6 specs, skill sets, item sets, and notes
+    unified_xml_path = out_dir / "unified_leveling_guide.xml"
+    unified_code_path = out_dir / "unified_leveling_guide.pob.txt"
+    assert unified_xml_path.exists() and unified_code_path.exists()
+    root = ET.fromstring(unified_xml_path.read_text(encoding="utf-8"))
+    assert len(root.findall("./Tree/Spec")) == 6
+    assert len(root.findall("./Skills/SkillSet")) == 6
+    assert len(root.findall("./Items/ItemSet")) == 6
+    notes = root.findtext("Notes") or ""
+    assert "Stage 1" in notes and "Stage 6" in notes
+    # Verify roundtrip decode of unified share code
+    decoded = decode_pob_code(unified_code_path.read_text(encoding="utf-8").strip())
+    assert "<PathOfBuilding" in decoded and "Stage 6" in decoded
+
+
+def test_mcp_server_tools_and_setup_status(tmp_path: Path) -> None:
+    from poe2_engine.mcp_server import (
+        create_mcp_server,
+        poe2_best_builds,
+        poe2_discovery_status,
+        poe2_engine_status,
+        poe2_evaluate_pob,
+    )
+
+    # 1. Verify status helper & MCP server creation
+    st = poe2_engine_status()
+    assert st["pob2_ready"] is True
+    assert st["cache_ready"] is True
+    assert st["tree_version"]
+
+    server = create_mcp_server()
+    assert server is not None
+
+    # 2. Verify discovery status returns cleanly
+    ds = poe2_discovery_status()
+    assert ds["ok"] is True
+
+    # 3. Verify best builds MCP tool works on trained archive (if present)
+    res_best = poe2_best_builds(budgets="endgame", goals="all_rounder", top_n=3, unique_skills=True)
+    assert res_best["ok"] is True
+
+    # 4. Verify isolated stdio-safe PoB2 worker evaluates a real XML cleanly without corrupting stdout
+    xml_candidates = list((Path(st["project_root"]) / "data" / "output").rglob("*.xml"))
+    if xml_candidates:
+        ev = poe2_evaluate_pob(str(xml_candidates[0]))
+        assert ev["ok"] is True
+        assert ev["stats"]["effective_dps"] > 0
+
+
+
+
+

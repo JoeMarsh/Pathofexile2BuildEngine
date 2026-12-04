@@ -1,0 +1,377 @@
+"""Game data extraction & indexed graph/skill/item catalog backed by Headless PoB2."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import networkx as nx
+
+from poe2_engine.config import CACHE_DIR
+from poe2_engine.pob_runtime import PoBWorker
+
+
+# Approximate PoE2 character level when each Uncut Skill Gem Tier becomes available
+UNCUT_TIER_MIN_LEVEL: dict[int, int] = {
+    1: 1,
+    2: 3,
+    3: 6,
+    4: 10,
+    5: 14,
+    6: 18,
+    7: 22,
+    8: 26,
+    9: 31,
+    10: 36,
+    11: 41,
+    12: 46,
+    13: 52,
+    14: 58,
+    15: 64,
+    16: 68,
+    17: 72,
+    18: 78,
+    19: 84,
+    20: 90,
+}
+
+# Approximate PoE2 character level for Uncut Support Gem Tiers (I / II / III)
+SUPPORT_TIER_MIN_LEVEL: dict[int, int] = {
+    1: 1,
+    2: 26,
+    3: 52,
+}
+
+
+@dataclass
+class AscendancyInfo:
+    id: int
+    name: str
+    start_node_id: int | None
+
+
+@dataclass
+class ClassInfo:
+    id: int
+    name: str
+    start_node_id: int
+    base_str: int
+    base_dex: int
+    base_int: int
+    ascendancies: list[AscendancyInfo]
+
+
+@dataclass
+class GemInfo:
+    id: str
+    game_id: str
+    name: str
+    granted_effect_id: str
+    gem_type: str
+    tier: int
+    req_level: int
+    req_str: int
+    req_dex: int
+    req_int: int
+    natural_max_level: int
+    tags: list[str]
+    weapon_types: list[str]
+    cast_time: float
+    is_support: bool
+    is_spirit: bool
+    spirit_cost: int
+
+    @property
+    def unlock_level(self) -> int:
+        if self.is_support:
+            return SUPPORT_TIER_MIN_LEVEL.get(self.tier, 1)
+        return max(self.req_level, UNCUT_TIER_MIN_LEVEL.get(self.tier, 1))
+
+
+@dataclass
+class GameData:
+    tree_version: str
+    classes: dict[int, ClassInfo]
+    classes_by_name: dict[str, ClassInfo]
+    nodes: dict[int, dict[str, Any]]
+    main_graph: nx.Graph
+    ascendancy_graphs: dict[str, nx.Graph]
+    active_gems: list[GemInfo]
+    support_gems: list[GemInfo]
+    spirit_gems: list[GemInfo]
+    gems_by_name: dict[str, GemInfo]
+    bases: list[dict[str, Any]]
+    bases_by_type: dict[str, list[dict[str, Any]]]
+    uniques: list[dict[str, Any]]
+    uniques_by_name: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def find_class(self, name_or_id: str | int) -> ClassInfo:
+        if isinstance(name_or_id, int):
+            return self.classes[name_or_id]
+        key = name_or_id.strip().lower()
+        for cname, cls in self.classes_by_name.items():
+            if cname.lower() == key:
+                return cls
+        raise KeyError(f"Unknown class: {name_or_id}")
+
+    def find_ascendancy(self, cls: ClassInfo, name: str) -> AscendancyInfo:
+        key = name.strip().lower()
+        for asc in cls.ascendancies:
+            if asc.name.lower() == key:
+                return asc
+        raise KeyError(f"Unknown ascendancy '{name}' for class '{cls.name}'")
+
+    def find_gem(self, name: str) -> GemInfo:
+        if name in self.gems_by_name:
+            return self.gems_by_name[name]
+        key = name.strip().lower()
+        for gname, g in self.gems_by_name.items():
+            if gname.lower() == key:
+                return g
+        raise KeyError(f"Unknown gem: {name}")
+
+    def get_compatible_supports(
+        self,
+        active_gem: GemInfo,
+        max_level: int = 100,
+        limit: int = 40,
+    ) -> list[GemInfo]:
+        """Rank likely compatible support gems for an active skill by PoE2 0_5 tag & multiplier synergy."""
+        active_tags = set(active_gem.tags)
+        is_attack = "attack" in active_tags
+        is_spell = "spell" in active_tags
+        is_minion = "minion" in active_tags
+        is_dot = "chaos" in active_tags and "duration" in active_tags
+
+        # Triggered sub-skill supports that hijack PoB2 active skill readouts rather than scaling main skill directly
+        skip_substrings = (
+            "fiery death",
+            "mana flare",
+            "decaying hex",
+            "impending doom",
+            "corrupting cry",
+            "empowered sparks",
+            "living lightning",
+            "elemental discharge",
+            "cast on",
+            "blasphemy",
+            "spell echo",
+        )
+
+        scored: list[tuple[float, GemInfo]] = []
+        for sup in self.support_gems:
+            if sup.unlock_level > max_level:
+                continue
+            name_low = sup.name.lower()
+            if any(bad in name_low for bad in skip_substrings):
+                continue
+
+            sup_tags = set(sup.tags)
+            # Filter obvious incompatibilities
+            if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
+                continue
+            if is_spell and "attack" in sup_tags and "spell" not in sup_tags:
+                continue
+            if not is_minion and "minion" in sup_tags:
+                continue
+            if "melee" in sup_tags and "melee" not in active_tags:
+                continue
+            if "projectile" in sup_tags and "projectile" not in active_tags:
+                continue
+            if "area" in sup_tags and "area" not in active_tags and "nova" not in active_tags:
+                continue
+            if "channelling" in sup_tags and "channelling" not in active_tags:
+                continue
+            if "slam" in sup_tags and "slam" not in active_tags:
+                continue
+            if "grenade" in sup_tags and "grenade" not in active_tags:
+                continue
+
+            overlap = len(active_tags & sup_tags)
+            score = overlap * 1.8 + (1.2 if sup.tier >= 3 else (0.6 if sup.tier == 2 else 0.0))
+
+            # Strong PoE2 0_5 direct DPS / speed / penetration / crit multipliers
+            if is_attack:
+                for kw in (
+                    "rapid attacks",
+                    "elemental armament",
+                    "heft",
+                    "brutality",
+                    "close combat",
+                    "ambush",
+                    "supercritical",
+                    "pinpoint critical",
+                    "attunement",
+                    "penetration",
+                    "concentrated area",
+                    "deliberation",
+                    "fork",
+                    "chain",
+                ):
+                    if kw in name_low:
+                        score += 5.0
+            if is_spell:
+                for kw in (
+                    "rapid casting",
+                    "considered casting",
+                    "controlled destruction",
+                    "concentrated area",
+                    "arcane surge",
+                    "attunement",
+                    "penetration",
+                    "mastery",
+                    "supercritical",
+                    "pinpoint critical",
+                    "deliberation",
+                    "chain",
+                ):
+                    if kw in name_low:
+                        score += 5.0
+            if is_dot:
+                for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "efficacy"):
+                    if kw in name_low:
+                        score += 6.5
+            if is_minion:
+                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area"):
+                    if kw in name_low:
+                        score += 5.0
+
+            # Bonus when element matches active skill
+            for elem in ("lightning", "cold", "fire", "chaos"):
+                if elem in active_tags and elem in name_low:
+                    score += 3.5
+
+            scored.append((score, sup))
+
+        scored.sort(key=lambda x: (-x[0], -x[1].tier, x[1].name))
+        return [s for _, s in scored[:limit]]
+
+
+def extract_all_data(cache_dir: Path = CACHE_DIR, worker: PoBWorker | None = None) -> dict[str, Any]:
+    """Run PoB2 extraction into data/cache/*.json."""
+    own_worker = worker is None
+    w = worker or PoBWorker()
+    try:
+        return w.extract_game_data(cache_dir)
+    finally:
+        if own_worker:
+            w.close()
+
+
+def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> GameData:
+    """Load extracted PoB2 JSON caches and build networkx graphs & indexes."""
+    tree_path = cache_dir / "tree.json"
+    gems_path = cache_dir / "gems.json"
+    bases_path = cache_dir / "bases.json"
+    uniques_path = cache_dir / "uniques.json"
+
+    if not (tree_path.exists() and gems_path.exists() and bases_path.exists() and uniques_path.exists()):
+        if not auto_extract:
+            raise FileNotFoundError(
+                f"Missing extracted PoB2 caches in {cache_dir}. Run `poe2-engine extract` first."
+            )
+        extract_all_data(cache_dir)
+
+    tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
+    gems_raw = json.loads(gems_path.read_text(encoding="utf-8"))
+    bases_raw = json.loads(bases_path.read_text(encoding="utf-8"))
+    uniques_raw = json.loads(uniques_path.read_text(encoding="utf-8"))
+
+    classes: dict[int, ClassInfo] = {}
+    classes_by_name: dict[str, ClassInfo] = {}
+    for c in tree_raw["classes"]:
+        ascs = [
+            AscendancyInfo(id=int(a["id"]), name=str(a["name"]), start_node_id=a.get("startNodeId"))
+            for a in c.get("ascendancies", [])
+        ]
+        ci = ClassInfo(
+            id=int(c["id"]),
+            name=str(c["name"]),
+            start_node_id=int(c["startNodeId"]),
+            base_str=int(c.get("baseStr", 0)),
+            base_dex=int(c.get("baseDex", 0)),
+            base_int=int(c.get("baseInt", 0)),
+            ascendancies=ascs,
+        )
+        classes[ci.id] = ci
+        classes_by_name[ci.name] = ci
+
+    nodes: dict[int, dict[str, Any]] = {}
+    main_graph = nx.Graph()
+    ascendancy_graphs: dict[str, nx.Graph] = {}
+
+    for nid_str, node in tree_raw["nodes"].items():
+        nid = int(nid_str)
+        nodes[nid] = node
+        asc_name = node.get("ascendancyName")
+        if asc_name:
+            g = ascendancy_graphs.setdefault(asc_name, nx.Graph())
+            g.add_node(nid)
+        else:
+            main_graph.add_node(nid)
+
+    for nid, node in nodes.items():
+        asc_name = node.get("ascendancyName")
+        for lid in node.get("linked", []):
+            lid_int = int(lid)
+            other = nodes.get(lid_int)
+            if not other:
+                continue
+            other_asc = other.get("ascendancyName")
+            if asc_name and other_asc == asc_name:
+                ascendancy_graphs[asc_name].add_edge(nid, lid_int)
+            elif not asc_name and not other_asc:
+                main_graph.add_edge(nid, lid_int)
+
+    def _to_gem(raw: dict[str, Any]) -> GemInfo:
+        return GemInfo(
+            id=str(raw["id"]),
+            game_id=str(raw.get("gameId", raw["id"])),
+            name=str(raw["name"]),
+            granted_effect_id=str(raw.get("grantedEffectId", "")),
+            gem_type=str(raw.get("gemType", "")),
+            tier=int(raw.get("tier", 1)),
+            req_level=int(raw.get("reqLevel", 1)),
+            req_str=int(raw.get("reqStr", 0)),
+            req_dex=int(raw.get("reqDex", 0)),
+            req_int=int(raw.get("reqInt", 0)),
+            natural_max_level=int(raw.get("naturalMaxLevel", 20)),
+            tags=list(raw.get("tags", [])),
+            weapon_types=list(raw.get("weaponTypes", [])),
+            cast_time=float(raw.get("castTime", 0.0)),
+            is_support=bool(raw.get("isSupport", False)),
+            is_spirit=bool(raw.get("isSpirit", False)),
+            spirit_cost=int(raw.get("spiritCost", 0)),
+        )
+
+    active_gems = [_to_gem(g) for g in gems_raw["active"]]
+    support_gems = [_to_gem(g) for g in gems_raw["support"]]
+    spirit_gems = [g for g in active_gems if g.spirit_cost > 0]
+    gems_by_name = {g.name: g for g in (active_gems + support_gems)}
+
+    bases = bases_raw.get("bases", [])
+    bases_by_type: dict[str, list[dict[str, Any]]] = {}
+    for b in bases:
+        bases_by_type.setdefault(b.get("type", ""), []).append(b)
+
+    uniques = uniques_raw.get("uniques", [])
+    uniques_by_name = {u["name"]: u for u in uniques if u.get("name")}
+
+    return GameData(
+        tree_version=str(tree_raw.get("treeVersion", "0_5")),
+        classes=classes,
+        classes_by_name=classes_by_name,
+        nodes=nodes,
+        main_graph=main_graph,
+        ascendancy_graphs=ascendancy_graphs,
+        active_gems=active_gems,
+        support_gems=support_gems,
+        spirit_gems=spirit_gems,
+        gems_by_name=gems_by_name,
+        bases=bases,
+        bases_by_type=bases_by_type,
+        uniques=uniques,
+        uniques_by_name=uniques_by_name,
+    )

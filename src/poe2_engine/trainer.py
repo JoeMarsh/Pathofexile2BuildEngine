@@ -1,0 +1,1390 @@
+"""MAP-Elites Quality-Diversity Archive & Parallel UCB1 Self-Training Loop on the Boss/Map Simulator."""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import time
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
+from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
+from poe2_engine.economy import EconomySnapshot
+from poe2_engine.gear import GearPlan, synthesize_gear_plan
+from poe2_engine.optimizer import (
+    OptimizedBuild,
+    _build_spec_dict,
+    _compute_main_skill_count,
+    _pick_spirit_gems,
+    _pick_utility_skill_groups,
+    _solve_exact_minion_count,
+    enumerate_archetypes,
+    infer_earned_config,
+    optimize_support_gems,
+    save_optimization_outputs,
+)
+from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
+from poe2_engine.pob_xml import encode_pob_code
+from poe2_engine.scoring import score_evaluation
+from poe2_engine.sim import SimSuiteReport, simulate_build_suite
+from poe2_engine.tree_optimizer import (
+    _keywords_for_skill,
+    crossover_passive_trees,
+    optimize_passive_tree,
+    optimize_weapon_set_split,
+)
+from poe2_engine.uniques import _replace_slot_item, format_unique_for_pob, optimize_unique_synergies
+
+
+ARCHIVE_PATH = CACHE_DIR / "map_elites_archive.json"
+EXPERIENCE_PATH = CACHE_DIR / "sim_experience.jsonl"
+
+
+def archive_path_for_budget(budget_name: str, cache_dir: Path = CACHE_DIR) -> Path:
+    """Return a dedicated persistent MAP-Elites archive file per budget tier so tiers never overwrite each other."""
+    safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in budget_name.strip().lower())
+    return cache_dir / f"map_elites_{safe}.json"
+
+
+def load_all_tier_archives(cache_dir: Path = CACHE_DIR) -> dict[str, "MAPElitesArchive"]:
+    """Load all trained per-tier MAP-Elites archives present on disk."""
+    out: dict[str, MAPElitesArchive] = {}
+    for tier_name in BUDGET_TIERS:
+        p = archive_path_for_budget(tier_name, cache_dir)
+        if p.exists():
+            arch = MAPElitesArchive(path=p)
+            if arch.archetypes:
+                out[tier_name] = arch
+    return out
+
+# Process-local GameData cache inside ProcessPoolExecutor workers (avoids pickling 4000-node networkx graphs)
+_WORKER_GAME_DATA: GameData | None = None
+_WORKER_CACHE_DIR: str | None = None
+
+
+def _get_worker_game_data(cache_dir: str) -> GameData:
+    global _WORKER_GAME_DATA, _WORKER_CACHE_DIR
+    if _WORKER_GAME_DATA is None or _WORKER_CACHE_DIR != cache_dir:
+        _WORKER_GAME_DATA = load_game_data(Path(cache_dir), auto_extract=False)
+        _WORKER_CACHE_DIR = cache_dir
+    return _WORKER_GAME_DATA
+
+
+@dataclass
+class ArchiveEntry:
+    archetype_key: str        # "Deadeye::Lightning Arrow"
+    behavior_cell: str        # e.g. "boss_fast|map_fast|tank_high"
+    class_id: int
+    class_name: str
+    ascendancy_id: int
+    ascendancy_name: str
+    main_skill: str
+    supports: list[str]
+    spirit_gems: list[str]
+    main_nodes: list[int]
+    ascendancy_nodes: list[int]
+    attribute_choices: dict[str, int]
+    budget_tier: str
+    estimated_divines: float
+    pob_score: float
+    sim_combined: float
+    sim_bosser: float
+    sim_mapper: float
+    sim_tank: float
+    effective_dps: float
+    total_ehp: float
+    pinnacle_ttk: float
+    pinnacle_kill_rate: float
+    maps_per_hour: float
+    map_survival_rate: float
+    fitness: float            # Joint PoB feasibility + Boss/Map Simulator fitness
+    updated_at: float = field(default_factory=time.time)
+    equipped_uniques: list[dict[str, Any]] = field(default_factory=list)
+    weapon_set1_nodes: list[int] = field(default_factory=list)
+    weapon_set2_nodes: list[int] = field(default_factory=list)
+    mana_uptime: float = 1.0
+    deflect_chance: float = 0.0
+    keystones: list[str] = field(default_factory=list)
+    anoint_notable: str = ""
+    defense_profile: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return self.__dict__.copy()
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ArchiveEntry":
+        valid = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in d.items() if k in valid}
+        return cls(**filtered)
+
+
+def _behavior_cell(sim: SimSuiteReport) -> str:
+    """Discretize Boss Speed x Map Speed x Survivability into a 3D MAP-Elites grid cell."""
+    if sim.pinnacle_boss.kill_rate >= 0.8 and sim.pinnacle_boss.avg_ttk_seconds <= 35:
+        b_bin = "boss_fast"
+    elif sim.pinnacle_boss.kill_rate >= 0.4:
+        b_bin = "boss_mid"
+    else:
+        b_bin = "boss_slow"
+
+    if sim.t15_map.maps_per_hour >= 18:
+        m_bin = "map_fast"
+    elif sim.t15_map.maps_per_hour >= 10:
+        m_bin = "map_mid"
+    else:
+        m_bin = "map_slow"
+
+    if sim.tank_sim_score >= 85:
+        t_bin = "tank_high"
+    elif sim.tank_sim_score >= 55:
+        t_bin = "tank_mid"
+    else:
+        t_bin = "tank_glass"
+
+    return f"{b_bin}|{m_bin}|{t_bin}"
+
+
+class MAPElitesArchive:
+    """Persistent MAP-Elites grid + archetype elite tracker + UCB1 arm statistics."""
+
+    def __init__(self, path: Path = ARCHIVE_PATH) -> None:
+        self.path = path
+        self.cells: dict[str, ArchiveEntry] = {}         # behavior_cell -> best elite
+        self.archetypes: dict[str, ArchiveEntry] = {}    # "Asc::Skill" -> best elite
+        self.arm_pulls: dict[str, int] = {}
+        self.arm_reward_sum: dict[str, float] = {}
+        self.total_episodes: int = 0
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            self.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
+            self.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
+            self.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
+            self.arm_reward_sum = {k: float(v) for k, v in raw.get("arm_reward_sum", {}).items()}
+            self.total_episodes = int(raw.get("total_episodes", 0))
+        except Exception:
+            pass
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "total_episodes": self.total_episodes,
+            "arm_pulls": self.arm_pulls,
+            "arm_reward_sum": self.arm_reward_sum,
+            "cells": {k: v.to_dict() for k, v in self.cells.items()},
+            "archetypes": {k: v.to_dict() for k, v in self.archetypes.items()},
+        }
+        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def select_arm_ucb1(self, candidate_keys: list[str], exploration_c: float = 28.0) -> str:
+        """UCB1 multi-armed bandit selector balancing exploration and proven strong archetypes."""
+        return self.select_batch_ucb1(candidate_keys, batch_size=1, exploration_c=exploration_c)[0]
+
+    def select_batch_ucb1(
+        self,
+        candidate_keys: list[str],
+        batch_size: int,
+        exploration_c: float = 28.0,
+        rng: random.Random | None = None,
+    ) -> list[str]:
+        """Batched UCB1 with virtual in-flight pulls + Factorized Skill x Ascendancy priors for full-catalog search.
+
+        - For small/curated pools (<= 250 arms): sweeps all unvisited arms first, then classic UCB1.
+        - For unrestricted Day-0 full-skill pools (> 250 arms, e.g. 3,600+ Ascendancy x Skill pairs):
+          1) Guarantees broad coverage of every distinct skill in the patch (~65% of each wave until all skills seen),
+          2) Uses empirical Skill + Ascendancy priors to immediately cross-breed breakout skills with strong ascendancies,
+          3) Reserves 1 stochastic exploration slot per wave so off-meta sleepers can never be starved.
+        """
+        if not candidate_keys or batch_size <= 0:
+            return []
+        virtual_pulls = dict(self.arm_pulls)
+        virtual_total = max(1, self.total_episodes)
+        picked: list[str] = []
+        picked_set: set[str] = set()
+
+        if len(candidate_keys) <= 250:
+            for _ in range(batch_size):
+                avail = [k for k in candidate_keys if k not in picked_set] or candidate_keys
+                unvisited = [k for k in avail if virtual_pulls.get(k, 0) == 0]
+                if unvisited:
+                    chosen = unvisited[0]
+                else:
+                    best_key = avail[0]
+                    best_ucb = -1e9
+                    for k in avail:
+                        real_n = self.arm_pulls.get(k, 0)
+                        eff_n = virtual_pulls.get(k, 1)
+                        mean = (self.arm_reward_sum.get(k, 0.0) / real_n) if real_n > 0 else 45.0
+                        ucb = mean + exploration_c * math.sqrt(math.log(virtual_total + 1.0) / eff_n)
+                        if ucb > best_ucb:
+                            best_ucb = ucb
+                            best_key = k
+                    chosen = best_key
+                picked.append(chosen)
+                picked_set.add(chosen)
+                virtual_pulls[chosen] = virtual_pulls.get(chosen, 0) + 1
+                virtual_total += 1
+            return picked
+
+        # --- Large Unrestricted Catalog Mode: Factorized Skill x Ascendancy UCB1 ---
+        local_rng = rng or random.Random(virtual_total + len(candidate_keys))
+
+        def _split(key: str) -> tuple[str, str]:
+            if "::" in key:
+                a, s = key.split("::", 1)
+                return a, s
+            return "", key
+
+        skill_pulls: dict[str, int] = {}
+        skill_sum: dict[str, float] = {}
+        asc_pulls: dict[str, int] = {}
+        asc_sum: dict[str, float] = {}
+        total_pulls_real = 0
+        total_reward_real = 0.0
+        for k, n in self.arm_pulls.items():
+            if n <= 0:
+                continue
+            r = self.arm_reward_sum.get(k, 0.0)
+            a, s = _split(k)
+            skill_pulls[s] = skill_pulls.get(s, 0) + n
+            skill_sum[s] = skill_sum.get(s, 0.0) + r
+            asc_pulls[a] = asc_pulls.get(a, 0) + n
+            asc_sum[a] = asc_sum.get(a, 0.0) + r
+            total_pulls_real += n
+            total_reward_real += r
+
+        global_mean = (total_reward_real / total_pulls_real) if total_pulls_real > 0 else 45.0
+        virtual_skill_pulls = dict(skill_pulls)
+        distinct_skills = {_split(k)[1] for k in candidate_keys}
+
+        # Decide how many slots in this wave go to unseen-skill breadth sweep vs factorized UCB1 vs pure random
+        unseen_skill_count = sum(1 for s in distinct_skills if virtual_skill_pulls.get(s, 0) == 0)
+        if self.total_episodes < min(24, len(distinct_skills)):
+            sweep_quota = batch_size
+        elif unseen_skill_count > 0:
+            sweep_quota = max(1, int(round(batch_size * 0.65)))
+        else:
+            sweep_quota = 0
+        random_slot_idx = (batch_size - 1) if (batch_size >= 4 and sweep_quota < batch_size) else -1
+
+        for slot_i in range(batch_size):
+            chosen: str | None = None
+            avail = [k for k in candidate_keys if k not in picked_set] or candidate_keys
+
+            # 1. Breadth sweep: pick a candidate whose SKILL has never been tried yet
+            if slot_i < sweep_quota:
+                for k in avail:
+                    if virtual_pulls.get(k, 0) == 0 and virtual_skill_pulls.get(_split(k)[1], 0) == 0:
+                        chosen = k
+                        break
+
+            # 2. Pure stochastic exploration slot (prevents prior lock-in on hidden off-meta synergies)
+            if chosen is None and slot_i == random_slot_idx:
+                unvisited_pool = [k for k in avail if virtual_pulls.get(k, 0) == 0]
+                if unvisited_pool:
+                    chosen = local_rng.choice(unvisited_pool)
+
+            # 3. Factorized Empirical-Prior UCB1 across all distinct visited & unvisited (Ascendancy, Skill) pairs
+            if chosen is None:
+                best_key = avail[0]
+                best_ucb = -1e9
+                log_t = math.log(virtual_total + 1.0)
+                for k in avail:
+                    real_n = self.arm_pulls.get(k, 0)
+                    eff_n = virtual_pulls.get(k, 0)
+                    if real_n > 0:
+                        mean = self.arm_reward_sum.get(k, 0.0) / real_n
+                        ucb = mean + exploration_c * math.sqrt(log_t / max(1, eff_n))
+                    else:
+                        a, s = _split(k)
+                        s_mean = (skill_sum[s] / skill_pulls[s]) if skill_pulls.get(s, 0) > 0 else global_mean
+                        a_mean = (asc_sum[a] / asc_pulls[a]) if asc_pulls.get(a, 0) > 0 else global_mean
+                        prior = 0.65 * s_mean + 0.35 * a_mean
+                        ucb = prior + exploration_c * math.sqrt(log_t / (1 + eff_n))
+                    if ucb > best_ucb:
+                        best_ucb = ucb
+                        best_key = k
+                chosen = best_key
+
+            picked.append(chosen)
+            picked_set.add(chosen)
+            virtual_pulls[chosen] = virtual_pulls.get(chosen, 0) + 1
+            _, sk = _split(chosen)
+            virtual_skill_pulls[sk] = virtual_skill_pulls.get(sk, 0) + 1
+            virtual_total += 1
+
+        return picked
+
+    def record(self, entry: ArchiveEntry) -> tuple[bool, bool]:
+        """Update bandit stats, MAP-Elites behavior cell, and per-archetype elite."""
+        self.total_episodes += 1
+        k = entry.archetype_key
+        self.arm_pulls[k] = self.arm_pulls.get(k, 0) + 1
+        self.arm_reward_sum[k] = self.arm_reward_sum.get(k, 0.0) + entry.fitness
+
+        improved_cell = False
+        existing_cell = self.cells.get(entry.behavior_cell)
+        if existing_cell is None or entry.fitness > existing_cell.fitness:
+            self.cells[entry.behavior_cell] = entry
+            improved_cell = True
+
+        improved_arch = False
+        existing_arch = self.archetypes.get(k)
+        if existing_arch is None or entry.fitness > existing_arch.fitness:
+            self.archetypes[k] = entry
+            improved_arch = True
+
+        return improved_cell, improved_arch
+
+    def top_diverse_elites(self, top_n: int = 5, budget_tier: str | None = None) -> list[tuple[str, ArchiveEntry]]:
+        """Extract Top N genuinely distinct builds across the 5 headline playstyle niches."""
+        pool = list(self.archetypes.values())
+        if budget_tier:
+            filtered = [e for e in pool if e.budget_tier == budget_tier]
+            if filtered:
+                pool = filtered
+        if not pool:
+            return []
+
+        niches: list[tuple[str, Any]] = [
+            ("Top All-Rounder", lambda e: e.fitness),
+            ("Top Bosser", lambda e: e.sim_bosser + 0.35 * e.pob_score),
+            ("Top Mapper", lambda e: e.sim_mapper + 0.35 * e.pob_score),
+            ("Tankiest", lambda e: e.sim_tank + 0.30 * e.pob_score),
+            ("Best Value", lambda e: e.fitness / math.log2(2.0 + max(0.0, e.estimated_divines))),
+        ]
+
+        # Find the TRUE #1 winner for each category independently, merging badges when one build wins multiple!
+        badges_by_key: dict[str, list[str]] = {}
+        entry_by_key: dict[str, ArchiveEntry] = {}
+        winner_order: list[str] = []
+
+        for niche_name, key_fn in niches:
+            best_e = max(pool, key=key_fn)
+            k = best_e.archetype_key
+            if k not in badges_by_key:
+                badges_by_key[k] = []
+                entry_by_key[k] = best_e
+                winner_order.append(k)
+            badges_by_key[k].append(niche_name)
+
+        chosen: list[tuple[str, ArchiveEntry]] = []
+        used_keys: set[str] = set()
+        for k in winner_order:
+            if len(chosen) >= top_n:
+                break
+            chosen.append((", ".join(badges_by_key[k]), entry_by_key[k]))
+            used_keys.add(k)
+
+        if len(chosen) < top_n:
+            for e in sorted(pool, key=lambda x: x.fitness, reverse=True):
+                if len(chosen) >= top_n:
+                    break
+                if e.archetype_key not in used_keys:
+                    chosen.append(("Top Archetype", e))
+                    used_keys.add(e.archetype_key)
+
+        return chosen
+
+
+def _append_experience(entry: ArchiveEntry, sim_dict: dict[str, Any], path: Path = EXPERIENCE_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": entry.updated_at,
+        "archetype": entry.archetype_key,
+        "behavior_cell": entry.behavior_cell,
+        "budget_tier": entry.budget_tier,
+        "supports": entry.supports,
+        "spirit_gems": entry.spirit_gems,
+        "equipped_uniques": [u.get("name") for u in entry.equipped_uniques],
+        "weapon_set_split": [len(entry.weapon_set1_nodes), len(entry.weapon_set2_nodes)],
+        "passives_count": len(entry.main_nodes),
+        "pob_score": entry.pob_score,
+        "fitness": entry.fitness,
+        "sim": sim_dict,
+    }
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: list[dict[str, Any]]) -> GearPlan:
+    """Re-equip saved unique items onto a synthesized rare GearPlan for deterministic export."""
+    if not saved_uniques:
+        return gear
+    items = list(gear.items)
+    unique_jewel_raw = gear.unique_jewel_raw
+    applied: list[dict[str, Any]] = []
+    extra_div = 0.0
+    slot_savings = gear.estimated_divines * 0.12
+    for u in saved_uniques:
+        uname = str(u.get("name", ""))
+        slot = str(u.get("slot", ""))
+        meta = game_data.uniques_by_name.get(uname)
+        if not meta or not slot:
+            continue
+        pob_raw = format_unique_for_pob(str(meta.get("raw", "")))
+        if not pob_raw:
+            continue
+        if slot == "Unique Jewel":
+            unique_jewel_raw = pob_raw
+        else:
+            items = _replace_slot_item(items, slot, pob_raw)
+        applied.append(dict(u))
+        extra_div += float(u.get("divines", 0.0)) - slot_savings
+    return GearPlan(
+        items=items,
+        estimated_divines=round(max(0.0, gear.estimated_divines + extra_div), 2),
+        weapon_type=gear.weapon_type,
+        defense_profile=gear.defense_profile,
+        equipped_uniques=applied,
+        jewel_raw=gear.jewel_raw,
+        unique_jewel_raw=unique_jewel_raw,
+        anoint_notable=gear.anoint_notable,
+        character_runes=dict(gear.character_runes),
+    )
+
+
+def _execute_episode_core(
+    worker: PoBWorker,
+    game_data: GameData,
+    task: dict[str, Any],
+) -> dict[str, Any]:
+    """Run one complete MAP-Elites episode (supports + tree SA + uniques + weapon-set + Boss/Map sim)."""
+    ep_idx = int(task["ep_idx"])
+    arm_key = str(task["arm_key"])
+    class_id = int(task["class_id"])
+    asc_name = str(task["ascendancy_name"])
+    skill_name = str(task["main_skill"])
+    budget_name = str(task["budget_name"])
+    mode = str(task["mode"])
+    tree_iterations = int(task["tree_iterations"])
+    max_divines_override = task.get("max_divines_override")
+    enable_uniques = bool(task.get("enable_uniques", True))
+    enable_weapon_sets = bool(task.get("enable_weapon_sets", True))
+    enable_crossover = bool(task.get("enable_crossover", True))
+    strict_single_hit = bool(task.get("strict_single_hit", False))
+    seed = int(task["seed"])
+    parent_dict = task.get("parent")
+    donor_nodes = task.get("crossover_donor_nodes")
+
+    economy = EconomySnapshot.from_dict(task["economy"])
+    tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
+    eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, float(max_divines_override))
+    spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
+    max_passives = max(20, tier.character_level + 18)
+
+    cls = game_data.find_class(class_id)
+    asc = game_data.find_ascendancy(cls, asc_name)
+    gem = game_data.find_gem(skill_name)
+    rng = random.Random(seed)
+
+    # Searchable defense profile: allows discovering CI/ES Rangers, Evasion Witches, Armour Casters, etc.!
+    all_profiles = ("es_hybrid", "life_evasion", "life_armour")
+    def_override: str | None = None
+    if parent_dict and parent_dict.get("budget_tier") == budget_name:
+        saved_dp = str(parent_dict.get("defense_profile") or "")
+        if rng.random() < 0.35:
+            alts = [p for p in all_profiles if p != saved_dp] or list(all_profiles)
+            def_override = rng.choice(alts)
+        elif saved_dp in all_profiles:
+            def_override = saved_dp
+    elif mode == "from_zero" and rng.random() < 0.30:
+        def_override = rng.choice(all_profiles)
+
+    gear = synthesize_gear_plan(
+        game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
+        economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
+        defense_profile_override=def_override,
+    )
+    spirit_gems = _pick_spirit_gems(
+        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile
+    )
+    utility_groups = _pick_utility_skill_groups(
+        game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality
+    )
+    main_count = _compute_main_skill_count(
+        gem, spirit_gems, estimated_spirit=spirit_cap + 60,
+        ascendancy_name=asc.name, tree_version=game_data.tree_version,
+        strict_single_hit=strict_single_hit,
+    )
+    earned_cfg = infer_earned_config(HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups, main_count=main_count)
+
+    seed_nodes = (
+        list(parent_dict["main_nodes"])
+        if (parent_dict and parent_dict.get("budget_tier") == budget_name)
+        else None
+    )
+
+    # Connected Tree Crossover: splice best branches from parent elite + strong same-class donor elite!
+    if enable_crossover and seed_nodes and donor_nodes and rng.random() < 0.40:
+        g = game_data.main_graph
+        root = cls.start_node_id
+        kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile)
+        prot = {64601} if gear.weapon_type.lower() == "unarmed" else None
+        crossed = crossover_passive_trees(
+            g, root, seed_nodes, list(donor_nodes), max_passives, rng, kws, game_data.nodes, protected=prot
+        )
+        if len(crossed) >= 10:
+            seed_nodes = crossed
+
+    # 1. Support gem selection / mutation
+    if mode == "from_zero" and parent_dict is None:
+        pool = game_data.get_compatible_supports(gem, limit=30)
+        rng.shuffle(pool)
+        supports = []
+        used_families: set[str] = set()
+        for sup in pool:
+            family = sup.name.rstrip(" I")
+            if family in used_families:
+                continue
+            used_families.add(family)
+            supports.append(sup)
+            if len(supports) >= tier.support_slots:
+                break
+    elif parent_dict and parent_dict.get("supports"):
+        supports = [
+            game_data.gems_by_name[n]
+            for n in parent_dict["supports"]
+            if n in game_data.gems_by_name
+        ][: tier.support_slots]
+        if rng.random() < 0.35 or len(supports) < min(3, tier.support_slots):
+            supports, _ = optimize_support_gems(
+                worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+                seed_nodes or [], {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+                config=earned_cfg, utility_groups=utility_groups,
+            )
+    else:
+        supports, _ = optimize_support_gems(
+            worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+            [], {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+            config=earned_cfg, utility_groups=utility_groups,
+        )
+
+    base_spec = _build_spec_dict(
+        cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+        seed_nodes or [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
+        utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+    )
+    ev_seed = worker.evaluate_spec(base_spec)
+    earned_cfg = infer_earned_config(
+        HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+        eval_stats=ev_seed.stats if ev_seed.ok else None, main_count=main_count,
+    )
+    base_spec["config"] = earned_cfg
+    worker.evaluate_spec(base_spec)
+
+    # In from_zero mode with no parent, start from a shallow random walk before SA mutates it
+    if mode == "from_zero" and seed_nodes is None:
+        g = game_data.main_graph
+        root = cls.start_node_id
+        walk = [root]
+        walk_set = {root}
+        while len(walk) - 1 < min(35, max_passives):
+            frontier = [nb for u in walk for nb in g.neighbors(u) if nb not in walk_set]
+            if not frontier:
+                break
+            nxt = rng.choice(frontier)
+            walk.append(nxt)
+            walk_set.add(nxt)
+        seed_nodes = [n for n in walk if n != root]
+
+    # 2. Mutate/optimize passive tree + keystones using fast PoB2 evaluation
+    tree_sol = optimize_passive_tree(
+        worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+        tier, gear.estimated_divines,
+        max_passives=max_passives,
+        ascendancy_points=tier.ascendancy_points,
+        iterations=tree_iterations,
+        seed_nodes=seed_nodes,
+        rng_seed=rng.randint(1, 999_999),
+    )
+
+    # Refresh earned config with tree-level Crit/Rage/Wither/ArmourBreak flags
+    earned_cfg = infer_earned_config(
+        HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+        eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None, main_count=main_count,
+    )
+
+    # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion army count!)
+    if "minion" in gem.tags and gem.spirit_cost > 0 and tree_sol.evaluation.ok:
+        probe_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=1,
+        )
+        main_count = _solve_exact_minion_count(worker, probe_spec)
+        earned_cfg = infer_earned_config(
+            HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+            eval_stats=tree_sol.evaluation.stats, main_count=main_count,
+        )
+        probe_spec["skills"][0]["gems"][0]["count"] = main_count
+        probe_spec["config"] = earned_cfg
+        ev_min = worker.evaluate_spec(probe_spec)
+        if ev_min.ok:
+            tree_sol.evaluation = ev_min
+            tree_sol.score = score_evaluation(ev_min, tier, gem, gear.estimated_divines)
+    while tree_sol.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 1:
+        spirit_gems.pop()
+        loaded_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+        )
+        ev_fix = worker.evaluate_spec(loaded_spec)
+        sc_fix = score_evaluation(ev_fix, tier, gem, gear.estimated_divines)
+        tree_sol.evaluation = ev_fix
+        tree_sol.score = sc_fix
+
+    # 4. Budget-bounded Unique Item & Unique Jewel Synergy Search (strictly skipped on SSF!)
+    if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+        gear, ev_u, sc_u = optimize_unique_synergies(
+            worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices, tier,
+            tree_sol.evaluation, tree_sol.score, _build_spec_dict,
+            max_divines_override=eff_max_div, candidate_limit=6,
+            config=earned_cfg, utility_groups=utility_groups,
+        )
+        tree_sol.evaluation = ev_u
+        tree_sol.score = sc_u
+
+    # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear)
+    if enable_weapon_sets and tier.weapon_set_points >= 4:
+        loaded_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+        )
+        ev_reload = worker.evaluate_spec(loaded_spec)
+        if ev_reload.ok:
+            tree_sol.evaluation = ev_reload
+            tree_sol.score = score_evaluation(ev_reload, tier, gem, gear.estimated_divines)
+        tree_sol = optimize_weapon_set_split(
+            worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+            tier, gear.estimated_divines, tree_sol,
+            ws_points=tier.weapon_set_points, map_iterations=5, rng_seed=rng.randint(1, 999_999),
+        )
+
+    # 6. Run Pinnacle Boss (Weapon Set 1) + Juiced T15 Waystone Map (Weapon Set 2 -> Set 1 Boss) Combat Sims
+    sim_rep = simulate_build_suite(
+        tree_sol.evaluation,
+        main_gem=gem,
+        boss_runs=10,
+        map_runs=6,
+        seed=1000 + ep_idx,
+        map_evaluation=tree_sol.ws2_evaluation,
+    )
+
+    joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
+    cell = _behavior_cell(sim_rep)
+    st = tree_sol.evaluation.stats
+    ks_names = [
+        str(game_data.nodes[nid]["name"])
+        for nid in tree_sol.main_nodes
+        if game_data.nodes.get(nid, {}).get("isKeystone")
+    ]
+
+    entry = ArchiveEntry(
+        archetype_key=arm_key,
+        behavior_cell=cell,
+        class_id=cls.id,
+        class_name=cls.name,
+        ascendancy_id=asc.id,
+        ascendancy_name=asc.name,
+        main_skill=gem.name,
+        supports=[g.name for g in supports],
+        spirit_gems=[g.name for g in spirit_gems],
+        main_nodes=tree_sol.main_nodes,
+        ascendancy_nodes=tree_sol.ascendancy_nodes,
+        attribute_choices=tree_sol.attribute_choices,
+        budget_tier=budget_name,
+        estimated_divines=gear.estimated_divines,
+        pob_score=tree_sol.score.overall,
+        sim_combined=sim_rep.combined_sim_score,
+        sim_bosser=sim_rep.bosser_sim_score,
+        sim_mapper=sim_rep.mapper_sim_score,
+        sim_tank=sim_rep.tank_sim_score,
+        effective_dps=st.effective_dps,
+        total_ehp=st.total_ehp,
+        pinnacle_ttk=sim_rep.pinnacle_boss.avg_ttk_seconds,
+        pinnacle_kill_rate=sim_rep.pinnacle_boss.kill_rate,
+        maps_per_hour=sim_rep.t15_map.maps_per_hour,
+        map_survival_rate=sim_rep.t15_map.survival_rate,
+        fitness=joint_fitness,
+        equipped_uniques=list(gear.equipped_uniques),
+        weapon_set1_nodes=list(tree_sol.weapon_set1_nodes),
+        weapon_set2_nodes=list(tree_sol.weapon_set2_nodes),
+        mana_uptime=sim_rep.pinnacle_boss.mana_uptime,
+        deflect_chance=st.deflect_chance,
+        keystones=ks_names,
+        anoint_notable=gear.anoint_notable,
+        defense_profile=gear.defense_profile,
+    )
+
+    return {
+        "entry": entry.to_dict(),
+        "sim": sim_rep.to_dict(),
+        "label": f"[{mode}] {cls.name}/{asc.name} — {gem.name}",
+    }
+
+
+def _parallel_episode_entrypoint(task: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable entrypoint executed inside each warm ProcessPoolExecutor worker."""
+    worker = _get_process_worker()
+    gd = _get_worker_game_data(str(task["cache_dir"]))
+    return _execute_episode_core(worker, gd, task)
+
+
+@dataclass
+class TrainingSummary:
+    episodes_run: int
+    total_archive_episodes: int
+    cells_filled: int
+    archetypes_explored: int
+    top_elites: list[tuple[str, ArchiveEntry]]
+    export_dir: Path | None = None
+    elapsed_seconds: float = 0.0
+    workers_used: int = 1
+
+
+def train_on_simulator(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    episodes: int = 20,
+    budget_name: str = "league_start",
+    top_n: int = 5,
+    tree_iterations: int = 18,
+    mode: str = "seeded",  # "seeded" or "from_zero"
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    all_skills: bool = False,
+    reset_archive: bool = False,
+    workers: int = 1,
+    max_divines_override: float | None = None,
+    enable_uniques: bool = True,
+    enable_weapon_sets: bool = True,
+    enable_crossover: bool = True,
+    strict_single_hit: bool = False,
+    cache_dir: Path = CACHE_DIR,
+    archive_path: Path | None = None,
+    experience_path: Path = EXPERIENCE_PATH,
+    out_dir: Path = OUTPUT_DIR,
+    progress_cb: Any = None,
+) -> TrainingSummary:
+    """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
+    t0 = time.perf_counter()
+    tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
+    eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
+    resolved_archive = archive_path if archive_path is not None else archive_path_for_budget(budget_name, cache_dir)
+    if reset_archive and resolved_archive.exists():
+        resolved_archive.unlink()
+
+    archive = MAPElitesArchive(path=resolved_archive)
+    archetypes = enumerate_archetypes(
+        game_data,
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+    )
+    arch_map: dict[str, tuple[ClassInfo, AscendancyInfo, GemInfo]] = {
+        f"{asc.name}::{gem.name}": (cls, asc, gem) for cls, asc, gem in archetypes
+    }
+
+    rng = random.Random(int(time.time()) % 100_000)
+
+    if all_skills and len(archetypes) > 250:
+        # Skill-Stratified Diagonal Interleaving:
+        # Pass 1 covers EVERY distinct skill in the patch across evenly rotated ascendancies (zero alphabetical bias!)
+        by_skill: dict[str, list[str]] = {}
+        for cls, asc, gem in archetypes:
+            by_skill.setdefault(gem.name, []).append(f"{asc.name}::{gem.name}")
+        skill_order = list(by_skill.keys())
+        # Deterministic shuffle seeded on skill count so Day-0 sweeps sample all weapon/spell types immediately
+        random.Random(len(skill_order) * 31 + 7).shuffle(skill_order)
+        candidate_keys: list[str] = []
+        max_ascs = max((len(v) for v in by_skill.values()), default=0)
+        for pass_idx in range(max_ascs):
+            for s_idx, sk in enumerate(skill_order):
+                lst = by_skill[sk]
+                if pass_idx < len(lst):
+                    rot = (s_idx + pass_idx) % len(lst)
+                    candidate_keys.append(lst[rot])
+        # Deduplicate while preserving order
+        candidate_keys = list(dict.fromkeys(candidate_keys))
+    else:
+        # Interleave candidate arms round-robin across all classes & ascendancies so early waves explore every class!
+        by_class: dict[str, list[str]] = {}
+        for cls, asc, gem in archetypes:
+            by_class.setdefault(cls.name, []).append(f"{asc.name}::{gem.name}")
+        candidate_keys = []
+        idx = 0
+        while True:
+            added = False
+            for cname in sorted(by_class.keys()):
+                lst = by_class[cname]
+                if idx < len(lst):
+                    candidate_keys.append(lst[idx])
+                    added = True
+            if not added:
+                break
+            idx += 1
+
+    econ_dict = economy.to_dict()
+    eff_workers = max(1, min(int(workers), max(1, episodes)))
+    completed = 0
+
+    def _pick_crossover_donor(class_id: int, exclude_key: str) -> list[int] | None:
+        if not enable_crossover:
+            return None
+        donors = [
+            e
+            for e in archive.archetypes.values()
+            if e.class_id == class_id
+            and e.budget_tier == budget_name
+            and e.archetype_key != exclude_key
+            and len(e.main_nodes) >= 15
+        ]
+        if not donors:
+            return None
+        donors.sort(key=lambda e: e.fitness, reverse=True)
+        chosen_donor = rng.choice(donors[: min(5, len(donors))])
+        return list(chosen_donor.main_nodes)
+
+    def _make_task(ep_num: int, arm_key: str) -> dict[str, Any]:
+        cls, asc, gem = arch_map[arm_key]
+        parent = archive.archetypes.get(arm_key)
+        return {
+            "ep_idx": ep_num,
+            "arm_key": arm_key,
+            "class_id": cls.id,
+            "ascendancy_name": asc.name,
+            "main_skill": gem.name,
+            "budget_name": budget_name,
+            "mode": mode,
+            "tree_iterations": tree_iterations,
+            "max_divines_override": max_divines_override,
+            "enable_uniques": enable_uniques,
+            "enable_weapon_sets": enable_weapon_sets,
+            "enable_crossover": enable_crossover,
+            "strict_single_hit": strict_single_hit,
+            "seed": rng.randint(1, 9_999_999),
+            "economy": econ_dict,
+            "cache_dir": str(cache_dir),
+            "parent": parent.to_dict() if parent is not None else None,
+            "crossover_donor_nodes": _pick_crossover_donor(cls.id, arm_key),
+        }
+
+    if eff_workers <= 1:
+        worker = PoBWorker()
+        try:
+            for ep in range(episodes):
+                arm_key = archive.select_arm_ucb1(candidate_keys)
+                cls, asc, gem = arch_map[arm_key]
+                if progress_cb:
+                    progress_cb(ep + 1, episodes, f"[{mode}] {cls.name}/{asc.name} — {gem.name}")
+                res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key))
+                entry = ArchiveEntry.from_dict(res["entry"])
+                archive.record(entry)
+                _append_experience(entry, res["sim"], path=experience_path)
+            archive.save()
+            top_elites = archive.top_diverse_elites(top_n=top_n, budget_tier=budget_name)
+            export_dir = _export_elites(
+                worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
+                strict_single_hit=strict_single_hit,
+            )
+        finally:
+            worker.close()
+    else:
+        # Parallel wave-batched UCB1 execution across warm PoBWorkerPool processes!
+        with PoBWorkerPool(max_workers=eff_workers) as pool:
+            ep_cursor = 0
+            while ep_cursor < episodes:
+                wave_n = min(eff_workers, episodes - ep_cursor)
+                wave_arms = archive.select_batch_ucb1(candidate_keys, batch_size=wave_n, rng=rng)
+                tasks = [_make_task(ep_cursor + j, arm_k) for j, arm_k in enumerate(wave_arms)]
+                ep_cursor += wave_n
+
+                for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
+                    completed += 1
+                    entry = ArchiveEntry.from_dict(res["entry"])
+                    archive.record(entry)
+                    _append_experience(entry, res["sim"], path=experience_path)
+                    if progress_cb:
+                        progress_cb(completed, episodes, f"[{eff_workers}x] {res['label']}")
+
+        archive.save()
+        top_elites = archive.top_diverse_elites(top_n=top_n, budget_tier=budget_name)
+
+        # Final export pass using a single warm PoBWorker (fast: only top_n builds)
+        export_worker = PoBWorker()
+        try:
+            export_dir = _export_elites(
+                export_worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
+                strict_single_hit=strict_single_hit,
+            )
+        finally:
+            export_worker.close()
+
+    return TrainingSummary(
+        episodes_run=episodes,
+        total_archive_episodes=archive.total_episodes,
+        cells_filled=len(archive.cells),
+        archetypes_explored=len(archive.archetypes),
+        top_elites=top_elites,
+        export_dir=export_dir,
+        elapsed_seconds=round(time.perf_counter() - t0, 2),
+        workers_used=eff_workers,
+    )
+
+
+def _export_elites(
+    worker: PoBWorker,
+    game_data: GameData,
+    economy: EconomySnapshot,
+    tier: Any,
+    budget_name: str,
+    eff_max_div: float,
+    top_elites: list[tuple[str, ArchiveEntry]],
+    out_dir: Path,
+    strict_single_hit: bool = False,
+) -> Path | None:
+    if not top_elites:
+        return None
+    winners: list[OptimizedBuild] = []
+    for idx, (niche_name, e) in enumerate(top_elites):
+        cls = game_data.find_class(e.class_id)
+        asc = game_data.find_ascendancy(cls, e.ascendancy_name)
+        gem = game_data.find_gem(e.main_skill)
+        sup_gems = [game_data.gems_by_name[n] for n in e.supports if n in game_data.gems_by_name]
+        sp_gems = [game_data.gems_by_name[n] for n in e.spirit_gems if n in game_data.gems_by_name]
+        base_gear = synthesize_gear_plan(
+            game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
+            economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
+            defense_profile_override=e.defense_profile or None,
+        )
+        gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
+
+        ws_map: dict[str, int] = {}
+        for nid in e.weapon_set1_nodes:
+            ws_map[str(nid)] = 1
+        for nid in e.weapon_set2_nodes:
+            ws_map[str(nid)] = 2
+        all_nodes: list[int] = []
+        seen: set[int] = set()
+        for nid in (*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes):
+            if nid not in seen:
+                seen.add(nid)
+                all_nodes.append(nid)
+
+        title = f"#{idx + 1} {niche_name} - {asc.name} {gem.name}"
+        utility_groups = _pick_utility_skill_groups(
+            game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality
+        )
+        main_count = _compute_main_skill_count(
+            gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
+            tree_version=game_data.tree_version, strict_single_hit=strict_single_hit,
+        )
+        earned_cfg = infer_earned_config(HONEST_BOSS_CONFIG, gem, sp_gems, utility_groups, main_count=main_count)
+        spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, sup_gems, sp_gems, gear,
+            all_nodes, e.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            include_exports=True, export_name=title,
+            weapon_sets=ws_map or None,
+            active_weapon_set=1,
+            utility_groups=utility_groups,
+            game_data=game_data,
+            main_count=main_count,
+        )
+        ev = worker.evaluate_spec(spec)
+        ws2_ev = None
+        if ws_map:
+            ws2_ev = worker.evaluate_tree_fast(
+                cls.id, asc.id, all_nodes, e.attribute_choices,
+                weapon_sets=ws_map, active_weapon_set=2,
+            )
+        sc = score_evaluation(ev, tier, gem, gear.estimated_divines)
+        winners.append(
+            OptimizedBuild(
+                rank=idx + 1,
+                niche=niche_name,
+                class_info=cls,
+                ascendancy=asc,
+                main_gem=gem,
+                support_gems=sup_gems,
+                spirit_gems=sp_gems,
+                gear_plan=gear,
+                main_nodes=e.main_nodes,
+                ascendancy_nodes=e.ascendancy_nodes,
+                attribute_choices=e.attribute_choices,
+                evaluation=ev,
+                score=sc,
+                spec=spec,
+                pob_code=encode_pob_code(ev.pob_xml) if ev.pob_xml else "",
+                weapon_set1_nodes=list(e.weapon_set1_nodes),
+                weapon_set2_nodes=list(e.weapon_set2_nodes),
+                ws2_evaluation=ws2_ev,
+                utility_skills=[g["label"] for g in utility_groups],
+                keystones=list(e.keystones),
+            )
+        )
+    return save_optimization_outputs(winners, f"trained_{budget_name}", out_dir=out_dir)
+
+
+# --- Multi-Category & Cross-Tier Best-Build Query Engine ---
+
+BUDGET_ALIASES: dict[str, str] = {
+    "ssf": "ssf",
+    "solo_self_found": "ssf",
+    "super_budget": "super_budget",
+    "ultra_budget": "super_budget",
+    "day1": "super_budget",
+    "cheap": "super_budget",
+    "league_start": "league_start",
+    "leaguestart": "league_start",
+    "starter": "league_start",
+    "budget": "league_start",
+    "mid_game": "mid_game",
+    "mid": "mid_game",
+    "mid_budget": "mid_game",
+    "medium": "mid_game",
+    "endgame": "endgame",
+    "high_budget": "endgame",
+    "high": "endgame",
+    "late_game": "endgame",
+    "mirror": "endgame",
+}
+
+GOAL_ALIASES: dict[str, str] = {
+    "bossing": "bossing",
+    "boss": "bossing",
+    "bosser": "bossing",
+    "pinnacle": "bossing",
+    "mapping": "mapping",
+    "map": "mapping",
+    "mapper": "mapping",
+    "clear": "mapping",
+    "speed": "mapping",
+    "tank": "tank",
+    "tanky": "tank",
+    "defense": "tank",
+    "hc": "tank",
+    "hardcore": "tank",
+    "survival": "tank",
+    "value": "value",
+    "efficiency": "value",
+    "cost": "value",
+    "dps": "dps",
+    "damage": "dps",
+    "all_rounder": "all_rounder",
+    "overall": "all_rounder",
+    "balanced": "all_rounder",
+}
+
+
+def resolve_budget_list(raw_budgets: list[str] | str) -> list[str]:
+    tokens = [t.strip().lower() for t in (raw_budgets.split(",") if isinstance(raw_budgets, str) else raw_budgets) if t.strip()]
+    if not tokens or "all" in tokens:
+        return list(BUDGET_TIERS.keys())
+    out: list[str] = []
+    for tok in tokens:
+        mapped = BUDGET_ALIASES.get(tok)
+        if not mapped:
+            raise ValueError(f"Unknown budget category '{tok}'. Valid: {', '.join(BUDGET_TIERS)} (or aliases like high_budget, mid_budget, starter, day1, all)")
+        if mapped not in out:
+            out.append(mapped)
+    return out
+
+
+def resolve_goal_list(raw_goals: list[str] | str) -> list[str]:
+    tokens = [t.strip().lower() for t in (raw_goals.split(",") if isinstance(raw_goals, str) else raw_goals) if t.strip()]
+    if not tokens or "all" in tokens:
+        return ["bossing", "mapping", "tank", "value"]
+    out: list[str] = []
+    for tok in tokens:
+        mapped = GOAL_ALIASES.get(tok)
+        if not mapped:
+            raise ValueError(f"Unknown playstyle goal '{tok}'. Valid: bossing, mapping, tank, value, dps, all_rounder, all")
+        if mapped not in out:
+            out.append(mapped)
+    return out
+
+
+def _score_entry_for_goal(entry: ArchiveEntry, goal: str) -> float:
+    if goal == "bossing":
+        return entry.sim_bosser + 0.35 * entry.pob_score
+    if goal == "mapping":
+        return entry.sim_mapper + 0.35 * entry.pob_score
+    if goal == "tank":
+        return entry.sim_tank + 0.30 * entry.pob_score
+    if goal == "value":
+        return entry.fitness / math.log2(2.0 + max(0.0, entry.estimated_divines))
+    if goal == "dps":
+        return 30.0 * math.log10(1.0 + max(0.0, entry.effective_dps) / 2000.0) + 0.35 * entry.fitness
+    return entry.fitness
+
+
+def _blend_scores(scores: list[float]) -> float:
+    """Balanced multi-objective aggregation (rewards both high average AND strong weakest link)."""
+    if not scores:
+        return 0.0
+    if len(scores) == 1:
+        return scores[0]
+    mean_v = sum(scores) / len(scores)
+    min_v = min(scores)
+    return 0.55 * mean_v + 0.45 * min_v
+
+
+@dataclass
+class MultiCategoryMatch:
+    rank: int
+    archetype_key: str
+    class_name: str
+    ascendancy_name: str
+    main_skill: str
+    combined_score: float
+    budgets_matched: list[str]
+    goals_evaluated: list[str]
+    per_tier_scores: dict[str, float]
+    per_goal_scores: dict[str, float]
+    entries_by_tier: dict[str, ArchiveEntry]
+    primary_entry: ArchiveEntry
+
+
+def query_multi_category_elites(
+    budgets: list[str] | str = "all",
+    goals: list[str] | str = "all_rounder",
+    top_n: int = 5,
+    match_mode: str = "all",  # "all" (cross-tier scaling: must excel in ALL selected budgets) or "any" (best from union)
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    diverse: bool = True,
+    unique_skills: bool = False,
+    cache_dir: Path = CACHE_DIR,
+) -> list[MultiCategoryMatch]:
+    """Find the best builds combining ANY set of budget tiers and playstyle goals across trained archives.
+
+    Examples:
+      - `budgets="league_start,endgame", goals="mapping,bossing", match_mode="all"`:
+        Finds archetypes that are BOTH strong League Starters AND scale into top Endgame Mappers+Bossers!
+      - `budgets="ssf,super_budget", goals="bossing,tank", match_mode="any"`:
+        Finds the tankiest budget/SSF bossers across either tier!
+    """
+    budget_list = resolve_budget_list(budgets)
+    goal_list = resolve_goal_list(goals)
+    archives = load_all_tier_archives(cache_dir=cache_dir)
+    available_budgets = [b for b in budget_list if b in archives]
+    if not available_budgets:
+        return []
+
+    def _passes_filters(e: ArchiveEntry) -> bool:
+        if class_filter and e.class_name.lower() != class_filter.strip().lower():
+            return False
+        if ascendancy_filter and e.ascendancy_name.lower() != ascendancy_filter.strip().lower():
+            return False
+        if skill_filter and e.main_skill.lower() != skill_filter.strip().lower():
+            return False
+        return True
+
+    raw_matches: list[MultiCategoryMatch] = []
+
+    if match_mode == "any" or len(available_budgets) == 1:
+        # Union mode: rank individual tier builds by their balanced multi-goal score
+        for bname in available_budgets:
+            arch = archives[bname]
+            for e in arch.archetypes.values():
+                if not _passes_filters(e):
+                    continue
+                g_scores = {g: round(_score_entry_for_goal(e, g), 2) for g in goal_list}
+                combo = round(_blend_scores(list(g_scores.values())), 2)
+                raw_matches.append(
+                    MultiCategoryMatch(
+                        rank=0,
+                        archetype_key=e.archetype_key,
+                        class_name=e.class_name,
+                        ascendancy_name=e.ascendancy_name,
+                        main_skill=e.main_skill,
+                        combined_score=combo,
+                        budgets_matched=[bname],
+                        goals_evaluated=list(goal_list),
+                        per_tier_scores={bname: combo},
+                        per_goal_scores=g_scores,
+                        entries_by_tier={bname: e},
+                        primary_entry=e,
+                    )
+                )
+    else:
+        # Cross-tier mode ("all"): archetype must appear across ALL available selected budget tiers
+        key_sets = [set(archives[b].archetypes.keys()) for b in available_budgets]
+        common_keys = set.intersection(*key_sets) if key_sets else set()
+        for akey in common_keys:
+            entries = {b: archives[b].archetypes[akey] for b in available_budgets}
+            sample = entries[available_budgets[-1]]
+            if not _passes_filters(sample):
+                continue
+            per_tier: dict[str, float] = {}
+            per_goal_acc: dict[str, list[float]] = {g: [] for g in goal_list}
+            for bname, ent in entries.items():
+                tier_goal_vals: list[float] = []
+                for g in goal_list:
+                    gv = _score_entry_for_goal(ent, g)
+                    tier_goal_vals.append(gv)
+                    per_goal_acc[g].append(gv)
+                per_tier[bname] = round(_blend_scores(tier_goal_vals), 2)
+
+            combo = round(_blend_scores(list(per_tier.values())), 2)
+            per_goal_avg = {g: round(sum(vs) / len(vs), 2) for g, vs in per_goal_acc.items()}
+            raw_matches.append(
+                MultiCategoryMatch(
+                    rank=0,
+                    archetype_key=akey,
+                    class_name=sample.class_name,
+                    ascendancy_name=sample.ascendancy_name,
+                    main_skill=sample.main_skill,
+                    combined_score=combo,
+                    budgets_matched=list(available_budgets),
+                    goals_evaluated=list(goal_list),
+                    per_tier_scores=per_tier,
+                    per_goal_scores=per_goal_avg,
+                    entries_by_tier=entries,
+                    primary_entry=sample,
+                )
+            )
+
+    raw_matches.sort(key=lambda m: (m.combined_score, m.primary_entry.effective_dps), reverse=True)
+
+    if not diverse:
+        chosen = raw_matches[:top_n]
+    else:
+        chosen: list[MultiCategoryMatch] = []
+        used_keys: set[tuple[str, str]] = set()
+        used_skills: set[str] = set()
+        # Deduplicate exact (Ascendancy::Skill, budget) pairs — or optionally 1 best build per distinct skill!
+        for m in raw_matches:
+            if len(chosen) >= top_n:
+                break
+            if unique_skills and m.main_skill in used_skills:
+                continue
+            k = (m.archetype_key, ",".join(m.budgets_matched))
+            if k not in used_keys:
+                chosen.append(m)
+                used_keys.add(k)
+                used_skills.add(m.main_skill)
+
+    for idx, m in enumerate(chosen):
+        m.rank = idx + 1
+    return chosen
+
+
+def save_multi_category_report(
+    matches: list[MultiCategoryMatch],
+    budgets_label: str,
+    goals_label: str,
+    game_data: GameData | None = None,
+    economy: EconomySnapshot | None = None,
+    export_pob: bool = False,
+    out_dir: Path = OUTPUT_DIR,
+) -> Path:
+    """Save a cross-tier / multi-category comparison report (and optionally full PoB2 XML/Share Codes per tier)."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    safe_b = budgets_label.replace(",", "_").replace(" ", "")
+    safe_g = goals_label.replace(",", "_").replace(" ", "")
+    run_dir = out_dir / f"best_{safe_b}__{safe_g}_{stamp}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    md_lines = [
+        f"# PoE2 Multi-Category Best Builds ({budgets_label} | Goals: {goals_label})",
+        "",
+        "| Rank | Class / Ascendancy | Main Skill | Tiers Matched | Combined Score | Tier Breakdown (DPS / Maps/hr / Score) |",
+        "|---:|---|---|---|---:|---|",
+    ]
+    summary_json: list[dict[str, Any]] = []
+
+    worker = PoBWorker() if (export_pob and game_data is not None and economy is not None) else None
+    try:
+        for m in matches:
+            tier_parts: list[str] = []
+            tier_exports: dict[str, dict[str, str]] = {}
+            for bname, e in m.entries_by_tier.items():
+                tier_parts.append(
+                    f"**{bname}**: {e.effective_dps:,.0f} DPS, {e.maps_per_hour:.1f} m/hr, "
+                    f"Mana {e.mana_uptime*100:.0f}% (sc {m.per_tier_scores.get(bname, 0.0):.1f})"
+                )
+                if worker is not None and game_data is not None and economy is not None:
+                    tier_cfg = BUDGET_TIERS[bname]
+                    cls = game_data.find_class(e.class_id)
+                    asc = game_data.find_ascendancy(cls, e.ascendancy_name)
+                    gem = game_data.find_gem(e.main_skill)
+                    sup_gems = [game_data.gems_by_name[n] for n in e.supports if n in game_data.gems_by_name]
+                    sp_gems = [game_data.gems_by_name[n] for n in e.spirit_gems if n in game_data.gems_by_name]
+                    base_gear = synthesize_gear_plan(
+                        game_data, gem, tier_name=tier_cfg.rare_tier, char_level=tier_cfg.character_level,
+                        economy=economy, max_divines=tier_cfg.max_divines, ascendancy_name=asc.name,
+                        defense_profile_override=e.defense_profile or None,
+                    )
+                    gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
+                    ws_map = {str(n): 1 for n in e.weapon_set1_nodes}
+                    ws_map.update({str(n): 2 for n in e.weapon_set2_nodes})
+                    all_nodes = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
+                    title = f"#{m.rank} {bname} - {asc.name} {gem.name}"
+                    u_groups = _pick_utility_skill_groups(
+                        game_data, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality
+                    )
+                    main_count = _compute_main_skill_count(
+                        gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
+                        tree_version=game_data.tree_version,
+                    )
+                    earned_cfg = infer_earned_config(HONEST_BOSS_CONFIG, gem, sp_gems, u_groups, main_count=main_count)
+                    spec = _build_spec_dict(
+                        cls, asc, tier_cfg.character_level, gem, sup_gems, sp_gems, gear,
+                        all_nodes, e.attribute_choices, tier_cfg.gem_level, tier_cfg.gem_quality,
+                        earned_cfg, include_exports=True, export_name=title,
+                        weapon_sets=ws_map or None, active_weapon_set=1,
+                        utility_groups=u_groups, game_data=game_data, main_count=main_count,
+                    )
+                    ev = worker.evaluate_spec(spec)
+                    slug = f"rank{m.rank}_{bname}_{asc.name}_{gem.name}".replace(" ", "_").lower()
+                    if ev.pob_xml:
+                        (run_dir / f"{slug}.xml").write_text(ev.pob_xml, encoding="utf-8")
+                        (run_dir / f"{slug}.pob.txt").write_text(encode_pob_code(ev.pob_xml), encoding="utf-8")
+                    if ev.poe2_build_json:
+                        (run_dir / f"{slug}.build").write_text(ev.poe2_build_json, encoding="utf-8")
+                    tier_exports[bname] = {"xml": f"{slug}.xml", "pob": f"{slug}.pob.txt", "build": f"{slug}.build"}
+
+            md_lines.append(
+                f"| #{m.rank} | {m.class_name} / **{m.ascendancy_name}** | {m.main_skill} "
+                f"| {', '.join(m.budgets_matched)} | **{m.combined_score:.1f}** | {' ; '.join(tier_parts)} |"
+            )
+            summary_json.append({
+                "rank": m.rank,
+                "archetype": m.archetype_key,
+                "class": m.class_name,
+                "ascendancy": m.ascendancy_name,
+                "main_skill": m.main_skill,
+                "budgets_matched": m.budgets_matched,
+                "goals_evaluated": m.goals_evaluated,
+                "combined_score": m.combined_score,
+                "per_tier_scores": m.per_tier_scores,
+                "per_goal_scores": m.per_goal_scores,
+                "exports": tier_exports,
+            })
+    finally:
+        if worker is not None:
+            worker.close()
+
+    (run_dir / "report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    (run_dir / "summary.json").write_text(json.dumps(summary_json, indent=2), encoding="utf-8")
+    return run_dir
+

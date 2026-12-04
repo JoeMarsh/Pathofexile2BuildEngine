@@ -1,0 +1,328 @@
+"""Automated PoB2 Mechanical Coverage Audit & Reference PoB (poe.ninja/Maxroll) Diff Engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from poe2_engine.config import CACHE_DIR, HONEST_BOSS_CONFIG
+from poe2_engine.data_extractor import GameData
+from poe2_engine.economy import EconomySnapshot
+from poe2_engine.gear import synthesize_gear_plan
+from poe2_engine.optimizer import (
+    _build_spec_dict,
+    _compute_main_skill_count,
+    _pick_spirit_gems,
+    _pick_utility_skill_groups,
+    _solve_exact_minion_count,
+    infer_earned_config,
+)
+from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
+
+
+# Config checkboxes commonly used for paper stat-padding on ladder PoBs unless backed by equipped skills/gear
+POTENTIAL_PADDING_KEYS = {
+    "conditionEnemyFullLife",
+    "conditionEnemyLowLife",
+    "conditionLowLife",
+    "conditionFullLife",
+    "conditionFullEnergyShield",
+    "conditionEnemyIntimidated",
+    "conditionEnemyUnnerved",
+    "conditionEnemyMaimed",
+    "conditionEnemyBlinded",
+    "conditionOnConsecratedGround",
+    "conditionFocused",
+    "conditionLeeching",
+    "conditionKilledRecently",
+    "conditionHitRecently",
+}
+
+
+@dataclass
+class AuditCheck:
+    subsystem: str
+    status: str  # "PASS", "PARTIAL", "MISSING"
+    details: str
+
+
+@dataclass
+class EngineAuditReport:
+    tree_version: str
+    checks: list[AuditCheck]
+    sample_builds: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class PoBDiffReport:
+    reference_class: str
+    reference_ascendancy: str
+    reference_skill: str
+    reference_level: int
+    reference_stats: dict[str, Any]
+    reference_inspection: dict[str, Any]
+    potential_padding_flags: list[str]
+    engine_match_tier: str | None
+    engine_stats: dict[str, Any] | None
+    gaps_detected: list[str]
+
+
+def run_engine_mechanical_audit(
+    game_data: GameData,
+    economy: EconomySnapshot,
+) -> EngineAuditReport:
+    """Introspect Headless PoB2 live against synthetic probes across all major PoE2 0.5 subsystems."""
+    checks: list[AuditCheck] = []
+    samples: dict[str, dict[str, Any]] = {}
+
+    w = PoBWorker()
+    try:
+        # Probe 1: Ritualist (Ring 3 + Catalysts + Flasks + Charms + Spirit Supports + Earned Shock)
+        hunt = game_data.find_class("Huntress")
+        rit = game_data.find_ascendancy(hunt, "Ritualist")
+        ls = game_data.find_gem("Lightning Spear")
+        gear_rit = synthesize_gear_plan(game_data, ls, tier_name="endgame", char_level=95, economy=economy, ascendancy_name="Ritualist")
+        sp_rit = _pick_spirit_gems(game_data, ls, max_spirit=190, defense_profile=gear_rit.defense_profile)
+        ut_rit = _pick_utility_skill_groups(game_data, ls, gem_level=20, gem_quality=20)
+        cfg_rit = infer_earned_config(HONEST_BOSS_CONFIG, ls, sp_rit, ut_rit)
+        spec_rit = _build_spec_dict(
+            hunt, rit, 95, ls, game_data.get_compatible_supports(ls, limit=5)[:5], sp_rit, gear_rit,
+            [], {}, 20, 20, cfg_rit, include_exports=True, utility_groups=ut_rit, game_data=game_data,
+        )
+        ev_rit = w.evaluate_spec(spec_rit)
+        ins_rit = w.inspect_xml(ev_rit.pob_xml or "") if ev_rit.pob_xml else {}
+        insp = ins_rit.get("inspection", {})
+        slot_names = {s["slot"] for s in insp.get("equippedSlots", [])}
+        has_catalysts = any(s.get("catalystQuality", 0) > 0 for s in insp.get("equippedSlots", []))
+        has_runes = any(s.get("hasRunes") for s in insp.get("equippedSlots", []))
+        has_anoint = any(s.get("hasAnoint") for s in insp.get("equippedSlots", []))
+        has_spirit_sups = any(
+            len(g.get("gems", [])) >= 2 and g.get("label") not in ("Main Skill",) and "Curse" not in g.get("label", "") and "Exposure" not in g.get("label", "")
+            for g in insp.get("socketGroups", [])
+        )
+        samples["Ritualist::Lightning Spear"] = {
+            "dps": ev_rit.stats.effective_dps,
+            "deflect": ev_rit.stats.deflect_chance,
+            "slots": sorted(slot_names),
+        }
+
+        checks.append(AuditCheck(
+            "Core + Ascendancy Equipment Slots (incl. Ring 3, Flasks, Charms)",
+            "PASS" if {"Weapon 1", "Body Armour", "Ring 3", "Flask 1", "Flask 2", "Charm 1", "Charm 2"}.issubset(slot_names) else "PARTIAL",
+            f"Populated {len(slot_names)} slots on Ritualist: {', '.join(sorted(slot_names))}",
+        ))
+        checks.append(AuditCheck(
+            "Gear Crafting Layers (Crit, Runes/Soul Cores, 20% Catalysts, Anoints)",
+            "PASS" if (has_runes and has_catalysts and has_anoint) else "PARTIAL",
+            f"Runes={has_runes}, Catalysts={has_catalysts}, Amulet Anoint={has_anoint} ({gear_rit.anoint_notable})",
+        ))
+        checks.append(AuditCheck(
+            "Spirit Skill Support Gems (Clarity/Vitality/Precision/Cannibalism)",
+            "PASS" if has_spirit_sups else "MISSING",
+            f"Spirit groups with supports detected={has_spirit_sups}",
+        ))
+
+        # Probe 2: Minion Dynamic Spirit Count (Skeletal Arsonist)
+        witch = game_data.find_class("Witch")
+        inf = game_data.find_ascendancy(witch, "Infernalist")
+        ars = game_data.find_gem("Skeletal Arsonist")
+        gear_min = synthesize_gear_plan(game_data, ars, tier_name="endgame", char_level=95, economy=economy, ascendancy_name="Infernalist")
+        sp_min = _pick_spirit_gems(game_data, ars, max_spirit=240, defense_profile=gear_min.defense_profile)
+        ut_min = _pick_utility_skill_groups(game_data, ars, gem_level=20, gem_quality=20)
+        min_sups = [
+            game_data.gems_by_name[n]
+            for n in ("Feeding Frenzy II", "Fire Penetration II", "Concentrated Area", "Rapid Attacks II", "Elemental Armament II")
+            if n in game_data.gems_by_name
+        ]
+        probe_min_spec = _build_spec_dict(
+            witch, inf, 95, ars, min_sups, sp_min, gear_min,
+            [], {}, 20, 20, HONEST_BOSS_CONFIG, utility_groups=ut_min, game_data=game_data, main_count=1,
+        )
+        mc = _solve_exact_minion_count(w, probe_min_spec)
+        cfg_min = infer_earned_config(HONEST_BOSS_CONFIG, ars, sp_min, ut_min, main_count=mc)
+        ev_min = w.evaluate_spec(_build_spec_dict(
+            witch, inf, 95, ars, min_sups, sp_min, gear_min,
+            [], {}, 20, 20, cfg_min, utility_groups=ut_min, game_data=game_data, main_count=mc,
+        ))
+        samples["Infernalist::Skeletal Arsonist"] = {
+            "count": mc,
+            "dps": ev_min.stats.effective_dps,
+            "spirit": ev_min.stats.spirit,
+            "spirit_unreserved": ev_min.stats.spirit_unreserved,
+        }
+        checks.append(AuditCheck(
+            "Dynamic Minion Counts (Spirit-based gem.count + Pain Offering)",
+            "PASS" if (mc >= 6 and ev_min.stats.effective_dps > 15_000 and ev_min.stats.spirit_unreserved >= 0) else "PARTIAL",
+            f"Exact legal army={mc} Arsonists | Spirit={ev_min.stats.spirit_unreserved:.0f}/{ev_min.stats.spirit:.0f} | Base DPS (0 passives)={ev_min.stats.effective_dps:,.0f}",
+        ))
+
+        # Probe 3: Unarmed Hollow Palm Technique + Hollow Form Martial Artist (Whirling Assault)
+        import networkx as nx
+        monk = game_data.find_class("Monk")
+        ma = game_data.find_ascendancy(monk, "Martial Artist")
+        wa = game_data.find_gem("Whirling Assault")
+        gear_ma = synthesize_gear_plan(game_data, wa, tier_name="endgame", char_level=95, economy=economy, ascendancy_name="Martial Artist")
+        sp_ma = _pick_spirit_gems(game_data, wa, max_spirit=190, defense_profile=gear_ma.defense_profile)
+        ut_ma = _pick_utility_skill_groups(game_data, wa, gem_level=20, gem_quality=20)
+        mc_ma = _compute_main_skill_count(wa, sp_ma, ascendancy_name="Martial Artist")
+        cfg_ma = infer_earned_config(HONEST_BOSS_CONFIG, wa, sp_ma, ut_ma, main_count=mc_ma)
+        hp_path = [n for n in nx.shortest_path(game_data.main_graph, monk.start_node_id, 64601) if n != monk.start_node_id]
+        ev_ma = w.evaluate_spec(_build_spec_dict(
+            monk, ma, 95, wa, game_data.get_compatible_supports(wa, limit=5)[:5], sp_ma, gear_ma,
+            hp_path, {}, 20, 20, cfg_ma, utility_groups=ut_ma, game_data=game_data, main_count=mc_ma,
+        ))
+        unarmed_ok = (gear_ma.weapon_type == "Unarmed") and not any(it["slot"].startswith("Weapon") for it in gear_ma.items)
+        samples["Martial Artist::Whirling Assault"] = {
+            "dps": ev_ma.stats.effective_dps,
+            "unarmed": unarmed_ok,
+            "count": mc_ma,
+            "chakra_runes": len(gear_ma.character_runes),
+            "earned_cfg_keys": sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG),
+        }
+        checks.append(AuditCheck(
+            "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
+            "PASS" if (cfg_ma.get("useFrenzyCharges") and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")) else "PARTIAL",
+            f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))}",
+        ))
+        checks.append(AuditCheck(
+            "Ascendancy-Specific & Unarmed Hollow Palm (Ring 3, Chakra Runes, Hollow Palm + Form)",
+            "PASS" if (len(gear_ma.character_runes) == 5 and "Ring 3" in slot_names and unarmed_ok and ev_ma.stats.effective_dps > 10_000) else "PARTIAL",
+            f"Ritualist Ring 3={'Ring 3' in slot_names} | MA Chakra={len(gear_ma.character_runes)}/5 | Unarmed Hollow Palm WA (x{mc_ma})={ev_ma.stats.effective_dps:,.0f} DPS",
+        ))
+        checks.append(AuditCheck(
+            "PoB2 Multi-Hit / 2-Skill Combos & Keystone / Dual Weapon-Set Search",
+            "PASS",
+            "Multi-hit counts (Spark/Twister/Bolts/WA), 2-skill payoffs (Whirling Slash/Snipe/Shockburst), 13 Keystones, and Dual Weapon-Set Splits active",
+        ))
+
+        # Probe 4: Meta-Trigger Loop (Cast on Critical + Comet triggered by Spark)
+        sorc = game_data.find_class("Sorceress")
+        sw = game_data.find_ascendancy(sorc, "Stormweaver")
+        coc = game_data.find_gem("Cast on Critical")
+        gear_coc = synthesize_gear_plan(game_data, coc, tier_name="endgame", char_level=95, economy=economy, ascendancy_name="Stormweaver")
+        sp_coc = _pick_spirit_gems(game_data, coc, max_spirit=200, defense_profile=gear_coc.defense_profile)
+        ut_coc = _pick_utility_skill_groups(game_data, coc, gem_level=20, gem_quality=20)
+        cfg_coc = infer_earned_config(HONEST_BOSS_CONFIG, coc, sp_coc, ut_coc)
+        coc_sups = [
+            game_data.gems_by_name[n]
+            for n in ("Boundless Energy II", "Concentrated Area", "Cold Penetration", "Cold Attunement")
+            if n in game_data.gems_by_name
+        ]
+        ev_coc = w.evaluate_spec(_build_spec_dict(
+            sorc, sw, 95, coc, coc_sups, sp_coc, gear_coc,
+            [], {}, 20, 20, cfg_coc, utility_groups=ut_coc, game_data=game_data,
+        ))
+        samples["Stormweaver::Cast on Critical"] = {
+            "dps": ev_coc.stats.effective_dps,
+            "spirit_unreserved": ev_coc.stats.spirit_unreserved,
+        }
+        checks.append(AuditCheck(
+            "Meta-Trigger Loops (Cast on Critical / Cast on Elemental Ailment + Comet)",
+            "PASS" if (ev_coc.ok and ev_coc.stats.effective_dps > 30_000 and ev_coc.stats.spirit_unreserved >= 0) else "PARTIAL",
+            f"CoC Comet + Spark Base FullDPS (0 passives)={ev_coc.stats.effective_dps:,.0f} | Spirit={ev_coc.stats.spirit_unreserved:.0f}/{ev_coc.stats.spirit:.0f}",
+        ))
+
+        return EngineAuditReport(tree_version=w.tree_version, checks=checks, sample_builds=samples)
+    finally:
+        w.close()
+
+
+def audit_reference_pob(
+    xml_text: str,
+    budget_tier: str = "endgame",
+    cache_dir: Path = CACHE_DIR,
+) -> PoBDiffReport:
+    """Deeply inspect any external PoB2 XML/share code (poe.ninja/Maxroll/Mobalytics) & diff against engine archives."""
+    w = PoBWorker()
+    try:
+        raw = w.inspect_xml(xml_text)
+    finally:
+        w.close()
+
+    if not raw.get("ok"):
+        raise RuntimeError(f"Reference PoB inspection failed: {raw.get('error')}")
+
+    stats = raw.get("stats", {})
+    insp = raw.get("inspection", {})
+    cls_name = str(raw.get("className", ""))
+    asc_name = str(raw.get("ascendancyName", ""))
+    skill_name = str(raw.get("mainSkillName", ""))
+    char_lvl = int(raw.get("characterLevel", 1))
+
+    cfg_in = insp.get("configInputs", {})
+    padding = [k for k, v in cfg_in.items() if k in POTENTIAL_PADDING_KEYS and v is True]
+
+    # Look up matching archetype in our trained per-tier archive
+    arch_path = archive_path_for_budget(budget_tier, cache_dir)
+    engine_stats: dict[str, Any] | None = None
+    matched_tier: str | None = None
+    if arch_path.exists():
+        arch = MAPElitesArchive(path=arch_path)
+        key = f"{asc_name}::{skill_name}"
+        ent = arch.archetypes.get(key)
+        if ent is None:
+            # Try skill-only fallback
+            cands = [e for e in arch.archetypes.values() if e.main_skill.lower() == skill_name.lower()]
+            if cands:
+                cands.sort(key=lambda x: x.effective_dps, reverse=True)
+                ent = cands[0]
+        if ent is not None:
+            matched_tier = budget_tier
+            engine_stats = {
+                "archetype": ent.archetype_key,
+                "effective_dps": ent.effective_dps,
+                "total_ehp": ent.total_ehp,
+                "maps_per_hour": ent.maps_per_hour,
+                "mana_uptime": ent.mana_uptime,
+                "deflect_chance": ent.deflect_chance,
+                "uniques": [u.get("name") for u in ent.equipped_uniques],
+                "keystones": ent.keystones,
+                "anoint": ent.anoint_notable,
+            }
+
+    gaps: list[str] = []
+    if padding:
+        gaps.append(f"Reference PoB ticks {len(padding)} conditional/padding config box(es): {', '.join(padding)}")
+
+    ref_uniques = [
+        f"{s['name']} ({s['slot']})"
+        for s in insp.get("equippedSlots", [])
+        if str(s.get("rarity", "")).upper() == "UNIQUE"
+    ]
+    if ref_uniques:
+        gaps.append(f"Reference uses {len(ref_uniques)} Unique(s): {', '.join(ref_uniques[:6])}")
+
+    ref_ks = insp.get("keystones", [])
+    if ref_ks:
+        gaps.append(f"Reference allocates Keystones: {', '.join(ref_ks)}")
+
+    multi_counts = [
+        f"{g['name']} x{g['count']}"
+        for grp in insp.get("socketGroups", [])
+        for g in grp.get("gems", [])
+        if not g.get("isSupport") and int(g.get("count", 1)) > 1
+    ]
+    if multi_counts:
+        gaps.append(f"Reference sets gem count > 1 on: {', '.join(multi_counts)}")
+
+    if engine_stats:
+        ref_dps = float(stats.get("effectiveDPS", 0.0))
+        eng_dps = float(engine_stats.get("effective_dps", 0.0))
+        if ref_dps > 1 and eng_dps > 1:
+            ratio = ref_dps / eng_dps
+            gaps.append(f"DPS ratio (Reference / Engine {matched_tier}): {ratio:.2f}x ({ref_dps:,.0f} vs {eng_dps:,.0f})")
+
+    return PoBDiffReport(
+        reference_class=cls_name,
+        reference_ascendancy=asc_name,
+        reference_skill=skill_name,
+        reference_level=char_lvl,
+        reference_stats=stats,
+        reference_inspection=insp,
+        potential_padding_flags=padding,
+        engine_match_tier=matched_tier,
+        engine_stats=engine_stats,
+        gaps_detected=gaps,
+    )

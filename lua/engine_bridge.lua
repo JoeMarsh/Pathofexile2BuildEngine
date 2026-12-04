@@ -1,0 +1,802 @@
+-- Headless Path of Building 2 Engine Bridge
+-- Loaded inside PoB2's bundled lua51.dll (LuaJIT 2.1 with PoB syntax extensions)
+
+arg = arg or {}
+io.read = function() return "" end
+
+local dkjson = require("dkjson")
+local _initialized = false
+local _BuildExportPoE2 = nil
+local _currentJewelTemplate = nil
+local _currentUniqueJewel = nil
+local _autoJewelItemId = nil
+local _autoUniqueJewelId = nil
+
+local function safeNum(v)
+	if type(v) == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then
+			return 0
+		end
+		return v
+	end
+	return 0
+end
+
+function ENGINE_INIT()
+	if _initialized then
+		return dkjson.encode({ ok = true, cached = true })
+	end
+	dofile("HeadlessWrapper.lua")
+	if __mainObject__ and __mainObject__.promptMsg then
+		return dkjson.encode({ ok = false, error = tostring(__mainObject__.promptMsg) })
+	end
+	newBuild()
+	local okExp, modExp = pcall(require, "Modules.BuildExportPoE2")
+	if okExp then
+		_BuildExportPoE2 = modExp
+	end
+	_initialized = true
+	return dkjson.encode({
+		ok = true,
+		treeVersion = build.spec.treeVersion,
+		pobVersion = launch and launch.versionNumber or "unknown",
+	})
+end
+
+local function writeJsonFile(path, tbl)
+	local f, err = io.open(path, "wb")
+	if not f then
+		return false, "Failed to open " .. tostring(path) .. ": " .. tostring(err)
+	end
+	f:write(dkjson.encode(tbl))
+	f:close()
+	return true
+end
+
+function ENGINE_EXTRACT_DATA(cacheDir)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	newBuild()
+
+	local tree = build.spec.tree
+	local classesOut = {}
+	for cid, cls in pairs(tree.classes) do
+		local ascs = {}
+		for aid, asc in pairs(cls.classes or {}) do
+			if aid ~= 0 then
+				table.insert(ascs, {
+					id = aid,
+					name = asc.name,
+					startNodeId = asc.startNodeId,
+				})
+			end
+		end
+		table.sort(ascs, function(a, b) return a.id < b.id end)
+		table.insert(classesOut, {
+			id = cid,
+			name = cls.name,
+			startNodeId = cls.startNodeId,
+			baseStr = cls.base_str or 0,
+			baseDex = cls.base_dex or 0,
+			baseInt = cls.base_int or 0,
+			ascendancies = ascs,
+		})
+	end
+	table.sort(classesOut, function(a, b) return a.id < b.id end)
+
+	local nodesOut = {}
+	for nid, node in pairs(tree.nodes) do
+		if type(nid) == "number" then
+			local linked = {}
+			for _, lid in ipairs(node.linkedId or {}) do
+				table.insert(linked, lid)
+			end
+			local stats = {}
+			for _, s in ipairs(node.sd or {}) do
+				table.insert(stats, s)
+			end
+			local options = nil
+			if node.isAttribute and node.options then
+				options = {}
+				for idx, opt in ipairs(node.options) do
+					table.insert(options, { index = idx, name = opt.name or "", sd = opt.sd or {} })
+				end
+			end
+			nodesOut[tostring(nid)] = {
+				id = nid,
+				name = node.dn or "",
+				type = node.type or "Normal",
+				ascendancyName = node.ascendancyName,
+				isNotable = node.type == "Notable",
+				isKeystone = node.type == "Keystone",
+				isJewelSocket = node.type == "Socket",
+				isAttribute = node.isAttribute == true,
+				isClassStart = node.type == "ClassStart",
+				isAscendancyStart = node.isAscendancyStart == true,
+				stats = stats,
+				linked = linked,
+				options = options,
+			}
+		end
+	end
+
+	local ok1, err1 = writeJsonFile(cacheDir .. "/tree.json", {
+		treeVersion = build.spec.treeVersion,
+		classes = classesOut,
+		nodes = nodesOut,
+	})
+	if not ok1 then return dkjson.encode({ ok = false, error = err1 }) end
+
+	-- Gems (active, spirit/meta, support)
+	local activeGems = {}
+	local supportGems = {}
+	for gid, gem in pairs(data.gems) do
+		local ge = gem.grantedEffect
+		if ge then
+			local weaponTypes = {}
+			if ge.weaponTypes then
+				for wt, _ in pairs(ge.weaponTypes) do
+					table.insert(weaponTypes, wt)
+				end
+				table.sort(weaponTypes)
+			end
+			local tags = {}
+			if gem.tags then
+				for tag, val in pairs(gem.tags) do
+					if val then table.insert(tags, tag) end
+				end
+				table.sort(tags)
+			end
+			local reqLevel = 1
+			if ge.levels and ge.levels[1] and ge.levels[1].levelRequirement then
+				reqLevel = ge.levels[1].levelRequirement
+			end
+			local entry = {
+				id = gid,
+				gameId = gem.gameId or gid,
+				name = gem.name or ge.name or gid,
+				grantedEffectId = gem.grantedEffectId,
+				gemType = gem.gemType or "",
+				tier = gem.Tier or 1,
+				reqLevel = reqLevel,
+				reqStr = gem.reqStr or 0,
+				reqDex = gem.reqDex or 0,
+				reqInt = gem.reqInt or 0,
+				naturalMaxLevel = gem.naturalMaxLevel or 20,
+				tags = tags,
+				weaponTypes = weaponTypes,
+				castTime = ge.castTime or 0,
+				description = ge.description or "",
+				isSupport = ge.support == true,
+				isSpirit = (gem.tags and (gem.tags.buff or gem.tags.persistent or gem.tags.meta)) == true,
+				spiritCost = (ge.levels and ge.levels[1] and ge.levels[1].spiritReservationFlat) or 0,
+			}
+			if ge.support then
+				table.insert(supportGems, entry)
+			else
+				table.insert(activeGems, entry)
+			end
+		end
+	end
+	table.sort(activeGems, function(a, b) return a.name < b.name end)
+	table.sort(supportGems, function(a, b) return a.name < b.name end)
+
+	local ok2, err2 = writeJsonFile(cacheDir .. "/gems.json", {
+		active = activeGems,
+		support = supportGems,
+	})
+	if not ok2 then return dkjson.encode({ ok = false, error = err2 }) end
+
+	-- Item Bases
+	local basesOut = {}
+	for bname, base in pairs(data.itemBases or {}) do
+		local req = base.req or {}
+		table.insert(basesOut, {
+			name = bname,
+			type = base.type or "",
+			subType = base.subType or "",
+			reqLevel = req.level or 1,
+			reqStr = req.str or 0,
+			reqDex = req.dex or 0,
+			reqInt = req.int or 0,
+			implicit = base.implicit or "",
+			weapon = base.weapon,
+			armour = base.armour,
+		})
+	end
+	table.sort(basesOut, function(a, b) return a.name < b.name end)
+	local ok3, err3 = writeJsonFile(cacheDir .. "/bases.json", { bases = basesOut })
+	if not ok3 then return dkjson.encode({ ok = false, error = err3 }) end
+
+	-- Uniques (from PoB2's loaded unique database)
+	local uniquesOut = {}
+	if data.uniques then
+		for category, list in pairs(data.uniques) do
+			if type(list) == "table" then
+				for _, raw in ipairs(list) do
+					if type(raw) == "string" and #raw > 0 then
+						local lines = {}
+						for line in raw:gmatch("[^\r\n]+") do
+							table.insert(lines, line)
+						end
+						if #lines >= 2 then
+							table.insert(uniquesOut, {
+								category = category,
+								name = lines[1],
+								base = lines[2],
+								raw = raw,
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+	local ok4, err4 = writeJsonFile(cacheDir .. "/uniques.json", { uniques = uniquesOut })
+	if not ok4 then return dkjson.encode({ ok = false, error = err4 }) end
+
+	return dkjson.encode({
+		ok = true,
+		treeVersion = build.spec.treeVersion,
+		counts = {
+			classes = #classesOut,
+			activeGems = #activeGems,
+			supportGems = #supportGems,
+			bases = #basesOut,
+			uniques = #uniquesOut,
+		},
+	})
+end
+
+local function collectBuildMetrics(includeExports, exportMeta)
+	local out = build.calcsTab.mainOutput or {}
+	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+	local mainSkillName = ""
+	local activeSkillCount = 0
+	local manaCost = 0
+	if mainSkill then
+		mainSkillName = (mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect and mainSkill.activeEffect.grantedEffect.name) or ""
+	end
+	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.activeSkillList then
+		activeSkillCount = #build.calcsTab.mainEnv.player.activeSkillList
+	end
+	manaCost = safeNum(out.ManaCost)
+
+	local usedPassives, usedAsc, _, _, ws1Used, ws2Used = build.spec:CountAllocNodes()
+	local totalDps = safeNum(out.TotalDPS)
+	local totalDotDps = safeNum(out.TotalDotDPS)
+	local combinedDps = safeNum(out.CombinedDPS)
+	local fullDps = safeNum(out.FullDPS)
+	local effectiveDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
+
+	local physMax = safeNum(out.PhysicalMaximumHitTaken)
+	local fireMax = safeNum(out.FireMaximumHitTaken)
+	local coldMax = safeNum(out.ColdMaximumHitTaken)
+	local lightMax = safeNum(out.LightningMaximumHitTaken)
+	local chaosMax = safeNum(out.ChaosMaximumHitTaken)
+	local minEleMax = math.min(fireMax, coldMax, lightMax)
+
+	-- Collect enabled persistent/spirit/defensive buff gem names so simulator knows active layers
+	local activeBuffs = {}
+	local seenBuffs = {}
+	if build.skillsTab and build.skillsTab.socketGroupList then
+		for _, grp in ipairs(build.skillsTab.socketGroupList) do
+			if grp.enabled ~= false then
+				for _, g in ipairs(grp.gemList or {}) do
+					if g.enabled ~= false then
+						local gname = g.nameSpec or (g.gemData and g.gemData.name)
+						if gname and not seenBuffs[gname] then
+							seenBuffs[gname] = true
+							table.insert(activeBuffs, gname)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local lifeRegenVal = safeNum(out.LifeRegenRecovery)
+	if lifeRegenVal == 0 then lifeRegenVal = safeNum(out.LifeRegen) end
+	local manaRegenVal = safeNum(out.ManaRegenRecovery)
+	if manaRegenVal == 0 then manaRegenVal = safeNum(out.ManaRegen) end
+	local esRegenVal = safeNum(out.EnergyShieldRegenRecovery)
+	if esRegenVal == 0 then esRegenVal = safeNum(out.NetEnergyShieldRegen) end
+	local esDelay = safeNum(out.EnergyShieldRechargeDelay)
+	if esDelay <= 0 then esDelay = 4.0 end
+	local aoeMod = safeNum(out.AreaOfEffectMod)
+	if aoeMod <= 0 then aoeMod = 1.0 end
+	local activeWs = (build.itemsTab and build.itemsTab.activeItemSet and build.itemsTab.activeItemSet.useSecondWeaponSet) and 2 or 1
+
+	local modDB = build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB
+	local function hasFlag(name)
+		if not modDB then return false end
+		local okF, v = pcall(function() return modDB:Flag(nil, name) == true end)
+		return okF and v or false
+	end
+
+	local res = {
+		ok = true,
+		characterLevel = build.characterLevel or 1,
+		className = build.spec.curClassName or "",
+		ascendancyName = build.spec.curAscendClassName or "None",
+		mainSkillName = mainSkillName,
+		usedPassives = usedPassives or 0,
+		usedAscendancy = usedAsc or 0,
+		weaponSet1Used = ws1Used or 0,
+		weaponSet2Used = ws2Used or 0,
+		activeWeaponSet = activeWs,
+		activeSkillCount = activeSkillCount,
+		stats = {
+			effectiveDPS = effectiveDps,
+			totalDPS = totalDps,
+			combinedDPS = combinedDps,
+			fullDPS = fullDps,
+			totalDotDPS = safeNum(out.TotalDotDPS),
+			averageDamage = safeNum(out.AverageDamage),
+			speed = safeNum(out.Speed),
+			critChance = safeNum(out.CritChance),
+			critMultiplier = safeNum(out.CritMultiplier),
+			hitChance = safeNum(out.HitChance),
+			manaCost = manaCost,
+			life = safeNum(out.Life),
+			energyShield = safeNum(out.EnergyShield),
+			mana = safeNum(out.Mana),
+			spirit = safeNum(out.Spirit),
+			spiritUnreserved = safeNum(out.SpiritUnreserved),
+			totalEHP = safeNum(out.TotalEHP),
+			physMaxHit = physMax,
+			fireMaxHit = fireMax,
+			coldMaxHit = coldMax,
+			lightningMaxHit = lightMax,
+			chaosMaxHit = chaosMax,
+			minEleMaxHit = minEleMax,
+			fireRes = safeNum(out.FireResist),
+			coldRes = safeNum(out.ColdResist),
+			lightningRes = safeNum(out.LightningResist),
+			chaosRes = safeNum(out.ChaosResist),
+			armour = safeNum(out.Armour),
+			evasion = safeNum(out.Evasion),
+			evadeChance = safeNum(out.EvadeChance),
+			deflectChance = safeNum(out.DeflectChance),
+			deflectEffect = safeNum(out.DeflectEffect),
+			blockChance = safeNum(out.BlockChance),
+			spellBlockChance = safeNum(out.SpellBlockChance),
+			lifeRegen = lifeRegenVal,
+			manaRegen = manaRegenVal,
+			esRegen = esRegenVal,
+			lifeLeechRate = safeNum(out.LifeLeechRate),
+			manaLeechRate = safeNum(out.ManaLeechRate),
+			esLeechRate = safeNum(out.EnergyShieldLeechRate),
+			lifeOnHitRate = safeNum(out.LifeOnHitRate),
+			manaOnHitRate = safeNum(out.ManaOnHitRate),
+			lifeOnKill = safeNum(out.LifeOnKill),
+			esOnKill = safeNum(out.EnergyShieldOnKill),
+			manaOnKill = safeNum(out.ManaOnKill),
+			esRechargeRate = safeNum(out.EnergyShieldRecharge),
+			esRechargeDelay = esDelay,
+			areaOfEffectMod = aoeMod,
+			activeBuffs = activeBuffs,
+			shockChance = safeNum(out.ShockChance),
+			igniteChance = safeNum(out.IgniteChance),
+			freezeChance = safeNum(out.FreezeChance),
+			bleedChance = safeNum(out.BleedChance),
+			poisonChance = safeNum(out.PoisonChance),
+			canGainRage = hasFlag("Condition:CanGainRage"),
+			canArmourBreak = hasFlag("Condition:CanArmourBreak"),
+			canWither = hasFlag("Condition:CanWither"),
+			additionalRingSlot = hasFlag("AdditionalRingSlot"),
+			socketRunesOnCharacter = hasFlag("SocketRunesOnCharacter"),
+			moveSpeedMod = safeNum(out.EffectiveMovementSpeedMod),
+			str = safeNum(out.Str),
+			dex = safeNum(out.Dex),
+			int = safeNum(out.Int),
+			reqStr = safeNum(out.ReqStr),
+			reqDex = safeNum(out.ReqDex),
+			reqInt = safeNum(out.ReqInt),
+		},
+	}
+
+	if includeExports then
+		local okXml, xmlOut = pcall(function()
+			return build:SaveDB("code")
+		end)
+		if okXml and type(xmlOut) == "string" then
+			res.pobXml = xmlOut
+		end
+		if _BuildExportPoE2 then
+			local meta = exportMeta or { name = "PoE2 Engine Build", author = "PoE2 Build Engine", description = "" }
+			local okPoe2, poe2Json = pcall(function()
+				return _BuildExportPoE2.Export(build, meta, {
+					specIndex = build.treeTab.activeSpec,
+					skillSetId = build.skillsTab.activeSkillSetId,
+					itemSetId = build.itemsTab.activeItemSetId,
+				})
+			end)
+			if okPoe2 and type(poe2Json) == "string" then
+				res.poe2BuildJson = poe2Json
+			end
+		end
+	end
+
+	return res
+end
+
+local function syncAllocatedTreeJewels()
+	if (not _currentJewelTemplate or #_currentJewelTemplate == 0) and (not _currentUniqueJewel or #_currentUniqueJewel == 0) then
+		return
+	end
+	if not build.itemsTab or not build.itemsTab.sockets or not build.spec or not build.spec.allocNodes then
+		return
+	end
+	if _currentJewelTemplate and #_currentJewelTemplate > 0 and (not _autoJewelItemId or not build.itemsTab.items[_autoJewelItemId]) then
+		local okJ, jItem = pcall(function() return new("Item"):Item(_currentJewelTemplate) end)
+		if okJ and jItem and jItem.baseName then
+			build.itemsTab:AddItem(jItem, true)
+			_autoJewelItemId = jItem.id
+		end
+	end
+	if _currentUniqueJewel and #_currentUniqueJewel > 0 and (not _autoUniqueJewelId or not build.itemsTab.items[_autoUniqueJewelId]) then
+		local okU, uItem = pcall(function() return new("Item"):Item(_currentUniqueJewel) end)
+		if okU and uItem and uItem.baseName then
+			build.itemsTab:AddItem(uItem, true)
+			_autoUniqueJewelId = uItem.id
+		end
+	end
+	local usedUnique = false
+	for nodeId, sock in pairs(build.itemsTab.sockets) do
+		local isAlloc = build.spec.allocNodes[nodeId] ~= nil
+		local targetId = 0
+		if isAlloc then
+			if _autoUniqueJewelId and not usedUnique then
+				targetId = _autoUniqueJewelId
+				usedUnique = true
+			elseif _autoJewelItemId then
+				targetId = _autoJewelItemId
+			end
+		end
+		if sock.selItemId ~= targetId then
+			sock:SetSelItemId(targetId)
+			local slotKey = "Jewel " .. tostring(nodeId)
+			if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[slotKey] then
+				build.itemsTab.activeItemSet[slotKey].selItemId = targetId
+			end
+		end
+	end
+end
+
+local function applyBuildSpec(spec)
+	newBuild()
+	_currentJewelTemplate = spec.jewelTemplate
+	_currentUniqueJewel = spec.uniqueJewel
+	_autoJewelItemId = nil
+	_autoUniqueJewelId = nil
+
+	-- 1. Character level
+	local lvl = tonumber(spec.level) or 90
+	build.characterLevel = lvl
+	build.characterLevelAutoMode = false
+	if build.controls and build.controls.characterLevel then
+		build.controls.characterLevel:SetText(tostring(lvl))
+	end
+
+	-- 2. Class, Ascendancy & Passive Nodes (with optional PoE2 Weapon Set passive split)
+	local classId = tonumber(spec.classId) or 2
+	local ascendId = tonumber(spec.ascendancyId) or 0
+	local nodeList = {}
+	for _, nid in ipairs(spec.nodes or {}) do
+		table.insert(nodeList, tonumber(nid))
+	end
+	local weaponSets = {}
+	if spec.weaponSets then
+		for nidStr, wsIdx in pairs(spec.weaponSets) do
+			local nid = tonumber(nidStr)
+			local ws = tonumber(wsIdx)
+			if nid and ws then
+				weaponSets[nid] = ws
+			end
+		end
+	end
+	build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, {}, {}, build.spec.treeVersion)
+
+	-- Optional attribute node choices: { ["12345"] = 1|2|3 }
+	if spec.attributeChoices then
+		for nidStr, attrIdx in pairs(spec.attributeChoices) do
+			local nid = tonumber(nidStr)
+			local idx = tonumber(attrIdx)
+			if nid and idx then
+				pcall(function() build.spec:SwitchAttributeNode(nid, idx) end)
+			end
+		end
+	end
+
+	-- 3. Config (Honest standardized boss / mapping preset)
+	if spec.config then
+		for k, v in pairs(spec.config) do
+			build.configTab.input[k] = v
+		end
+	end
+	build.configTab:BuildModList()
+
+	-- 4. Items
+	if spec.items then
+		for _, itemSpec in ipairs(spec.items) do
+			if itemSpec.raw and #itemSpec.raw > 0 then
+				local okItem, item = pcall(function() return new("Item"):Item(itemSpec.raw) end)
+				if okItem and item and item.baseName then
+					local slotName = itemSpec.slot
+					if slotName and build.itemsTab.slots and build.itemsTab.slots[slotName] then
+						build.itemsTab:AddItem(item, true)
+						build.itemsTab.slots[slotName]:SetSelItemId(item.id)
+						if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[slotName] then
+							build.itemsTab.activeItemSet[slotName].selItemId = item.id
+						end
+					else
+						build.itemsTab:AddItem(item, false)
+					end
+				end
+			end
+		end
+		build.itemsTab:PopulateSlots()
+	end
+	-- Optional Martial Artist character Chakra Rune slots
+	if spec.characterRunes and build.itemsTab and build.itemsTab.activeItemSet then
+		for slotName, runeName in pairs(spec.characterRunes) do
+			if build.itemsTab.activeItemSet[slotName] then
+				build.itemsTab.activeItemSet[slotName].runeName = runeName
+			end
+		end
+	end
+	syncAllocatedTreeJewels()
+	if build.itemsTab and build.itemsTab.activeItemSet then
+		build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(spec.activeWeaponSet) == 2)
+	end
+
+	-- 5. Skills (socket groups using exact PoB2 gem IDs or names, with enableGlobal1/2 active for buffs/curses/marks!)
+	if spec.skills and #spec.skills > 0 then
+		local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
+		activeSkillSet.socketGroupList = {}
+		for idx, grp in ipairs(spec.skills) do
+			local gemList = {}
+			for _, g in ipairs(grp.gems or {}) do
+				local gemData = nil
+				if g.id and data.gems[g.id] then
+					gemData = data.gems[g.id]
+				elseif g.name then
+					for _, cand in pairs(data.gems) do
+						if cand.name == g.name then
+							gemData = cand
+							break
+						end
+					end
+				end
+				if gemData then
+					table.insert(gemList, {
+						enabled = g.enabled ~= false,
+						enableGlobal1 = g.enableGlobal1 ~= false,
+						enableGlobal2 = g.enableGlobal2 ~= false,
+						gemData = gemData,
+						skillId = gemData.grantedEffectId,
+						nameSpec = gemData.name,
+						level = tonumber(g.level) or 20,
+						quality = tonumber(g.quality) or 0,
+						count = tonumber(g.count) or 1,
+					})
+				end
+			end
+			if #gemList > 0 then
+				local grpObj = {
+					label = grp.label or "",
+					enabled = grp.enabled ~= false,
+					set1 = grp.set1 ~= false,
+					set2 = grp.set2 ~= false,
+					includeInFullDPS = grp.includeInFullDPS == true,
+					mainActiveSkill = tonumber(grp.mainActiveSkill) or 1,
+					mainActiveSkillCalcs = tonumber(grp.mainActiveSkill) or 1,
+					gemList = gemList,
+				}
+				if grp.skillPart then
+					grpObj.skillPart = tonumber(grp.skillPart)
+					grpObj.skillPartCalcs = tonumber(grp.skillPart)
+				end
+				if grp.skillStageCount then
+					grpObj.skillStageCount = tonumber(grp.skillStageCount)
+					grpObj.skillStageCountCalcs = tonumber(grp.skillStageCount)
+				end
+				table.insert(activeSkillSet.socketGroupList, grpObj)
+			end
+		end
+		build.skillsTab.socketGroupList = activeSkillSet.socketGroupList
+		build.mainSocketGroup = tonumber(spec.mainSocketGroup) or 1
+	end
+
+	build.buildFlag = true
+	runCallback("OnFrame")
+	build.calcsTab:BuildOutput()
+end
+
+function ENGINE_EVAL_SPEC(jsonSpec)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local spec, pos, err = dkjson.decode(jsonSpec)
+	if not spec then
+		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
+	end
+	local ok, runErr = pcall(applyBuildSpec, spec)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Spec eval failed: " .. tostring(runErr) })
+	end
+	local result = collectBuildMetrics(spec.includeExports == true, spec.exportMeta)
+	return dkjson.encode(result)
+end
+
+function ENGINE_EVAL_TREE_FAST(jsonPatch)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local patch, pos, err = dkjson.decode(jsonPatch)
+	if not patch then
+		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
+	end
+	local ok, runErr = pcall(function()
+		local classId = tonumber(patch.classId) or build.spec.curClassId
+		local ascendId = tonumber(patch.ascendancyId) or build.spec.curAscendClassId
+		local nodeList = {}
+		for _, nid in ipairs(patch.nodes or {}) do
+			table.insert(nodeList, tonumber(nid))
+		end
+		local weaponSets = {}
+		if patch.weaponSets then
+			for nidStr, wsIdx in pairs(patch.weaponSets) do
+				local nid = tonumber(nidStr)
+				local ws = tonumber(wsIdx)
+				if nid and ws then
+					weaponSets[nid] = ws
+				end
+			end
+		end
+		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, {}, {}, build.spec.treeVersion)
+		if patch.attributeChoices then
+			for nidStr, attrIdx in pairs(patch.attributeChoices) do
+				local nid = tonumber(nidStr)
+				local idx = tonumber(attrIdx)
+				if nid and idx then
+					pcall(function() build.spec:SwitchAttributeNode(nid, idx) end)
+				end
+			end
+		end
+		if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
+			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
+		end
+		syncAllocatedTreeJewels()
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
+	end
+	local result = collectBuildMetrics(false, nil)
+	return dkjson.encode(result)
+end
+
+function ENGINE_EVAL_XML(xmlText)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local ok, err = pcall(function()
+		loadBuildFromXML(xmlText, "Imported Build")
+		build.buildFlag = true
+		runCallback("OnFrame")
+		build.calcsTab:BuildOutput()
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "XML eval failed: " .. tostring(err) })
+	end
+	local result = collectBuildMetrics(false, nil)
+	return dkjson.encode(result)
+end
+
+function ENGINE_INSPECT_XML(xmlText)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local ok, err = pcall(function()
+		loadBuildFromXML(xmlText, "Audited Build")
+		build.buildFlag = true
+		runCallback("OnFrame")
+		build.calcsTab:BuildOutput()
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "XML inspect failed: " .. tostring(err) })
+	end
+	local res = collectBuildMetrics(false, nil)
+
+	-- Extract slots, items (rarity, runes, catalysts, anoints), skills (links, counts), keystones, and config inputs
+	local slotsOut = {}
+	if build.itemsTab and build.itemsTab.slots then
+		for sname, sock in pairs(build.itemsTab.slots) do
+			local iid = sock.selItemId
+			if iid and iid > 0 and build.itemsTab.items[iid] then
+				local it = build.itemsTab.items[iid]
+				table.insert(slotsOut, {
+					slot = sname,
+					name = it.name or "",
+					base = it.baseName or "",
+					rarity = it.rarity or "",
+					hasRunes = (it.runeModLines and #it.runeModLines > 0) or false,
+					catalyst = it.catalyst or 0,
+					catalystQuality = it.catalystQuality or 0,
+					hasAnoint = (it.raw and it.raw:find("Allocates ") ~= nil) or false,
+				})
+			end
+		end
+	end
+
+	local groupsOut = {}
+	if build.skillsTab and build.skillsTab.socketGroupList then
+		for _, grp in ipairs(build.skillsTab.socketGroupList) do
+			if grp.enabled ~= false then
+				local gs = {}
+				for _, g in ipairs(grp.gemList or {}) do
+					if g.enabled ~= false then
+						table.insert(gs, {
+							name = g.nameSpec or (g.gemData and g.gemData.name) or "",
+							level = g.level or 20,
+							quality = g.quality or 0,
+							count = g.count or 1,
+							isSupport = (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support == true) or false,
+						})
+					end
+				end
+				table.insert(groupsOut, {
+					label = grp.label or "",
+					includeInFullDPS = grp.includeInFullDPS == true,
+					skillPart = grp.skillPart,
+					skillStageCount = grp.skillStageCount,
+					gems = gs,
+				})
+			end
+		end
+	end
+
+	local keystonesOut = {}
+	local jewelSocketsUsed = 0
+	if build.spec and build.spec.allocNodes then
+		for nid, node in pairs(build.spec.allocNodes) do
+			if node.type == "Keystone" then
+				table.insert(keystonesOut, node.dn or tostring(nid))
+			elseif node.type == "Socket" then
+				jewelSocketsUsed = jewelSocketsUsed + 1
+			end
+		end
+	end
+
+	local configOut = {}
+	if build.configTab and build.configTab.input then
+		for k, v in pairs(build.configTab.input) do
+			if type(v) == "boolean" or type(v) == "number" or type(v) == "string" then
+				configOut[tostring(k)] = v
+			end
+		end
+	end
+
+	local availSlots = {}
+	if build.itemsTab and build.itemsTab.orderedSlots then
+		for _, s in ipairs(build.itemsTab.orderedSlots) do
+			if not s.slotName:match("Jewel Socket") and not s.slotName:match("^Jewel ") then
+				table.insert(availSlots, s.slotName)
+			end
+		end
+	end
+
+	res.inspection = {
+		equippedSlots = slotsOut,
+		availableBaseSlots = availSlots,
+		socketGroups = groupsOut,
+		keystones = keystonesOut,
+		jewelSocketsAllocated = jewelSocketsUsed,
+		configInputs = configOut,
+	}
+	return dkjson.encode(res)
+end
