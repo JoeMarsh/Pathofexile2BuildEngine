@@ -651,6 +651,60 @@ def test_mcp_server_tools_and_setup_status(tmp_path: Path) -> None:
         assert ev["stats"]["effective_dps"] > 0
 
 
+def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import (
+        _pick_utility_skill_groups,
+        infer_earned_config,
+        is_viable_main_skill,
+        optimize_support_gems,
+    )
+    from poe2_engine.sim import _skill_boss_uptime_factor
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Exclude Cull-only / Corpse-only charge generators and Glory/Combo conditional finishers from standalone sweep
+    for excluded in ("Profane Ritual", "Cull The Weak", "Killing Palm", "Devour", "Hammer of the Gods", "Tempest Bell"):
+        assert is_viable_main_skill(gd.find_gem(excluded)) is False
+    for included in ("Spark", "Twister", "Lightning Arrow", "Detonate Dead", "Lightning Warp", "Skeletal Arsonist"):
+        assert is_viable_main_skill(gd.find_gem(included)) is True
+
+    # 2. Automatic mechanical trigger enablers (Ball Lightning for Lightning Warp, Unearth for Detonate Dead)
+    lw_util = _pick_utility_skill_groups(gd, gd.find_gem("Lightning Warp"))
+    assert any("Ball Lightning" in g["label"] for g in lw_util)
+    dd_util = _pick_utility_skill_groups(gd, gd.find_gem("Detonate Dead"))
+    assert any("Unearth" in g["label"] for g in dd_util)
+
+    # 3. Honest boss cadence uptime factor distinguishes 1-button vs 2-button / conditional skills
+    assert _skill_boss_uptime_factor(gd.find_gem("Spark")) == 1.0
+    assert _skill_boss_uptime_factor(gd.find_gem("Lightning Arrow")) == 1.0
+    assert _skill_boss_uptime_factor(gd.find_gem("Lightning Warp")) < 0.70
+    assert _skill_boss_uptime_factor(gd.find_gem("Hexblast")) < 0.70
+    assert _skill_boss_uptime_factor(gd.find_gem("Detonate Dead")) < 0.75
+    assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods")) <= 0.50
+
+    # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets projectileDistance
+    roa = gd.find_gem("Rain of Arrows")
+    cfg = infer_earned_config(HONEST_BOSS_CONFIG, roa, [], [])
+    assert cfg.get("projectileDistance", 0) >= 20
+    ranger = gd.find_class("Ranger")
+    de = gd.find_ascendancy(ranger, "Deadeye")
+    gear = synthesize_gear_plan(gd, roa, tier_name="endgame", char_level=95, economy=econ)
+    w = PoBWorker()
+    try:
+        sups, _ = optimize_support_gems(
+            w, gd, ranger, de, 95, roa, [], gear, [], {}, BUDGET_TIERS["endgame"], max_supports=5, config=cfg
+        )
+    finally:
+        w.close()
+    sup_names = {s.name.lower() for s in sups}
+    assert not any("close combat" in n for n in sup_names)
+    assert not any("caltrops" in n for n in sup_names)
+
+
+
 
 
 

@@ -82,6 +82,7 @@ class GemInfo:
     is_support: bool
     is_spirit: bool
     spirit_cost: int
+    description: str = ""
 
     @property
     def unlock_level(self) -> int:
@@ -344,6 +345,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             is_support=bool(raw.get("isSupport", False)),
             is_spirit=bool(raw.get("isSpirit", False)),
             spirit_cost=int(raw.get("spiritCost", 0)),
+            description=str(raw.get("description") or ""),
         )
 
     active_gems = [_to_gem(g) for g in gems_raw["active"]]

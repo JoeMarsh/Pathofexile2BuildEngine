@@ -33,7 +33,12 @@ DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
 }
 
 META_TRIGGER_SKILLS = {"cast on critical", "cast on elemental ailment"}
-EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald"}
+EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald", "conditional"}
+_NON_MAIN_DESC_PHRASES = (
+    "mark a corpse with a profane rune",
+    "devour a corpse or cullable enemy",
+    "culling enemies if their life is low enough",
+)
 
 
 def _is_meta_trigger(gem: GemInfo) -> bool:
@@ -45,13 +50,20 @@ def _is_meta_trigger(gem: GemInfo) -> bool:
 
 
 def is_viable_main_skill(gem: GemInfo) -> bool:
-    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond)."""
+    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond).
+
+    Excludes pure utility/curse/mark/buff/aura skills, Glory/Combo-gated 'conditional' finishers,
+    and Cull-only/Corpse-only charge generators that cannot act as standalone bossing skills.
+    """
     if gem.is_support:
         return False
     if _is_meta_trigger(gem):
         return True
     tags = set(gem.tags)
     if tags & EXCLUDED_MAIN_SKILL_TAGS:
+        return False
+    desc_low = (gem.description or "").lower()
+    if any(phrase in desc_low for phrase in _NON_MAIN_DESC_PHRASES):
         return False
     # Talisman / Shapeshift innate primary attacks (e.g., Maul, Shred, Rend, Molten Crash) have tier == 0
     if gem.tier == 0:
@@ -170,12 +182,21 @@ def _pick_utility_skill_groups(
             "gems": c_gems,
         })
 
-    # 2. Secondary Boss Debuff / Buff / Exposure / Mark / Offering / 2-Skill Synergy
+    # 2. Secondary Boss Debuff / Buff / Exposure / Mark / Offering / Mechanical Trigger Enablers
     mlow = main_gem.name.lower()
+    desc_low = (main_gem.description or "").lower()
     if mlow == "twister":
         ws = _gem_entry("Whirling Slash")
         if ws:
             groups.append({"label": "Combo (Whirling Slash)", "enabled": True, "includeInFullDPS": False, "gems": [ws]})
+    if mlow == "lightning warp" or "ball lightning" in desc_low:
+        bl = _gem_entry("Ball Lightning")
+        if bl:
+            groups.append({"label": "Trigger Enabler (Ball Lightning)", "enabled": True, "includeInFullDPS": False, "gems": [bl]})
+    if mlow == "detonate dead" or ("corpse" in desc_low and is_spell and mlow != "unearth"):
+        un = _gem_entry("Unearth")
+        if un:
+            groups.append({"label": "Corpse Enabler (Unearth)", "enabled": True, "includeInFullDPS": False, "gems": [un]})
     if mlow in ("galvanic shards", "stormblast bolts"):
         sb = _gem_entry("Shockburst Rounds")
         if sb:
@@ -372,7 +393,9 @@ def infer_earned_config(
         for g in grp.get("gems", []):
             equipped_names.add(str(g.get("name", "")).lower())
 
-    # 1. Skill-specific earned stages / combo / minion presence
+    # 1. Skill-specific earned stages / combo / minion presence / realistic ranged distance
+    if "projectile" in tags and "melee" not in tags:
+        cfg.setdefault("projectileDistance", 25)
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
@@ -584,14 +607,34 @@ def optimize_support_gems(
             if ex and ex not in candidates:
                 candidates.insert(0, ex)
     else:
-        candidates = game_data.get_compatible_supports(main_gem, max_level=max_gem_level, limit=candidate_limit)
+        raw_cands = game_data.get_compatible_supports(main_gem, max_level=max_gem_level, limit=candidate_limit + 6)
+        # Filter range/weapon-mismatched supports (e.g., Close Combat on ranged non-melee skills, Caltrops on non-Spears)
+        main_tags = set(main_gem.tags)
+        is_melee_skill = "melee" in main_tags
+        is_spear_skill = any("spear" in w.lower() for w in (main_gem.weapon_types or ()))
+        candidates = []
+        for c in raw_cands:
+            clow = c.name.lower()
+            if "close combat" in clow and not is_melee_skill:
+                continue
+            if "caltrops" in clow and not is_spear_skill:
+                continue
+            candidates.append(c)
+            if len(candidates) >= candidate_limit:
+                break
         if pref_set:
             cand_names = {c.name for c in candidates}
             for pname in pref_set:
                 pg = game_data.gems_by_name.get(pname)
-                if pg and pg.is_support and pg.name not in cand_names and pg.unlock_level <= max_gem_level:
-                    candidates.append(pg)
-                    cand_names.add(pg.name)
+                if not (pg and pg.is_support and pg.name not in cand_names and pg.unlock_level <= max_gem_level):
+                    continue
+                plow = pg.name.lower()
+                if "close combat" in plow and not is_melee_skill:
+                    continue
+                if "caltrops" in plow and not is_spear_skill:
+                    continue
+                candidates.append(pg)
+                cand_names.add(pg.name)
     chosen: list[GemInfo] = []
     used_names: set[str] = set()
 

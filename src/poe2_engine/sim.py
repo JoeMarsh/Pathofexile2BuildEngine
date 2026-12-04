@@ -248,11 +248,39 @@ def _skill_coverage_factor(gem: GemInfo | None, aoe_mod: float = 1.0) -> float:
     return min(9.0, max(1.5, base * aoe_scale))
 
 
+def _skill_boss_uptime_factor(main_gem: GemInfo | None) -> float:
+    """Realistic boss DPS uptime factor accounting for PoE2 mechanical prerequisites & 2-button cadences.
+
+    1-button spammable skills keep 1.00x. Multi-step / conditional / payoff skills apply an honest
+    cadence multiplier so raw single-hit payoff tooltips don't outrank continuous bossing skills.
+    """
+    if main_gem is None:
+        return 1.0
+    mlow = main_gem.name.lower()
+    tags = set(main_gem.tags)
+    desc_low = (main_gem.description or "").lower()
+
+    if "conditional" in tags:
+        return 0.45
+    if mlow == "lightning warp" or "ball lightning" in desc_low:
+        return 0.60  # Cast Ball Lightning -> Warp cadence
+    if mlow == "hexblast" or "half of the duration has expired" in desc_low:
+        return 0.62  # Curse application / 50% duration wait + Hexblast detonation cadence
+    if mlow == "living bomb" or "plant a seed of fire" in desc_low:
+        return 0.65  # Plant seed + damage detonation cadence
+    if mlow == "detonate dead" or ("corpse" in desc_low and "detonator" in tags):
+        return 0.68  # Alternate Unearth corpse generation + Detonate Dead
+    if "payoff" in tags:
+        return 0.76
+    return 1.0
+
+
 def simulate_boss_encounter(
     stats: BuildStats,
     profile: BossProfile | str = "pinnacle_boss",
     runs: int = 12,
     seed: int = 1337,
+    main_gem: GemInfo | None = None,
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations."""
     boss = BOSS_PROFILES[profile] if isinstance(profile, str) else profile
@@ -383,7 +411,9 @@ def simulate_boss_encounter(
                     mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
                     # Small uptime factor for dodging/repositioning (~88% baseline + move speed bonus)
-                    uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
+                    # multiplied by honest 2-button / payoff activation cadence for conditional skills
+                    cadence = _skill_boss_uptime_factor(main_gem)
+                    uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25) * cadence
                     dmg = max(0.0, stats.effective_dps) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
                     damage_dealt += dmg
@@ -702,7 +732,7 @@ def simulate_build_suite(
     """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 if present) simulations."""
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
-    pinnacle = simulate_boss_encounter(boss_s, "pinnacle_boss", runs=boss_runs, seed=seed)
+    pinnacle = simulate_boss_encounter(boss_s, "pinnacle_boss", runs=boss_runs, seed=seed, main_gem=main_gem)
     t15_map = simulate_map_run(
         map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs, seed=seed + 101, boss_stats=boss_s
     )
