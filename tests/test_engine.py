@@ -677,13 +677,14 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
     dd_util = _pick_utility_skill_groups(gd, gd.find_gem("Detonate Dead"))
     assert any("Unearth" in g["label"] for g in dd_util)
 
-    # 3. Honest boss cadence uptime factor distinguishes 1-button vs 2-button / conditional skills
-    assert _skill_boss_uptime_factor(gd.find_gem("Spark")) == 1.0
-    assert _skill_boss_uptime_factor(gd.find_gem("Lightning Arrow")) == 1.0
-    assert _skill_boss_uptime_factor(gd.find_gem("Lightning Warp")) < 0.70
-    assert _skill_boss_uptime_factor(gd.find_gem("Hexblast")) < 0.70
-    assert _skill_boss_uptime_factor(gd.find_gem("Detonate Dead")) < 0.75
-    assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods")) <= 0.50
+    # 3. Exact PoE2 cycle-time DPS physics distinguishes 1-button vs 2-button / expiry-gated skills
+    assert _skill_boss_uptime_factor(gd.find_gem("Spark"), 2.0) == 1.0
+    assert _skill_boss_uptime_factor(gd.find_gem("Lightning Arrow"), 2.5) == 1.0
+    assert 0.30 <= _skill_boss_uptime_factor(gd.find_gem("Lightning Warp"), 2.0) <= 0.35   # 0.5 / (1.0 + 0.5) = 0.333x
+    assert _skill_boss_uptime_factor(gd.find_gem("Hexblast"), 2.0) <= 0.16                 # 50% curse expiry + activation delay
+    assert 0.43 <= _skill_boss_uptime_factor(gd.find_gem("Detonate Dead"), 2.0) <= 0.48    # 0.80 / (0.95 + 0.80) = 0.457x
+    assert _skill_boss_uptime_factor(gd.find_gem("Living Bomb"), 2.0) <= 0.35              # Limit 1 + detonation threshold
+    assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods"), 1.0) <= 0.40       # Glory-gated conditional
 
     # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets projectileDistance
     roa = gd.find_gem("Rain of Arrows")

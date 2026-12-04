@@ -17,6 +17,7 @@ from typing import Any
 
 from poe2_engine.data_extractor import GemInfo
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+from poe2_engine.scoring import realized_cycle_dps_multiplier
 
 
 @dataclass(frozen=True)
@@ -248,31 +249,9 @@ def _skill_coverage_factor(gem: GemInfo | None, aoe_mod: float = 1.0) -> float:
     return min(9.0, max(1.5, base * aoe_scale))
 
 
-def _skill_boss_uptime_factor(main_gem: GemInfo | None) -> float:
-    """Realistic boss DPS uptime factor accounting for PoE2 mechanical prerequisites & 2-button cadences.
-
-    1-button spammable skills keep 1.00x. Multi-step / conditional / payoff skills apply an honest
-    cadence multiplier so raw single-hit payoff tooltips don't outrank continuous bossing skills.
-    """
-    if main_gem is None:
-        return 1.0
-    mlow = main_gem.name.lower()
-    tags = set(main_gem.tags)
-    desc_low = (main_gem.description or "").lower()
-
-    if "conditional" in tags:
-        return 0.45
-    if mlow == "lightning warp" or "ball lightning" in desc_low:
-        return 0.60  # Cast Ball Lightning -> Warp cadence
-    if mlow == "hexblast" or "half of the duration has expired" in desc_low:
-        return 0.62  # Curse application / 50% duration wait + Hexblast detonation cadence
-    if mlow == "living bomb" or "plant a seed of fire" in desc_low:
-        return 0.65  # Plant seed + damage detonation cadence
-    if mlow == "detonate dead" or ("corpse" in desc_low and "detonator" in tags):
-        return 0.68  # Alternate Unearth corpse generation + Detonate Dead
-    if "payoff" in tags:
-        return 0.76
-    return 1.0
+def _skill_boss_uptime_factor(main_gem: GemInfo | None, pob_speed: float = 1.5) -> float:
+    """Delegate to exact PoE2 cycle-time DPS multiplier (cast times, curse expiry, setup windows)."""
+    return realized_cycle_dps_multiplier(main_gem, pob_speed)
 
 
 def simulate_boss_encounter(
@@ -411,8 +390,8 @@ def simulate_boss_encounter(
                     mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
                     # Small uptime factor for dodging/repositioning (~88% baseline + move speed bonus)
-                    # multiplied by honest 2-button / payoff activation cadence for conditional skills
-                    cadence = _skill_boss_uptime_factor(main_gem)
+                    # multiplied by exact rotation cycle-time physics for setup/expiry skills
+                    cadence = _skill_boss_uptime_factor(main_gem, stats.speed)
                     uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25) * cadence
                     dmg = max(0.0, stats.effective_dps) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
@@ -601,7 +580,16 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    eff_dps = max(1.0, stats.effective_dps)
+    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(main_gem, stats.speed))
+    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.4s) & 2-button skills pay setup time per pack!
+    pack_min_clear_s = 0.35
+    if main_gem is not None:
+        mlow = main_gem.name.lower()
+        desc_low = (main_gem.description or "").lower()
+        if mlow == "hexblast" or "half of the duration has expired" in desc_low:
+            pack_min_clear_s = 3.2  # Cannot detonate pack until curse activates + 50% duration expires!
+        elif mlow in ("lightning warp", "detonate dead", "living bomb"):
+            pack_min_clear_s = 1.05  # Two-button setup + detonation per pack
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))
 
     for run_idx in range(runs):
@@ -617,8 +605,8 @@ def simulate_map_run(
         effective_pack_dps = eff_dps * min(mp.mobs_per_pack, coverage)
         for _ in range(mp.num_packs):
             pack_hp = mp.mob_hp * mp.mobs_per_pack * rng.uniform(0.85, 1.15)
-            # Minimum 0.35s cast/animation time per pack even if one-shotting
-            t_clear = max(0.35, pack_hp / effective_pack_dps)
+            # Respect real skill setup / expiry delay per pack even if one-shotting
+            t_clear = max(pack_min_clear_s, pack_hp / effective_pack_dps)
             pack_t += t_clear
 
             # Incoming pack chip damage while engaging
@@ -680,7 +668,9 @@ def simulate_map_run(
         # 4. Map Boss encounter (uses Weapon Set 1 boss_stats if weapon-set swap is active)
         boss_t = 0.0
         if not dead:
-            b_rep = simulate_boss_encounter(boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31)
+            b_rep = simulate_boss_encounter(
+                boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31, main_gem=main_gem
+            )
             boss_t = b_rep.avg_ttk_seconds
             if b_rep.survival_rate <= 0.0:
                 dead = True

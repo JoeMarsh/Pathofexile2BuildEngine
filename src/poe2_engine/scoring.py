@@ -25,6 +25,52 @@ class BuildScore:
     qol_score: float = 0.0
 
 
+def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) -> float:
+    """Compute true rotation-cycle DPS multiplier from PoE2 skill cast times and activation windows.
+
+    PoB2 computes raw DPS as `AverageDamage * speed`, assuming you can chain-cast a payoff skill
+    continuously at its cast speed. For skills with mandatory setup casts, activation delays, or
+    expiry windows (Hexblast 50% curse expiry, Lightning Warp + Ball Lightning, Detonate Dead +
+    Unearth, Living Bomb seed detonation), returns `real_cycle_rate / pob_speed` (<= 1.0).
+    """
+    if main_gem is None:
+        return 1.0
+    spd = max(0.25, float(pob_speed or 1.0))
+    mlow = main_gem.name.lower()
+    tags = set(main_gem.tags)
+    desc_low = (main_gem.description or "").lower()
+    base_ct = max(0.2, float(main_gem.cast_time or 0.75))
+    cast_spd_mult = max(0.5, spd * base_ct)
+
+    # 1. Hexblast: Curse cast (0.7s) + activation delay (1.5s) + 50% of curse duration (~1.95s even with reduced duration) + Hexblast cast
+    if mlow == "hexblast" or "half of the duration has expired" in desc_low:
+        min_cycle_s = (0.7 + base_ct) / cast_spd_mult + 1.5 + 1.95
+        return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
+
+    # 2. Lightning Warp: requires 1 Ball Lightning (1.0s base) per Lightning Warp (0.5s base) on healthy targets
+    if mlow == "lightning warp" or "ball lightning" in desc_low:
+        return min(1.0, base_ct / (1.0 + base_ct))
+
+    # 3. Detonate Dead: requires 1 Unearth (0.95s base) per Detonate Dead (0.80s base) on bosses
+    if mlow == "detonate dead" or ("corpse" in desc_low and "detonator" in tags):
+        return min(1.0, base_ct / (0.95 + base_ct))
+
+    # 4. Living Bomb: Limit 1 seed + threshold damage detonation (~1.5s detonation window + seed cast)
+    if mlow == "living bomb" or "plant a seed of fire" in desc_low:
+        min_cycle_s = (base_ct / cast_spd_mult) + 1.5
+        return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
+
+    # 5. Patch-agnostic Glory / Combo / 3-Charge 'conditional' finishers
+    if "conditional" in tags:
+        return 0.35
+
+    # 6. Patch-agnostic PoE2 'payoff' skills (require setup ailment/freeze/shock before payoff)
+    if "payoff" in tags:
+        return 0.72
+
+    return 1.0
+
+
 def score_evaluation(
     result: EvaluationResult,
     tier: BudgetTier,
@@ -75,13 +121,16 @@ def score_evaluation(
             violations.append(f"{aname} {have:.0f} < req {req:.0f}")
             penalty += short * 0.8
 
+    cycle_mult = realized_cycle_dps_multiplier(main_gem, s.speed)
+    realized_dps = s.effective_dps * cycle_mult
+
     if s.effective_dps <= 1.0:
         violations.append("Zero effective DPS (skill/weapon mismatch or unconfigured)")
         penalty += 250.0
-    elif not campaign_mode and s.effective_dps < tier.target_min_dps * 0.05:
+    elif not campaign_mode and realized_dps < tier.target_min_dps * 0.05:
         floor_dps = tier.target_min_dps * 0.05
-        violations.append(f"Very low DPS {s.effective_dps:.0f} < {floor_dps:.0f}")
-        penalty += 60.0 * (1.0 - s.effective_dps / max(1.0, floor_dps))
+        violations.append(f"Very low DPS {realized_dps:.0f} < {floor_dps:.0f}")
+        penalty += 60.0 * (1.0 - realized_dps / max(1.0, floor_dps))
 
     pool = s.life + s.energy_shield
     if pool < (200.0 if campaign_mode else 1500.0):
@@ -109,7 +158,7 @@ def score_evaluation(
 
     # --- Normalized Objective Scores (log-scaled so neither DPS nor EHP dominates blindly) ---
     ref_dps = max(100.0, 2000.0 if campaign_mode else tier.target_min_dps)
-    dps_score = 45.0 * math.log10(1.0 + max(0.0, s.effective_dps) / (ref_dps * 0.05))
+    dps_score = 45.0 * math.log10(1.0 + max(0.0, realized_dps) / (ref_dps * 0.05))
 
     ref_ehp = max(200.0, 1500.0 if campaign_mode else tier.target_min_ehp)
     worst_max_hit = min(max(1.0, eff_phys_max_hit), max(1.0, eff_ele_max_hit))
