@@ -209,7 +209,6 @@ def _pick_utility_skill_groups(
 
     groups: list[dict[str, Any]] = []
     added_gem_names: set[str] = {main_gem.name.lower()}
-    used_sup_families: set[str] = set()
 
     def _sup_family(name: str) -> str:
         return name.replace(" III", "").replace(" II", "").replace(" I", "").strip().lower()
@@ -224,16 +223,18 @@ def _pick_utility_skill_groups(
         if not base:
             return []
         gems_list = [base]
+        # PoE2 0.3+ allows reusing the same support across DIFFERENT skills; only deduplicate families within ONE skill!
+        local_sup_families: set[str] = set()
         for sname in preferred:
             if len(gems_list) - 1 >= max_sups:
                 break
             fam = _sup_family(sname)
-            if fam in used_sup_families:
+            if fam in local_sup_families:
                 continue
             sg = _gem_entry(sname)
             if sg:
                 gems_list.append(sg)
-                used_sup_families.add(fam)
+                local_sup_families.add(fam)
         if fallback_from_pob and len(gems_list) - 1 < min(2, max_sups):
             g_obj = game_data.gems_by_name.get(skill_name)
             if g_obj is not None:
@@ -248,12 +249,12 @@ def _pick_utility_skill_groups(
                     if "caltrops" in clow and not is_spear:
                         continue
                     fam = _sup_family(cand.name)
-                    if fam in used_sup_families:
+                    if fam in local_sup_families:
                         continue
                     sg = _gem_entry(cand.name)
                     if sg:
                         gems_list.append(sg)
-                        used_sup_families.add(fam)
+                        local_sup_families.add(fam)
         return gems_list
 
     # 1. Primary Curse (+ Heightened Curse / Focused Curse)
