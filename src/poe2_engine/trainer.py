@@ -805,6 +805,16 @@ def _execute_episode_core(
     # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
     if "totem" in gem.tags and tree_sol.evaluation.ok:
         tot_lim = max(1, int(round(tree_sol.evaluation.stats.active_totem_limit or 1.0)))
+        # Charge-gated meta totems (e.g. Ancestral Warrior Totem) have internal non_modifiable_totem_limit=10
+        # in PoB2 0_5 despite costing 3 Endurance/Power Charges per 8s summon -> cap to honest sustained count!
+        if "conditional" in gem.tags:
+            has_ab = any(
+                str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
+                for nid in tree_sol.all_nodes
+            )
+            tot_lim = min(tot_lim, 3 if has_ab else 1)
+        else:
+            tot_lim = min(tot_lim, 6)
         if tot_lim != main_count:
             main_count = tot_lim
             tot_spec = _build_spec_dict(
