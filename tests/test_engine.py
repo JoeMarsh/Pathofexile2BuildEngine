@@ -1317,6 +1317,93 @@ def test_elastic_3_stage_tournament_scheduler(tmp_path: Path) -> None:
     assert st["converged_finalists"] >= 2 and st["stage"] == 3
 
 
+def test_wave1_integrity_ci_mom_bases_qstaff_supports_meta() -> None:
+    import networkx as nx
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import _pick_best_base, _pick_weapon_base, _weapon_type_for_skill, synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _probabilistic_uptime, infer_earned_config, is_viable_main_skill
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import honest_meta_dps_multiplier, score_evaluation
+    from poe2_engine.sim import BossProfile, simulate_boss_encounter
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. _pick_best_base uses PoE2 0_5 keys (Armour/Evasion/EnergyShield) & avoids Ward-diluted Focuses
+    arm_chest = _pick_best_base(gd, "Body Armour", 90, prefer_defense="armour")
+    es_focus = _pick_best_base(gd, "Focus", 90, prefer_defense="es")
+    assert "runeforged" not in es_focus.lower()
+    arm_obj = next(b for b in gd.bases_by_type["Body Armour"] if b["name"] == arm_chest)
+    assert int((arm_obj.get("armour") or {}).get("Armour", 0)) > 0
+
+    # 2. Quarterstaff attacks map to Quarterstaff and pick a Warstaff base even at Lv75
+    ice_strike = gd.find_gem("Ice Strike")
+    assert _weapon_type_for_skill(ice_strike, gd) == "Quarterstaff"
+    assert "quarterstaff" in _pick_weapon_base(gd, "Quarterstaff", 75).lower()
+
+    # 3. Support pool excludes grants_active_skill trigger pollution & deduplicates tier families
+    eq = gd.find_gem("Earthquake")
+    eq_sups = [s.name for s in gd.get_compatible_supports(eq, max_level=90, limit=12)]
+    assert "Fist Of Kalguur" not in eq_sups and "Brambleslam" not in eq_sups
+    assert any("Heavy Swing" in s or "Aftershock" in s or "Brutality" in s for s in eq_sups)
+
+    # 4. tier==0 Cast on Block excluded; Charge Regulation does NOT grant fake Power Charges; probabilistic uptime works
+    if "Cast on Block" in gd.gems_by_name:
+        assert not is_viable_main_skill(gd.gems_by_name["Cast on Block"])
+    la = gd.find_gem("Lightning Arrow")
+    cfg_cr = infer_earned_config(HONEST_BOSS_CONFIG, la, [gd.gems_by_name["Charge Regulation"]])
+    assert not cfg_cr.get("usePowerCharges") and cfg_cr.get("enemyDistance") == 25
+    assert _probabilistic_uptime(40.0, 3.0, 2.0) > 0.95  # 1 - 0.6^6 = 95.3%
+    assert _probabilistic_uptime(15.0, 0.5, 4.0) < 0.35
+
+    # 5. Live PoB2 CI immunity + pure-Chaos survival + CI+EB+MoM effective pool scoring
+    sorc = gd.find_class("Sorceress")
+    sw = gd.find_ascendancy(sorc, "Stormweaver")
+    spark = gd.find_gem("Spark")
+    ci_nid = next(nid for nid, m in gd.nodes.items() if m.get("name") == "Chaos Inoculation")
+    gear = synthesize_gear_plan(gd, spark, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Stormweaver")
+    sups = gd.get_compatible_supports(spark, max_level=95, limit=5)
+    path_to_ci = nx.shortest_path(gd.main_graph, sorc.start_node_id, ci_nid)[1:]
+    spec_ci = _build_spec_dict(sorc, sw, 95, spark, sups, [], gear, path_to_ci, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    w = PoBWorker()
+    try:
+        ev_ci = w.evaluate_spec(spec_ci)
+    finally:
+        w.close()
+    assert ev_ci.ok and ev_ci.stats.chaos_immune and ev_ci.stats.chaos_max_hit >= 1e8
+    chaos_only_boss = BossProfile(
+        name="Chaos Test", hp=500_000, hit_interval=1.0,
+        base_phys_hit=0, base_ele_hit=0, base_chaos_hit=5000,
+        slam_interval=3.0, slam_phys=0, slam_ele=0, slam_chaos=15000,
+        timeout_seconds=30.0, phases=1,
+    )
+    csim = simulate_boss_encounter(ev_ci.stats, profile=chaos_only_boss, runs=6, main_gem=spark)
+    assert csim.survival_rate == 1.0 and csim.one_shot_deaths == 0
+
+    # CI+EB+MoM with 1 Life, 0 ES, 2600 unreserved Mana passes pool gate
+    mom_stats = BuildStats(
+        effective_dps=150_000, total_dps=150_000, combined_dps=150_000, full_dps=150_000,
+        total_dot_dps=0, average_damage=50_000, speed=3.0, crit_chance=30, crit_multiplier=300,
+        hit_chance=100, mana_cost=20, life=1, energy_shield=0, mana=2800, spirit=100,
+        spirit_unreserved=40, total_ehp=18000, phys_max_hit=4500, fire_max_hit=8000,
+        cold_max_hit=8000, lightning_max_hit=8000, chaos_max_hit=1e9, min_ele_max_hit=8000,
+        fire_res=75, cold_res=75, lightning_res=75, chaos_res=100, armour=0, evasion=0,
+        block_chance=0, life_regen=0, mana_regen=350, move_speed_mod=1.2,
+        str_val=50, dex_val=50, int_val=250, req_str=0, req_dex=0, req_int=150,
+        chaos_immune=True, mind_over_matter_pct=100.0, mana_unreserved=2600.0,
+    )
+    ev_mom = EvaluationResult(True, 95, "Sorceress", "Stormweaver", "Spark", 90, 8, mom_stats)
+    sc_mom = score_evaluation(ev_mom, BUDGET_TIERS["endgame"], spark, 10.0)
+    assert all("Low Effective Pool" not in v for v in sc_mom.violations)
+
+    # Honest Meta/Mirage throttling
+    coc = gd.find_gem("Cast on Critical")
+    low_crit = BuildStats(**{**mom_stats.__dict__, "crit_chance": 5.0})
+    assert honest_meta_dps_multiplier(coc, low_crit) <= 0.25
+    assert honest_meta_dps_multiplier(la, BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Mirage Archer"]})) == 1.28
+
+
+
 
 
 

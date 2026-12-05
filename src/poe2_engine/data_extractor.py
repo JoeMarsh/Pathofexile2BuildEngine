@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,8 @@ class GameData:
     bases_by_type: dict[str, list[dict[str, Any]]]
     uniques: list[dict[str, Any]]
     uniques_by_name: dict[str, dict[str, Any]] = field(default_factory=dict)
+    active_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
+    support_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
 
     def find_class(self, name_or_id: str | int) -> ClassInfo:
         if isinstance(name_or_id, int):
@@ -138,13 +141,23 @@ class GameData:
         active_gem: GemInfo,
         max_level: int = 100,
         limit: int = 40,
+        offense_profile: str = "",
+        allow_lineage: bool = True,
     ) -> list[GemInfo]:
-        """Rank likely compatible support gems for an active skill by PoE2 0_5 tag & multiplier synergy."""
+        """Rank likely compatible support gems for an active skill by PoE2 0_5 tag, profile & multiplier synergy.
+
+        Excludes trigger sub-skill supports ('grants_active_skill'), deduplicates support tier families
+        (keeping highest unlocked tier per family) BEFORE slicing `limit`, and gates tier==0 Lineage supports.
+        """
         active_tags = set(active_gem.tags)
         is_attack = "attack" in active_tags
         is_spell = "spell" in active_tags
         is_minion = "minion" in active_tags
-        is_dot = "chaos" in active_tags and "duration" in active_tags
+        is_totem = "totem" in active_tags
+        is_slam = "slam" in active_tags
+        is_grenade = "grenade" in active_tags
+        prof = (offense_profile or "").lower()
+        is_dot = ("chaos" in active_tags and "duration" in active_tags) or prof in ("chaos_dot", "bleed", "poison", "ignite")
 
         # Triggered sub-skill supports that hijack PoB2 active skill readouts rather than scaling main skill directly
         skip_substrings = (
@@ -161,8 +174,11 @@ class GameData:
             "spell echo",
         )
 
-        scored: list[tuple[float, GemInfo]] = []
+        best_by_family: dict[str, tuple[float, GemInfo]] = {}
         for sup in self.support_gems:
+            # Gate tier==0 Lineage / boss-drop supports out of SSF / low-level campaign
+            if sup.tier == 0 and (not allow_lineage or max_level < 75):
+                continue
             if sup.unlock_level > max_level:
                 continue
             name_low = sup.name.lower()
@@ -170,6 +186,9 @@ class GameData:
                 continue
 
             sup_tags = set(sup.tags)
+            # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers!
+            if "grants_active_skill" in sup_tags:
+                continue
             # Filter obvious incompatibilities
             if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
                 continue
@@ -189,9 +208,11 @@ class GameData:
                 continue
             if "grenade" in sup_tags and "grenade" not in active_tags:
                 continue
+            if "totem" in sup_tags and not is_totem:
+                continue
 
             overlap = len(active_tags & sup_tags)
-            score = overlap * 1.8 + (1.2 if sup.tier >= 3 else (0.6 if sup.tier == 2 else 0.0))
+            score = overlap * 1.8 + (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
 
             # Strong PoE2 0_5 direct DPS / speed / penetration / crit multipliers
             if is_attack:
@@ -199,6 +220,7 @@ class GameData:
                     "rapid attacks",
                     "elemental armament",
                     "heft",
+                    "heavy swing",
                     "brutality",
                     "close combat",
                     "ambush",
@@ -213,6 +235,18 @@ class GameData:
                 ):
                     if kw in name_low:
                         score += 5.0
+            if is_slam:
+                for kw in ("aftershock", "heavy swing", "fist of war", "brutality", "heft", "concentrated area"):
+                    if kw in name_low:
+                        score += 5.5
+            if is_grenade:
+                for kw in ("payload", "short fuse", "scattershot", "multishot", "concentrated area", "elemental armament"):
+                    if kw in name_low:
+                        score += 5.5
+            if is_totem:
+                for kw in ("urgent totems", "overabundance", "ancestral urgency", "brutality", "concentrated area", "rapid attacks", "rapid casting"):
+                    if kw in name_low:
+                        score += 6.0
             if is_spell:
                 for kw in (
                     "rapid casting",
@@ -230,12 +264,24 @@ class GameData:
                 ):
                     if kw in name_low:
                         score += 5.0
-            if is_dot:
-                for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "efficacy"):
+            if is_dot or prof == "chaos_dot":
+                for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "efficacy", "zenith"):
                     if kw in name_low:
                         score += 6.5
+            if prof == "poison" or "poison" in name_low or "poison" in active_tags:
+                for kw in ("deadly poison", "escalating poison", "bursting plague", "comorbidity", "swift affliction", "envenom"):
+                    if kw in name_low:
+                        score += 6.5
+            if prof == "bleed" or "bleed" in active_tags:
+                for kw in ("deep cuts", "bleed", "lacerate", "brutality", "heft", "swift affliction", "bloodlust"):
+                    if kw in name_low:
+                        score += 6.5
+            if prof == "ignite" or ("fire" in active_tags and "ignite" in (active_gem.description or "").lower()):
+                for kw in ("searing flame", "immolate", "fire attunement", "fire penetration", "eternal flame", "swift affliction"):
+                    if kw in name_low:
+                        score += 6.0
             if is_minion:
-                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area"):
+                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area", "martial tempo"):
                     if kw in name_low:
                         score += 5.0
 
@@ -244,8 +290,13 @@ class GameData:
                 if elem in active_tags and elem in name_low:
                     score += 3.5
 
-            scored.append((score, sup))
+            # Deduplicate support families (keep highest unlocked tier / highest score per family)
+            fam = re.sub(r"\s+(?:i|ii|iii|iv|v)$", "", name_low).strip()
+            prev = best_by_family.get(fam)
+            if prev is None or (score, sup.tier) > (prev[0], prev[1].tier):
+                best_by_family[fam] = (score, sup)
 
+        scored = list(best_by_family.values())
         scored.sort(key=lambda x: (-x[0], -x[1].tier, x[1].name))
         return [s for _, s in scored[:limit]]
 
@@ -351,7 +402,10 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     active_gems = [_to_gem(g) for g in gems_raw["active"]]
     support_gems = [_to_gem(g) for g in gems_raw["support"]]
     spirit_gems = [g for g in active_gems if g.spirit_cost > 0]
-    gems_by_name = {g.name: g for g in (active_gems + support_gems)}
+    active_gems_by_name = {g.name: g for g in active_gems}
+    support_gems_by_name = {g.name: g for g in support_gems}
+    # Active gems take precedence on name collisions (e.g. Unleash active vs Unleash support)
+    gems_by_name = {**support_gems_by_name, **active_gems_by_name}
 
     bases = bases_raw.get("bases", [])
     bases_by_type: dict[str, list[dict[str, Any]]] = {}
@@ -376,4 +430,6 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         bases_by_type=bases_by_type,
         uniques=uniques,
         uniques_by_name=uniques_by_name,
+        active_gems_by_name=active_gems_by_name,
+        support_gems_by_name=support_gems_by_name,
     )

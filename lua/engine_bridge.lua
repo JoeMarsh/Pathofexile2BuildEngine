@@ -22,6 +22,16 @@ local function safeNum(v)
 	return 0
 end
 
+local function safeMaxHit(v)
+	if type(v) == "number" then
+		if v ~= v then return 0 end
+		if v == math.huge then return 1e9 end
+		if v == -math.huge then return 0 end
+		return v
+	end
+	return 0
+end
+
 function ENGINE_INIT()
 	if _initialized then
 		return dkjson.encode({ ok = true, cached = true })
@@ -152,6 +162,16 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			if ge.levels and ge.levels[1] and ge.levels[1].levelRequirement then
 				reqLevel = ge.levels[1].levelRequirement
 			end
+			local spCost = 0
+			if ge.levels then
+				for lv = 1, 20 do
+					local lrow = ge.levels[lv]
+					if lrow and lrow.spiritReservationFlat and lrow.spiritReservationFlat > 0 then
+						spCost = lrow.spiritReservationFlat
+						break
+					end
+				end
+			end
 			local entry = {
 				id = gid,
 				gameId = gem.gameId or gid,
@@ -170,7 +190,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				description = ge.description or "",
 				isSupport = ge.support == true,
 				isSpirit = (gem.tags and (gem.tags.buff or gem.tags.persistent or gem.tags.meta)) == true,
-				spiritCost = (ge.levels and ge.levels[1] and ge.levels[1].spiritReservationFlat) or 0,
+				spiritCost = spCost,
 			}
 			if ge.support then
 				table.insert(supportGems, entry)
@@ -270,12 +290,19 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local fullDps = safeNum(out.FullDPS)
 	local effectiveDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
 
-	local physMax = safeNum(out.PhysicalMaximumHitTaken)
-	local fireMax = safeNum(out.FireMaximumHitTaken)
-	local coldMax = safeNum(out.ColdMaximumHitTaken)
-	local lightMax = safeNum(out.LightningMaximumHitTaken)
-	local chaosMax = safeNum(out.ChaosMaximumHitTaken)
+	local physMax = safeMaxHit(out.PhysicalMaximumHitTaken)
+	local fireMax = safeMaxHit(out.FireMaximumHitTaken)
+	local coldMax = safeMaxHit(out.ColdMaximumHitTaken)
+	local lightMax = safeMaxHit(out.LightningMaximumHitTaken)
+	local chaosMax = safeMaxHit(out.ChaosMaximumHitTaken)
 	local minEleMax = math.min(fireMax, coldMax, lightMax)
+	local chaosImmune = (out.ChaosInoculation == true) or (out.ChaosMaximumHitTaken == math.huge)
+	local mindOverMatterPct = safeNum(out.sharedMindOverMatter)
+	local manaUnreserved = safeNum(out.ManaUnreserved)
+	local lifeCost = safeNum(out.LifeCost)
+	local lifeRechargeVal = safeNum(out.LifeRecharge)
+	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
+	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
 
 	-- Collect enabled persistent/spirit/defensive buff gem names so simulator knows active layers
 	local activeBuffs = {}
@@ -321,9 +348,19 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local staggerIsDot = false
 	local cannotDodgeRoll = false
 	local noLifeFlaskRecovery = false
+	local selfIgniteOnCrit = false
+	local esSacrificePctOnCast = 0
+	local hasInfernalFlame = false
+	local eternalLife = false
+	local canAggravateBleed = false
+	local resonanceKeystone = false
 	if build.spec and build.spec.allocNodes then
 		for _, node in pairs(build.spec.allocNodes) do
 			if node and node.sd then
+				local nlow = string.lower(tostring(node.dn or node.name or ""))
+				if nlow == "resonance" then
+					resonanceKeystone = true
+				end
 				for _, line in ipairs(node.sd) do
 					local low = string.lower(tostring(line))
 					local dSec, dPct = string.match(low, "(%d+) seconds? after being damaged by an enemy hit, take damage equal to (%d+)%%")
@@ -341,8 +378,24 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					if string.find(low, "cannot dodge roll", 1, true) or string.find(low, "dodge roll cannot avoid damage", 1, true) then
 						cannotDodgeRoll = true
 					end
-					if string.find(low, "cannot recover life other than from leech", 1, true) then
+					if string.find(low, "cannot recover life other than from leech", 1, true) or string.find(low, "flasks do not recover life", 1, true) then
 						noLifeFlaskRecovery = true
+					end
+					if string.find(low, "become ignited when you deal a critical hit", 1, true) then
+						selfIgniteOnCrit = true
+					end
+					local esSac = string.match(low, "sacrifice (%d+)%% of maximum energy shield when you cast")
+					if esSac then
+						esSacrificePctOnCast = math.max(esSacrificePctOnCast, tonumber(esSac) or 0)
+					end
+					if string.find(low, "when infernal flame reaches maximum", 1, true) then
+						hasInfernalFlame = true
+					end
+					if string.find(low, "life cannot change while you have energy shield", 1, true) then
+						eternalLife = true
+					end
+					if string.find(low, "aggravat", 1, true) then
+						canAggravateBleed = true
 					end
 				end
 			end
@@ -430,6 +483,25 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			staggerIsDot = staggerIsDot,
 			cannotDodgeRoll = cannotDodgeRoll,
 			noLifeFlaskRecovery = noLifeFlaskRecovery,
+			chaosImmune = chaosImmune,
+			mindOverMatterPct = mindOverMatterPct,
+			manaUnreserved = manaUnreserved,
+			bloodMagic = hasFlag("BloodMagic"),
+			lifeCost = lifeCost,
+			lifeRecharge = lifeRechargeVal,
+			esRechargeAppliesToEs = esRechargeAppliesToEs,
+			esRechargeAppliesToLife = esRechargeAppliesToLife,
+			selfIgniteOnCrit = selfIgniteOnCrit,
+			esSacrificePctOnCast = esSacrificePctOnCast,
+			hasInfernalFlame = hasInfernalFlame,
+			eternalLife = eternalLife,
+			canAggravateBleed = canAggravateBleed,
+			resonanceKeystone = resonanceKeystone,
+			activeTotemLimit = safeNum(out.ActiveTotemLimit),
+			bleedDPS = safeNum(out.BleedDPS),
+			igniteDPS = safeNum(out.IgniteDPS),
+			poisonDPS = safeNum(out.PoisonDPS),
+			poisonStacksMax = safeNum(out.PoisonStacksMax),
 			moveSpeedMod = safeNum(out.EffectiveMovementSpeedMod),
 			str = safeNum(out.Str),
 			dex = safeNum(out.Dex),

@@ -111,6 +111,38 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
     return 1.0
 
 
+def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
+    """Apply conservative, data-driven uptime/trigger multipliers for PoB2-unthrottled Meta/Mirage skills.
+
+    - Mirage Archer / Mirage Deadeye / Fire Spell on Hit are exported with includeInFullDPS=False so PoB2
+      does not count 100% self-cast clone DPS; here we grant honest dodge-roll/trigger uptime credit.
+    - Cast on Critical / Cast on Elemental Ailment throttle PoB2's self-cast payload DPS by actual
+      crit / ailment readiness so low-crit or low-ailment builds cannot cheat CoC/CoEA Comet DPS.
+    """
+    mult = 1.0
+    if main_gem is not None:
+        mlow = main_gem.name.lower()
+        if mlow == "cast on critical":
+            crit_c = max(0.0, float(getattr(stats, "crit_chance", 0.0) or 0.0))
+            mult *= min(1.0, max(0.20, crit_c / 35.0))
+        elif mlow == "cast on elemental ailment":
+            ail_c = max(
+                float(getattr(stats, "shock_chance", 0.0) or 0.0),
+                float(getattr(stats, "ignite_chance", 0.0) or 0.0),
+                float(getattr(stats, "freeze_chance", 0.0) or 0.0),
+            )
+            mult *= min(1.0, max(0.25, ail_c / 40.0))
+
+    buffs_low = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or [])}
+    if "mirage archer" in buffs_low:
+        mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
+    if "mirage deadeye" in buffs_low:
+        mult *= 1.28
+    if "fire spell on hit" in buffs_low:
+        mult *= 1.15
+    return mult
+
+
 def score_evaluation(
     result: EvaluationResult,
     tier: BudgetTier,
@@ -171,7 +203,11 @@ def score_evaluation(
             violations.append(f"{aname} {have:.0f} < req {req:.0f}")
             penalty += short * 0.8
 
-    cycle_mult = realized_cycle_dps_multiplier(main_gem, s.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
+    cycle_mult = (
+        realized_cycle_dps_multiplier(main_gem, s.speed)
+        * max(0.2, min(1.0, float(combo_rotation_mult)))
+        * honest_meta_dps_multiplier(main_gem, s)
+    )
     realized_dps = s.effective_dps * cycle_mult
 
     if s.effective_dps <= 1.0:
@@ -182,20 +218,20 @@ def score_evaluation(
         violations.append(f"Very low DPS {realized_dps:.0f} < {floor_dps:.0f}")
         penalty += 60.0 * (1.0 - realized_dps / max(1.0, floor_dps))
 
-    pool = s.life + s.energy_shield
+    mom_frac = min(1.0, max(0.0, float(getattr(s, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
+    mom_mana = (s.mana_unreserved if getattr(s, "mana_unreserved", 0.0) > 0 else s.mana) * mom_frac
+    pool = s.life + s.energy_shield + mom_mana
     min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
     if pool < min_pool:
-        violations.append(f"Low Life+ES pool ({pool:.0f} < {min_pool:.0f})")
+        violations.append(f"Low Effective Pool ({pool:.0f} < {min_pool:.0f})")
         penalty += 60.0 if ps == "hardcore" else (25.0 if ps == "softcore" else 40.0)
 
-    # PoE2 Deflection reduces incoming hit damage by deflect_effect% (typically 40% -> 1.67x deflected max hit).
-    # Compute a conservative reliability-weighted Effective Max Hit so Life+Evasion+Deflection builds are scored
-    # fairly alongside ES+Life pools while still penalizing true glass cannons.
+    # PoE2 Deflection is ALREADY inside PoB2 TotalEHP; do NOT double-count Evade/Block RNG toward Max Hit!
+    # In Hardcore, Max Hit floors are strictly un-deflected (no RNG bypass). In Balanced/Softcore, allow a
+    # modest reliability-weighted Deflection factor without any extra avoid_bonus or deflect_term.
     deflect_frac = (min(100.0, max(0.0, s.deflect_chance)) / 100.0) * (min(60.0, max(0.0, s.deflect_effect)) / 100.0)
-    avoid_bonus = 1.0 + min(0.15, (min(85.0, max(0.0, s.evade_chance)) + min(75.0, max(0.0, s.block_chance))) / 600.0)
-    # In Hardcore, pure RNG avoidance gets half credit toward Max Hit so unmitigated 1-shots are caught strictly
-    deflect_rel = 0.55 if ps == "hardcore" else 0.90
-    deflect_mh_mult = (1.0 / max(0.55, 1.0 - deflect_frac * deflect_rel)) * (1.0 if ps == "hardcore" else avoid_bonus)
+    deflect_rel = 0.0 if ps == "hardcore" else (0.60 if ps == "softcore" else 0.45)
+    deflect_mh_mult = 1.0 / max(0.65, 1.0 - deflect_frac * deflect_rel)
     eff_phys_max_hit = s.phys_max_hit * deflect_mh_mult
     eff_ele_max_hit = s.min_ele_max_hit * deflect_mh_mult
 
@@ -222,8 +258,7 @@ def score_evaluation(
     worst_max_hit = min(max(1.0, eff_phys_max_hit), max(1.0, eff_ele_max_hit))
     ehp_term = 30.0 * math.log10(1.0 + max(0.0, s.total_ehp) / (ref_ehp * 0.1))
     max_hit_term = 25.0 * math.log10(1.0 + worst_max_hit / (ref_ehp * 0.05))
-    deflect_term = min(6.0, (max(0.0, s.deflect_chance) / 100.0) * (max(0.0, s.deflect_effect) / 40.0) * 8.0)
-    defense_score = ehp_term + max_hit_term + deflect_term
+    defense_score = ehp_term + max_hit_term
 
     # Clear / QoL / Sustain proxy
     tags = set(main_gem.tags)
@@ -247,12 +282,13 @@ def score_evaluation(
         max(0.0, s.life_regen)
         + max(0.0, s.life_leech_rate)
         + max(0.0, s.life_on_hit_rate)
+        + (max(0.0, getattr(s, "life_recharge", 0.0)) * 0.25 if getattr(s, "es_recharge_applies_to_life", False) and s.es_recharge_delay <= 3.0 else 0.0)
         + max(0.0, s.es_regen)
         + max(0.0, s.es_leech_rate)
-        + (max(0.0, s.es_recharge_rate) * 0.25 if s.es_recharge_delay <= 3.0 else 0.0)
+        + (max(0.0, s.es_recharge_rate) * 0.25 if getattr(s, "es_recharge_applies_to_es", True) and s.es_recharge_delay <= 3.0 else 0.0)
     )
     mana_recovery = max(0.0, s.mana_regen) + max(0.0, s.mana_leech_rate) + max(0.0, s.mana_on_hit_rate)
-    mana_burn = max(0.0, s.mana_cost) * max(0.2, s.speed)
+    mana_burn = 0.0 if getattr(s, "blood_magic", False) else (max(0.0, s.mana_cost) * max(0.2, s.speed))
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 

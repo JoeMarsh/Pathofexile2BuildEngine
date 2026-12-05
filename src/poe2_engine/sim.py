@@ -17,7 +17,7 @@ from typing import Any
 
 from poe2_engine.data_extractor import GemInfo
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
-from poe2_engine.scoring import normalize_playstyle, realized_cycle_dps_multiplier
+from poe2_engine.scoring import honest_meta_dps_multiplier, normalize_playstyle, realized_cycle_dps_multiplier
 
 
 @dataclass(frozen=True)
@@ -309,8 +309,9 @@ def simulate_boss_encounter(
     dt = 0.25
     max_life = max(1.0, stats.life)
     max_es = max(0.0, stats.energy_shield)
-    pool = max_life + max_es
-    max_mana = max(20.0, stats.mana)
+    mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
+    max_mana = max(20.0, stats.mana_unreserved if getattr(stats, "mana_unreserved", 0.0) > 0 else stats.mana)
+    pool = max_life + max_es + (max_mana * mom_frac)
     evade_p = _evasion_avoid_prob(stats.evasion, pob_evade_chance=stats.evade_chance)
     block_p = min(0.75, max(0.0, stats.block_chance / 100.0))
     deflect_p = min(0.85, max(0.0, stats.deflect_chance / 100.0))
@@ -319,14 +320,38 @@ def simulate_boss_encounter(
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     has_ghost_dance = "ghost dance" in buffs_low
     has_convalescence = "convalescence" in buffs_low
-    has_grim_feast = "grim feast" in buffs_low
     has_mana_remnants = "mana remnants" in buffs_low
     has_time_of_need = "time of need" in buffs_low
     has_alchemist_boon = "alchemist's boon" in buffs_low
+    meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
 
     es_delay_cfg = max(0.8, min(4.5, stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0))
-    es_recharge_ps = stats.es_recharge_rate if stats.es_recharge_rate > 0 else (max_es * 0.15)
-    es_cap = max_es * (1.5 if has_grim_feast and max_es > 0 else 1.0)
+    es_recharge_ps = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
+    life_recharge_ps = max(0.0, getattr(stats, "life_recharge", 0.0)) if getattr(stats, "es_recharge_applies_to_life", False) else 0.0
+    es_cap = max_es  # PoE2 0.5 Grim Feast no longer grants ES overflow
+    blood_magic = bool(getattr(stats, "blood_magic", False))
+    eternal_life = bool(getattr(stats, "eternal_life", False))
+    es_sac_frac = max(0.0, float(getattr(stats, "es_sacrifice_pct_on_cast", 0.0) or 0.0) / 100.0)
+    self_ignite_dps = (
+        (max_life + max_es) * 0.15 * max(0.10, 1.0 - min(90.0, stats.fire_res) / 100.0) * min(1.0, max(0.0, stats.crit_chance) / 25.0)
+        if getattr(stats, "self_ignite_on_crit", False) and stats.crit_chance >= 5.0
+        else 0.0
+    )
+    has_infernal_flame = bool(getattr(stats, "has_infernal_flame", False))
+
+    def _apply_hit_damage(dmg_val: float, cur_es: float, cur_mana: float, cur_life: float) -> tuple[float, float, float, float]:
+        if dmg_val <= 0.0:
+            return cur_es, cur_mana, cur_life, 0.0
+        if cur_es >= dmg_val:
+            return cur_es - dmg_val, cur_mana, cur_life, 0.0
+        rem = dmg_val - cur_es
+        cur_es = 0.0
+        if mom_frac > 0.0 and cur_mana > 0.0:
+            mana_abs = min(cur_mana, rem * mom_frac)
+            cur_mana -= mana_abs
+            rem -= mana_abs
+        cur_life -= rem
+        return cur_es, cur_mana, cur_life, rem
 
     # Dodge-roll avoidance on telegraphed slams + realistic kiting/positioning avoidance on normal swings
     slam_dodge_p = 0.0 if stats.cannot_dodge_roll else min(0.82, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55))
@@ -359,8 +384,9 @@ def simulate_boss_encounter(
     for _ in range(runs):
         boss_hp = boss.hp
         life = max_life
-        es = es_cap if has_grim_feast else max_es
+        es = max_es
         mana = max_mana
+        infernal_flame = 0.0
         life_flask_charges = 0 if stats.no_life_flask_recovery else 5
         mana_flask_charges = 5
         es_recharge_delay = 0.0
@@ -423,9 +449,9 @@ def simulate_boss_encounter(
                 phase_stall -= dt
             else:
                 active_ticks += 1
-                # Mana consumption & uptime check (Mana Regen + Mana Leech + Mana On Hit + Mana Remnants)
+                # Mana / Blood Magic / LifeCost / ES Sacrifice / Infernal Flame consumption
                 casts_this_tick = max(0.2, stats.speed) * dt
-                mana_needed = max(0.0, stats.mana_cost) * casts_this_tick
+                mana_needed = 0.0 if blood_magic else (max(0.0, stats.mana_cost) * casts_this_tick)
                 mana_gain = (
                     max(0.0, stats.mana_regen)
                     + max(0.0, stats.mana_leech_rate)
@@ -446,13 +472,25 @@ def simulate_boss_encounter(
                 if mana >= mana_needed or mana_needed <= 0.1:
                     mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
-                    # Small uptime factor for dodging/repositioning (~88% baseline + move speed bonus)
-                    # multiplied by exact rotation cycle-time physics for setup/expiry skills
                     cadence = _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
                     uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25) * cadence
-                    dmg = max(0.0, stats.effective_dps) * dt * uptime * rng.uniform(0.92, 1.08)
+                    dmg = max(0.0, stats.effective_dps * meta_dps_mult) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
                     damage_dealt += dmg
+                    # Pay Blood Magic / Sanguimancy LifeCost, Eldritch Empowerment ES sacrifice, Grinning Immolation & Pyromantic Pact
+                    life_spend = (max(0.0, stats.mana_cost) if blood_magic else 0.0) + max(0.0, getattr(stats, "life_cost", 0.0))
+                    if life_spend > 0.0 and not (eternal_life and es > 0.0):
+                        life -= life_spend * casts_this_tick * uptime
+                    if es_sac_frac > 0.0 and es > 0.0:
+                        es = max(0.0, es - max_es * es_sac_frac * casts_this_tick * uptime)
+                    if self_ignite_dps > 0.0:
+                        es, mana, life, _ = _apply_hit_damage(self_ignite_dps * dt, es, mana, life)
+                    if has_infernal_flame and mana_needed > 0.0:
+                        infernal_flame += mana_needed
+                        if infernal_flame >= max_mana:
+                            infernal_flame = 0.0
+                            nuke = (max_life + max_es) * max(0.10, 1.0 - min(90.0, stats.fire_res) / 100.0)
+                            es, mana, life, _ = _apply_hit_damage(nuke, es, mana, life)
                     # Active-hit sustain: Life Leech, Life On Hit, ES Leech
                     life = min(max_life, life + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * dt * uptime)
                     if max_es > 0 and stats.es_leech_rate > 0:
@@ -461,7 +499,7 @@ def simulate_boss_encounter(
                     # Partial attack/cast while waiting for mana regen
                     ratio = mana / max(1e-6, mana_needed)
                     mana = 0.0
-                    dmg = max(0.0, stats.effective_dps) * dt * 0.65 * ratio
+                    dmg = max(0.0, stats.effective_dps * meta_dps_mult) * dt * 0.65 * ratio
                     boss_hp -= dmg
                     damage_dealt += dmg
                     life = min(max_life, life + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * dt * 0.65 * ratio)
@@ -471,8 +509,10 @@ def simulate_boss_encounter(
                     phase_breaks.pop(0)
                     phase_stall = 2.5
 
-            # Passive Recovery (Life Regen + ES Regen + PoB2 ES Recharge + Convalescence)
+            # Passive Recovery (Life Regen + Life Recharge for Eternal Youth + ES Regen + PoB2 ES Recharge + Convalescence)
             life = min(max_life, life + max(0.0, stats.life_regen) * dt)
+            if life_recharge_ps > 0.0 and es_recharge_delay <= 0.0:
+                life = min(max_life, life + life_recharge_ps * dt)
             if max_es > 0:
                 if stats.es_regen > 0:
                     es = min(es_cap, es + stats.es_regen * dt)
@@ -483,8 +523,10 @@ def simulate_boss_encounter(
                     es_recharge_delay = 0.0
                 if es_recharge_delay > 0 and conv_uninterruptible <= 0:
                     es_recharge_delay -= dt
-                else:
+                elif es_recharge_ps > 0.0:
                     es = min(max_es, es + es_recharge_ps * dt)
+            elif es_recharge_delay > 0:
+                es_recharge_delay -= dt
 
             # Resolve due delayed-damage stagger hits (e.g. Phased Form 4s echo) & delayed DoT (e.g. Grasping Wounds)
             if delayed_hits:
@@ -545,29 +587,23 @@ def simulate_boss_encounter(
                     elif roll < 0.85:
                         hit_dmg = _mitigated_damage(boss.base_ele_hit * rng.uniform(0.8, 1.2), ele_mh, pool)
                     else:
-                        hit_dmg = _mitigated_damage(boss.base_chaos_hit * rng.uniform(0.8, 1.2), chaos_mh, pool)
-                    # PoE2 Deflection layer reduces hit damage taken
-                    if deflect_p > 0 and rng.random() < deflect_p:
-                        hit_dmg *= deflect_mult
-                    if conv_uninterruptible <= 0:
-                        es_recharge_delay = es_delay_cfg
-                    if es >= hit_dmg:
-                        es -= hit_dmg
-                        life_loss = 0.0
-                    else:
-                        rem = hit_dmg - es
-                        es = 0.0
-                        life -= rem
-                        life_loss = rem
-                    if life > 0 and stagger_echo_ratio > 0.0:
-                        if stagger_is_dot and life_loss > 0.0:
-                            stagger_dots.append((t + stagger_delay_s, (life_loss * stagger_echo_ratio) / stagger_delay_s))
-                        elif not stagger_is_dot:
-                            delayed_hits.append((t + stagger_delay_s, hit_dmg * stagger_echo_ratio))
-                    # Ghost Dance triggers immediately on hit if still alive (recover ES = 5% of Evasion)
-                    if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
-                        ghost_shrouds -= 1
-                        es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
+                        hit_dmg = 0.0 if getattr(stats, "chaos_immune", False) else _mitigated_damage(boss.base_chaos_hit * rng.uniform(0.8, 1.2), chaos_mh, pool)
+                    if hit_dmg > 0.0:
+                        # PoE2 Deflection layer reduces hit damage taken
+                        if deflect_p > 0 and rng.random() < deflect_p:
+                            hit_dmg *= deflect_mult
+                        if conv_uninterruptible <= 0:
+                            es_recharge_delay = es_delay_cfg
+                        es, mana, life, life_loss = _apply_hit_damage(hit_dmg, es, mana, life)
+                        if life > 0 and stagger_echo_ratio > 0.0:
+                            if stagger_is_dot and life_loss > 0.0:
+                                stagger_dots.append((t + stagger_delay_s, (life_loss * stagger_echo_ratio) / stagger_delay_s))
+                            elif not stagger_is_dot:
+                                delayed_hits.append((t + stagger_delay_s, hit_dmg * stagger_echo_ratio))
+                        # Ghost Dance triggers immediately on hit if still alive (recover ES = 5% of Evasion)
+                        if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
+                            ghost_shrouds -= 1
+                            es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
                     if life <= 0:
                         had_death = True
                         if hit_dmg >= pool * 0.85:
@@ -598,27 +634,21 @@ def simulate_boss_encounter(
                     elif sroll < 0.85:
                         slam_dmg = _mitigated_damage(boss.slam_ele * rng.uniform(0.85, 1.15), ele_mh, pool)
                     else:
-                        slam_dmg = _mitigated_damage(boss.slam_chaos * rng.uniform(0.85, 1.15), chaos_mh, pool)
-                    if deflect_p > 0 and rng.random() < deflect_p:
-                        slam_dmg *= deflect_mult
-                    if conv_uninterruptible <= 0:
-                        es_recharge_delay = es_delay_cfg
-                    if es >= slam_dmg:
-                        es -= slam_dmg
-                        slam_life_loss = 0.0
-                    else:
-                        rem = slam_dmg - es
-                        es = 0.0
-                        life -= rem
-                        slam_life_loss = rem
-                    if life > 0 and stagger_echo_ratio > 0.0:
-                        if stagger_is_dot and slam_life_loss > 0.0:
-                            stagger_dots.append((t + stagger_delay_s, (slam_life_loss * stagger_echo_ratio) / stagger_delay_s))
-                        elif not stagger_is_dot:
-                            delayed_hits.append((t + stagger_delay_s, slam_dmg * stagger_echo_ratio))
-                    if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
-                        ghost_shrouds -= 1
-                        es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
+                        slam_dmg = 0.0 if getattr(stats, "chaos_immune", False) else _mitigated_damage(boss.slam_chaos * rng.uniform(0.85, 1.15), chaos_mh, pool)
+                    if slam_dmg > 0.0:
+                        if deflect_p > 0 and rng.random() < deflect_p:
+                            slam_dmg *= deflect_mult
+                        if conv_uninterruptible <= 0:
+                            es_recharge_delay = es_delay_cfg
+                        es, mana, life, slam_life_loss = _apply_hit_damage(slam_dmg, es, mana, life)
+                        if life > 0 and stagger_echo_ratio > 0.0:
+                            if stagger_is_dot and slam_life_loss > 0.0:
+                                stagger_dots.append((t + stagger_delay_s, (slam_life_loss * stagger_echo_ratio) / stagger_delay_s))
+                            elif not stagger_is_dot:
+                                delayed_hits.append((t + stagger_delay_s, slam_dmg * stagger_echo_ratio))
+                        if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
+                            ghost_shrouds -= 1
+                            es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
                     if life <= 0:
                         had_death = True
                         if slam_dmg >= pool * 0.75:
@@ -734,14 +764,19 @@ def simulate_map_run(
 
     max_life = max(1.0, stats.life)
     max_es = max(0.0, stats.energy_shield)
-    pool = max_life + max_es
+    mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
+    max_mana = max(20.0, stats.mana_unreserved if getattr(stats, "mana_unreserved", 0.0) > 0 else stats.mana)
+    pool = max_life + max_es + (max_mana * mom_frac)
     evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=950.0, pob_evade_chance=stats.evade_chance)
     block_p = min(0.75, max(0.0, stats.block_chance / 100.0))
     deflect_p = min(0.85, max(0.0, stats.deflect_chance / 100.0))
     deflect_mult = max(0.35, 1.0 - max(0.0, min(65.0, stats.deflect_effect)) / 100.0)
-    mit_factor = max(0.05, min(2.0, pool / max(1.0, stats.total_ehp)))
-
-    es_cap = max_es * (1.75 if has_grim_feast and max_es > 0 else 1.0)
+    # Use un-avoided hit mitigation (NOT pool/total_ehp) so Evade/Block/Deflect are never double-counted!
+    base_mh = max(1.0, min(max(1.0, stats.phys_max_hit), max(1.0, stats.min_ele_max_hit)))
+    mit_factor = max(0.08, min(2.0, pool / base_mh))
+    es_recharge_map_ps = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
+    es_cap = max_es  # PoE2 0.5 Grim Feast no longer grants ES overflow
+    meta_dps_mult = honest_meta_dps_multiplier(pack_gem, stats)
 
     completions = 0
     survivals = 0
@@ -751,7 +786,7 @@ def simulate_map_run(
     total_boss_time = 0.0
 
     pack_rot = 1.0 if clear_gem is not None else max(0.2, min(1.0, float(combo_rotation_mult)))
-    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(pack_gem, stats.speed) * pack_rot)
+    eff_dps = max(1.0, stats.effective_dps * meta_dps_mult * _skill_boss_uptime_factor(pack_gem, stats.speed) * pack_rot)
     # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.2s), 2-button skills pay setup time,
     # heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack,
     # while high-speed + high-coverage / Herald screen-clearers smoothly drop down to ~0.18s/pack!
@@ -820,8 +855,7 @@ def simulate_map_run(
                 es_gain = (
                     (max(0.0, stats.es_regen) + max(0.0, stats.es_leech_rate)) * t_clear
                     + max(0.0, stats.es_on_kill) * mp.mobs_per_pack
-                    + (max_es * 0.22 if has_grim_feast else 0.0)
-                    + (stats.es_recharge_rate if stats.es_recharge_rate > 0 else max_es * 0.2) * max(0.0, step_travel - stats.es_recharge_delay * 0.45)
+                    + es_recharge_map_ps * max(0.0, step_travel - stats.es_recharge_delay * 0.45)
                 )
                 es = min(es_cap, es + es_gain)
             if life <= 0:

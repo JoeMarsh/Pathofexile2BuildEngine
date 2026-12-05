@@ -97,6 +97,25 @@ class BuildStats:
     stagger_is_dot: bool = False
     cannot_dodge_roll: bool = False
     no_life_flask_recovery: bool = False
+    chaos_immune: bool = False
+    mind_over_matter_pct: float = 0.0
+    mana_unreserved: float = 0.0
+    blood_magic: bool = False
+    life_cost: float = 0.0
+    life_recharge: float = 0.0
+    es_recharge_applies_to_es: bool = True
+    es_recharge_applies_to_life: bool = False
+    self_ignite_on_crit: bool = False
+    es_sacrifice_pct_on_cast: float = 0.0
+    has_infernal_flame: bool = False
+    eternal_life: bool = False
+    can_aggravate_bleed: bool = False
+    resonance_keystone: bool = False
+    active_totem_limit: float = 0.0
+    bleed_dps: float = 0.0
+    ignite_dps: float = 0.0
+    poison_dps: float = 0.0
+    poison_stacks_max: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
@@ -177,6 +196,25 @@ class BuildStats:
             stagger_is_dot=bool(d.get("staggerIsDot", False)),
             cannot_dodge_roll=bool(d.get("cannotDodgeRoll", False)),
             no_life_flask_recovery=bool(d.get("noLifeFlaskRecovery", False)),
+            chaos_immune=bool(d.get("chaosImmune", False)),
+            mind_over_matter_pct=max(0.0, min(100.0, float(d.get("mindOverMatterPct", 0.0) or 0.0))),
+            mana_unreserved=max(0.0, float(d.get("manaUnreserved", 0.0) or 0.0)),
+            blood_magic=bool(d.get("bloodMagic", False)),
+            life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
+            life_recharge=max(0.0, float(d.get("lifeRecharge", 0.0) or 0.0)),
+            es_recharge_applies_to_es=bool(d.get("esRechargeAppliesToEs", True)),
+            es_recharge_applies_to_life=bool(d.get("esRechargeAppliesToLife", False)),
+            self_ignite_on_crit=bool(d.get("selfIgniteOnCrit", False)),
+            es_sacrifice_pct_on_cast=max(0.0, min(50.0, float(d.get("esSacrificePctOnCast", 0.0) or 0.0))),
+            has_infernal_flame=bool(d.get("hasInfernalFlame", False)),
+            eternal_life=bool(d.get("eternalLife", False)),
+            can_aggravate_bleed=bool(d.get("canAggravateBleed", False)),
+            resonance_keystone=bool(d.get("resonanceKeystone", False)),
+            active_totem_limit=max(0.0, float(d.get("activeTotemLimit", 0.0) or 0.0)),
+            bleed_dps=max(0.0, float(d.get("bleedDPS", 0.0) or 0.0)),
+            ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
+            poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
+            poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
         )
 
 

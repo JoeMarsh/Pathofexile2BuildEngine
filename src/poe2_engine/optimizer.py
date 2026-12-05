@@ -50,6 +50,8 @@ _NON_MAIN_DESC_PHRASES = (
 
 
 def _is_meta_trigger(gem: GemInfo) -> bool:
+    if gem.tier <= 0:
+        return False
     low = gem.name.lower()
     if low in META_TRIGGER_SKILLS:
         return True
@@ -117,7 +119,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "blink": [("Cooldown Recovery II", 0)],
     "withering presence": [("Prolonged Duration II", 0), ("Clarity II", 10)],
     "grim feast": [("Clarity II", 10), ("Vitality II", 20)],
-    "combat frenzy": [("Profusion", 0), ("Precision II", 10)],
+    "combat frenzy": [("Charge Profusion II", 0), ("Precision II", 20)],
     "charge regulation": [("Prolonged Duration II", 0), ("Clarity II", 10)],
     "archmage": [],
     "berserk": [("Vitality II", 20)],
@@ -373,11 +375,6 @@ def _pick_utility_skill_groups(
             if mt_gems:
                 groups.append({"label": "Empower (Mana Tempest)", "enabled": True, "includeInFullDPS": False, "gems": mt_gems})
                 added_gem_names.add("mana tempest")
-        elif "repeatable" in tags and "unleash" not in added_gem_names:
-            ul_gems = _attach_supports("Unleash", ("Cooldown Recovery II",), max_sups=1)
-            if ul_gems:
-                groups.append({"label": "Empower (Unleash)", "enabled": True, "includeInFullDPS": False, "gems": ul_gems})
-                added_gem_names.add("unleash")
 
     if mlow in ("galvanic shards", "stormblast bolts") and "shockburst rounds" not in added_gem_names:
         sb_gems = _attach_supports("Shockburst Rounds", ("Concentrated Area", "Stormchain", "Execute II"), max_sups=3)
@@ -395,14 +392,11 @@ def _pick_utility_skill_groups(
         if po_gems and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
     elif is_spell:
-        sig_gems = _attach_supports("Sigil of Power", ("Magnified Area II", "Prolonged Duration II", "Arcane Surge"), max_sups=3)
-        if sig_gems and "sigil of power" not in added_gem_names:
-            groups.append({"label": "Sigil of Power", "enabled": True, "includeInFullDPS": False, "gems": sig_gems})
-        # Elemental exposure orb matching spell element (skip if already socketed as combo partner)
+        # Elemental exposure orb matching spell element (only player-equippable tier>0 gems; skip weapon-only Solar Orb/Sigil of Power!)
         exp_pair = (
             ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in tags) else
             ("Orb of Storms", "Lightning Exposure") if "lightning" in tags else
-            ("Solar Orb", "Fire Exposure") if "fire" in tags else
+            ("Flame Wall", "Fire Exposure") if "fire" in tags else
             None
         )
         if exp_pair and exp_pair[0].lower() not in added_gem_names:
@@ -410,9 +404,10 @@ def _pick_utility_skill_groups(
             if len(e_gems) >= 2:
                 groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
     else:
-        # Attack builds: Mark (Sniper's Mark for crit/bow/spear, Voltaic Mark for lightning)
+        # Attack builds: strictly 1 Mark max (skip if combo partner already added any Mark!)
+        has_any_mark = any(" mark" in nm or nm.endswith("mark") for nm in added_gem_names)
         mark_name = "Voltaic Mark" if "lightning" in tags else ("Freezing Mark" if "cold" in tags else "Sniper's Mark")
-        if mark_name.lower() not in added_gem_names:
+        if not has_any_mark and mark_name.lower() not in added_gem_names:
             mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
             if mk_gems:
                 groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": mk_gems})
@@ -577,6 +572,17 @@ def _solve_exact_minion_count(
     return max(1, min(max_cap, 1 + int(u1 // cost_each)))
 
 
+def _probabilistic_uptime(chance_pct: float, hits_per_sec: float, duration_s: float) -> float:
+    """Exact steady-state proc uptime `1 - (1 - p)^(hits_per_sec * duration_s)`."""
+    p = max(0.0, min(1.0, float(chance_pct) / 100.0))
+    n = max(0.0, float(hits_per_sec) * float(duration_s))
+    if p <= 0.0 or n <= 0.0:
+        return 0.0
+    if p >= 1.0:
+        return 1.0
+    return 1.0 - ((1.0 - p) ** n)
+
+
 def infer_earned_config(
     base_config: dict[str, Any],
     main_gem: GemInfo,
@@ -607,7 +613,7 @@ def infer_earned_config(
 
     # 1. Skill-specific earned stages / combo / minion presence / realistic ranged distance
     if "projectile" in tags and "melee" not in tags:
-        cfg.setdefault("projectileDistance", 25)
+        cfg.setdefault("enemyDistance", 25)
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
@@ -624,32 +630,54 @@ def infer_earned_config(
         for k, v in combo_pair.earned_config.items():
             cfg[k] = v
 
-    # 2. Earned Ailments (only when skill element / mark / PoB2 chance earns it!)
+    # 2. Earned Ailments (probabilistic steady-state uptime >= 70% OR guaranteed mark/trigger!)
+    hit_speed = max(0.25, float(getattr(eval_stats, "speed", 0.0) or 1.5)) if eval_stats else 1.5
     if _is_meta_trigger(main_gem):
         cfg["conditionEnemyShocked"] = True
         cfg["conditionEnemyChilled"] = True
-    if "lightning" in tags or "voltaic mark" in equipped_names or (eval_stats and getattr(eval_stats, "shock_chance", 0) >= 10):
+    shock_up = _probabilistic_uptime(getattr(eval_stats, "shock_chance", 0.0), hit_speed, 4.0) if eval_stats else 0.0
+    ignite_up = _probabilistic_uptime(getattr(eval_stats, "ignite_chance", 0.0), hit_speed, 4.0) if eval_stats else 0.0
+    bleed_up = _probabilistic_uptime(getattr(eval_stats, "bleed_chance", 0.0), hit_speed, 5.0) if eval_stats else 0.0
+    poison_up = _probabilistic_uptime(getattr(eval_stats, "poison_chance", 0.0), hit_speed, 2.0) if eval_stats else 0.0
+    if "voltaic mark" in equipped_names or shock_up >= 0.70 or ("lightning" in tags and not eval_stats):
         cfg["conditionEnemyShocked"] = True
     if "cold" in tags or "freezing mark" in equipped_names:
         cfg["conditionEnemyChilled"] = True
-    if "fire" in tags or (eval_stats and getattr(eval_stats, "ignite_chance", 0) >= 10):
+    if ignite_up >= 0.70 or ("fire" in tags and not eval_stats):
         cfg["conditionEnemyIgnited"] = True
+    if bleed_up >= 0.70:
+        cfg["conditionEnemyBleeding"] = True
+        if getattr(eval_stats, "can_aggravate_bleed", False):
+            cfg["conditionBleedAggravated"] = True
+    if poison_up >= 0.70:
+        cfg["conditionEnemyPoisoned"] = True
     if "withering presence" in equipped_names or (eval_stats and getattr(eval_stats, "can_wither", False)):
         cfg["multiplierWitheredStackCount"] = 8
     if eval_stats and getattr(eval_stats, "can_armour_break", False):
         cfg["conditionEnemyArmourBroken"] = True
 
-    # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set!)
-    if any(k in equipped_names for k in ("combat frenzy", "sniper's mark")):
-        cfg["useFrenzyCharges"] = True
-    if any(k in equipped_names for k in ("charge regulation", "profane ritual", "siphoning strike")):
-        cfg["usePowerCharges"] = True
+    # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set; respects Resonance keystone!)
+    has_resonance = bool(eval_stats and getattr(eval_stats, "resonance_keystone", False))
+    gen_frenzy = any(k in equipped_names for k in ("combat frenzy", "sniper's mark"))
+    gen_power = any(k in equipped_names for k in ("lingering illusion", "profane ritual", "siphoning strike"))
+    if has_resonance:
+        if gen_frenzy:
+            cfg["usePowerCharges"] = True
+        if gen_power:
+            cfg["useEnduranceCharges"] = True
+    else:
+        if gen_frenzy:
+            cfg["useFrenzyCharges"] = True
+        if gen_power:
+            cfg["usePowerCharges"] = True
     if any(k in equipped_names for k in ("berserk", "eternal rage")) or (eval_stats and getattr(eval_stats, "can_gain_rage", False)):
         cfg["multiplierRage"] = 25
 
-    # 4. Earned Crit Recently (mathematically guaranteed if Crit >= 20% and Speed >= 1.0/s)
-    if eval_stats and getattr(eval_stats, "crit_chance", 0) >= 20.0 and getattr(eval_stats, "speed", 0) >= 1.0:
-        cfg["conditionCritRecently"] = True
+    # 4. Earned Crit Recently using exact steady-state probability 1 - (1 - crit)^(4s * speed) >= 0.75
+    if eval_stats:
+        crit_up = _probabilistic_uptime(getattr(eval_stats, "crit_chance", 0.0), hit_speed, 4.0)
+        if crit_up >= 0.75:
+            cfg["conditionCritRecently"] = True
 
     return cfg
 
@@ -750,7 +778,7 @@ def _build_spec_dict(
             skills.append({
                 "label": f"Mirage Archer ({main_gem.name})",
                 "enabled": True,
-                "includeInFullDPS": True,
+                "includeInFullDPS": False,  # Throttled honestly via scoring/sim uptime (never 100% clone double-count!)
                 "gems": ma_gems,
             })
             continue
@@ -760,15 +788,27 @@ def _build_spec_dict(
         ]
         if game_data is not None and level >= 70:
             local_sp_fams: set[str] = set()
-            for sname, scost in SPIRIT_SUPPORT_MAP.get(sg_low, []):
+            for sname, scost_fallback in SPIRIT_SUPPORT_MAP.get(sg_low, []):
                 fam = sname.replace(" III", "").replace(" II", "").replace(" I", "").strip()
                 if fam in local_sp_fams:
                     continue
-                sup_obj = game_data.gems_by_name.get(sname)
-                if sup_obj and scost <= extra_spirit_budget:
+                sup_obj = game_data.support_gems_by_name.get(sname) or game_data.gems_by_name.get(sname)
+                if sup_obj is None:
+                    continue
+                # Use LIVE PoB2 spirit_cost (falling back to Tier I if Tier II exceeds spare Spirit budget!)
+                real_cost = sup_obj.spirit_cost if sup_obj.spirit_cost > 0 else scost_fallback
+                if real_cost > extra_spirit_budget and sname.endswith(" II"):
+                    t1_name = sname[:-3] + " I"
+                    t1_obj = game_data.support_gems_by_name.get(t1_name) or game_data.gems_by_name.get(t1_name)
+                    if t1_obj is not None:
+                        t1_cost = t1_obj.spirit_cost if t1_obj.spirit_cost > 0 else max(0, real_cost // 2)
+                        if t1_cost <= extra_spirit_budget:
+                            sup_obj = t1_obj
+                            real_cost = t1_cost
+                if real_cost <= extra_spirit_budget:
                     sg_gems.append({"id": sup_obj.id, "name": sup_obj.name, "level": 1, "quality": 0})
                     local_sp_fams.add(fam)
-                    extra_spirit_budget -= scost
+                    extra_spirit_budget -= real_cost
         skills.append(
             {
                 "label": sg.name,
@@ -849,7 +889,7 @@ def _build_spec_dict(
                 skills.append({
                     "label": f"{g_obj.name} ({main_gem.name})",
                     "enabled": True,
-                    "includeInFullDPS": True,
+                    "includeInFullDPS": False,  # Throttled honestly via scoring/sim uptime (no 3x phantom DPS!)
                     "gems": m_gems,
                 })
                 existing_first_gems.add(glow)
@@ -883,14 +923,14 @@ def _build_spec_dict(
                         {"id": g_obj.id, "name": g_obj.name, "level": gem_level, "quality": gem_quality},
                         {"id": fb.id, "name": fb.name, "level": gem_level, "quality": gem_quality},
                     ]
-                    for sn in ("Concentrated Area", "Fire Penetration", "Fire Attunement"):
-                        so = game_data.gems_by_name.get(sn)
+                    for sn in ("Concentrated Area", "Fire Penetration II", "Fire Attunement"):
+                        so = game_data.support_gems_by_name.get(sn) or game_data.gems_by_name.get(sn)
                         if so:
                             fs_gems.append({"id": so.id, "name": so.name, "level": 1, "quality": 0})
                     skills.append({
                         "label": f"{g_obj.name} ({fb.name})",
                         "enabled": True,
-                        "includeInFullDPS": True,
+                        "includeInFullDPS": False,  # Throttled honestly via scoring/sim uptime
                         "gems": fs_gems,
                     })
                     existing_first_gems.add(glow)
@@ -899,7 +939,7 @@ def _build_spec_dict(
                 pref_map = {
                     "summon infernal hound": ("Elemental Army", "Meat Shield II", "Minion Mastery"),
                     "elemental storm": ("Magnified Area II", "Prolonged Duration II", "Concentrated Area"),
-                    "supporting fire": ("Concentrated Area", "Fire Penetration", "Cooldown Recovery II"),
+                    "supporting fire": ("Concentrated Area", "Fire Penetration II", "Cooldown Recovery II"),
                     "blood boil": ("Magnified Area II", "Prolonged Duration II"),
                     "elemental expression": ("Concentrated Area", "Elemental Focus", "Magnified Area II"),
                 }
@@ -975,15 +1015,23 @@ def optimize_support_gems(
     """
     cfg = config or HONEST_BOSS_CONFIG
     pref_set = set(preferred_supports or ())
+    allow_lin = (getattr(tier, "name", "") != "ssf") and (max_gem_level >= 75)
+    off_prof = getattr(gear, "offense_profile", "")
     if _is_meta_trigger(main_gem) and "Comet" in game_data.gems_by_name:
         payload_gem = game_data.gems_by_name["Comet"]
-        candidates = game_data.get_compatible_supports(payload_gem, max_level=max_gem_level, limit=candidate_limit)
+        candidates = game_data.get_compatible_supports(
+            payload_gem, max_level=max_gem_level, limit=candidate_limit,
+            offense_profile=off_prof, allow_lineage=allow_lin,
+        )
         for extra_n in ("Boundless Energy II", "Energy Retention"):
             ex = game_data.gems_by_name.get(extra_n)
             if ex and ex not in candidates:
                 candidates.insert(0, ex)
     else:
-        raw_cands = game_data.get_compatible_supports(main_gem, max_level=max_gem_level, limit=candidate_limit + 6)
+        raw_cands = game_data.get_compatible_supports(
+            main_gem, max_level=max_gem_level, limit=candidate_limit + 6,
+            offense_profile=off_prof, allow_lineage=allow_lin,
+        )
         # Filter range/weapon-mismatched supports (e.g., Close Combat on ranged non-melee skills, Caltrops on non-Spears)
         main_tags = set(main_gem.tags)
         is_melee_skill = "melee" in main_tags

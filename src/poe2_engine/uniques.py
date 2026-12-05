@@ -313,9 +313,9 @@ def rank_candidate_uniques(
         if not slot:
             continue
 
-        # Quarterstaff vs caster Staff guard
+        # Quarterstaff vs caster Staff guard (check raw too in case base had a Variant header)
         if cat == "staff":
-            is_qstaff_base = "quarterstaff" in base.lower()
+            is_qstaff_base = "quarterstaff" in base.lower() or "quarterstaff" in raw[:300].lower()
             if weapon_type == "Quarterstaff" and not is_qstaff_base:
                 continue
             if weapon_type == "Staff" and is_qstaff_base:

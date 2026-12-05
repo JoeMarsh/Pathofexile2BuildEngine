@@ -322,19 +322,32 @@ def _pick_best_base(
     if not eligible:
         eligible = candidates
 
-    def _score(b: dict[str, Any]) -> tuple[int, int]:
+    def _score(b: dict[str, Any]) -> tuple[int, int, int]:
         arm = b.get("armour") or {}
+        ev = int(arm.get("Evasion") or arm.get("EvasionBaseMin") or 0)
+        ar = int(arm.get("Armour") or arm.get("ArmourBaseMin") or 0)
+        es = int(arm.get("EnergyShield") or arm.get("EnergyShieldBaseMin") or 0)
+        ward = int(arm.get("Ward") or arm.get("WardBaseMin") or 0)
+        is_runeforged = "runeforged" in str(b.get("name", "")).lower() or ward > 0
         pref = 0
-        if prefer_defense == "evasion" and arm.get("EvasionBaseMin", 0) > 0:
-            pref = 2
-        elif prefer_defense == "armour" and arm.get("ArmourBaseMin", 0) > 0:
-            pref = 2
-        elif prefer_defense == "es" and arm.get("EnergyShieldBaseMin", 0) > 0:
-            pref = 2
-        elif prefer_defense == "ev_es" and arm.get("EvasionBaseMin", 0) > 0 and arm.get("EnergyShieldBaseMin", 0) > 0:
-            pref = 3
-        total_def = int(arm.get("EvasionBaseMin", 0)) + int(arm.get("EnergyShieldBaseMin", 0)) * 3 + int(arm.get("ArmourBaseMin", 0))
-        return (pref, total_def if prefer_defense == "ev_es" else int(b.get("reqLevel", 1)))
+        primary_val = 0
+        if prefer_defense == "evasion" and ev > 0:
+            pref = 3 if (ar == 0 and es == 0) else 2
+            primary_val = ev
+        elif prefer_defense == "armour" and ar > 0:
+            pref = 3 if (ev == 0 and es == 0) else 2
+            primary_val = ar
+        elif prefer_defense == "es" and es > 0:
+            pref = 3 if (ev == 0 and ar == 0 and not is_runeforged) else (1 if is_runeforged else 2)
+            primary_val = es
+        elif prefer_defense == "ev_es" and ev > 0 and es > 0:
+            pref = 3 if not is_runeforged else 2
+            primary_val = ev + es * 3
+        else:
+            primary_val = ev + es * 3 + ar
+        if is_runeforged and prefer_defense != "ward":
+            pref -= 1
+        return (pref, primary_val, int(b.get("reqLevel", 1)))
 
     eligible.sort(key=_score, reverse=True)
     return str(eligible[0]["name"])
@@ -358,18 +371,22 @@ def _element_for_skill(gem: GemInfo) -> str:
 def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
         return "Wand"
+    tags = set(gem.tags)
     if gem.weapon_types:
+        # PoE2 0_5 labels all Quarterstaff attack gems with weapon_types=['Staff'] -> map to Quarterstaff!
+        if "attack" in tags and "Staff" in gem.weapon_types and len(gem.weapon_types) <= 2:
+            return "Quarterstaff"
         # Prefer weapon types that actually have bases in PoB2
         for wt in gem.weapon_types:
+            if wt == "Staff" and "attack" in tags:
+                return "Quarterstaff"
             if wt in game_data.bases_by_type:
                 return wt
-            # Quarterstaff bases live under "Staff" with subType or "Quarterstaff"
             if wt == "Quarterstaff":
                 for b in game_data.bases_by_type.get("Staff", []):
-                    if "quarterstaff" in b["name"].lower():
+                    if b.get("subType") == "Warstaff" or "quarterstaff" in b["name"].lower():
                         return "Quarterstaff"
         return gem.weapon_types[0]
-    tags = set(gem.tags)
     if "minion" in tags:
         return "Sceptre"
     return "Wand"
@@ -377,13 +394,22 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
 
 def _pick_weapon_base(game_data: GameData, weapon_type: str, max_req_level: int) -> str:
     if weapon_type == "Quarterstaff":
-        cands = [
+        all_qs = [
             b
             for b in game_data.bases_by_type.get("Staff", [])
-            if "quarterstaff" in b["name"].lower() and int(b.get("reqLevel", 1)) <= max_req_level
+            if b.get("subType") == "Warstaff" or "quarterstaff" in b["name"].lower()
         ]
-        if not cands:
-            cands = [b for b in game_data.bases_by_type.get("Staff", []) if "quarterstaff" in b["name"].lower()]
+        cands = [b for b in all_qs if int(b.get("reqLevel", 1)) <= max_req_level] or all_qs
+        if cands:
+            cands.sort(key=lambda b: int(b.get("reqLevel", 1)), reverse=True)
+            return str(cands[0]["name"])
+    elif weapon_type == "Staff":
+        all_st = [
+            b
+            for b in game_data.bases_by_type.get("Staff", [])
+            if b.get("subType") != "Warstaff" and "quarterstaff" not in b["name"].lower()
+        ]
+        cands = [b for b in all_st if int(b.get("reqLevel", 1)) <= max_req_level] or all_st
         if cands:
             cands.sort(key=lambda b: int(b.get("reqLevel", 1)), reverse=True)
             return str(cands[0]["name"])
