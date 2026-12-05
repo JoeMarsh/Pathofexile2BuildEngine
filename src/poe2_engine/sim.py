@@ -944,6 +944,9 @@ def simulate_map_run(
         if not dead and not had_death:
             survivals += 1
 
+        if dead:
+            # Dead map runs never finish the map boss -> charge full failed-map penalty so corpses can't beat surviving mappers!
+            boss_t += mp.boss_profile.timeout_seconds
         run_total = travel_t + pack_t + boss_t + portal_penalty_t
         total_time += run_total
         total_pack_time += pack_t
@@ -951,8 +954,8 @@ def simulate_map_run(
         total_boss_time += boss_t
 
     avg_clear = total_time / runs
-    maps_per_hour = 3600.0 / max(30.0, avg_clear)
     completion_rate = completions / runs
+    maps_per_hour = (3600.0 / max(30.0, avg_clear)) * (0.25 + 0.75 * completion_rate)
     survival_rate = survivals / runs
 
     # 0..100 Map Score: rewards fast Waystone speed past 25+ maps/hr (up to ~37 maps/hr) + completion/survival

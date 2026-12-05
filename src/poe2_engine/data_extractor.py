@@ -219,10 +219,10 @@ class GameData:
             score = overlap * 1.8 + (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
 
             # Strong PoE2 0_5 direct DPS / speed / penetration / crit multipliers
+            is_pure_phys = is_attack and not (active_tags & {"lightning", "cold", "fire", "chaos"})
             if is_attack:
                 for kw in (
                     "rapid attacks",
-                    "elemental armament",
                     "heft",
                     "heavy swing",
                     "brutality",
@@ -239,6 +239,10 @@ class GameData:
                 ):
                     if kw in name_low:
                         score += 5.0
+                if "elemental armament" in name_low and not is_pure_phys:
+                    score += 5.0
+                if is_pure_phys and any(kw in name_low for kw in ("brutality", "heft", "heavy swing")):
+                    score += 3.0
             if is_slam:
                 for kw in ("aftershock", "heavy swing", "fist of war", "brutality", "heft", "concentrated area"):
                     if kw in name_low:
@@ -272,7 +276,7 @@ class GameData:
                 for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "efficacy", "zenith"):
                     if kw in name_low:
                         score += 6.5
-            if prof == "poison" or "poison" in name_low or "poison" in active_tags:
+            if prof == "poison" or "poison" in active_tags or "poison" in (active_gem.description or "").lower():
                 for kw in ("deadly poison", "escalating poison", "bursting plague", "comorbidity", "swift affliction", "envenom"):
                     if kw in name_low:
                         score += 6.5

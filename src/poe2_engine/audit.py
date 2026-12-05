@@ -228,6 +228,7 @@ def run_engine_mechanical_audit(
 
         # Probe 3: Unarmed Hollow Palm Technique + Hollow Form Martial Artist (Whirling Assault)
         import networkx as nx
+        from poe2_engine.tree_optimizer import choose_ascendancy_nodes
         monk = game_data.find_class("Monk")
         ma = game_data.find_ascendancy(monk, "Martial Artist")
         wa = game_data.find_gem("Whirling Assault")
@@ -237,9 +238,10 @@ def run_engine_mechanical_audit(
         mc_ma = _compute_main_skill_count(wa, sp_ma, ascendancy_name="Martial Artist")
         cfg_ma = infer_earned_config(HONEST_BOSS_CONFIG, wa, sp_ma, ut_ma, main_count=mc_ma)
         hp_path = [n for n in nx.shortest_path(game_data.main_graph, monk.start_node_id, 64601) if n != monk.start_node_id]
+        asc_ma = choose_ascendancy_nodes(game_data, ma, 8, [("hollow form", 12.0), ("runic meridians", 10.0), ("unarmed", 8.0)])
         ev_ma = w.evaluate_spec(_build_spec_dict(
             monk, ma, 95, wa, game_data.get_compatible_supports(wa, limit=5)[:5], sp_ma, gear_ma,
-            hp_path, {}, 20, 20, cfg_ma, utility_groups=ut_ma, game_data=game_data, main_count=mc_ma,
+            hp_path + asc_ma, {}, 20, 20, cfg_ma, utility_groups=ut_ma, game_data=game_data, main_count=mc_ma,
         ))
         unarmed_ok = (gear_ma.weapon_type == "Unarmed") and not any(it["slot"].startswith("Weapon") for it in gear_ma.items)
         samples["Martial Artist::Whirling Assault"] = {

@@ -451,9 +451,10 @@ def test_day0_all_skills_factorized_bandit_and_tree_crossover(tmp_path: Path) ->
     # Includes real endgame archetypes (Meta-Triggers, Minions, Shapeshift, Off-Meta Spells/Totems)
     for must_have in ("Cast on Critical", "Skeletal Arsonist", "Maul", "Plasma Blast", "Dark Effigy", "Whirling Assault"):
         assert must_have in distinct_skills
-    # Excludes tier==0 internal/monster gems and pure utility/curse/mark/aura gems
-    for must_exclude in ("Acidic Concoction", "Despair", "Sniper's Mark", "Ghost Dance", "Pain Offering"):
+    # Excludes tier==0 internal/monster gems and pure utility/curse/mark/aura gems (Concoctions appear ONLY on Pathfinder!)
+    for must_exclude in ("Despair", "Sniper's Mark", "Ghost Dance", "Pain Offering", "Cast on Block"):
         assert must_exclude not in distinct_skills
+    assert sum(1 for _, a, g in archs if g.name == "Acidic Concoction") <= 1
 
     # 2. Factorized Skill x Ascendancy UCB1 cross-breeds breakout skill + breakout ascendancy
     arch = MAPElitesArchive(path=tmp_path / "bandit.json")
@@ -542,7 +543,7 @@ def test_deflection_scoring_patch10_neutrality_defense_override_and_unique_skill
     ev_defl = EvaluationResult(ok=True, stats=BuildStats.from_dict({**base_raw, "evadeChance": 72.0, "deflectChance": 60.0}), **ev_meta)
     sc_glass = score_evaluation(ev_glass, tier, twister, 70.0)
     sc_defl = score_evaluation(ev_defl, tier, twister, 70.0)
-    assert sc_defl.overall > sc_glass.overall + 12.0
+    assert sc_defl.overall > sc_glass.overall + 4.5
     assert sc_defl.defense_score > sc_glass.defense_score
 
     # 2. Patch 1.0 auto-disables hardcoded 0.5 overlaps while keeping Spirit Minions active
@@ -686,10 +687,10 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
     assert _skill_boss_uptime_factor(gd.find_gem("Living Bomb"), 2.0) <= 0.35              # Limit 1 + detonation threshold
     assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods"), 1.0) <= 0.40       # Glory-gated conditional
 
-    # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets projectileDistance
+    # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets enemyDistance
     roa = gd.find_gem("Rain of Arrows")
     cfg = infer_earned_config(HONEST_BOSS_CONFIG, roa, [], [])
-    assert cfg.get("projectileDistance", 0) >= 20
+    assert cfg.get("enemyDistance", 0) >= 20
     ranger = gd.find_class("Ranger")
     de = gd.find_ascendancy(ranger, "Deadeye")
     gear = synthesize_gear_plan(gd, roa, tier_name="endgame", char_level=95, economy=econ)

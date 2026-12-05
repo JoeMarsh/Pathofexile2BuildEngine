@@ -47,8 +47,7 @@ _NON_MAIN_SKILL_NAMES = {
     "flame wall", "contagion", "elemental surge", "ancestral spirits",
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
-    "skeletal brute", "ancestral warrior totem", "spell totem", "hammer of the gods",
-    "walking calamity", "wind serpent's fury", "spear of solaris", "pounce", "mortar cannon",
+    "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
 }
 _NON_MAIN_DESC_PHRASES = (
     "mark a corpse with a profane rune",
@@ -481,10 +480,12 @@ def _pick_spirit_gems(
             _try_add("Convalescence")
         return chosen
 
-    # Charge-driven 0.5 S-tier skills (Whirling Assault, Flicker Strike, Falling Thunder) actively earn Charges!
+    # Charge-driven 0.5 S-tier skills actively earn real Frenzy / Power Charges via Combat Frenzy & Lingering Illusion!
     if main_gem.name.lower() in ("whirling assault", "flicker strike", "falling thunder"):
         _try_add("Combat Frenzy")
-        _try_add("Charge Regulation")
+        _try_add("Lingering Illusion")
+    elif main_gem.name.lower() in ("lightning spear", "storm lance", "glacial lance", "spiral volley"):
+        _try_add("Combat Frenzy")
 
     if "minion" in tags:
         _try_add("Grim Feast")
