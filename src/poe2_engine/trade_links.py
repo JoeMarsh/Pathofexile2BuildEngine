@@ -86,6 +86,7 @@ SLOT_FALLBACK_CATEGORY: dict[str, str] = {
     "Flask 2": "flask.mana",
     "Charm 1": "flask.charm",
     "Charm 2": "flask.charm",
+    "Charm 3": "flask.charm",
 }
 
 # Verified PoE2 Trade2 Stat IDs (from TradeSiteStats.lua / api/trade2/data/stats)
@@ -141,6 +142,7 @@ STAT_IDS: dict[str, str] = {
     "bleed_mag": "explicit.stat_3166958180",
     "bleed_chance": "explicit.stat_2174054121",
     "ignite_mag": "explicit.stat_3791899485",
+    "flammability_mag": "explicit.stat_2968503605",
     "poison_mag": "explicit.stat_2487305362",
     "poison_chance": "explicit.stat_795138349",
     # +Level of all ... Skills
@@ -297,8 +299,21 @@ def _extract_range_mid(pattern: str, mods: list[str]) -> float | None:
     return None
 
 
-def _estimate_weapon_dps(base_rec: dict[str, Any] | None, mods: list[str]) -> tuple[int, int]:
-    """Estimate (total_dps, phys_dps) of a synthesized attack weapon from its real PoE2 base + mods."""
+_IRON_RUNE_PHYS_PCT: dict[str, float] = {
+    "lesser iron rune": 14.0,
+    "iron rune": 16.0,
+    "greater iron rune": 18.0,
+    "perfect iron rune": 20.0,
+}
+
+
+def _estimate_weapon_dps(
+    base_rec: dict[str, Any] | None,
+    mods: list[str],
+    quality: int = 0,
+    runes: list[str] | None = None,
+) -> tuple[int, int]:
+    """Estimate (total_dps, phys_dps) of a synthesized attack weapon from its real PoE2 base + mods + quality + runes."""
     w = (base_rec or {}).get("weapon") or {}
     pmin = float(w.get("PhysicalMin") or 0)
     pmax = float(w.get("PhysicalMax") or 0)
@@ -309,11 +324,21 @@ def _estimate_weapon_dps(base_rec: dict[str, Any] | None, mods: list[str]) -> tu
     flat_phys = _extract_range_mid(r"Adds (\d+) to (\d+) Physical Damage$", mods) or 0.0
     phys_pct = _extract_num(r"(\d+)% increased Physical Damage", mods) or 0.0
     spd_pct = _extract_num(r"(\d+)% increased Attack Speed", mods) or 0.0
+
+    # Account for local Physical Damage from socketed Iron Runes (parsed from explicit `runes` or `Rune:` lines in mods)
+    rune_names: list[str] = list(runes or [])
+    for m in mods:
+        if m.lower().startswith("rune:"):
+            rune_names.append(m.split(":", 1)[1].strip())
+    for rn in rune_names:
+        phys_pct += _IRON_RUNE_PHYS_PCT.get(rn.strip().lower(), 0.0)
+
     flat_ele = 0.0
     for elem in ("Lightning", "Cold", "Fire"):
         flat_ele += _extract_range_mid(rf"Adds (\d+) to (\d+) {elem} Damage$", mods) or 0.0
 
-    avg_phys = ((pmin + pmax) / 2.0 + flat_phys) * (1.0 + phys_pct / 100.0)
+    qual_mult = 1.0 + max(0, int(quality)) / 100.0
+    avg_phys = ((pmin + pmax) / 2.0 + flat_phys) * (1.0 + phys_pct / 100.0) * qual_mult
     eff_aps = aps * (1.0 + spd_pct / 100.0)
     pdps = int(round(avg_phys * eff_aps))
     edps = int(round(flat_ele * eff_aps))
@@ -522,11 +547,15 @@ def build_item_trade_spec(
             (r"(\d+)% increased Magnitude of Bleeding", STAT_IDS["bleed_mag"], "Bleed Mag"),
             (r"(\d+)% chance to inflict Bleeding", STAT_IDS["bleed_chance"], "Bleed%"),
             (r"(\d+)% increased Ignite Magnitude", STAT_IDS["ignite_mag"], "Ignite Mag"),
+            (r"(\d+)% increased Flammability Magnitude", STAT_IDS["flammability_mag"], "Flammability"),
             (r"(\d+)% increased Magnitude of Poison", STAT_IDS["poison_mag"], "Poison Mag"),
             (r"(\d+)% chance to Poison", STAT_IDS["poison_chance"], "Poison%"),
             (r"(\d+)% increased Critical Spell Damage Bonus", STAT_IDS["crit_dmg_spells"], "Spell Crit Dmg"),
-            (r"(\d+)% increased Critical Damage Bonus", STAT_IDS["crit_dmg"], "Crit Dmg"),
-            (r"(\d+)% increased Critical Hit Chance", STAT_IDS["crit_chance"], "Crit%"),
+            (r"(\d+)% increased Critical Hit Chance for Spells", STAT_IDS["crit_chance_spells"], "Spell Crit%"),
+            (r"(\d+)% increased Critical Damage Bonus for Attack Damage", STAT_IDS["crit_dmg_attacks"], "Atk Crit Dmg"),
+            (r"(\d+)% increased Critical Hit Chance for Attacks", STAT_IDS["crit_chance_attacks"], "Atk Crit%"),
+            (r"(\d+)% increased Critical Damage Bonus$", STAT_IDS["crit_dmg"], "Crit Dmg"),
+            (r"(\d+)% increased Critical Hit Chance$", STAT_IDS["crit_chance"], "Crit%"),
         ]
         count_filters: list[dict[str, Any]] = []
         matched_labels: list[str] = []
@@ -571,9 +600,9 @@ def build_item_trade_spec(
                 else:
                     extra_stat_groups.append(lvl_res["group"])
                 summary_parts.append(lvl_lbl)
-            sp = _extract_num(r"\+(\d+) to Spirit", mods)
-            if sp and sp > 0:
-                sp_min = max(110, int((100 + sp) * (0.72 if is_leveling else 0.78)))
+            sp_pct = _extract_num(r"(\d+)% increased Spirit", mods)
+            if sp_pct and sp_pct > 0:
+                sp_min = max(110, int(100.0 * (1.0 + sp_pct / 100.0) * (0.72 if is_leveling else 0.78)))
                 equip_filters["spirit"] = {"min": sp_min}
                 summary_parts.append(f"≥{sp_min} Spirit")
             ally_opts: list[dict[str, Any]] = []
@@ -616,7 +645,16 @@ def build_item_trade_spec(
                 summary_parts.append("Spell/Cast" if not c_dmg else "Spell/Chaos")
         else:
             # Attack weapons: use native Trade2 equipment_filters.dps (or pdps) + optional skill/speed/crit count
-            tot_dps, pdps = _estimate_weapon_dps(base_rec, mods)
+            item_qual = item.get("quality")
+            if item_qual is None:
+                raw_txt = str(item.get("raw") or "")
+                mq = re.search(r"^Quality:\s*(\d+)", raw_txt, re.MULTILINE)
+                if mq:
+                    item_qual = int(mq.group(1))
+                else:
+                    item_qual = 0 if stage_tier in ("campaign_early", "campaign_mid") else 20
+            item_runes = item.get("runes") if isinstance(item.get("runes"), list) else None
+            tot_dps, pdps = _estimate_weapon_dps(base_rec, mods, quality=int(item_qual), runes=item_runes)
             dps_mult = 0.52 if is_early_leveling else (0.58 if is_leveling else (0.62 if stage_tier in ("starter", "ssf", "super_budget") else 0.68))
             if tot_dps > 25:
                 dps_min = max(20, int((tot_dps * dps_mult) // 5 * 5))
@@ -666,11 +704,6 @@ def build_item_trade_spec(
         if q_opts:
             extra_stat_groups.append({"type": "count", "value": {"min": 1 if is_leveling else min(2, len(q_opts))}, "filters": q_opts})
             summary_parts.append("Phys/Spd/Bow")
-        life = _extract_num(r"\+(\d+) to maximum Life", mods)
-        if life and not is_early_leveling:
-            lmin = max(25, int(life * stat_relax))
-            and_filters.append({"id": STAT_IDS["pseudo_life"], "value": {"min": lmin}})
-            summary_parts.append(f"+{lmin} Life")
 
     elif category == "armour.focus":
         summary_parts.append("Focus")

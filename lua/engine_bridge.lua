@@ -127,6 +127,13 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					end
 				end
 			end
+			local recipe = nil
+			if node.recipe and #node.recipe > 0 then
+				recipe = {}
+				for _, oil in ipairs(node.recipe) do
+					table.insert(recipe, tostring(oil))
+				end
+			end
 			nodesOut[tostring(nid)] = {
 				id = nid,
 				name = node.dn or "",
@@ -146,6 +153,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				linked = linked,
 				options = options,
 				switchOptions = switchOptions,
+				recipe = recipe,
 			}
 		end
 	end
@@ -177,10 +185,25 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				end
 				table.sort(tags)
 			end
+			local tierIdx = tonumber(gem.Tier) or 1
 			local reqLevel = 1
-			if ge.levels and ge.levels[1] and ge.levels[1].levelRequirement then
-				reqLevel = ge.levels[1].levelRequirement
+			if ge.levels then
+				local lrow = (tierIdx >= 1 and ge.levels[tierIdx]) or ge.levels[1]
+				if lrow and lrow.levelRequirement and lrow.levelRequirement > 0 then
+					reqLevel = lrow.levelRequirement
+				elseif ge.levels[1] and ge.levels[1].levelRequirement and ge.levels[1].levelRequirement > 0 then
+					reqLevel = ge.levels[1].levelRequirement
+				end
 			end
+			local gemFamily = {}
+			if type(ge.gemFamily) == "table" then
+				for _, fam in ipairs(ge.gemFamily) do
+					if type(fam) == "string" and #fam > 0 then
+						table.insert(gemFamily, fam)
+					end
+				end
+			end
+			local isLineage = (ge.isLineage == true) or (gem.tags and gem.tags.lineage == true) or false
 			local spCost = 0
 			if ge.levels then
 				for lv = 1, 20 do
@@ -208,7 +231,11 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				for ssIdx, ss in ipairs(targetGe.statSets) do
 					table.insert(statSetsOut, { index = ssIdx, label = ss.label or ("Part " .. tostring(ssIdx)) })
 					for _, cs in ipairs(ss.constantStats or {}) do
-						if type(cs) == "table" and type(cs[1]) == "string" and string.find(cs[1], "max_stages", 1, true) then
+						if type(cs) == "table" and type(cs[1]) == "string" and (
+							string.find(cs[1], "max_stages", 1, true)
+							or string.find(cs[1], "maximum_stages", 1, true)
+							or string.find(cs[1], "max_number_of_stages", 1, true)
+						) then
 							maxStages = math.max(maxStages, tonumber(cs[2]) or 0)
 						end
 					end
@@ -237,6 +264,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				isSupport = ge.support == true,
 				isSpirit = (gem.tags and (gem.tags.buff or gem.tags.persistent or gem.tags.meta)) == true,
 				spiritCost = spCost,
+				gemFamily = gemFamily,
+				isLineage = isLineage,
 			}
 			if ge.support then
 				table.insert(supportGems, entry)
@@ -258,6 +287,13 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	local basesOut = {}
 	for bname, base in pairs(data.itemBases or {}) do
 		local req = base.req or {}
+		local baseTags = {}
+		if type(base.tags) == "table" then
+			for tag, val in pairs(base.tags) do
+				if val then table.insert(baseTags, tag) end
+			end
+			table.sort(baseTags)
+		end
 		table.insert(basesOut, {
 			name = bname,
 			type = base.type or "",
@@ -267,6 +303,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			reqDex = req.dex or 0,
 			reqInt = req.int or 0,
 			implicit = base.implicit or "",
+			tags = baseTags,
 			weapon = base.weapon,
 			armour = base.armour,
 		})
@@ -337,7 +374,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	manaCost = safeNum(out.ManaCost)
 
-	local usedPassives, usedAsc, _, _, ws1Used, ws2Used = build.spec:CountAllocNodes()
+	local rawPassives, usedAsc, _, _, ws1Used, ws2Used = build.spec:CountAllocNodes()
+	ws1Used = ws1Used or 0
+	ws2Used = ws2Used or 0
+	local usedPassives = math.max(0, (rawPassives or 0) - math.min(ws1Used, ws2Used))
 	local totalDps = safeNum(out.TotalDPS)
 	local totalDotDps = safeNum(out.TotalDotDPS)
 	local combinedDps = safeNum(out.CombinedDPS)
@@ -399,6 +439,15 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	if activeTotemLim <= 0 and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
 		for _, sk in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
 			local tl = safeNum(sk.output and sk.output.ActiveTotemLimit)
+			if tl <= 0 and sk.skillModList and sk.skillCfg and sk.skillFlags and sk.skillFlags.totem then
+				local okSkTl, skTl = pcall(function()
+					local ov = sk.skillModList:Override(sk.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit")
+					return ov or sk.skillModList:Sum("BASE", sk.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit") or 0
+				end)
+				if okSkTl and type(skTl) == "number" and skTl > tl then
+					tl = skTl
+				end
+			end
 			if tl > activeTotemLim then
 				activeTotemLim = tl
 			end
@@ -406,12 +455,40 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	if activeTotemLim <= 0 and modDB then
 		local okTl, tlVal = pcall(function()
-			local extra = modDB:Sum("BASE", nil, "ActiveTotemLimit") or 0
-			local more = modDB:More(nil, "ActiveTotemLimit") or 1
-			return math.max(1, (1 + extra) * more)
+			local best = 0
+			local cfgs = {}
+			if mainSkill and mainSkill.skillCfg then
+				table.insert(cfgs, mainSkill.skillCfg)
+			else
+				table.insert(cfgs, nil)
+				if SkillType and KeywordFlag then
+					table.insert(cfgs, { keywordFlags = KeywordFlag.Attack or 0, skillTypes = { [SkillType.Attack] = true, [SkillType.Melee] = true, [SkillType.Ballista] = true } })
+					table.insert(cfgs, { skillTypes = { [SkillType.Spell] = true } })
+				end
+			end
+			for _, cfgTry in ipairs(cfgs) do
+				local ov = modDB:Override(cfgTry, "ActiveTotemLimit", "ActiveBallistaLimit")
+				local extra = modDB:Sum("BASE", cfgTry, "ActiveTotemLimit", "ActiveBallistaLimit") or 0
+				local more = modDB:More(cfgTry, "ActiveTotemLimit", "ActiveBallistaLimit") or 1
+				local tot = ov or ((1 + extra) * more)
+				if tot > best then
+					best = tot
+				end
+			end
+			return math.max(1, best)
 		end)
 		if okTl and type(tlVal) == "number" and tlVal > 0 then
 			activeTotemLim = tlVal
+		end
+	end
+
+	local armourAppliesToElePct = 0
+	if modDB and not hasFlag("ArmourDoesNotApplyToElementalDamageTaken") then
+		local okA, aVal = pcall(function()
+			return modDB:Sum("BASE", nil, "ArmourAppliesToElementalDamageTaken") or 0
+		end)
+		if okA and type(aVal) == "number" then
+			armourAppliesToElePct = safeNum(aVal)
 		end
 	end
 
@@ -425,6 +502,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local esSacrificePctOnCast = 0
 	local hasInfernalFlame = false
 	local eternalLife = false
+	local eternalYouth = false
 	local canAggravateBleed = false
 	local resonanceKeystone = false
 	local allocatedAscNotables = {}
@@ -439,6 +517,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 				local nlow = string.lower(tostring(node.dn or node.name or ""))
 				if nlow == "resonance" then
 					resonanceKeystone = true
+				elseif nlow == "eternal youth" then
+					eternalYouth = true
 				end
 				for _, line in ipairs(node.sd) do
 					local low = string.lower(tostring(line))
@@ -548,8 +628,15 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
 			shockChance = safeNum(out.ShockChance),
-			igniteChance = safeNum(out.IgniteChance),
-			freezeChance = safeNum(out.FreezeChance),
+			igniteChance = (out.IgniteChancePerHit ~= nil) and safeNum(out.IgniteChancePerHit) or safeNum(out.IgniteChance),
+			igniteChancePerHit = safeNum(out.IgniteChancePerHit),
+			freezeChance = safeNum(out.FreezeBuildupAvg),
+			freezeBuildupAvg = safeNum(out.FreezeBuildupAvg),
+			electrocuteBuildupAvg = safeNum(out.ElectrocuteBuildupAvg),
+			pinBuildupAvg = safeNum(out.PinBuildupAvg),
+			damageTakenOnBlock = safeNum(out.DamageTakenOnBlock),
+			armourAppliesToElePct = armourAppliesToElePct,
+			eternalYouth = eternalYouth or esRechargeAppliesToLife,
 			bleedChance = safeNum(out.BleedChance),
 			poisonChance = safeNum(out.PoisonChance),
 			canGainRage = hasFlag("Condition:CanGainRage"),

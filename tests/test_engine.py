@@ -898,7 +898,9 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     assert "bleed" in eligible_offense_profiles(pb, "Blood Mage")
     g_bleed = synthesize_gear_plan(gd, pb, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Blood Mage", offense_profile_override="bleed")
     assert g_bleed.offense_profile == "bleed"
-    assert any("Magnitude of Bleeding" in it["raw"] for it in g_bleed.items if it["slot"] == "Ring 1")
+    # PoE2 0.5 ModItem.lua: Rings cannot roll Magnitude of Bleeding (decay-only); bleed Rings roll legal Phys Attack mods while Ruby Jewels carry legal Magnitude of Bleeding
+    assert not any("Magnitude of Bleeding" in it["raw"] for it in g_bleed.items if it["slot"] == "Ring 1")
+    assert any("Physical Damage to Attacks" in it["raw"] for it in g_bleed.items if it["slot"] == "Ring 1")
     assert "Magnitude of Bleeding" in g_bleed.jewel_raw
 
     ars = gd.find_gem("Skeletal Arsonist")
@@ -1227,8 +1229,12 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
 
     spec_with_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, utility_groups=u_bow, game_data=gd)
     labels = [g["label"] for g in spec_with_mir["skills"]]
-    assert any("Mirage Archer (Lightning Arrow)" in lb for lb in labels)
-    assert any("Mirage Deadeye (Lightning Arrow)" in lb for lb in labels)
+    # PoE2 0.5 active gem uniqueness: Mirage Archer & Mirage Deadeye socket distinct compatible secondary ranged skills (never duplicating Lightning Arrow!)
+    ma_labels = [lb for lb in labels if lb.startswith("Mirage Archer (")]
+    md_labels = [lb for lb in labels if lb.startswith("Mirage Deadeye (")]
+    assert len(ma_labels) == 1 and "Lightning Arrow" not in ma_labels[0]
+    assert len(md_labels) == 1 and "Lightning Arrow" not in md_labels[0]
+    assert ma_labels[0].split("(", 1)[1] != md_labels[0].split("(", 1)[1]
     # PoE2 9-skill-slot cap enforced on non-ascendancy socketed skills (Mirage Deadeye is ascendancy-granted = free)
     non_asc_skills = [g for g in spec_with_mir["skills"] if not g["label"].startswith(("Mirage Deadeye", "Called Shots", "Ascendancy ("))]
     assert len(non_asc_skills) == 9

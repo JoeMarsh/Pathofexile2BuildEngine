@@ -31,19 +31,23 @@ UNCUT_TIER_MIN_LEVEL: dict[int, int] = {
     13: 52,
     14: 58,
     15: 64,
-    16: 68,
+    16: 66,
     17: 72,
     18: 78,
     19: 84,
     20: 90,
 }
 
-# Approximate PoE2 character level for Uncut Support Gem Tiers (I / II / III)
+# PoE2 0.5 character level when each Uncut Support Gem Tier (1-5) drops
 SUPPORT_TIER_MIN_LEVEL: dict[int, int] = {
     1: 1,
-    2: 26,
-    3: 52,
+    2: 16,
+    3: 33,
+    4: 45,
+    5: 55,
 }
+
+_ROMAN_SUFFIX_RE = re.compile(r"\s+(?:i|ii|iii|iv|v)$", re.IGNORECASE)
 
 
 @dataclass
@@ -88,12 +92,31 @@ class GemInfo:
     has_second_effect: bool = False
     stat_sets: list[dict[str, Any]] = field(default_factory=list)
     max_stages: int = 0
+    gem_families: tuple[str, ...] = ()
+    is_lineage: bool = False
 
     @property
     def unlock_level(self) -> int:
         if self.is_support:
-            return SUPPORT_TIER_MIN_LEVEL.get(self.tier, 1)
+            if self.tier in SUPPORT_TIER_MIN_LEVEL:
+                return SUPPORT_TIER_MIN_LEVEL[self.tier]
+            return max(self.req_level, 65 if self.is_lineage else 1)
         return max(self.req_level, UNCUT_TIER_MIN_LEVEL.get(self.tier, 1))
+
+
+def support_family_keys(gem: GemInfo | None, fallback_name: str = "") -> frozenset[str]:
+    """Return canonical PoB2 gemFamily exclusion keys for a support gem.
+
+    Uses PoB2's exported `grantedEffect.gemFamily` when present (handling all cross-name
+    family exclusions), falling back to stripping trailing Roman numerals (`I`–`V`).
+    """
+    if gem is not None and gem.gem_families:
+        keys = frozenset(f.strip().lower() for f in gem.gem_families if f and f.strip())
+        if keys:
+            return keys
+    name = (gem.name if gem is not None else fallback_name) or ""
+    norm = _ROMAN_SUFFIX_RE.sub("", name.strip().lower()).strip()
+    return frozenset((norm,)) if norm else frozenset()
 
 
 @dataclass
@@ -151,7 +174,7 @@ class GameData:
         """Rank likely compatible support gems for an active skill by PoE2 0_5 tag, profile & multiplier synergy.
 
         Excludes trigger sub-skill supports ('grants_active_skill'), deduplicates support tier families
-        (keeping highest unlocked tier per family) BEFORE slicing `limit`, and gates tier==0 Lineage supports.
+        (keeping highest unlocked tier per family) BEFORE slicing `limit`, and gates Lineage supports strictly on `is_lineage`.
         """
         active_tags = set(active_gem.tags)
         is_attack = "attack" in active_tags
@@ -173,15 +196,13 @@ class GameData:
             "empowered sparks",
             "living lightning",
             "elemental discharge",
-            "cast on",
-            "blasphemy",
             "spell echo",
         )
 
         best_by_family: dict[str, tuple[float, GemInfo]] = {}
         for sup in self.support_gems:
-            # Gate tier==0 Lineage / boss-drop supports out of SSF / low-level campaign
-            if sup.tier == 0 and (not allow_lineage or max_level < 75):
+            # Gate Lineage / boss-drop supports strictly on `is_lineage` (not `tier == 0`)
+            if sup.is_lineage and (not allow_lineage or max_level < 75):
                 continue
             if sup.unlock_level > max_level:
                 continue
@@ -248,11 +269,11 @@ class GameData:
                     if kw in name_low:
                         score += 5.5
             if is_grenade:
-                for kw in ("payload", "short fuse", "scattershot", "multishot", "concentrated area", "elemental armament"):
+                for kw in ("payload", "short fuse", "multishot", "concentrated area", "elemental armament"):
                     if kw in name_low:
                         score += 5.5
             if is_totem:
-                for kw in ("urgent totems", "overabundance", "ancestral urgency", "brutality", "concentrated area", "rapid attacks", "rapid casting"):
+                for kw in ("urgent totems", "overabundance", "brutality", "concentrated area", "rapid attacks", "rapid casting"):
                     if kw in name_low:
                         score += 6.0
             if is_spell:
@@ -273,15 +294,15 @@ class GameData:
                     if kw in name_low:
                         score += 5.0
             if is_dot or prof == "chaos_dot":
-                for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "efficacy", "zenith"):
+                for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "zenith"):
                     if kw in name_low:
                         score += 6.5
             if prof == "poison" or "poison" in active_tags or "poison" in (active_gem.description or "").lower():
-                for kw in ("deadly poison", "escalating poison", "bursting plague", "comorbidity", "swift affliction", "envenom"):
+                for kw in ("deadly poison", "escalating poison", "bursting plague", "swift affliction"):
                     if kw in name_low:
                         score += 6.5
             if prof == "bleed" or "bleed" in active_tags:
-                for kw in ("deep cuts", "bleed", "lacerate", "brutality", "heft", "swift affliction", "bloodlust"):
+                for kw in ("deep cuts", "bleed", "brutality", "heft", "swift affliction", "bloodlust"):
                     if kw in name_low:
                         score += 6.5
             if prof == "ignite" or ("fire" in active_tags and "ignite" in (active_gem.description or "").lower()):
@@ -289,7 +310,7 @@ class GameData:
                     if kw in name_low:
                         score += 6.0
             if is_minion:
-                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area", "martial tempo"):
+                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area"):
                     if kw in name_low:
                         score += 5.0
 
@@ -401,6 +422,10 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                         asc.start_node_id = base_asc.start_node_id
 
     def _to_gem(raw: dict[str, Any]) -> GemInfo:
+        tags_list = list(raw.get("tags", []))
+        raw_families = raw.get("gemFamily") or []
+        gem_families = tuple(str(f) for f in raw_families if f)
+        is_lineage = bool(raw.get("isLineage", False)) or ("lineage" in tags_list)
         return GemInfo(
             id=str(raw["id"]),
             game_id=str(raw.get("gameId", raw["id"])),
@@ -413,7 +438,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             req_dex=int(raw.get("reqDex", 0)),
             req_int=int(raw.get("reqInt", 0)),
             natural_max_level=int(raw.get("naturalMaxLevel", 20)),
-            tags=list(raw.get("tags", [])),
+            tags=tags_list,
             weapon_types=list(raw.get("weaponTypes", [])),
             cast_time=float(raw.get("castTime", 0.0)),
             is_support=bool(raw.get("isSupport", False)),
@@ -423,6 +448,8 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             has_second_effect=bool(raw.get("hasSecondEffect", False)),
             stat_sets=list(raw.get("statSets") or []),
             max_stages=int(raw.get("maxStages", 0) or 0),
+            gem_families=gem_families,
+            is_lineage=is_lineage,
         )
 
     active_gems = [_to_gem(g) for g in gems_raw["active"]]

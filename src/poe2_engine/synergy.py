@@ -303,8 +303,8 @@ class ProducerConsumerGraph:
             produces.add("tempest_bell")
             is_co_dps_ground = True
 
-        # Shock / Freeze / Ignite producers & consumers
-        if "orb" in tags or name_low in ("orb of storms", "frost bomb", "solar orb", "flame wall", "thunderstorm"):
+        # Shock / Freeze / Ignite producers & consumers (skip weapon-only tier-0 Solar Orb)
+        if ("orb" in tags and name_low != "solar orb") or name_low in ("orb of storms", "frost bomb", "flame wall", "thunderstorm"):
             if "lightning" in tags:
                 produces.add("shock")
                 produces.add("lightning_infusion")
@@ -394,8 +394,13 @@ class ProducerConsumerGraph:
                 continue
             sm = self._extract_mechanics(gem)
             self.mechanics[gem.name] = sm
-            for m in sm.produces:
-                self.producers_by_mech.setdefault(m, []).append(gem)
+            # Never register tier-0 weapon-only skills (e.g. Solar Orb) as cuttable combo producers
+            is_weapon_only_t0 = (gem.tier == 0) and (
+                "grants_active_skill" in set(gem.tags) or gem.name.lower() == "solar orb"
+            )
+            if not is_weapon_only_t0:
+                for m in sm.produces:
+                    self.producers_by_mech.setdefault(m, []).append(gem)
             for m in sm.consumes:
                 self.consumers_by_mech.setdefault(m, []).append(gem)
 

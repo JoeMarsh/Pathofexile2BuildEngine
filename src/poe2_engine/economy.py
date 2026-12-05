@@ -16,7 +16,7 @@ from poe2_engine.config import CACHE_DIR
 USER_AGENT = "PoE2BuildEngine/0.1.0 (local build optimizer)"
 
 # Public poe.ninja PoE2 economy endpoints
-POE2_NINJA_BASE = "https://poe.ninja/poe2/api/economy/temp/overview"
+POE2_NINJA_BASE = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
 POE2_NINJA_EXCHANGE = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 
 UNIQUE_CATEGORIES = [
@@ -70,6 +70,11 @@ CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "call of the brotherhood": 1.5,
     "original sin": 130.0,
     "mageblood": 140.0,
+    "prism of belief": 25.0,
+    "heart of the well": 20.0,
+    "megalomaniac": 15.0,
+    "beacon of azis": 8.0,
+    "tangletongue": 6.0,
 }
 
 

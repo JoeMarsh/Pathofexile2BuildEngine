@@ -82,9 +82,9 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
     base_ct = max(0.2, float(main_gem.cast_time or 0.75))
     cast_spd_mult = max(0.5, spd * base_ct)
 
-    # 1. Hexblast: Curse cast (0.7s) + activation delay (1.5s) + 50% of curse duration (~1.95s even with reduced duration) + Hexblast cast
+    # 1. Hexblast: Curse cast (0.7s) + activation delay (1.5s) + 50% of Lv20 curse duration (7.4s / 2 = 3.70s) + Hexblast cast
     if mlow == "hexblast" or "half of the duration has expired" in desc_low:
-        min_cycle_s = (0.7 + base_ct) / cast_spd_mult + 1.5 + 1.95
+        min_cycle_s = (0.7 + base_ct) / cast_spd_mult + 1.5 + 3.70
         return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
 
     # 2. Lightning Warp: requires 1 Ball Lightning (1.0s base) per Lightning Warp (0.5s base) on healthy targets
@@ -137,7 +137,7 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
     if "mirage archer" in buffs_low:
         mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
     if "mirage deadeye" in buffs_low:
-        mult *= 1.28
+        mult *= 1.25  # PoE2 0.5 Lv20 Mirage Deadeye: 5s dur / 10s CD * 50% dmg = 1.25x theoretical cap
     if "fire spell on hit" in buffs_low:
         mult *= 1.15
     return mult
@@ -219,7 +219,8 @@ def score_evaluation(
         penalty += 60.0 * (1.0 - realized_dps / max(1.0, floor_dps))
 
     mom_frac = min(1.0, max(0.0, float(getattr(s, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
-    mom_mana = (s.mana_unreserved if getattr(s, "mana_unreserved", 0.0) > 0 else s.mana) * mom_frac
+    unreserved_mana = max(0.0, float(getattr(s, "mana_unreserved", 0.0) or 0.0))
+    mom_mana = unreserved_mana * mom_frac
     pool = s.life + s.energy_shield + mom_mana
     min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
     if pool < min_pool:
@@ -228,8 +229,9 @@ def score_evaluation(
 
     # PoE2 Deflection is ALREADY inside PoB2 TotalEHP; do NOT double-count Evade/Block RNG toward Max Hit!
     # In Hardcore, Max Hit floors are strictly un-deflected (no RNG bypass). In Balanced/Softcore, allow a
-    # modest reliability-weighted Deflection factor without any extra avoid_bonus or deflect_term.
-    deflect_frac = (min(100.0, max(0.0, s.deflect_chance)) / 100.0) * (min(60.0, max(0.0, s.deflect_effect)) / 100.0)
+    # modest reliability-weighted Deflection factor (PoE2 0.5 caps: 95% chance, 100% effect, 40% base).
+    deflect_eff = float(s.deflect_effect) if float(getattr(s, "deflect_effect", 0.0) or 0.0) > 0.0 else 40.0
+    deflect_frac = (min(95.0, max(0.0, s.deflect_chance)) / 100.0) * (min(100.0, max(0.0, deflect_eff)) / 100.0)
     deflect_rel = 0.0 if ps == "hardcore" else (0.60 if ps == "softcore" else 0.45)
     deflect_mh_mult = 1.0 / max(0.65, 1.0 - deflect_frac * deflect_rel)
     eff_phys_max_hit = s.phys_max_hit * deflect_mh_mult
@@ -277,21 +279,28 @@ def score_evaluation(
         clear_bonus += min(5.0, (s.area_of_effect_mod - 1.0) * 8.0)
     speed_bonus = min(15.0, max(0.0, (s.move_speed_mod - 0.9) * 35.0)) + min(10.0, math.log10(1.0 + s.speed) * 10.0)
 
-    # Real PoE2 Sustain scoring: life/ES recovery (regen + leech + on-hit + fast ES recharge) & mana ratio
+    # Real PoE2 Sustain scoring: life/ES recovery (regen + leech + on-hit + smooth ES recharge up to 4.5s) & mana ratio
+    delay_val = float(s.es_recharge_delay if s.es_recharge_delay > 0 else 4.0)
+    if delay_val <= 4.5:
+        # Smoothly scale credit from 0.30 (<=1.5s) through 0.133 (4.0s PoE2 baseline) to 0.10 (4.5s)
+        recharge_credit = max(0.10, min(0.30, 0.30 - (max(1.5, delay_val) - 1.5) * (0.20 / 3.0)))
+    else:
+        recharge_credit = 0.0
     hp_recovery = (
         max(0.0, s.life_regen)
         + max(0.0, s.life_leech_rate)
         + max(0.0, s.life_on_hit_rate)
-        + (max(0.0, getattr(s, "life_recharge", 0.0)) * 0.25 if getattr(s, "es_recharge_applies_to_life", False) and s.es_recharge_delay <= 3.0 else 0.0)
+        + (max(0.0, getattr(s, "life_recharge", 0.0)) * recharge_credit if getattr(s, "es_recharge_applies_to_life", False) else 0.0)
         + max(0.0, s.es_regen)
         + max(0.0, s.es_leech_rate)
-        + (max(0.0, s.es_recharge_rate) * 0.25 if getattr(s, "es_recharge_applies_to_es", True) and s.es_recharge_delay <= 3.0 else 0.0)
+        + (max(0.0, s.es_recharge_rate) * recharge_credit if getattr(s, "es_recharge_applies_to_es", True) else 0.0)
     )
     mana_recovery = max(0.0, s.mana_regen) + max(0.0, s.mana_leech_rate) + max(0.0, s.mana_on_hit_rate)
     # Totems & duration Chaos DoTs refresh every ~3-4s rather than spam-casting every attack tick!
     is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
     eff_cast_rate = min(0.45, max(0.2, s.speed)) if is_refresh_cadence else max(0.2, s.speed)
-    mana_burn = 0.0 if getattr(s, "blood_magic", False) else (max(0.0, s.mana_cost) * eff_cast_rate)
+    skip_mana_cost = bool(getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False))
+    mana_burn = 0.0 if skip_mana_cost else (max(0.0, s.mana_cost) * eff_cast_rate)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 

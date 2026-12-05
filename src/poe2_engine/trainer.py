@@ -257,6 +257,7 @@ class MAPElitesArchive:
         batch_size: int,
         exploration_c: float = 28.0,
         rng: random.Random | None = None,
+        exclude_keys: set[str] | None = None,
     ) -> list[str]:
         """Batched UCB1 with virtual in-flight pulls + Factorized Skill x Ascendancy priors for full-catalog search.
 
@@ -268,10 +269,13 @@ class MAPElitesArchive:
         """
         if not candidate_keys or batch_size <= 0:
             return []
+        excl = set(exclude_keys or ())
         virtual_pulls = dict(self.arm_pulls)
-        virtual_total = max(1, self.total_episodes)
+        for ek in excl:
+            virtual_pulls[ek] = virtual_pulls.get(ek, 0) + 1
+        virtual_total = max(1, self.total_episodes + len(excl))
         picked: list[str] = []
-        picked_set: set[str] = set()
+        picked_set: set[str] = set(excl)
 
         if len(candidate_keys) <= 250:
             for _ in range(batch_size):
@@ -334,6 +338,9 @@ class MAPElitesArchive:
 
         global_mean = (total_reward_real / total_pulls_real) if total_pulls_real > 0 else 45.0
         virtual_skill_pulls = dict(skill_pulls)
+        for ek in excl:
+            _, es = _split(ek)
+            virtual_skill_pulls[es] = virtual_skill_pulls.get(es, 0) + 1
         distinct_skills = {_split(k)[1] for k in candidate_keys}
 
         # Decide how many slots in this wave go to unseen-skill breadth sweep vs factorized UCB1 vs pure random
@@ -600,7 +607,7 @@ def _execute_episode_core(
     )
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, float(max_divines_override))
     spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
-    max_passives = max(20, tier.character_level + 18)
+    max_passives = max(20, tier.character_level + 23)
 
     cls = game_data.find_class(class_id)
     asc = game_data.find_ascendancy(cls, asc_name)
@@ -736,15 +743,18 @@ def _execute_episode_core(
 
     # 1. Support gem selection / mutation
     if mode == "from_zero" and parent_dict is None:
-        pool = game_data.get_compatible_supports(gem, limit=30)
+        from poe2_engine.data_extractor import support_family_keys
+
+        allow_lin = (getattr(tier, "name", "") != "ssf") and (tier.character_level >= 75)
+        pool = game_data.get_compatible_supports(gem, limit=30, allow_lineage=allow_lin)
         rng.shuffle(pool)
         supports = []
         used_families: set[str] = set()
         for sup in pool:
-            family = sup.name.rstrip(" I")
-            if family in used_families:
+            fams = support_family_keys(sup)
+            if fams & used_families:
                 continue
-            used_families.add(family)
+            used_families.update(fams)
             supports.append(sup)
             if len(supports) >= tier.support_slots:
                 break
@@ -1249,18 +1259,25 @@ class TournamentController:
         ep_cursor: int,
         batch_size: int,
         rng: random.Random,
+        exclude_keys: set[str] | None = None,
     ) -> tuple[list[str], int, bool]:
         """Return (wave_arm_keys, tree_iterations_for_wave, is_finals_polish)."""
+        excl = set(exclude_keys or ())
         remaining = max(0, self.total_episodes - ep_cursor)
-        seen_skills = self._seen_skills()
+        seen_skills = set(self._seen_skills())
+        for ek in excl:
+            seen_skills.add(ek.split("::", 1)[1] if "::" in ek else ek)
         unseen_skills = [s for s in self.distinct_skills if s not in seen_skills]
-        unvisited_all = [k for k in self.candidate_keys if self.archive.arm_pulls.get(k, 0) == 0]
+        unvisited_all = [
+            k for k in self.candidate_keys
+            if self.archive.arm_pulls.get(k, 0) == 0 and k not in excl
+        ]
 
         # Decide stage
         if remaining <= self.finals_budget or not unvisited_all:
             self.current_stage = 3
             self.current_subphase = "finals"
-            arms = self._select_stage3_finals(batch_size, rng)
+            arms = self._select_stage3_finals(batch_size, rng, exclude_keys=excl)
             iters = min(90, max(self.base_iters, int(round(self.base_iters * 1.5))))
             # Record pre-pass fitness snapshot for plateau detection
             for k in arms:
@@ -1271,12 +1288,12 @@ class TournamentController:
         if unseen_skills:
             self.current_stage = 1
             self.current_subphase = "screen"
-            arms = self._select_stage1_screen(batch_size, unseen_skills, rng)
+            arms = self._select_stage1_screen(batch_size, unseen_skills, rng, exclude_keys=excl)
             iters = max(16, int(round(self.base_iters * 0.65)))
             return arms, iters, False
 
         self.current_stage = 2
-        arms = self._select_stage2_elastic(batch_size, unvisited_all, rng)
+        arms = self._select_stage2_elastic(batch_size, unvisited_all, rng, exclude_keys=excl)
         return arms, self.base_iters, False
 
     def _select_stage1_screen(
@@ -1284,9 +1301,10 @@ class TournamentController:
         batch_size: int,
         unseen_skills: list[str],
         rng: random.Random,
+        exclude_keys: set[str] | None = None,
     ) -> list[str]:
         picked: list[str] = []
-        picked_set: set[str] = set()
+        picked_set: set[str] = set(exclude_keys or ())
         seen_count = self.skills_total - len(unseen_skills)
         # 85% unseen distinct skills on their #1 natural-affinity ascendancy; 15% early UCB1 cross-breed once >=16 seen
         ucb_quota = max(1, int(round(batch_size * 0.15))) if (seen_count >= 16 and batch_size >= 4) else 0
@@ -1303,7 +1321,7 @@ class TournamentController:
         need = batch_size - len(picked)
         if need > 0:
             avail = [k for k in self.candidate_keys if k not in picked_set] or self.candidate_keys
-            extra = self.archive.select_batch_ucb1(avail, batch_size=need, rng=rng)
+            extra = self.archive.select_batch_ucb1(avail, batch_size=need, rng=rng, exclude_keys=picked_set)
             for k in extra:
                 if len(picked) >= batch_size:
                     break
@@ -1316,16 +1334,17 @@ class TournamentController:
         batch_size: int,
         unvisited_all: list[str],
         rng: random.Random,
+        exclude_keys: set[str] | None = None,
     ) -> list[str]:
         picked: list[str] = []
-        picked_set: set[str] = set()
+        picked_set: set[str] = set(exclude_keys or ())
         ranked_skills = self._ranked_skills()
 
         # Phase 2A matrix: Top ~48 skills x Top 4 affinity ascendancies
         phase2a_pool: list[str] = []
         for sk in ranked_skills[: self.top_skills_2a]:
             for k in self.by_skill_ranked.get(sk, [])[:4]:
-                if self.archive.arm_pulls.get(k, 0) == 0:
+                if self.archive.arm_pulls.get(k, 0) == 0 and k not in picked_set:
                     phase2a_pool.append(k)
 
         if phase2a_pool:
@@ -1407,10 +1426,16 @@ class TournamentController:
                 picked_set.add(k)
         return picked
 
-    def _select_stage3_finals(self, batch_size: int, rng: random.Random) -> list[str]:
+    def _select_stage3_finals(
+        self,
+        batch_size: int,
+        rng: random.Random,
+        exclude_keys: set[str] | None = None,
+    ) -> list[str]:
+        excl = set(exclude_keys or ())
         finalists = self._top_unique_elites(self.finalist_limit)
         if not finalists:
-            return self.archive.select_batch_ucb1(self.candidate_keys, batch_size=batch_size, rng=rng)
+            return self.archive.select_batch_ucb1(self.candidate_keys, batch_size=batch_size, rng=rng, exclude_keys=excl)
 
         # Prioritize unconverged Top-15 first, then unconverged #16-#24, ordered by fewest finals passes
         unconv_top = [e.archetype_key for e in finalists[:15] if not self._is_converged(e.archetype_key)]
@@ -1420,7 +1445,7 @@ class TournamentController:
 
         ordered = unconv_top + unconv_rest
         picked: list[str] = []
-        picked_set: set[str] = set()
+        picked_set: set[str] = set(excl)
         for k in ordered:
             if len(picked) >= batch_size:
                 break
@@ -1758,18 +1783,23 @@ def train_on_simulator(
             if rem <= 0:
                 return
             chunk_n = min(eff_workers, rem)
+            active_arms: set[str] = {ak for ak, _ in in_flight.values()} | {spec[0] for spec in pending_specs}
             if tourn is not None:
-                arms, w_iters, w_fin = tourn.select_wave(ep_submitted + len(pending_specs), chunk_n, rng)
+                arms, w_iters, w_fin = tourn.select_wave(
+                    ep_submitted + len(pending_specs), chunk_n, rng, exclude_keys=active_arms
+                )
                 w_s1 = (tourn.current_stage == 1 and not w_fin)
             else:
-                arms = archive.select_batch_ucb1(candidate_keys, batch_size=chunk_n, rng=rng)
+                arms = archive.select_batch_ucb1(
+                    candidate_keys, batch_size=chunk_n, rng=rng, exclude_keys=active_arms
+                )
                 w_iters, w_fin, w_s1 = tree_iterations, False, False
             for a_k in arms:
                 pending_specs.append((a_k, w_iters, w_fin, w_s1))
 
         pool = PoBWorkerPool(max_workers=eff_workers)
         pool.__enter__()
-        in_flight: dict[Any, bool] = {}  # future -> was_finals
+        in_flight: dict[Any, tuple[str, bool]] = {}  # future -> (arm_key, was_finals)
         try:
             while completed < episodes:
                 if cancel_event is not None and cancel_event.is_set():
@@ -1785,7 +1815,7 @@ def train_on_simulator(
                     task = _make_task(ep_submitted, arm_k, w_iters, w_fin, w_s1)
                     ep_submitted += 1
                     fut = pool.submit(_parallel_episode_entrypoint, task)
-                    in_flight[fut] = w_fin
+                    in_flight[fut] = (arm_k, w_fin)
 
                 if not in_flight:
                     break
@@ -1793,7 +1823,7 @@ def train_on_simulator(
                 done_set, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
                 pool_crashed = False
                 for fut in done_set:
-                    was_fin = in_flight.pop(fut, False)
+                    _done_arm, was_fin = in_flight.pop(fut, ("", False))
                     try:
                         res = fut.result()
                     except BrokenProcessPool as exc:

@@ -12,6 +12,7 @@ from typing import Any
 
 import networkx as nx
 
+import poe2_engine.config as _cfg_mod
 from poe2_engine.config import (
     BUDGET_TIERS,
     HONEST_BOSS_CONFIG,
@@ -37,7 +38,7 @@ from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, score_evaluation
 from poe2_engine.synergy import get_synergy_graph
-from poe2_engine.tree_optimizer import auto_attribute_choices, optimize_passive_tree
+from poe2_engine.tree_optimizer import _asc_point_cost, auto_attribute_choices, optimize_passive_tree
 from poe2_engine.uniques import _replace_slot_item, format_unique_for_pob
 
 
@@ -49,6 +50,43 @@ def default_poe2_build_planner_dir() -> Path:
 def _strip_poe2_braces(text: str) -> str:
     """Strip stray curly braces so PoE2 BuildPlanner custom markup parser never breaks."""
     return text.replace("{", "(").replace("}", ")")
+
+
+def _slice_ascendancy_by_points(game_data: GameData, asc_nodes: list[int], max_points: int) -> list[int]:
+    """Slice an ordered ascendancy node list up to `max_points`, counting `isMultipleChoiceOption` nodes as 0 pts.
+
+    Never severs a 0-cost `isMultipleChoiceOption` child from its already-allocated `isMultipleChoice` parent!
+    """
+    if max_points <= 0 or not asc_nodes:
+        return []
+    picked: list[int] = []
+    picked_set: set[int] = set()
+    cost = 0
+    for nid in asc_nodes:
+        meta = game_data.nodes.get(nid, {})
+        if meta.get("isMultipleChoiceOption"):
+            # Costs 0 points: include only if its parent choice node is already picked
+            linked = {int(x) for x in (meta.get("linked") or ())}
+            if linked & picked_set:
+                picked.append(nid)
+                picked_set.add(nid)
+            continue
+        if cost + 1 > max_points:
+            continue
+        picked.append(nid)
+        picked_set.add(nid)
+        cost += 1
+    # Ensure any 0-cost option child in `asc_nodes` whose parent was picked at the last point is attached
+    for nid in asc_nodes:
+        if nid in picked_set:
+            continue
+        meta = game_data.nodes.get(nid, {})
+        if meta.get("isMultipleChoiceOption"):
+            linked = {int(x) for x in (meta.get("linked") or ())}
+            if linked & picked_set:
+                picked.append(nid)
+                picked_set.add(nid)
+    return picked
 
 
 def _bfs_connected_prefix(g: nx.Graph, root: int, target_nodes: list[int], limit: int) -> list[int]:
@@ -250,7 +288,7 @@ def solve_leveling_progression(
                     gem_level=eg_tier.gem_level,
                     support_slots=eg_tier.support_slots,
                     passive_points=len(endgame_entry.main_nodes),
-                    ascendancy_points=len(endgame_entry.ascendancy_nodes),
+                    ascendancy_points=_asc_point_cost(game_data, list(endgame_entry.ascendancy_nodes)),
                     gear_tier=eg_tier.rare_tier,
                     enemy_level=82,
                 )
@@ -332,7 +370,17 @@ def solve_leveling_progression(
 
             campaign_mode = cp.level < 65
             budget_tier = BUDGET_TIERS["league_start"] if cp.level < 88 else BUDGET_TIERS["mid_game"]
-            cfg = {**(HONEST_CAMPAIGN_CONFIG if campaign_mode else HONEST_BOSS_CONFIG), "enemyLevel": cp.enemy_level}
+            _cc_fn = getattr(_cfg_mod, "campaign_config_for_level", None)
+            if callable(_cc_fn) and cp.level < 75:
+                _cp_cfg = _cc_fn(cp.level)
+                base_cp_cfg = (
+                    _cp_cfg
+                    if campaign_mode
+                    else {**HONEST_BOSS_CONFIG, "resistancePenalty": _cp_cfg.get("resistancePenalty", -60)}
+                )
+            else:
+                base_cp_cfg = HONEST_CAMPAIGN_CONFIG if campaign_mode else HONEST_BOSS_CONFIG
+            cfg = {**base_cp_cfg, "enemyLevel": cp.enemy_level}
 
             # If anchored to an endgame tree, seed campaign checkpoints along a connected prefix of that endgame tree!
             eg_prefix = (
@@ -352,10 +400,23 @@ def solve_leveling_progression(
                     ascendancy_name=asc.name,
                     defense_profile_override=target_def_profile if cp.level >= 45 else None,
                 )
-                max_spirit = 30 if cp.level < 28 else (60 if cp.level < 65 else 150)
+                # PoE2 0.5 campaign Spirit progression: A1=30 (Lv11), A2=30, A3/A4=60 (Lv36), Interludes=100 (Lv61), Maps=150
+                if cp.level < 11:
+                    max_spirit = 0
+                elif cp.level < 36:
+                    max_spirit = 30
+                elif cp.level < 61:
+                    max_spirit = 60
+                elif cp.level < 80:
+                    max_spirit = 100
+                else:
+                    max_spirit = 150
                 spirit_gems = (
-                    _pick_spirit_gems(game_data, cand_gem, max_spirit=max_spirit, defense_profile=gear.defense_profile)
-                    if cp.level >= 28
+                    _pick_spirit_gems(
+                        game_data, cand_gem, max_spirit=max_spirit,
+                        defense_profile=gear.defense_profile, max_gem_level=cp.max_gem_req_level,
+                    )
+                    if max_spirit >= 30
                     else []
                 )
                 u_groups = (
@@ -409,7 +470,7 @@ def solve_leveling_progression(
                 # Also test direct connected prefix of the winning endgame tree (often saves 10-20 gold respecs!)
                 if eg_prefix and len(eg_prefix) >= min(10, cp.passive_points // 2):
                     eg_asc = (
-                        list(endgame_entry.ascendancy_nodes[: cp.ascendancy_points])
+                        _slice_ascendancy_by_points(game_data, list(endgame_entry.ascendancy_nodes), cp.ascendancy_points)
                         if (endgame_entry is not None and cp.ascendancy_points > 0)
                         else tree_sol.ascendancy_nodes
                     )
@@ -784,7 +845,11 @@ def save_leveling_report(
             "defense_profile": r.gear_plan.defense_profile,
             "anoint_notable": r.gear_plan.anoint_notable,
             "passives": len(r.main_nodes),
-            "ascendancy_points": len(r.ascendancy_nodes),
+            "ascendancy_points": (
+                r.evaluation.used_ascendancy
+                if (r.evaluation and r.evaluation.ok and r.evaluation.used_ascendancy > 0)
+                else len(r.ascendancy_nodes)
+            ),
             "weapon_set1_nodes": len(r.weapon_set1_nodes),
             "weapon_set2_nodes": len(r.weapon_set2_nodes),
             "respecced_nodes": r.respecced_nodes,

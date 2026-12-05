@@ -84,7 +84,14 @@ class BuildStats:
     active_buffs: list[str] = field(default_factory=list)
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
+    ignite_chance_per_hit: float = 0.0
     freeze_chance: float = 0.0
+    freeze_buildup_avg: float = 0.0
+    electrocute_buildup_avg: float = 0.0
+    pin_buildup_avg: float = 0.0
+    damage_taken_on_block: float = 0.0
+    armour_applies_to_ele_pct: float = 0.0
+    eternal_youth: bool = False
     bleed_chance: float = 0.0
     poison_chance: float = 0.0
     can_gain_rage: bool = False
@@ -183,8 +190,15 @@ class BuildStats:
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
             active_buffs=[str(b) for b in buffs],
             shock_chance=float(d.get("shockChance", 0.0)),
-            ignite_chance=float(d.get("igniteChance", 0.0)),
-            freeze_chance=float(d.get("freezeChance", 0.0)),
+            ignite_chance=float(d.get("igniteChance", d.get("igniteChancePerHit", 0.0))),
+            ignite_chance_per_hit=float(d.get("igniteChancePerHit", d.get("igniteChance", 0.0))),
+            freeze_chance=float(d.get("freezeBuildupAvg", d.get("freezeChance", 0.0))),
+            freeze_buildup_avg=float(d.get("freezeBuildupAvg", d.get("freezeChance", 0.0))),
+            electrocute_buildup_avg=float(d.get("electrocuteBuildupAvg", 0.0)),
+            pin_buildup_avg=float(d.get("pinBuildupAvg", 0.0)),
+            damage_taken_on_block=max(0.0, min(100.0, float(d.get("damageTakenOnBlock", 0.0) or 0.0))),
+            armour_applies_to_ele_pct=max(0.0, float(d.get("armourAppliesToElePct", 0.0) or 0.0)),
+            eternal_youth=bool(d.get("eternalYouth", d.get("esRechargeAppliesToLife", False))),
             bleed_chance=float(d.get("bleedChance", 0.0)),
             poison_chance=float(d.get("poisonChance", 0.0)),
             can_gain_rage=bool(d.get("canGainRage", False)),

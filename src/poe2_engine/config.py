@@ -37,7 +37,7 @@ class BudgetTier:
     max_uniques: int = 2
     max_unique_divines: float = 10.0
     is_ssf: bool = False
-    weapon_set_points: int = 16
+    weapon_set_points: int = 24
 
 
 BUDGET_TIERS: dict[str, BudgetTier] = {
@@ -60,7 +60,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=0,
         max_unique_divines=0.0,
         is_ssf=True,
-        weapon_set_points=18,
+        weapon_set_points=24,
     ),
     "super_budget": BudgetTier(
         name="super_budget",
@@ -81,7 +81,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=0.35,
         is_ssf=False,
-        weapon_set_points=14,
+        weapon_set_points=24,
     ),
     "league_start": BudgetTier(
         name="league_start",
@@ -102,7 +102,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=1.2,
         is_ssf=False,
-        weapon_set_points=16,
+        weapon_set_points=24,
     ),
     "mid_game": BudgetTier(
         name="mid_game",
@@ -123,7 +123,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=16.0,
         is_ssf=False,
-        weapon_set_points=20,
+        weapon_set_points=24,
     ),
     "endgame": BudgetTier(
         name="endgame",
@@ -161,6 +161,53 @@ HONEST_CAMPAIGN_CONFIG: dict[str, Any] = {
     "enemyIsBoss": "Boss",
 }
 
+# PoB2 campaign quest rewards with defaultState=true in Data/QuestRewards.lua & Modules/ConfigOptions.lua
+# (key = "quest" + Description + Area + Info, min_level = AreaLevel)
+_CAMPAIGN_QUEST_REWARD_LEVELS: tuple[tuple[str, int], ...] = (
+    ("questAct 1ClearfellBeira", 2),                               # +10% Cold Res
+    ("questAct 1FreythornKing In The Mists", 11),                  # +30 Spirit
+    ("questAct 1Ogham ManorCandlemass", 15),                       # +20 max Life
+    ("questAct 2Spires of DesharSisters of Garukhan Shrine", 30),  # +10% Lightning Res
+    ("questAct 3Azak BogIgnagduk", 36),                            # +30 Spirit
+    ("questAct 3Jiquani's MachinariumBlackjaw", 37),               # +10% Fire Res
+    ("questAct 4Eye of HinekoraSilent Hall", 51),                  # 5% inc max Mana
+    ("questInterlude 2Khari CrossingMolten Shrine", 61),           # 5% inc max Life
+    ("questInterlude 3Kriar VillageLythara", 61),                  # +40 Spirit
+)
+
+
+def campaign_config_for_level(level: int) -> dict[str, Any]:
+    """Return an honest PoB2 campaign/early-maps config for `level`.
+
+    Sets the act-appropriate `resistancePenalty` (0 A1 / -10 A2 / -20 A3 / -30 A4 /
+    -40 Interludes / -50 Early Maps / -60 Endgame) instead of PoB2's default -60%,
+    and explicitly disables PoB2 campaign quest reward checkboxes below their AreaLevel.
+    """
+    lvl = max(1, int(level))
+    if lvl <= 16:
+        res_pen = 0
+    elif lvl <= 32:
+        res_pen = -10
+    elif lvl <= 44:
+        res_pen = -20
+    elif lvl <= 55:
+        res_pen = -30
+    elif lvl <= 64:
+        res_pen = -40
+    elif lvl <= 74:
+        res_pen = -50
+    else:
+        res_pen = -60
+
+    cfg: dict[str, Any] = {
+        **HONEST_CAMPAIGN_CONFIG,
+        "resistancePenalty": res_pen,
+    }
+    for quest_key, min_lvl in _CAMPAIGN_QUEST_REWARD_LEVELS:
+        if lvl < min_lvl:
+            cfg[quest_key] = False
+    return cfg
+
 
 @dataclass(frozen=True)
 class LevelingCheckpoint:
@@ -175,11 +222,13 @@ class LevelingCheckpoint:
     enemy_level: int
 
 
+# PoE2 0.5 checkpoints: passive_points = (level - 1) + earned campaign quest points (24 total by Lv64)
+# Gem levels capped strictly to legal PoE2 level requirements (Lv11 <= 45, Lv15 <= 65)
 LEVELING_CHECKPOINTS: list[LevelingCheckpoint] = [
-    LevelingCheckpoint(14, "Act 1 Boss", 10, 5, 2, 15, 0, "campaign_early", 14),
-    LevelingCheckpoint(28, "Act 2 Boss", 22, 8, 3, 30, 2, "campaign_early", 28),
-    LevelingCheckpoint(45, "Act 3 / Cruel", 41, 12, 3, 49, 4, "campaign_mid", 45),
-    LevelingCheckpoint(65, "Early Maps (T1)", 58, 16, 4, 72, 6, "starter", 65),
-    LevelingCheckpoint(80, "Mid Maps (T10)", 72, 18, 4, 90, 6, "starter", 74),
-    LevelingCheckpoint(92, "Endgame Pinnacle", 90, 20, 5, 110, 8, "mid", 82),
+    LevelingCheckpoint(14, "Act 1 Boss", 10, 5, 2, 17, 0, "campaign_early", 14),
+    LevelingCheckpoint(28, "Act 2 Boss", 22, 8, 3, 33, 2, "campaign_early", 28),
+    LevelingCheckpoint(45, "Act 4 / Interludes", 41, 11, 3, 56, 4, "campaign_mid", 45),
+    LevelingCheckpoint(65, "Early Maps (T1)", 58, 15, 4, 88, 6, "starter", 65),
+    LevelingCheckpoint(80, "Mid Maps (T10)", 72, 18, 4, 103, 6, "starter", 74),
+    LevelingCheckpoint(92, "Endgame Pinnacle", 90, 20, 5, 115, 8, "mid", 82),
 ]

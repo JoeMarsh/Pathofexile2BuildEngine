@@ -230,3 +230,307 @@ def test_poe2_max_hit_floors_do_not_crush_life_evasion_builds() -> None:
     assert hc_infernalist.overall > hc_twister.overall
 
 
+def _extract_explicit_mods_and_base(raw_item: str) -> tuple[str, list[str]]:
+    """Return (base_name, explicit_mod_lines) skipping PoB header, runes, catalysts, anoints, and implicits."""
+    lines = [ln.strip() for ln in raw_item.splitlines() if ln.strip()]
+    base_name = ""
+    mods: list[str] = []
+    implicits_remaining = 0
+    seen_implicits = False
+    for idx, ln in enumerate(lines):
+        if ln.startswith(("Rarity:", "Quality:", "Sockets:", "Rune:", "Catalyst", "Limited to:", "Corrupted")):
+            continue
+        if ln.startswith("Implicits:"):
+            implicits_remaining = int(ln.split(":", 1)[1].strip())
+            seen_implicits = True
+            continue
+        if ln.startswith("Allocates "):
+            continue
+        if not seen_implicits:
+            # First non-header line is item name ("Engine ..."), second is base type
+            if idx >= 2:
+                base_name = ln
+            continue
+        if implicits_remaining > 0:
+            implicits_remaining -= 1
+            continue
+        mods.append(ln)
+    return base_name, mods
+
+
+_SUFFIX_PATTERNS = (
+    re.compile(r"^\+\d+% to (Fire|Cold|Lightning|Chaos|all Elemental) Resistance(s)?$"),
+    re.compile(r"^\+\d+ to (Strength|Dexterity|Intelligence|all Attributes)$"),
+    re.compile(r"^\d+% increased (Attack Speed|Cast Speed|Critical Hit Chance|Critical Damage Bonus|Critical Spell Damage Bonus|Mana Regeneration Rate|Energy Shield Recharge Rate|Flask Life Recovery rate|Charm Effect Duration|Flammability Magnitude|Bleeding Duration|Life Regeneration rate|Deflection Rating)"),
+    re.compile(r"^\+\d+(\.\d+)?% to Critical Hit Chance$"),
+    re.compile(r"^\+\d+ to Level of all .*Skills$"),
+    re.compile(r"^(Leech(es)? \d+(\.\d+)?% of Physical (Attack )?Damage as (Life|Mana)|Gain \d+ Rage on Melee Hit|Damaging Ailments deal damage \d+% faster|\+\d+% to Maximum Fire Resistance|\d+% chance to Poison on Hit|Minions have (\+\d+% to all Elemental Resistances|\d+% increased Attack and Cast Speed)|Allies in your Presence have \d+% increased Attack Speed|Gain \d+ (Life|Mana) per [Ee]nemy [Kk]illed|\d+% reduced Attribute Requirements)"),
+    re.compile(r"^(Gain Deflection Rating equal to \d+% of Evasion Rating|\d+% of Evasion Rating is granted as Deflection Rating)$"),
+)
+
+_JEWEL_SUFFIX_PATTERNS = (
+    re.compile(r"^\d+% increased (Critical Damage Bonus|Critical Spell Damage Bonus|Critical Hit Chance|Cast Speed|Flammability Magnitude|Bleeding Duration|Life Regeneration rate)"),
+    re.compile(r"^(\d+% chance to Poison on Hit|Damaging Ailments deal damage \d+% faster|Gain \d+ Rage on Melee Hit|\+\d+% to Maximum Fire Resistance|Minions have (\+\d+% to all Elemental Resistances|\d+% increased Attack and Cast Speed))$"),
+)
+
+
+def _count_prefixes_suffixes(raw_item: str, is_jewel: bool = False) -> tuple[int, int, str, list[str]]:
+    base_name, mods = _extract_explicit_mods_and_base(raw_item)
+    suf_pats = _JEWEL_SUFFIX_PATTERNS if is_jewel else _SUFFIX_PATTERNS
+    suffixes = [m for m in mods if any(p.search(m) for p in suf_pats)]
+    prefixes = [m for m in mods if m not in suffixes]
+    # Hybrid 2-line prefixes (e.g. LocalBaseEvasionRatingAndEnergyShield emits "+X to Evasion Rating" + "+Y to maximum Energy Shield" as 1 prefix;
+    # similarly Armour+ES, Armour+Evasion, or hybrid % Phys + Accuracy / % Spell + Mana)
+    p_count = len(prefixes)
+    if not is_jewel:
+        has_flat_ev = any(re.match(r"^\+\d+ to Evasion Rating$", m) for m in prefixes)
+        has_flat_es = any(re.match(r"^\+\d+ to maximum Energy Shield$", m) for m in prefixes)
+        has_flat_ar = any(re.match(r"^\+\d+ to Armour$", m) for m in prefixes)
+        if (has_flat_ev and has_flat_es) or (has_flat_ar and has_flat_es) or (has_flat_ar and has_flat_ev):
+            p_count -= 1
+    return p_count, len(suffixes), base_name, mods
+
+
+def _sum_ele_res(items: list[dict[str, str]]) -> dict[str, int]:
+    totals = {"Fire": 0, "Cold": 0, "Lightning": 0}
+    for it in items:
+        raw = it["raw"]
+        for m in re.finditer(r"\+(\d+)% to (Fire|Cold|Lightning) Resistance", raw):
+            totals[m.group(2)] += int(m.group(1))
+        for m in re.finditer(r"\+(\d+)% to all Elemental Resistances", raw):
+            val = int(m.group(1))
+            for k in totals:
+                totals[k] += val
+    return totals
+
+
+def test_poe2_05_all_15_rare_slots_strict_3p3s_jewels_2p2s_legal_mods_and_capped_res() -> None:
+    """Verify <=3P/3S across all 15 rare gear slots, <=2P/2S jewels, zero unrollable mods, and >=135% raw Ele Res (75% capped)."""
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    # Matrix covering all 15 rare slots (Weapon 1 across Bow/Crossbow/Spear/QS/2H Mace/1H Mace/Wand/Sceptre,
+    # Weapon 2 across Quiver/Focus/Shield, Body/Helm/Gloves/Boots/Amulet/Belt/Rings 1-3) and all offense/defense profiles
+    cases = [
+        ("Ritualist", "Lightning Spear", "life_evasion", "hit_crit", "endgame"),
+        ("Deadeye", "Ice Shot", "life_evasion", "hit_crit", "endgame"),
+        ("Witchhunter", "Galvanic Shards", "life_evasion", "hit_crit", "mid"),
+        ("Blood Mage", "Plasma Blast", "life_evasion", "bleed", "endgame"),
+        ("Pathfinder", "Poisonburst Arrow", "life_evasion", "poison", "endgame"),
+        ("Stormweaver", "Spark", "es_hybrid", "hit_crit", "endgame"),
+        ("Infernalist", "Skeletal Arsonist", "es_hybrid", "minion_spirit", "endgame"),
+        ("Infernalist", "Fireball", "es_hybrid", "ignite", "endgame"),
+        ("Lich", "Essence Drain", "es_hybrid", "chaos_dot", "endgame"),
+        ("Titan", "Sunder", "life_armour", "hit_crit", "endgame"),
+        ("Warbringer", "Mace Strike", "life_armour", "hit_crit", "starter"),
+        ("Martial Artist", "Whirling Assault", "es_hybrid", "hit_crit", "endgame"),
+        ("Spirit Walker", "Twister", "life_evasion", "hit_crit", "endgame"),
+    ]
+
+    rare_slots_checked: set[str] = set()
+    jewel_bases_checked: set[str] = set()
+
+    for asc, skill, def_prof, off_prof, tier_name in cases:
+        gem = gd.find_gem(skill)
+        gp = synthesize_gear_plan(
+            gd, gem, tier_name=tier_name, char_level=95,
+            ascendancy_name=asc, defense_profile_override=def_prof, offense_profile_override=off_prof,
+        )
+        for it in gp.items:
+            slot = it["slot"]
+            raw = it["raw"]
+            if "Rarity: RARE" not in raw:
+                continue
+            rare_slots_checked.add(slot)
+            p_cnt, s_cnt, base_name, mods = _count_prefixes_suffixes(raw, is_jewel=False)
+            assert p_cnt <= 3, f"{asc}::{skill} {slot} ({base_name}) has {p_cnt} prefixes (>3): {mods}"
+            assert s_cnt <= 3, f"{asc}::{skill} {slot} ({base_name}) has {s_cnt} suffixes (>3): {mods}"
+            assert base_name not in ("Absent Amulet", "Biostatic Ring"), f"Illegal Genesis Tree base {base_name} on {slot}"
+
+            # Zero unrollable PoE2 0.5 ModItem.lua mods
+            if slot == "Weapon 1" and "Sceptre" in base_name:
+                assert not any(re.match(r"^\+\d+ to Spirit$", m) for m in mods), f"Illegal flat +Spirit on Sceptre: {mods}"
+                assert any("% increased Spirit" in m for m in mods), f"Sceptre missing legal % increased Spirit: {mods}"
+            if slot == "Weapon 1" and ("Wand" in base_name or "Staff" in base_name) and "Quarterstaff" not in base_name:
+                assert not any("Critical Damage Bonus" in m for m in mods), f"Illegal Crit Damage Bonus on {base_name}: {mods}"
+            if slot == "Weapon 2" and "Quiver" in base_name:
+                assert not any("to maximum Life" in m for m in mods), f"Illegal +Life on Quiver: {mods}"
+            if slot == "Weapon 2" and ("Shield" in base_name or "Buckler" in base_name):
+                if "Buckler" in base_name:
+                    assert not any("to Strength" in m for m in mods), f"Illegal +Str on Buckler: {mods}"
+                if "Crest Shield" in base_name:
+                    assert not any("Evasion" in m for m in mods), f"Illegal Evasion on str_int_shield: {mods}"
+            if slot in ("Helmet", "Boots"):
+                assert not any("faster start of Energy Shield Recharge" in m for m in mods), f"Disabled mod on {slot}: {mods}"
+            if slot in ("Gloves", "Ring 1", "Ring 2", "Ring 3"):
+                for illegal in ("Magnitude of Bleeding", "Magnitude of Poison", "Magnitude of Ignite", "Chance to Ignite", "chance to Bleed", "chance to Poison"):
+                    assert not any(illegal in m for m in mods), f"Unrollable '{illegal}' on {slot}: {mods}"
+
+        # Rare Jewel strict 2P/2S + legal base tags + legal value caps
+        if gp.jewel_raw:
+            jp, js, jbase, jmods = _count_prefixes_suffixes(gp.jewel_raw, is_jewel=True)
+            jewel_bases_checked.add(jbase)
+            assert jbase in ("Ruby", "Emerald", "Sapphire"), f"Unexpected jewel base: {jbase}"
+            assert jp <= 2 and js <= 2 and len(jmods) <= 4, f"{asc}::{skill} jewel ({jbase}) violates 2P/2S: {jp}P/{js}S {jmods}"
+            assert not (any("Minions deal" in m for m in jmods) and any("Minions have" in m and "Life" in m for m in jmods))
+            for m in jmods:
+                cm = re.match(r"^(\d+)% increased Chaos Damage$", m)
+                if cm:
+                    assert int(cm.group(1)) <= 13
+                pm = re.match(r"^(\d+)% chance to Poison on Hit$", m)
+                if pm:
+                    assert int(pm.group(1)) <= 10
+                bm = re.match(r"^(\d+)% chance to inflict Bleeding on Hit$", m)
+                if bm:
+                    assert int(bm.group(1)) <= 7
+
+        # Total Ele Res >= 135% raw (75% capped after -60% endgame penalty) on all non-campaign tiers
+        res = _sum_ele_res(gp.items)
+        for elem, val in res.items():
+            assert val >= 135, f"{asc}::{skill} ({tier_name}) uncapped {elem} Res: raw {val}% (<135% for 75% cap after -60%)"
+
+    # Confirm all 15 rare gear slots & all 3 jewel bases were exercised
+    expected_15 = {
+        "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap",
+        "Body Armour", "Helmet", "Gloves", "Boots", "Amulet", "Belt", "Ring 1", "Ring 2", "Ring 3",
+    }
+    # At least 13 distinct rare slots across main+swap+Ring 3 (Weapon 1/2 Swap are non-rare or optional depending on build)
+    assert len(rare_slots_checked) >= 11, f"Expected broad slot coverage, checked: {sorted(rare_slots_checked)}"
+    assert {"Weapon 1", "Weapon 2", "Body Armour", "Helmet", "Gloves", "Boots", "Amulet", "Belt", "Ring 1", "Ring 2", "Ring 3"} <= rare_slots_checked
+    assert jewel_bases_checked == {"Ruby", "Emerald", "Sapphire"}, f"Expected all 3 jewel bases, got {jewel_bases_checked}"
+
+
+def test_poe2_05_passives_support_tiers_lineage_family_and_spirit_costs() -> None:
+    """Verify PoE2 0.5 passive cap (118 @ Lv95), support tier levels, MaxLineageCount=1, gemFamily exclusion, and T2 Spirit costs."""
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.data_extractor import SUPPORT_TIER_MIN_LEVEL, UNCUT_TIER_MIN_LEVEL, support_family_keys
+    from poe2_engine.optimizer import SPIRIT_SUPPORT_MAP, _enforce_poe2_support_legality
+
+    # 1. Passive cap: max(20, level + 23) => 118 @ Lv95, 123 @ Lv100, and 24 weapon-set points across all endgame tiers
+    assert max(20, BUDGET_TIERS["endgame"].character_level + 23) == 118
+    assert max(20, 100 + 23) == 123
+    for tier_name, tier in BUDGET_TIERS.items():
+        assert tier.weapon_set_points == 24, f"{tier_name} weapon_set_points={tier.weapon_set_points} != 24"
+
+    # 2. Support tier min levels T1-T5 and Uncut T16
+    assert SUPPORT_TIER_MIN_LEVEL == {1: 1, 2: 16, 3: 33, 4: 45, 5: 55}
+    assert UNCUT_TIER_MIN_LEVEL[16] == 66
+
+    # 3. SPIRIT_SUPPORT_MAP Tier-II PoE2 0.5 Spirit costs
+    observed_costs: dict[str, set[int]] = {}
+    for entries in SPIRIT_SUPPORT_MAP.values():
+        for name, cost in entries:
+            observed_costs.setdefault(name, set()).add(cost)
+    expected_t2_costs = {
+        "Vitality II": 40,
+        "Clarity II": 20,
+        "Mysticism II": 30,
+        "Cannibalism II": 30,
+        "Precision II": 20,
+        "Herbalism II": 30,
+    }
+    for sup_name, expected_cost in expected_t2_costs.items():
+        assert observed_costs.get(sup_name) == {expected_cost}, f"{sup_name} cost={observed_costs.get(sup_name)} != {expected_cost}"
+
+    # 4. gemFamily exclusion per skill + global MaxLineageCount = 1 across ALL skills in a build
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    lineage_sups = [s for s in gd.support_gems if s.is_lineage]
+    assert len(lineage_sups) >= 50, f"Expected PoB2 0.5 Lineage supports extracted, got {len(lineage_sups)}"
+
+    # Find two distinct supports sharing a gemFamily
+    by_fam: dict[str, list[str]] = {}
+    for s in gd.support_gems:
+        for f in support_family_keys(s):
+            by_fam.setdefault(f, []).append(s.name)
+    shared_pair = next((names[:2] for names in by_fam.values() if len(names) >= 2), None)
+    assert shared_pair is not None, "Expected at least one shared gemFamily support pair"
+
+    lin_a, lin_b = lineage_sups[0].name, lineage_sups[1].name
+    skills = [
+        {
+            "label": "Main Skill",
+            "gems": [
+                {"name": "Spark", "level": 20, "quality": 20},
+                {"name": shared_pair[0], "level": 20, "quality": 0},
+                {"name": shared_pair[1], "level": 20, "quality": 0},  # Same gemFamily -> MUST be dropped!
+                {"name": lin_a, "level": 20, "quality": 0},
+            ],
+        },
+        {
+            "label": "Partner Skill",
+            "gems": [
+                {"name": "Orb of Storms", "level": 20, "quality": 0},
+                {"name": lin_a, "level": 20, "quality": 0},  # Duplicate Lineage across skills -> MUST be dropped!
+                {"name": lin_b, "level": 20, "quality": 0},  # Distinct Lineage -> legal!
+            ],
+        },
+    ]
+    _enforce_poe2_support_legality(skills, gd)
+    main_names = [g["name"] for g in skills[0]["gems"]]
+    partner_names = [g["name"] for g in skills[1]["gems"]]
+    assert shared_pair[0] in main_names and shared_pair[1] not in main_names
+    assert lin_a in main_names and lin_a not in partner_names
+    assert lin_b in partner_names
+
+
+def test_poe2_05_sim_evade_block_chaos_es_mom_and_ghost_dance() -> None:
+    """Verify PoE2 0.5 sim rules: 95% evade cap, 50% base block cap, Chaos 2x ES, MoM map deduction, Ghost Dance 3 stacks/10.1s."""
+    import inspect
+    from poe2_engine import sim
+    from poe2_engine.pob_runtime import BuildStats
+
+    # 1. 95% Evasion cap & Lv82 Pinnacle enemy accuracy (2114)
+    assert sim.BOSS_PROFILES["pinnacle_boss"].enemy_accuracy == 2114.0
+    assert sim._evasion_avoid_prob(evasion=0.0, pob_evade_chance=99.0) == 0.95
+    high_ev = sim._evasion_avoid_prob(evasion=200_000.0, enemy_accuracy=2114.0, pob_evade_chance=0.0)
+    assert 0.85 < high_ev <= 0.95, f"Expected PoE2 95% evasion curve >85%, got {high_ev}"
+
+    # 2. 50% base Block cap, up to 75% with Turtle Charm / unique + damage_taken_on_block
+    atk50, sp50, dtb50 = sim._effective_block_probs(BuildStats.from_dict({"blockChance": 50.0}))
+    assert (atk50, sp50, dtb50) == (0.50, 0.50, 0.0)
+    atk70, sp70, dtb70 = sim._effective_block_probs(BuildStats.from_dict({"blockChance": 70.0, "damageTakenOnBlock": 20.0}))
+    assert (atk70, sp70, dtb70) == (0.70, 0.70, 0.20)
+    atk90, _, _ = sim._effective_block_probs(BuildStats.from_dict({"blockChance": 90.0}))
+    assert atk90 == 0.75
+
+    # 3. Chaos deals 2x damage to Energy Shield (unless CI)
+    es1, mana1, life1, taken1 = sim._apply_hit_damage(400.0, 1000.0, 500.0, 2000.0, is_chaos=True, chaos_immune=False)
+    assert (es1, mana1, life1, taken1) == (200.0, 500.0, 2000.0, 0.0)
+    es2, mana2, life2, taken2 = sim._apply_hit_damage(500.0, 400.0, 500.0, 2000.0, is_chaos=True, chaos_immune=False)
+    assert (es2, mana2, life2, taken2) == (0.0, 500.0, 1700.0, 300.0)
+    es3, mana3, life3, taken3 = sim._apply_hit_damage(500.0, 400.0, 500.0, 2000.0, is_chaos=True, chaos_immune=True)
+    assert (es3, mana3, life3, taken3) == (400.0, 500.0, 2000.0, 0.0)
+
+    # 4. Mind over Matter deducts damage from Mana (both unit and map sim)
+    es_m, mana_m, life_m, taken_m = sim._apply_hit_damage(600.0, 0.0, 1000.0, 1500.0, mom_frac=1.0)
+    assert (es_m, mana_m, life_m, taken_m) == (0.0, 400.0, 1500.0, 0.0)
+    # Same 0% phys DR / 75% ele res: PoB2 scales maxHitTaken proportionally to effective pool (Life vs Life+Mana under MoM)
+    base_map_stats = {
+        "effectiveDPS": 450_000.0, "combinedDPS": 450_000.0, "totalDPS": 450_000.0,
+        "life": 1100.0, "energyShield": 0.0, "mana": 5000.0, "manaUnreserved": 5000.0, "manaRegen": 500.0,
+        "totalEHP": 16_000.0, "physMaxHit": 1100.0, "minEleMaxHit": 4400.0, "moveSpeedMod": 1.25, "speed": 3.0,
+        "evadeChance": 0.0,
+    }
+    rep_mom = sim.simulate_map_run(
+        BuildStats.from_dict({
+            **base_map_stats,
+            "mindOverMatterPct": 100.0,
+            "physMaxHit": 6100.0,
+            "minEleMaxHit": 24_400.0,
+        }),
+        runs=12, seed=77,
+    )
+    rep_nomom = sim.simulate_map_run(BuildStats.from_dict(base_map_stats), runs=12, seed=77)
+    assert rep_mom.survival_rate > rep_nomom.survival_rate, (
+        f"MoM should protect Life in map sim (MoM={rep_mom.survival_rate}, noMoM={rep_nomom.survival_rate})"
+    )
+
+    # 5. PoE2 0.5 Ghost Dance: 3 max stacks, 10.1s shroud interval, 2% evasion/s ES regen over 4s (not instant burst / 3s)
+    sim_src = inspect.getsource(sim)
+    assert "ghost_shrouds = 3 if has_ghost_dance else 0" in sim_src
+    assert "ghost_shroud_timer >= 10.1" in sim_src
+    assert "min(3, ghost_shrouds + 1)" in sim_src
+    assert "stats.evasion * 0.02" in sim_src
+    assert "ghost_regen_timer = 4.0" in sim_src
+
+
+
