@@ -209,6 +209,7 @@ class MAPElitesArchive:
         self.skill_stale_pulls: dict[str, int] = {}
         self.skill_best_fitness: dict[str, float] = {}
         self.total_episodes: int = 0
+        self.tournament_status: dict[str, Any] | None = None
         self.load()
 
     def load(self) -> None:
@@ -732,7 +733,8 @@ def _execute_episode_core(
             for n in parent_dict["supports"]
             if n in game_data.gems_by_name
         ][: tier.support_slots]
-        if rng.random() < 0.35 or len(supports) < min(3, tier.support_slots):
+        sup_recheck_p = 0.65 if task.get("is_finals_polish") else 0.35
+        if rng.random() < sup_recheck_p or len(supports) < min(3, tier.support_slots):
             supports, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 seed_nodes or [], {}, tier, max_supports=tier.support_slots, candidate_limit=14,
@@ -1039,6 +1041,393 @@ class TrainingSummary:
     export_dir: Path | None = None
     elapsed_seconds: float = 0.0
     workers_used: int = 1
+    tournament_status: dict[str, Any] | None = None
+
+
+class TournamentController:
+    """Elastic 3-Stage Tournament Scheduler that scales smoothly from 500 to 1,500+ episodes.
+
+    - Stage 1 (Broad Screen): Sweeps every unseen distinct skill on its top-affinity ascendancy
+      using faster tree iterations (0.65x). Skipped automatically on resumed archives.
+    - Stage 2 (Elastic Cross-Breed & Deep Sleeper Mining):
+      * Phase 2A cross-breeds Top ~48 skills across their top 4 ascendancies + wildcard sleeper slots.
+      * Phase 2B (auto-activates on 1,000–1,500+ runs) widens into Factorized UCB1 + 30% pure
+        off-class sleeper mining across the full 3,536-arm catalog + mid-table challenger passes.
+    - Stage 3 (Finals Polish & Convergence Lock): Locks onto the Top ~24 unique-skill finalists
+      (including any newly discovered sleepers) with 1.5x deep tree iterations until each finalist
+      plateaus (<0.4% gain over 2 consecutive Finals passes), tracking Top-10 stability.
+    """
+
+    def __init__(
+        self,
+        archive: MAPElitesArchive,
+        candidate_keys: list[str],
+        total_episodes: int,
+        base_tree_iterations: int,
+        budget_name: str,
+        top_n: int = 10,
+        class_filter: str | None = None,
+        ascendancy_filter: str | None = None,
+        skill_filter: str | None = None,
+    ) -> None:
+        self.archive = archive
+        self.candidate_keys = list(candidate_keys)
+        self.candidate_set = set(candidate_keys)
+        self.total_episodes = max(1, int(total_episodes))
+        self.base_iters = max(8, int(base_tree_iterations))
+        self.budget_name = budget_name
+        self.class_filter = class_filter.strip().lower() if class_filter else None
+        self.ascendancy_filter = ascendancy_filter.strip().lower() if ascendancy_filter else None
+        self.skill_filter = skill_filter.strip().lower() if skill_filter else None
+
+        # Preserve affinity-ranked order per skill from candidate_keys
+        self.by_skill_ranked: dict[str, list[str]] = {}
+        for k in candidate_keys:
+            sk = self._split(k)[1]
+            self.by_skill_ranked.setdefault(sk, []).append(k)
+        self.distinct_skills: list[str] = list(self.by_skill_ranked.keys())
+        self.skills_total = len(self.distinct_skills)
+
+        # Finals budget: ~22% of total episodes, clamped to [80, 220] (and <= 35% on smaller runs)
+        raw_finals = int(round(self.total_episodes * 0.22))
+        self.finals_budget = min(220, max(80, raw_finals), max(24, int(self.total_episodes * 0.35)))
+        self.finalist_limit = min(24, max(12, top_n * 2), max(1, self.skills_total))
+        self.top_skills_2a = min(48, self.skills_total)
+
+        # Live tracking state
+        self.current_stage: int = 1
+        self.current_subphase: str = "screen"
+        self.finals_passes: dict[str, int] = {}
+        self.finals_stagnant: dict[str, int] = {}
+        self.pre_pass_fitness: dict[str, float] = {}
+        self.prev_top10_keys: frozenset[str] = frozenset()
+        self.stable_top10_eps: int = 0
+        self.sleeper_probes_run: int = 0
+
+    @staticmethod
+    def _split(key: str) -> tuple[str, str]:
+        if "::" in key:
+            a, s = key.split("::", 1)
+            return a, s
+        return "", key
+
+    def _seen_skills(self) -> set[str]:
+        seen: set[str] = set()
+        for k, n in self.archive.arm_pulls.items():
+            if n > 0 and k in self.candidate_set:
+                seen.add(self._split(k)[1])
+        return seen
+
+    def _filtered_elites(self) -> list[ArchiveEntry]:
+        out = [
+            e
+            for e in self.archive.archetypes.values()
+            if e.budget_tier == self.budget_name and e.archetype_key in self.candidate_set
+        ]
+        if self.class_filter:
+            out = [e for e in out if e.class_name.lower() == self.class_filter]
+        if self.ascendancy_filter:
+            out = [e for e in out if e.ascendancy_name.lower() == self.ascendancy_filter]
+        if self.skill_filter:
+            out = [e for e in out if e.main_skill.lower() == self.skill_filter]
+        out.sort(key=lambda x: (x.fitness, x.effective_dps), reverse=True)
+        return out
+
+    def _top_unique_elites(self, limit: int) -> list[ArchiveEntry]:
+        out: list[ArchiveEntry] = []
+        seen_sk: set[str] = set()
+        for e in self._filtered_elites():
+            if e.main_skill in seen_sk:
+                continue
+            seen_sk.add(e.main_skill)
+            out.append(e)
+            if len(out) >= limit:
+                break
+        return out
+
+    def _ranked_skills(self) -> list[str]:
+        best_by_sk: dict[str, float] = {}
+        for e in self._filtered_elites():
+            if e.fitness > best_by_sk.get(e.main_skill, -1e9):
+                best_by_sk[e.main_skill] = e.fitness
+        return sorted(
+            self.distinct_skills,
+            key=lambda s: best_by_sk.get(s, -1e9),
+            reverse=True,
+        )
+
+    def _is_converged(self, arm_key: str) -> bool:
+        return self.finals_passes.get(arm_key, 0) >= 2 and self.finals_stagnant.get(arm_key, 0) >= 2
+
+    def select_wave(
+        self,
+        ep_cursor: int,
+        batch_size: int,
+        rng: random.Random,
+    ) -> tuple[list[str], int, bool]:
+        """Return (wave_arm_keys, tree_iterations_for_wave, is_finals_polish)."""
+        remaining = max(0, self.total_episodes - ep_cursor)
+        seen_skills = self._seen_skills()
+        unseen_skills = [s for s in self.distinct_skills if s not in seen_skills]
+        unvisited_all = [k for k in self.candidate_keys if self.archive.arm_pulls.get(k, 0) == 0]
+
+        # Decide stage
+        if remaining <= self.finals_budget or not unvisited_all:
+            self.current_stage = 3
+            self.current_subphase = "finals"
+            arms = self._select_stage3_finals(batch_size, rng)
+            iters = min(90, max(self.base_iters, int(round(self.base_iters * 1.5))))
+            # Record pre-pass fitness snapshot for plateau detection
+            for k in arms:
+                el = self.archive.archetypes.get(k)
+                self.pre_pass_fitness[k] = el.fitness if el is not None else -1e9
+            return arms, iters, True
+
+        if unseen_skills:
+            self.current_stage = 1
+            self.current_subphase = "screen"
+            arms = self._select_stage1_screen(batch_size, unseen_skills, rng)
+            iters = max(16, int(round(self.base_iters * 0.65)))
+            return arms, iters, False
+
+        self.current_stage = 2
+        arms = self._select_stage2_elastic(batch_size, unvisited_all, rng)
+        return arms, self.base_iters, False
+
+    def _select_stage1_screen(
+        self,
+        batch_size: int,
+        unseen_skills: list[str],
+        rng: random.Random,
+    ) -> list[str]:
+        picked: list[str] = []
+        picked_set: set[str] = set()
+        seen_count = self.skills_total - len(unseen_skills)
+        # 85% unseen distinct skills on their #1 natural-affinity ascendancy; 15% early UCB1 cross-breed once >=16 seen
+        ucb_quota = max(1, int(round(batch_size * 0.15))) if (seen_count >= 16 and batch_size >= 4) else 0
+        screen_quota = batch_size - ucb_quota
+
+        for sk in unseen_skills:
+            if len(picked) >= screen_quota:
+                break
+            k = self.by_skill_ranked[sk][0]
+            if k not in picked_set:
+                picked.append(k)
+                picked_set.add(k)
+
+        need = batch_size - len(picked)
+        if need > 0:
+            avail = [k for k in self.candidate_keys if k not in picked_set] or self.candidate_keys
+            extra = self.archive.select_batch_ucb1(avail, batch_size=need, rng=rng)
+            for k in extra:
+                if len(picked) >= batch_size:
+                    break
+                picked.append(k)
+                picked_set.add(k)
+        return picked
+
+    def _select_stage2_elastic(
+        self,
+        batch_size: int,
+        unvisited_all: list[str],
+        rng: random.Random,
+    ) -> list[str]:
+        picked: list[str] = []
+        picked_set: set[str] = set()
+        ranked_skills = self._ranked_skills()
+
+        # Phase 2A matrix: Top ~48 skills x Top 4 affinity ascendancies
+        phase2a_pool: list[str] = []
+        for sk in ranked_skills[: self.top_skills_2a]:
+            for k in self.by_skill_ranked.get(sk, [])[:4]:
+                if self.archive.arm_pulls.get(k, 0) == 0:
+                    phase2a_pool.append(k)
+
+        if phase2a_pool:
+            self.current_subphase = "crossbreed"
+            # Reserve ~15% (>=1 slot if batch>=4) for pure off-class wildcard sleeper probes
+            wildcard_quota = max(1, int(round(batch_size * 0.15))) if batch_size >= 4 else 0
+            cb_quota = batch_size - wildcard_quota
+
+            for k in phase2a_pool:
+                if len(picked) >= cb_quota:
+                    break
+                if k not in picked_set:
+                    picked.append(k)
+                    picked_set.add(k)
+
+            # Pure wildcard off-class sleeper probes
+            if wildcard_quota > 0:
+                wc_pool = [k for k in unvisited_all if k not in picked_set]
+                rng.shuffle(wc_pool)
+                for k in wc_pool[:wildcard_quota]:
+                    picked.append(k)
+                    picked_set.add(k)
+                    self.sleeper_probes_run += 1
+        else:
+            # Phase 2B: Deep Elastic Sleeper Mining (auto-engages on 1,000–1,500+ runs!)
+            self.current_subphase = "sleeper_mining"
+            sleeper_quota = max(1, int(round(batch_size * 0.30)))
+            challenger_quota = max(1, int(round(batch_size * 0.25))) if batch_size >= 4 else 0
+            ucb_quota = max(1, batch_size - sleeper_quota - challenger_quota)
+
+            # 1) ~45% Factorized UCB1 across Top 90 skills x Top 8 ascendancies
+            wide_pool: list[str] = []
+            for sk in ranked_skills[: min(90, len(ranked_skills))]:
+                wide_pool.extend(self.by_skill_ranked.get(sk, [])[:8])
+            wide_pool = [k for k in wide_pool if k not in picked_set] or self.candidate_keys
+            for k in self.archive.select_batch_ucb1(wide_pool, batch_size=ucb_quota, rng=rng):
+                if len(picked) >= ucb_quota:
+                    break
+                picked.append(k)
+                picked_set.add(k)
+
+            # 2) ~30% Pure Off-Class Sleeper Probes across unvisited arms (bias toward lower-affinity off-class pairs)
+            if sleeper_quota > 0:
+                offclass_unvisited: list[str] = []
+                for sk in ranked_skills:
+                    for k in self.by_skill_ranked.get(sk, [])[2:]:
+                        if self.archive.arm_pulls.get(k, 0) == 0 and k not in picked_set:
+                            offclass_unvisited.append(k)
+                pool_sleep = offclass_unvisited or [k for k in unvisited_all if k not in picked_set]
+                if pool_sleep:
+                    sample_n = min(sleeper_quota, len(pool_sleep))
+                    for k in rng.sample(pool_sleep, sample_n):
+                        picked.append(k)
+                        picked_set.add(k)
+                        self.sleeper_probes_run += 1
+
+            # 3) ~25% Mid-table challenger refinement (#11–#55 skills trying alternate ascendancies / 2nd pass)
+            if challenger_quota > 0 and len(picked) < batch_size:
+                mid_skills = ranked_skills[10: min(55, len(ranked_skills))]
+                mid_pool: list[str] = []
+                for sk in mid_skills:
+                    for k in self.by_skill_ranked.get(sk, [])[:6]:
+                        if k not in picked_set:
+                            mid_pool.append(k)
+                if mid_pool:
+                    need_mid = min(challenger_quota, batch_size - len(picked))
+                    for k in self.archive.select_batch_ucb1(mid_pool, batch_size=need_mid, rng=rng):
+                        if k not in picked_set and len(picked) < batch_size:
+                            picked.append(k)
+                            picked_set.add(k)
+
+        # Backfill any leftover slots with Factorized UCB1
+        if len(picked) < batch_size:
+            avail = [k for k in self.candidate_keys if k not in picked_set] or self.candidate_keys
+            for k in self.archive.select_batch_ucb1(avail, batch_size=batch_size - len(picked), rng=rng):
+                if len(picked) >= batch_size:
+                    break
+                picked.append(k)
+                picked_set.add(k)
+        return picked
+
+    def _select_stage3_finals(self, batch_size: int, rng: random.Random) -> list[str]:
+        finalists = self._top_unique_elites(self.finalist_limit)
+        if not finalists:
+            return self.archive.select_batch_ucb1(self.candidate_keys, batch_size=batch_size, rng=rng)
+
+        # Prioritize unconverged Top-15 first, then unconverged #16-#24, ordered by fewest finals passes
+        unconv_top = [e.archetype_key for e in finalists[:15] if not self._is_converged(e.archetype_key)]
+        unconv_rest = [e.archetype_key for e in finalists[15:] if not self._is_converged(e.archetype_key)]
+        unconv_top.sort(key=lambda k: (self.finals_passes.get(k, 0), -self.archive.archetypes[k].fitness))
+        unconv_rest.sort(key=lambda k: (self.finals_passes.get(k, 0), -self.archive.archetypes[k].fitness))
+
+        ordered = unconv_top + unconv_rest
+        picked: list[str] = []
+        picked_set: set[str] = set()
+        for k in ordered:
+            if len(picked) >= batch_size:
+                break
+            if k not in picked_set:
+                picked.append(k)
+                picked_set.add(k)
+
+        # If all Top 24 finalists already converged (or fewer unconverged remain than workers),
+        # polish #25-#40 challengers first, then re-polish top finalists with fewest passes
+        if len(picked) < batch_size:
+            challengers = self._top_unique_elites(min(40, self.skills_total))[self.finalist_limit :]
+            for e in challengers:
+                if len(picked) >= batch_size:
+                    break
+                if e.archetype_key not in picked_set and not self._is_converged(e.archetype_key):
+                    picked.append(e.archetype_key)
+                    picked_set.add(e.archetype_key)
+
+        if len(picked) < batch_size:
+            # Spread remaining slots across top finalists sorted by fewest finals passes
+            all_fin = sorted(
+                [e.archetype_key for e in finalists],
+                key=lambda k: (self.finals_passes.get(k, 0), -self.archive.archetypes[k].fitness),
+            )
+            idx = 0
+            while len(picked) < batch_size and all_fin:
+                picked.append(all_fin[idx % len(all_fin)])
+                idx += 1
+        return picked
+
+    def on_episode_done(self, entry: ArchiveEntry, was_finals: bool) -> dict[str, Any]:
+        """Update convergence & Top-10 stability trackers after each completed episode."""
+        k = entry.archetype_key
+        if was_finals:
+            self.finals_passes[k] = self.finals_passes.get(k, 0) + 1
+            pre = self.pre_pass_fitness.get(k, -1e9)
+            gain_thresh = max(0.25, abs(pre) * 0.004) if pre > -1e8 else 0.0
+            if entry.fitness >= pre + gain_thresh:
+                self.finals_stagnant[k] = 0
+                self.pre_pass_fitness[k] = entry.fitness
+            else:
+                self.finals_stagnant[k] = self.finals_stagnant.get(k, 0) + 1
+
+        top10_now = frozenset(e.archetype_key for e in self._top_unique_elites(10))
+        if top10_now and top10_now == self.prev_top10_keys:
+            self.stable_top10_eps += 1
+        else:
+            self.prev_top10_keys = top10_now
+            self.stable_top10_eps = 0
+
+        st = self.status_dict()
+        self.archive.tournament_status = st
+        return st
+
+    def status_dict(self) -> dict[str, Any]:
+        skills_screened = len(self._seen_skills())
+        finalists = self._top_unique_elites(self.finalist_limit)
+        finalists_total = len(finalists)
+        converged = sum(1 for e in finalists if self._is_converged(e.archetype_key))
+
+        if self.current_stage == 1:
+            stage_name = "Stage 1/3: Broad Skill Screen"
+            stage_short = "Stage 1/3 • Screen"
+            detail = f"{skills_screened}/{self.skills_total} skills screened (fast 0.65x sweep)"
+        elif self.current_stage == 2:
+            if self.current_subphase == "sleeper_mining":
+                stage_name = "Stage 2/3: Deep Sleeper Mining"
+                stage_short = "Stage 2/3 • Sleeper Hunt"
+                detail = f"All {self.skills_total} skills screened • {self.sleeper_probes_run} off-class sleeper probes"
+            else:
+                stage_name = "Stage 2/3: Cross-Breed & Wildcards"
+                stage_short = "Stage 2/3 • Cross-Breed"
+                detail = f"Cross-breeding Top {self.top_skills_2a} skills x Top 4 asc + {self.sleeper_probes_run} wildcards"
+        else:
+            stage_name = "Stage 3/3: Finals Polish"
+            stage_short = "Stage 3/3 • Finals Polish"
+            detail = f"{converged}/{finalists_total} finalists converged • Top 10 stable for {self.stable_top10_eps} eps (deep 1.5x)"
+
+        return {
+            "enabled": True,
+            "stage": self.current_stage,
+            "subphase": self.current_subphase,
+            "stage_name": stage_name,
+            "stage_short": stage_short,
+            "detail": detail,
+            "skills_screened": skills_screened,
+            "skills_total": self.skills_total,
+            "converged_finalists": converged,
+            "finalists_total": finalists_total,
+            "stable_top10_eps": self.stable_top10_eps,
+            "sleeper_probes": self.sleeper_probes_run,
+        }
 
 
 def train_on_simulator(
@@ -1070,6 +1459,7 @@ def train_on_simulator(
     progress_cb: Any = None,
     episode_cb: Any = None,
     cancel_event: Any = None,
+    tournament: bool = True,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     t0 = time.perf_counter()
@@ -1157,6 +1547,24 @@ def train_on_simulator(
     eff_workers = max(1, min(int(workers), max(1, episodes)))
     completed = 0
 
+    # Engage Elastic 3-Stage Tournament for full/broad runs (>=40 arms and >=100 episodes)
+    tourn: TournamentController | None = None
+    if tournament and len(candidate_keys) >= 40 and episodes >= 100:
+        tourn = TournamentController(
+            archive=archive,
+            candidate_keys=candidate_keys,
+            total_episodes=episodes,
+            base_tree_iterations=tree_iterations,
+            budget_name=budget_name,
+            top_n=max(10, top_n),
+            class_filter=class_filter,
+            ascendancy_filter=ascendancy_filter,
+            skill_filter=skill_filter,
+        )
+        archive.tournament_status = tourn.status_dict()
+    else:
+        archive.tournament_status = None
+
     def _pick_crossover_donor(class_id: int, exclude_key: str) -> list[int] | None:
         if not enable_crossover:
             return None
@@ -1174,7 +1582,12 @@ def train_on_simulator(
         chosen_donor = rng.choice(donors[: min(5, len(donors))])
         return list(chosen_donor.main_nodes)
 
-    def _make_task(ep_num: int, arm_key: str) -> dict[str, Any]:
+    def _make_task(
+        ep_num: int,
+        arm_key: str,
+        iters_override: int | None = None,
+        is_finals_polish: bool = False,
+    ) -> dict[str, Any]:
         cls, asc, gem = arch_map[arm_key]
         parent = archive.archetypes.get(arm_key)
         return {
@@ -1185,7 +1598,8 @@ def train_on_simulator(
             "main_skill": gem.name,
             "budget_name": budget_name,
             "mode": mode,
-            "tree_iterations": tree_iterations,
+            "tree_iterations": iters_override if iters_override is not None else tree_iterations,
+            "is_finals_polish": is_finals_polish,
             "max_divines_override": max_divines_override,
             "enable_uniques": enable_uniques,
             "enable_weapon_sets": enable_weapon_sets,
@@ -1207,14 +1621,22 @@ def train_on_simulator(
             for ep in range(episodes):
                 if cancel_event is not None and cancel_event.is_set():
                     break
-                arm_key = archive.select_arm_ucb1(candidate_keys)
+                if tourn is not None:
+                    wave_arms, wave_iters, is_finals = tourn.select_wave(ep, 1, rng)
+                    arm_key = wave_arms[0]
+                else:
+                    arm_key = archive.select_arm_ucb1(candidate_keys)
+                    wave_iters, is_finals = tree_iterations, False
                 cls, asc, gem = arch_map[arm_key]
                 if progress_cb:
-                    progress_cb(ep + 1, episodes, f"[{mode}] {cls.name}/{asc.name} — {gem.name}")
-                res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key))
+                    st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
+                    progress_cb(ep + 1, episodes, f"{st_prefix}[{mode}] {cls.name}/{asc.name} — {gem.name}")
+                res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key, wave_iters, is_finals))
                 completed += 1
                 entry = ArchiveEntry.from_dict(res["entry"])
                 improved_cell, improved_arch = archive.record(entry)
+                if tourn is not None:
+                    tourn.on_episode_done(entry, was_finals=is_finals)
                 _append_experience(entry, res["sim"], path=experience_path)
                 if episode_cb is not None:
                     episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
@@ -1233,24 +1655,31 @@ def train_on_simulator(
         finally:
             worker.close()
     else:
-        # Parallel wave-batched UCB1 execution across warm PoBWorkerPool processes!
+        # Parallel wave-batched execution across warm PoBWorkerPool processes!
         with PoBWorkerPool(max_workers=eff_workers) as pool:
             ep_cursor = 0
             while ep_cursor < episodes:
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 wave_n = min(eff_workers, episodes - ep_cursor)
-                wave_arms = archive.select_batch_ucb1(candidate_keys, batch_size=wave_n, rng=rng)
-                tasks = [_make_task(ep_cursor + j, arm_k) for j, arm_k in enumerate(wave_arms)]
+                if tourn is not None:
+                    wave_arms, wave_iters, is_finals = tourn.select_wave(ep_cursor, wave_n, rng)
+                else:
+                    wave_arms = archive.select_batch_ucb1(candidate_keys, batch_size=wave_n, rng=rng)
+                    wave_iters, is_finals = tree_iterations, False
+                tasks = [_make_task(ep_cursor + j, arm_k, wave_iters, is_finals) for j, arm_k in enumerate(wave_arms)]
                 ep_cursor += wave_n
 
                 for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
                     completed += 1
                     entry = ArchiveEntry.from_dict(res["entry"])
                     improved_cell, improved_arch = archive.record(entry)
+                    if tourn is not None:
+                        tourn.on_episode_done(entry, was_finals=is_finals)
                     _append_experience(entry, res["sim"], path=experience_path)
                     if progress_cb:
-                        progress_cb(completed, episodes, f"[{eff_workers}x] {res['label']}")
+                        st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
+                        progress_cb(completed, episodes, f"{st_prefix}[{eff_workers}x] {res['label']}")
                     if episode_cb is not None:
                         episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
                 archive.save()
@@ -1283,6 +1712,7 @@ def train_on_simulator(
         export_dir=export_dir,
         elapsed_seconds=round(time.perf_counter() - t0, 2),
         workers_used=eff_workers,
+        tournament_status=tourn.status_dict() if tourn is not None else None,
     )
 
 

@@ -340,7 +340,7 @@
           <div class="row-3">
             <div class="field">
               <label>Episodes</label>
-              <input id="trEpisodes" type="number" min="1" max="5000" value="800" />
+              <input id="trEpisodes" type="number" min="1" max="5000" value="500" />
             </div>
             <div class="field">
               <label>SA Steps</label>
@@ -351,11 +351,17 @@
               <input id="trWorkers" type="number" min="1" max="32" value="16" />
             </div>
           </div>
-          <div class="preset-row" style="margin-bottom:12px;">
-            <button class="chip-btn" onclick="setPreset(40,32)">Quick (40)</button>
-            <button class="chip-btn" onclick="setPreset(200,25)">Fast (200)</button>
-            <button class="chip-btn" onclick="setPreset(400,40)">Standard (400)</button>
-            <button class="chip-btn" style="border-color:var(--border-gold);color:var(--gold-bright);" onclick="setPreset(800,40)">Full Meta (800)</button>
+          <div class="field" style="margin-bottom:12px;">
+            <label>3-Stage Tournament Presets <span style="color:var(--muted);font-weight:400;">(hover for details)</span></label>
+            <div class="seg-group" id="trPresetGroup">
+              <button type="button" class="seg-btn active-bal" data-eps="500" onclick="setPreset(500,40)"
+                data-tip="Standard 3-Stage Tournament (500 eps): Stage 1 fast-screens all 170 skills (0.65x), Stage 2 cross-breeds Top 48 skills x Top 4 ascendancies + wildcards, Stage 3 deep-polishes Top 24 finalists (1.5x) until convergence. Fast & repeatable Top 10.">500 • Standard</button>
+              <button type="button" class="seg-btn" data-eps="1000" onclick="setPreset(1000,40)"
+                data-tip="Deep Sleeper Hunt (1000 eps): Full 3-Stage Tournament with an expanded Stage 2 that mines rare off-class ascendancy combos (Factorized UCB1 + 30% sleeper probes), then promotes any sleepers into Stage 3 Finals Polish.">1000 • Deep Hunt</button>
+              <button type="button" class="seg-btn" data-eps="1500" onclick="setPreset(1500,40)"
+                data-tip="Ultra Sleeper Hunt (1500 eps): Maximum-depth 3-Stage Tournament — exhaustive off-class rare-build mining across the 3,536-combo catalog followed by full Finals convergence lock on the Top 24.">1500 • Ultra</button>
+            </div>
+            <div class="ps-hint" id="trPresetHint">500 eps (Standard Tournament): Fast screen of all 170 skills -> Top 48 cross-breed -> deep Finals Polish for a confident, repeatable Top 10.</div>
           </div>
 
           <div class="field">
@@ -682,8 +688,29 @@ function updateScopeInputs() {
   else if (v === "ascendancy") document.getElementById("trEpisodes").value = 80;
   else if (v === "class") document.getElementById("trEpisodes").value = 100;
   else if (v === "pair") { document.getElementById("trEpisodes").value = 32; document.getElementById("trIters").value = 60; }
-  else { document.getElementById("trEpisodes").value = 800; document.getElementById("trIters").value = 40; }
+  else { document.getElementById("trEpisodes").value = 500; document.getElementById("trIters").value = 40; updatePresetHighlight(500); }
 }
+
+const PRESET_HINTS = {
+  500: "500 eps (Standard Tournament): Fast screen of all 170 skills -> Top 48 cross-breed -> deep Finals Polish for a confident, repeatable Top 10.",
+  1000: "1000 eps (Deep Sleeper Hunt): Full screen + extended Stage 2 off-class rare-build mining -> promotes any sleepers into Stage 3 Finals Polish.",
+  1500: "1500 eps (Ultra Sleeper Hunt): Exhaustive rare-combo mining across the 3,536-arm catalog + deep Finals convergence lock on Top 24."
+};
+
+function updatePresetHighlight(eps) {
+  document.querySelectorAll("#trPresetGroup .seg-btn").forEach(btn => {
+    btn.classList.remove("active-bal", "active-sc");
+    if (Number(btn.dataset.eps) === Number(eps)) {
+      btn.classList.add(Number(eps) >= 1000 ? "active-sc" : "active-bal");
+    }
+  });
+  const hint = document.getElementById("trPresetHint");
+  if (hint) {
+    hint.textContent = PRESET_HINTS[Number(eps)] || `${eps} eps (Custom): Elastic 3-Stage Tournament auto-scales Stage 2 & reserves ~22% for deep Finals Polish.`;
+  }
+}
+
+document.getElementById("trEpisodes").addEventListener("input", e => updatePresetHighlight(Number(e.target.value || 0)));
 
 function syncLevelToBudget() {
   if (!STATE.boot || !STATE.boot.budgets) return;
@@ -701,6 +728,7 @@ function onBudgetChange() {
 function setPreset(eps, iters) {
   document.getElementById("trEpisodes").value = eps;
   document.getElementById("trIters").value = iters;
+  updatePresetHighlight(eps);
 }
 
 function setLiveView(u) {
@@ -833,8 +861,11 @@ function connectSSE() {
     const d = JSON.parse(ev.data);
     setRunningUI(false, "Complete");
     document.getElementById("progBar").style.width = "100%";
+    const tInfo = (d.tournament && d.tournament.enabled)
+      ? ` • ${d.tournament.converged_finalists}/${d.tournament.finalists_total} finalists converged (Top 10 stable ${d.tournament.stable_top10_eps} eps)`
+      : "";
     document.getElementById("arenaStatusText").textContent =
-      `Completed ${d.episodes_run} eps in ${d.elapsed_seconds}s (${d.archetypes_explored} archetypes, ${d.cells_filled} cells)`;
+      `Completed ${d.episodes_run} eps in ${d.elapsed_seconds}s (${d.archetypes_explored} archetypes, ${d.cells_filled} cells)${tInfo}`;
     showToast(`Run finished! ${d.episodes_run} eps in ${d.elapsed_seconds}s`);
   });
 
@@ -865,6 +896,9 @@ function renderSnapshot(snap) {
   document.getElementById("kpiArch").textContent = snap.archetypes_explored;
   document.getElementById("kpiCells").textContent = `${snap.cells_filled} MAP-Elites cells`;
   document.getElementById("kpiRecs").textContent = snap.new_records;
+  if (snap.tournament && snap.tournament.enabled) {
+    document.getElementById("arenaStatusText").textContent = `${snap.tournament.stage_name} — ${snap.tournament.detail}`;
+  }
   if (snap.top_unique && snap.top_unique.length) {
     document.getElementById("kpiTop").textContent = snap.top_unique[0].fitness.toFixed(1);
     document.getElementById("kpiTopName").textContent = `${snap.top_unique[0].ascendancy_name} — ${snap.top_unique[0].main_skill}`;
@@ -993,7 +1027,7 @@ async function startTraining(overrideParams) {
       kind: scope === "pair" ? "improve" : "discover",
       budget: document.getElementById("trBudget").value,
       char_level: Number(document.getElementById("trLevel").value || 95),
-      episodes: Number(document.getElementById("trEpisodes").value || 400),
+      episodes: Number(document.getElementById("trEpisodes").value || 500),
       iterations: Number(document.getElementById("trIters").value || 40),
       workers: Number(document.getElementById("trWorkers").value || 8),
       one_button: document.getElementById("trOneButton").checked,

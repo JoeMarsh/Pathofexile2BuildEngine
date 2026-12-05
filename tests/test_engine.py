@@ -1255,6 +1255,69 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     assert ent.effective_dps > 100_000.0
 
 
+def test_elastic_3_stage_tournament_scheduler(tmp_path: Path) -> None:
+    import random
+    from poe2_engine.trainer import ArchiveEntry, MAPElitesArchive, TournamentController
+
+    arch = MAPElitesArchive(path=tmp_path / "tourn_test.json")
+    skills = [f"Skill{i}" for i in range(60)]
+    ascs = [f"Asc{j}" for j in range(6)]
+    cands = [f"{a}::{s}" for a in ascs for s in skills]  # 360 arms, 60 skills
+
+    def _rec(arm_key: str, fit: float) -> ArchiveEntry:
+        a, s = arm_key.split("::", 1)
+        e = ArchiveEntry(
+            archetype_key=arm_key, behavior_cell="c1",
+            class_id=1, class_name="Ranger",
+            ascendancy_id=1, ascendancy_name=a, main_skill=s,
+            supports=[], spirit_gems=[], main_nodes=[],
+            ascendancy_nodes=[], attribute_choices={}, budget_tier="endgame",
+            estimated_divines=10.0, pob_score=fit, sim_combined=fit,
+            sim_bosser=fit, sim_mapper=fit, sim_tank=fit,
+            effective_dps=fit * 1000.0, total_ehp=20000.0,
+            pinnacle_ttk=10.0, pinnacle_kill_rate=1.0,
+            maps_per_hour=25.0, map_survival_rate=1.0, fitness=fit,
+        )
+        arch.record(e)
+        return e
+
+    rng = random.Random(42)
+    tc = TournamentController(
+        archive=arch, candidate_keys=cands, total_episodes=500,
+        base_tree_iterations=40, budget_name="endgame", top_n=10,
+    )
+    # Stage 1: screens unseen skills at 0.65x tree iterations
+    w1, it1, fin1 = tc.select_wave(0, 16, rng)
+    assert tc.current_stage == 1 and not fin1 and it1 == 26 and len(w1) == 16
+    # Simulate completing all 60 distinct skills
+    for idx, sk in enumerate(skills):
+        _rec(f"Asc0::{sk}", 50.0 + idx)
+
+    # Stage 2A: cross-breed Top 48 skills + wildcards at 1.0x iterations
+    w2a, it2a, fin2a = tc.select_wave(100, 16, rng)
+    assert tc.current_stage == 2 and tc.current_subphase == "crossbreed" and not fin2a and it2a == 40
+    assert tc.sleeper_probes_run >= 1
+
+    # Complete all Phase 2A pairs -> Stage 2B deep sleeper mining activates automatically!
+    for sk in skills:
+        for j in range(4):
+            _rec(f"Asc{j}::{sk}", 50.0 + int(sk[5:]) + j * 0.1)
+    w2b, it2b, fin2b = tc.select_wave(250, 16, rng)
+    assert tc.current_stage == 2 and tc.current_subphase == "sleeper_mining" and not fin2b and it2b == 40
+
+    # Stage 3: Finals Polish at 1.5x iterations + convergence plateau tracking
+    w3, it3, fin3 = tc.select_wave(450, 8, rng)
+    assert tc.current_stage == 3 and fin3 and it3 == 60
+    # Feed 2 stagnant Finals passes -> finalist marked converged
+    for k in w3[:2]:
+        base_fit = arch.archetypes[k].fitness
+        tc.on_episode_done(_rec(k, base_fit), was_finals=True)
+        tc.on_episode_done(_rec(k, base_fit), was_finals=True)
+    st = tc.status_dict()
+    assert st["converged_finalists"] >= 2 and st["stage"] == 3
+
+
+
 
 
 

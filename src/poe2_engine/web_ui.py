@@ -128,7 +128,7 @@ class _LiveRunHub:
                 gd = load_game_data(CACHE_DIR, auto_extract=True)
                 econ = load_economy_snapshot(allow_network=False)
                 budget_name = str(params.get("budget", "endgame"))
-                episodes = max(1, min(5000, int(params.get("episodes", 400))))
+                episodes = max(1, min(5000, int(params.get("episodes", 500))))
                 iterations = max(5, min(100, int(params.get("iterations", 40))))
                 workers = max(1, min(32, int(params.get("workers", min(16, max(1, (os.cpu_count() or 4) // 2))))))
                 class_filter = params.get("class_name") or None
@@ -298,6 +298,7 @@ class _LiveRunHub:
                             "top_raw": top_raw,
                             "cells": cells_map,
                             "meta": self.run_meta,
+                            "tournament": archive.tournament_status,
                         }
                         self.last_snapshot = snap
 
@@ -337,6 +338,7 @@ class _LiveRunHub:
                     "cells_filled": summary.cells_filled,
                     "elapsed_seconds": summary.elapsed_seconds,
                     "export_dir": str(summary.export_dir) if summary.export_dir else None,
+                    "tournament": summary.tournament_status,
                 }
                 self.broadcast("run_stopped" if was_cancelled else "run_completed", done_payload)
             except Exception as exc:
