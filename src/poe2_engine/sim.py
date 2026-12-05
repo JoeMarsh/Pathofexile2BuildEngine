@@ -204,14 +204,19 @@ class SimSuiteReport:
         }
 
 
-def _mitigated_damage(raw_dmg: float, max_hit_taken: float, pool: float) -> float:
-    """Convert raw incoming hit to effective pool damage using PoB2's exact Max Hit Taken."""
+def _mitigated_damage(raw_dmg: float, max_hit_taken: float, pool: float, armour: float = 0.0, is_phys: bool = False) -> float:
+    """Convert raw incoming hit to effective pool damage using PoB2's Max Hit Taken and PoE2's exact non-linear Armour formula."""
     if raw_dmg <= 0:
         return 0.0
     if max_hit_taken <= 1.0:
         return pool * 2.0
-    # PoB2 computes MaxHitTaken such that raw_dmg == max_hit_taken deals 100% of total pool
-    return (raw_dmg / max_hit_taken) * pool
+    linear_dmg = (raw_dmg / max_hit_taken) * pool
+    if is_phys and armour > 0.0:
+        # PoE2 exact Armour mitigation: A / (A + 10 * raw_dmg) capped at 90%
+        pdr = min(0.90, armour / (armour + 10.0 * raw_dmg))
+        armour_dmg = raw_dmg * (1.0 - pdr)
+        return min(linear_dmg, armour_dmg)
+    return linear_dmg
 
 
 def _evasion_avoid_prob(evasion: float, enemy_accuracy: float = 1200.0, pob_evade_chance: float = 0.0) -> float:
@@ -278,9 +283,11 @@ def _skill_coverage_factor(
             herald_bonus += 1.6
         if "herald of blood" in buffs_low:
             herald_bonus += 2.2
-        if "herald of plague" in buffs_low:
-            herald_bonus += 2.2
-        base += min(3.8, herald_bonus)
+        if "herald of plague" in buffs_low or "plague bearer" in buffs_low:
+            herald_bonus += 2.4
+        if "contagion" in buffs_low:
+            herald_bonus += 2.6
+        base += min(4.0, herald_bonus)
 
     aoe_scale = 1.0 + max(-0.2, min(0.65, (aoe_mod - 1.0) * 0.55))
     return min(11.0, max(1.5, base * aoe_scale))
@@ -402,6 +409,12 @@ def simulate_boss_encounter(
         mana_remnant_timer = 0.0
         alch_timer = 0.0
 
+        # Boss Freeze / Heavy Stun buildup window (short 3s CC burst every ~12s, NOT permanent 100% frozen!)
+        cc_buildup = 0.0
+        boss_cc_timer = 0.0
+        has_cc_buildup = (stats.freeze_chance >= 15.0) or ("cold" in mg_tags) or ("slam" in mg_tags)
+        cc_rate_per_s = 0.085 if stats.freeze_chance >= 30.0 else (0.065 if has_cc_buildup else 0.0)
+
         t = 0.0
         next_hit = boss.hit_interval
         next_slam = boss.slam_interval
@@ -507,6 +520,15 @@ def simulate_boss_encounter(
                     damage_dealt += dmg
                     life = min(max_life, life + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * dt * 0.65 * ratio)
 
+                # Advance Freeze / Heavy Stun buildup meter while dealing damage -> brief 3.0s CC burst window
+                if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0:
+                    cc_buildup += cc_rate_per_s * dt
+                    if cc_buildup >= 1.0:
+                        cc_buildup = 0.0
+                        boss_cc_timer = 3.0
+                elif boss_cc_timer > 0.0:
+                    boss_cc_timer = max(0.0, boss_cc_timer - dt)
+
                 # Check phase transition triggers
                 while phase_breaks and boss_hp <= phase_breaks[0]:
                     phase_breaks.pop(0)
@@ -580,13 +602,13 @@ def simulate_boss_encounter(
                 life = min(max_life, life + max_life * 0.45)
                 life_flask_charges -= 1
 
-            # Incoming normal boss hit (one damage type per swing, skipped during invulnerable phase transitions)
-            if t >= next_hit and boss_hp > 0 and phase_stall <= 0:
+            # Incoming normal boss hit (one damage type per swing, skipped during invulnerable phases or Frozen/Stunned window)
+            if t >= next_hit and boss_hp > 0 and phase_stall <= 0 and boss_cc_timer <= 0.0:
                 next_hit += boss.hit_interval * rng.uniform(0.85, 1.15)
                 if rng.random() > kite_avoid_p and rng.random() > evade_p and rng.random() > block_p:
                     roll = rng.random()
                     if roll < 0.45:
-                        hit_dmg = _mitigated_damage(boss.base_phys_hit * rng.uniform(0.8, 1.2), phys_mh, pool)
+                        hit_dmg = _mitigated_damage(boss.base_phys_hit * rng.uniform(0.8, 1.2), phys_mh, pool, armour=stats.armour, is_phys=True)
                     elif roll < 0.85:
                         hit_dmg = _mitigated_damage(boss.base_ele_hit * rng.uniform(0.8, 1.2), ele_mh, pool)
                     else:
@@ -628,12 +650,12 @@ def simulate_boss_encounter(
                             dead = True
 
             # Incoming telegraphed heavy slam (single damage-type slam tested directly against Max Hit Taken)
-            if not dead and t >= next_slam and boss_hp > 0 and phase_stall <= 0:
+            if not dead and t >= next_slam and boss_hp > 0 and phase_stall <= 0 and boss_cc_timer <= 0.0:
                 next_slam += boss.slam_interval * rng.uniform(0.9, 1.15)
                 if rng.random() > slam_dodge_p:
                     sroll = rng.random()
                     if sroll < 0.45:
-                        slam_dmg = _mitigated_damage(boss.slam_phys * rng.uniform(0.85, 1.15), phys_mh, pool)
+                        slam_dmg = _mitigated_damage(boss.slam_phys * rng.uniform(0.85, 1.15), phys_mh, pool, armour=stats.armour, is_phys=True)
                     elif sroll < 0.85:
                         slam_dmg = _mitigated_damage(boss.slam_ele * rng.uniform(0.85, 1.15), ele_mh, pool)
                     else:

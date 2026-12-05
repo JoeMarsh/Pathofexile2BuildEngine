@@ -319,31 +319,55 @@ class ProducerConsumerGraph:
         if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low):
             produces.add("ignite")
 
-        if any(p in desc_low for p in ("consumes shock", "shocked enemies", "detonates shock", "extra damage to shocked")):
+        if any(p in desc_low for p in ("consumes shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
             consumes.add("shock")
-        if any(p in desc_low for p in ("consumes freeze", "frozen enemies", "shatter", "chilled or frozen")):
+        if any(p in desc_low for p in ("consumes freeze", "frozen enemies", "frozen enemy", "chilled or frozen")) or (
+            "shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill"))
+        ):
             consumes.add("freeze")
-        if any(p in desc_low for p in ("consumes ignite", "ignited enemies", "burning enemies")):
+        if any(p in desc_low for p in ("consumes ignite", "ignited enemies", "ignited enemy", "burning enemies")):
             consumes.add("ignite")
 
-        # Armour Break
-        if "breaks" in desc_low and "armour" in desc_low:
+        # Armour Break (covers 'Break Armour', 'weakening their Armour', Armour Piercing Rounds, Ferocious Roar, Resonating Shield)
+        if ("break" in desc_low and "armour" in desc_low) or "weakening their armour" in desc_low or name_low in (
+            "armour piercing rounds", "armour breaker", "ferocious roar", "resonating shield",
+        ):
             produces.add("armour_break")
-        if "fully broken armour" in desc_low or ("consumes" in desc_low and "broken armour" in desc_low):
+        if "fully broken armour" in desc_low or ("consumes" in desc_low and "broken armour" in desc_low) or name_low in ("sunder", "high velocity rounds"):
             consumes.add("armour_break")
 
-        # Charges (Frenzy / Power)
-        if re.search(r"gain.*frenzy charge|grant.*frenzy charge", desc_low) or name_low in ("sniper's mark", "combat frenzy"):
+        # Chaos DoT Triad (Essence Drain + Contagion -> Dark Effigy +100% MORE per Chaos DoT!)
+        if name_low in ("essence drain", "contagion"):
+            produces.add("chaos_dot")
+        if name_low == "dark effigy":
+            consumes.add("chaos_dot")
+
+        # Warcry-Shatter & Heavy Stun & Bleed Payoffs
+        if "warcry" in tags:
+            produces.add("warcry_shatter")
+        if name_low in ("earthshatter", "forge hammer", "shield wall"):
+            consumes.add("warcry_shatter")
+        if name_low in ("rolling slam", "flash grenade", "boneshatter", "maul") and name_low != "boneshatter":
+            produces.add("heavy_stun")
+        if name_low in ("boneshatter", "hammer of the gods") or "heavy stunned" in desc_low or "primed for stun" in desc_low:
+            consumes.add("heavy_stun")
+        if name_low in ("rake", "rapid assault"):
+            produces.add("bleed_payoff")
+        if name_low == "blood hunt":
+            consumes.add("bleed_payoff")
+
+        # Charges (Frenzy / Power) — avoid marking charge producers as consumers via cross-clause regex!
+        if re.search(r"gain[^.]{0,40}frenzy charge|grant[^.]{0,40}frenzy charge", desc_low) or name_low in ("sniper's mark", "combat frenzy", "disengage"):
             produces.add("frenzy_charge")
-        if re.search(r"consume.*frenzy charge|expending.*frenzy charge", desc_low):
+        if re.search(r"consume[^.]{0,35}frenzy charge|expending[^.]{0,35}frenzy charge", desc_low) and name_low not in ("disengage", "sniper's mark", "combat frenzy"):
             consumes.add("frenzy_charge")
-        if re.search(r"gain.*power charge|grant.*power charge", desc_low) or name_low in ("profane ritual", "siphoning strike", "killing palm", "lingering illusion"):
+        if re.search(r"gain[^.]{0,40}power charge|grant[^.]{0,40}power charge", desc_low) or name_low in ("lingering illusion", "profane ritual", "siphoning strike", "killing palm"):
             produces.add("power_charge")
-        if re.search(r"consume.*power charge|expending.*power charge", desc_low):
+        if re.search(r"consume[^.]{0,35}power charge|expending[^.]{0,35}power charge", desc_low) and name_low not in ("profane ritual", "siphoning strike", "killing palm", "lingering illusion"):
             consumes.add("power_charge")
 
-        # Flammable Poisonous Gas -> Detonator
-        if "flammable" in desc_low or "poisonous gas" in desc_low:
+        # Flammable Poisonous Gas -> Detonator (includes Gas Arrow & Gas Grenade!)
+        if "flammable" in desc_low or "poisonous gas" in desc_low or "poison gas" in desc_low or name_low in ("gas arrow", "gas grenade"):
             produces.add("poison_gas")
         if "detonator" in tags and ("fire" in tags or "ignite" in desc_low):
             consumes.add("poison_gas")
@@ -407,7 +431,13 @@ class ProducerConsumerGraph:
             "whirlwind",
             "ball_lightning",
             "corpse",
+            "chaos_dot",
+            "curse",
+            "poison_gas",
             "lightning_rod",
+            "warcry_shatter",
+            "heavy_stun",
+            "bleed_payoff",
             "drenched_plant",
             "lightning_infusion",
             "cold_infusion",
@@ -419,6 +449,34 @@ class ProducerConsumerGraph:
             "freeze",
             "ignite",
         )
+
+        # Producer -> Co-DPS Payoff: Essence Drain -> Dark Effigy (+100% MORE per Chaos DoT!)
+        if main_gem.name.lower() == "essence drain":
+            de = self.game_data.gems_by_name.get("Dark Effigy")
+            if de:
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=de.name,
+                    mechanic="chaos_dot",
+                    role="co_dps_payoff",
+                    include_partner_in_full_dps=True,
+                    rotation_dps_mult=0.88,
+                    earned_config={"multiplierWitheredStackCount": 8},
+                )
+
+        # Producer -> Detonator: Gas Arrow / Gas Grenade -> Flame Wall / Explosive Shot
+        if "poison_gas" in sm.produces and main_gem.name.lower() in ("gas arrow", "gas grenade"):
+            det = self.game_data.gems_by_name.get("Flame Wall") or self.game_data.gems_by_name.get("Explosive Shot")
+            if det:
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=det.name,
+                    mechanic="poison_gas",
+                    role="producer",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.86,
+                    earned_config={"conditionEnemyIgnited": True, "flameWallAddedDamage": True},
+                )
 
         # Special producer -> persistent co-DPS ground payoff: Melee Strike -> Tempest Bell
         wtypes_low = {w.lower() for w in (main_gem.weapon_types or [])}
@@ -454,13 +512,15 @@ class ProducerConsumerGraph:
             def _rank_producer(g: GemInfo) -> tuple[int, int, float]:
                 nm = g.name.lower()
                 gtags = set(g.tags)
-                preferred = 1 if nm in (
-                    "whirling slash", "ball lightning", "unearth", "lightning rod",
-                    "thunderstorm", "orb of storms", "frost bomb", "solar orb",
-                    "living bomb", "flame wall", "armour piercing rounds", "sniper's mark",
-                    "profane ritual", "siphoning strike",
-                ) else 0
-                is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard"}) else 0
+                preferred = 2 if nm in (
+                    "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
+                    "essence drain", "contagion", "armour piercing rounds", "armour breaker",
+                    "sniper's mark", "seismic cry", "infernal cry", "rolling slam", "flash grenade", "rake",
+                ) else (1 if nm in (
+                    "thunderstorm", "orb of storms", "frost bomb", "flame wall",
+                    "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
+                ) else 0)
+                is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard", "warcry", "curse"}) else 0
                 ct = float(g.cast_time or 0.75)
                 return (preferred, is_orb_or_dur, -ct)
 
@@ -496,6 +556,22 @@ class ProducerConsumerGraph:
             elif mech == "fire_infusion":
                 earned["conditionInfusionConsumedRecently"] = True
                 earned["conditionEnemyIgnited"] = True
+            elif mech == "chaos_dot":
+                include_full = True
+                role = "co_dps_payoff"
+                rot_mult = 0.88
+                earned["multiplierWitheredStackCount"] = 8
+            elif mech == "poison_gas":
+                rot_mult = 0.86
+                earned["conditionEnemyIgnited"] = True
+            elif mech == "warcry_shatter":
+                rot_mult = 0.88
+            elif mech == "heavy_stun":
+                rot_mult = 0.85
+                earned["conditionEnemyHeavyStunned"] = True
+            elif mech == "bleed_payoff":
+                rot_mult = 0.86
+                earned["conditionEnemyBleeding"] = True
             elif mech == "armour_break":
                 earned["conditionEnemyArmourBroken"] = True
             elif mech == "frenzy_charge":

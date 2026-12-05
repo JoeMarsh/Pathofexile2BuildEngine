@@ -1518,6 +1518,39 @@ def test_wave3_uniques_jewels_inheritance_and_flasks() -> None:
     assert ev_p.stats.effective_dps > ev_r.stats.effective_dps * 1.15
 
 
+def test_wave4_synergies_non_linear_armour_and_cc_window() -> None:
+    from poe2_engine.sim import _mitigated_damage
+    from poe2_engine.synergy import ProducerConsumerGraph
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    graph = ProducerConsumerGraph(gd)
+
+    # 1. Fixed synergies: Sunder -> Armour Break; Essence Drain <-> Dark Effigy; Gas Arrow -> Flame Wall; Earthshatter -> Warcry (NOT Frost Bomb!)
+    p_sunder = graph.resolve_combo_partner(gd.find_gem("Sunder"), one_button=False)
+    assert p_sunder is not None and p_sunder.mechanic == "armour_break"
+
+    p_ed = graph.resolve_combo_partner(gd.find_gem("Essence Drain"), one_button=False)
+    assert p_ed is not None and p_ed.partner_skill == "Dark Effigy" and p_ed.include_partner_in_full_dps
+
+    p_de = graph.resolve_combo_partner(gd.find_gem("Dark Effigy"), one_button=False)
+    assert p_de is not None and p_de.mechanic == "chaos_dot"
+
+    p_es = graph.resolve_combo_partner(gd.find_gem("Earthshatter"), one_button=False)
+    assert p_es is not None and p_es.mechanic == "warcry_shatter" and "Frost Bomb" not in p_es.partner_skill
+
+    p_gas = graph.resolve_combo_partner(gd.find_gem("Gas Arrow"), one_button=False)
+    assert p_gas is not None and p_gas.mechanic == "poison_gas"
+
+    p_ft = graph.resolve_combo_partner(gd.find_gem("Falling Thunder"), one_button=False)
+    assert p_ft is not None and p_ft.partner_skill == "Lingering Illusion"
+
+    # 2. Non-linear PoE2 Armour reduces sub-lethal 2000 phys hit accurately vs linearized max-hit scaling
+    lin = _mitigated_damage(2000.0, max_hit_taken=6000.0, pool=4000.0, armour=0.0, is_phys=True)
+    arm = _mitigated_damage(2000.0, max_hit_taken=6000.0, pool=4000.0, armour=30000.0, is_phys=True)
+    assert arm < lin * 0.75
+
+
+
 
 
 
