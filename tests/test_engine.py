@@ -1464,6 +1464,61 @@ def test_wave2_ascendancies_weapons_totems_and_dot() -> None:
     assert ev_sc.stats.effective_dps > 1000
 
 
+def test_wave3_uniques_jewels_inheritance_and_flasks() -> None:
+    import networkx as nx
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.uniques import format_unique_for_pob, rank_candidate_uniques
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Prism of Belief ('generated' Unique Jewel) + Astramentis + Pillar of the Caged God are now reachable!
+    la = gd.find_gem("Lightning Arrow")
+    cands_la = rank_candidate_uniques(gd, econ, la, "Bow", "life_evasion", BUDGET_TIERS["endgame"], 150.0, limit=40)
+    cand_names = {c.name for c in cands_la}
+    assert "Prism of Belief" in cand_names
+    assert any(c.slot == "Unique Jewel" for c in cands_la)
+
+    # 2. Unique Flask/Charm routing: Mana Flask -> Flask 2, Charm -> Charm 1
+    from poe2_engine.uniques import _slot_compatible
+    assert _slot_compatible("flask", "Bow", base="Ultimate Mana Flask") == "Flask 2"
+    assert _slot_compatible("flask", "Bow", base="Golden Charm") == "Charm 1"
+    assert _slot_compatible("generated", "Bow", base="Diamond") == "Unique Jewel"
+
+    # 3. Amulet unique inherits Anoint + Catalyst from replaced crafted rare Amulet
+    amu_rare = "Rarity: RARE\nEngine Amulet\nSolar Amulet\nCatalyst: Adaptive\nCatalystQuality: 20\n{enchant}Allocates Overwhelming Strike\n+50 to Life"
+    astr_raw = gd.uniques_by_name["Astramentis"]["raw"]
+    fmt_astr = format_unique_for_pob(astr_raw, replaced_rare_raw=amu_rare, main_gem_name="Lightning Arrow", slot="Amulet")
+    assert "{enchant}Allocates Overwhelming Strike" in fmt_astr and "Catalyst: Adaptive" in fmt_astr
+
+    # 4. Live PoB2 verification: Prism of Belief (+3 Spark) boosts Spark DPS significantly in an allocated jewel socket!
+    sorc = gd.find_class("Sorceress")
+    sw = gd.find_ascendancy(sorc, "Stormweaver")
+    spark = gd.find_gem("Spark")
+    gear = synthesize_gear_plan(gd, spark, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Stormweaver")
+    sups = gd.get_compatible_supports(spark, max_level=95, limit=5)
+    # Find nearest jewel socket to Sorceress start
+    sock_nid = min(
+        (nid for nid, m in gd.nodes.items() if m.get("isJewelSocket") and not m.get("ascendancyName") and nx.has_path(gd.main_graph, sorc.start_node_id, nid)),
+        key=lambda nid: nx.shortest_path_length(gd.main_graph, sorc.start_node_id, nid),
+    )
+    path_sock = nx.shortest_path(gd.main_graph, sorc.start_node_id, sock_nid)[1:]
+    spec_rare_j = _build_spec_dict(sorc, sw, 95, spark, sups, [], gear, path_sock, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    gear.unique_jewel_raw = format_unique_for_pob(gd.uniques_by_name["Prism of Belief"]["raw"], main_gem_name="Spark", slot="Unique Jewel")
+    spec_prism = _build_spec_dict(sorc, sw, 95, spark, sups, [], gear, path_sock, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    w = PoBWorker()
+    try:
+        ev_r = w.evaluate_spec(spec_rare_j)
+        ev_p = w.evaluate_spec(spec_prism)
+    finally:
+        w.close()
+    assert ev_r.ok and ev_p.ok
+    assert ev_p.stats.effective_dps > ev_r.stats.effective_dps * 1.15
+
+
+
 
 
 

@@ -142,7 +142,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         target_min_dps=350000.0,
         allow_uniques=True,
         max_uniques=99,
-        max_unique_divines=120.0,
+        max_unique_divines=150.0,
         is_ssf=False,
         weapon_set_points=24,
     ),

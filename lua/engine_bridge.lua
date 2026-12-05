@@ -639,11 +639,29 @@ local function syncAllocatedTreeJewels()
 		end
 	end
 	local usedUnique = false
+	local allocSockets = {}
+	for nodeId, _ in pairs(build.itemsTab.sockets) do
+		if build.spec.allocNodes[nodeId] ~= nil then
+			table.insert(allocSockets, nodeId)
+		end
+	end
+	table.sort(allocSockets)
+	-- Pick a non-ascendancy (non-containJewelSocket) socket for Unique Jewel first so Lich Crystalline Phylactery keeps Basic Rare Jewel!
+	local uniqueTargetNodeId = nil
+	if _autoUniqueJewelId then
+		for _, nodeId in ipairs(allocSockets) do
+			local nd = build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nodeId]
+			if not (nd and (nd.containJewelSocket or nd.ascendancyName)) then
+				uniqueTargetNodeId = nodeId
+				break
+			end
+		end
+	end
 	for nodeId, sock in pairs(build.itemsTab.sockets) do
 		local isAlloc = build.spec.allocNodes[nodeId] ~= nil
 		local targetId = 0
 		if isAlloc then
-			if _autoUniqueJewelId and not usedUnique then
+			if _autoUniqueJewelId and not usedUnique and nodeId == uniqueTargetNodeId then
 				targetId = _autoUniqueJewelId
 				usedUnique = true
 			elseif _autoJewelItemId then
@@ -723,8 +741,15 @@ local function applyBuildSpec(spec)
 					if slotName and build.itemsTab.slots and build.itemsTab.slots[slotName] then
 						build.itemsTab:AddItem(item, true)
 						build.itemsTab.slots[slotName]:SetSelItemId(item.id)
+						local isFlaskOrCharm = string.match(slotName, "^Flask ") or string.match(slotName, "^Charm ")
+						if isFlaskOrCharm then
+							build.itemsTab.slots[slotName].active = true
+						end
 						if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[slotName] then
 							build.itemsTab.activeItemSet[slotName].selItemId = item.id
+							if isFlaskOrCharm then
+								build.itemsTab.activeItemSet[slotName].active = true
+							end
 						end
 					else
 						build.itemsTab:AddItem(item, false)

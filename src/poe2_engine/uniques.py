@@ -50,13 +50,11 @@ class UniqueCandidate:
     pob_raw: str
 
 
-def format_unique_for_pob(raw: str) -> str:
-    """Ensure PoB2 raw unique text has `Rarity: UNIQUE` and selects the `Current` variant."""
-    text = raw.strip()
-    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+def _active_unique_text(raw: str) -> str:
+    """Extract only active (Current) variant/version lines so multi-variant uniques don't spam keyword counts."""
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return ""
-
     variant_count = 0
     current_idx = 0
     for ln in lines:
@@ -64,61 +62,167 @@ def format_unique_for_pob(raw: str) -> str:
             variant_count += 1
             if "current" in ln.lower():
                 current_idx = variant_count
+    sel = current_idx if current_idx > 0 else variant_count
+    kept: list[str] = []
+    for ln in lines:
+        if ln.startswith(("Variant:", "Version:", "League:", "Source:", "Has Alt", "Selected ", "Implicits:", "Rarity:")):
+            continue
+        m_var = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
+        if m_var:
+            if sel > 0 and str(sel) not in [p.strip() for p in m_var.group(1).split(",")]:
+                continue
+            kept.append(m_var.group(2).strip())
+        else:
+            kept.append(ln)
+    return "\n".join(kept[:18]).lower()
+
+
+def _extract_rare_inheritance(rare_raw: str) -> tuple[list[str], list[str], list[str]]:
+    """Extract (catalyst_lines, rune_lines, enchant_lines) from a replaced crafted rare item."""
+    if not rare_raw:
+        return [], [], []
+    cat_lines: list[str] = []
+    rune_lines: list[str] = []
+    enc_lines: list[str] = []
+    for ln in rare_raw.splitlines():
+        s = ln.strip()
+        if s.startswith(("Catalyst:", "CatalystQuality:")):
+            cat_lines.append(s)
+        elif s.startswith("Sockets:") or s.startswith("{rune}"):
+            rune_lines.append(s)
+        elif s.startswith("{enchant}Allocates "):
+            enc_lines.append(s)
+    return cat_lines, rune_lines, enc_lines
+
+
+def format_unique_for_pob(
+    raw: str,
+    replaced_rare_raw: str = "",
+    main_gem_name: str = "",
+    slot: str = "",
+) -> str:
+    """Format PoB2 unique text with Rarity: UNIQUE, Current Version/Variant, and inherited Runes/Anoints/Catalysts."""
+    text = raw.strip()
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+
+    # Archetype-matched synthesis for Prism of Belief (+3 to Level of Main Skill!)
+    if "prism of belief" in lines[0].lower() and main_gem_name:
+        return "\n".join([
+            "Rarity: UNIQUE",
+            "Prism of Belief",
+            "Diamond",
+            "Radius: Large",
+            f"+3 to Level of all {main_gem_name} Skills",
+        ])
+
+    variant_count = 0
+    current_idx = 0
+    version_count = 0
+    has_alt_variant = False
+    for ln in lines:
+        if ln.startswith("Variant:"):
+            variant_count += 1
+            if "current" in ln.lower():
+                current_idx = variant_count
+        elif ln.startswith("Version:"):
+            version_count += 1
+        elif ln.startswith("Has Alt Variant:"):
+            has_alt_variant = True
 
     out: list[str] = []
     if not lines[0].lower().startswith("rarity:"):
         out.append("Rarity: UNIQUE")
-
-    inserted_sel = False
     for ln in lines:
         out.append(ln)
-        if not inserted_sel and variant_count > 0 and ln.startswith("Variant:") and current_idx > 0:
-            # Insert Selected Variant right after the last Variant line below
-            pass
 
-    if variant_count > 0:
+    if version_count > 0:
+        last_ver = max(i for i, ln in enumerate(out) if ln.startswith("Version:"))
+        out.insert(last_ver + 1, f"Selected Version: {version_count}")
+    if variant_count > 0 and not has_alt_variant:
         sel = current_idx if current_idx > 0 else variant_count
-        # Insert Selected Variant right after the last Variant: line
         last_v = max(i for i, ln in enumerate(out) if ln.startswith("Variant:"))
         out.insert(last_v + 1, f"Selected Variant: {sel}")
+
+    # Inherit slot-legal Catalysts, Anoints, and Runes/Soul Cores from the replaced rare item!
+    if replaced_rare_raw and slot not in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3"):
+        cat_lines, rune_lines, enc_lines = _extract_rare_inheritance(replaced_rare_raw)
+        has_sock = any(ln.startswith("Sockets:") or ln.startswith("{rune}") for ln in out)
+        has_cat = any(ln.startswith("Catalyst:") for ln in out)
+        has_enc = any(ln.startswith("{enchant}Allocates ") for ln in out)
+        insert_lines: list[str] = []
+        if slot in ("Amulet", "Ring 1", "Ring 2", "Ring 3") and cat_lines and not has_cat:
+            insert_lines.extend(cat_lines)
+        if slot == "Amulet" and enc_lines and not has_enc:
+            insert_lines.extend(enc_lines)
+        if slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Weapon 1", "Weapon 2") and rune_lines and not has_sock:
+            insert_lines.extend(rune_lines)
+        if insert_lines:
+            # Insert right before Implicits: (or after base name line)
+            imp_idx = next((i for i, ln in enumerate(out) if ln.startswith("Implicits:")), None)
+            if imp_idx is not None:
+                for offset, iln in enumerate(insert_lines):
+                    out.insert(imp_idx + offset, iln)
+            else:
+                out.extend(insert_lines)
 
     return "\n".join(out)
 
 
-def _slot_compatible(category: str, weapon_type: str) -> str | None:
-    """Resolve PoB2 equipment slot for a unique category given the build's weapon type."""
-    slot = CATEGORY_TO_SLOT.get(category)
+def _slot_compatible(category: str, weapon_type: str, base: str = "", raw: str = "") -> str | None:
+    """Resolve PoB2 equipment slot for a unique category (including 'generated' and 'flask'/Charm) given weapon_type."""
+    cat = category.lower()
+    base_low = base.lower()
+    if cat == "generated":
+        if "diamond" in base_low or "jewel" in base_low:
+            return "Unique Jewel"
+        if "signet" in base_low or "ring" in base_low:
+            return "Ring 1"
+        if any(k in base_low for k in ("ringmail", "armour", "garb", "cuirass", "robe", "vest", "jacket", "coat")):
+            return "Body Armour"
+        return None
+    if cat == "flask":
+        if "mana flask" in base_low:
+            return "Flask 2"
+        if "charm" in base_low:
+            return "Charm 1"
+        if "life flask" in base_low:
+            return "Flask 1"
+        return "Flask 1"
+
+    slot = CATEGORY_TO_SLOT.get(cat)
     if not slot:
         return None
     wt_low = weapon_type.lower()
 
     if slot == "Weapon 1":
-        if category == "bow" and "bow" in wt_low and "crossbow" not in wt_low:
+        if cat == "bow" and "bow" in wt_low and "crossbow" not in wt_low:
             return "Weapon 1"
-        if category == "crossbow" and "crossbow" in wt_low:
+        if cat == "crossbow" and "crossbow" in wt_low:
             return "Weapon 1"
-        if category == "wand" and "wand" in wt_low:
+        if cat == "wand" and "wand" in wt_low:
             return "Weapon 1"
-        if category == "sceptre" and "sceptre" in wt_low:
+        if cat == "sceptre" and "sceptre" in wt_low:
             return "Weapon 1"
-        if category == "staff" and ("staff" in wt_low or "quarterstaff" in wt_low):
+        if cat == "staff" and ("staff" in wt_low or "quarterstaff" in wt_low):
             return "Weapon 1"
-        if category == "mace" and "mace" in wt_low:
+        if cat == "mace" and "mace" in wt_low:
             return "Weapon 1"
-        if category == "spear" and "spear" in wt_low:
+        if cat == "spear" and "spear" in wt_low:
             return "Weapon 1"
-        if category == "talisman" and "talisman" in wt_low:
+        if cat == "talisman" and "talisman" in wt_low:
             return "Weapon 1"
         return None
 
     if slot == "Weapon 2":
         if weapon_type == "Unarmed":
             return None
-        if category == "quiver":
+        if cat == "quiver":
             return "Weapon 2" if weapon_type == "Bow" else None
-        if category == "focus":
-            return "Weapon 2" if weapon_type in ("Wand", "Sceptre") else None
-        if category == "shield":
+        if cat == "focus":
+            return "Weapon 2" if weapon_type in ("Wand", "Sceptre", "Staff") else None
+        if cat == "shield":
             return "Weapon 2" if weapon_type not in TWO_HAND_WEAPON_TYPES and weapon_type != "Bow" else None
         return None
 
@@ -129,6 +233,7 @@ _UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
     (re.compile(r"per \d+\s+intelligence|increased intelligence"), [("intelligence", 9.0), ("all attributes", 8.0)]),
     (re.compile(r"per \d+\s+dexterity|increased dexterity"), [("dexterity", 9.0), ("all attributes", 8.0)]),
     (re.compile(r"per \d+\s+strength|increased strength"), [("strength", 9.0), ("all attributes", 8.0)]),
+    (re.compile(r"to all attributes|per \d+\s+attributes"), [("all attributes", 9.0), ("intelligence", 5.5), ("dexterity", 5.5), ("strength", 5.5)]),
     (re.compile(r"per \d+\s+(?:maximum )?life|of maximum life as extra maximum energy shield"), [("maximum life", 9.0)]),
     (re.compile(r"per \d+\s+(?:maximum )?mana|damage is taken from mana"), [("maximum mana", 8.5), ("mana regeneration", 6.0)]),
     (re.compile(r"per \d+\s+spirit"), [("spirit", 8.0)]),
@@ -136,8 +241,9 @@ _UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
     (re.compile(r"per \d+\s+armour"), [("armour", 8.0)]),
     (re.compile(r"per \d+\s+(?:maximum )?energy shield"), [("energy shield", 8.0)]),
     (re.compile(r"bonuses gained from equipped quiver|equipped quiver"), [("quiver", 9.5), ("bow", 5.0)]),
-    (re.compile(r"bonuses gained from equipped rings|equipped rings"), [("ring", 5.0)]),
-    (re.compile(r"when you block|block chance"), [("block", 7.5)]),
+    (re.compile(r"bonuses gained from equipped rings|equipped rings|reflects your other ring"), [("ring", 5.0)]),
+    (re.compile(r"when you block|block chance|block chance is lucky"), [("block", 7.5)]),
+    (re.compile(r"ignore.*resistance|bifurcate|converted to|as extra|lucky|cooldown recovery|socketed"), [("critical", 6.0)]),
     (re.compile(r"critical hit chance|critical damage|on critical"), [("critical", 6.0)]),
 ]
 
@@ -216,7 +322,9 @@ def pick_pre_tree_unique_seed(
     if cand.slot == "Unique Jewel":
         new_uj = cand.pob_raw
     else:
-        new_items = _replace_slot_item(gear_plan.items, cand.slot, cand.pob_raw)
+        rep_raw = next((str(it.get("raw", "")) for it in gear_plan.items if it.get("slot") == cand.slot), "")
+        inh_raw = format_unique_for_pob(cand.pob_raw, replaced_rare_raw=rep_raw, main_gem_name=main_gem.name, slot=cand.slot)
+        new_items = _replace_slot_item(gear_plan.items, cand.slot, inh_raw)
 
     return GearPlan(
         items=new_items,
@@ -243,14 +351,19 @@ def _synergy_keywords(
     kws: list[tuple[str, float]] = [
         ("maximum life", 2.0),
         ("all elemental resistances", 2.4),
+        ("all attributes", 3.5),
         ("to spirit", 3.5),
-        ("to level of all", 4.5),
+        ("to level of all", 4.8),
         ("critical", 2.2),
         ("movement speed", 1.8),
         ("mana regeneration", 2.2),
         ("life regeneration", 1.8),
         ("leech", 2.0),
     ]
+    if "totem" in tags:
+        kws.extend([("totem", 6.0), ("ballista", 5.5)])
+    if offense_profile == "chaos_dot":
+        kws.extend([("damage over time", 5.5), ("chaos damage", 4.8), ("wither", 4.0)])
     if offense_profile == "bleed":
         kws.extend([("bleed", 5.5), ("bleeding", 5.5), ("aggravated", 5.0), ("ailment", 3.5)])
     elif offense_profile == "ignite":
@@ -309,7 +422,7 @@ def rank_candidate_uniques(
         if not name or not raw:
             continue
 
-        slot = _slot_compatible(cat, weapon_type)
+        slot = _slot_compatible(cat, weapon_type, base=base, raw=raw)
         if not slot:
             continue
 
@@ -325,8 +438,8 @@ def rank_candidate_uniques(
         if price > max_single:
             continue
 
-        low = raw.lower()
-        # Skip uniques with severe build-breaking downsides for generic evaluation
+        # Score ONLY active Current variant lines (eliminates 69-line Morior Invictus keyword spam!)
+        low = _active_unique_text(raw)
         if "cannot deal" in low or "deal no damage" in low or "maximum life becomes 1" in low:
             continue
         if is_spell and "cannot cast spells" in low:
@@ -336,16 +449,18 @@ def rank_candidate_uniques(
         for kw, w in kws:
             if kw in low:
                 syn += w
-        # Boost build-defining stat-stacking & gear-multiplier uniques (e.g. HoWA, Pillar, Widowhail, Rathpith, Ingenuity)
-        if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:11]):
+        # Boost build-defining stat-stacking, converter, trigger & unique jewel hooks
+        if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:14]):
             syn += 4.5
-        # Slight preference for non-weapon slots first so we preserve crafted weapon DPS unless a unique weapon is insane
+        if name.lower() in ("prism of belief", "against the darkness", "heart of the well", "megalomaniac", "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch", "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze", "beacon of azis", "tangletongue", "widowhail"):
+            syn += 6.0
         if slot != "Weapon 1":
             syn += 1.0
-        if syn < 4.0:
+        min_syn = 2.0 if slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1") else 3.5
+        if syn < min_syn:
             continue
 
-        pob_raw = format_unique_for_pob(raw)
+        pob_raw = format_unique_for_pob(raw, main_gem_name=main_gem.name, slot=slot)
         if not pob_raw:
             continue
 
@@ -623,18 +738,37 @@ def optimize_unique_synergies(
     best_score = baseline_score
     used_slots: set[str] = {u["slot"] for u in cur_gear.equipped_uniques}
 
+    def _slot_raw(items_list: list[dict[str, str]], slot_name: str) -> str:
+        for it in items_list:
+            if it.get("slot") == slot_name:
+                return str(it.get("raw", ""))
+        return ""
+
+    def _resolve_target_slot(cand_slot: str, used: set[str], items_list: list[dict[str, str]]) -> str | None:
+        if cand_slot == "Ring 1":
+            for rslot in ("Ring 1", "Ring 2", "Ring 3"):
+                if rslot not in used and any(it.get("slot") == rslot for it in items_list):
+                    return rslot
+            return None
+        return None if cand_slot in used else cand_slot
+
     # Evaluate each candidate single-slot swap and rank by true PoB2 score delta
     improvements: list[tuple[float, UniqueCandidate]] = []
     near_synergy: list[tuple[float, UniqueCandidate]] = []
     for cand in candidates:
-        if cand.slot in used_slots:
+        target_slot = _resolve_target_slot(cand.slot, used_slots, cur_gear.items)
+        if not target_slot:
             continue
         trial_items = list(cur_gear.items)
         trial_uj = cur_gear.unique_jewel_raw
-        if cand.slot == "Unique Jewel":
+        if target_slot == "Unique Jewel":
             trial_uj = cand.pob_raw
         else:
-            trial_items = _replace_slot_item(cur_gear.items, cand.slot, cand.pob_raw)
+            replaced_raw = _slot_raw(cur_gear.items, target_slot)
+            inherited_raw = format_unique_for_pob(
+                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot
+            )
+            trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
         if trial_div > budget_cap + 1e-6:
             continue
@@ -660,7 +794,7 @@ def optimize_unique_synergies(
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
             rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {cand.slot}, ev.stats, tier.target_min_ele_res
+                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res
             )
             if rb_changed:
                 trial_gear.items = rb_items
@@ -685,17 +819,22 @@ def optimize_unique_synergies(
     for _, cand in improvements:
         if len(cur_gear.equipped_uniques) >= tier.max_uniques:
             break
-        if cand.slot in used_slots:
+        target_slot = _resolve_target_slot(cand.slot, used_slots, cur_gear.items)
+        if not target_slot:
             continue
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
         if trial_div > budget_cap + 1e-6:
             continue
         trial_items = list(cur_gear.items)
         trial_uj = cur_gear.unique_jewel_raw
-        if cand.slot == "Unique Jewel":
+        if target_slot == "Unique Jewel":
             trial_uj = cand.pob_raw
         else:
-            trial_items = _replace_slot_item(cur_gear.items, cand.slot, cand.pob_raw)
+            replaced_raw = _slot_raw(cur_gear.items, target_slot)
+            inherited_raw = format_unique_for_pob(
+                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot
+            )
+            trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_gear = GearPlan(
             items=trial_items,
             estimated_divines=round(trial_div, 2),
@@ -703,7 +842,7 @@ def optimize_unique_synergies(
             defense_profile=cur_gear.defense_profile,
             offense_profile=cur_gear.offense_profile,
             equipped_uniques=cur_gear.equipped_uniques
-            + [{"name": cand.name, "slot": cand.slot, "base": cand.base, "divines": cand.divine_price}],
+            + [{"name": cand.name, "slot": target_slot, "base": cand.base, "divines": cand.divine_price}],
             jewel_raw=cur_gear.jewel_raw,
             unique_jewel_raw=trial_uj,
             anoint_notable=cur_gear.anoint_notable,
@@ -719,7 +858,7 @@ def optimize_unique_synergies(
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
             rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {cand.slot}, ev.stats, tier.target_min_ele_res
+                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res
             )
             if rb_changed:
                 trial_gear.items = rb_items
@@ -736,7 +875,7 @@ def optimize_unique_synergies(
             cur_gear = trial_gear
             best_eval = ev
             best_score = sc
-            used_slots.add(cand.slot)
+            used_slots.add(target_slot)
 
     # 2-Unique Synergy Pair Check: catch pairs that unlock each other when neither passed solo threshold
     if len(cur_gear.equipped_uniques) <= tier.max_uniques - 2:
