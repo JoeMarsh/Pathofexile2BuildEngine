@@ -306,7 +306,7 @@
           <h2 class="card-title">Foundry Controls</h2>
           <div class="field">
             <label>Budget Tier</label>
-            <select id="trBudget"></select>
+            <select id="trBudget" onchange="if(document.getElementById('btnStopRun').disabled) loadInitialLivePreview()"></select>
           </div>
           <div class="field">
             <label>Search Scope</label>
@@ -367,7 +367,7 @@
 
           <label class="toggle-row">
             <div><span>One-Button / Lazy Build</span><small>Zero manual curses/marks; passive Blasphemy aura</small></div>
-            <input type="checkbox" id="trOneButton" />
+            <input type="checkbox" id="trOneButton" onchange="if(document.getElementById('btnStopRun').disabled) loadInitialLivePreview()" />
           </label>
           <label class="toggle-row">
             <div><span>Strict Single-Hit</span><small>Disable 0.5 overlaps (auto-off on PoE2 1.0)</small></div>
@@ -720,9 +720,10 @@ async function init() {
 async function loadInitialLivePreview() {
   const budget = (document.getElementById("trBudget") && document.getElementById("trBudget").value) || "endgame";
   const ps = STATE.trainPlaystyle || "balanced";
+  const ob = (document.getElementById("trOneButton") && document.getElementById("trOneButton").checked) ? "true" : "false";
   const [ru, rr] = await Promise.all([
-    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&top=12&unique_skills=true`),
-    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&top=12&unique_skills=false`),
+    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&one_button=${ob}&top=12&unique_skills=true`),
+    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&one_button=${ob}&top=12&unique_skills=false`),
   ]);
   const [du, dr] = await Promise.all([ru.json(), rr.json()]);
   const mapList = d => (d.ok && d.builds) ? d.builds.map(b => ({ ...b, fitness: b.combined_score, rank_delta: 0, is_just_updated: false })) : [];
