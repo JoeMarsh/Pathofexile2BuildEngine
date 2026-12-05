@@ -1121,6 +1121,39 @@ def test_stagger_delayed_damage_and_patch_special_case_scanner() -> None:
     assert r_nododge.survival_rate <= r_free.survival_rate
 
 
+def test_unique_honest_suffix_rebalancing() -> None:
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.uniques import rebalance_rare_suffixes
+
+    econ = load_economy_snapshot(allow_network=False)
+    assert econ.price_of_unique("Headhunter") >= 50.0
+
+    items = [
+        {"slot": "Belt", "raw": "Rarity: UNIQUE\nIngenuity\nUtility Belt\n+20% to Cold Resistance"},
+        {"slot": "Ring 1", "raw": "Rarity: RARE\nEngine Ring 1\nSapphire Ring\n+90 to maximum Life\n+42% to Cold Resistance\n+36 to Strength"},
+        {"slot": "Ring 2", "raw": "Rarity: RARE\nEngine Ring 2\nTopaz Ring\n+90 to maximum Life\n+42% to Cold Resistance\n+42% to Lightning Resistance"},
+        {"slot": "Boots", "raw": "Rarity: RARE\nEngine Boots\nWrapped Sandals\n+42% to Fire Resistance\n+42% to Cold Resistance"},
+    ]
+    orig_line_counts = [len(it["raw"].splitlines()) for it in items]
+
+    # Fire Res dropped to 42% after equipping Unique Belt, while Cold Res is 75% across 3 rare slots; Int short by 20 while Str has +60 surplus
+    st = BuildStats.from_dict({
+        "fireRes": 42.0, "coldRes": 75.0, "lightningRes": 75.0,
+        "str": 160.0, "dex": 120.0, "int": 100.0,
+        "reqStr": 90.0, "reqDex": 100.0, "reqInt": 120.0,
+    })
+
+    rebal, changed = rebalance_rare_suffixes(items, {"Belt"}, st, target_ele_res=75.0)
+    assert changed is True
+    # Strict 1-for-1 invariant: exact same affix line count on every single item, Unique untouched, no duplicate Fire Res on Boots!
+    assert [len(it["raw"].splitlines()) for it in rebal] == orig_line_counts
+    assert rebal[0]["raw"] == items[0]["raw"]
+    assert rebal[3]["raw"].count("Fire Resistance") == 1
+    assert any("+42% to Fire Resistance" in it["raw"] for it in rebal[1:3])
+    assert "+36 to Intelligence" in rebal[1]["raw"] and "+36 to Strength" not in rebal[1]["raw"]
+
+
+
 
 
 

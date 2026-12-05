@@ -55,6 +55,7 @@ from poe2_engine.trainer import (
     train_on_simulator,
 )
 from poe2_engine.gear import synthesize_gear_plan
+from poe2_engine.uniques import rebalance_spec_for_uniques
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -658,6 +659,9 @@ async def api_build_pob(request: Request) -> JSONResponse:
                 spec["skills"][0]["gems"][0]["count"] = main_count
                 spec["config"] = earned_cfg
             ev = w.evaluate_spec(spec)
+            if gear.equipped_uniques:
+                u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+                spec, ev = rebalance_spec_for_uniques(w, spec, ev, u_slots, tier_cfg.target_min_ele_res)
         finally:
             w.close()
         if not ev.ok or not ev.pob_xml:

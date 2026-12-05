@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,7 +11,7 @@ from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan
-from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
+from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 
 
@@ -263,6 +264,177 @@ def rank_candidate_uniques(
     return picked
 
 
+_ELE_RES_RE = re.compile(r"^\+(\d+)% to (Fire|Cold|Lightning) Resistance$")
+_ATTR_MOD_RE = re.compile(r"^\+(\d+) to (Strength|Dexterity|Intelligence)$")
+
+
+def rebalance_rare_suffixes(
+    items: list[dict[str, str]],
+    unique_slots: set[str],
+    stats: BuildStats,
+    target_ele_res: float = 75.0,
+) -> tuple[list[dict[str, str]], bool]:
+    """Honestly rebalance resistance & attribute suffixes across remaining RARE slots after equipping uniques.
+
+    Strictly 1-for-1 swaps (never adds extra affixes, never raises roll values, never modifies Unique slots):
+    - If an elemental resistance is below `target_ele_res` while another resistance is capped with spare rare
+      suffix lines, swaps one `+X% to <Donor> Resistance` suffix on a remaining rare to `+<X>% to <Deficit> Resistance`.
+    - If a Strength/Dexterity/Intelligence gem or gear requirement isn't met while another attribute has surplus,
+      swaps one `+Y to <Surplus>` suffix on a remaining rare to `+Y to <Deficit>`.
+    """
+    out = [dict(it) for it in items]
+    changed = False
+
+    # Identify mutable rare slots (never Weapon Swap mirrors directly; sync swaps after)
+    rare_indices = [
+        idx
+        for idx, it in enumerate(out)
+        if it.get("slot") not in unique_slots
+        and "Swap" not in str(it.get("slot", ""))
+        and "Rarity: UNIQUE" not in str(it.get("raw", ""))
+    ]
+
+    # 1. Elemental resistance 1-for-1 suffix rebalancing
+    res_map: dict[str, float] = {
+        "Fire": float(stats.fire_res),
+        "Cold": float(stats.cold_res),
+        "Lightning": float(stats.lightning_res),
+    }
+    for _ in range(4):
+        deficits = [(target_ele_res - v, elem) for elem, v in res_map.items() if v < target_ele_res - 0.5]
+        if not deficits:
+            break
+        deficits.sort(reverse=True)
+        _, need_elem = deficits[0]
+
+        # Count how many rare lines each element holds to find a safe overcapped/abundant donor
+        donor_lines: list[tuple[int, int, int, str, int]] = []  # (priority, item_idx, line_idx, donor_elem, val)
+        elem_line_counts: dict[str, int] = {"Fire": 0, "Cold": 0, "Lightning": 0}
+        for idx in rare_indices:
+            lines = out[idx]["raw"].splitlines()
+            for ln in lines:
+                m = _ELE_RES_RE.match(ln.strip())
+                if m:
+                    elem_line_counts[m.group(2)] += 1
+
+        for idx in rare_indices:
+            lines = out[idx]["raw"].splitlines()
+            existing_elems = {
+                _ELE_RES_RE.match(ln.strip()).group(2)
+                for ln in lines
+                if _ELE_RES_RE.match(ln.strip())
+            }
+            if need_elem in existing_elems:
+                # Never duplicate the same resistance affix twice on a single rare item!
+                continue
+            for lidx, ln in enumerate(lines):
+                m = _ELE_RES_RE.match(ln.strip())
+                if not m:
+                    continue
+                val = int(m.group(1))
+                donor = m.group(2)
+                if donor == need_elem:
+                    continue
+                # Only donate from an element that is currently capped with >= 2 rare lines (or clearly ahead of need)
+                if res_map[donor] >= target_ele_res and elem_line_counts[donor] >= 2:
+                    prio = elem_line_counts[donor] * 100 + int(res_map[donor])
+                    donor_lines.append((prio, idx, lidx, donor, val))
+
+        if not donor_lines:
+            break
+        donor_lines.sort(reverse=True)
+        _, pick_idx, pick_lidx, donor_elem, val = donor_lines[0]
+        lines = out[pick_idx]["raw"].splitlines()
+        lines[pick_lidx] = f"+{val}% to {need_elem} Resistance"
+        out[pick_idx]["raw"] = "\n".join(lines)
+        res_map[need_elem] += val
+        # Conservative estimate: donor only drops if we had few spare lines
+        if elem_line_counts[donor_elem] <= 2:
+            res_map[donor_elem] -= val * 0.5
+        changed = True
+
+    # 2. Attribute requirement 1-for-1 suffix rebalancing
+    attr_have = {"Strength": float(stats.str_val), "Dexterity": float(stats.dex_val), "Intelligence": float(stats.int_val)}
+    attr_req = {"Strength": float(stats.req_str), "Dexterity": float(stats.req_dex), "Intelligence": float(stats.req_int)}
+    for _ in range(3):
+        adef = [(attr_req[a] - attr_have[a], a) for a in attr_have if attr_req[a] > attr_have[a] + 0.5]
+        if not adef:
+            break
+        adef.sort(reverse=True)
+        _, need_attr = adef[0]
+        swapped_attr = False
+        for idx in rare_indices:
+            lines = out[idx]["raw"].splitlines()
+            existing_attrs = {
+                _ATTR_MOD_RE.match(ln.strip()).group(2)
+                for ln in lines
+                if _ATTR_MOD_RE.match(ln.strip())
+            }
+            if need_attr in existing_attrs:
+                continue
+            for lidx, ln in enumerate(lines):
+                m = _ATTR_MOD_RE.match(ln.strip())
+                if not m:
+                    continue
+                val = int(m.group(1))
+                donor = m.group(2)
+                if donor != need_attr and (attr_have[donor] - attr_req[donor]) >= val + 10:
+                    lines[lidx] = f"+{val} to {need_attr}"
+                    out[idx]["raw"] = "\n".join(lines)
+                    attr_have[need_attr] += val
+                    attr_have[donor] -= val
+                    changed = True
+                    swapped_attr = True
+                    break
+            if swapped_attr:
+                break
+        if not swapped_attr:
+            break
+
+    # Keep Weapon Swap mirrors synchronized if Weapon 1 / Weapon 2 was modified
+    if changed:
+        by_slot = {it["slot"]: it["raw"] for it in out}
+        for it in out:
+            if it["slot"] == "Weapon 1 Swap" and "Weapon 1" in by_slot:
+                it["raw"] = by_slot["Weapon 1"]
+            elif it["slot"] == "Weapon 2 Swap" and "Weapon 2" in by_slot:
+                it["raw"] = by_slot["Weapon 2"]
+
+    return out, changed
+
+
+def _needs_suffix_rebalance(stats: BuildStats, target_ele_res: float = 75.0) -> bool:
+    return (
+        stats.fire_res < target_ele_res - 0.5
+        or stats.cold_res < target_ele_res - 0.5
+        or stats.lightning_res < target_ele_res - 0.5
+        or stats.req_str > stats.str_val + 0.5
+        or stats.req_dex > stats.dex_val + 0.5
+        or stats.req_int > stats.int_val + 0.5
+    )
+
+
+def rebalance_spec_for_uniques(
+    worker: PoBWorker,
+    spec: dict[str, Any],
+    ev: EvaluationResult,
+    unique_slots: set[str],
+    target_ele_res: float = 75.0,
+) -> tuple[dict[str, Any], EvaluationResult]:
+    """If an evaluated spec with uniques has a res/attr deficit, run 1 honest rare-suffix rebalance pass."""
+    if not ev.ok or not unique_slots or not _needs_suffix_rebalance(ev.stats, target_ele_res):
+        return spec, ev
+    rebal_items, changed = rebalance_rare_suffixes(spec.get("items") or [], unique_slots, ev.stats, target_ele_res)
+    if not changed:
+        return spec, ev
+    new_spec = dict(spec)
+    new_spec["items"] = rebal_items
+    ev2 = worker.evaluate_spec(new_spec)
+    if ev2.ok:
+        return new_spec, ev2
+    return spec, ev
+
+
 def _replace_slot_item(items: list[dict[str, str]], slot: str, raw: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     replaced = False
@@ -374,6 +546,20 @@ def optimize_unique_synergies(
         ev = worker.evaluate_spec(spec)
         if not ev.ok:
             continue
+        if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
+            rb_items, rb_changed = rebalance_rare_suffixes(
+                trial_gear.items, used_slots | {cand.slot}, ev.stats, tier.target_min_ele_res
+            )
+            if rb_changed:
+                trial_gear.items = rb_items
+                spec_rb = build_spec_fn(
+                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
+                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
+                    utility_groups=utility_groups,
+                )
+                ev_rb = worker.evaluate_spec(spec_rb)
+                if ev_rb.ok:
+                    ev = ev_rb
         sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
         delta = sc.overall - best_score.overall
         if delta >= min_score_gain:
@@ -419,6 +605,20 @@ def optimize_unique_synergies(
         ev = worker.evaluate_spec(spec)
         if not ev.ok:
             continue
+        if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
+            rb_items, rb_changed = rebalance_rare_suffixes(
+                trial_gear.items, used_slots | {cand.slot}, ev.stats, tier.target_min_ele_res
+            )
+            if rb_changed:
+                trial_gear.items = rb_items
+                spec_rb = build_spec_fn(
+                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
+                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
+                    utility_groups=utility_groups,
+                )
+                ev_rb = worker.evaluate_spec(spec_rb)
+                if ev_rb.ok:
+                    ev = ev_rb
         sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
         if sc.overall >= best_score.overall + min_score_gain:
             cur_gear = trial_gear
@@ -466,6 +666,20 @@ def optimize_unique_synergies(
                 )
                 p_ev = worker.evaluate_spec(p_spec)
                 if p_ev.ok:
+                    if _needs_suffix_rebalance(p_ev.stats, tier.target_min_ele_res):
+                        rb_items, rb_changed = rebalance_rare_suffixes(
+                            p_gear.items, used_slots | {c1.slot, c2.slot}, p_ev.stats, tier.target_min_ele_res
+                        )
+                        if rb_changed:
+                            p_gear.items = rb_items
+                            p_spec_rb = build_spec_fn(
+                                cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
+                                nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
+                                utility_groups=utility_groups,
+                            )
+                            p_ev_rb = worker.evaluate_spec(p_spec_rb)
+                            if p_ev_rb.ok:
+                                p_ev = p_ev_rb
                     p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines, playstyle=playstyle)
                     if p_sc.overall >= best_score.overall + min_score_gain * 1.25:
                         cur_gear, best_eval, best_score = p_gear, p_ev, p_sc

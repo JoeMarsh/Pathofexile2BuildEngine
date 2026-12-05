@@ -42,7 +42,12 @@ from poe2_engine.tree_optimizer import (
     optimize_passive_tree,
     optimize_weapon_set_split,
 )
-from poe2_engine.uniques import _replace_slot_item, format_unique_for_pob, optimize_unique_synergies
+from poe2_engine.uniques import (
+    _replace_slot_item,
+    format_unique_for_pob,
+    optimize_unique_synergies,
+    rebalance_spec_for_uniques,
+)
 
 
 ARCHIVE_PATH = CACHE_DIR / "map_elites_archive.json"
@@ -1242,6 +1247,10 @@ def _export_elites(
             spec["skills"][0]["gems"][0]["count"] = main_count
             spec["config"] = earned_cfg
         ev = worker.evaluate_spec(spec)
+        if gear.equipped_uniques:
+            u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+            spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier.target_min_ele_res)
+            gear.items = list(spec.get("items") or gear.items)
         ws2_ev = None
         if ws_map:
             ws2_ev = worker.evaluate_tree_fast(
@@ -1681,6 +1690,9 @@ def save_multi_category_report(
                         spec["skills"][0]["gems"][0]["count"] = main_count
                         spec["config"] = earned_cfg
                     ev = worker.evaluate_spec(spec)
+                    if gear.equipped_uniques:
+                        u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+                        spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier_cfg.target_min_ele_res)
                     slug = f"rank{m.rank}_{bname}_{asc.name}_{gem.name}".replace(" ", "_").lower()
                     if ev.pob_xml:
                         (run_dir / f"{slug}.xml").write_text(ev.pob_xml, encoding="utf-8")
