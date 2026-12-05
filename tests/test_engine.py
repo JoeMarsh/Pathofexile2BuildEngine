@@ -530,8 +530,8 @@ def test_deflection_scoring_patch10_neutrality_defense_override_and_unique_skill
     twister = gd.find_gem("Twister")
     base_raw = {
         "effectiveDPS": 600_000.0, "combinedDPS": 600_000.0, "totalDPS": 600_000.0, "life": 3400.0, "energyShield": 400.0,
-        "totalEHP": 35_000.0, "physMaxHit": 6500.0, "minEleMaxHit": 23_000.0, "fireMaxHit": 23_000.0, "coldMaxHit": 23_000.0,
-        "lightningMaxHit": 23_000.0, "chaosMaxHit": 15_000.0,
+        "totalEHP": 35_000.0, "physMaxHit": 3200.0, "minEleMaxHit": 11_000.0, "fireMaxHit": 11_000.0, "coldMaxHit": 11_000.0,
+        "lightningMaxHit": 11_000.0, "chaosMaxHit": 10_000.0,
         "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 75.0,
         "spirit": 200.0, "spiritUnreserved": 20.0, "str": 150.0, "dex": 200.0, "int": 150.0,
         "reqStr": 100.0, "reqDex": 150.0, "reqInt": 100.0, "moveSpeedMod": 1.3, "speed": 3.5,
