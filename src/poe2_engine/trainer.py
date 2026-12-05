@@ -41,6 +41,7 @@ from poe2_engine.synergy import (
 )
 from poe2_engine.tree_optimizer import (
     _keywords_for_skill,
+    choose_ascendancy_nodes,
     crossover_passive_trees,
     optimize_passive_tree,
     optimize_weapon_set_split,
@@ -728,8 +729,6 @@ def _execute_episode_core(
     sup_seed_nodes = list(seed_nodes) if seed_nodes else []
     req_asc_nid = required_ascendancy_node_for_skill(game_data, asc.name, gem.name)
     if req_asc_nid is not None and tier.ascendancy_points > 0:
-        from poe2_engine.tree_optimizer import _keywords_for_skill, choose_ascendancy_nodes
-
         asc_seed_kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile, gear.offense_profile)
         pre_asc_nodes = choose_ascendancy_nodes(
             game_data, asc, tier.ascendancy_points, asc_seed_kws, required_node_id=req_asc_nid
