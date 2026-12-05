@@ -1152,6 +1152,29 @@ def test_unique_honest_suffix_rebalancing() -> None:
     assert any("+42% to Fire Resistance" in it["raw"] for it in rebal[1:3])
     assert "+36 to Intelligence" in rebal[1]["raw"] and "+36 to Strength" not in rebal[1]["raw"]
 
+    # 2. Pre-tree build-defining unique keyword extraction & SSF guard
+    import random
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.gear import GearPlan, synthesize_gear_plan
+    from poe2_engine.uniques import extract_unique_tree_keywords, pick_pre_tree_unique_seed
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    la = gd.find_gem("Lightning Arrow")
+    fake_howa_gear = GearPlan(
+        items=[{"slot": "Gloves", "raw": "Rarity: UNIQUE\nHand of Wisdom and Action\nFurtive Wraps\nAdds 1 to 10 Lightning Damage to Attacks per 10 Intelligence\n3% increased Attack Speed per 25 Dexterity"}],
+        estimated_divines=60.0, weapon_type="Bow", defense_profile="life_evasion",
+        equipped_uniques=[{"name": "Hand of Wisdom and Action", "slot": "Gloves", "base": "Furtive Wraps", "divines": 12.0}],
+    )
+    kws = {k for k, _ in extract_unique_tree_keywords(fake_howa_gear)}
+    assert "intelligence" in kws and "dexterity" in kws
+
+    base_g = synthesize_gear_plan(gd, la, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
+    seeded_ssf = pick_pre_tree_unique_seed(gd, econ, la, base_g, BUDGET_TIERS["ssf"], random.Random(42))
+    assert seeded_ssf.equipped_uniques == []
+    seeded_eg = pick_pre_tree_unique_seed(gd, econ, la, base_g, BUDGET_TIERS["endgame"], random.Random(42))
+    assert len(seeded_eg.equipped_uniques) == 1
+
+
 
 
 

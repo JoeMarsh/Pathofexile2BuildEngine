@@ -571,6 +571,7 @@ def optimize_passive_tree(
     combo_rotation_mult: float = 1.0,
     offense_profile: str = "hit_crit",
     playstyle: str = "balanced",
+    extra_keywords: list[tuple[str, float]] | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -579,6 +580,8 @@ def optimize_passive_tree(
     """
     rng = random.Random(rng_seed)
     keywords = _keywords_for_skill(main_gem, weapon_type, defense_profile, offense_profile=offense_profile)
+    if extra_keywords:
+        keywords = keywords + list(extra_keywords)
     if playstyle == "softcore":
         keywords = keywords + [("critical", 4.5), ("attack speed", 4.0), ("cast speed", 4.0), ("movement speed", 5.0), ("additional projectile", 5.0)]
     elif playstyle == "hardcore":

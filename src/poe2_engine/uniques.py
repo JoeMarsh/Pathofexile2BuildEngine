@@ -125,6 +125,115 @@ def _slot_compatible(category: str, weapon_type: str) -> str | None:
     return slot
 
 
+_UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
+    (re.compile(r"per \d+\s+intelligence|increased intelligence"), [("intelligence", 9.0), ("all attributes", 8.0)]),
+    (re.compile(r"per \d+\s+dexterity|increased dexterity"), [("dexterity", 9.0), ("all attributes", 8.0)]),
+    (re.compile(r"per \d+\s+strength|increased strength"), [("strength", 9.0), ("all attributes", 8.0)]),
+    (re.compile(r"per \d+\s+(?:maximum )?life|of maximum life as extra maximum energy shield"), [("maximum life", 9.0)]),
+    (re.compile(r"per \d+\s+(?:maximum )?mana|damage is taken from mana"), [("maximum mana", 8.5), ("mana regeneration", 6.0)]),
+    (re.compile(r"per \d+\s+spirit"), [("spirit", 8.0)]),
+    (re.compile(r"per \d+\s+evasion"), [("evasion", 8.0)]),
+    (re.compile(r"per \d+\s+armour"), [("armour", 8.0)]),
+    (re.compile(r"per \d+\s+(?:maximum )?energy shield"), [("energy shield", 8.0)]),
+    (re.compile(r"bonuses gained from equipped quiver|equipped quiver"), [("quiver", 9.5), ("bow", 5.0)]),
+    (re.compile(r"bonuses gained from equipped rings|equipped rings"), [("ring", 5.0)]),
+    (re.compile(r"when you block|block chance"), [("block", 7.5)]),
+    (re.compile(r"critical hit chance|critical damage|on critical"), [("critical", 6.0)]),
+]
+
+
+def extract_unique_tree_keywords(gear: GearPlan) -> list[tuple[str, float]]:
+    """Parse build-defining passive-tree scaling hooks directly from any equipped PoE2 Unique's mod text."""
+    if not gear.equipped_uniques:
+        return []
+    unique_texts: list[str] = []
+    u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+    for it in gear.items:
+        if it.get("slot") in u_slots or "Rarity: UNIQUE" in str(it.get("raw", "")):
+            unique_texts.append(str(it.get("raw", "")).lower())
+    if gear.unique_jewel_raw:
+        unique_texts.append(str(gear.unique_jewel_raw).lower())
+    blob = "\n".join(unique_texts)
+    if not blob:
+        return []
+
+    kws: list[tuple[str, float]] = []
+    for pat, pairs in _UNIQUE_SCALING_HOOKS:
+        if pat.search(blob):
+            kws.extend(pairs)
+    return kws
+
+
+def pick_pre_tree_unique_seed(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    main_gem: GemInfo,
+    gear_plan: GearPlan,
+    tier: BudgetTier,
+    rng: Any,
+    max_divines_override: float | None = None,
+    exclude_names: set[str] | None = None,
+) -> GearPlan:
+    """Equip 1 budget-legal high-synergy / build-defining Unique BEFORE passive tree SA so the tree builds around it."""
+    budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
+    if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or budget_cap <= 0.0:
+        return gear_plan
+    slot_rare_savings = gear_plan.estimated_divines * 0.12
+    effective_rem = max(0.0, budget_cap - gear_plan.estimated_divines) + slot_rare_savings
+    if effective_rem <= 0.02:
+        return gear_plan
+
+    cands = rank_candidate_uniques(
+        game_data=game_data,
+        economy=economy,
+        main_gem=main_gem,
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        tier=tier,
+        remaining_divines=effective_rem,
+        limit=12,
+        offense_profile=gear_plan.offense_profile,
+    )
+    excl = {n.lower() for n in (exclude_names or ())}
+    cands = [c for c in cands if c.name.lower() not in excl]
+    if not cands:
+        return gear_plan
+
+    # Favor build-defining scaling uniques (stat-stackers, quiver/ring multipliers, conversion/keystone uniques)
+    build_defining = [
+        c
+        for c in cands
+        if any(pat.search(c.pob_raw.lower()) for pat, _ in _UNIQUE_SCALING_HOOKS[:11])
+    ]
+    pool = build_defining[:6] if (build_defining and rng.random() < 0.70) else cands[:8]
+    cand = rng.choice(pool)
+    trial_div = max(0.0, gear_plan.estimated_divines - slot_rare_savings + cand.divine_price)
+    if trial_div > budget_cap + 1e-6:
+        return gear_plan
+
+    new_items = list(gear_plan.items)
+    new_uj = gear_plan.unique_jewel_raw
+    if cand.slot == "Unique Jewel":
+        new_uj = cand.pob_raw
+    else:
+        new_items = _replace_slot_item(gear_plan.items, cand.slot, cand.pob_raw)
+
+    return GearPlan(
+        items=new_items,
+        estimated_divines=round(trial_div, 2),
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        offense_profile=gear_plan.offense_profile,
+        equipped_uniques=[
+            {"name": cand.name, "slot": cand.slot, "base": cand.base, "divines": cand.divine_price}
+        ],
+        jewel_raw=gear_plan.jewel_raw,
+        unique_jewel_raw=new_uj,
+        anoint_notable=gear_plan.anoint_notable,
+        character_runes=dict(gear_plan.character_runes),
+    )
+
+
 def _synergy_keywords(
     main_gem: GemInfo,
     defense_profile: str,
@@ -227,6 +336,9 @@ def rank_candidate_uniques(
         for kw, w in kws:
             if kw in low:
                 syn += w
+        # Boost build-defining stat-stacking & gear-multiplier uniques (e.g. HoWA, Pillar, Widowhail, Rathpith, Ingenuity)
+        if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:11]):
+            syn += 4.5
         # Slight preference for non-weapon slots first so we preserve crafted weapon DPS unless a unique weapon is insane
         if slot != "Weapon 1":
             syn += 1.0

@@ -44,8 +44,10 @@ from poe2_engine.tree_optimizer import (
 )
 from poe2_engine.uniques import (
     _replace_slot_item,
+    extract_unique_tree_keywords,
     format_unique_for_pob,
     optimize_unique_synergies,
+    pick_pre_tree_unique_seed,
     rebalance_spec_for_uniques,
 )
 
@@ -624,6 +626,30 @@ def _execute_episode_core(
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
         defense_profile_override=def_override, offense_profile_override=off_override,
     )
+
+    # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
+    if enable_uniques and tier.allow_uniques and not tier.is_ssf and tier.max_uniques >= 1:
+        parent_uniques = (
+            list(parent_dict.get("equipped_uniques") or [])
+            if (parent_dict and parent_dict.get("budget_tier") == budget_name)
+            else []
+        )
+        if parent_uniques:
+            roll_u = rng.random()
+            if roll_u < 0.65:
+                gear = _apply_saved_uniques(game_data, gear, parent_uniques[: tier.max_uniques])
+            elif roll_u < 0.85:
+                prev_names = {str(u.get("name", "")) for u in parent_uniques}
+                gear = pick_pre_tree_unique_seed(
+                    game_data, economy, gem, gear, tier, rng,
+                    max_divines_override=eff_max_div, exclude_names=prev_names,
+                )
+            # else 15%: test pure rares so rares can always reclaim the crown if strictly stronger
+        elif rng.random() < 0.25:
+            gear = pick_pre_tree_unique_seed(
+                game_data, economy, gem, gear, tier, rng, max_divines_override=eff_max_div
+            )
+
     combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
     spirit_gems = _pick_spirit_gems(
@@ -700,6 +726,10 @@ def _execute_episode_core(
         utility_groups=utility_groups, game_data=game_data, main_count=main_count,
     )
     ev_seed = worker.evaluate_spec(base_spec)
+    if gear.equipped_uniques and ev_seed.ok:
+        u_slots_pre = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+        base_spec, ev_seed = rebalance_spec_for_uniques(worker, base_spec, ev_seed, u_slots_pre, tier.target_min_ele_res)
+        gear.items = list(base_spec.get("items") or gear.items)
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
         eval_stats=ev_seed.stats if ev_seed.ok else None, main_count=main_count,
@@ -735,6 +765,7 @@ def _execute_episode_core(
         combo_rotation_mult=combo_rot_mult,
         offense_profile=gear.offense_profile,
         playstyle=playstyle,
+        extra_keywords=extract_unique_tree_keywords(gear),
     )
 
     # Refresh earned config with tree-level Crit/Rage/Wither/ArmourBreak flags
@@ -786,6 +817,7 @@ def _execute_episode_core(
 
     # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (strictly skipped on SSF!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+        prev_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
         gear, ev_u, sc_u = optimize_unique_synergies(
             worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier,
@@ -795,6 +827,32 @@ def _execute_episode_core(
         )
         tree_sol.evaluation = ev_u
         tree_sol.score = sc_u
+
+        # 4b. Post-Unique Micro-Polish: if a NEW unique was equipped, run 8 fast SA steps (~0.15s) tailored to it!
+        new_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
+        if new_u_names - prev_u_names and tree_iterations >= 8:
+            polish_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            worker.evaluate_spec(polish_spec)
+            polished = optimize_passive_tree(
+                worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+                tier, gear.estimated_divines,
+                max_passives=max_passives,
+                ascendancy_points=tier.ascendancy_points,
+                iterations=min(8, tree_iterations),
+                seed_nodes=list(tree_sol.main_nodes),
+                rng_seed=rng.randint(1, 999_999),
+                combo_rotation_mult=combo_rot_mult,
+                offense_profile=gear.offense_profile,
+                playstyle=playstyle,
+                extra_keywords=extract_unique_tree_keywords(gear),
+            )
+            if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
+                tree_sol = polished
 
     # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear)
     if enable_weapon_sets and tier.weapon_set_points >= 4:
