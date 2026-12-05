@@ -547,18 +547,21 @@ def simulate_map_run(
     seed: int = 4242,
     boss_stats: BuildStats | None = None,
     combo_rotation_mult: float = 1.0,
+    clear_gem: GemInfo | None = None,
 ) -> MapSimReport:
     """Simulate full PoE2 Waystone map clear (pack clearing + movement + rares + map boss).
 
     When `boss_stats` is supplied (Weapon Set 1), pack clearing uses `stats` (Weapon Set 2)
-    and automatically swaps to `boss_stats` for the Map Boss encounter!
+    and optional `clear_gem` (Set-2 Clear Skill), then automatically swaps to `boss_stats` +
+    `main_gem` for the Map Boss encounter!
     """
     mp = MAP_PROFILES[profile] if isinstance(profile, str) else profile
     rng = random.Random(seed)
+    pack_gem = clear_gem if clear_gem is not None else main_gem
 
-    coverage = _skill_coverage_factor(main_gem, aoe_mod=stats.area_of_effect_mod)
+    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod)
     move_mps = max(2.5, 5.2 * max(0.6, stats.move_speed_mod))
-    if main_gem and "travel" in main_gem.tags:
+    if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
 
     max_life = max(1.0, stats.life)
@@ -582,14 +585,19 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult))))
-    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.4s) & 2-button skills pay setup time per pack!
+    pack_rot = 1.0 if clear_gem is not None else max(0.2, min(1.0, float(combo_rotation_mult)))
+    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(pack_gem, stats.speed) * pack_rot)
+    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.4s), 2-button skills pay setup time,
+    # and heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack!
     pack_min_clear_s = 0.35
-    if main_gem is not None:
-        mlow = main_gem.name.lower()
-        desc_low = (main_gem.description or "").lower()
+    if pack_gem is not None:
+        mlow = pack_gem.name.lower()
+        ptags = set(pack_gem.tags)
+        desc_low = (pack_gem.description or "").lower()
         if mlow == "hexblast" or "half of the duration has expired" in desc_low:
             pack_min_clear_s = 3.2  # Cannot detonate pack until curse activates + 50% duration expires!
+        elif mlow in ("plasma blast", "snipe", "flameblast") or "channelling" in ptags or "lengthy charging" in desc_low:
+            pack_min_clear_s = 1.45  # Heavy charge-up / channelling time per pack (unless paired with Set-2 clear skill!)
         elif mlow in ("lightning warp", "detonate dead", "living bomb"):
             pack_min_clear_s = 1.05  # Two-button setup + detonation per pack
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))
@@ -722,8 +730,9 @@ def simulate_build_suite(
     seed: int = 2026,
     map_evaluation: EvaluationResult | None = None,
     combo_rotation_mult: float = 1.0,
+    clear_gem: GemInfo | None = None,
 ) -> SimSuiteReport:
-    """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 if present) simulations."""
+    """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 / Clear Skill if present) simulations."""
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
     pinnacle = simulate_boss_encounter(
@@ -733,6 +742,7 @@ def simulate_build_suite(
     t15_map = simulate_map_run(
         map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs,
         seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
+        clear_gem=clear_gem,
     )
 
     tank_sim = round(

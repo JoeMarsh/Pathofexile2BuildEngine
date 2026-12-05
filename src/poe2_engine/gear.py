@@ -15,11 +15,34 @@ class GearPlan:
     estimated_divines: float
     weapon_type: str
     defense_profile: str  # "life_evasion", "life_armour", "es_hybrid"
+    offense_profile: str = "hit_crit"  # "hit_crit", "bleed", "ignite", "poison", "minion_spirit"
     equipped_uniques: list[dict[str, Any]] = field(default_factory=list)
     jewel_raw: str = ""
     unique_jewel_raw: str = ""
     anoint_notable: str = ""
     character_runes: dict[str, str] = field(default_factory=dict)
+
+
+OFFENSE_PROFILES = ("hit_crit", "bleed", "ignite", "poison", "minion_spirit")
+
+
+def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> tuple[str, ...]:
+    """Return patch-agnostic searchable offense scaling axes compatible with `(main_gem, ascendancy)`."""
+    tags = set(main_gem.tags)
+    asc_low = ascendancy_name.strip().lower()
+    desc_low = (main_gem.description or "").lower()
+    if "minion" in tags:
+        return ("minion_spirit",)
+    opts: list[str] = ["hit_crit"]
+    is_attack = "attack" in tags
+    # Blood Mage's Blood Barbs lets elemental hits contribute to Bleed magnitude!
+    if asc_low == "blood mage" or "bleed" in tags or "bleeding" in desc_low or (is_attack and "physical" in tags):
+        opts.append("bleed")
+    if "fire" in tags or "ignite" in desc_low or "burning" in desc_low:
+        opts.append("ignite")
+    if "chaos" in tags or "poison" in tags or "poison" in desc_low or (is_attack and asc_low == "pathfinder"):
+        opts.append("poison")
+    return tuple(dict.fromkeys(opts))
 
 
 # Tiered realistic mod strengths so generated rares match real PoE2 crafting/trade tiers
@@ -458,15 +481,29 @@ def _pick_armour_runes(slot: str, def_profile: str, rune_tier: str) -> list[str]
     return ["Greater Iron Rune" if rune_tier == "greater" else "Iron Rune"]
 
 
-def _pick_anoint_notable(game_data: GameData, main_gem: GemInfo, weapon_type: str, defense_profile: str) -> str:
-    """Dynamically pick the strongest Distilled Emotion Amulet Anoint Notable from the live 0.5 tree."""
+def _pick_anoint_notable(
+    game_data: GameData,
+    main_gem: GemInfo,
+    weapon_type: str,
+    defense_profile: str,
+    offense_profile: str = "hit_crit",
+) -> str:
+    """Dynamically pick the strongest Distilled Emotion Amulet Anoint Notable from the live tree."""
     tags = set(main_gem.tags)
     kws: list[tuple[str, float]] = [
-        ("critical damage bonus", 5.5),
-        ("critical hit chance", 4.5),
+        ("critical damage bonus", 5.5 if offense_profile == "hit_crit" else 2.0),
+        ("critical hit chance", 4.5 if offense_profile == "hit_crit" else 1.8),
         ("more damage", 6.0),
         ("damage penetrates", 5.5),
     ]
+    if offense_profile == "bleed":
+        kws.extend([("bleeding", 7.5), ("aggravated", 7.0), ("magnitude of bleeding", 8.0), ("ailment", 4.5)])
+    elif offense_profile == "ignite":
+        kws.extend([("ignite", 7.5), ("burning", 6.0), ("magnitude of ignite", 8.0), ("ailment", 4.5)])
+    elif offense_profile == "poison":
+        kws.extend([("poison", 7.5), ("magnitude of poison", 8.0), ("chaos damage", 5.0), ("ailment", 4.5)])
+    elif offense_profile == "minion_spirit":
+        kws.extend([("minions deal", 8.0), ("minion", 6.5), ("allies in your presence", 6.0), ("spirit", 5.0)])
     if "spell" in tags and "attack" not in tags:
         kws.extend([("spell damage", 5.5), ("cast speed", 4.5), ("gain ", 4.0)])
     if "attack" in tags:
@@ -506,14 +543,19 @@ def _pick_anoint_notable(game_data: GameData, main_gem: GemInfo, weapon_type: st
     return best_name
 
 
-def synthesize_rare_jewel(main_gem: GemInfo, defense_profile: str, tier_name: str) -> str:
+def synthesize_rare_jewel(
+    main_gem: GemInfo,
+    defense_profile: str,
+    tier_name: str,
+    offense_profile: str = "hit_crit",
+) -> str:
     """Create a realistic 4-mod PoE2 Rare Jewel (Ruby/Emerald/Sapphire) for allocated passive tree sockets."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
     if not t.get("use_jewels"):
         return ""
     tags = set(main_gem.tags)
     is_spell = "spell" in tags and "attack" not in tags
-    is_minion = "minion" in tags
+    is_minion = "minion" in tags or offense_profile == "minion_spirit"
     scale = 1.0 if tier_name == "endgame" else (0.85 if tier_name == "mid" else 0.7)
 
     if defense_profile == "es_hybrid":
@@ -526,7 +568,7 @@ def synthesize_rare_jewel(main_gem: GemInfo, defense_profile: str, tier_name: st
         base = "Emerald"
         mods = [
             f"{int(16 * scale)}% increased Evasion Rating",
-            f"{int(12 * scale)}% increased Movement Speed" if False else f"{int(14 * scale)}% increased Attack Speed" if False else f"{int(4 * scale)}% increased Attack Speed",
+            f"{int(4 * scale)}% increased Attack Speed" if not is_spell else f"{int(4 * scale)}% increased Cast Speed",
         ]
     else:
         base = "Ruby"
@@ -539,6 +581,21 @@ def synthesize_rare_jewel(main_gem: GemInfo, defense_profile: str, tier_name: st
         mods.extend([
             f"Minions deal {int(18 * scale)}% increased Damage",
             f"Minions have {int(15 * scale)}% increased maximum Life",
+        ])
+    elif offense_profile == "bleed":
+        mods.extend([
+            f"{int(22 * scale)}% increased Magnitude of Bleeding you inflict",
+            f"{int(14 * scale)}% chance to inflict Bleeding on Hit",
+        ])
+    elif offense_profile == "ignite":
+        mods.extend([
+            f"{int(22 * scale)}% increased Magnitude of Ignite you inflict",
+            f"{int(18 * scale)}% increased Chance to Ignite",
+        ])
+    elif offense_profile == "poison":
+        mods.extend([
+            f"{int(22 * scale)}% increased Magnitude of Poison you inflict",
+            f"{int(14 * scale)}% chance to Poison on Hit",
         ])
     elif is_spell:
         mods.extend([
@@ -635,6 +692,7 @@ def synthesize_gear_plan(
     max_divines: float | None = None,
     ascendancy_name: str = "",
     defense_profile_override: str | None = None,
+    offense_profile_override: str | None = None,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 gear set (with catalysts, flasks, charms, & ascendancy slots)."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
@@ -657,6 +715,14 @@ def synthesize_gear_plan(
         def_profile = defense_profile_override
     else:
         def_profile = _defense_profile_for_gem(main_gem)
+    elig_off = eligible_offense_profiles(main_gem, ascendancy_name)
+    if is_minion:
+        off_profile = "minion_spirit"
+    elif offense_profile_override in elig_off:
+        off_profile = offense_profile_override
+    else:
+        off_profile = "hit_crit"
+    ail_scale = 1.0 if tier_name == "endgame" else (0.8 if tier_name == "mid" else (0.65 if tier_name in ("starter", "ssf") else 0.45))
     arm_pref = "ev_es" if is_hollow_palm else ("es" if def_profile == "es_hybrid" else ("armour" if def_profile == "life_armour" else "evasion"))
     q = 0 if tier_name.startswith("campaign") else 20
     cat_q = 20 if tier_name in ("mid", "endgame") else (10 if tier_name in ("ssf", "starter") else 0)
@@ -824,7 +890,12 @@ def synthesize_gear_plan(
         helm_mods.append(f"+{int(t['es'] * 1.4)} to Armour")
         helm_mods.append(f"{t['def_pct']}% increased Armour")
         helm_mods.append(f"{t['life_regen']} Life Regeneration per second")
-    if t["global_crit"] > 0:
+    if is_minion:
+        if tier_name in ("mid", "endgame"):
+            helm_mods.append("+2 to Level of all Minion Skills")
+        elif tier_name in ("ssf", "starter"):
+            helm_mods.append("+1 to Level of all Minion Skills")
+    elif t["global_crit"] > 0 and off_profile == "hit_crit":
         helm_mods.append(f"{t['global_crit']}% increased Critical Hit Chance")
     if t["chaos_res"] > 0:
         helm_mods.append(f"+{t['chaos_res']}% to Chaos Resistance")
@@ -843,7 +914,15 @@ def synthesize_gear_plan(
         gloves_mods.append(f"+{int(t['es'] * 1.2)} to Evasion Rating")
         gloves_mods.append(f"+{int(t['es'] * 0.75)} to maximum Energy Shield")
         gloves_mods.append(f"{t['def_pct']}% increased Evasion and Energy Shield")
-    if t["crit_dmg"] > 0:
+    if off_profile == "bleed":
+        gloves_mods.append(f"{int(28 * ail_scale)}% increased Magnitude of Bleeding you inflict")
+        gloves_mods.append(f"{int(20 * ail_scale)}% chance to inflict Bleeding on Hit")
+    elif off_profile == "ignite":
+        gloves_mods.append(f"{int(28 * ail_scale)}% increased Magnitude of Ignite you inflict")
+    elif off_profile == "poison":
+        gloves_mods.append(f"{int(28 * ail_scale)}% increased Magnitude of Poison you inflict")
+        gloves_mods.append(f"{int(20 * ail_scale)}% chance to Poison on Hit")
+    elif t["crit_dmg"] > 0:
         gloves_mods.append(f"{int(t['crit_dmg'] * 0.85)}% increased Critical Damage Bonus")
     if not is_spell:
         lo, hi = t["flat_phys"]
@@ -895,13 +974,19 @@ def synthesize_gear_plan(
     if t["crit_dmg"] > 0:
         amu_mods.append(f"{t['crit_dmg']}% increased Critical Damage Bonus")
     if t["spirit"] > 0:
-        amu_mods.append(f"+{t['spirit'] // 2 + 15} to Spirit")
-    if tier_name in ("mid", "endgame"):
+        sp_amt = (t["spirit"] // 2 + 25) if is_minion else (t["spirit"] // 2 + 15)
+        amu_mods.append(f"+{sp_amt} to Spirit")
+    if is_minion:
+        if tier_name in ("mid", "endgame"):
+            amu_mods.append("+3 to Level of all Minion Skills")
+        elif tier_name in ("ssf", "starter"):
+            amu_mods.append("+1 to Level of all Minion Skills")
+    elif tier_name in ("mid", "endgame"):
         amu_mods.append("+2 to Level of all Spell Skills" if is_spell else "+2 to Level of all Projectile Skills" if "projectile" in main_gem.tags else "+2 to Level of all Melee Skills")
     elif tier_name in ("ssf", "starter"):
         amu_mods.append("+1 to Level of all Spell Skills" if is_spell else "+1 to Level of all Projectile Skills" if "projectile" in main_gem.tags else "+1 to Level of all Melee Skills")
 
-    anoint_notable = _pick_anoint_notable(game_data, main_gem, weapon_type, def_profile) if t.get("use_anoint") else ""
+    anoint_notable = _pick_anoint_notable(game_data, main_gem, weapon_type, def_profile, off_profile) if t.get("use_anoint") else ""
     amu_enchants = [f"Allocates {anoint_notable}"] if anoint_notable else []
     items.append({
         "slot": "Amulet",
@@ -946,7 +1031,16 @@ def synthesize_gear_plan(
             else f"Gain {t['mana_on_kill']} Mana per enemy killed"
         ),
     ]
-    if is_spell:
+    if off_profile == "bleed":
+        r1_mods.append(f"{int(30 * ail_scale)}% increased Magnitude of Bleeding you inflict")
+        r2_mods.append(f"{int(25 * ail_scale)}% chance to inflict Bleeding on Hit")
+    elif off_profile == "ignite":
+        r1_mods.append(f"{int(30 * ail_scale)}% increased Magnitude of Ignite you inflict")
+        r2_mods.append(f"{int(25 * ail_scale)}% increased Chance to Ignite")
+    elif off_profile == "poison":
+        r1_mods.append(f"{int(30 * ail_scale)}% increased Magnitude of Poison you inflict")
+        r2_mods.append(f"{int(25 * ail_scale)}% chance to Poison on Hit")
+    elif is_spell:
         r1_mods.append(f"{max(6, t['spd'] // 2)}% increased Cast Speed")
         r2_mods.append(f"{max(12, t['spell_pct'] // 5)}% increased {element} Damage" if element in ("Lightning", "Cold", "Fire", "Chaos") else f"{max(6, t['spd'] // 2)}% increased Cast Speed")
     else:
@@ -999,7 +1093,7 @@ def synthesize_gear_plan(
             "Boots Rune #1": "Soul Core of Tacati" if rune_tier == "soul_core" else "Greater Iron Rune",
         }
 
-    jewel_raw = synthesize_rare_jewel(main_gem, def_profile, tier_name)
+    jewel_raw = synthesize_rare_jewel(main_gem, def_profile, tier_name, off_profile)
 
     est_div = _estimate_structural_rare_cost(
         base_cost=float(t["cost_div"]),
@@ -1017,6 +1111,7 @@ def synthesize_gear_plan(
         estimated_divines=est_div,
         weapon_type=weapon_type,
         defense_profile=def_profile,
+        offense_profile=off_profile,
         jewel_raw=jewel_raw,
         anoint_notable=anoint_notable,
         character_runes=character_runes,

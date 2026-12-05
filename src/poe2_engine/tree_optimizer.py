@@ -47,7 +47,12 @@ class TreeSolution:
         return ws
 
 
-def _keywords_for_skill(gem: GemInfo, weapon_type: str, defense_profile: str) -> list[tuple[str, float]]:
+def _keywords_for_skill(
+    gem: GemInfo,
+    weapon_type: str,
+    defense_profile: str,
+    offense_profile: str = "hit_crit",
+) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
     tags = set(gem.tags)
     kws: list[tuple[str, float]] = [
@@ -115,10 +120,14 @@ def _keywords_for_skill(gem: GemInfo, weapon_type: str, defense_profile: str) ->
         kws.extend([("trap", 6.0), ("trigger", 3.5)])
     if "mine" in tags:
         kws.extend([("mine", 6.0), ("detonation", 3.5)])
-    if "bleed" in tags or "bleeding" in tags:
-        kws.extend([("bleeding", 5.2), ("ailment", 3.0)])
-    if "poison" in tags:
-        kws.extend([("poison", 5.2), ("chaos damage", 4.0)])
+    if "bleed" in tags or "bleeding" in tags or offense_profile == "bleed":
+        kws.extend([("bleeding", 7.2 if offense_profile == "bleed" else 5.2), ("aggravated", 6.5), ("blood barbs", 9.0), ("magnitude of bleeding", 7.5), ("ailment", 3.8)])
+    if "poison" in tags or offense_profile == "poison":
+        kws.extend([("poison", 7.2 if offense_profile == "poison" else 5.2), ("magnitude of poison", 7.5), ("chaos damage", 4.5), ("wither", 3.8)])
+    if offense_profile == "ignite":
+        kws.extend([("ignite", 7.2), ("burning", 5.8), ("magnitude of ignite", 7.5), ("fire damage", 4.8), ("ailment", 3.8)])
+    if offense_profile == "minion_spirit":
+        kws.extend([("minions deal", 7.5), ("minion", 5.5), ("allies in your presence", 5.2), ("spirit", 4.5)])
 
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment") or (
         "meta" in tags and "trigger" in tags
@@ -560,6 +569,7 @@ def optimize_passive_tree(
     respec_penalty_per_node: float = 0.0,
     rng_seed: int = 42,
     combo_rotation_mult: float = 1.0,
+    offense_profile: str = "hit_crit",
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -567,7 +577,7 @@ def optimize_passive_tree(
     via `worker.evaluate_spec(...)` so we can use the ultra-fast `evaluate_tree_fast(...)` path!
     """
     rng = random.Random(rng_seed)
-    keywords = _keywords_for_skill(main_gem, weapon_type, defense_profile)
+    keywords = _keywords_for_skill(main_gem, weapon_type, defense_profile, offense_profile=offense_profile)
     g = game_data.main_graph
     root = cls.start_node_id
 

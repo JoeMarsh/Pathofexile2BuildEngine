@@ -614,3 +614,78 @@ def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
     if "totem" in tags:
         return True, "totem placement (1 button)"
     return True, "standalone 1-button skill"
+
+
+# ---------------------------------------------------------------------------
+# 5. Slow Boss-Nuke Detector & Set-2 Map Clear Skill Resolver
+# ---------------------------------------------------------------------------
+
+def is_slow_boss_nuke(gem: GemInfo) -> bool:
+    """Return True if `gem` is a heavy channelling/charge-up or pure single-target boss skill."""
+    mlow = gem.name.lower()
+    tags = set(gem.tags)
+    desc_low = (gem.description or "").lower()
+    if mlow in ("plasma blast", "snipe", "flameblast", "hammer of the Gods".lower()):
+        return True
+    if "channelling" in tags or "lengthy charging" in desc_low or "charging period" in desc_low:
+        return True
+    if "strike" in tags and "area" not in tags and "projectile" not in tags:
+        return True
+    return False
+
+
+def resolve_clear_skill(
+    main_gem: GemInfo,
+    game_data: GameData,
+    one_button: bool = False,
+) -> GemInfo | None:
+    """Pick a fast same-weapon (or matching-element spell) Set-2 map clear skill for slow boss nukers.
+
+    Returns None for skills that already clear well on their own or in `one_button=True` mode.
+    """
+    if one_button or not is_slow_boss_nuke(main_gem):
+        return None
+    mw = {w.lower() for w in (main_gem.weapon_types or [])}
+    tags = set(main_gem.tags)
+
+    # Preferred fast clear skills by weapon class (all checked live against game_data so patch-agnostic)
+    if "crossbow" in mw or "ammunition" in tags:
+        preferred = ("Galvanic Shards", "Explosive Shot", "Permafrost Bolts", "Fragmentation Rounds")
+    elif "bow" in mw:
+        preferred = ("Ice Shot", "Lightning Arrow", "Spiral Volley", "Gas Arrow")
+    elif "spear" in mw:
+        preferred = ("Lightning Spear", "Twister", "Glacial Lance")
+    elif "staff" in mw or "quarterstaff" in mw:
+        preferred = ("Storm Wave", "Ice Strike", "Whirling Assault")
+    elif "mace" in mw or "two hand mace" in mw or "one hand mace" in mw:
+        preferred = ("Sunder", "Rolling Slam", "Stampede")
+    elif "spell" in tags and "attack" not in tags:
+        if "lightning" in tags:
+            preferred = ("Spark", "Arc", "Ball Lightning")
+        elif "cold" in tags:
+            preferred = ("Ice Nova", "Frostbolt", "Eye of Winter")
+        elif "fire" in tags:
+            preferred = ("Fireball", "Firestorm", "Ember Fusillade")
+        else:
+            preferred = ("Bone Cage", "Essence Drain", "Spark")
+    else:
+        preferred = ()
+
+    for pname in preferred:
+        if pname.lower() == main_gem.name.lower():
+            continue
+        cand = game_data.gems_by_name.get(pname)
+        if cand and not cand.is_support:
+            return cand
+
+    # Fallback: dynamically find any fast non-channelling Area/Projectile skill sharing weapon class (Day-0 1.0 safe!)
+    if mw:
+        for g in game_data.active_gems:
+            if g.is_support or g.tier <= 0 or g.name == main_gem.name:
+                continue
+            gw = {w.lower() for w in (g.weapon_types or [])}
+            gtags = set(g.tags)
+            if (mw & gw) and ("area" in gtags or "projectile" in gtags) and not is_slow_boss_nuke(g):
+                return g
+    return None
+

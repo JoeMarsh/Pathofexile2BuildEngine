@@ -882,6 +882,60 @@ def test_web_ui_endpoints_and_html() -> None:
     assert cj["ok"] is True and len(cj["combos"]) >= 1 and len(cj["ascendancy_skills"]) >= 10
 
 
+def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) -> None:
+    from poe2_engine.gear import eligible_offense_profiles, synthesize_gear_plan
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import simulate_map_run
+    from poe2_engine.synergy import is_slow_boss_nuke, resolve_clear_skill
+    from poe2_engine.trainer import train_on_simulator
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Searchable offense scaling axis (Blood Mage bleed, Minion +Level Helm/Amulet, Pathfinder poison)
+    pb = gd.find_gem("Plasma Blast")
+    assert "bleed" in eligible_offense_profiles(pb, "Blood Mage")
+    g_bleed = synthesize_gear_plan(gd, pb, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Blood Mage", offense_profile_override="bleed")
+    assert g_bleed.offense_profile == "bleed"
+    assert any("Magnitude of Bleeding" in it["raw"] for it in g_bleed.items if it["slot"] == "Ring 1")
+    assert "Magnitude of Bleeding" in g_bleed.jewel_raw
+
+    ars = gd.find_gem("Skeletal Arsonist")
+    assert eligible_offense_profiles(ars, "Infernalist") == ("minion_spirit",)
+    g_min = synthesize_gear_plan(gd, ars, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Infernalist")
+    assert g_min.offense_profile == "minion_spirit"
+    assert any("+3 to Level of all Minion Skills" in it["raw"] for it in g_min.items if it["slot"] == "Amulet")
+    assert any("+2 to Level of all Minion Skills" in it["raw"] for it in g_min.items if it["slot"] == "Helmet")
+
+    # 2. Slow boss nuke detector + Set-2 clear skill + honest channelling pack-clear delay
+    assert is_slow_boss_nuke(pb) is True
+    assert is_slow_boss_nuke(gd.find_gem("Ice Shot")) is False
+    clr = resolve_clear_skill(pb, gd, one_button=False)
+    assert clr is not None and clr.name == "Galvanic Shards"
+    assert resolve_clear_skill(pb, gd, one_button=True) is None
+
+    st = BuildStats.from_dict({
+        "effectiveDPS": 400_000.0, "combinedDPS": 400_000.0, "totalDPS": 400_000.0,
+        "life": 3200.0, "energyShield": 400.0, "totalEHP": 32_000.0,
+        "physMaxHit": 7000.0, "minEleMaxHit": 22_000.0, "moveSpeedMod": 1.35, "speed": 2.0,
+        "evadeChance": 65.0, "deflectChance": 60.0, "deflectEffect": 40.0,
+    })
+    rep_solo = simulate_map_run(st, main_gem=pb, runs=4, seed=42)
+    rep_dual = simulate_map_run(st, main_gem=pb, runs=4, seed=42, boss_stats=st, clear_gem=clr)
+    assert rep_dual.maps_per_hour > rep_solo.maps_per_hour + 3.0
+
+    # 3. Live end-to-end episode sets clear_skill and offense_profile cleanly on ArchiveEntry
+    summary = train_on_simulator(
+        game_data=gd, economy=econ, episodes=1, budget_name="endgame", top_n=1,
+        tree_iterations=3, class_filter="Witch", ascendancy_filter="Blood Mage",
+        skill_filter="Plasma Blast", workers=1, cache_dir=tmp_path, out_dir=tmp_path / "out",
+    )
+    ent = summary.top_elites[0][1]
+    assert ent.clear_skill == "Galvanic Shards"
+    assert ent.offense_profile in ("hit_crit", "bleed")
+
+
+
 
 
 

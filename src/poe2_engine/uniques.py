@@ -124,7 +124,11 @@ def _slot_compatible(category: str, weapon_type: str) -> str | None:
     return slot
 
 
-def _synergy_keywords(main_gem: GemInfo, defense_profile: str) -> list[tuple[str, float]]:
+def _synergy_keywords(
+    main_gem: GemInfo,
+    defense_profile: str,
+    offense_profile: str = "hit_crit",
+) -> list[tuple[str, float]]:
     tags = set(main_gem.tags)
     kws: list[tuple[str, float]] = [
         ("maximum life", 2.0),
@@ -137,6 +141,14 @@ def _synergy_keywords(main_gem: GemInfo, defense_profile: str) -> list[tuple[str
         ("life regeneration", 1.8),
         ("leech", 2.0),
     ]
+    if offense_profile == "bleed":
+        kws.extend([("bleed", 5.5), ("bleeding", 5.5), ("aggravated", 5.0), ("ailment", 3.5)])
+    elif offense_profile == "ignite":
+        kws.extend([("ignite", 5.5), ("burning", 4.5), ("ailment", 3.5)])
+    elif offense_profile == "poison":
+        kws.extend([("poison", 5.5), ("chaos damage", 4.0), ("ailment", 3.5)])
+    elif offense_profile == "minion_spirit":
+        kws.extend([("minion", 6.5), ("allies in your presence", 5.0), ("spirit", 5.0)])
     if defense_profile == "es_hybrid":
         kws.extend([("energy shield", 3.2), ("recharge", 2.4), ("intelligence", 1.8), ("mana", 1.6)])
     elif defense_profile == "life_evasion":
@@ -168,13 +180,14 @@ def rank_candidate_uniques(
     tier: BudgetTier,
     remaining_divines: float,
     limit: int = 10,
+    offense_profile: str = "hit_crit",
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or remaining_divines <= 0.0:
         return []
 
     max_single = min(remaining_divines, tier.max_unique_divines)
-    kws = _synergy_keywords(main_gem, defense_profile)
+    kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile)
     is_spell = "spell" in main_gem.tags and "attack" not in main_gem.tags
 
     scored: list[UniqueCandidate] = []
@@ -314,6 +327,7 @@ def optimize_unique_synergies(
         tier=tier,
         remaining_divines=effective_rem,
         limit=candidate_limit,
+        offense_profile=gear_plan.offense_profile,
     )
     if not candidates:
         return gear_plan, baseline_eval, baseline_score
@@ -326,6 +340,7 @@ def optimize_unique_synergies(
 
     # Evaluate each candidate single-slot swap and rank by true PoB2 score delta
     improvements: list[tuple[float, UniqueCandidate]] = []
+    near_synergy: list[tuple[float, UniqueCandidate]] = []
     for cand in candidates:
         if cand.slot in used_slots:
             continue
@@ -343,6 +358,7 @@ def optimize_unique_synergies(
             estimated_divines=round(trial_div, 2),
             weapon_type=cur_gear.weapon_type,
             defense_profile=cur_gear.defense_profile,
+            offense_profile=cur_gear.offense_profile,
             equipped_uniques=list(cur_gear.equipped_uniques),
             jewel_raw=cur_gear.jewel_raw,
             unique_jewel_raw=trial_uj,
@@ -361,6 +377,8 @@ def optimize_unique_synergies(
         delta = sc.overall - best_score.overall
         if delta >= min_score_gain:
             improvements.append((delta, cand))
+        elif delta >= -0.4:
+            near_synergy.append((delta, cand))
 
     improvements.sort(key=lambda x: x[0], reverse=True)
 
@@ -384,6 +402,7 @@ def optimize_unique_synergies(
             estimated_divines=round(trial_div, 2),
             weapon_type=cur_gear.weapon_type,
             defense_profile=cur_gear.defense_profile,
+            offense_profile=cur_gear.offense_profile,
             equipped_uniques=cur_gear.equipped_uniques
             + [{"name": cand.name, "slot": cand.slot, "base": cand.base, "divines": cand.divine_price}],
             jewel_raw=cur_gear.jewel_raw,
@@ -405,5 +424,51 @@ def optimize_unique_synergies(
             best_eval = ev
             best_score = sc
             used_slots.add(cand.slot)
+
+    # 2-Unique Synergy Pair Check: catch pairs that unlock each other when neither passed solo threshold
+    if len(cur_gear.equipped_uniques) <= tier.max_uniques - 2:
+        pair_pool = [c for _, c in sorted(improvements + near_synergy, key=lambda x: x[0], reverse=True) if c.slot not in used_slots][:4]
+        for i in range(len(pair_pool)):
+            for j in range(i + 1, len(pair_pool)):
+                c1, c2 = pair_pool[i], pair_pool[j]
+                if c1.slot == c2.slot:
+                    continue
+                pair_div = max(0.0, cur_gear.estimated_divines - 2.0 * slot_rare_savings + c1.divine_price + c2.divine_price)
+                if pair_div > budget_cap + 1e-6:
+                    continue
+                p_items = list(cur_gear.items)
+                p_uj = cur_gear.unique_jewel_raw
+                for cc in (c1, c2):
+                    if cc.slot == "Unique Jewel":
+                        p_uj = cc.pob_raw
+                    else:
+                        p_items = _replace_slot_item(p_items, cc.slot, cc.pob_raw)
+                p_gear = GearPlan(
+                    items=p_items,
+                    estimated_divines=round(pair_div, 2),
+                    weapon_type=cur_gear.weapon_type,
+                    defense_profile=cur_gear.defense_profile,
+                    offense_profile=cur_gear.offense_profile,
+                    equipped_uniques=cur_gear.equipped_uniques + [
+                        {"name": c1.name, "slot": c1.slot, "base": c1.base, "divines": c1.divine_price},
+                        {"name": c2.name, "slot": c2.slot, "base": c2.base, "divines": c2.divine_price},
+                    ],
+                    jewel_raw=cur_gear.jewel_raw,
+                    unique_jewel_raw=p_uj,
+                    anoint_notable=cur_gear.anoint_notable,
+                    character_runes=dict(cur_gear.character_runes),
+                )
+                p_spec = build_spec_fn(
+                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
+                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
+                    utility_groups=utility_groups,
+                )
+                p_ev = worker.evaluate_spec(p_spec)
+                if p_ev.ok:
+                    p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines)
+                    if p_sc.overall >= best_score.overall + min_score_gain * 1.25:
+                        cur_gear, best_eval, best_score = p_gear, p_ev, p_sc
+                        used_slots.update((c1.slot, c2.slot))
+                        return cur_gear, best_eval, best_score
 
     return cur_gear, best_eval, best_score

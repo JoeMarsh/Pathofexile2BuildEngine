@@ -172,6 +172,8 @@ class _LiveRunHub:
                         "mana_pct": round(e.mana_uptime * 100.0, 0),
                         "deflect_pct": round(e.deflect_chance, 0),
                         "defense_profile": e.defense_profile,
+                        "offense_profile": e.offense_profile,
+                        "clear_skill": e.clear_skill,
                         "supports": list(e.supports),
                         "spirit_gems": list(e.spirit_gems),
                         "keystones": list(e.keystones),
@@ -451,6 +453,8 @@ async def api_leaderboard(request: Request) -> JSONResponse:
             "deflect_pct": round(e.deflect_chance, 0),
             "divines": round(e.estimated_divines, 1),
             "defense_profile": e.defense_profile,
+            "offense_profile": e.offense_profile,
+            "clear_skill": e.clear_skill,
             "supports": list(e.supports),
             "spirit_gems": list(e.spirit_gems),
             "keystones": list(e.keystones),
@@ -582,6 +586,7 @@ async def api_build_pob(request: Request) -> JSONResponse:
             gd, gem, tier_name=tier_cfg.rare_tier, char_level=tier_cfg.character_level,
             economy=econ, max_divines=tier_cfg.max_divines, ascendancy_name=asc.name,
             defense_profile_override=entry.defense_profile or None,
+            offense_profile_override=entry.offense_profile or None,
         )
         gear = _apply_saved_uniques(gd, base_gear, entry.equipped_uniques)
         ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}

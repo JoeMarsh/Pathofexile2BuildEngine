@@ -13,7 +13,7 @@ from typing import Any
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
 from poe2_engine.economy import EconomySnapshot
-from poe2_engine.gear import GearPlan, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, eligible_offense_profiles, synthesize_gear_plan
 from poe2_engine.optimizer import (
     OptimizedBuild,
     _build_spec_dict,
@@ -34,6 +34,7 @@ from poe2_engine.synergy import (
     compute_skill_ascendancy_affinity,
     get_synergy_graph,
     is_one_button_skill,
+    resolve_clear_skill,
 )
 from poe2_engine.tree_optimizer import (
     _keywords_for_skill,
@@ -123,6 +124,8 @@ class ArchiveEntry:
     keystones: list[str] = field(default_factory=list)
     anoint_notable: str = ""
     defense_profile: str = ""
+    offense_profile: str = ""
+    clear_skill: str = ""
     combo_partner: str = ""
     combo_mechanic: str = ""
     one_button: bool = False
@@ -582,10 +585,26 @@ def _execute_episode_core(
     elif mode == "from_zero" and rng.random() < 0.30:
         def_override = rng.choice(all_profiles)
 
+    # Searchable offense scaling axis: discovers Hit/Crit vs Bleed (e.g. Blood Mage Blood Barbs) vs Ignite vs Poison vs Minion!
+    elig_off = eligible_offense_profiles(gem, asc.name)
+    off_override: str | None = None
+    if len(elig_off) > 1:
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if rng.random() < 0.35:
+                alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
+                off_override = rng.choice(alts_op)
+            elif saved_op in elig_off:
+                off_override = saved_op
+        elif rng.random() < 0.35:
+            off_override = rng.choice(elig_off)
+    elif elig_off:
+        off_override = elig_off[0]
+
     gear = synthesize_gear_plan(
         game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
-        defense_profile_override=def_override,
+        defense_profile_override=def_override, offense_profile_override=off_override,
     )
     combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
@@ -616,7 +635,7 @@ def _execute_episode_core(
     if enable_crossover and seed_nodes and donor_nodes and rng.random() < 0.40:
         g = game_data.main_graph
         root = cls.start_node_id
-        kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile)
+        kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile, offense_profile=gear.offense_profile)
         prot = {64601} if gear.weapon_type.lower() == "unarmed" else None
         crossed = crossover_passive_trees(
             g, root, seed_nodes, list(donor_nodes), max_passives, rng, kws, game_data.nodes, protected=prot
@@ -696,6 +715,7 @@ def _execute_episode_core(
         seed_nodes=seed_nodes,
         rng_seed=rng.randint(1, 999_999),
         combo_rotation_mult=combo_rot_mult,
+        offense_profile=gear.offense_profile,
     )
 
     # Refresh earned config with tree-level Crit/Rage/Wither/ArmourBreak flags
@@ -745,13 +765,13 @@ def _execute_episode_core(
         tree_sol.evaluation = ev_fix
         tree_sol.score = sc_fix
 
-    # 4. Budget-bounded Unique Item & Unique Jewel Synergy Search (strictly skipped on SSF!)
+    # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (strictly skipped on SSF!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf:
         gear, ev_u, sc_u = optimize_unique_synergies(
             worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier,
             tree_sol.evaluation, tree_sol.score, _build_spec_dict,
-            max_divines_override=eff_max_div, candidate_limit=6,
+            max_divines_override=eff_max_div, candidate_limit=10,
             config=earned_cfg, utility_groups=utility_groups,
         )
         tree_sol.evaluation = ev_u
@@ -775,15 +795,36 @@ def _execute_episode_core(
             ws_points=tier.weapon_set_points, map_iterations=5, rng_seed=rng.randint(1, 999_999),
         )
 
-    # 6. Run Pinnacle Boss (Weapon Set 1) + Juiced T15 Waystone Map (Weapon Set 2 -> Set 1 Boss) Combat Sims
+    # 5b. Set-2 Dedicated Map Clear Skill for heavy channelling / boss-nuke skills (e.g. Plasma Blast -> Galvanic Shards)
+    clear_gem = resolve_clear_skill(gem, game_data, one_button=one_button) if enable_weapon_sets else None
+    map_eval_for_sim = tree_sol.ws2_evaluation
+    active_clear_gem: GemInfo | None = None
+    if clear_gem is not None:
+        clr_sups = game_data.get_compatible_supports(clear_gem, limit=12)[: min(4, tier.support_slots)]
+        clr_nodes = list(dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes]))
+        ws_map_clr = {str(n): 1 for n in tree_sol.weapon_set1_nodes}
+        ws_map_clr.update({str(n): 2 for n in tree_sol.weapon_set2_nodes})
+        clr_spec = _build_spec_dict(
+            cls, asc, tier.character_level, clear_gem, clr_sups, spirit_gems, gear,
+            clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
+            earned_cfg, weapon_sets=ws_map_clr or None, active_weapon_set=2 if ws_map_clr else 1,
+            utility_groups=[], game_data=game_data, main_count=1,
+        )
+        ev_clr = worker.evaluate_spec(clr_spec)
+        if ev_clr.ok and ev_clr.stats.effective_dps > 1000.0:
+            map_eval_for_sim = ev_clr
+            active_clear_gem = clear_gem
+
+    # 6. Run Pinnacle Boss (Weapon Set 1) + Juiced T15 Waystone Map (Weapon Set 2 / Clear Skill -> Set 1 Boss) Combat Sims
     sim_rep = simulate_build_suite(
         tree_sol.evaluation,
         main_gem=gem,
         boss_runs=10,
         map_runs=6,
         seed=1000 + ep_idx,
-        map_evaluation=tree_sol.ws2_evaluation,
+        map_evaluation=map_eval_for_sim,
         combo_rotation_mult=combo_rot_mult,
+        clear_gem=active_clear_gem,
     )
 
     joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
@@ -830,6 +871,8 @@ def _execute_episode_core(
         keystones=ks_names,
         anoint_notable=gear.anoint_notable,
         defense_profile=gear.defense_profile,
+        offense_profile=gear.offense_profile,
+        clear_skill=active_clear_gem.name if active_clear_gem is not None else "",
         combo_partner=combo_pair.partner_skill if combo_pair is not None else "",
         combo_mechanic=combo_pair.mechanic if combo_pair is not None else "",
         one_button=one_button,
@@ -1124,6 +1167,7 @@ def _export_elites(
             game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
             economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
             defense_profile_override=e.defense_profile or None,
+            offense_profile_override=e.offense_profile or None,
         )
         gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
 
@@ -1518,6 +1562,7 @@ def save_multi_category_report(
                         game_data, gem, tier_name=tier_cfg.rare_tier, char_level=tier_cfg.character_level,
                         economy=economy, max_divines=tier_cfg.max_divines, ascendancy_name=asc.name,
                         defense_profile_override=e.defense_profile or None,
+                        offense_profile_override=e.offense_profile or None,
                     )
                     gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
                     ws_map = {str(n): 1 for n in e.weapon_set1_nodes}

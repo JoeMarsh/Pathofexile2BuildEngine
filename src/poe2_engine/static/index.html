@@ -753,13 +753,15 @@ function renderLiveRankings(snap) {
   tbody.innerHTML = rows.map((r, i) => {
     const rank = r.rank || (i + 1);
     const comboBadge = r.combo_partner ? `<span class="badge b-combo">+ ${r.combo_partner}</span>` : "";
+    const clearBadge = r.clear_skill ? `<span class="badge b-1b">Clear: ${r.clear_skill}</span>` : "";
+    const offBadge = (r.offense_profile && r.offense_profile !== "hit_crit") ? `<span class="badge b-new">${r.offense_profile.replace("_spirit","").toUpperCase()}</span>` : "";
     const oneB = r.one_button ? `<span class="badge b-1b">1-BTN</span>` : "";
     const delta = r.rank_delta > 0 ? `<span class="badge b-up">▲${r.rank_delta}</span>` : "";
     const upd = r.is_just_updated ? `<span class="badge b-new">NEW PB</span>` : "";
     return `<tr class="clickable ${r.is_just_updated ? "flash-gold" : ""}" onclick='openBuildModal(${JSON.stringify(r).replace(/'/g, "&#39;")})'>
       <td class="num"><b>${rank}</b>${delta}</td>
       <td class="asc-val">${r.ascendancy_name}</td>
-      <td><b>${r.main_skill}</b>${comboBadge}${oneB}${upd}</td>
+      <td><b>${r.main_skill}</b>${comboBadge}${clearBadge}${offBadge}${oneB}${upd}</td>
       <td class="num dps-val">${fmtNum(r.dps)}</td>
       <td class="num">${r.boss_kill_pct}% / ${r.boss_ttk}s</td>
       <td class="num">${r.maps_per_hour}</td>
@@ -902,12 +904,14 @@ async function loadLeaderboard() {
   }
   body.innerHTML = d.builds.map(b => {
     const comboBadge = b.combo_partner ? `<span class="badge b-combo">+ ${b.combo_partner}</span>` : "";
+    const clearBadge = b.clear_skill ? `<span class="badge b-1b">Clear: ${b.clear_skill}</span>` : "";
+    const offBadge = (b.offense_profile && b.offense_profile !== "hit_crit") ? `<span class="badge b-new">${b.offense_profile.replace("_spirit","").toUpperCase()}</span>` : "";
     const oneB = b.one_button ? `<span class="badge b-1b">1-BTN</span>` : "";
     const safeObj = JSON.stringify({ ...b, fitness: b.combined_score }).replace(/'/g, "&#39;");
     return `<tr class="clickable" onclick='openBuildModal(${safeObj})'>
       <td class="num"><b>#${b.rank}</b></td>
       <td><span style="color:var(--muted);">${b.class_name}/</span><span class="asc-val">${b.ascendancy_name}</span></td>
-      <td><b>${b.main_skill}</b>${comboBadge}${oneB}</td>
+      <td><b>${b.main_skill}</b>${comboBadge}${clearBadge}${offBadge}${oneB}</td>
       <td class="num dps-val">${fmtNum(b.dps)}</td>
       <td class="num">${fmtNum(b.ehp)}</td>
       <td class="num">${b.boss_kill_pct}% / ${b.boss_ttk}s</td>
@@ -924,7 +928,7 @@ function openBuildModal(b) {
   STATE.selectedBuild = b;
   document.getElementById("mTitle").textContent = `${b.ascendancy_name} — ${b.main_skill}`;
   document.getElementById("mSub").textContent =
-    `${b.class_name || ""} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
+    `${b.class_name || ""} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Offense: ${b.offense_profile || "hit_crit"} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
   document.getElementById("mStats").innerHTML = `
     <div class="kpi"><div class="k-lbl">Fitness</div><div class="k-val" style="color:var(--gold-bright);">${Number(b.fitness || b.combined_score).toFixed(1)}</div></div>
     <div class="kpi"><div class="k-lbl">PoB2 DPS</div><div class="k-val" style="color:var(--green);">${fmtNum(b.dps)}</div></div>
@@ -934,7 +938,7 @@ function openBuildModal(b) {
   document.getElementById("mMeta").innerHTML = `
     <div><b>Supports:</b> ${(b.supports || []).join(", ") || "—"}</div>
     <div><b>Spirit Gems:</b> ${(b.spirit_gems || []).join(", ") || "—"}</div>
-    <div><b>v2 Combo Partner:</b> ${b.combo_partner ? `${b.combo_partner} (${b.combo_mechanic})` : (b.one_button ? "None (1-Button Lazy)" : "Standalone")}</div>
+    <div><b>v2 Combo / Set-2 Clear:</b> ${[b.combo_partner ? `Combo: ${b.combo_partner} (${b.combo_mechanic})` : "", b.clear_skill ? `Set-2 Clear: ${b.clear_skill}` : ""].filter(Boolean).join(" • ") || (b.one_button ? "None (1-Button Lazy)" : "Standalone")}</div>
     <div><b>Keystones / Uniques:</b> ${[(b.keystones || []).join(", "), (b.uniques || []).join(", ")].filter(Boolean).join(" | ") || "Rare gear / standard tree"}</div>
   `;
   document.getElementById("mActionOut").innerHTML = "";

@@ -260,6 +260,7 @@ def solve_leveling_progression(
                     game_data, target_gem, tier_name=eg_tier.rare_tier, char_level=eg_tier.character_level,
                     economy=economy, max_divines=eg_tier.max_divines, ascendancy_name=asc.name,
                     defense_profile_override=target_def_profile,
+                    offense_profile_override=(getattr(endgame_entry, "offense_profile", "") or None),
                 )
                 gear = _apply_entry_uniques(game_data, base_gear, list(endgame_entry.equipped_uniques or []))
                 ws_map: dict[str, int] = {}
