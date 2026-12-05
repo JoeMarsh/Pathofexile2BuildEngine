@@ -621,11 +621,18 @@ def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 def is_slow_boss_nuke(gem: GemInfo) -> bool:
-    """Return True if `gem` is a heavy channelling/charge-up or pure single-target boss skill."""
+    """Return True if `gem` is a charge-and-release channelling nuke or pure single-target boss skill.
+
+    Explicitly excludes continuous/moving channelling skills tagged `sustained` or `travel`
+    (e.g. Incinerate, Flame Breath, Rampage, Fury of the Mountain, Volcano, Shield Charge,
+    and future PoE2 1.0 moving channels like Cyclone).
+    """
     mlow = gem.name.lower()
     tags = set(gem.tags)
     desc_low = (gem.description or "").lower()
-    if mlow in ("plasma blast", "snipe", "flameblast", "hammer of the Gods".lower()):
+    if "sustained" in tags or "travel" in tags:
+        return False
+    if mlow in ("plasma blast", "snipe", "flameblast", "hammer of the gods"):
         return True
     if "channelling" in tags or "lengthy charging" in desc_low or "charging period" in desc_low:
         return True

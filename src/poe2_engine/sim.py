@@ -594,10 +594,15 @@ def simulate_map_run(
         mlow = pack_gem.name.lower()
         ptags = set(pack_gem.tags)
         desc_low = (pack_gem.description or "").lower()
+        is_charge_release = (
+            ("channelling" in ptags and "sustained" not in ptags and "travel" not in ptags)
+            or "lengthy charging" in desc_low
+            or mlow in ("plasma blast", "snipe", "flameblast")
+        )
         if mlow == "hexblast" or "half of the duration has expired" in desc_low:
             pack_min_clear_s = 3.2  # Cannot detonate pack until curse activates + 50% duration expires!
-        elif mlow in ("plasma blast", "snipe", "flameblast") or "channelling" in ptags or "lengthy charging" in desc_low:
-            pack_min_clear_s = 1.45  # Heavy charge-up / channelling time per pack (unless paired with Set-2 clear skill!)
+        elif is_charge_release:
+            pack_min_clear_s = 1.45  # Charge-and-release channelling nuke (excludes sustained/travel channels like Incinerate/Rampage!)
         elif mlow in ("lightning warp", "detonate dead", "living bomb"):
             pack_min_clear_s = 1.05  # Two-button setup + detonation per pack
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))

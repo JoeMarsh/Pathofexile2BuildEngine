@@ -907,9 +907,12 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     assert any("+3 to Level of all Minion Skills" in it["raw"] for it in g_min.items if it["slot"] == "Amulet")
     assert any("+2 to Level of all Minion Skills" in it["raw"] for it in g_min.items if it["slot"] == "Helmet")
 
-    # 2. Slow boss nuke detector + Set-2 clear skill + honest channelling pack-clear delay
+    # 2. Slow boss nuke detector (charge-and-release only; sustained/travel channels like Incinerate/Rampage are NOT penalized!)
     assert is_slow_boss_nuke(pb) is True
     assert is_slow_boss_nuke(gd.find_gem("Ice Shot")) is False
+    assert is_slow_boss_nuke(gd.find_gem("Incinerate")) is False
+    assert is_slow_boss_nuke(gd.find_gem("Rampage")) is False
+    assert is_slow_boss_nuke(gd.find_gem("Flame Breath")) is False
     clr = resolve_clear_skill(pb, gd, one_button=False)
     assert clr is not None and clr.name == "Galvanic Shards"
     assert resolve_clear_skill(pb, gd, one_button=True) is None
