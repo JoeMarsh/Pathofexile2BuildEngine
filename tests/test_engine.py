@@ -1551,6 +1551,112 @@ def test_wave4_synergies_non_linear_armour_and_cc_window() -> None:
     assert arm < lin * 0.75
 
 
+def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
+    from poe2_engine.site_exporter import build_tree_topology, export_static_site
+
+    topo = build_tree_topology(CACHE_DIR)
+    assert topo["treeVersion"] == "0_5"
+    assert len(topo["nodes"]) == 4914
+    assert len(topo["edges"]) > 5000
+    assert len(topo["classes"]) == 8
+    assert "Abyssal Lich" in topo["ascendancyClusters"]
+    # Verify every node has valid coordinates & stringId for .build export
+    for nid, nd in topo["nodes"].items():
+        assert isinstance(nd["x"], (int, float)) and isinstance(nd["y"], (int, float))
+        assert nd["sid"], f"Node {nid} missing stringId"
+
+    res = export_static_site(
+        out_dir=tmp_path,
+        cache_dir=CACHE_DIR,
+        top_per_view=2,
+        enrich_pob=False,
+    )
+    assert res["ok"] is True
+    assert res["exported_builds"] >= 4
+    assert (tmp_path / ".nojekyll").exists()
+    manifest = json.loads((tmp_path / "data" / "manifest.json").read_text(encoding="utf-8"))
+    index = json.loads((tmp_path / "data" / "builds_index.json").read_text(encoding="utf-8"))
+    catalog = json.loads((tmp_path / "data" / "catalog.json").read_text(encoding="utf-8"))
+    assert manifest["treeVersion"] == "0_5"
+    assert isinstance(manifest.get("tradeLeagues"), list) and "Standard" in manifest["tradeLeagues"]
+    assert len(index["views"]) >= 6
+    assert len(catalog["gems"]) >= 5
+    first_bid = next(iter(index["builds"]))
+    exp = json.loads((tmp_path / "data" / "exports" / f"{first_bid}.json").read_text(encoding="utf-8"))
+    assert len(exp["levelingStages"]) == 6
+    assert exp["levelingStages"][0]["respecs"] == 0
+    assert any(it.get("tradeSlug") for it in exp["gearSlots"])
+    for stg in exp["levelingStages"]:
+        assert len(stg.get("gearSlots", [])) >= 7
+        assert all(it.get("tradeSlug") for it in stg["gearSlots"])
+
+
+def test_poe2_trade_links_and_leveling_stage_gear() -> None:
+    import re
+    from poe2_engine.config import POB_SRC
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.site_exporter import _parse_item_summary
+    from poe2_engine.trade_links import (
+        STAT_IDS,
+        build_item_trade_spec,
+        build_trade2_url,
+        decode_trade2_query,
+    )
+
+    # 1. Every stat ID in STAT_IDS must exist verbatim in GGG's official TradeSiteStats.lua
+    stats_lua = (POB_SRC / "Data" / "TradeSiteStats.lua").read_text(encoding="utf-8")
+    valid_ids = set(re.findall(r'\["id"\]\s*=\s*"([^"]+)"', stats_lua))
+    for key, sid in STAT_IDS.items():
+        assert sid in valid_ids, f"STAT_IDS[{key!r}]={sid!r} not found in TradeSiteStats.lua"
+
+    # 2. Unique search encodes/decodes cleanly and targets exact name without over-constraining rolls
+    u_spec = build_item_trade_spec(
+        {"slot": "Belt", "name": "Headhunter", "base": "Heavy Belt", "rarity": "UNIQUE", "mods": []},
+    )
+    assert u_spec is not None
+    u_q = decode_trade2_query(u_spec["slug"])
+    assert u_q["name"] == "Headhunter"
+    assert u_q["status"]["option"] == "available"
+    u_url = build_trade2_url(u_spec["slug"], league="Runes of Aldur")
+    assert u_url.startswith("https://www.pathofexile.com/trade2/search/poe2/Runes%20of%20Aldur/")
+
+    # 3. Synthesized leveling & endgame gear across Attack, Spell, and Minion archetypes produce valid Trade2 queries
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    for skill_name, asc_name, tier_name, lvl in [
+        ("Lightning Arrow", "Deadeye", "campaign_early", 14),
+        ("Lightning Arrow", "Deadeye", "campaign_mid", 45),
+        ("Spark", "Stormweaver", "endgame", 95),
+        ("Skeletal Arsonist", "Infernalist", "starter", 65),
+        ("Boneshatter", "Smith of Kitava", "endgame", 95),
+    ]:
+        gem = gd.find_gem(skill_name)
+        plan = synthesize_gear_plan(gd, gem, tier_name=tier_name, char_level=lvl, ascendancy_name=asc_name)
+        for raw_it in plan.items:
+            slot = raw_it["slot"]
+            if slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
+                continue
+            parsed = _parse_item_summary(raw_it["raw"], slot)
+            spec = build_item_trade_spec(parsed, gd=gd, max_level=lvl, stage_tier=tier_name)
+            assert spec is not None, f"Missing trade spec for {skill_name} {tier_name} {slot}"
+            q = decode_trade2_query(spec["slug"])
+            assert q["status"]["option"] == "available"
+            # Verify level cap enforced on leveling stages (<= 84)
+            if lvl <= 84:
+                assert q["filters"]["req_filters"]["filters"]["lvl"]["max"] == lvl
+            # Verify every stat ID inside decoded query is an official PoE2 stat ID
+            for grp in q.get("stats", []):
+                for flt in grp.get("filters", []):
+                    assert flt["id"] in valid_ids, f"Invalid stat ID {flt['id']} in {skill_name} {slot}"
+        if plan.jewel_raw:
+            j_parsed = _parse_item_summary(plan.jewel_raw, "Jewel")
+            j_spec = build_item_trade_spec(j_parsed, gd=gd, max_level=lvl, stage_tier=tier_name)
+            assert j_spec is not None
+            j_q = decode_trade2_query(j_spec["slug"])
+            assert j_q["filters"]["type_filters"]["filters"]["category"]["option"] == "jewel"
+            assert j_q["type"] in ("Ruby", "Emerald", "Sapphire")
+
+
+
 
 
 

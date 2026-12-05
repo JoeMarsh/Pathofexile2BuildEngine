@@ -1,0 +1,13 @@
+/.venv/
+/vendor/
+/data/
+/src/
+/tests/
+/scripts/
+/__pycache__/
+/.pytest_cache/
+/.git/
+*.pyc
+*.log
+!site/
+!site/data/

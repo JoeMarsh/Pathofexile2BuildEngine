@@ -73,7 +73,29 @@ Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 
 # Generate & install Act 1 -> Endgame PoE2 BuildPlanner .build pack + unified PoB2 share code
 .\.venv\Scripts\poe2-engine guide --budget endgame --rank 1 --install-poe2
+
+# Refresh static showcase website data in site/ from trained archives
+.\.venv\Scripts\poe2-engine export-site
 ```
+
+</details>
+
+<details>
+<summary><b>Static Build Showcase Website (GitHub Pages / Vercel)</b></summary>
+
+The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, real PoE2 `0_5` passive tree constellation renderer, side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
+
+1. **Refresh `site/data/` after any training sweep or PoE2 patch:**
+   ```powershell
+   .\.venv\Scripts\poe2-engine export-site
+   ```
+2. **Preview locally:**
+   ```powershell
+   python -m http.server 8080 -d site
+   ```
+3. **Deploy automatically (live at [poeengine.com](https://poeengine.com)):**
+   - **Vercel (Primary):** Configured via [`vercel.json`](vercel.json) (`outputDirectory: "site"`) and linked to `poeengine.com`. Pushing updated `site/` data to `main` (or running `npx vercel --prod`) deploys directly to `https://poeengine.com`.
+   - **GitHub Pages (Mirror):** Enable **Settings → Pages → Source: GitHub Actions**; pushes touching `site/` automatically deploy via [`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml).
 
 </details>
 

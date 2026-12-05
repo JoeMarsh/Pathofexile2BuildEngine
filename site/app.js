@@ -1,0 +1,2151 @@
+import { PassiveTreeCanvas, renderMiniTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js";
+
+const state = {
+  manifest: null,
+  topo: null,
+  catalog: null,
+  index: null,
+  exportsCache: new Map(),
+
+  tier: "endgame",
+  playstyle: "balanced",
+  oneButton: false,
+  dedupe: "unique", // "unique" | "all"
+  classFilter: "",
+  ascFilter: "",
+  search: "",
+  sortBy: "score",
+  viewMode: "cards", // "cards" | "table"
+
+  scatterAxis: "dps_ehp",
+  hoverClass: "",
+  scatterPoints: [],
+  scatterHoverId: null,
+
+  pinnedIds: [],
+  activeBuildId: null,
+  activeBottomTab: "leveling",
+  activeLevelingStageIdx: 0,
+  tradeLeague: "Standard",
+  tradeLeagues: ["Standard", "Hardcore"],
+
+  matcher: {
+    style: "balanced",
+    tier: "endgame",
+    flavor: "any",
+  },
+};
+
+let inspectorTree = null;
+let compareTree = null;
+let toastTimer = null;
+
+// ---------------------------------------------------------------------------
+// Formatting & Utilities
+// ---------------------------------------------------------------------------
+
+function fmtCompact(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  const n = Number(v);
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (Math.abs(n) >= 100_000) return `${(n / 1_000).toFixed(0)}k`;
+  if (Math.abs(n) >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (Math.abs(n) >= 1_000) return `${(n / 1_000).toFixed(2)}k`;
+  return Math.round(n).toLocaleString();
+}
+
+function fmtInt(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  return Math.round(Number(v)).toLocaleString();
+}
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function classColor(clsName) {
+  return (state.manifest && state.manifest.classColors && state.manifest.classColors[clsName]) || "#e5b962";
+}
+
+function buildTradeUrl(slug, league = state.tradeLeague) {
+  if (!slug) return "";
+  const lg = (league || "Standard").trim() || "Standard";
+  return `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(lg)}/${slug}`;
+}
+
+function initTradeLeagues() {
+  const fromManifest = (state.manifest && Array.isArray(state.manifest.tradeLeagues) && state.manifest.tradeLeagues.length)
+    ? state.manifest.tradeLeagues
+    : ["Standard", "Hardcore"];
+  state.tradeLeagues = fromManifest;
+  let saved = "";
+  try {
+    saved = localStorage.getItem("poe2_trade_league") || "";
+  } catch {
+    saved = "";
+  }
+  state.tradeLeague = saved || fromManifest[0] || "Standard";
+  syncTradeLeagueControls();
+}
+
+function syncTradeLeagueControls() {
+  const sel = document.getElementById("tradeLeagueSelect");
+  const customInp = document.getElementById("tradeLeagueCustom");
+  if (!sel || !customInp) return;
+  const known = state.tradeLeagues || ["Standard", "Hardcore"];
+  const isKnown = known.includes(state.tradeLeague);
+  sel.innerHTML = [
+    ...known.map((lg) => `<option value="${esc(lg)}">${esc(lg)}</option>`),
+    `<option value="__custom__">Custom League...</option>`,
+  ].join("");
+  if (isKnown) {
+    sel.value = state.tradeLeague;
+    customInp.hidden = true;
+  } else {
+    sel.value = "__custom__";
+    customInp.hidden = false;
+    customInp.value = state.tradeLeague;
+  }
+}
+
+function setTradeLeague(newLeague) {
+  const clean = (newLeague || "").trim() || "Standard";
+  state.tradeLeague = clean;
+  try {
+    localStorage.setItem("poe2_trade_league", clean);
+  } catch {
+    // ignore storage errors
+  }
+  document.querySelectorAll("a[data-trade-slug]").forEach((a) => {
+    a.href = buildTradeUrl(a.dataset.tradeSlug, clean);
+  });
+  document.querySelectorAll("[data-trade-league-label]").forEach((el) => {
+    el.textContent = clean;
+  });
+}
+
+function gearCardHtml(it) {
+  const isUnique = it.rarity === "UNIQUE" || it.rarity === "RELIC";
+  const tradeBtn = it.tradeSlug
+    ? `<a class="trade-btn ${isUnique ? "unique-trade" : ""}" href="${esc(buildTradeUrl(it.tradeSlug))}" data-trade-slug="${esc(it.tradeSlug)}" target="_blank" rel="noopener" title="Search PoE2 Trade: ${esc(it.tradeSummary || it.name)}">PoE2 Trade ↗</a>`
+    : "";
+  return `<div class="gear-slot-card ${isUnique ? "unique" : ""}">
+    <div class="gs-top">
+      <div class="gs-slot">${esc(it.slot)} · ${esc(it.rarity)}</div>
+      ${tradeBtn}
+    </div>
+    <div class="gs-name">${esc(it.name)}</div>
+    <div class="gs-base">${esc(it.base)}</div>
+    <ul class="gs-mods">${(it.mods || []).slice(0, 8).map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+    ${it.tradeSummary ? `<div class="gs-trade-foot" title="${esc(it.tradeSummary)}">Filter: ${esc(it.tradeSummary)}</div>` : ""}
+  </div>`;
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+async function loadBuildExport(buildId) {
+  if (state.exportsCache.has(buildId)) return state.exportsCache.get(buildId);
+  const res = await fetch(`./data/exports/${encodeURIComponent(buildId)}.json`);
+  if (!res.ok) throw new Error(`Failed to load build export (${res.status})`);
+  const data = await res.json();
+  state.exportsCache.set(buildId, data);
+  return data;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------------------------------------------------------------------------
+// .build JSON & Client-Side Uncompressed ZIP Pack Builder
+// ---------------------------------------------------------------------------
+
+function stripBraces(txt) {
+  return String(txt || "").replace(/\{/g, "(").replace(/\}/g, ")");
+}
+
+function buildStagePoe2Json(build, exp, stageIdx) {
+  const stages = (exp && exp.levelingStages) || [];
+  const stg = stages[stageIdx];
+  if (!stg) return null;
+
+  // Use exact Headless PoB2-exported .build JSON for Endgame stage when available
+  if (stageIdx === stages.length - 1 && exp.poe2BuildJson) {
+    return exp.poe2BuildJson;
+  }
+
+  const ascCluster = state.topo.ascendancyClusters[build.ascendancy] || {};
+  const ws1Set = new Set(stg.ws1 || []);
+  const ws2Set = new Set(stg.ws2 || []);
+
+  // Track which stage first allocated each node for clean in-game tooltips
+  const firstSeen = new Map();
+  for (let i = 0; i <= stageIdx; i++) {
+    const s = stages[i];
+    for (const nid of s.nodes || []) {
+      if (!firstSeen.has(nid)) firstSeen.set(nid, s);
+    }
+  }
+
+  const passives = [];
+  for (const nid of stg.nodes || []) {
+    const nd = state.topo.nodes[String(nid)];
+    if (!nd || !nd.sid) continue;
+    const ws = ws1Set.has(nid) && !ws2Set.has(nid) ? 1 : ws2Set.has(nid) && !ws1Set.has(nid) ? 2 : 0;
+    const fs = firstSeen.get(nid);
+    const wsTag = ws === 1 ? " | Weapon Set 1 (Boss)" : ws === 2 ? " | Weapon Set 2 (Clear)" : "";
+    const note =
+      fs && fs.stage === stg.stage
+        ? `NEW in Stage ${stg.stage} (${stg.label}, Lv ${stg.level})${wsTag}`
+        : `Keep from Stage ${fs ? fs.stage : 1} (${fs ? fs.label : "Start"}, Lv ${fs ? fs.level : 14})${wsTag}`;
+    passives.push({
+      id: nd.sid,
+      weapon_set: ws,
+      additional_text: stripBraces(note),
+    });
+  }
+
+  const skills = [];
+  for (const grp of stg.skillGroups || []) {
+    const gMeta = state.catalog.gems[grp.name];
+    if (!gMeta || !gMeta.gid) continue;
+    const sups = (grp.supports || [])
+      .map((sn) => state.catalog.gems[sn] && state.catalog.gems[sn].gid)
+      .filter(Boolean);
+    const obj = {
+      id: gMeta.gid,
+      additional_text: stripBraces(`Level ${grp.level || 20}${grp.quality ? `, ${grp.quality}% Quality` : ""}`),
+    };
+    if (sups.length) obj.support_skills = sups;
+    skills.push(obj);
+  }
+
+  return {
+    name: stripBraces(`${build.ascendancy} ${build.mainSkill} - 0${stg.stage} ${stg.label} (Lv ${stg.level})`),
+    ascendancy: ascCluster.internalId || "",
+    author: "PoE2 Build Engine",
+    description: stripBraces(
+      `Stage ${stg.stage}/${stages.length}: ${stg.label} (Lv ${stg.level})\n` +
+        `Active Skill: ${stg.skill} (Uncut Tier ${stg.uncutTier})\n` +
+        `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
+        `Spirit: ${(stg.spiritGems || []).join(", ") || "None"}\n` +
+        `Passives: ${stg.passiveCount} (0 respecs)`
+    ),
+    passives,
+    skills,
+    inventory_slots: [],
+  };
+}
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function createStoreZip(files) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const dataBytes = enc.encode(f.content);
+    const crc = crc32(dataBytes);
+
+    const lh = new ArrayBuffer(30);
+    const lv = new DataView(lh);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8
+    lv.setUint16(8, 0, true); // STORE
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    localParts.push(new Uint8Array(lh), nameBytes, dataBytes);
+
+    const ch = new ArrayBuffer(46);
+    const cv = new DataView(ch);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, dataBytes.length, true);
+    cv.setUint32(24, dataBytes.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    centralParts.push(new Uint8Array(ch), nameBytes);
+
+    offset += 30 + nameBytes.length + dataBytes.length;
+  }
+
+  let centralSize = 0;
+  for (const p of centralParts) centralSize += p.length;
+
+  const eocd = new ArrayBuffer(22);
+  const ev = new DataView(eocd);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: "application/zip" });
+}
+
+// ---------------------------------------------------------------------------
+// Active View Resolution & Filtering
+// ---------------------------------------------------------------------------
+
+function currentViewKey() {
+  return `${state.tier}__${state.playstyle}__${state.oneButton ? "1b" : "all"}`;
+}
+
+function getCurrentViewMeta() {
+  return (state.index && state.index.views && state.index.views[currentViewKey()]) || null;
+}
+
+function getViewRows(ignoreClassAndSearch = false) {
+  const view = getCurrentViewMeta();
+  if (!view) return [];
+  const rows = [];
+  for (const ent of view.entries) {
+    const rank = state.dedupe === "unique" ? ent.rankUnique : ent.rankAll;
+    if (!rank) continue;
+    const b = state.index.builds[ent.id];
+    if (!b) continue;
+    rows.push({
+      ...b,
+      viewRank: rank,
+      viewScore: ent.viewScore,
+      niches: ent.niches || [],
+      isDedicated1b: ent.isDedicated1b,
+    });
+  }
+
+  let filtered = rows;
+  if (!ignoreClassAndSearch) {
+    if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
+    if (state.search.trim()) {
+      const q = state.search.trim().toLowerCase();
+      filtered = filtered.filter((r) => {
+        if (r.mainSkill.toLowerCase().includes(q)) return true;
+        if (r.ascendancy.toLowerCase().includes(q)) return true;
+        if (r.className.toLowerCase().includes(q)) return true;
+        if ((r.comboPartner || "").toLowerCase().includes(q)) return true;
+        if ((r.anoint || "").toLowerCase().includes(q)) return true;
+        if ((r.keystones || []).some((k) => k.toLowerCase().includes(q))) return true;
+        if ((r.uniques || []).some((u) => u.name.toLowerCase().includes(q))) return true;
+        if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) return true;
+        return false;
+      });
+    }
+  }
+
+  const sorters = {
+    score: (a, b) => b.viewScore - a.viewScore || b.dps - a.dps,
+    dps: (a, b) => b.dps - a.dps,
+    ehp: (a, b) => b.ehp - a.ehp,
+    maps: (a, b) => b.mapsPerHour - a.mapsPerHour || b.viewScore - a.viewScore,
+    ttk: (a, b) => a.bossTtk - b.bossTtk || b.bossKillPct - a.bossKillPct,
+    value: (a, b) => (b.radar.value || 0) - (a.radar.value || 0),
+  };
+  filtered.sort(sorters[state.sortBy] || sorters.score);
+  return filtered;
+}
+
+// ---------------------------------------------------------------------------
+// Controls & KPI Rendering
+// ---------------------------------------------------------------------------
+
+function renderTopBarAndControls() {
+  const m = state.manifest;
+  document.getElementById("corpusSummary").textContent =
+    `PoE2 Tree ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sim Episodes · ${m.exportedBuildsCount} Exported Top Builds`;
+  document.getElementById("footerTreeVer").textContent = m.treeVersion.replace("_", ".");
+
+  // Tier switcher
+  const tierWrap = document.getElementById("tierSwitcher");
+  tierWrap.innerHTML = m.tiers
+    .map((t) => {
+      const divLbl = t.maxDivines === 0 ? "0d" : `${t.maxDivines}d`;
+      return `<button type="button" class="seg-btn ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" title="${esc(t.short)}">
+        <span>${esc(t.label)}</span><small>${esc(divLbl)}</small>
+      </button>`;
+    })
+    .join("");
+
+  // Playstyle switcher
+  const psWrap = document.getElementById("playstyleSwitcher");
+  psWrap.innerHTML = ["softcore", "balanced", "hardcore"]
+    .map((pk) => {
+      const info = m.playstyles[pk] || { label: pk, tooltip: "" };
+      return `<button type="button" class="seg-btn ${state.playstyle === pk ? "active" : ""}" data-ps="${esc(pk)}" title="${esc(info.tooltip || "")}">
+        ${esc(info.label)}
+      </button>`;
+    })
+    .join("");
+
+  const obBtn = document.getElementById("btnOneButtonToggle");
+  obBtn.setAttribute("aria-pressed", String(state.oneButton));
+
+  document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
+  });
+}
+
+function renderFiltersAndProvenance() {
+  const allRows = getViewRows(true);
+  const classCounts = new Map();
+  const ascSet = new Set();
+  for (const r of allRows) {
+    classCounts.set(r.className, (classCounts.get(r.className) || 0) + 1);
+    if (!state.classFilter || r.className === state.classFilter) ascSet.add(r.ascendancy);
+  }
+
+  const classes = (state.topo.classes || []).map((c) => c.name);
+  const pillsHtml = [
+    `<button type="button" class="class-pill ${!state.classFilter ? "active" : ""}" data-cls="">
+      <span>All Classes</span><span class="class-cnt">${allRows.length}</span>
+    </button>`,
+    ...classes.map((cname) => {
+      const cnt = classCounts.get(cname) || 0;
+      const col = classColor(cname);
+      return `<button type="button" class="class-pill ${state.classFilter === cname ? "active" : ""}" style="--cls-color:${col}" data-cls="${esc(cname)}">
+        <span class="class-dot"></span><span>${esc(cname)}</span><span class="class-cnt">${cnt}</span>
+      </button>`;
+    }),
+  ].join("");
+  document.getElementById("classFilterPills").innerHTML = pillsHtml;
+
+  const ascSel = document.getElementById("ascFilterSelect");
+  const curAsc = state.ascFilter;
+  ascSel.innerHTML = `<option value="">All Ascendancies</option>` +
+    Array.from(ascSet).sort().map((a) => `<option value="${esc(a)}" ${a === curAsc ? "selected" : ""}>${esc(a)}</option>`).join("");
+
+  // Provenance bar
+  const view = getCurrentViewMeta();
+  const prov = document.getElementById("viewProvenance");
+  if (!view) {
+    prov.innerHTML = `<span>No archive data for this view yet.</span>`;
+  } else {
+    const kindLabels = {
+      dedicated: ["prov-dedicated", `Dedicated ${state.playstyle.toUpperCase()} Archive · ${fmtInt(view.episodes)} episodes · ${view.archetypes} archetypes`],
+      rerank_preview: ["prov-preview", `Re-ranked Preview from Balanced Archive (${fmtInt(view.episodes)} eps) using ${state.playstyle} weights`],
+      filtered_1b_preview: ["prov-preview", `1-Button Compatible Preview filtered from ${fmtInt(view.episodes)} Balanced episodes`],
+      hybrid_1b_preview: ["prov-preview", `Dedicated 1-Button + Compatible Skills from ${fmtInt(view.episodes)} episodes`],
+      rerank_1b_preview: ["prov-preview", `1-Button + ${state.playstyle} Re-ranked Preview (${fmtInt(view.episodes)} eps)`],
+    };
+    const [cls, txt] = kindLabels[view.sourceKind] || ["prov-preview", view.sourceKind];
+    prov.innerHTML = `
+      <span class="prov-badge ${cls}">${esc(txt)}</span>
+      <span>Click any chart bubble or build card to open the Passive Constellation &amp; <code>.build</code> Guide</span>
+    `;
+  }
+
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim());
+}
+
+function renderHeroKpis(rows) {
+  if (!rows.length) {
+    ["kpiPeakDps", "kpiFastTtk", "kpiPeakMaps", "kpiPeakEhp"].forEach((id) => (document.getElementById(id).textContent = "—"));
+    ["kpiPeakDpsSub", "kpiFastTtkSub", "kpiPeakMapsSub", "kpiPeakEhpSub"].forEach((id) => (document.getElementById(id).textContent = "No matching builds"));
+    return;
+  }
+  const bestDps = rows.reduce((a, b) => (b.dps > a.dps ? b : a), rows[0]);
+  const bestTtk = rows.reduce((a, b) => (b.bossTtk < a.bossTtk ? b : a), rows[0]);
+  const bestMap = rows.reduce((a, b) => (b.mapsPerHour > a.mapsPerHour ? b : a), rows[0]);
+  const bestEhp = rows.reduce((a, b) => (b.ehp > a.ehp ? b : a), rows[0]);
+
+  document.getElementById("kpiPeakDps").textContent = fmtCompact(bestDps.dps);
+  document.getElementById("kpiPeakDpsSub").textContent = `${bestDps.ascendancy} · ${bestDps.mainSkill}`;
+
+  document.getElementById("kpiFastTtk").textContent = `${bestTtk.bossTtk.toFixed(1)}s`;
+  document.getElementById("kpiFastTtkSub").textContent = `${bestTtk.ascendancy} · ${bestTtk.bossKillPct.toFixed(0)}% Arbiter kill`;
+
+  document.getElementById("kpiPeakMaps").textContent = `${bestMap.mapsPerHour.toFixed(1)} / hr`;
+  document.getElementById("kpiPeakMapsSub").textContent = `${bestMap.ascendancy} · ${bestMap.mainSkill}`;
+
+  document.getElementById("kpiPeakEhp").textContent = fmtCompact(bestEhp.ehp);
+  document.getElementById("kpiPeakEhpSub").textContent = `${bestEhp.ascendancy} · ${bestEhp.mainSkill}`;
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Scatter / Bubble Chart
+// ---------------------------------------------------------------------------
+
+function renderScatterChart(rows) {
+  const canvas = document.getElementById("scatterCanvas");
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth || 720;
+  const h = canvas.clientHeight || 360;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+
+  const ctx = canvas.getContext("2d");
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { l: 58, r: 24, t: 20, b: 42 };
+  const plotW = w - pad.l - pad.r;
+  const plotH = h - pad.t - pad.b;
+
+  if (!rows.length) {
+    ctx.fillStyle = "#7c8aa3";
+    ctx.font = "600 13px 'Plus Jakarta Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("No builds match the current filters.", w / 2, h / 2);
+    ctx.restore();
+    state.scatterPoints = [];
+    return;
+  }
+
+  const mode = state.scatterAxis;
+  const subMap = {
+    dps_ehp: "Effective DPS vs Total EHP (bubble size = T15 Maps/hr · dashed gold = Pareto frontier)",
+    ttk_maps: "Pinnacle Boss TTK (faster right →) vs T15 Maps/hr (bubble size = Total EHP)",
+    fit_cost: "Divine Cost vs Engine Fitness Score (bubble size = Effective DPS · top-left = best value)",
+  };
+  document.getElementById("scatterSubtitle").textContent = subMap[mode] || "";
+
+  let xVals, yVals, sVals, xMin, xMax, yMin, yMax, xFn, yFn, xLabel, yLabel, xTicks, yTicks, higherXBest = true;
+
+  if (mode === "dps_ehp") {
+    xVals = rows.map((r) => Math.log10(Math.max(1000, r.dps)));
+    yVals = rows.map((r) => Math.log10(Math.max(2000, r.ehp)));
+    sVals = rows.map((r) => r.mapsPerHour);
+    xMin = Math.min(...xVals) - 0.14;
+    xMax = Math.max(...xVals) + 0.14;
+    yMin = Math.min(...yVals) - 0.12;
+    yMax = Math.max(...yVals) + 0.12;
+    xFn = (v) => pad.l + ((v - xMin) / Math.max(0.1, xMax - xMin)) * plotW;
+    yFn = (v) => pad.t + plotH - ((v - yMin) / Math.max(0.1, yMax - yMin)) * plotH;
+    xLabel = "Effective DPS (log scale)";
+    yLabel = "Total EHP (log scale)";
+    xTicks = [10000, 30000, 100000, 300000, 1000000, 3000000].filter((t) => Math.log10(t) >= xMin && Math.log10(t) <= xMax).map((t) => ({ v: Math.log10(t), l: fmtCompact(t) }));
+    yTicks = [5000, 10000, 25000, 50000, 100000, 250000].filter((t) => Math.log10(t) >= yMin && Math.log10(t) <= yMax).map((t) => ({ v: Math.log10(t), l: fmtCompact(t) }));
+  } else if (mode === "ttk_maps") {
+    // Reversed TTK so fastest boss kill is on the RIGHT (top-right = Apex!)
+    xVals = rows.map((r) => r.bossTtk);
+    yVals = rows.map((r) => r.mapsPerHour);
+    sVals = rows.map((r) => Math.sqrt(Math.max(1000, r.ehp)));
+    xMin = 0;
+    xMax = Math.max(30, Math.min(125, Math.max(...xVals) + 5));
+    yMin = Math.max(0, Math.min(...yVals) - 2);
+    yMax = Math.max(...yVals) + 2.5;
+    xFn = (v) => pad.l + ((xMax - v) / Math.max(1, xMax - xMin)) * plotW;
+    yFn = (v) => pad.t + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
+    xLabel = "Pinnacle Boss TTK (faster →)";
+    yLabel = "T15 Maps / hr";
+    xTicks = [0, 15, 30, 60, 90, 120].filter((t) => t <= xMax).map((t) => ({ v: t, l: `${t}s` }));
+    const yStep = yMax - yMin > 20 ? 5 : 4;
+    yTicks = [];
+    for (let yv = Math.ceil(yMin / yStep) * yStep; yv <= yMax; yv += yStep) yTicks.push({ v: yv, l: `${yv}` });
+  } else {
+    xVals = rows.map((r) => r.divines);
+    yVals = rows.map((r) => r.viewScore);
+    sVals = rows.map((r) => Math.log10(Math.max(1000, r.dps)));
+    xMin = 0;
+    xMax = Math.max(1, Math.max(...xVals) * 1.08);
+    yMin = Math.max(0, Math.min(...yVals) - 4);
+    yMax = Math.max(...yVals) + 4;
+    xFn = (v) => pad.l + ((v - xMin) / Math.max(0.5, xMax - xMin)) * plotW;
+    yFn = (v) => pad.t + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
+    xLabel = "Estimated Cost (Divines)";
+    yLabel = "Engine Score";
+    higherXBest = false;
+    const xStep = xMax > 80 ? 25 : xMax > 20 ? 5 : xMax > 4 ? 1 : 0.5;
+    xTicks = [];
+    for (let xv = 0; xv <= xMax; xv += xStep) xTicks.push({ v: xv, l: `${xv}d` });
+    yTicks = [];
+    for (let yv = Math.ceil(yMin / 10) * 10; yv <= yMax; yv += 10) yTicks.push({ v: yv, l: `${yv}` });
+  }
+
+  // Gridlines & ticks
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.11)";
+  ctx.lineWidth = 1;
+  ctx.font = "500 10.5px 'JetBrains Mono', monospace";
+  ctx.fillStyle = "#7c8aa3";
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (const tk of xTicks) {
+    const px = xFn(tk.v);
+    ctx.beginPath();
+    ctx.moveTo(px, pad.t);
+    ctx.lineTo(px, pad.t + plotH);
+    ctx.stroke();
+    ctx.fillText(tk.l, px, pad.t + plotH + 6);
+  }
+
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (const tk of yTicks) {
+    const py = yFn(tk.v);
+    ctx.beginPath();
+    ctx.moveTo(pad.l, py);
+    ctx.lineTo(pad.l + plotW, py);
+    ctx.stroke();
+    ctx.fillText(tk.l, pad.l - 8, py);
+  }
+
+  // Axes titles
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "600 11px 'Plus Jakarta Sans', sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(xLabel, pad.l + plotW / 2, h - 13);
+  ctx.save();
+  ctx.translate(15, pad.t + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(yLabel, 0, 0);
+  ctx.restore();
+
+  // Quadrant hint labels
+  ctx.font = "700 10px 'Plus Jakarta Sans', sans-serif";
+  ctx.fillStyle = "rgba(229, 185, 98, 0.35)";
+  ctx.textAlign = "right";
+  if (mode === "dps_ehp") ctx.fillText("META APEX (HIGH DPS + HIGH EHP)", pad.l + plotW - 8, pad.t + 14);
+  else if (mode === "ttk_maps") ctx.fillText("SPEED APEX (FAST BOSS + FAST MAPS)", pad.l + plotW - 8, pad.t + 14);
+  else {
+    ctx.textAlign = "left";
+    ctx.fillText("HIGHEST VALUE / DIVINE", pad.l + 8, pad.t + 14);
+  }
+
+  // Compute screen coordinates
+  const sMin = Math.min(...sVals);
+  const sMax = Math.max(...sVals);
+  const pts = rows.map((r, i) => {
+    const normS = sMax > sMin ? (sVals[i] - sMin) / (sMax - sMin) : 0.5;
+    return {
+      build: r,
+      x: xFn(xVals[i]),
+      y: yFn(yVals[i]),
+      rawX: xVals[i],
+      rawY: yVals[i],
+      r: 5.5 + normS * 9.5,
+      color: classColor(r.className),
+    };
+  });
+
+  // Pareto frontier (top-right in dps_ehp & ttk_maps; top-left in fit_cost)
+  const sortedForPareto = [...pts].sort((a, b) =>
+    higherXBest ? b.x - a.x || a.y - b.y : a.x - b.x || a.y - b.y
+  );
+  const frontier = [];
+  let bestYScreen = Infinity;
+  for (const p of sortedForPareto) {
+    if (p.y < bestYScreen - 0.5) {
+      frontier.push(p);
+      bestYScreen = p.y;
+    }
+  }
+  if (frontier.length >= 2) {
+    frontier.sort((a, b) => a.x - b.x);
+    ctx.save();
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = "rgba(229, 185, 98, 0.52)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    frontier.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw bubbles first (non-hovered, then hovered on top), then crisp labels in a separate pass
+  const frontierSet = new Set(frontier.map((p) => p.build.id));
+  const drawQueue = [...pts].sort((a, b) => (a.build.id === state.scatterHoverId ? 1 : b.build.id === state.scatterHoverId ? -1 : 0));
+  for (const p of drawQueue) {
+    const dimmed = state.hoverClass && p.build.className !== state.hoverClass;
+    const isHov = state.scatterHoverId === p.build.id;
+    ctx.save();
+    ctx.globalAlpha = dimmed ? 0.18 : 0.9;
+    ctx.fillStyle = p.color;
+    if (isHov || frontierSet.has(p.build.id)) {
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = isHov ? 16 : 8;
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, isHov ? p.r + 3 : p.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = isHov ? 2.2 : frontierSet.has(p.build.id) ? 1.5 : 1;
+    ctx.strokeStyle = isHov ? "#ffffff" : frontierSet.has(p.build.id) ? "#f7da92" : "rgba(7,9,14,0.75)";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Second pass: crisp collision-aware callout labels for Top 3 & hovered dot
+  const placedBoxes = [];
+  ctx.font = "700 10.5px 'Plus Jakarta Sans', sans-serif";
+  ctx.textBaseline = "middle";
+  for (const p of drawQueue) {
+    const isHov = state.scatterHoverId === p.build.id;
+    if (p.build.viewRank > 3 && !isHov) continue;
+    if (state.hoverClass && p.build.className !== state.hoverClass && !isHov) continue;
+    const lbl = `#${p.build.viewRank} ${p.build.mainSkill}`;
+    const tw = ctx.measureText(lbl).width + 10;
+    const th = 17;
+    const candidates = [
+      { bx: p.x + p.r + 6, by: p.y - th / 2 },
+      { bx: p.x - p.r - 6 - tw, by: p.y - th / 2 },
+      { bx: p.x - tw / 2, by: p.y - p.r - th - 5 },
+      { bx: p.x - tw / 2, by: p.y + p.r + 5 },
+    ];
+    let chosen = candidates[0];
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      if (c.bx < pad.l + 2 || c.bx + tw > pad.l + plotW - 2 || c.by < pad.t + 2 || c.by + th > pad.t + plotH - 2) {
+        continue;
+      }
+      let overlap = 0;
+      for (const b of placedBoxes) {
+        if (c.bx < b.bx + b.tw + 4 && c.bx + tw + 4 > b.bx && c.by < b.by + b.th + 3 && c.by + th + 3 > b.by) {
+          overlap += 100;
+        }
+      }
+      for (const other of pts) {
+        if (other === p) continue;
+        const cx = Math.max(c.bx, Math.min(other.x, c.bx + tw));
+        const cy = Math.max(c.by, Math.min(other.y, c.by + th));
+        const dist = Math.hypot(other.x - cx, other.y - cy);
+        if (dist < other.r + 3) overlap += 15;
+      }
+      if (overlap < bestScore) {
+        bestScore = overlap;
+        chosen = c;
+      }
+    }
+    placedBoxes.push({ bx: chosen.bx, by: chosen.by, tw, th });
+    ctx.save();
+    ctx.fillStyle = "rgba(7, 9, 14, 0.86)";
+    ctx.strokeStyle = isHov ? "#ffffff" : "rgba(229, 185, 98, 0.48)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(chosen.bx, chosen.by, tw, th, 5);
+    else ctx.rect(chosen.bx, chosen.by, tw, th);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isHov ? "#ffffff" : "#f7da92";
+    ctx.textAlign = "left";
+    ctx.fillText(lbl, chosen.bx + 5, chosen.by + th / 2 + 0.5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+  state.scatterPoints = pts;
+
+  // Legend
+  const presentClasses = Array.from(new Set(rows.map((r) => r.className))).sort();
+  document.getElementById("scatterLegend").innerHTML = presentClasses
+    .map(
+      (cn) => `<span class="legend-item" data-leg-cls="${esc(cn)}"><i class="class-dot" style="background:${classColor(cn)}"></i>${esc(cn)}</span>`
+    )
+    .join("") + `<span class="legend-item" style="margin-left:auto;color:var(--gold-bright);">-- Pareto Frontier</span>`;
+}
+
+// ---------------------------------------------------------------------------
+// Class & Ascendancy Meta Breakdown
+// ---------------------------------------------------------------------------
+
+function renderMetaBreakdown(rows) {
+  const byCls = new Map();
+  const byAsc = new Map();
+  for (const r of rows) {
+    if (!byCls.has(r.className)) byCls.set(r.className, { count: 0, peakScore: 0, peakDps: 0, mapSum: 0 });
+    const c = byCls.get(r.className);
+    c.count += 1;
+    c.peakScore = Math.max(c.peakScore, r.viewScore);
+    c.peakDps = Math.max(c.peakDps, r.dps);
+    c.mapSum += r.mapsPerHour;
+
+    if (!byAsc.has(r.ascendancy) || r.viewScore > byAsc.get(r.ascendancy).viewScore) {
+      byAsc.set(r.ascendancy, r);
+    }
+  }
+
+  const clsList = Array.from(byCls.entries()).sort((a, b) => b[1].count - a[1].count || b[1].peakScore - a[1].peakScore);
+  const maxCnt = Math.max(1, ...clsList.map((x) => x[1].count));
+
+  document.getElementById("classMetaBars").innerHTML = clsList
+    .map(([cname, st]) => {
+      const pct = Math.round((st.count / maxCnt) * 100);
+      const col = classColor(cname);
+      const avgMaps = (st.mapSum / st.count).toFixed(1);
+      return `<div class="cls-bar-row ${state.classFilter === cname ? "active" : ""}" data-meta-cls="${esc(cname)}">
+        <div class="cls-bar-top">
+          <span class="cls-bar-name"><i class="class-dot" style="background:${col}"></i>${esc(cname)} (${st.count})</span>
+          <span class="cls-bar-stats">Peak ${fmtCompact(st.peakDps)} DPS · ${avgMaps} m/hr · ${st.peakScore.toFixed(1)} pts</span>
+        </div>
+        <div class="cls-bar-track"><div class="cls-bar-fill" style="width:${pct}%;background:${col};"></div></div>
+      </div>`;
+    })
+    .join("");
+
+  const topAscs = Array.from(byAsc.values())
+    .sort((a, b) => b.viewScore - a.viewScore)
+    .slice(0, 9);
+  document.getElementById("ascMetaChips").innerHTML = topAscs
+    .map(
+      (b) => `<button type="button" class="asc-chip ${state.ascFilter === b.ascendancy ? "active" : ""}" data-meta-asc="${esc(b.ascendancy)}">
+        <span>${esc(b.ascendancy)}</span>
+        <span class="mono">${b.viewScore.toFixed(1)}</span>
+      </button>`
+    )
+    .join("");
+}
+
+// ---------------------------------------------------------------------------
+// Build Cards & Table Rendering
+// ---------------------------------------------------------------------------
+
+function gemChipHtml(g, isMain = false) {
+  const gm = state.catalog.gems[g.n] || {};
+  const col = gm.color || "white";
+  const countPrefix = g.c && g.c > 1 ? `${g.c}× ` : "";
+  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n)}</span>`;
+}
+
+function renderBuildsList(rows) {
+  const tMeta = state.manifest.tiers.find((t) => t.key === state.tier);
+  const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
+  document.getElementById("buildsSectionTitle").textContent =
+    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}`;
+  document.getElementById("buildsCountPill").textContent = `${rows.length} builds`;
+
+  const grid = document.getElementById("buildsGrid");
+  const tblWrap = document.getElementById("buildsTableWrap");
+
+  if (state.viewMode === "cards") {
+    grid.hidden = false;
+    tblWrap.hidden = true;
+    grid.innerHTML = rows
+      .map((b) => {
+        const col = classColor(b.className);
+        const mainGrp = (b.skillGroups && b.skillGroups[0]) || { gems: [{ n: b.mainSkill }] };
+        const pinned = state.pinnedIds.includes(b.id);
+        const nicheBadge = b.niches && b.niches[0] ? `<span class="niche-tag">${esc(b.niches[0])}</span>` : "";
+        const tags = [];
+        if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
+        if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
+        if (b.ws2Nodes && b.ws2Nodes.length) tags.push(`<span class="micro-tag ws">WS1/WS2 Split</span>`);
+        if (b.keystones && b.keystones.length) tags.push(`<span class="micro-tag ks">${esc(b.keystones[0])}</span>`);
+        if (b.uniques && b.uniques.length) tags.push(`<span class="micro-tag uniq">${esc(b.uniques[0].name)}</span>`);
+
+        return `<article class="build-card" style="--cls-color:${col}" data-open-build="${esc(b.id)}">
+          <div class="bc-head">
+            <div class="bc-rank-title">
+              <div class="bc-rank-row">
+                <span class="rank-badge">#${b.viewRank}</span>
+                ${nicheBadge}
+                ${b.pobVerified ? `<span class="micro-tag" style="color:var(--green);border-color:rgba(61,220,151,0.35)">PoB2 ✓</span>` : ""}
+              </div>
+              <h3 class="bc-skill">${esc(b.mainSkill)}</h3>
+              <div class="bc-asc">${esc(b.className)} / ${esc(b.ascendancy)} · Lv ${b.charLevel}</div>
+            </div>
+            <canvas class="bc-mini-tree" data-mini-tree="${esc(b.id)}" width="84" height="84" title="Passive tree constellation"></canvas>
+          </div>
+
+          <div class="bc-metrics">
+            <div class="bc-m"><span>Eff. DPS</span><strong class="text-green">${fmtCompact(b.dps)}</strong></div>
+            <div class="bc-m"><span>Total EHP</span><strong class="text-cyan">${fmtCompact(b.ehp)}</strong></div>
+            <div class="bc-m"><span>Boss TTK</span><strong class="text-gold">${b.bossKillPct.toFixed(0)}% · ${b.bossTtk.toFixed(1)}s</strong></div>
+            <div class="bc-m"><span>Clear / Cost</span><strong>${b.mapsPerHour.toFixed(1)}m · ${b.divines}d</strong></div>
+          </div>
+
+          <div class="bc-gems-row">
+            ${mainGrp.gems.slice(0, 5).map((g, gi) => {
+              const gm = state.catalog.gems[g.n] || {};
+              return `<span class="gem-chip-mini g-${gm.color || "white"}" ${gi === 0 ? 'style="font-weight:800"' : ""}>${esc(g.n)}</span>`;
+            }).join("")}
+          </div>
+
+          ${tags.length ? `<div class="bc-tags">${tags.slice(0, 4).join("")}</div>` : ""}
+
+          <div class="bc-footer">
+            <span class="bc-score">Score ${b.viewScore.toFixed(1)}</span>
+            <div class="bc-btns">
+              <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "Pinned ✓" : "Pin"}</button>
+              <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
+              <button type="button" class="btn btn-sm btn-gold" data-open-build="${esc(b.id)}">Inspect</button>
+            </div>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    // Render mini tree thumbnails asynchronously in the frame
+    requestAnimationFrame(() => {
+      document.querySelectorAll("canvas[data-mini-tree]").forEach((cvs) => {
+        const b = state.index.builds[cvs.dataset.miniTree];
+        if (b) renderMiniTreeCanvas(cvs, state.topo, b);
+      });
+    });
+  } else {
+    grid.hidden = true;
+    tblWrap.hidden = false;
+    document.getElementById("buildsTableBody").innerHTML = rows
+      .map((b) => {
+        const col = classColor(b.className);
+        const pinned = state.pinnedIds.includes(b.id);
+        return `<tr data-open-build="${esc(b.id)}">
+          <td class="num"><strong>#${b.viewRank}</strong></td>
+          <td><span style="color:${col};font-weight:700">${esc(b.ascendancy)}</span><br><small style="color:var(--muted)">${esc(b.className)} · Lv ${b.charLevel}</small></td>
+          <td><strong>${esc(b.mainSkill)}</strong>${b.comboPartner && !state.oneButton ? ` <span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}</td>
+          <td class="num text-green"><strong>${fmtCompact(b.dps)}</strong></td>
+          <td class="num text-cyan">${fmtCompact(b.ehp)}</td>
+          <td class="num">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</td>
+          <td class="num">${b.mapsPerHour.toFixed(1)}</td>
+          <td class="num">${b.divines}d</td>
+          <td class="num text-gold"><strong>${b.viewScore.toFixed(1)}</strong></td>
+          <td>
+            <div style="display:flex;gap:5px">
+              <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "✓" : "Pin"}</button>
+              <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  }
+}
+
+function updatePinnedUi() {
+  document.getElementById("compareCountBadge").textContent = `${state.pinnedIds.length}/2`;
+  const bar = document.getElementById("pinnedBar");
+  bar.hidden = state.pinnedIds.length === 0;
+  document.getElementById("btnLaunchCompare").disabled = state.pinnedIds.length < 2;
+  document.getElementById("pinnedChips").innerHTML = state.pinnedIds
+    .map((id) => {
+      const b = state.index.builds[id];
+      if (!b) return "";
+      return `<span class="pin-chip">
+        <span>${esc(b.ascendancy)} · ${esc(b.mainSkill)}</span>
+        <button type="button" data-unpin="${esc(id)}" aria-label="Remove pin">✕</button>
+      </span>`;
+    })
+    .join("");
+}
+
+function renderAll() {
+  renderTopBarAndControls();
+  const rows = getViewRows(false);
+  const metaRows = getViewRows(true);
+  renderFiltersAndProvenance();
+  renderHeroKpis(rows);
+  renderScatterChart(rows);
+  renderMetaBreakdown(metaRows);
+  renderBuildsList(rows);
+  updatePinnedUi();
+}
+
+// ---------------------------------------------------------------------------
+// 5-Axis Performance Radar SVG
+// ---------------------------------------------------------------------------
+
+function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
+  const axes = [
+    { key: "bossing", label: "Bossing" },
+    { key: "clear", label: "Map Clear" },
+    { key: "tank", label: "Tankiness" },
+    { key: "sustain", label: "Sustain" },
+    { key: "value", label: "Budget Value" },
+  ];
+  const width = 330;
+  const height = 240;
+  const cx = width / 2;
+  const cy = height / 2 + 8;
+  const rMax = 74;
+
+  const ptAt = (idx, pct) => {
+    const a = -Math.PI / 2 + (idx * Math.PI * 2) / axes.length;
+    const r = (Math.max(4, pct) / 100) * rMax;
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  };
+
+  const rings = [25, 50, 75, 100]
+    .map((lvl) => {
+      const pts = axes.map((_, i) => ptAt(i, lvl).join(",")).join(" ");
+      return `<polygon points="${pts}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="1" />`;
+    })
+    .join("");
+
+  const spokes = axes
+    .map((ax, i) => {
+      const [x, y] = ptAt(i, 100);
+      const [lx, ly] = ptAt(i, 120);
+      const anchor = Math.abs(lx - cx) < 10 ? "middle" : lx > cx ? "start" : "end";
+      return `
+        <line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+        <text x="${lx}" y="${ly}" fill="#b6c2d6" font-size="11" font-weight="700" text-anchor="${anchor}" dominant-baseline="middle">${ax.label}</text>
+      `;
+    })
+    .join("");
+
+  const polyFor = (rad, stroke, fill) => {
+    const pts = axes.map((ax, i) => ptAt(i, rad[ax.key] || 0).join(",")).join(" ");
+    const dots = axes
+      .map((ax, i) => {
+        const [x, y] = ptAt(i, rad[ax.key] || 0);
+        return `<circle cx="${x}" cy="${y}" r="3.5" fill="${stroke}" />`;
+      })
+      .join("");
+    return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="2" />${dots}`;
+  };
+
+  const polyA = polyFor(radarA, radarB ? "#f97316" : "#e5b962", radarB ? "rgba(249,115,22,0.20)" : "rgba(229,185,98,0.22)");
+  const polyB = radarB ? polyFor(radarB, "#38bdf8", "rgba(56,189,248,0.20)") : "";
+
+  const legend = radarB
+    ? `<div style="display:flex;justify-content:center;gap:14px;font-size:11.5px;margin-top:4px;">
+        <span style="color:#fb923c">● ${esc(labelA)}</span>
+        <span style="color:#38bdf8">● ${esc(labelB)}</span>
+      </div>`
+    : `<div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:2px;">
+        ${axes.map((ax) => `<span>${ax.label}: <strong class="mono text-gold">${Math.round(radarA[ax.key] || 0)}</strong></span>`).join("")}
+      </div>`;
+
+  return `<svg viewBox="0 0 ${width} ${height}" width="320" height="230" style="max-width:100%;height:auto;" role="img" aria-label="Performance radar chart">
+    ${rings}${spokes}${polyA}${polyB}
+  </svg>${legend}`;
+}
+
+// ---------------------------------------------------------------------------
+// Deep Build Inspector
+// ---------------------------------------------------------------------------
+
+function openModal(id) {
+  const el = document.getElementById(id);
+  el.classList.add("open");
+  el.setAttribute("aria-hidden", "false");
+}
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  el.classList.remove("open");
+  el.setAttribute("aria-hidden", "true");
+}
+
+async function openInspector(buildId) {
+  const b = state.index.builds[buildId];
+  if (!b) return;
+  state.activeBuildId = buildId;
+
+  const tMeta = state.manifest.tiers.find((t) => t.key === b.budgetTier);
+  const col = classColor(b.className);
+  document.getElementById("inspTitle").innerHTML =
+    `<span style="color:${col}">${esc(b.ascendancy)}</span> — ${esc(b.mainSkill)}`;
+  document.getElementById("inspSubtitle").textContent =
+    `${b.className} · Level ${b.charLevel} · ${tMeta ? tMeta.label : b.budgetTier} (~${b.divines} Div) · ${b.weaponType} · ${b.defenseProfile}`;
+
+  const badges = [
+    `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
+    b.oneButton ? `<span class="micro-tag ws">1-Button</span>` : "",
+    b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
+  ].filter(Boolean);
+  document.getElementById("inspBadges").innerHTML = badges.join("");
+
+  document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Pin to Compare";
+
+  // Radar
+  document.getElementById("inspRadarWrap").innerHTML = `<div style="text-align:center;width:100%">${buildRadarSvg(b.radar)}</div>`;
+
+  // PoB Flag & Combat Metrics
+  document.getElementById("inspPobFlag").textContent = b.pobVerified ? "Headless PoB2 Verified ✓" : "Archive Sim Verified";
+  const maxHitStr = b.physMaxHit !== null ? `${fmtCompact(b.physMaxHit)} / ${fmtCompact(b.eleMaxHit)} / ${fmtCompact(b.chaosMaxHit)}` : "Run PoB2 export";
+  const poolStr = b.life !== null ? `${fmtInt(b.life)} / ${fmtInt(b.es)}` : "—";
+  const resStr = b.fireRes !== null ? `${b.fireRes}/${b.coldRes}/${b.lightningRes}/${b.chaosRes}%` : "—";
+  const mitStr = b.evadePct !== null ? `${b.evadePct}% / ${b.deflectPct}% / ${b.blockPct}%` : `Deflect ${b.deflectPct}%`;
+
+  const statItems = [
+    ["Effective DPS", fmtCompact(b.dps), "text-green"],
+    ["Total EHP", fmtCompact(b.ehp), "text-cyan"],
+    ["Boss Kill / TTK", `${b.bossKillPct.toFixed(0)}% · ${b.bossTtk.toFixed(1)}s`, "text-gold"],
+    ["T15 Maps / hr", `${b.mapsPerHour.toFixed(1)} (${b.mapSurvivalPct.toFixed(0)}% surv)`, "text-cyan"],
+    ["Max Hit (P/E/C)", maxHitStr, ""],
+    ["Life / ES", poolStr, ""],
+    ["Res (F/C/L/Ch)", resStr, ""],
+    ["Ev / Defl / Blk", mitStr, ""],
+    ["Mana Uptime", `${b.manaPct.toFixed(0)}%`, "text-green"],
+    ["Crit / Speed", b.critChance !== null ? `${b.critChance}% (x${b.critMult}) · ${b.speed}/s` : "—", ""],
+    ["Regen (Life/Mana)", b.lifeRegen !== null ? `${b.lifeRegen}/s · ${b.manaRegen}/s` : "—", ""],
+    ["Move Spd / Spirit", b.moveSpeedPct !== null ? `+${b.moveSpeedPct}% · ${b.spiritUnreserved}/${b.spirit}` : `${b.divines} Div`, ""],
+  ];
+  document.getElementById("inspStatGrid").innerHTML = statItems
+    .map(([lbl, val, cls]) => `<div class="stat-cell"><div class="stat-lbl">${esc(lbl)}</div><div class="stat-val ${cls}">${esc(val)}</div></div>`)
+    .join("");
+
+  // Skill Gem Groups
+  document.getElementById("inspGemGroups").innerHTML = (b.skillGroups || [])
+    .map((grp) => {
+      const roleBadges = {
+        main: "Main DPS",
+        combo: "Combo Partner",
+        co_dps: "Co-DPS",
+        spirit: "Spirit Buff",
+        curse: "Curse",
+        mark: "Mark",
+        empower: "Empower / Buff",
+        trigger: "Trigger",
+        clear: "Set-2 Clear",
+      };
+      const chips = grp.gems
+        .map((g, gi) => (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, gi === 0))
+        .join("");
+      return `<div class="gem-group-row">
+        <div class="gem-group-hdr">
+          <span>${esc(grp.label)}</span>
+          <span>${esc(roleBadges[grp.role] || grp.role)}</span>
+        </div>
+        <div class="gem-chain">${chips}</div>
+      </div>`;
+    })
+    .join("");
+
+  // Keystones, Ascendancy Notables, Anoint, Uniques
+  const hlCards = [];
+  for (const nid of b.keystoneNodes || []) {
+    const nd = state.topo.nodes[String(nid)];
+    const res = resolveNodeForBuild(nd, b);
+    if (res) {
+      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
+        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Keystone</span></div>
+        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      </div>`);
+    }
+  }
+  for (const nid of b.ascNotableNodes || []) {
+    const nd = state.topo.nodes[String(nid)];
+    const res = resolveNodeForBuild(nd, b);
+    if (res) {
+      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
+        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Ascendancy Notable</span></div>
+        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      </div>`);
+    }
+  }
+  if (b.anoint) {
+    const and = b.anointNodeId ? state.topo.nodes[String(b.anointNodeId)] : null;
+    const res = and ? resolveNodeForBuild(and, b) : null;
+    hlCards.push(`<div class="hl-card ${b.anointNodeId ? "clickable" : ""}" ${b.anointNodeId ? `data-focus-node="${b.anointNodeId}"` : ""}>
+      <div class="hl-head"><span class="hl-name" style="color:var(--violet)">${esc(b.anoint)}</span><span class="hl-type">Amulet Anoint</span></div>
+      ${res ? `<ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    </div>`);
+  }
+  for (const ag of b.ascGrantedSkills || []) {
+    const gm = state.catalog.gems[ag.skill] || {};
+    hlCards.push(`<div class="hl-card clickable" data-focus-node="${ag.nodeId}" style="border-color:rgba(56,189,248,0.45)">
+      <div class="hl-head"><span class="hl-name" style="color:var(--cyan)">${esc(ag.skill)}</span><span class="hl-type">Ascendancy-Granted Skill</span></div>
+      ${gm.desc ? `<div style="font-size:11.5px;color:var(--text-soft)">${esc(gm.desc)}</div>` : ""}
+    </div>`);
+  }
+  for (const u of b.uniques || []) {
+    const um = state.catalog.uniques[u.name] || {};
+    const lines = [...(um.implicits || []), ...(um.explicits || [])];
+    const uTradeBtn = um.tradeSlug
+      ? `<a class="trade-btn unique-trade" href="${esc(buildTradeUrl(um.tradeSlug))}" data-trade-slug="${esc(um.tradeSlug)}" target="_blank" rel="noopener" title="Search ${esc(u.name)} on PoE2 Trade">Trade ↗</a>`
+      : "";
+    hlCards.push(`<div class="hl-card" style="border-color:rgba(249,115,22,0.42)">
+      <div class="hl-head">
+        <span class="hl-name" style="color:#fb923c">${esc(u.name)}</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="hl-type">${esc(u.slot)} · ${u.divines}d</span>
+          ${uTradeBtn}
+        </div>
+      </div>
+      ${um.base ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">${esc(um.base)}</div>` : ""}
+      ${lines.length ? `<ul class="hl-lines">${lines.slice(0, 6).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    </div>`);
+  }
+  document.getElementById("inspHighlights").innerHTML = hlCards.length ? hlCards.join("") : `<div class="hint-muted">Pure rare gear + core notables.</div>`;
+
+  // Passive Tree HUD & Canvas
+  document.getElementById("treeStatsHud").textContent =
+    `${(b.mainNodes || []).length} Main · ${(b.ascNodes || []).length} Asc` +
+    (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
+
+  openModal("inspectorModal");
+
+  if (!inspectorTree) {
+    inspectorTree = new PassiveTreeCanvas(document.getElementById("inspectorTreeCanvas"), state.topo, {
+      onHoverNode: (info, cx, cy) => renderTreeTooltip("treeNodeTooltip", info, cx, cy),
+    });
+  }
+  inspectorTree.showWsSplit = document.getElementById("chkShowWsSplit").checked;
+  inspectorTree.showLabels = document.getElementById("chkShowLabels").checked;
+  inspectorTree.searchQuery = document.getElementById("treeNodeSearch").value;
+  document.querySelectorAll("#treeCamMode .seg-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.cam === "fit"));
+  inspectorTree.setBuild(b, "fit");
+
+  // Load heavy export payload lazily
+  document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--muted)">Loading leveling roadmap, gear blueprint &amp; PoB2 code...</div>`;
+  try {
+    const exp = await loadBuildExport(b.id);
+    if (state.activeBuildId === b.id) renderInspectorBottom(b, exp);
+  } catch (err) {
+    document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--ember)">Failed to load export details: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderTreeTooltip(tooltipId, info, clientX, clientY) {
+  const tip = document.getElementById(tooltipId);
+  if (!info) {
+    tip.hidden = true;
+    return;
+  }
+  const { node, resolved, status } = info;
+  const typeLabel =
+    node.t === "k" ? "Keystone" : node.t === "n" ? (node.a ? "Ascendancy Notable" : "Notable") : node.t === "j" ? "Jewel Socket" : node.t === "c" ? "Class Start" : node.t === "a" ? "Ascendancy Start" : "Passive";
+  tip.innerHTML = `
+    <div class="tnt-title">${esc(resolved.name || typeLabel)}</div>
+    <div class="tnt-meta">${esc(typeLabel)} · ${esc(status)}</div>
+    ${resolved.stats && resolved.stats.length ? `<ul class="tnt-stats">${resolved.stats.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+  `;
+  const parentRect = tip.parentElement.getBoundingClientRect();
+  let left = clientX - parentRect.left + 16;
+  let top = clientY - parentRect.top + 16;
+  if (left + 290 > parentRect.width) left = Math.max(8, clientX - parentRect.left - 300);
+  if (top + 180 > parentRect.height) top = Math.max(8, parentRect.height - 190);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  tip.hidden = false;
+}
+
+function renderInspectorBottom(b, exp) {
+  const wrap = document.getElementById("inspBottomContent");
+  document.querySelectorAll("#inspBottomTabSwitcher .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.btab === state.activeBottomTab);
+  });
+
+  if (state.activeBottomTab === "leveling") {
+    const stages = exp.levelingStages || [];
+    const activeIdx = Math.min(Math.max(0, state.activeLevelingStageIdx || 0), Math.max(0, stages.length - 1));
+    state.activeLevelingStageIdx = activeIdx;
+    const activeStage = stages[activeIdx] || null;
+    const stageGear = (activeStage && activeStage.gearSlots) || [];
+    const isFinalStage = activeIdx === stages.length - 1;
+    const stageCapNote = activeStage
+      ? (isFinalStage ? `Full Endgame Gear + Uniques` : `Trade searches capped at Req Level ≤ ${activeStage.level}`)
+      : "";
+
+    wrap.innerHTML = `
+      <div style="overflow-x:auto">
+        <table class="leveling-table">
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>Lv</th>
+              <th>Milestone</th>
+              <th>Active Skill &amp; Supports</th>
+              <th>Spirit</th>
+              <th>Passives (0 Respecs)</th>
+              <th>Keystones</th>
+              <th>Stage Gear &amp; .build</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${stages
+              .map((s, idx) => {
+                const gCnt = (s.gearSlots || []).filter((x) => x.tradeSlug).length;
+                return `<tr class="${idx === activeIdx ? "stage-row-active" : ""}">
+                  <td class="mono"><strong>${s.stage}</strong></td>
+                  <td class="mono">Lv ${s.level}</td>
+                  <td><strong>${esc(s.label)}</strong></td>
+                  <td>
+                    <strong>${esc(s.skill)}</strong> <small class="mono text-gold">(Tier ${s.uncutTier})</small>
+                    ${s.pivotedFrom ? `<span class="pivot-pill">Pivot from ${esc(s.pivotedFrom)}</span>` : ""}
+                    <div style="color:var(--text-soft);font-size:11.5px;margin-top:2px">${(s.supports || []).map(esc).join(" + ") || "—"}</div>
+                  </td>
+                  <td style="font-size:11.5px;color:var(--cyan)">${(s.spiritGems || []).map(esc).join(", ") || "—"}</td>
+                  <td class="mono">${s.passiveCount} pts <small style="color:var(--green)">(+${s.newNodesCount})</small> · ${s.ascPoints} asc</td>
+                  <td style="font-size:11.5px;color:var(--gold-bright)">${(s.keystones || []).map(esc).join(", ") || "—"}</td>
+                  <td>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-sm ${idx === activeIdx ? "btn-gold" : ""}" data-select-stage="${idx}">Gear (${gCnt})</button>
+                      <button type="button" class="btn btn-sm" data-dl-stage="${idx}">.build</button>
+                    </div>
+                  </td>
+                </tr>`;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      ${
+        activeStage
+          ? `<div class="stage-gear-drawer" id="stageGearDrawer">
+              <div class="stage-gear-hdr">
+                <div class="stage-gear-title">
+                  <span>Stage ${activeStage.stage} Gear &amp; PoE2 Trade Links — ${esc(activeStage.label)}</span>
+                  <span class="stage-lvl-badge">${esc(stageCapNote)}</span>
+                </div>
+                <span style="font-size:11.5px;color:var(--muted)">League: <strong class="text-gold" data-trade-league-label>${esc(state.tradeLeague)}</strong> · Skill: <strong>${esc(activeStage.skill)}</strong></span>
+              </div>
+              <div class="stage-pills" role="tablist" aria-label="Leveling Stage Gear Selector">
+                ${stages
+                  .map(
+                    (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" data-select-stage="${idx}">
+                      Stage ${s.stage} <small>Lv ${s.level}</small>
+                    </button>`
+                  )
+                  .join("")}
+              </div>
+              ${
+                stageGear.length
+                  ? `<div class="gear-grid">${stageGear.map(gearCardHtml).join("")}</div>`
+                  : `<div style="color:var(--muted);font-size:12px">No gear slots exported for this stage.</div>`
+              }
+            </div>`
+          : ""
+      }`;
+  } else if (state.activeBottomTab === "gear") {
+    const slots = (exp.gearSlots || []).filter((it) => it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap");
+    wrap.innerHTML = `
+      <div class="trade-banner">
+        <span>Click any item's <strong>PoE2 Trade ↗</strong> button to open a pre-filtered official Path of Exile 2 Trade search in <strong data-trade-league-label>${esc(state.tradeLeague)}</strong>.</span>
+        <span style="font-size:11px;color:var(--muted)">Thresholds are relaxed (~60–68%) &amp; use pseudo totals so real buyable upgrades appear.</span>
+      </div>
+      <div class="gear-grid">
+        ${slots.map(gearCardHtml).join("")}
+      </div>`;
+  } else {
+    const code = exp.pobCode || "";
+    wrap.innerHTML = code
+      ? `<textarea class="pob-code-area" readonly onclick="this.select()">${esc(code)}</textarea>
+         <div style="display:flex;gap:8px;margin-top:8px;">
+           <button type="button" class="btn btn-sm btn-cyan" id="btnRawCopyPob">Copy PoB2 Share Code</button>
+           <button type="button" class="btn btn-sm" id="btnRawNinja">Copy &amp; Open poe.ninja/poe2/pob ↗</button>
+         </div>`
+      : `<div style="padding:12px;color:var(--muted)">PoB2 share code not yet enriched for this build. Run <code>poe2-engine export-site</code> (without <code>--no-pob</code>) to populate full PoB2 share codes.</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Side-by-Side Build Comparator
+// ---------------------------------------------------------------------------
+
+function togglePin(buildId) {
+  const idx = state.pinnedIds.indexOf(buildId);
+  if (idx >= 0) {
+    state.pinnedIds.splice(idx, 1);
+  } else {
+    if (state.pinnedIds.length >= 2) state.pinnedIds.shift();
+    state.pinnedIds.push(buildId);
+    const b = state.index.builds[buildId];
+    if (b) showToast(`Pinned ${b.ascendancy} ${b.mainSkill} (${state.pinnedIds.length}/2)`);
+  }
+  updatePinnedUi();
+  renderBuildsList(getViewRows(false));
+  if (state.activeBuildId === buildId) {
+    document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(buildId) ? "Pinned ✓" : "Pin to Compare";
+  }
+}
+
+function openComparator() {
+  // Auto-seed from top 2 builds in view if user opens comparator with < 2 pins
+  const rows = getViewRows(false);
+  if (state.pinnedIds.length === 0 && rows.length >= 2) {
+    state.pinnedIds = [rows[0].id, rows[1].id];
+  } else if (state.pinnedIds.length === 1 && rows.length >= 2) {
+    const other = rows.find((r) => r.id !== state.pinnedIds[0]);
+    if (other) state.pinnedIds.push(other.id);
+  }
+  updatePinnedUi();
+  if (state.pinnedIds.length < 2) {
+    showToast("Pin 2 builds to compare side-by-side!");
+    return;
+  }
+
+  const bA = state.index.builds[state.pinnedIds[0]];
+  const bB = state.index.builds[state.pinnedIds[1]];
+  if (!bA || !bB) return;
+
+  const setA = new Set([...(bA.mainNodes || []), ...(bA.ascNodes || []), ...(bA.ws1Nodes || []), ...(bA.ws2Nodes || [])]);
+  const setB = new Set([...(bB.mainNodes || []), ...(bB.ascNodes || []), ...(bB.ws1Nodes || []), ...(bB.ws2Nodes || [])]);
+  let sharedCnt = 0;
+  for (const n of setA) if (setB.has(n)) sharedCnt++;
+  const onlyA = setA.size - sharedCnt;
+  const onlyB = setB.size - sharedCnt;
+  const unionCnt = sharedCnt + onlyA + onlyB;
+  const jaccard = unionCnt > 0 ? Math.round((sharedCnt / unionCnt) * 100) : 0;
+
+  const metrics = [
+    ["Fitness Score", bA.fitness, bB.fitness, (v) => v.toFixed(1), true],
+    ["Effective DPS", bA.dps, bB.dps, fmtCompact, true],
+    ["Total EHP", bA.ehp, bB.ehp, fmtCompact, true],
+    ["Boss Kill Rate", bA.bossKillPct, bB.bossKillPct, (v) => `${v.toFixed(0)}%`, true],
+    ["Pinnacle TTK", bA.bossTtk, bB.bossTtk, (v) => `${v.toFixed(1)}s`, false],
+    ["T15 Maps / hr", bA.mapsPerHour, bB.mapsPerHour, (v) => `${v.toFixed(1)}`, true],
+    ["Mana Uptime", bA.manaPct, bB.manaPct, (v) => `${v.toFixed(0)}%`, true],
+    ["Deflect Chance", bA.deflectPct, bB.deflectPct, (v) => `${v.toFixed(0)}%`, true],
+    ["Phys Max Hit", bA.physMaxHit, bB.physMaxHit, fmtCompact, true],
+    ["Ele Max Hit", bA.eleMaxHit, bB.eleMaxHit, fmtCompact, true],
+    ["Divine Cost", bA.divines, bB.divines, (v) => `${v}d`, false],
+  ];
+
+  const rowsHtml = metrics
+    .map(([lbl, va, vb, fmt, highWin]) => {
+      const hasBoth = va !== null && vb !== null && va !== undefined && vb !== undefined;
+      const aWin = hasBoth && (highWin ? va > vb : va < vb);
+      const bWin = hasBoth && (highWin ? vb > va : vb < va);
+      return `<tr>
+        <td>${esc(lbl)}</td>
+        <td class="num ${aWin ? "cmp-win" : ""}">${va !== null && va !== undefined ? fmt(va) : "—"}</td>
+        <td class="num ${bWin ? "cmp-win" : ""}">${vb !== null && vb !== undefined ? fmt(vb) : "—"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const allViewBuilds = rows.length >= 2 ? rows : Object.values(state.index.builds).slice(0, 40);
+  const buildOptions = (selectedId) =>
+    allViewBuilds
+      .map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? "selected" : ""}>${esc(item.ascendancy)} — ${esc(item.mainSkill)} (${esc(item.budgetTier)}, ${fmtCompact(item.dps)} DPS)</option>`)
+      .join("");
+
+  const renderSlotSkills = (b) =>
+    (b.skillGroups || [])
+      .slice(0, 4)
+      .map((grp) => `<div style="margin-bottom:5px"><small style="color:var(--muted)">${esc(grp.label)}:</small> ${grp.gems.map((g, gi) => gemChipHtml(g, gi === 0)).join(" ")}</div>`)
+      .join("");
+
+  const body = document.getElementById("compareBody");
+  body.innerHTML = `
+    <div class="cmp-header-cards">
+      <div class="cmp-build-banner a">
+        <div class="sub-hdr" style="color:#fb923c">Build A (Ember Orange) · ${esc(bA.budgetTier)}</div>
+        <select class="cmp-select" data-cmp-slot="0" aria-label="Select Build A">${buildOptions(bA.id)}</select>
+        <div style="font-size:12px;color:var(--text-soft);margin-top:6px">Keystones: ${(bA.keystones || []).join(", ") || "None"} · Uniques: ${(bA.uniques || []).map((u) => u.name).join(", ") || "Rares"}</div>
+      </div>
+      <div class="cmp-build-banner b">
+        <div class="sub-hdr" style="color:#38bdf8">Build B (Arcane Cyan) · ${esc(bB.budgetTier)}</div>
+        <select class="cmp-select" data-cmp-slot="1" aria-label="Select Build B">${buildOptions(bB.id)}</select>
+        <div style="font-size:12px;color:var(--text-soft);margin-top:6px">Keystones: ${(bB.keystones || []).join(", ") || "None"} · Uniques: ${(bB.uniques || []).map((u) => u.name).join(", ") || "Rares"}</div>
+      </div>
+    </div>
+
+    <div class="cmp-grid">
+      <div class="sub-panel">
+        <div class="sub-hdr">Overlaid Performance &amp; Stat Delta</div>
+        <div style="text-align:center;margin-bottom:10px;">
+          ${buildRadarSvg(bA.radar, bB.radar, `${bA.ascendancy} ${bA.mainSkill}`, `${bB.ascendancy} ${bB.mainSkill}`)}
+        </div>
+        <table class="cmp-table">
+          <thead><tr><th>Metric</th><th class="num">Build A</th><th class="num">Build B</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+
+      <div class="tree-card">
+        <div class="sub-hdr">
+          <span>Overlaid Passive Constellation Diff</span>
+          <span class="mono" style="color:var(--text-soft);text-transform:none">${sharedCnt} shared (${jaccard}%) · ${onlyA} only A · ${onlyB} only B</span>
+        </div>
+        <div class="tree-canvas-wrap">
+          <canvas id="compareTreeCanvas"></canvas>
+          <div class="tree-node-tooltip" id="cmpNodeTooltip" hidden></div>
+        </div>
+        <div class="tree-legend">
+          <span><i class="dot-lg" style="background:#fef08a"></i> Shared Path (${sharedCnt})</span>
+          <span><i class="dot-lg" style="background:#f97316"></i> Only Build A (${onlyA})</span>
+          <span><i class="dot-lg" style="background:#38bdf8"></i> Only Build B (${onlyB})</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="cmp-header-cards">
+      <div class="sub-panel">
+        <div class="sub-hdr" style="color:#fb923c">${esc(bA.ascendancy)} — Skill Links &amp; Ascendancy</div>
+        ${renderSlotSkills(bA)}
+        <div style="font-size:11.5px;color:var(--gold-bright);margin-top:6px">Anoint: ${esc(bA.anoint || "None")}</div>
+      </div>
+      <div class="sub-panel">
+        <div class="sub-hdr" style="color:#38bdf8">${esc(bB.ascendancy)} — Skill Links &amp; Ascendancy</div>
+        ${renderSlotSkills(bB)}
+        <div style="font-size:11.5px;color:var(--gold-bright);margin-top:6px">Anoint: ${esc(bB.anoint || "None")}</div>
+      </div>
+    </div>
+  `;
+
+  openModal("compareModal");
+  if (compareTree) compareTree.destroy();
+  compareTree = new PassiveTreeCanvas(document.getElementById("compareTreeCanvas"), state.topo, {
+    onHoverNode: (info, cx, cy) => renderTreeTooltip("cmpNodeTooltip", info, cx, cy),
+  });
+  compareTree.setComparison(bA, bB);
+}
+
+// ---------------------------------------------------------------------------
+// Find My Build 3-Click Matcher
+// ---------------------------------------------------------------------------
+
+function scoreMatcherCandidates() {
+  const { style, tier, flavor } = state.matcher;
+  const is1b = style === "one_button";
+  const ps = is1b ? "balanced" : style;
+  const viewKey = `${tier}__${ps}__${is1b ? "1b" : "all"}`;
+  const view = state.index.views[viewKey] || getCurrentViewMeta();
+  if (!view) return [];
+
+  let pool = view.entries
+    .map((e) => {
+      const b = state.index.builds[e.id];
+      return b ? { ...b, viewScore: e.viewScore } : null;
+    })
+    .filter(Boolean);
+
+  if (flavor !== "any") {
+    const classNames = new Set((state.topo.classes || []).map((c) => c.name));
+    if (classNames.has(flavor)) {
+      const sub = pool.filter((b) => b.className === flavor);
+      if (sub.length) pool = sub;
+    } else {
+      const sub = pool.filter((b) => {
+        const g = state.catalog.gems[b.mainSkill] || {};
+        const tags = new Set(g.tags || []);
+        if (flavor === "ranged") return ["Bow", "Crossbow"].includes(b.weaponType) || (tags.has("projectile") && tags.has("attack"));
+        if (flavor === "melee") return ["Spear", "Quarterstaff", "Mace", "Talisman"].includes(b.weaponType) || tags.has("melee");
+        if (flavor === "spell") return tags.has("spell") || tags.has("trigger");
+        if (flavor === "minion") return tags.has("minion") || tags.has("totem");
+        if (flavor === "dot") return ["chaos_dot", "poison", "bleed", "ignite"].includes(b.offenseProfile) || tags.has("chaos");
+        return true;
+      });
+      if (sub.length) pool = sub;
+    }
+  }
+
+  // Unique main skills for top 3 diversity
+  const picks = [];
+  const usedSkills = new Set();
+  for (const b of pool.sort((a, c) => c.viewScore - a.viewScore)) {
+    if (usedSkills.has(b.mainSkill)) continue;
+    usedSkills.add(b.mainSkill);
+    picks.push(b);
+    if (picks.length >= 3) break;
+  }
+  return picks;
+}
+
+function renderMatcherModal() {
+  const m = state.matcher;
+  const styles = [
+    ["softcore", "Zoom & Boss-Delete", "65% DPS · Speed & high Maps/hr"],
+    ["balanced", "Balanced All-Rounder", "Boss + Map + Solid Max Hit"],
+    ["hardcore", "Zero-Death Tank", "Strict HC Max-Hit & survival"],
+    ["one_button", "Chill 1-Button / Lazy", "Zero manual curse/combo spam"],
+  ];
+  const tiers = [
+    ["ssf", "SSF", "0 Div · Craftable Rares"],
+    ["super_budget", "Super Budget", "0.5 Div Starter"],
+    ["league_start", "League Start", "2 Div Day 1–2"],
+    ["mid_game", "Midgame", "25 Div Atlas Push"],
+    ["endgame", "Endgame", "150 Div Pinnacle"],
+  ];
+  const flavors = [
+    ["any", "Any Archetype", "Top verified meta overall"],
+    ["ranged", "Bow / Crossbow", "Projectiles & high clear"],
+    ["melee", "Spear / Staff / Mace", "Melee, slam & shapeshift"],
+    ["spell", "Spell / Trigger", "Arcane, Comet & Cast on Crit"],
+    ["minion", "Minion / Totem", "Army & totem commanders"],
+    ["dot", "Chaos / DoT / Ailment", "Essence Drain, Poison, Bleed"],
+  ];
+
+  const picks = scoreMatcherCandidates();
+
+  document.getElementById("matcherBody").innerHTML = `
+    <div class="matcher-step">
+      <h3>1. Choose Your Playstyle</h3>
+      <div class="matcher-opts">
+        ${styles.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.style === k ? "active" : ""}" data-m-style="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+      </div>
+    </div>
+    <div class="matcher-step">
+      <h3>2. Choose Your Budget</h3>
+      <div class="matcher-opts">
+        ${tiers.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.tier === k ? "active" : ""}" data-m-tier="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+      </div>
+    </div>
+    <div class="matcher-step">
+      <h3>3. Pick a Combat Fantasy</h3>
+      <div class="matcher-opts cols-3">
+        ${flavors.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.flavor === k ? "active" : ""}" data-m-flavor="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+      </div>
+    </div>
+
+    <div class="sub-hdr" style="margin-top:6px">
+      <span>Your Top 3 Matched Builds</span>
+      ${picks.length >= 2 ? `<button type="button" class="btn btn-sm btn-compare" id="btnMatcherCmp">Compare #1 vs #2</button>` : ""}
+    </div>
+    <div class="matcher-results">
+      ${picks
+        .map((b, i) => {
+          const reasons = [
+            `${fmtCompact(b.dps)} DPS · ${b.bossKillPct.toFixed(0)}% Arbiter kill (${b.bossTtk.toFixed(1)}s)`,
+            `${fmtCompact(b.ehp)} EHP · ${b.mapsPerHour.toFixed(1)} T15 maps/hr`,
+            `~${b.divines} Div budget · ${b.manaPct.toFixed(0)}% mana sustain`,
+          ];
+          return `<div class="match-card">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span class="rank-badge">#${i + 1} Match</span>
+              <span class="mono text-gold">${b.viewScore.toFixed(1)} pts</span>
+            </div>
+            <strong style="font-size:16px">${esc(b.ascendancy)} — ${esc(b.mainSkill)}</strong>
+            <div style="font-size:12px;color:${classColor(b.className)}">${esc(b.className)} · ${esc(b.weaponType)}</div>
+            <ul class="match-reasons">${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+            <button type="button" class="btn btn-sm btn-gold" data-open-build="${esc(b.id)}">Inspect Build →</button>
+          </div>`;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Event Wiring & Actions
+// ---------------------------------------------------------------------------
+
+async function handleCopyPob(buildId) {
+  try {
+    const exp = await loadBuildExport(buildId);
+    if (!exp.pobCode) {
+      showToast("PoB2 code unavailable in --no-pob mode. Re-run `poe2-engine export-site`.");
+      return;
+    }
+    await copyText(exp.pobCode);
+    showToast("Copied PoB2 share code to clipboard!");
+  } catch (err) {
+    showToast(`Failed to copy PoB2 code: ${err.message}`);
+  }
+}
+
+async function handleOpenNinja(buildId) {
+  try {
+    const exp = await loadBuildExport(buildId);
+    if (exp.pobCode) {
+      await copyText(exp.pobCode);
+      showToast("PoB2 code copied! Paste into poe.ninja/poe2/pob.");
+    }
+    window.open("https://poe.ninja/poe2/pob", "_blank", "noopener,noreferrer");
+  } catch {
+    window.open("https://poe.ninja/poe2/pob", "_blank", "noopener,noreferrer");
+  }
+}
+
+async function handleDownloadStage(buildId, stageIdx = null) {
+  const b = state.index.builds[buildId];
+  if (!b) return;
+  const exp = await loadBuildExport(buildId);
+  const stages = exp.levelingStages || [];
+  const idx = stageIdx === null ? Math.max(0, stages.length - 1) : stageIdx;
+  const jsonObj = buildStagePoe2Json(b, exp, idx);
+  if (!jsonObj) return;
+  const stg = stages[idx];
+  const ver = (state.manifest.treeVersion || "0_5").replace("_", ".");
+  const fname = `${b.ascendancy} ${b.mainSkill} - 0${stg.stage} ${stg.label.replace(/[\\/:*?"<>|]/g, "-")} Lv${stg.level} [${ver}].build`;
+  downloadBlob(new Blob([JSON.stringify(jsonObj, null, 2)], { type: "application/json" }), fname);
+  showToast(`Downloaded ${fname}`);
+}
+
+async function handleDownloadAllZip(buildId) {
+  const b = state.index.builds[buildId];
+  if (!b) return;
+  const exp = await loadBuildExport(buildId);
+  const stages = exp.levelingStages || [];
+  const ver = (state.manifest.treeVersion || "0_5").replace("_", ".");
+  const files = stages
+    .map((stg, i) => {
+      const obj = buildStagePoe2Json(b, exp, i);
+      if (!obj) return null;
+      return {
+        name: `${b.ascendancy} ${b.mainSkill} - 0${stg.stage} ${stg.label.replace(/[\\/:*?"<>|]/g, "-")} Lv${stg.level} [${ver}].build`,
+        content: JSON.stringify(obj, null, 2),
+      };
+    })
+    .filter(Boolean);
+  if (!files.length) return;
+  const zipBlob = createStoreZip(files);
+  const safeSlug = `${b.ascendancy}_${b.mainSkill}_leveling_pack`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+  downloadBlob(zipBlob, `${safeSlug}.zip`);
+  showToast(`Downloaded 6-stage .build pack (${safeSlug}.zip)`);
+}
+
+function bindEvents() {
+  // Tier, Playstyle, Dedupe
+  document.getElementById("tierSwitcher").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tier]");
+    if (!btn) return;
+    state.tier = btn.dataset.tier;
+    renderAll();
+  });
+
+  document.getElementById("playstyleSwitcher").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ps]");
+    if (!btn) return;
+    state.playstyle = btn.dataset.ps;
+    renderAll();
+  });
+
+  document.getElementById("btnOneButtonToggle").addEventListener("click", () => {
+    state.oneButton = !state.oneButton;
+    renderAll();
+  });
+
+  document.getElementById("dedupeSwitcher").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-dedupe]");
+    if (!btn) return;
+    state.dedupe = btn.dataset.dedupe;
+    renderAll();
+  });
+
+  // Filters
+  document.getElementById("classFilterPills").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cls]");
+    if (!btn) return;
+    state.classFilter = state.classFilter === btn.dataset.cls ? "" : btn.dataset.cls;
+    state.ascFilter = "";
+    renderAll();
+  });
+
+  document.getElementById("ascFilterSelect").addEventListener("change", (e) => {
+    state.ascFilter = e.target.value;
+    renderAll();
+  });
+
+  document.getElementById("searchInput").addEventListener("input", (e) => {
+    state.search = e.target.value;
+    renderAll();
+  });
+
+  document.getElementById("sortSelect").addEventListener("change", (e) => {
+    state.sortBy = e.target.value;
+    renderAll();
+  });
+
+  document.getElementById("btnViewCards").addEventListener("click", () => {
+    state.viewMode = "cards";
+    document.getElementById("btnViewCards").classList.add("active");
+    document.getElementById("btnViewTable").classList.remove("active");
+    renderBuildsList(getViewRows(false));
+  });
+
+  document.getElementById("btnViewTable").addEventListener("click", () => {
+    state.viewMode = "table";
+    document.getElementById("btnViewTable").classList.add("active");
+    document.getElementById("btnViewCards").classList.remove("active");
+    renderBuildsList(getViewRows(false));
+  });
+
+  document.getElementById("btnResetFilters").addEventListener("click", () => {
+    state.classFilter = "";
+    state.ascFilter = "";
+    state.search = "";
+    document.getElementById("searchInput").value = "";
+    renderAll();
+  });
+
+  // Meta breakdown clicks
+  document.getElementById("classMetaBars").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-meta-cls]");
+    if (!row) return;
+    state.classFilter = state.classFilter === row.dataset.metaCls ? "" : row.dataset.metaCls;
+    state.ascFilter = "";
+    renderAll();
+  });
+
+  document.getElementById("ascMetaChips").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-meta-asc]");
+    if (!btn) return;
+    state.ascFilter = state.ascFilter === btn.dataset.metaAsc ? "" : btn.dataset.metaAsc;
+    renderAll();
+  });
+
+  // Scatter interactions
+  document.getElementById("scatterAxisSwitcher").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-axis]");
+    if (!btn) return;
+    state.scatterAxis = btn.dataset.axis;
+    document.querySelectorAll("#scatterAxisSwitcher .seg-btn").forEach((x) => x.classList.toggle("active", x === btn));
+    renderScatterChart(getViewRows(false));
+  });
+
+  document.getElementById("scatterLegend").addEventListener("mouseover", (e) => {
+    const item = e.target.closest("[data-leg-cls]");
+    const next = item ? item.dataset.legCls : "";
+    if (next !== state.hoverClass) {
+      state.hoverClass = next;
+      renderScatterChart(getViewRows(false));
+    }
+  });
+  document.getElementById("scatterLegend").addEventListener("mouseleave", () => {
+    if (state.hoverClass) {
+      state.hoverClass = "";
+      renderScatterChart(getViewRows(false));
+    }
+  });
+
+  const scatterCanvas = document.getElementById("scatterCanvas");
+  const scatterTip = document.getElementById("scatterTooltip");
+  scatterCanvas.addEventListener("mousemove", (e) => {
+    const rect = scatterCanvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    let best = null;
+    let bestD = Infinity;
+    for (const p of state.scatterPoints) {
+      const d = Math.hypot(px - p.x, py - p.y);
+      if (d <= p.r + 7 && d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    const nextId = best ? best.build.id : null;
+    if (nextId !== state.scatterHoverId) {
+      state.scatterHoverId = nextId;
+      renderScatterChart(getViewRows(false));
+    }
+    if (best) {
+      const b = best.build;
+      scatterTip.innerHTML = `
+        <div class="stt-head">#${b.viewRank} ${esc(b.ascendancy)} — ${esc(b.mainSkill)}</div>
+        <div style="color:${classColor(b.className)};font-size:11px;font-weight:600">${esc(b.className)} · Score ${b.viewScore.toFixed(1)}</div>
+        <div class="stt-grid">
+          <span>Effective DPS</span><strong class="text-green">${fmtCompact(b.dps)}</strong>
+          <span>Total EHP</span><strong class="text-cyan">${fmtCompact(b.ehp)}</strong>
+          <span>Boss Kill / TTK</span><strong class="text-gold">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</strong>
+          <span>T15 Maps/hr</span><strong>${b.mapsPerHour.toFixed(1)}</strong>
+          <span>Budget</span><strong>~${b.divines}d</strong>
+        </div>
+        <div style="margin-top:6px;font-size:10.5px;color:var(--muted)">Click to inspect · Shift+Click to pin</div>
+      `;
+      let left = px + 14;
+      let top = py + 14;
+      if (left + 260 > rect.width) left = Math.max(8, px - 265);
+      if (top + 165 > rect.height) top = Math.max(8, rect.height - 170);
+      scatterTip.style.left = `${left}px`;
+      scatterTip.style.top = `${top}px`;
+      scatterTip.hidden = false;
+      scatterCanvas.style.cursor = "pointer";
+    } else {
+      scatterTip.hidden = true;
+      scatterCanvas.style.cursor = "crosshair";
+    }
+  });
+  scatterCanvas.addEventListener("mouseleave", () => {
+    scatterTip.hidden = true;
+    if (state.scatterHoverId) {
+      state.scatterHoverId = null;
+      renderScatterChart(getViewRows(false));
+    }
+  });
+  scatterCanvas.addEventListener("click", (e) => {
+    if (!state.scatterHoverId) return;
+    if (e.shiftKey) togglePin(state.scatterHoverId);
+    else openInspector(state.scatterHoverId);
+  });
+
+  // Build card / table / matcher clicks (event delegation)
+  document.addEventListener("click", (e) => {
+    const pinBtn = e.target.closest("[data-pin-build]");
+    if (pinBtn) {
+      e.stopPropagation();
+      togglePin(pinBtn.dataset.pinBuild);
+      return;
+    }
+    const copyBtn = e.target.closest("[data-copy-pob]");
+    if (copyBtn) {
+      e.stopPropagation();
+      handleCopyPob(copyBtn.dataset.copyPob);
+      return;
+    }
+    const unpinBtn = e.target.closest("[data-unpin]");
+    if (unpinBtn) {
+      togglePin(unpinBtn.dataset.unpin);
+      return;
+    }
+    const openEl = e.target.closest("[data-open-build]");
+    if (openEl) {
+      closeModal("matcherModal");
+      openInspector(openEl.dataset.openBuild);
+      return;
+    }
+    const closeBtn = e.target.closest("[data-close-modal]");
+    if (closeBtn) {
+      closeModal(closeBtn.dataset.closeModal);
+      return;
+    }
+    if (e.target.classList.contains("modal-backdrop")) {
+      closeModal(e.target.id);
+    }
+  });
+
+  // Inspector controls
+  document.getElementById("btnInspPin").addEventListener("click", () => {
+    if (state.activeBuildId) togglePin(state.activeBuildId);
+  });
+  document.getElementById("btnInspCopyPob").addEventListener("click", () => {
+    if (state.activeBuildId) handleCopyPob(state.activeBuildId);
+  });
+  document.getElementById("btnInspNinja").addEventListener("click", () => {
+    if (state.activeBuildId) handleOpenNinja(state.activeBuildId);
+  });
+  document.getElementById("btnInspDownloadBuild").addEventListener("click", () => {
+    if (state.activeBuildId) handleDownloadStage(state.activeBuildId, null);
+  });
+  document.getElementById("btnDownloadAllStagesZip").addEventListener("click", () => {
+    if (state.activeBuildId) handleDownloadAllZip(state.activeBuildId);
+  });
+
+  document.getElementById("treeCamMode").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cam]");
+    if (!btn || !inspectorTree) return;
+    document.querySelectorAll("#treeCamMode .seg-btn").forEach((x) => x.classList.toggle("active", x === btn));
+    inspectorTree.setCameraMode(btn.dataset.cam);
+  });
+  document.getElementById("chkShowWsSplit").addEventListener("change", (e) => {
+    if (inspectorTree) {
+      inspectorTree.showWsSplit = e.target.checked;
+      inspectorTree.requestDraw();
+    }
+  });
+  document.getElementById("chkShowLabels").addEventListener("change", (e) => {
+    if (inspectorTree) {
+      inspectorTree.showLabels = e.target.checked;
+      inspectorTree.requestDraw();
+    }
+  });
+  document.getElementById("treeNodeSearch").addEventListener("input", (e) => {
+    if (inspectorTree) {
+      inspectorTree.searchQuery = e.target.value;
+      inspectorTree.requestDraw();
+    }
+  });
+  document.getElementById("btnTreeZoomIn").addEventListener("click", () => inspectorTree && inspectorTree.zoomCenter(1.25));
+  document.getElementById("btnTreeZoomOut").addEventListener("click", () => inspectorTree && inspectorTree.zoomCenter(0.8));
+  document.getElementById("btnTreeReset").addEventListener("click", () => inspectorTree && inspectorTree.setCameraMode(inspectorTree.mode));
+
+  document.getElementById("inspHighlights").addEventListener("click", (e) => {
+    const card = e.target.closest("[data-focus-node]");
+    if (!card || !inspectorTree) return;
+    inspectorTree.focusNode(Number(card.dataset.focusNode));
+  });
+
+  document.getElementById("inspBottomTabSwitcher").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-btab]");
+    if (!btn || !state.activeBuildId) return;
+    state.activeBottomTab = btn.dataset.btab;
+    const exp = await loadBuildExport(state.activeBuildId);
+    renderInspectorBottom(state.index.builds[state.activeBuildId], exp);
+  });
+
+  document.getElementById("inspBottomContent").addEventListener("click", async (e) => {
+    const stgBtn = e.target.closest("[data-select-stage]");
+    if (stgBtn && state.activeBuildId) {
+      state.activeLevelingStageIdx = Number(stgBtn.dataset.selectStage);
+      const exp = await loadBuildExport(state.activeBuildId);
+      renderInspectorBottom(state.index.builds[state.activeBuildId], exp);
+      return;
+    }
+    const dlBtn = e.target.closest("[data-dl-stage]");
+    if (dlBtn && state.activeBuildId) {
+      handleDownloadStage(state.activeBuildId, Number(dlBtn.dataset.dlStage));
+    } else if (e.target.id === "btnRawCopyPob" && state.activeBuildId) {
+      handleCopyPob(state.activeBuildId);
+    } else if (e.target.id === "btnRawNinja" && state.activeBuildId) {
+      handleOpenNinja(state.activeBuildId);
+    }
+  });
+
+  const tradeSel = document.getElementById("tradeLeagueSelect");
+  const tradeCustom = document.getElementById("tradeLeagueCustom");
+  if (tradeSel && tradeCustom) {
+    tradeSel.addEventListener("change", () => {
+      if (tradeSel.value === "__custom__") {
+        tradeCustom.hidden = false;
+        tradeCustom.focus();
+      } else {
+        tradeCustom.hidden = true;
+        setTradeLeague(tradeSel.value);
+        showToast(`PoE2 Trade league set to ${state.tradeLeague}`);
+      }
+    });
+    tradeCustom.addEventListener("input", () => {
+      if (tradeCustom.value.trim()) setTradeLeague(tradeCustom.value.trim());
+    });
+  }
+
+  // Rich Gem Hover Tooltip
+  const richTip = document.getElementById("richTooltip");
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target.closest("[data-gem-tip]");
+    if (!el) return;
+    const gname = el.dataset.gemTip;
+    const g = state.catalog.gems[gname];
+    if (!g) return;
+    richTip.innerHTML = `
+      <div class="rt-title">${esc(gname)}</div>
+      <div class="rt-sub">${esc(g.type)} · Tier ${g.tier}${g.spirit ? ` · ${g.spirit} Spirit` : ""}${g.castTime ? ` · ${g.castTime}s Cast` : ""}</div>
+      <div class="rt-body">${esc(g.desc || (g.tags || []).join(", "))}</div>
+    `;
+    const rect = el.getBoundingClientRect();
+    richTip.style.left = `${Math.min(window.innerWidth - 350, Math.max(8, rect.left))}px`;
+    const topPos = rect.top > 120 ? rect.top - 106 : rect.bottom + 8;
+    richTip.style.top = `${Math.max(8, Math.min(window.innerHeight - 120, topPos))}px`;
+    richTip.hidden = false;
+  });
+  document.addEventListener("mouseout", (e) => {
+    if (e.target.closest("[data-gem-tip]")) richTip.hidden = true;
+  });
+
+  // Comparator & Matcher & Methodology Modals
+  document.getElementById("compareBody").addEventListener("change", (e) => {
+    const sel = e.target.closest("[data-cmp-slot]");
+    if (!sel) return;
+    const slotIdx = Number(sel.dataset.cmpSlot);
+    state.pinnedIds[slotIdx] = sel.value;
+    openComparator();
+  });
+  document.getElementById("btnOpenCompare").addEventListener("click", openComparator);
+  document.getElementById("btnLaunchCompare").addEventListener("click", openComparator);
+  document.getElementById("btnCompareSwap").addEventListener("click", () => {
+    if (state.pinnedIds.length === 2) {
+      state.pinnedIds.reverse();
+      openComparator();
+    }
+  });
+  document.getElementById("btnCompareClear").addEventListener("click", () => {
+    state.pinnedIds = [];
+    updatePinnedUi();
+    renderBuildsList(getViewRows(false));
+    closeModal("compareModal");
+  });
+
+  document.getElementById("btnOpenMatcher").addEventListener("click", () => {
+    renderMatcherModal();
+    openModal("matcherModal");
+  });
+  document.getElementById("matcherBody").addEventListener("click", (e) => {
+    const st = e.target.closest("[data-m-style]");
+    const tr = e.target.closest("[data-m-tier]");
+    const fl = e.target.closest("[data-m-flavor]");
+    if (st) state.matcher.style = st.dataset.mStyle;
+    else if (tr) state.matcher.tier = tr.dataset.mTier;
+    else if (fl) state.matcher.flavor = fl.dataset.mFlavor;
+    else if (e.target.id === "btnMatcherCmp") {
+      const picks = scoreMatcherCandidates();
+      if (picks.length >= 2) {
+        state.pinnedIds = [picks[0].id, picks[1].id];
+        closeModal("matcherModal");
+        openComparator();
+      }
+      return;
+    } else return;
+    renderMatcherModal();
+  });
+
+  document.getElementById("btnMethodology").addEventListener("click", () => openModal("methodModal"));
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      ["inspectorModal", "compareModal", "matcherModal", "methodModal"].forEach(closeModal);
+    }
+  });
+  window.addEventListener("resize", () => renderScatterChart(getViewRows(false)));
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function boot() {
+  try {
+    const manifest = await fetch("./data/manifest.json").then((r) => r.json());
+    const [topo, catalog, index] = await Promise.all([
+      fetch(`./data/${manifest.treeFile}`).then((r) => r.json()),
+      fetch("./data/catalog.json").then((r) => r.json()),
+      fetch("./data/builds_index.json").then((r) => r.json()),
+    ]);
+    state.manifest = manifest;
+    state.topo = topo;
+    state.catalog = catalog;
+    state.index = index;
+
+    initTradeLeagues();
+    bindEvents();
+    renderAll();
+
+    // Show a thank-you toast if returning from Stripe Support link
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("thanks") === "1") {
+      showToast("Thank you for supporting PoE Engine! Good luck in Wraeclast!");
+      params.delete("thanks");
+      const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : "") + window.location.hash;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+  } catch (err) {
+    document.getElementById("corpusSummary").textContent = `Error loading showcase data: ${err.message}`;
+  }
+}
+
+boot();

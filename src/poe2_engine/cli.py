@@ -25,6 +25,7 @@ from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import load_xml_or_code
 from poe2_engine.scoring import normalize_playstyle
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
+from poe2_engine.site_exporter import export_static_site
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
@@ -1330,6 +1331,38 @@ def mcp_config() -> None:
     }
     console.print("[bold cyan]Paste this into your AI client's MCP config (Claude Desktop / Cursor / Antigravity / Windsurf):[/bold cyan]\n")
     console.print(_json.dumps(snippet, indent=2))
+
+
+@app.command("export-site")
+def export_site(
+    out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
+    top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
+    no_pob: bool = typer.Option(False, "--no-pob", help="Skip single-worker PoB2 enrichment for uncached builds (instant pure-JSON refresh)."),
+    max_new_evals: int = typer.Option(400, "--max-new-evals", help="Cap on uncached single-worker PoB2 evaluations per export."),
+) -> None:
+    """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        tid = prog.add_task("Exporting passive tree topology and trained archives...")
+
+        def _cb(cur: int, total: int, label: str) -> None:
+            prog.update(tid, description=f"[cyan]PoB2 Export [{cur}/{total}][/cyan] {label}")
+
+        res = export_static_site(
+            out_dir=out_dir,
+            cache_dir=CACHE_DIR,
+            top_per_view=top,
+            enrich_pob=not no_pob,
+            max_new_evals=max_new_evals,
+            progress_cb=_cb,
+        )
+
+    console.print(
+        f"[bold green]Static site data exported![/bold green] ([cyan]{res['out_dir']}[/cyan], {res['elapsed_seconds']}s)\n"
+        f"  Tree Version: [bold]{res['tree_version']}[/bold] | Views: {res['views']} | "
+        f"Unique Builds: {res['exported_builds']} | PoB2 Enriched: {res['pob_enriched']} "
+        f"(new evals: {res['new_pob_evals']})\n"
+        f"  Preview locally: [cyan]python -m http.server 8080 -d {out_dir}[/cyan]"
+    )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,144 @@
+{
+  "generatedAt": "2026-12-05T14:20:15Z",
+  "treeVersion": "0_5",
+  "treeFile": "tree_0_5.json",
+  "tradeLeagues": [
+    "Forbidden Rites",
+    "HC Forbidden Rites",
+    "Runes of Aldur",
+    "HC Runes of Aldur",
+    "Standard",
+    "Hardcore"
+  ],
+  "totalArchiveEpisodes": 1790,
+  "totalArchiveEntries": 1480,
+  "exportedBuildsCount": 344,
+  "pobEnrichedCount": 344,
+  "tiers": [
+    {
+      "key": "ssf",
+      "label": "SSF",
+      "short": "0 Div \u2022 Craft-Only",
+      "maxDivines": 0.0,
+      "level": 90,
+      "hasDedicated": true
+    },
+    {
+      "key": "super_budget",
+      "label": "Super Budget",
+      "short": "0.5 Div \u2022 Starter",
+      "maxDivines": 0.5,
+      "level": 86,
+      "hasDedicated": true
+    },
+    {
+      "key": "league_start",
+      "label": "League Start",
+      "short": "2 Div \u2022 Day 1\u20132",
+      "maxDivines": 2.0,
+      "level": 88,
+      "hasDedicated": true
+    },
+    {
+      "key": "mid_game",
+      "label": "Midgame",
+      "short": "25 Div \u2022 Atlas Push",
+      "maxDivines": 25.0,
+      "level": 92,
+      "hasDedicated": true
+    },
+    {
+      "key": "endgame",
+      "label": "Endgame",
+      "short": "150 Div \u2022 Pinnacle",
+      "maxDivines": 150.0,
+      "level": 95,
+      "hasDedicated": true
+    }
+  ],
+  "playstyles": {
+    "softcore": {
+      "label": "Softcore",
+      "short": "Zoom & Boss-Delete (65% DPS / 20% QoL / 15% Def, 1 portal revive)",
+      "tooltip": "Prioritizes raw DPS, fast boss TTK, move speed, and high maps/hr. Still enforces capped elemental resists and mana sustain, but relaxes Max-Hit floors and grants 1 portal revive so fast evasion/glass builds aren't forced into 30 defensive tree points."
+    },
+    "balanced": {
+      "label": "Balanced",
+      "short": "All-Rounder (48% DPS / 37% Def / 15% QoL, single-life sims)",
+      "tooltip": "The default all-rounder balance: rewards high DPS and fast Waystone clear while still requiring reliable single-life Pinnacle boss kills and solid Phys/Ele Max Hit."
+    },
+    "hardcore": {
+      "label": "Hardcore",
+      "short": "Zero-Death Tank (60% Def / 28% DPS / 12% QoL, strict Max-Hit & no 1-shots)",
+      "tooltip": "Enforces 1.4x stricter Phys/Ele Max Hit floors, higher Chaos Res and Life/ES pools, and heavily punishes ANY Pinnacle one-shot or T15 map death. Surfaces unkillable HC ladder shells."
+    }
+  },
+  "classColors": {
+    "Ranger": "#3ddc97",
+    "Huntress": "#2dd4bf",
+    "Monk": "#38bdf8",
+    "Sorceress": "#818cf8",
+    "Witch": "#c084fc",
+    "Warrior": "#f97316",
+    "Mercenary": "#facc15",
+    "Druid": "#a3e635"
+  },
+  "archives": {
+    "map_elites_ssf.json": {
+      "tier": "ssf",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 150,
+      "archetypes": 122,
+      "cells": 4
+    },
+    "map_elites_super_budget.json": {
+      "tier": "super_budget",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 150,
+      "archetypes": 122,
+      "cells": 3
+    },
+    "map_elites_league_start.json": {
+      "tier": "league_start",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 432,
+      "archetypes": 388,
+      "cells": 3
+    },
+    "map_elites_mid_game.json": {
+      "tier": "mid_game",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 150,
+      "archetypes": 122,
+      "cells": 7
+    },
+    "map_elites_endgame.json": {
+      "tier": "endgame",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 500,
+      "archetypes": 369,
+      "cells": 15
+    },
+    "map_elites_endgame_one_button.json": {
+      "tier": "endgame",
+      "playstyle": "balanced",
+      "oneButton": true,
+      "episodes": 8,
+      "archetypes": 2,
+      "cells": 1
+    },
+    "map_elites_endgame_sc.json": {
+      "tier": "endgame",
+      "playstyle": "softcore",
+      "oneButton": false,
+      "episodes": 400,
+      "archetypes": 355,
+      "cells": 15
+    }
+  }
+}
