@@ -1403,7 +1403,7 @@ def optimize_support_gems(
     tier: BudgetTier,
     max_supports: int,
     max_gem_level: int = 100,
-    candidate_limit: int = 16,
+    candidate_limit: int = 32,
     config: dict[str, Any] | None = None,
     utility_groups: list[dict[str, Any]] | None = None,
     preferred_supports: set[str] | None = None,
@@ -1490,7 +1490,7 @@ def optimize_support_gems(
             tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
         )
         ev = worker.evaluate_skills_fast(test_spec["skills"], test_spec["mainSocketGroup"])
-        if ev.ok and ev.stats.effective_dps > best_dps * 1.01:
+        if ev.ok and ev.stats.effective_dps > best_dps * 1.005:
             gain = ev.stats.effective_dps - best_dps
             if sup.name in pref_set:
                 gain *= 1.0 + continuity_bonus
@@ -1512,7 +1512,7 @@ def optimize_support_gems(
             tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
         )
         ev = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"])
-        if ev.ok and ev.stats.effective_dps > best_dps * 1.005:
+        if ev.ok and ev.stats.effective_dps > best_dps * 1.002:
             chosen = trial
             used_names.update(fams)
             best_dps = ev.stats.effective_dps
@@ -1701,7 +1701,7 @@ def optimize_partner_supports(
     config: dict[str, Any],
     utility_groups: list[dict[str, Any]],
     main_count: int = 1,
-    candidate_limit: int = 10,
+    candidate_limit: int = 24,
 ) -> tuple[list[str], list[dict[str, Any]], EvaluationResult]:
     """Live PoB2 DPS support optimization for Co-DPS combo partners (e.g. full 5-link Lightning Rod / Tempest Bell)."""
     partner_gem = game_data.gems_by_name.get(combo_pair.partner_skill)

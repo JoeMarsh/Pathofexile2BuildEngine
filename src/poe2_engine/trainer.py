@@ -766,16 +766,16 @@ def _execute_episode_core(
             if n in game_data.gems_by_name
         ][: tier.support_slots]
         sup_recheck_p = 0.65 if task.get("is_finals_polish") else 0.35
-        if rng.random() < sup_recheck_p or len(supports) < min(3, tier.support_slots):
+        if rng.random() < sup_recheck_p or len(supports) < tier.support_slots:
             supports, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
-                sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+                sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
                 config=earned_cfg, utility_groups=utility_groups,
             )
     else:
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
-            sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+            sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups,
         )
 
@@ -834,12 +834,12 @@ def _execute_episode_core(
         main_count=main_count, one_button=one_button, combo_pair=combo_pair,
     )
 
-    # Safeguard: if a keystone discovered during tree SA unlocked damage (e.g. Hollow Palm or new 1.0 keystones)
-    # and pre-tree support optimization returned fewer than 3 supports, re-optimize supports on the full tree!
-    if len(supports) < min(3, tier.support_slots) and tree_sol.evaluation.ok and tree_sol.evaluation.stats.effective_dps > 0:
+    # Safeguard: if pre-tree support optimization left empty sockets (e.g. crit supports unlocked by full tree,
+    # or a keystone like Hollow Palm discovered during SA), re-optimize supports on the full passive tree!
+    if len(supports) < tier.support_slots and tree_sol.evaluation.ok and tree_sol.evaluation.stats.effective_dps > 0:
         re_sups, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
-            tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=14,
+            tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups,
         )
         if len(re_sups) > len(supports):

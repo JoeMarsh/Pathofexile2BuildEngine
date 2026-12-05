@@ -313,6 +313,9 @@ class GameData:
 
         best_by_family: dict[str, tuple[float, GemInfo]] = {}
         for sup in self.support_gems:
+            # Exclude non-Lineage tier-0 special/internal supports (e.g. Stormchain, Freezefork)
+            if sup.tier == 0 and not sup.is_lineage:
+                continue
             # Gate Lineage / boss-drop supports strictly on `is_lineage` (not `tier == 0`)
             if sup.is_lineage and (not allow_lineage or max_level < 75):
                 continue
@@ -348,34 +351,45 @@ class GameData:
             if "totem" in sup_tags and not is_totem:
                 continue
 
+            # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning)
+            ele_tags = active_tags & {"fire", "cold", "lightning", "chaos"}
+            is_pure_phys = is_attack and not ele_tags
+            sup_eles = {e for e in ("fire", "cold", "lightning", "chaos") if e in name_low}
+            if sup_eles and ele_tags and not (sup_eles & ele_tags):
+                continue
+            if "brutality" in name_low and ele_tags and "physical" not in active_tags:
+                continue
+
             overlap = len(active_tags & sup_tags)
             score = overlap * 1.8 + (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
 
             # Strong PoE2 0_5 direct DPS / speed / penetration / crit multipliers
-            is_pure_phys = is_attack and not (active_tags & {"lightning", "cold", "fire", "chaos"})
+            is_crossbow = "ammunition" in active_tags or any("crossbow" in w.lower() for w in (active_gem.weapon_types or ()))
             if is_attack:
                 for kw in (
                     "rapid attacks",
                     "heft",
                     "heavy swing",
-                    "brutality",
                     "close combat",
                     "ambush",
                     "supercritical",
                     "pinpoint critical",
                     "attunement",
                     "penetration",
+                    "mastery",
                     "concentrated area",
                     "deliberation",
-                    "fork",
-                    "chain",
+                    "elemental focus",
+                    "execute",
                 ):
                     if kw in name_low:
                         score += 5.0
                 if "elemental armament" in name_low and not is_pure_phys:
                     score += 5.0
                 if is_pure_phys and any(kw in name_low for kw in ("brutality", "heft", "heavy swing")):
-                    score += 3.0
+                    score += 5.0
+                if is_crossbow and any(kw in name_low for kw in ("nimble reload", "ammo conservation", "fresh clip", "double barrel")):
+                    score += 5.5
             if is_slam:
                 for kw in ("aftershock", "heavy swing", "fist of war", "brutality", "heft", "concentrated area"):
                     if kw in name_low:
@@ -401,7 +415,9 @@ class GameData:
                     "supercritical",
                     "pinpoint critical",
                     "deliberation",
-                    "chain",
+                    "elemental focus",
+                    "rising tempest",
+                    "zenith",
                 ):
                     if kw in name_low:
                         score += 5.0
