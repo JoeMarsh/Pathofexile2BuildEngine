@@ -706,20 +706,23 @@ export class PassiveTreeCanvas {
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       for (const lbl of labelQueue.slice(0, 24)) {
-        const sx = (lbl.x - this.camX) * this.scale + w / 2;
-        const sy = (lbl.y - this.camY) * this.scale + h / 2;
-        if (sx < -60 || sx > w + 60 || sy < -30 || sy > h + 30) continue;
+        const rawSx = (lbl.x - this.camX) * this.scale + w / 2;
+        const rawSy = (lbl.y - this.camY) * this.scale + h / 2;
+        if (rawSx < -60 || rawSx > w + 60 || rawSy < -30 || rawSy > h + 30) continue;
         const tw = ctx.measureText(lbl.text).width + 12;
-        ctx.fillStyle = "rgba(7, 9, 14, 0.85)";
+        const th = 18;
+        const bx = Math.max(6, Math.min(w - tw - 6, rawSx - tw / 2));
+        const by = Math.max(6, Math.min(h - th - 6, rawSy - th));
+        ctx.fillStyle = "rgba(7, 9, 14, 0.88)";
         ctx.strokeStyle = "rgba(229, 185, 98, 0.45)";
         ctx.lineWidth = 1;
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(sx - tw / 2, sy - 18, tw, 18, 5);
-        else ctx.rect(sx - tw / 2, sy - 18, tw, 18);
+        if (ctx.roundRect) ctx.roundRect(bx, by, tw, th, 5);
+        else ctx.rect(bx, by, tw, th);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = lbl.color;
-        ctx.fillText(lbl.text, sx, sy - 3);
+        ctx.fillText(lbl.text, bx + tw / 2, by + th - 3);
       }
     }
 

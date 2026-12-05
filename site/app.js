@@ -1,4 +1,4 @@
-import { PassiveTreeCanvas, renderMiniTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=2";
+import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=3";
 import {
   listSavedBuilds,
   putSavedBuild,
@@ -25,6 +25,8 @@ const state = {
   search: "",
   sortBy: "score",
   viewMode: "cards", // "cards" | "table"
+  workspaceTab: "builds", // "builds" | "analytics"
+  moreFiltersOpen: false,
 
   scatterAxis: "dps_ehp",
   hoverClass: "",
@@ -79,6 +81,166 @@ function esc(s) {
 
 function classColor(clsName) {
   return (state.manifest && state.manifest.classColors && state.manifest.classColors[clsName]) || "#e5b962";
+}
+
+function slugifyAsset(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function ascendancyPortraitUrl(ascendancy, className) {
+  const slug = slugifyAsset(ascendancy || className || "ranger");
+  return `./assets/ascendancies/${slug}.webp`;
+}
+
+// Per-Ascendancy banner focal points (CSS object-position) so faces/weapons sit cleanly
+// between the top badges and bottom title scrim. Tweak any entry's Y% (0%=top, 100%=bottom).
+const ASCENDANCY_BANNER_FOCUS = {
+  "Abyssal Lich": "50% 10%",
+  "Acolyte of Chayula": "50% 48%",
+  "Amazon": "50% 34%",
+  "Blood Mage": "50% 14%",
+  "Chronomancer": "50% 2%",
+  "Deadeye": "50% 4%",
+  "Disciple of Varashta": "50% 88%",
+  "Gemling Legionnaire": "50% 0%",
+  "Infernalist": "50% 10%",
+  "Invoker": "50% 0%",
+  "Lich": "50% 14%",
+  "Martial Artist": "50% 4%",
+  "Pathfinder": "50% 24%",
+  "Ritualist": "50% 6%",
+  "Shaman": "50% 6%",
+  "Smith of Kitava": "50% 2%",
+  "Spirit Walker": "50% 42%",
+  "Stormweaver": "50% 14%",
+  "Tactician": "50% 0%",
+  "Titan": "50% 10%",
+  "Warbringer": "50% 0%",
+};
+
+function ascendancyBannerUrl(ascendancy, className) {
+  const slug = slugifyAsset(ascendancy || className || "ranger");
+  return `./assets/banners/${slug}.webp?v=2`;
+}
+
+function ascendancyBannerFocus(ascendancy) {
+  return ASCENDANCY_BANNER_FOCUS[ascendancy] || "50% 18%";
+}
+
+const ELEMENT_META = {
+  lightning: {
+    label: "Lightning",
+    color: "#38bdf8",
+    bg: "rgba(56, 189, 248, 0.14)",
+    border: "rgba(56, 189, 248, 0.36)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M11.6 1.5L4.2 11h4.9l-1 7.5 7.7-9.8h-5l.8-7.2z"/></svg>`,
+  },
+  fire: {
+    label: "Fire",
+    color: "#fb923c",
+    bg: "rgba(251, 146, 60, 0.14)",
+    border: "rgba(251, 146, 60, 0.38)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M10.5 1.8c.2 2.4-1.2 4-2.5 5.4-1.4 1.5-2.5 2.8-2.5 5.1A4.7 4.7 0 0010.2 17a4.8 4.8 0 004.8-4.9c0-2.7-1.7-4.5-2.8-6-.3 1.2-1 2.1-1.9 2.5.4-1.8.8-4 .2-6.8z"/></svg>`,
+  },
+  cold: {
+    label: "Cold",
+    color: "#7dd3fc",
+    bg: "rgba(125, 211, 252, 0.14)",
+    border: "rgba(125, 211, 252, 0.36)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 2v16M3.1 6l13.8 8M16.9 6L3.1 14M8 3.5L10 5l2-1.5M8 16.5L10 15l2 1.5"/></svg>`,
+  },
+  chaos: {
+    label: "Chaos",
+    color: "#c084fc",
+    bg: "rgba(192, 132, 252, 0.14)",
+    border: "rgba(192, 132, 252, 0.36)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M10 2.2a7.8 7.8 0 100 15.6 7.8 7.8 0 000-15.6zm0 3.2a4.6 4.6 0 013.7 7.3 3.2 3.2 0 00-4.7-4.2 1.7 1.7 0 112.1 2.6 4.6 4.6 0 01-1.1-5.7z"/></svg>`,
+  },
+  minion: {
+    label: "Minion",
+    color: "#2dd4bf",
+    bg: "rgba(45, 212, 191, 0.14)",
+    border: "rgba(45, 212, 191, 0.36)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M10 2.5C6.4 2.5 3.8 5 3.8 8.4c0 2.1 1 3.7 2.4 4.7V16a1 1 0 001 1h5.6a1 1 0 001-1v-2.9c1.4-1 2.4-2.6 2.4-4.7 0-3.4-2.6-5.9-6.2-5.9zM7.6 10a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6zm4.8 0a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6z"/></svg>`,
+  },
+  bleed: {
+    label: "Bleed",
+    color: "#fb7185",
+    bg: "rgba(251, 113, 133, 0.14)",
+    border: "rgba(251, 113, 133, 0.38)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M10 2.2S4.5 8.5 4.5 12.4a5.5 5.5 0 0011 0C15.5 8.5 10 2.2 10 2.2z"/></svg>`,
+  },
+  totem: {
+    label: "Totem",
+    color: "#f59e0b",
+    bg: "rgba(245, 158, 11, 0.14)",
+    border: "rgba(245, 158, 11, 0.38)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M7 2.5h6l1 3H6l1-3zm-.5 4.5h7v4h-7V7zm1 5.5h5L13 17H7l.5-4.5z"/></svg>`,
+  },
+  shapeshift: {
+    label: "Primal",
+    color: "#a3e635",
+    bg: "rgba(163, 230, 53, 0.14)",
+    border: "rgba(163, 230, 53, 0.36)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4.5 15.5L8.5 4.5M9.5 16L12.5 5M14.2 15l2-8.5"/></svg>`,
+  },
+  physical: {
+    label: "Physical",
+    color: "#e2e8f0",
+    bg: "rgba(226, 232, 240, 0.11)",
+    border: "rgba(226, 232, 240, 0.28)",
+    svg: `<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M15.8 2.8l1.4 1.4-8.4 8.4 1.5 1.5-1.2 1.2-2-2-2.6 2.6-1.4-1.4 2.6-2.6-2-2 1.2-1.2 1.5 1.5 8.4-8.4z"/></svg>`,
+  },
+};
+
+function weaponIconSvg(weaponType) {
+  const wt = String(weaponType || "").toLowerCase();
+  if (wt.includes("crossbow")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16L16 4M6 4c4.5 0 8.5 4 8.5 8.5M12 3.5l4.5.5-.5 4.5"/></svg>`;
+  }
+  if (wt.includes("bow")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5c5.5 1.5 9 5 10.5 10.5M6 3.5L16.5 14M4 16l10-10M11 6h3v3"/></svg>`;
+  }
+  if (wt.includes("spear")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 16.5L13 7M11.5 5.5l5-2-2 5-3-3z"/></svg>`;
+  }
+  if (wt.includes("mace")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16l7.5-7.5M10 5l5 5 2-2-5-5-2 2z"/></svg>`;
+  }
+  if (wt.includes("staff")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 16L16 4M12.5 3.5l4 4M3.5 12.5l4 4"/></svg>`;
+  }
+  if (wt.includes("wand") || wt.includes("sceptre")) {
+    return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 16l8-8M14 3v3M14 9v1.5M10.5 6H12M16 6h1.5"/></svg>`;
+  }
+  return `<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2"/></svg>`;
+}
+
+function getBuildElementMeta(build) {
+  const g = (state.catalog && state.catalog.gems && state.catalog.gems[build.mainSkill]) || {};
+  const tags = new Set((g.tags || []).map((t) => String(t).toLowerCase()));
+  const off = String(build.offenseProfile || "").toLowerCase();
+  const sk = String(build.mainSkill || "").toLowerCase();
+
+  if (tags.has("minion") || off === "minion_spirit" || sk.includes("skeletal") || sk.includes("minion")) return ELEMENT_META.minion;
+  if (tags.has("totem") || sk.includes("totem")) return ELEMENT_META.totem;
+  if (tags.has("shapeshift") || tags.has("bear") || tags.has("wolf")) return ELEMENT_META.shapeshift;
+  if (tags.has("lightning") || sk.includes("lightning") || sk.includes("spark") || sk.includes("arc") || sk.includes("storm") || sk.includes("galvanic")) return ELEMENT_META.lightning;
+  if (tags.has("fire") || off === "ignite" || sk.includes("fire") || sk.includes("flame") || sk.includes("ember") || sk.includes("incinerate")) return ELEMENT_META.fire;
+  if (tags.has("cold") || sk.includes("ice") || sk.includes("frost") || sk.includes("glacial") || sk.includes("comet")) return ELEMENT_META.cold;
+  if (tags.has("chaos") || off === "chaos_dot" || off === "poison" || sk.includes("essence drain") || sk.includes("hexblast")) return ELEMENT_META.chaos;
+  if (off === "bleed") return ELEMENT_META.bleed;
+  return ELEMENT_META.physical;
+}
+
+function shortWeaponLabel(wt) {
+  if (!wt) return "";
+  if (wt === "Two Hand Mace") return "2H Mace";
+  if (wt === "Quarterstaff") return "Staff";
+  return wt;
 }
 
 function buildTradeUrl(slug, league = state.tradeLeague) {
@@ -473,7 +635,7 @@ function getViewRows(ignoreClassAndSearch = false) {
 function renderTopBarAndControls() {
   const m = state.manifest;
   document.getElementById("corpusSummary").textContent =
-    `PoE2 Tree ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sim Episodes · ${m.exportedBuildsCount} Exported Top Builds`;
+    `PoE2 ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sims · ${m.exportedBuildsCount} Top Builds`;
   document.getElementById("footerTreeVer").textContent = m.treeVersion.replace("_", ".");
 
   // Tier switcher
@@ -481,7 +643,7 @@ function renderTopBarAndControls() {
   tierWrap.innerHTML = m.tiers
     .map((t) => {
       const divLbl = t.maxDivines === 0 ? "0d" : `${t.maxDivines}d`;
-      return `<button type="button" class="seg-btn ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" title="${esc(t.short)}">
+      return `<button type="button" class="seg-btn ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(t.short)}">
         <span>${esc(t.label)}</span><small>${esc(divLbl)}</small>
       </button>`;
     })
@@ -492,7 +654,7 @@ function renderTopBarAndControls() {
   psWrap.innerHTML = ["softcore", "balanced", "hardcore"]
     .map((pk) => {
       const info = m.playstyles[pk] || { label: pk, tooltip: "" };
-      return `<button type="button" class="seg-btn ${state.playstyle === pk ? "active" : ""}" data-ps="${esc(pk)}" title="${esc(info.tooltip || "")}">
+      return `<button type="button" class="seg-btn ${state.playstyle === pk ? "active" : ""}" data-ps="${esc(pk)}" role="tab" aria-selected="${state.playstyle === pk}" title="${esc(info.tooltip || "")}">
         ${esc(info.label)}
       </button>`;
     })
@@ -504,6 +666,29 @@ function renderTopBarAndControls() {
   document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
   });
+
+  // Sync collapsible More Filters drawer
+  const drawer = document.getElementById("moreFiltersDrawer");
+  const toggleBtn = document.getElementById("btnToggleMoreFilters");
+  if (drawer && toggleBtn) {
+    drawer.hidden = !state.moreFiltersOpen;
+    toggleBtn.setAttribute("aria-expanded", String(state.moreFiltersOpen));
+    toggleBtn.classList.toggle("open", state.moreFiltersOpen);
+  }
+
+  // Sync primary workspace tabs (Builds vs Meta Analytics)
+  const isBuilds = state.workspaceTab === "builds";
+  document.querySelectorAll("#workspaceTabSwitcher .ws-tab").forEach((tab) => {
+    const active = tab.dataset.wsTab === state.workspaceTab;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+  const buildsSec = document.getElementById("buildsSection");
+  const analyticsSec = document.getElementById("analyticsSection");
+  const viewModeWrap = document.getElementById("buildsViewModeWrap");
+  if (buildsSec) buildsSec.hidden = !isBuilds;
+  if (analyticsSec) analyticsSec.hidden = isBuilds;
+  if (viewModeWrap) viewModeWrap.hidden = !isBuilds;
 }
 
 function renderFiltersAndProvenance() {
@@ -555,7 +740,42 @@ function renderFiltersAndProvenance() {
     `;
   }
 
+  const hasFilter = Boolean(state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.dedupe !== "unique");
   document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim());
+  const clearAllBtn = document.getElementById("btnClearAllFilters");
+  if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
+
+  // Count active drawer filters for the "More Filters" badge
+  const drawerActiveItems = [];
+  if (state.classFilter) drawerActiveItems.push({ key: "class", label: `Class: ${state.classFilter}` });
+  if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
+  if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
+  if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
+
+  const badge = document.getElementById("activeFiltersBadge");
+  if (badge) {
+    badge.textContent = String(drawerActiveItems.length);
+    badge.hidden = drawerActiveItems.length === 0;
+  }
+
+  const chipsWrap = document.getElementById("activeFilterChips");
+  if (chipsWrap) {
+    if (drawerActiveItems.length > 0 && !state.moreFiltersOpen) {
+      chipsWrap.hidden = false;
+      chipsWrap.innerHTML =
+        `<span class="af-label">Active:</span>` +
+        drawerActiveItems
+          .map(
+            (it) =>
+              `<button type="button" class="af-chip" data-clear-filter="${esc(it.key)}"><span>${esc(it.label)}</span><span aria-hidden="true">×</span></button>`
+          )
+          .join("") +
+        `<button type="button" class="btn-link" data-clear-filter="all">Clear all</button>`;
+    } else {
+      chipsWrap.hidden = true;
+      chipsWrap.innerHTML = "";
+    }
+  }
 }
 
 function renderHeroKpis(rows) {
@@ -658,8 +878,12 @@ function renderScatterChart(rows) {
     xVals = rows.map((r) => r.divines);
     yVals = rows.map((r) => r.viewScore);
     sVals = rows.map((r) => Math.log10(Math.max(1000, r.dps)));
-    xMin = 0;
-    xMax = Math.max(1, Math.max(...xVals) * 1.08);
+    const rawMinCost = Math.min(...xVals);
+    const rawMaxCost = Math.max(...xVals);
+    const costSpan = Math.max(1, rawMaxCost - rawMinCost);
+    const xStep = costSpan > 80 ? 25 : costSpan > 35 ? 10 : costSpan > 15 ? 5 : costSpan > 4 ? 1 : 0.5;
+    xMin = rawMinCost > xStep * 2 ? Math.max(0, Math.floor((rawMinCost - costSpan * 0.14) / xStep) * xStep) : 0;
+    xMax = Math.max(xMin + xStep, Math.ceil((rawMaxCost + costSpan * 0.12) / xStep) * xStep);
     yMin = Math.max(0, Math.min(...yVals) - 4);
     yMax = Math.max(...yVals) + 4;
     xFn = (v) => pad.l + ((v - xMin) / Math.max(0.5, xMax - xMin)) * plotW;
@@ -667,9 +891,8 @@ function renderScatterChart(rows) {
     xLabel = "Estimated Cost (Divines)";
     yLabel = "Engine Score";
     higherXBest = false;
-    const xStep = xMax > 80 ? 25 : xMax > 20 ? 5 : xMax > 4 ? 1 : 0.5;
     xTicks = [];
-    for (let xv = 0; xv <= xMax; xv += xStep) xTicks.push({ v: xv, l: `${xv}d` });
+    for (let xv = xMin; xv <= xMax + 0.001; xv += xStep) xTicks.push({ v: xv, l: `${Number(xv.toFixed(1))}d` });
     yTicks = [];
     for (let yv = Math.ceil(yMin / 10) * 10; yv <= yMax; yv += 10) yTicks.push({ v: yv, l: `${yv}` });
   }
@@ -786,13 +1009,14 @@ function renderScatterChart(rows) {
     ctx.restore();
   }
 
-  // Second pass: crisp collision-aware callout labels for Top 3 & hovered dot
+  // Second pass: crisp collision-aware callout labels for Top 3 (or #1 on narrow mobile) & hovered dot
   const placedBoxes = [];
+  const maxAutoLabels = w < 520 ? 1 : 3;
   ctx.font = "700 10.5px 'Plus Jakarta Sans', sans-serif";
   ctx.textBaseline = "middle";
   for (const p of drawQueue) {
     const isHov = state.scatterHoverId === p.build.id;
-    if (p.build.viewRank > 3 && !isHov) continue;
+    if (p.build.viewRank > maxAutoLabels && !isHov) continue;
     if (state.hoverClass && p.build.className !== state.hoverClass && !isHov) continue;
     const lbl = `#${p.build.viewRank} ${p.build.mainSkill}`;
     const tw = ctx.measureText(lbl).width + 10;
@@ -802,8 +1026,12 @@ function renderScatterChart(rows) {
       { bx: p.x - p.r - 6 - tw, by: p.y - th / 2 },
       { bx: p.x - tw / 2, by: p.y - p.r - th - 5 },
       { bx: p.x - tw / 2, by: p.y + p.r + 5 },
+      { bx: p.x + p.r + 5, by: p.y - p.r - th - 2 },
+      { bx: p.x - p.r - 5 - tw, by: p.y - p.r - th - 2 },
+      { bx: p.x + p.r + 5, by: p.y + p.r + 2 },
+      { bx: p.x - p.r - 5 - tw, by: p.y + p.r + 2 },
     ];
-    let chosen = candidates[0];
+    let chosen = null;
     let bestScore = Infinity;
     for (const c of candidates) {
       if (c.bx < pad.l + 2 || c.bx + tw > pad.l + plotW - 2 || c.by < pad.t + 2 || c.by + th > pad.t + plotH - 2) {
@@ -820,12 +1048,18 @@ function renderScatterChart(rows) {
         const cx = Math.max(c.bx, Math.min(other.x, c.bx + tw));
         const cy = Math.max(c.by, Math.min(other.y, c.by + th));
         const dist = Math.hypot(other.x - cx, other.y - cy);
-        if (dist < other.r + 3) overlap += 15;
+        if (dist < other.r + 3) overlap += 18;
       }
       if (overlap < bestScore) {
         bestScore = overlap;
         chosen = c;
       }
+    }
+    if (!chosen) {
+      chosen = {
+        bx: Math.max(pad.l + 4, Math.min(pad.l + plotW - tw - 4, p.x - tw / 2)),
+        by: Math.max(pad.t + 4, Math.min(pad.t + plotH - th - 4, p.y - p.r - th - 5)),
+      };
     }
     placedBoxes.push({ bx: chosen.bx, by: chosen.by, tw, th });
     ctx.save();
@@ -883,9 +1117,9 @@ function renderMetaBreakdown(rows) {
       const pct = Math.round((st.count / maxCnt) * 100);
       const col = classColor(cname);
       const avgMaps = (st.mapSum / st.count).toFixed(1);
-      return `<div class="cls-bar-row ${state.classFilter === cname ? "active" : ""}" data-meta-cls="${esc(cname)}">
+      return `<div class="cls-bar-row ${state.classFilter === cname ? "active" : ""}" data-meta-cls="${esc(cname)}" tabindex="0" role="button" aria-pressed="${state.classFilter === cname}">
         <div class="cls-bar-top">
-          <span class="cls-bar-name"><i class="class-dot" style="background:${col}"></i>${esc(cname)} (${st.count})</span>
+          <span class="cls-bar-name"><i class="class-dot" style="background:${col}"></i><span>${esc(cname)}</span><span class="cls-bar-cnt">(${st.count})</span></span>
           <span class="cls-bar-stats">Peak ${fmtCompact(st.peakDps)} DPS · ${avgMaps} m/hr · ${st.peakScore.toFixed(1)} pts</span>
         </div>
         <div class="cls-bar-track"><div class="cls-bar-fill" style="width:${pct}%;background:${col};"></div></div>
@@ -922,88 +1156,149 @@ function renderBuildsList(rows) {
   const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
   document.getElementById("buildsSectionTitle").textContent =
     `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}`;
-  document.getElementById("buildsCountPill").textContent = `${rows.length} builds`;
+  document.getElementById("buildsCountPill").textContent = `${rows.length}`;
 
   const grid = document.getElementById("buildsGrid");
   const tblWrap = document.getElementById("buildsTableWrap");
 
+  if (!rows.length) {
+    grid.hidden = false;
+    tblWrap.hidden = true;
+    grid.innerHTML = `<div class="empty-builds-state">
+      <strong>No builds match your current filters.</strong>
+      <p>Try clearing a class, ascendancy, or search filter, or switch budget tiers.</p>
+      <button type="button" class="btn btn-sm btn-gold" data-clear-filter="all">Reset Filters</button>
+    </div>`;
+    return;
+  }
+
   if (state.viewMode === "cards") {
     grid.hidden = false;
     tblWrap.hidden = true;
+    document.getElementById("buildsTableBody").innerHTML = "";
     grid.innerHTML = rows
       .map((b) => {
         const col = classColor(b.className);
-        const mainGrp = (b.skillGroups && b.skillGroups[0]) || { gems: [{ n: b.mainSkill }] };
+        const elem = getBuildElementMeta(b);
+        const bannerSrc = ascendancyBannerUrl(b.ascendancy, b.className);
+        const bannerPos = ascendancyBannerFocus(b.ascendancy);
         const pinned = state.pinnedIds.includes(b.id);
         const nicheBadge = b.niches && b.niches[0] ? `<span class="niche-tag">${esc(b.niches[0])}</span>` : "";
         const tags = [];
         if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
         if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
-        if (b.ws2Nodes && b.ws2Nodes.length) tags.push(`<span class="micro-tag ws">WS1/WS2 Split</span>`);
         if (b.keystones && b.keystones.length) tags.push(`<span class="micro-tag ks">${esc(b.keystones[0])}</span>`);
         if (b.uniques && b.uniques.length) tags.push(`<span class="micro-tag uniq">${esc(b.uniques[0].name)}</span>`);
 
-        return `<article class="build-card" style="--cls-color:${col}" data-open-build="${esc(b.id)}">
-          <div class="bc-head">
-            <div class="bc-rank-title">
-              <div class="bc-rank-row">
+        const rBoss = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.bossing) || 0)));
+        const rClear = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.clear) || 0)));
+        const rTank = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.tank) || 0)));
+
+        return `<article class="build-card" style="--cls-color:${col};--el-color:${elem.color}" data-open-build="${esc(b.id)}" tabindex="0">
+          <div class="bc-banner">
+            <img class="bc-banner-img" src="${esc(bannerSrc)}" alt="${esc(b.ascendancy)} artwork" width="560" height="380" style="object-position:${bannerPos}" loading="lazy" />
+            <div class="bc-banner-scrim" aria-hidden="true"></div>
+
+            <div class="bc-banner-top">
+              <div class="bc-banner-badges">
                 <span class="rank-badge">#${b.viewRank}</span>
+                <span class="archetype-pill" style="color:${elem.color};border-color:${elem.border}">
+                  ${weaponIconSvg(b.weaponType)}
+                  <span>${esc(elem.label)}${b.weaponType ? ` · ${esc(shortWeaponLabel(b.weaponType))}` : ""}</span>
+                </span>
                 ${nicheBadge}
-                ${b.pobVerified ? `<span class="micro-tag" style="color:var(--green);border-color:rgba(61,220,151,0.35)">PoB2 ✓</span>` : ""}
               </div>
-              <h3 class="bc-skill">${esc(b.mainSkill)}</h3>
-              <div class="bc-asc">${esc(b.className)} / ${esc(b.ascendancy)} · Lv ${b.charLevel}</div>
+              <span class="bc-score-pill" title="Engine Fitness Score">${b.viewScore.toFixed(1)}</span>
             </div>
-            <canvas class="bc-mini-tree" data-mini-tree="${esc(b.id)}" width="84" height="84" title="Passive tree constellation"></canvas>
+
+            <div class="bc-banner-title">
+              <div class="bc-title-row">
+                <span class="bc-title-el" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
+                <h3 class="bc-skill" title="${esc(b.mainSkill)}">${esc(b.mainSkill)}</h3>
+              </div>
+              <div class="bc-asc">${esc(b.ascendancy)} <span class="bc-asc-sep">·</span> <span class="bc-class-sub">${esc(b.className)} Lv ${b.charLevel}</span></div>
+            </div>
           </div>
 
-          <div class="bc-metrics">
-            <div class="bc-m"><span>Eff. DPS</span><strong class="text-green">${fmtCompact(b.dps)}</strong></div>
-            <div class="bc-m"><span>Total EHP</span><strong class="text-cyan">${fmtCompact(b.ehp)}</strong></div>
-            <div class="bc-m"><span>Boss TTK</span><strong class="text-gold">${b.bossKillPct.toFixed(0)}% · ${b.bossTtk.toFixed(1)}s</strong></div>
-            <div class="bc-m"><span>Clear / Cost</span><strong>${b.mapsPerHour.toFixed(1)}m · ${b.divines}d</strong></div>
-          </div>
+          <div class="bc-body">
+            <div class="bc-metrics">
+              <div class="bc-m">
+                <span class="bc-m-lbl">Eff. DPS</span>
+                <strong class="text-green">${fmtCompact(b.dps)}</strong>
+              </div>
+              <div class="bc-m">
+                <span class="bc-m-lbl">Total EHP</span>
+                <strong class="text-cyan">${fmtCompact(b.ehp)}</strong>
+              </div>
+              <div class="bc-m">
+                <span class="bc-m-lbl">Boss TTK</span>
+                <strong class="text-gold">${b.bossTtk.toFixed(1)}s</strong>
+                <small class="bc-m-sub">${b.bossKillPct.toFixed(0)}% kill</small>
+              </div>
+              <div class="bc-m">
+                <span class="bc-m-lbl">Clear / Cost</span>
+                <strong>${b.mapsPerHour.toFixed(1)}/hr</strong>
+                <small class="bc-m-sub">${b.divines}d</small>
+              </div>
+            </div>
 
-          <div class="bc-gems-row">
-            ${mainGrp.gems.slice(0, 5).map((g, gi) => {
-              const gm = state.catalog.gems[g.n] || {};
-              return `<span class="gem-chip-mini g-${gm.color || "white"}" ${gi === 0 ? 'style="font-weight:800"' : ""}>${esc(g.n)}</span>`;
-            }).join("")}
-          </div>
+            <div class="bc-profile-bars" aria-label="Build performance profile">
+              <div class="bc-pbar">
+                <div class="bc-pbar-head"><span>Boss</span><strong>${rBoss}</strong></div>
+                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-boss" style="width:${rBoss}%"></div></div>
+              </div>
+              <div class="bc-pbar">
+                <div class="bc-pbar-head"><span>Clear</span><strong>${rClear}</strong></div>
+                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-clear" style="width:${rClear}%"></div></div>
+              </div>
+              <div class="bc-pbar">
+                <div class="bc-pbar-head"><span>Tank</span><strong>${rTank}</strong></div>
+                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-tank" style="width:${rTank}%"></div></div>
+              </div>
+            </div>
 
-          ${tags.length ? `<div class="bc-tags">${tags.slice(0, 4).join("")}</div>` : ""}
+            ${tags.length ? `<div class="bc-tags">${tags.slice(0, 3).join("")}</div>` : ""}
 
-          <div class="bc-footer">
-            <span class="bc-score">Score ${b.viewScore.toFixed(1)}</span>
-            <div class="bc-btns">
-              <button type="button" class="btn btn-sm btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="${state.savedMap.has(b.id) ? "Saved snapshot (click to remove)" : "Save full retrain-proof build snapshot"}">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
-              <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "Pinned ✓" : "Pin"}</button>
-              <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
-              <button type="button" class="btn btn-sm btn-gold" data-open-build="${esc(b.id)}">Inspect</button>
+            <div class="bc-footer">
+              <div class="bc-btns">
+                <button type="button" class="btn btn-sm btn-ghost-quiet btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" aria-label="${state.savedMap.has(b.id) ? "Remove saved build" : "Save build"}" title="${state.savedMap.has(b.id) ? "Saved snapshot (click to remove)" : "Save full retrain-proof build snapshot"}">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
+                <button type="button" class="btn btn-sm btn-ghost-quiet ${pinned ? "is-pinned" : ""}" data-pin-build="${esc(b.id)}">${pinned ? "Pinned ✓" : "Pin"}</button>
+                <button type="button" class="btn btn-sm btn-ghost-quiet" data-copy-pob="${esc(b.id)}" title="Copy PoB2 share code">Copy PoB2</button>
+              </div>
+              <span class="bc-inspect-cue">Inspect <span class="bc-inspect-arrow" aria-hidden="true">→</span></span>
             </div>
           </div>
         </article>`;
       })
       .join("");
-
-    // Render mini tree thumbnails asynchronously in the frame
-    requestAnimationFrame(() => {
-      document.querySelectorAll("canvas[data-mini-tree]").forEach((cvs) => {
-        const b = state.index.builds[cvs.dataset.miniTree];
-        if (b) renderMiniTreeCanvas(cvs, state.topo, b);
-      });
-    });
   } else {
     grid.hidden = true;
+    grid.innerHTML = "";
     tblWrap.hidden = false;
     document.getElementById("buildsTableBody").innerHTML = rows
       .map((b) => {
         const col = classColor(b.className);
+        const elem = getBuildElementMeta(b);
+        const portraitSrc = ascendancyPortraitUrl(b.ascendancy, b.className);
         const pinned = state.pinnedIds.includes(b.id);
-        return `<tr data-open-build="${esc(b.id)}">
+        return `<tr data-open-build="${esc(b.id)}" tabindex="0">
           <td class="num"><strong>#${b.viewRank}</strong></td>
-          <td><span style="color:${col};font-weight:700">${esc(b.ascendancy)}</span><br><small style="color:var(--muted)">${esc(b.className)} · Lv ${b.charLevel}</small></td>
-          <td><strong>${esc(b.mainSkill)}</strong>${b.comboPartner && !state.oneButton ? ` <span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}</td>
+          <td>
+            <div class="tbl-asc-cell">
+              <img class="tbl-portrait" src="${esc(portraitSrc)}" alt="${esc(b.ascendancy)}" width="30" height="30" loading="lazy" style="border-color:${col}" />
+              <div>
+                <span style="color:${col};font-weight:700">${esc(b.ascendancy)}</span><br>
+                <small style="color:var(--muted)">${esc(b.className)} · Lv ${b.charLevel}</small>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="tbl-skill-cell">
+              <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
+              <strong>${esc(b.mainSkill)}</strong>
+              ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
+            </div>
+          </td>
           <td class="num text-green"><strong>${fmtCompact(b.dps)}</strong></td>
           <td class="num text-cyan">${fmtCompact(b.ehp)}</td>
           <td class="num">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</td>
@@ -1012,9 +1307,9 @@ function renderBuildsList(rows) {
           <td class="num text-gold"><strong>${b.viewScore.toFixed(1)}</strong></td>
           <td>
             <div style="display:flex;gap:5px">
-              <button type="button" class="btn btn-sm btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="Save snapshot">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
-              <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "✓" : "Pin"}</button>
-              <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
+              <button type="button" class="btn btn-sm btn-ghost-quiet btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="Save snapshot">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
+              <button type="button" class="btn btn-sm btn-ghost-quiet ${pinned ? "is-pinned" : ""}" data-pin-build="${esc(b.id)}">${pinned ? "✓" : "Pin"}</button>
+              <button type="button" class="btn btn-sm btn-ghost-quiet" data-copy-pob="${esc(b.id)}">PoB2</button>
             </div>
           </td>
         </tr>`;
@@ -1046,7 +1341,9 @@ function renderAll() {
   const metaRows = getViewRows(true);
   renderFiltersAndProvenance();
   renderHeroKpis(rows);
-  renderScatterChart(rows);
+  if (state.workspaceTab === "analytics") {
+    requestAnimationFrame(() => renderScatterChart(rows));
+  }
   renderMetaBreakdown(metaRows);
   renderBuildsList(rows);
   updatePinnedUi();
@@ -1095,7 +1392,7 @@ function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
     })
     .join("");
 
-  const polyFor = (rad, stroke, fill) => {
+  const polyFor = (rad, stroke, fill, strokeWidth = 2, dash = "") => {
     const pts = axes.map((ax, i) => ptAt(i, rad[ax.key] || 0).join(",")).join(" ");
     const dots = axes
       .map((ax, i) => {
@@ -1103,11 +1400,12 @@ function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
         return `<circle cx="${x}" cy="${y}" r="3.5" fill="${stroke}" />`;
       })
       .join("");
-    return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="2" />${dots}`;
+    const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+    return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"${dashAttr} />${dots}`;
   };
 
-  const polyA = polyFor(radarA, radarB ? "#f97316" : "#e5b962", radarB ? "rgba(249,115,22,0.20)" : "rgba(229,185,98,0.22)");
-  const polyB = radarB ? polyFor(radarB, "#38bdf8", "rgba(56,189,248,0.20)") : "";
+  const polyA = polyFor(radarA, radarB ? "#f97316" : "#e5b962", radarB ? "rgba(249,115,22,0.18)" : "rgba(229,185,98,0.22)", radarB ? 2.6 : 2);
+  const polyB = radarB ? polyFor(radarB, "#38bdf8", "rgba(56,189,248,0.18)", 2, "5 3") : "";
 
   const legend = radarB
     ? `<div style="display:flex;justify-content:center;gap:14px;font-size:11.5px;margin-top:4px;">
@@ -1127,16 +1425,23 @@ function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
 // Deep Build Inspector
 // ---------------------------------------------------------------------------
 
+function syncBodyScrollLock() {
+  const anyOpen = Boolean(document.querySelector(".modal-backdrop.open"));
+  document.body.classList.toggle("modal-open", anyOpen);
+}
+
 function openModal(id) {
   const el = document.getElementById(id);
   el.classList.add("open");
   el.setAttribute("aria-hidden", "false");
+  syncBodyScrollLock();
 }
 
 function closeModal(id) {
   const el = document.getElementById(id);
   el.classList.remove("open");
   el.setAttribute("aria-hidden", "true");
+  syncBodyScrollLock();
 }
 
 async function openInspector(buildId, opts = {}) {
@@ -1749,13 +2054,24 @@ function renderMatcherModal() {
             `${fmtCompact(b.ehp)} EHP · ${b.mapsPerHour.toFixed(1)} T15 maps/hr`,
             `~${b.divines} Div budget · ${b.manaPct.toFixed(0)}% mana sustain`,
           ];
-          return `<div class="match-card">
+          const elem = getBuildElementMeta(b);
+          const portraitSrc = ascendancyPortraitUrl(b.ascendancy, b.className);
+          const col = classColor(b.className);
+          return `<div class="match-card" style="--cls-color:${col}">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span class="rank-badge">#${i + 1} Match</span>
               <span class="mono text-gold">${b.viewScore.toFixed(1)} pts</span>
             </div>
-            <strong style="font-size:16px">${esc(b.ascendancy)} — ${esc(b.mainSkill)}</strong>
-            <div style="font-size:12px;color:${classColor(b.className)}">${esc(b.className)} · ${esc(b.weaponType)}</div>
+            <div class="match-card-id">
+              <div class="bc-portrait-wrap bc-portrait-sm">
+                <img class="bc-portrait" src="${esc(portraitSrc)}" alt="${esc(b.ascendancy)}" width="48" height="48" loading="lazy" />
+                <span class="bc-el-pip bc-el-pip-sm" style="color:${elem.color};border-color:${elem.border}">${elem.svg}</span>
+              </div>
+              <div style="min-width:0">
+                <strong style="font-size:15px;display:block;line-height:1.25">${esc(b.mainSkill)}</strong>
+                <div style="font-size:12px;color:${col};font-weight:600">${esc(b.ascendancy)} · ${esc(shortWeaponLabel(b.weaponType))}</div>
+              </div>
+            </div>
             <ul class="match-reasons">${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
             <button type="button" class="btn btn-sm btn-gold" data-open-build="${esc(b.id)}">Inspect Build →</button>
           </div>`;
@@ -2057,6 +2373,35 @@ function bindEvents() {
     renderAll();
   });
 
+  // Collapsible More Filters Drawer & Workspace Tabs
+  document.getElementById("btnToggleMoreFilters")?.addEventListener("click", () => {
+    state.moreFiltersOpen = !state.moreFiltersOpen;
+    renderTopBarAndControls();
+    renderFiltersAndProvenance();
+  });
+
+  const resetAllFilters = () => {
+    state.classFilter = "";
+    state.ascFilter = "";
+    state.search = "";
+    state.oneButton = false;
+    state.dedupe = "unique";
+    const sInp = document.getElementById("searchInput");
+    if (sInp) sInp.value = "";
+    renderAll();
+  };
+
+  document.getElementById("btnClearAllFilters")?.addEventListener("click", resetAllFilters);
+
+  document.getElementById("workspaceTabSwitcher")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-ws-tab]");
+    if (!tab) return;
+    const next = tab.dataset.wsTab;
+    if (next === state.workspaceTab) return;
+    state.workspaceTab = next;
+    renderAll();
+  });
+
   // Meta breakdown clicks
   document.getElementById("classMetaBars").addEventListener("click", (e) => {
     const row = e.target.closest("[data-meta-cls]");
@@ -2159,6 +2504,30 @@ function bindEvents() {
 
   // Build card / table / matcher clicks (event delegation)
   document.addEventListener("click", (e) => {
+    const clearFilterBtn = e.target.closest("[data-clear-filter]");
+    if (clearFilterBtn) {
+      const k = clearFilterBtn.dataset.clearFilter;
+      if (k === "all") {
+        state.classFilter = "";
+        state.ascFilter = "";
+        state.search = "";
+        state.oneButton = false;
+        state.dedupe = "unique";
+        const sInp = document.getElementById("searchInput");
+        if (sInp) sInp.value = "";
+      } else if (k === "class") {
+        state.classFilter = "";
+        state.ascFilter = "";
+      } else if (k === "asc") {
+        state.ascFilter = "";
+      } else if (k === "1b") {
+        state.oneButton = false;
+      } else if (k === "dedupe") {
+        state.dedupe = "unique";
+      }
+      renderAll();
+      return;
+    }
     const saveBtn = e.target.closest("[data-save-build]");
     if (saveBtn) {
       e.stopPropagation();
@@ -2488,9 +2857,25 @@ function bindEvents() {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       ["inspectorModal", "compareModal", "matcherModal", "savedModal", "methodModal"].forEach(closeModal);
+      return;
+    }
+    if ((e.key === "Enter" || e.key === " ") && e.target) {
+      const clsRow = e.target.closest(".cls-bar-row[data-meta-cls]");
+      if (clsRow) {
+        e.preventDefault();
+        clsRow.click();
+        return;
+      }
+      const openEl = e.target.closest("article[data-open-build], tr[data-open-build]");
+      if (openEl && e.target === openEl) {
+        e.preventDefault();
+        openInspector(openEl.dataset.openBuild);
+      }
     }
   });
-  window.addEventListener("resize", () => renderScatterChart(getViewRows(false)));
+  window.addEventListener("resize", () => {
+    if (state.workspaceTab === "analytics") renderScatterChart(getViewRows(false));
+  });
 }
 
 // ---------------------------------------------------------------------------
