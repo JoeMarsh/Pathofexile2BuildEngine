@@ -973,6 +973,16 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 					gemEntry.skillStageCount = stg
 					gemEntry.skillStageCountCalcs = stg
 				end
+				local mSkIdx = tonumber(g.skillMinionSkill or grp.skillMinionSkill)
+				if mSkIdx and mSkIdx >= 1 then
+					gemEntry.skillMinionSkill = mSkIdx
+					gemEntry.skillMinionSkillCalcs = mSkIdx
+					local mSsIdx = tonumber(g.skillMinionSkillStatSet or grp.skillMinionSkillStatSet)
+					if mSsIdx and mSsIdx >= 1 and gemData.grantedEffectId then
+						gemEntry.skillMinionSkillStatSetIndexLookup = { [gemData.grantedEffectId] = { [mSkIdx] = mSsIdx } }
+						gemEntry.skillMinionSkillStatSetIndexLookupCalcs = { [gemData.grantedEffectId] = { [mSkIdx] = mSsIdx } }
+					end
+				end
 				table.insert(gemList, gemEntry)
 			end
 		end
@@ -985,6 +995,7 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 				includeInFullDPS = grp.includeInFullDPS == true,
 				mainActiveSkill = tonumber(grp.mainActiveSkill) or 1,
 				mainActiveSkillCalcs = tonumber(grp.mainActiveSkill) or 1,
+				_autoBestMinionSkill = grp.autoBestMinionSkill == true,
 				gemList = gemList,
 			}
 			if grp.skillPart then
@@ -1000,6 +1011,97 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 	end
 	build.skillsTab.socketGroupList = activeSkillSet.socketGroupList
 	build.mainSocketGroup = tonumber(mainSocketGroup) or 1
+end
+
+local function resolveAutoBestMinionSkill()
+	local grpIdx = tonumber(build.mainSocketGroup) or 1
+	local grpObj = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
+	if not (grpObj and grpObj._autoBestMinionSkill) then
+		return
+	end
+	local mainSkill = build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+	if not (mainSkill and mainSkill.minion and mainSkill.minion.activeSkillList and #mainSkill.minion.activeSkillList > 1) then
+		return
+	end
+	local srcInst = mainSkill.activeEffect and mainSkill.activeEffect.srcInstance
+	local geId = mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect and mainSkill.activeEffect.grantedEffect.id
+	if not (srcInst and geId) then
+		return
+	end
+
+	-- Honor ascendancy gating: if a minion sub-skill name is explicitly granted by an ascendancy notable
+	-- on the current ascendancy tree (e.g. Kelari's Judgment, Navira's Fracturing, Ruzhan's Reckoning),
+	-- only allow it if that notable is actually allocated on build.spec!
+	local curAscName = build.spec and build.spec.curAscendClassName
+	local ascGatedSkills = {}
+	local ascUnlockedSkills = {}
+	if curAscName and curAscName ~= "None" and build.spec and build.spec.tree and build.spec.tree.nodes then
+		for nid, nd in pairs(build.spec.tree.nodes) do
+			if nd.ascendancyName == curAscName and nd.sd then
+				local isAlloc = (build.spec.allocNodes and build.spec.allocNodes[nid] ~= nil)
+				for _, line in ipairs(nd.sd) do
+					local gname = string.match(tostring(line), "Grants Skill:%s*(.+)$")
+					if gname then
+						local key = string.lower((gname:gsub("^%s+", ""):gsub("%s+$", "")))
+						ascGatedSkills[key] = true
+						if isAlloc then
+							ascUnlockedSkills[key] = true
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local mList = {}
+	for i, mSk in ipairs(mainSkill.minion.activeSkillList) do
+		local mGe = mSk.activeEffect and mSk.activeEffect.grantedEffect
+		local mName = string.lower(tostring((mGe and mGe.name) or ""))
+		local ssCount = (mGe and mGe.statSets and #mGe.statSets) or 1
+		local allowed = (not ascGatedSkills[mName]) or (ascUnlockedSkills[mName] == true)
+		if allowed then
+			table.insert(mList, { idx = i, ssCount = math.max(1, ssCount) })
+		end
+	end
+	if #mList == 0 then
+		return
+	end
+
+	local function currentDps()
+		local out = build.calcsTab.mainOutput or {}
+		local td = safeNum(out.TotalDPS)
+		local dot = safeNum(out.TotalDotDPS)
+		local cd = safeNum(out.CombinedDPS)
+		local fd = safeNum(out.FullDPS)
+		return math.max(cd, td + dot, fd)
+	end
+
+	local bestIdx = mList[1].idx
+	local bestSs = 1
+	local bestDps = -1
+	for _, cand in ipairs(mList) do
+		for ss = 1, cand.ssCount do
+			srcInst.skillMinionSkill = cand.idx
+			srcInst.skillMinionSkillCalcs = cand.idx
+			srcInst.skillMinionSkillStatSetIndexLookup = { [geId] = { [cand.idx] = ss } }
+			srcInst.skillMinionSkillStatSetIndexLookupCalcs = { [geId] = { [cand.idx] = ss } }
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+			local dps = currentDps()
+			if dps > bestDps then
+				bestDps = dps
+				bestIdx = cand.idx
+				bestSs = ss
+			end
+		end
+	end
+
+	srcInst.skillMinionSkill = bestIdx
+	srcInst.skillMinionSkillCalcs = bestIdx
+	srcInst.skillMinionSkillStatSetIndexLookup = { [geId] = { [bestIdx] = bestSs } }
+	srcInst.skillMinionSkillStatSetIndexLookupCalcs = { [geId] = { [bestIdx] = bestSs } }
+	build.buildFlag = true
+	build.calcsTab:BuildOutput()
 end
 
 local function applyBuildSpec(spec)
@@ -1102,6 +1204,7 @@ local function applyBuildSpec(spec)
 	build.buildFlag = true
 	runCallback("OnFrame")
 	build.calcsTab:BuildOutput()
+	resolveAutoBestMinionSkill()
 end
 
 function ENGINE_EVAL_SPEC(jsonSpec)
@@ -1188,6 +1291,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 		applySkillGroups(patch.skills, patch.mainSocketGroup)
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
+		resolveAutoBestMinionSkill()
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast skills eval failed: " .. tostring(runErr) })

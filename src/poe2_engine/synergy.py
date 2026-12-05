@@ -316,18 +316,18 @@ class ProducerConsumerGraph:
                 produces.add("fire_infusion")
         if "lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low):
             produces.add("shock")
-        if "cold" in tags and ("freeze" in desc_low or "chill" in desc_low):
+        if "cold" in tags and ("freeze" in desc_low or "chill" in desc_low or name_low in ("ice shot", "glacial bolt", "ice nova", "frostbolt", "freezing shards")):
             produces.add("freeze")
-        if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low):
+        if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low or name_low == "oil grenade"):
             produces.add("ignite")
 
-        if any(p in desc_low for p in ("consumes shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
+        if any(p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
             consumes.add("shock")
-        if any(p in desc_low for p in ("consumes freeze", "frozen enemies", "frozen enemy", "chilled or frozen")) or (
+        if any(p in desc_low for p in ("consumes freeze", "consume freeze", "frozen enemies", "frozen enemy", "chilled or frozen")) or (
             "shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill"))
         ):
             consumes.add("freeze")
-        if any(p in desc_low for p in ("consumes ignite", "ignited enemies", "ignited enemy", "burning enemies")):
+        if any(p in desc_low for p in ("consumes ignite", "consume ignite", "ignited enemies", "ignited enemy", "burning enemies")) or name_low in ("cluster grenade",):
             consumes.add("ignite")
 
         # Armour Break (covers 'Break Armour', 'weakening their Armour', Armour Piercing Rounds, Ferocious Roar, Resonating Shield)
@@ -365,7 +365,7 @@ class ProducerConsumerGraph:
             consumes.add("frenzy_charge")
         if re.search(r"gain[^.]{0,40}power charge|grant[^.]{0,40}power charge", desc_low) or name_low in ("lingering illusion", "profane ritual", "siphoning strike", "killing palm"):
             produces.add("power_charge")
-        if re.search(r"consume[^.]{0,35}power charge|expending[^.]{0,35}power charge", desc_low) and name_low not in ("profane ritual", "siphoning strike", "killing palm", "lingering illusion"):
+        if re.search(r"(?:consumes?|expending)[^.]{0,45}power(?:\s+and/or\s+endurance)?\s+charges?", desc_low) and name_low not in ("profane ritual", "siphoning strike", "killing palm", "lingering illusion"):
             consumes.add("power_charge")
 
         # Flammable Poisonous Gas -> Detonator (includes Gas Arrow & Gas Grenade!)
@@ -523,6 +523,7 @@ class ProducerConsumerGraph:
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
                     "sniper's mark", "seismic cry", "infernal cry", "rolling slam", "flash grenade", "rake",
+                    "ice shot", "oil grenade",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
                     "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
@@ -589,6 +590,9 @@ class ProducerConsumerGraph:
                 earned["conditionEnemyShocked"] = True
             elif mech == "freeze":
                 earned["conditionEnemyChilled"] = True
+                if main_gem.name.lower() == "snipe" or "consume freeze" in (main_gem.description or "").lower() or "consumes freeze" in (main_gem.description or "").lower():
+                    earned["conditionEnemyFrozen"] = True
+                    rot_mult = 0.85
             elif mech == "ignite":
                 earned["conditionEnemyIgnited"] = True
 

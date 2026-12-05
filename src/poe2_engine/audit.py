@@ -251,7 +251,10 @@ def run_engine_mechanical_audit(
         monk = game_data.find_class("Monk")
         ma = game_data.find_ascendancy(monk, "Martial Artist")
         wa = game_data.find_gem("Whirling Assault")
-        gear_ma = synthesize_gear_plan(game_data, wa, tier_name="endgame", char_level=95, economy=economy, ascendancy_name="Martial Artist")
+        gear_ma = synthesize_gear_plan(
+            game_data, wa, tier_name="endgame", char_level=95, economy=economy,
+            ascendancy_name="Martial Artist", force_hollow_palm=True,
+        )
         sp_ma = _pick_spirit_gems(game_data, wa, max_spirit=190, defense_profile=gear_ma.defense_profile)
         ut_ma = _pick_utility_skill_groups(game_data, wa, gem_level=20, gem_quality=20)
         mc_ma = _compute_main_skill_count(wa, sp_ma, ascendancy_name="Martial Artist")

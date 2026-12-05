@@ -644,6 +644,9 @@ def _defense_profile_for_gem(gem: GemInfo) -> str:
     # 2H Crossbow skills tie Str == Dex (50/50) and have no Shield -> Evasion + Deflection fits best!
     if "ammunition" in tags or any(w.lower() == "crossbow" for w in (gem.weapon_types or ())):
         return "life_evasion"
+    # Minions (including 0-req Ascendancy Djinn) and pure Spells (including Str/Int Spell Totem) naturally scale ES+Spirit!
+    if "minion" in tags or ("spell" in tags and "attack" not in tags):
+        return "es_hybrid"
     if gem.req_int > max(gem.req_str, gem.req_dex) and gem.req_int > 0:
         return "es_hybrid"
     if gem.req_str >= max(gem.req_dex, gem.req_int) and gem.req_str > 0:
@@ -1285,6 +1288,7 @@ def synthesize_gear_plan(
     ascendancy_name: str = "",
     defense_profile_override: str | None = None,
     offense_profile_override: str | None = None,
+    force_hollow_palm: bool = False,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
@@ -1324,11 +1328,7 @@ def synthesize_gear_plan(
     is_meta_trigger = main_gem.name.lower() in ("cast on critical", "cast on elemental ailment")
     is_manifest_weapon = main_gem.name.lower() == "manifest weapon"
     is_shield_skill = _is_shield_attack_skill(main_gem)
-    is_hollow_palm = (
-        main_gem.name.lower() == "whirling assault"
-        and asc_low == "martial artist"
-        and not tier_name.startswith("campaign")
-    )
+    is_hollow_palm = bool(force_hollow_palm) and not tier_name.startswith("campaign")
     weapon_type = "Unarmed" if is_hollow_palm else _weapon_type_for_skill(main_gem, game_data)
     is_unarmed_weapon = is_hollow_palm or weapon_type == "Unarmed"
     element = _element_for_skill(main_gem)

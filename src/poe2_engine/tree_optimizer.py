@@ -102,6 +102,13 @@ def _keywords_for_skill(
         kws.extend([("slam", 4.5), ("aftershock", 4.0), ("area damage", 3.8)])
     if "minion" in tags:
         kws.extend([("minions deal", 6.0), ("minion", 4.5), ("allies in your presence", 4.0)])
+        g_low = gem.name.lower()
+        if "kelari" in g_low:
+            kws.extend([("kelari", 18.0), ("deception", 14.0), ("judgment", 14.0), ("command", 8.0)])
+        elif "navira" in g_low:
+            kws.extend([("navira", 18.0), ("fracturing", 16.0), ("command", 8.0)])
+        elif "ruzhan" in g_low:
+            kws.extend([("ruzhan", 18.0), ("reckoning", 14.0), ("fury", 14.0), ("command", 8.0)])
     if "lightning" in tags:
         kws.extend([("lightning damage", 5.2), ("shock", 2.8), ("elemental damage", 3.6)])
     if "cold" in tags:
@@ -114,6 +121,11 @@ def _keywords_for_skill(
         kws.append(("chaos damage over time", 5.5))
     if "totem" in tags:
         kws.extend([("totem", 6.5), ("maximum number of summoned totems", 11.0), ("placement speed", 3.5)])
+        if gem.name.lower() == "spell totem":
+            kws.extend([
+                ("spell damage", 5.5), ("cold damage", 5.0), ("elemental damage", 4.2),
+                ("cast speed", 4.5), ("critical hit chance", 4.8), ("critical damage bonus", 4.8),
+            ])
     if "shapeshift" in tags or "bear" in tags or "wolf" in tags or "wyvern" in tags:
         kws.extend([("shapeshift", 5.5), ("attack damage", 4.5), ("melee damage", 4.5)])
     if "trap" in tags:
@@ -167,7 +179,10 @@ def _keywords_for_skill(
     elif "crossbow" in wt:
         kws.extend([("crossbow", 5.2), ("reload speed", 3.2), ("grenade", 4.0 if "grenade" in tags else 0.5)])
     elif "quarterstaff" in wt:
-        kws.extend([("quarterstaff", 5.2)])
+        kws.extend([
+            ("quarterstaff", 5.2), ("hollow form", 9.0), ("runic meridians", 8.0),
+            ("combo", 5.0), ("martial", 5.5),
+        ])
     elif "mace" in wt:
         kws.extend([("mace", 5.0), ("two handed", 3.8)])
     elif "spear" in wt:

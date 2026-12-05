@@ -104,6 +104,8 @@ MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
     "stormblast bolts": 3,  # multi-bolt ground detonation overlap
     "galvanic shards": 2,   # conservative 2 chaining beam hits per burst (statSet=2 Beam)
     "permafrost bolts": 5,  # conservative 5 of 10 merging shotgun fragments per burst on bosses
+    "explosive grenade": 3, # conservative 3 overlapping blasts (Siege Crossbow +1 + Multishot II +2 proj)
+    "cluster grenade": 4,   # conservative 4 of 18 mini-grenade blasts overlapping on boss (statSet=2)
     "tornado": 2,
 }
 
@@ -454,6 +456,8 @@ def _pick_utility_skill_groups(
         "unearth": ("Multishot II", "Prolonged Duration II"),
         "ball lightning": ("Multishot II", "Magnified Area II"),
         "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
+        "ice shot": ("Multishot II", "Glaciation", "Cold Exposure"),
+        "oil grenade": ("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
     }
     resolved_combo = combo_pair if combo_pair is not None else get_synergy_graph(game_data).resolve_combo_partner(
         main_gem, one_button=False
@@ -523,6 +527,11 @@ def _pick_utility_skill_groups(
                 groups.append({"label": "Empower (Mana Tempest)", "enabled": True, "includeInFullDPS": False, "gems": mt_gems})
                 added_gem_names.add("mana tempest")
 
+    if mlow == "essence drain" and "contagion" not in added_gem_names:
+        ct_gems = _attach_supports("Contagion", ("Magnified Area II", "Prolonged Duration II", "Unleash"), max_sups=3)
+        if ct_gems:
+            groups.append({"label": "Clear Spread (Contagion)", "enabled": True, "includeInFullDPS": False, "gems": ct_gems})
+            added_gem_names.add("contagion")
     if mlow in ("galvanic shards", "stormblast bolts") and "shockburst rounds" not in added_gem_names:
         sb_gems = _attach_supports("Shockburst Rounds", ("Concentrated Area", "Elemental Armament II", "Execute II"), max_sups=3)
         if sb_gems:
@@ -535,6 +544,30 @@ def _pick_utility_skill_groups(
             added_gem_names.add("snipe")
 
     if is_minion:
+        # 0-Spirit Command/Summon Minions (e.g. Disciple of Varashta Djinn: Kelari, Navira, Ruzhan) leave
+        # the full 200-400 Spirit pool free -> deploy a matching-element Skeletal Army alongside the Djinn!
+        if main_gem.spirit_cost == 0:
+            used_sp = sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
+            avail_sp = max(0, max_spirit - used_sp)
+            if avail_sp >= 45:
+                army_name, army_sups = (
+                    ("Skeletal Frost Mage", ("Cold Penetration", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
+                    if "cold" in tags else
+                    ("Skeletal Arsonist", ("Fire Penetration II", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
+                    if "fire" in tags else
+                    ("Skeletal Reaver", ("Brutality III", "Feeding Frenzy II", "Minion Mastery", "Martial Tempo"))
+                )
+                if army_name.lower() not in added_gem_names:
+                    a_gems = _attach_supports(army_name, army_sups, max_sups=4, fallback_from_pob=True)
+                    if a_gems:
+                        a_gems[0]["count"] = max(1, min(8, avail_sp // 48))
+                        groups.append({
+                            "label": f"Minion Army ({army_name})",
+                            "enabled": True,
+                            "includeInFullDPS": True,
+                            "gems": a_gems,
+                        })
+                        added_gem_names.add(army_name.lower())
         po_gems = _attach_supports("Pain Offering", ("Danse Macabre", "Prolonged Duration II", "Magnified Area II"), max_sups=3)
         if po_gems and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
@@ -590,7 +623,8 @@ def _spirit_buff_compatible(buff_name: str, main_gem: GemInfo, weapon_type: str 
     if b == "raging spirits":
         return is_spell and "fire" in tags
     if b == "archmage":
-        return is_spell and not is_minion
+        # PoE2 Archmage adds Lightning Damage to Hit Spells at +6% Max Mana cost — never brick Chaos DoT builds!
+        return is_spell and has_ele and not is_minion and "chaos" not in tags
     if b == "siphon elements":
         return is_spell and has_ele and not is_minion
     if b in ("elemental conflux", "trinity"):
@@ -695,6 +729,9 @@ def _pick_spirit_gems(
         if can_proc_cf:
             _try_add("Combat Frenzy")
         _try_add("Lingering Illusion")
+    elif "totem" in tags and "conditional" in tags:
+        # Charge-gated meta totems (Spell Totem / Ancestral Warrior Totem) earn Power Charges via Lingering Illusion
+        _try_add("Lingering Illusion")
     elif main_gem.name.lower() in ("lightning spear", "storm lance", "glacial lance", "spiral volley"):
         if can_proc_cf:
             _try_add("Combat Frenzy")
@@ -769,8 +806,12 @@ def _compute_main_skill_count(
     return MULTI_HIT_SKILL_COUNTS.get(mlow, 1)
 
 
-def _default_stat_set_for_gem(gem: GemInfo, offense_profile: str = "") -> int | None:
-    """Pick the primary damaging statSet index for PoE2 multi-statSet skills (Essence Drain DoT, Gas Cloud, Totems)."""
+def _default_stat_set_for_gem(
+    gem: GemInfo,
+    offense_profile: str = "",
+    has_freeze_enabler: bool = True,
+) -> int | None:
+    """Pick the primary damaging statSet index for PoE2 multi-statSet skills (Essence Drain DoT, Gas Cloud, Snipe, Totems)."""
     ss = gem.stat_sets or []
     if len(ss) < 2:
         return None
@@ -787,6 +828,18 @@ def _default_stat_set_for_gem(gem: GemInfo, offense_profile: str = "") -> int | 
                 return idx
         for idx, lbl in labels:
             if "cloud" in lbl or "explosion" in lbl:
+                return idx
+    if low == "snipe":
+        want = "icy blast" if has_freeze_enabler else "explosion"
+        for idx, lbl in labels:
+            if want in lbl:
+                return idx
+        for idx, lbl in labels:
+            if "explosion" in lbl:
+                return idx
+    if low == "cluster grenade":
+        for idx, lbl in labels:
+            if "mini" in lbl:
                 return idx
     if low in ("siege ballista", "shockwave totem", "stormblast bolts"):
         for idx, lbl in labels:
@@ -821,7 +874,7 @@ def _meta_totem_payload_gem(game_data: GameData | None, main_gem: GemInfo) -> Ge
             if g:
                 return g
     elif low == "spell totem" or "spell" in desc_low:
-        for cand in ("Spark", "Arc", "Fireball"):
+        for cand in ("Comet", "Entangle", "Spark", "Arc", "Fireball"):
             g = game_data.active_gems_by_name.get(cand) or game_data.gems_by_name.get(cand)
             if g:
                 return g
@@ -1107,7 +1160,15 @@ def _build_spec_dict(
             "quality": gem_quality,
             "count": eff_main_count,
         }
-        ss_idx = _default_stat_set_for_gem(main_gem, gear.offense_profile)
+        has_freeze_src = bool(
+            (config or {}).get("conditionEnemyFrozen")
+            or any(
+                str(g.get("name", "")).lower() in ("ice shot", "frost bomb", "freezing mark", "glacial bolt", "ice nova")
+                for grp in (utility_groups or ())
+                for g in grp.get("gems", ())
+            )
+        )
+        ss_idx = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_freeze_enabler=has_freeze_src)
         if ss_idx:
             main_entry["statSet"] = ss_idx
         stg_cnt = _default_stage_count_for_gem(main_gem)
@@ -1115,21 +1176,22 @@ def _build_spec_dict(
             main_entry["skillStageCount"] = stg_cnt
         # 2-effect standalone totems (Shockwave Totem, Artillery/Siege Ballista, Dark Effigy): effect #2 is the attacking skill!
         main_act_idx = 2 if (main_gem.has_second_effect and "totem" in set(main_gem.tags)) else 1
-        skills = [
-            {
-                "label": "Main Skill",
-                "enabled": True,
-                "includeInFullDPS": True,
-                "mainActiveSkill": main_act_idx,
-                "gems": [
-                    main_entry,
-                    *[
-                        {"id": s.id, "name": s.name, "level": 1, "quality": 0}
-                        for s in supports
-                    ],
+        main_grp_dict: dict[str, Any] = {
+            "label": "Main Skill",
+            "enabled": True,
+            "includeInFullDPS": True,
+            "mainActiveSkill": main_act_idx,
+            "gems": [
+                main_entry,
+                *[
+                    {"id": s.id, "name": s.name, "level": 1, "quality": 0}
+                    for s in supports
                 ],
-            }
-        ]
+            ],
+        }
+        if "minion" in set(main_gem.tags):
+            main_grp_dict["autoBestMinionSkill"] = True
+        skills = [main_grp_dict]
     # Compute honest spare Spirit budget for Tier-I/II Spirit supports (Vitality II=40, Clarity II=20, etc.)
     # without ever over-reserving Spirit in PoB2!
     is_spirit_minion = "minion" in set(main_gem.tags) and main_gem.spirit_cost > 0
@@ -1334,6 +1396,39 @@ def _build_spec_dict(
                         "gems": fs_gems,
                     })
                     existing_first_gems.add(glow)
+            # 3b. Martial Artist Hollow Form clone container: socket a DISTINCT compatible non-channelled melee attack!
+            elif "socketed melee attack" in dlow and "melee" in set(main_gem.tags):
+                hf_cands = ("Falling Thunder", "Storm Wave", "Ice Strike", "Tempest Flurry", "Glacial Cascade", "Sunder")
+                sec_melee = None
+                main_wtypes = {w.lower() for w in (main_gem.weapon_types or ()) if w.lower() != "none"}
+                for cname in hf_cands:
+                    if cname.lower() in (used_active_names | existing_first_gems):
+                        continue
+                    cg = game_data.active_gems_by_name.get(cname) or game_data.gems_by_name.get(cname)
+                    if cg is None or cg.is_support or "channelling" in set(cg.tags):
+                        continue
+                    cw = {w.lower() for w in (cg.weapon_types or ()) if w.lower() != "none"}
+                    if main_wtypes and cw and not (main_wtypes & cw):
+                        continue
+                    sec_melee = cg
+                    break
+                if sec_melee is not None:
+                    used_active_names.add(sec_melee.name.lower())
+                    hf_gems: list[dict[str, Any]] = [
+                        {"id": g_obj.id, "name": g_obj.name, "level": gem_level, "quality": gem_quality},
+                        {"id": sec_melee.id, "name": sec_melee.name, "level": gem_level, "quality": gem_quality},
+                        *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in non_lineage_main_sups[:3]],
+                    ]
+                    cdr = game_data.gems_by_name.get("Cooldown Recovery II")
+                    if cdr:
+                        hf_gems.append({"id": cdr.id, "name": cdr.name, "level": 1, "quality": 0})
+                    skills.append({
+                        "label": f"{g_obj.name} ({sec_melee.name})",
+                        "enabled": True,
+                        "includeInFullDPS": False,
+                        "gems": hf_gems,
+                    })
+                    existing_first_gems.add(glow)
             # 4. Ascendancy Companion / Offensive Buff Skills (e.g. Summon Infernal Hound, Elemental Storm, Blood Boil, Supporting Fire)
             elif glow in ("summon infernal hound", "elemental storm", "supporting fire", "blood boil", "elemental expression"):
                 pref_map = {
@@ -1450,7 +1545,13 @@ def optimize_support_gems(
         is_melee_skill = "melee" in main_tags
         is_spear_skill = any("spear" in w.lower() for w in (main_gem.weapon_types or ()))
         candidates = []
+        if "command" in main_tags:
+            cmd_sup = game_data.support_gems_by_name.get("Commandment") or game_data.gems_by_name.get("Commandment")
+            if cmd_sup:
+                candidates.append(cmd_sup)
         for c in raw_cands:
+            if c in candidates:
+                continue
             clow = c.name.lower()
             if "close combat" in clow and not is_melee_skill:
                 continue

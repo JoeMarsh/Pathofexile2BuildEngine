@@ -867,7 +867,15 @@ def _execute_episode_core(
                 str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
                 for nid in tree_sol.all_nodes
             )
-            tot_lim = min(tot_lim, 3 if has_ab else 1)
+            equipped_charge_gens = {sg.name.lower() for sg in spirit_gems} | {
+                str(g.get("name", "")).lower()
+                for grp in (utility_groups or ())
+                for g in grp.get("gems", ())
+            }
+            has_charge_gen = bool(
+                equipped_charge_gens & {"lingering illusion", "profane ritual", "siphoning strike", "combat frenzy"}
+            )
+            tot_lim = min(tot_lim, 3 if (has_ab or has_charge_gen) else 1)
         else:
             tot_lim = min(tot_lim, 6)
         if tot_lim != main_count:
@@ -905,6 +913,39 @@ def _execute_episode_core(
             tree_sol.score = score_evaluation(
                 ev_min, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
+    elif "minion" in gem.tags and gem.spirit_cost == 0 and tree_sol.evaluation.ok and utility_groups:
+        # 0-Spirit Command Minion (e.g. Disciple of Varashta Djinn): solve exact legal count for companion Minion Army!
+        army_idx = next(
+            (i for i, grp in enumerate(utility_groups) if str(grp.get("label", "")).startswith("Minion Army (") and grp.get("gems")),
+            None,
+        )
+        if army_idx is not None:
+            def _eval_with_army_count(cnt: int) -> EvaluationResult:
+                u_copy = [dict(g) for g in utility_groups]
+                u_copy[army_idx] = dict(u_copy[army_idx])
+                u_copy[army_idx]["gems"] = [dict(x) for x in u_copy[army_idx]["gems"]]
+                u_copy[army_idx]["gems"][0]["count"] = cnt
+                sp_try = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices,
+                    tier.gem_level, tier.gem_quality, earned_cfg,
+                    utility_groups=u_copy, game_data=game_data, main_count=main_count,
+                )
+                return worker.evaluate_spec(sp_try)
+
+            ev1 = _eval_with_army_count(1)
+            if ev1.ok and ev1.stats.spirit_unreserved > 0:
+                ev2 = _eval_with_army_count(2)
+                cost_each = (ev1.stats.spirit_unreserved - ev2.stats.spirit_unreserved) if ev2.ok else 0.0
+                if cost_each > 1.0:
+                    exact_army = max(1, min(14, 1 + int(ev1.stats.spirit_unreserved // cost_each)))
+                    utility_groups[army_idx]["gems"][0]["count"] = exact_army
+                    ev_a = _eval_with_army_count(exact_army)
+                    if ev_a.ok:
+                        tree_sol.evaluation = ev_a
+                        tree_sol.score = score_evaluation(
+                            ev_a, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                        )
     while tree_sol.evaluation.stats.spirit_unreserved < 0 and (len(spirit_gems) > 0 or (one_button and len(utility_groups) > 0)):
         if len(spirit_gems) > 0:
             spirit_gems.pop()

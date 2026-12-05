@@ -359,7 +359,7 @@ def _skill_coverage_factor(
     else:
         tags = set(gem.tags)
         cov = 2.0
-        if "area" in tags or "nova" in tags:
+        if "area" in tags or "nova" in tags or ("meta" in tags and ("totem" in tags or "trigger" in tags)):
             cov += 2.8
         if "projectile" in tags:
             cov += 2.0

@@ -63,8 +63,8 @@ def test_rare_armour_slots_respect_poe2_three_prefix_cap() -> None:
             prefixes = _count_armour_prefixes(by_slot[slot])
             assert len(prefixes) <= 3, f"{asc}::{skill} {slot} has {len(prefixes)} prefixes (>3): {prefixes}"
 
-        # Invoker Lead me through Grace & Hollow Palm chests must NOT stack +Life on top of triple EV/ES prefixes
-        if asc in ("Invoker", "Martial Artist"):
+        # Invoker Lead me through Grace chests must NOT stack +Life on top of triple EV/ES prefixes
+        if asc == "Invoker":
             body_prefixes = _count_armour_prefixes(by_slot["Body Armour"])
             assert not any("to maximum Life" in p for p in body_prefixes), f"{asc} Body Armour still has illegal +Life: {body_prefixes}"
             assert not any("to Spirit" in p for p in body_prefixes), f"{asc} Body Armour still has illegal +Spirit: {body_prefixes}"
@@ -137,7 +137,7 @@ def test_hollow_palm_martial_artist_optimizes_full_supports() -> None:
     cls = gd.find_class("Monk")
     asc = gd.find_ascendancy(cls, "Martial Artist")
     gem = gd.find_gem("Whirling Assault")
-    gp = synthesize_gear_plan(gd, gem, "endgame", 95, ascendancy_name="Martial Artist")
+    gp = synthesize_gear_plan(gd, gem, "endgame", 95, ascendancy_name="Martial Artist", force_hollow_palm=True)
     hp_nid = next(int(nid) for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip().lower() == "hollow palm technique")
     hp_path = [n for n in nx.shortest_path(gd.main_graph, cls.start_node_id, hp_nid) if n != cls.start_node_id]
 
@@ -574,6 +574,104 @@ def test_poe2_05_live_extracted_constants_json_and_dynamic_caps() -> None:
         assert int(caps["spirit_body"]) == 61
         assert int(caps["spirit_amulet"]) == 50
         assert float(caps["ring_mana_leech"]) == 6.9
+
+
+def test_poe2_055_meta_mechanics_calibration() -> None:
+    """Verify all 5 PoE2 0.5.5 meta calibration fixes (Djinn, Spell Totem, Snipe, Quarterstaff MA, Grenades/ED)."""
+    import networkx as nx
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.optimizer import (
+        _compute_main_skill_count,
+        _default_stat_set_for_gem,
+        _meta_totem_payload_gem,
+        _pick_spirit_gems,
+        _pick_utility_skill_groups,
+        _spirit_buff_compatible,
+    )
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.synergy import get_synergy_graph
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    sg = get_synergy_graph(gd)
+
+    # 1. Martial Artist Whirling Assault defaults to Quarterstaff (+ 5/5 Chakra runes); force_hollow_palm=True -> Unarmed
+    wa = gd.find_gem("Whirling Assault")
+    gp_qs = synthesize_gear_plan(gd, wa, "endgame", 95, ascendancy_name="Martial Artist")
+    assert gp_qs.weapon_type == "Quarterstaff"
+    assert len(gp_qs.character_runes) == 5
+    gp_hp = synthesize_gear_plan(gd, wa, "endgame", 95, ascendancy_name="Martial Artist", force_hollow_palm=True)
+    assert gp_hp.weapon_type == "Unarmed"
+
+    # 2. Oracle Spell Totem: Comet payload, es_hybrid defense, Lingering Illusion charge gen, AoE coverage
+    st_gem = gd.find_gem("Spell Totem")
+    payload = _meta_totem_payload_gem(gd, st_gem)
+    assert payload is not None and payload.name == "Comet"
+    gp_st = synthesize_gear_plan(gd, st_gem, "endgame", 95, ascendancy_name="Oracle")
+    assert gp_st.defense_profile == "es_hybrid"
+    sp_st = [g.name for g in _pick_spirit_gems(gd, st_gem, 190, "es_hybrid", "balanced", "Wand")]
+    assert "Lingering Illusion" in sp_st
+    assert _skill_coverage_factor(st_gem) >= 4.5
+
+    # 3. Deadeye Snipe + Ice Shot freeze synergy & Icy Blast statSet=3
+    snipe = gd.find_gem("Snipe")
+    cp_snipe = sg.resolve_combo_partner(snipe, one_button=False)
+    assert cp_snipe is not None and cp_snipe.partner_skill == "Ice Shot"
+    assert cp_snipe.earned_config.get("conditionEnemyFrozen") is True
+    assert _default_stat_set_for_gem(snipe, has_freeze_enabler=True) == 3
+    assert _default_stat_set_for_gem(snipe, has_freeze_enabler=False) == 2
+
+    # 4. Grenades & Essence Drain: Cluster/Explosive multi-hit counts, Oil Grenade combo, no Archmage on Chaos DoT
+    cg = gd.find_gem("Cluster Grenade")
+    eg = gd.find_gem("Explosive Grenade")
+    assert _default_stat_set_for_gem(cg) == 2
+    assert _compute_main_skill_count(eg, [], tree_version="0_5") == 3
+    assert _compute_main_skill_count(cg, [], tree_version="0_5") == 4
+    cp_cg = sg.resolve_combo_partner(cg, one_button=False)
+    assert cp_cg is not None and cp_cg.partner_skill == "Oil Grenade"
+
+    ed = gd.find_gem("Essence Drain")
+    assert not _spirit_buff_compatible("Archmage", ed, "Wand")
+    ut_ed = _pick_utility_skill_groups(gd, ed, 20, 20, max_spirit=190, weapon_type="Wand")
+    assert any("Contagion" in g.get("label", "") for g in ut_ed)
+
+    # 5. Disciple of Varashta Djinn: es_hybrid defense, 0-Spirit Minion Army companion, and live autoBestMinionSkill DPS
+    navira = gd.find_gem("Navira, the Last Mirage")
+    gp_nav = synthesize_gear_plan(gd, navira, "endgame", 95, ascendancy_name="Disciple of Varashta")
+    assert gp_nav.defense_profile == "es_hybrid"
+    ut_nav = _pick_utility_skill_groups(gd, navira, 20, 20, max_spirit=260, weapon_type="Sceptre")
+    assert any(g.get("label", "").startswith("Minion Army (") and g.get("includeInFullDPS") for g in ut_nav)
+
+    w = PoBWorker()
+    try:
+        sorc = gd.find_class("Sorceress")
+        var = gd.find_ascendancy(sorc, "Disciple of Varashta")
+        g_asc = gd.ascendancy_graphs["Disciple of Varashta"]
+        nodes = {x for t in (32705, 10561) if t in g_asc for x in nx.shortest_path(g_asc, var.start_node_id, t) if x != var.start_node_id}
+        sup_objs = [gd.gems_by_name[n] for n in ("Commandment", "Cold Penetration", "Minion Mastery") if n in gd.gems_by_name]
+        spec = {
+            "level": 95,
+            "classId": sorc.id,
+            "ascendancyId": var.id,
+            "nodes": sorted(nodes),
+            "items": gp_nav.items,
+            "config": dict(HONEST_BOSS_CONFIG),
+            "skills": [{
+                "label": navira.name,
+                "enabled": True,
+                "includeInFullDPS": True,
+                "autoBestMinionSkill": True,
+                "gems": [
+                    {"id": navira.id, "name": navira.name, "level": 20, "quality": 20},
+                    *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in sup_objs],
+                ],
+            }],
+        }
+        ev_nav = w.evaluate_spec(spec)
+        assert ev_nav.ok and ev_nav.stats.effective_dps > 4_000, f"Navira autoBestMinionSkill DPS too low: {ev_nav.stats.effective_dps}"
+    finally:
+        w.close()
+
 
 
 
