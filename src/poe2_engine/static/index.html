@@ -302,7 +302,7 @@
           <div class="row-3">
             <div class="field">
               <label>Episodes</label>
-              <input id="trEpisodes" type="number" min="1" max="5000" value="400" />
+              <input id="trEpisodes" type="number" min="1" max="5000" value="800" />
             </div>
             <div class="field">
               <label>SA Steps</label>
@@ -314,10 +314,10 @@
             </div>
           </div>
           <div class="preset-row" style="margin-bottom:12px;">
-            <button class="chip-btn" onclick="setPreset(40,32)">Quick Test (40)</button>
-            <button class="chip-btn" onclick="setPreset(200,25)">Fast Sweep (200)</button>
-            <button class="chip-btn" onclick="setPreset(400,40)">Default (400)</button>
-            <button class="chip-btn" onclick="setPreset(800,40)">Deep (800)</button>
+            <button class="chip-btn" onclick="setPreset(40,32)">Quick (40)</button>
+            <button class="chip-btn" onclick="setPreset(200,25)">Fast (200)</button>
+            <button class="chip-btn" onclick="setPreset(400,40)">Standard (400)</button>
+            <button class="chip-btn" style="border-color:var(--border-gold);color:var(--gold-bright);" onclick="setPreset(800,40)">Full Meta (800)</button>
           </div>
 
           <label class="toggle-row">
@@ -573,7 +573,7 @@ function updateScopeInputs() {
   else if (v === "ascendancy") document.getElementById("trEpisodes").value = 80;
   else if (v === "class") document.getElementById("trEpisodes").value = 100;
   else if (v === "pair") { document.getElementById("trEpisodes").value = 32; document.getElementById("trIters").value = 60; }
-  else { document.getElementById("trEpisodes").value = 400; document.getElementById("trIters").value = 40; }
+  else { document.getElementById("trEpisodes").value = 800; document.getElementById("trIters").value = 40; }
 }
 
 function setPreset(eps, iters) {

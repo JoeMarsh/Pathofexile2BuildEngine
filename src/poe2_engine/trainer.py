@@ -359,8 +359,9 @@ class MAPElitesArchive:
                         a_mean = (asc_sum[a] / asc_pulls[a]) if asc_pulls.get(a, 0) > 0 else global_mean
                         # Add small uncertainty bump for skills tested on only 1 ascendancy so 1 bad pairing can't bury them
                         one_probe_bump = 12.0 if skill_pulls.get(s, 0) == 1 else 0.0
-                        # Only cool unvisited ascendancies of a skill after it has stalled across >= 5 consecutive pulls
-                        skill_cool = min(24.0, 2.5 * max(0, s_stale - 4))
+                        # Gently cool unvisited ascendancies of a skill after >= 7 dead skill pulls so breakout skills
+                        # still explore ~12-15 ascendancies before yielding, while stalled visited arms cool fast
+                        skill_cool = min(14.0, 2.0 * max(0, s_stale - 6))
                         prior = 0.65 * s_mean + 0.35 * a_mean + one_probe_bump
                         ucb = prior + exploration_c * math.sqrt(log_t / (1 + eff_n)) - skill_cool
                     if ucb > best_ucb:

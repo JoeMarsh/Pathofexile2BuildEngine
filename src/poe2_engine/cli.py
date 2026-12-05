@@ -477,8 +477,8 @@ def sim(
 @app.command()
 def train(
     episodes: int = typer.Option(
-        400,
-        help="Training episodes per budget tier (200=~3m quick full-skill sweep, 400=~7m recommended default, 1000=~18m deep hunt).",
+        800,
+        help="Training episodes per budget tier (200=~3m fast sweep, 400=~7m standard, 800=~13m recommended full meta).",
     ),
     budget: str = typer.Option(
         "league_start",
