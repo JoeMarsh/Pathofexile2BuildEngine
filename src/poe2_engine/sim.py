@@ -288,8 +288,16 @@ def simulate_boss_encounter(
     es_recharge_ps = stats.es_recharge_rate if stats.es_recharge_rate > 0 else (max_es * 0.15)
     es_cap = max_es * (1.5 if has_grim_feast and max_es > 0 else 1.0)
 
-    # Dodge-roll avoidance on telegraphed slams improves with movement speed
+    # Dodge-roll avoidance on telegraphed slams + realistic kiting/positioning avoidance on normal swings
     slam_dodge_p = min(0.82, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55))
+    mg_tags = set(main_gem.tags) if main_gem is not None else set()
+    ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
+    if "minion" in mg_tags or "totem" in mg_tags:
+        kite_avoid_p = min(0.68, 0.50 + ms_bonus)
+    elif "melee" in mg_tags and "projectile" not in mg_tags:
+        kite_avoid_p = min(0.42, 0.22 + ms_bonus * 0.85)
+    else:
+        kite_avoid_p = min(0.58, 0.38 + ms_bonus)
 
     kills = 0
     survivals = 0
@@ -435,10 +443,10 @@ def simulate_boss_encounter(
                 life = min(max_life, life + max_life * 0.45)
                 life_flask_charges -= 1
 
-            # Incoming normal boss hit (one damage type per swing, realistically weighted)
-            if t >= next_hit and boss_hp > 0:
+            # Incoming normal boss hit (one damage type per swing, skipped during invulnerable phase transitions)
+            if t >= next_hit and boss_hp > 0 and phase_stall <= 0:
                 next_hit += boss.hit_interval * rng.uniform(0.85, 1.15)
-                if rng.random() > evade_p and rng.random() > block_p:
+                if rng.random() > kite_avoid_p and rng.random() > evade_p and rng.random() > block_p:
                     roll = rng.random()
                     if roll < 0.45:
                         hit_dmg = _mitigated_damage(boss.base_phys_hit * rng.uniform(0.8, 1.2), phys_mh, pool)
@@ -469,7 +477,7 @@ def simulate_boss_encounter(
                             attrition_deaths += 1
 
             # Incoming telegraphed heavy slam (single damage-type slam tested directly against Max Hit Taken)
-            if not dead and t >= next_slam and boss_hp > 0:
+            if not dead and t >= next_slam and boss_hp > 0 and phase_stall <= 0:
                 next_slam += boss.slam_interval * rng.uniform(0.9, 1.15)
                 if rng.random() > slam_dodge_p:
                     sroll = rng.random()
