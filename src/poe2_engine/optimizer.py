@@ -1527,10 +1527,12 @@ def optimize_support_gems(
                 candidates.insert(0, ex)
     elif _is_meta_totem(main_gem):
         payload_gem = _meta_totem_payload_gem(game_data, main_gem) or main_gem
-        candidates = game_data.get_compatible_supports(
-            payload_gem, max_level=max_gem_level, limit=candidate_limit,
+        raw_tot_cands = game_data.get_compatible_supports(
+            payload_gem, max_level=max_gem_level, limit=candidate_limit + 4,
             offense_profile=off_prof, allow_lineage=allow_lin,
         )
+        # Exclude self-life-sacrifice supports (e.g. Extraction) on Totems where there is no player Spell Life Leech
+        candidates = [c for c in raw_tot_cands if c.name.lower() != "extraction"][:candidate_limit]
         for extra_n in ("Urgent Totems III", "Overabundance II"):
             ex = game_data.support_gems_by_name.get(extra_n) or game_data.gems_by_name.get(extra_n)
             if ex and ex not in candidates:
@@ -1556,6 +1558,11 @@ def optimize_support_gems(
             if "close combat" in clow and not is_melee_skill:
                 continue
             if "caltrops" in clow and not is_spear_skill:
+                continue
+            if clow == "extraction" and (
+                "totem" in main_tags
+                or (getattr(gear, "defense_profile", "") == "es_hybrid" and asc.name.lower() != "blood mage")
+            ):
                 continue
             candidates.append(c)
             if len(candidates) >= candidate_limit:

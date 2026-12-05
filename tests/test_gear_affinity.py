@@ -669,6 +669,22 @@ def test_poe2_055_meta_mechanics_calibration() -> None:
         }
         ev_nav = w.evaluate_spec(spec)
         assert ev_nav.ok and ev_nav.stats.effective_dps > 4_000, f"Navira autoBestMinionSkill DPS too low: {ev_nav.stats.effective_dps}"
+
+        # 6. Tier-1 cleanup checks: Oracle Spell Totem must exclude self-drain Extraction; trainer exposes pre-tree asc seeder
+        from poe2_engine.config import BUDGET_TIERS
+        from poe2_engine.optimizer import optimize_support_gems
+        import poe2_engine.trainer as tr
+
+        assert hasattr(tr, "required_ascendancy_node_for_skill")
+        druid = gd.find_class("Druid")
+        oracle = gd.find_ascendancy(druid, "Oracle")
+        sups_st, ev_st = optimize_support_gems(
+            w, gd, druid, oracle, 95, st_gem, [], gp_st, [], {}, BUDGET_TIERS["endgame"], 5,
+            config=dict(HONEST_BOSS_CONFIG),
+        )
+        assert len(sups_st) == 5
+        assert "Extraction" not in [s.name for s in sups_st]
+        assert ev_st.ok and ev_st.stats.effective_dps > 10_000
     finally:
         w.close()
 

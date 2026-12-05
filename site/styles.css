@@ -1538,6 +1538,10 @@ code {
 }
 .method-item h4 { margin: 0 0 4px; color: var(--gold-bright); font-size: 13.5px; }
 .method-item p { margin: 0; font-size: 12.5px; color: var(--text-soft); }
+.method-item-note {
+  border-color: var(--border-gold);
+  background: linear-gradient(180deg, rgba(229, 185, 98, 0.08), rgba(15, 23, 38, 0.55));
+}
 
 /* Floating Rich Tooltip */
 .rich-tooltip {
@@ -1597,3 +1601,13 @@ code {
   color: var(--muted);
 }
 .footer-links { display: flex; gap: 10px; align-items: center; }
+.footer-caveat {
+  max-width: 1580px;
+  margin: 10px auto 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.footer-caveat strong { color: var(--text-soft); font-weight: 700; }

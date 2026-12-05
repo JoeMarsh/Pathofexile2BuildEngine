@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true"></div>
@@ -243,6 +243,9 @@
         <a href="https://poe.ninja/poe2/pob" target="_blank" rel="noopener noreferrer">poe.ninja/poe2/pob</a>
       </div>
     </div>
+    <p class="footer-caveat">
+      <strong>Modeling Note:</strong> All DPS, EHP, and mitigation numbers come strictly from Headless Path of Building 2 so every exported code matches desktop PoB2 1:1. Archetypes relying on mechanics PoB2 does not yet calculate natively (e.g., certain clones, ground-effect detonations, or custom multi-skill interactions) may rank lower here than in live play.
+    </p>
   </footer>
 
   <!-- Deep Build Inspector Modal -->
@@ -446,6 +449,10 @@
         <div class="method-item">
           <h4>4. Honest Budget Ceilings</h4>
           <p>SSF (0 Div, craftable rares only), Super Budget (0.5 Div), League Start (2 Div), Midgame (25 Div), and Endgame (150 Div) enforce real Divine caps using poe.ninja pricing.</p>
+        </div>
+        <div class="method-item method-item-note">
+          <h4>5. Known Limitations &amp; PoB2 Scope</h4>
+          <p>Path of Building 2 is used strictly as our single source of truth so every exported code matches desktop PoB2 1:1. Because we do not inject guesswork multipliers on top of PoB2, builds whose core power depends on mechanics PoB2 does not yet simulate natively—such as certain clones, ground-effect detonations, complex multi-hit overlaps, or bespoke defensive transfers—can rank lower here than in live gameplay. Simulated Boss and Waystone scores also evaluate standardized encounters rather than every arena pattern or piloting nuance.</p>
         </div>
       </div>
     </div>

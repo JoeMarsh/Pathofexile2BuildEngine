@@ -36,6 +36,7 @@ from poe2_engine.synergy import (
     compute_skill_ascendancy_affinity,
     get_synergy_graph,
     is_one_button_skill,
+    required_ascendancy_node_for_skill,
     resolve_clear_skill,
 )
 from poe2_engine.tree_optimizer import (
@@ -721,9 +722,20 @@ def _execute_episode_core(
         if len(crossed) >= 10:
             seed_nodes = crossed
 
-    # Ensure Unarmed Hollow Palm Technique builds have a CONNECTED path to Hollow Palm seeded BEFORE support optimization
-    # (PoB2 drops disconnected nodes, which previously evaluated 0 DPS and returned supports=[]!)
+    # Ensure Unarmed Hollow Palm Technique builds AND Ascendancy-granted skills (e.g. Varashta Djinn Command
+    # notables like Navira's Fracturing / Kelari's Deception) have their required connected nodes seeded BEFORE
+    # pre-tree support optimization so PoB2 never evaluates 0 DPS and returns supports=[]!
     sup_seed_nodes = list(seed_nodes) if seed_nodes else []
+    req_asc_nid = required_ascendancy_node_for_skill(game_data, asc.name, gem.name)
+    if req_asc_nid is not None and tier.ascendancy_points > 0:
+        from poe2_engine.tree_optimizer import _keywords_for_skill, choose_ascendancy_nodes
+
+        asc_seed_kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile, gear.offense_profile)
+        pre_asc_nodes = choose_ascendancy_nodes(
+            game_data, asc, tier.ascendancy_points, asc_seed_kws, required_node_id=req_asc_nid
+        )
+        seen_sup = set(sup_seed_nodes)
+        sup_seed_nodes.extend(n for n in pre_asc_nodes if n not in seen_sup)
     if gear.weapon_type.lower() == "unarmed":
         import networkx as nx
 
