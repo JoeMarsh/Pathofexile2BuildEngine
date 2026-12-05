@@ -6,6 +6,7 @@ An honest, patch-agnostic **Path of Exile 2** build discovery, simulation, and i
 - **One-Button / Lazy Build Mode (`--one-button` / `--lazy`) & Focused Class/Ascendancy/Skill Finder (`poe2-engine build`)**: Find the best build for any single **Class** (to decide which ascendancy to pick), single **Ascendancy**, or single **Skill**, or toggle `--one-button` for true lazy builds (standalone 1-button skills + passive `Blasphemy` curse aura, zero manual debuff buttons, saved to separate `*_one_button.json` archives).
 - **Zero Fake PoB Padding**: Evaluates against honest Lv 82 Pinnacle Bosses with strictly earned combat conditions (`infer_earned_config`), live PoB2 Curses/Marks/Exposure/Spirit buffs/Runes/Catalysts/Anoints/Jewels, Dual Weapon-Set Passive Splits, and a tick-by-tick Pinnacle Boss + Juiced T15 Waystone Map combat simulator.
 - **In-Game Importable Leveling Guides**: Generates Act 1 → Endgame leveling roadmaps with automatic early-skill pivots, Uncut Gem unlock checks, gold-respec minimization, support-gem continuity, a **6-stage annotated PoE2 BuildPlanner `.build` loadout pack** (`--install-poe2`), and a **single unified multi-stage PoB2 share code**.
+- **Local Browser Web GUI (`Launch_UI.bat` or `poe2-engine ui`)**: Zero Windows code-signing or SmartScreen warnings — runs locally on `http://127.0.0.1:8765` with real-time Server-Sent Events (SSE) streaming of live rankings, animated new-record flashes, an SVG live fitness evolution chart, MAP-Elites niche heatmap, worker ticker, 1-click **Improve This Build**, **Copy PoB2 Share Code**, and **Install `.build` Guide to PoE2**.
 - **Built-in MCP Server (`poe2-engine-mcp`)**: Connect directly to **Claude Desktop, Cursor, Antigravity, Windsurf, or Claude Code** via stdio MCP.
 
 ---
@@ -29,6 +30,15 @@ Set up Path of Exile 2 Build Engine on my machine so you can find meta builds, a
 ```
 
 > **Platform Note:** Windows works completely out of the box because `PathOfBuildingCommunity/PathOfBuilding-PoE2` bundles `runtime/lua51.dll`. Requires **Git** and **Python 3.11+**.
+
+---
+
+## Easiest Way to Run (Windows): Double-Click `Launch_UI.bat`
+
+No terminal needed, no unsigned `.exe` SmartScreen warnings:
+1. Install **Python 3.11+** and **Git**, then clone or download this repo.
+2. Double-click **`Launch_UI.bat`** — it automatically creates `.venv`, installs dependencies, bootstraps Headless Path of Building 2 on first run, and opens the live Web GUI at `http://127.0.0.1:8765`.
+3. Or launch from terminal anytime: `.\.venv\Scripts\poe2-engine ui`
 
 ---
 

@@ -1143,6 +1143,21 @@ def improve(
 
 
 @app.command()
+def ui(
+    port: int = typer.Option(8765, help="Local HTTP port for the Web GUI (default 8765)."),
+    host: str = typer.Option("127.0.0.1", help="Local bind host (keep 127.0.0.1 for local-only access)."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Start the server without auto-opening your browser."),
+) -> None:
+    """Launch the local PoE2 Build Engine Web GUI with live animated training, rankings, and 1-click PoB2/guide exports."""
+    from poe2_engine.web_ui import launch_web_ui
+
+    url = f"http://{host}:{port}"
+    console.print(f"[bold green]Starting PoE2 Build Engine Web GUI at[/bold green] [bold cyan]{url}[/bold cyan]")
+    console.print("[dim]Press Ctrl+C to stop the server.[/dim]")
+    launch_web_ui(host=host, port=port, open_browser=not no_browser)
+
+
+@app.command()
 def audit(
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:

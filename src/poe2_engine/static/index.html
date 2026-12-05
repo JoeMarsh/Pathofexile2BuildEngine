@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PoE2 Build Engine — Live Foundry</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --bg2: #121620;
+    --panel: #161b26;
+    --panel2: #1c2230;
+    --border: #2a3142;
+    --border-gold: #8a6d3b;
+    --gold: #d8a852;
+    --gold-bright: #f5cd79;
+    --ember: #e06c44;
+    --green: #3ddc97;
+    --cyan: #5bc0eb;
+    --purple: #b388ff;
+    --red: #ef5350;
+    --text: #e6e8ef;
+    --muted: #8b95a7;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: var(--font); font-size: 14px; line-height: 1.45;
+    min-height: 100vh;
+  }
+  a { color: var(--cyan); }
+  button, select, input, textarea {
+    font-family: inherit; font-size: 13px; color: var(--text);
+  }
+  /* Header */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 22px; background: linear-gradient(180deg, #161a24, #0f131b);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 40;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-crest {
+    width: 34px; height: 34px; border-radius: 8px;
+    background: radial-gradient(circle at 30% 30%, #f5cd79, #8a5a18 70%, #3b2408);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 900; color: #0b0d12; font-size: 16px; box-shadow: 0 0 18px rgba(216,168,82,.35);
+  }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: .4px; color: var(--gold-bright); }
+  .brand .sub { font-size: 11.5px; color: var(--muted); }
+  .nav-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab-btn {
+    padding: 7px 14px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg2); color: var(--muted); cursor: pointer; font-weight: 600;
+    transition: all .15s;
+  }
+  .tab-btn:hover { color: var(--text); border-color: #3f4b66; }
+  .tab-btn.active {
+    background: linear-gradient(180deg, #272219, #1b1812);
+    border-color: var(--border-gold); color: var(--gold-bright);
+    box-shadow: 0 0 12px rgba(216,168,82,.18);
+  }
+  .status-pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill {
+    padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--bg2); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill.live { border-color: rgba(61,220,151,.5); color: var(--green); background: rgba(61,220,151,.09); }
+  .pill.gold { border-color: var(--border-gold); color: var(--gold-bright); background: rgba(216,168,82,.09); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.live .dot { background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
+
+  /* Layout */
+  .container { max-width: 1560px; margin: 0 auto; padding: 18px 22px 48px; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .grid-discover { display: grid; grid-template-columns: 330px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 1080px) { .grid-discover { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.28);
+  }
+  .card + .card { margin-top: 14px; }
+  .card-title {
+    margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .8px;
+    color: var(--gold); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+
+  /* Forms */
+  .field { margin-bottom: 11px; }
+  .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+  .field select, .field input[type="number"], .field input[type="text"], .field textarea {
+    width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg2); color: var(--text); outline: none;
+  }
+  .field select:focus, .field input:focus, .field textarea:focus { border-color: var(--gold); }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 7px; background: var(--bg2); border: 1px solid var(--border);
+    margin-bottom: 8px; cursor: pointer; user-select: none;
+  }
+  .toggle-row span { font-size: 12.5px; font-weight: 600; }
+  .toggle-row small { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
+  .toggle-row input { width: 17px; height: 17px; accent-color: var(--gold); cursor: pointer; }
+  .preset-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .chip-btn {
+    padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel2); color: var(--muted); cursor: pointer; font-size: 11.5px; font-weight: 600;
+  }
+  .chip-btn:hover { color: var(--gold-bright); border-color: var(--border-gold); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 9px 15px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel2); color: var(--text); font-weight: 700; cursor: pointer;
+    transition: all .15s;
+  }
+  .btn:hover:not(:disabled) { border-color: #4f5e80; background: #242c3e; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-gold {
+    background: linear-gradient(180deg, #c9963e, #8f621b); border-color: #e2b866;
+    color: #0b0d12; box-shadow: 0 4px 16px rgba(216,168,82,.25);
+  }
+  .btn-gold:hover:not(:disabled) { background: linear-gradient(180deg, #deb05a, #a67422); }
+  .btn-danger {
+    background: linear-gradient(180deg, #9e2a2b, #6e1c1d); border-color: #ef5350; color: #fff;
+  }
+  .btn-cyan {
+    background: linear-gradient(180deg, #1b4f6e, #12364d); border-color: #3d8db8; color: #e2f5ff;
+  }
+  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+  .btn-full { width: 100%; }
+
+  /* Telemetry KPI Strip */
+  .kpi-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+  }
+  .kpi .k-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .kpi .k-val { font-size: 20px; font-weight: 800; margin-top: 2px; font-family: var(--mono); }
+  .kpi .k-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .progress-wrap {
+    height: 10px; border-radius: 999px; background: var(--bg2); border: 1px solid var(--border);
+    overflow: hidden; margin-bottom: 14px;
+  }
+  .progress-bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #9e6b1e, var(--gold-bright), var(--green));
+    transition: width .35s ease;
+  }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; padding: 8px 10px; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .5px; color: var(--muted); border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td { padding: 8px 10px; border-bottom: 1px solid rgba(42,49,66,.55); vertical-align: middle; }
+  tr.clickable { cursor: pointer; transition: background .15s; }
+  tr.clickable:hover { background: rgba(216,168,82,.07); }
+  tr.flash-gold { animation: rowFlash 1.8s ease; }
+  @keyframes rowFlash {
+    0% { background: rgba(245,205,121,.34); }
+    100% { background: transparent; }
+  }
+  .num { text-align: right; font-family: var(--mono); }
+  .dps-val { color: var(--green); font-weight: 700; }
+  .fit-val { color: var(--gold-bright); font-weight: 800; font-size: 14px; }
+  .asc-val { color: var(--cyan); font-weight: 700; }
+  .badge {
+    display: inline-block; padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
+    margin-left: 5px; vertical-align: middle;
+  }
+  .b-combo { background: rgba(179,136,255,.16); color: var(--purple); border: 1px solid rgba(179,136,255,.35); }
+  .b-1b { background: rgba(91,192,235,.15); color: var(--cyan); border: 1px solid rgba(91,192,235,.35); }
+  .b-new { background: rgba(245,205,121,.2); color: var(--gold-bright); border: 1px solid rgba(245,205,121,.5); }
+  .b-up { background: rgba(61,220,151,.18); color: var(--green); }
+  .b-pass { background: rgba(61,220,151,.18); color: var(--green); border: 1px solid rgba(61,220,151,.4); }
+  .b-fail { background: rgba(239,83,80,.18); color: var(--red); border: 1px solid rgba(239,83,80,.4); }
+
+  /* Live Viz Split */
+  .viz-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; margin-top: 14px; }
+  @media (max-width: 1200px) { .viz-grid { grid-template-columns: 1fr; } }
+
+  /* Chart */
+  #curveSvg { width: 100%; height: 210px; display: block; background: var(--bg2); border-radius: 8px; border: 1px solid var(--border); }
+
+  /* Live Feed */
+  .feed-list { max-height: 290px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding-right: 4px; }
+  .feed-item {
+    padding: 8px 10px; border-radius: 7px; background: var(--bg2); border: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px;
+  }
+  .feed-item.leader { border-color: var(--gold); background: linear-gradient(90deg, rgba(216,168,82,.16), var(--bg2)); }
+  .feed-item.pb { border-color: rgba(61,220,151,.45); }
+
+  /* MAP-Elites Grid */
+  .cell-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .cell-tile {
+    padding: 7px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg2);
+    min-height: 54px; font-size: 11px;
+  }
+  .cell-tile.filled { border-color: var(--border-gold); background: linear-gradient(180deg, #1d1a14, #141720); }
+  .cell-tile .ct-head { color: var(--muted); font-size: 10px; text-transform: uppercase; }
+  .cell-tile .ct-name { font-weight: 700; color: var(--text); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell-tile .ct-fit { color: var(--gold-bright); font-family: var(--mono); font-weight: 800; }
+
+  /* Drawer / Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(5,7,11,.76); z-index: 80;
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 760px; max-height: 90vh; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--border-gold); border-radius: 12px;
+    padding: 20px; box-shadow: 0 20px 60px rgba(0,0,0,.65);
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 14px; }
+  .modal-head h2 { margin: 0; font-size: 19px; color: var(--gold-bright); }
+  .detail-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+  @media (max-width: 700px) { .detail-grid { grid-template-columns: repeat(2, 1fr); } }
+  .code-box {
+    width: 100%; min-height: 78px; font-family: var(--mono); font-size: 11.5px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px; color: var(--green);
+  }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; z-index: 99;
+    padding: 10px 16px; border-radius: 8px; background: #1c2434; border: 1px solid var(--gold);
+    color: var(--gold-bright); font-weight: 600; box-shadow: 0 8px 28px rgba(0,0,0,.5);
+    opacity: 0; transform: translateY(10px); pointer-events: none; transition: all .2s;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-crest">P2</div>
+      <div>
+        <h1>PoE2 Build Engine</h1>
+        <div class="sub" id="subtitleText">Headless Path of Building 2 • Loading...</div>
+      </div>
+    </div>
+    <nav class="nav-tabs">
+      <button class="tab-btn active" data-tab="discover">Live Foundry</button>
+      <button class="tab-btn" data-tab="leaderboard">Leaderboard &amp; Polish</button>
+      <button class="tab-btn" data-tab="audit">PoB2 Audit &amp; Sim</button>
+      <button class="tab-btn" data-tab="combos">v2 Combos &amp; Setup</button>
+    </nav>
+    <div class="status-pills">
+      <span class="pill gold" id="treePill">Tree —</span>
+      <span class="pill" id="runPill"><span class="dot"></span><span id="runPillText">Idle</span></span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: LIVE FOUNDRY / DISCOVERY -->
+    <section id="tab-discover" class="tab-panel active">
+      <div class="grid-discover">
+        <!-- Left Options Panel -->
+        <aside class="card">
+          <h2 class="card-title">Foundry Controls</h2>
+          <div class="field">
+            <label>Budget Tier</label>
+            <select id="trBudget"></select>
+          </div>
+          <div class="field">
+            <label>Search Scope</label>
+            <select id="trScope">
+              <option value="all">All Skills × All Ascendancies (Day-0 Meta)</option>
+              <option value="class">Single Class (Pick Best Ascendancy)</option>
+              <option value="ascendancy">Single Ascendancy (Best Skill)</option>
+              <option value="skill">Single Skill (Best Ascendancy)</option>
+              <option value="pair">Single Build Polish (Ascendancy + Skill)</option>
+            </select>
+          </div>
+          <div class="field" id="wrapClass" style="display:none;">
+            <label>Class</label>
+            <select id="trClass"></select>
+          </div>
+          <div class="field" id="wrapAsc" style="display:none;">
+            <label>Ascendancy</label>
+            <select id="trAsc"></select>
+          </div>
+          <div class="field" id="wrapSkill" style="display:none;">
+            <label>Main Skill</label>
+            <select id="trSkill"></select>
+          </div>
+
+          <div class="row-3">
+            <div class="field">
+              <label>Episodes</label>
+              <input id="trEpisodes" type="number" min="1" max="5000" value="400" />
+            </div>
+            <div class="field">
+              <label>SA Steps</label>
+              <input id="trIters" type="number" min="5" max="100" value="40" />
+            </div>
+            <div class="field">
+              <label>Workers</label>
+              <input id="trWorkers" type="number" min="1" max="32" value="16" />
+            </div>
+          </div>
+          <div class="preset-row" style="margin-bottom:12px;">
+            <button class="chip-btn" onclick="setPreset(40,32)">Quick Test (40)</button>
+            <button class="chip-btn" onclick="setPreset(200,25)">Fast Sweep (200)</button>
+            <button class="chip-btn" onclick="setPreset(400,40)">Default (400)</button>
+            <button class="chip-btn" onclick="setPreset(800,40)">Deep (800)</button>
+          </div>
+
+          <label class="toggle-row">
+            <div><span>One-Button / Lazy Build</span><small>Zero manual curses/marks; passive Blasphemy aura</small></div>
+            <input type="checkbox" id="trOneButton" />
+          </label>
+          <label class="toggle-row">
+            <div><span>Strict Single-Hit</span><small>Disable 0.5 overlaps (auto-off on PoE2 1.0)</small></div>
+            <input type="checkbox" id="trStrict" />
+          </label>
+          <label class="toggle-row">
+            <div><span>Reset Tier Archive</span><small>Wipe existing tier archive before starting</small></div>
+            <input type="checkbox" id="trReset" />
+          </label>
+
+          <div class="row-2" style="margin-top:12px;">
+            <button id="btnStartRun" class="btn btn-gold" onclick="startTraining()">Start Run</button>
+            <button id="btnStopRun" class="btn btn-danger" onclick="stopTraining()" disabled>Stop</button>
+          </div>
+        </aside>
+
+        <!-- Right Live Evolution Arena -->
+        <div>
+          <div class="card">
+            <div class="card-title">
+              <span id="arenaTitle">Live Evolution Arena</span>
+              <span id="arenaStatusText" style="font-size:12px;color:var(--muted);text-transform:none;">Ready — press Start Run to watch builds evolve live</span>
+            </div>
+            <div class="progress-wrap"><div class="progress-bar" id="progBar"></div></div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="k-lbl">Episode</div><div class="k-val" id="kpiEp">0 / 0</div><div class="k-sub" id="kpiEta">Idle</div></div>
+              <div class="kpi"><div class="k-lbl">Speed</div><div class="k-val" id="kpiSpeed">0.00</div><div class="k-sub" id="kpiWorkers">eps / sec</div></div>
+              <div class="kpi"><div class="k-lbl">#1 Fitness</div><div class="k-val" style="color:var(--gold-bright);" id="kpiTop">—</div><div class="k-sub" id="kpiTopName">Leader</div></div>
+              <div class="kpi"><div class="k-lbl">Archetypes</div><div class="k-val" style="color:var(--cyan);" id="kpiArch">0</div><div class="k-sub" id="kpiCells">0 MAP-Elites cells</div></div>
+              <div class="kpi"><div class="k-lbl">New Records</div><div class="k-val" style="color:var(--green);" id="kpiRecs">0</div><div class="k-sub">Improvements this run</div></div>
+            </div>
+
+            <!-- Live Ranked Table -->
+            <div class="card-title" style="margin-top:6px;">
+              <span>Live Top Rankings</span>
+              <div style="display:flex;gap:6px;">
+                <button class="chip-btn" id="btnLiveUnique" onclick="setLiveView(true)" style="border-color:var(--border-gold);color:var(--gold-bright);">Unique Skills</button>
+                <button class="chip-btn" id="btnLiveRaw" onclick="setLiveView(false)">All Ascendancies</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th><th>Ascendancy</th><th>Main Skill</th><th class="num">PoB DPS</th>
+                    <th class="num">Boss Kill</th><th class="num">Maps/hr</th><th class="num">Deflect</th><th class="num">Fitness</th>
+                  </tr>
+                </thead>
+                <tbody id="liveRankBody">
+                  <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">Start a run or open Leaderboard to inspect trained builds.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="viz-grid">
+            <div class="card">
+              <div class="card-title"><span>Live Fitness Curve</span><span style="font-size:11px;color:var(--muted);text-transform:none;">Gold = #1 Best • Cyan = Top-10 Avg • Dots = Episodes</span></div>
+              <svg id="curveSvg" viewBox="0 0 600 210" preserveAspectRatio="none"></svg>
+              <div class="card-title" style="margin-top:14px;"><span>MAP-Elites Niche Grid (Boss × Map × Tank)</span><span id="cellCountLbl" style="font-size:11px;color:var(--muted);">0 cells</span></div>
+              <div class="cell-grid" id="cellGrid"></div>
+            </div>
+            <div class="card">
+              <div class="card-title"><span>Build Forge Ticker (Live Worker Stream)</span><span style="font-size:11px;color:var(--muted);">Latest 40</span></div>
+              <div class="feed-list" id="feedList">
+                <div style="color:var(--muted);font-size:12.5px;padding:12px;">Waiting for workers...</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LEADERBOARD & BUILD POLISH -->
+    <section id="tab-leaderboard" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>Trained Archive Leaderboard (Click Any Build to Inspect, Copy PoB2, Polish, or Generate .build Guide)</span>
+          <button class="btn btn-sm btn-gold" onclick="loadLeaderboard()">Refresh</button>
+        </div>
+        <div class="row-3" style="margin-bottom:10px;">
+          <div class="field"><label>Budget Tier(s)</label>
+            <select id="lbBudget" onchange="loadLeaderboard()">
+              <option value="endgame">Endgame (150 Div)</option>
+              <option value="mid_game">Mid-Game (25 Div)</option>
+              <option value="league_start">League Start (2 Div)</option>
+              <option value="super_budget">Super Budget (0.5 Div)</option>
+              <option value="ssf">SSF (0 Div / 0 Uniques)</option>
+              <option value="league_start,endgame">Cross-Tier: League Start → Endgame</option>
+              <option value="all">All Trained Tiers</option>
+            </select>
+          </div>
+          <div class="field"><label>Playstyle Goal</label>
+            <select id="lbGoal" onchange="loadLeaderboard()">
+              <option value="all_rounder">All-Rounder (Balanced)</option>
+              <option value="bossing">Pinnacle Bossing</option>
+              <option value="mapping">T15 Map Speed</option>
+              <option value="tank">Tankiest / Survival</option>
+              <option value="dps">Pure DPS</option>
+              <option value="value">Best Value / Divine</option>
+              <option value="mapping,bossing">Mapping + Bossing</option>
+            </select>
+          </div>
+          <div class="field"><label>Filter by Class / Ascendancy / Skill</label>
+            <div class="row-3">
+              <select id="lbClass" onchange="loadLeaderboard()"><option value="">All Classes</option></select>
+              <select id="lbAsc" onchange="loadLeaderboard()"><option value="">All Asc.</option></select>
+              <select id="lbSkill" onchange="loadLeaderboard()"><option value="">All Skills</option></select>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:14px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="lbUnique" checked onchange="loadLeaderboard()" /> <b>Unique Skills (1 per skill tier list)</b></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="lbOneButton" onchange="loadLeaderboard()" /> <b>One-Button / Lazy Builds Only</b></label>
+          <span id="lbCount" style="color:var(--muted);margin-left:auto;font-size:12px;"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th><th>Class / Ascendancy</th><th>Main Skill</th><th class="num">PoB DPS</th>
+                <th class="num">EHP</th><th class="num">Boss Kill / TTK</th><th class="num">T15 Maps/hr</th>
+                <th class="num">Mana / Deflect</th><th class="num">Score</th><th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="lbBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PoB2 AUDIT & SIMULATOR -->
+    <section id="tab-audit" class="tab-panel">
+      <div class="card">
+        <div class="card-title">Paste Any PoB2 Share Code or XML (Streamer, Reddit, poe.ninja)</div>
+        <div class="field">
+          <textarea id="pobInput" rows="5" placeholder="Paste a Path of Building 2 share code (eNr...) or raw XML here..."></textarea>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-gold" onclick="runPobSim()">Evaluate + Run Boss &amp; T15 Map Sim</button>
+          <button class="btn btn-cyan" onclick="runPobAudit()">Audit for PoB-Warrior Padding</button>
+        </div>
+        <div id="pobResult" style="margin-top:16px;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: v2 COMBOS & ENGINE SETUP -->
+    <section id="tab-combos" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>Engine Health &amp; Day-0 Patch Updater</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm btn-cyan" onclick="runEngineAudit()">Run 8/8 Mechanical Audit</button>
+            <button class="btn btn-sm btn-gold" onclick="runPoBUpdate()">Update PoB2 (Pull Latest Patch)</button>
+          </div>
+        </div>
+        <div id="auditOut" style="font-size:12.5px;color:var(--muted);">Click "Run 8/8 Mechanical Audit" to verify all PoB2 subsystems live, or "Update PoB2" on Day 0 of PoE2 1.0.</div>
+      </div>
+
+      <div class="viz-grid">
+        <div class="card">
+          <div class="card-title">
+            <span>Auto-Parsed Producer → Consumer 2-Skill Combos</span>
+            <input id="comboSearch" type="text" placeholder="Filter skill..." oninput="loadCombos()" style="width:170px;padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg2);" />
+          </div>
+          <div class="table-wrap" style="max-height:460px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Main Skill</th><th>Partner</th><th>Mechanic</th><th>Co-DPS</th><th>Rot</th></tr></thead>
+              <tbody id="comboBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Ascendancy-Granted Main Skills (Live from tree.json)</span></div>
+          <div class="table-wrap" style="max-height:460px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Ascendancy</th><th>Granted Skill</th><th class="num">Node ID</th></tr></thead>
+              <tbody id="ascSkillBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- BUILD INSPECTOR MODAL -->
+  <div class="modal-backdrop" id="buildModal" onclick="if(event.target===this) closeModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 id="mTitle">Build Details</h2>
+          <div id="mSub" style="color:var(--muted);font-size:12.5px;margin-top:2px;"></div>
+        </div>
+        <button class="btn btn-sm" onclick="closeModal()">✕ Close</button>
+      </div>
+      <div class="detail-grid" id="mStats"></div>
+      <div id="mMeta" style="font-size:12.5px;margin-bottom:14px;display:grid;gap:6px;"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <button class="btn btn-gold" onclick="modalImproveBuild()">⚡ Improve This Build (32 eps @ 60 SA)</button>
+        <button class="btn btn-cyan" onclick="modalCopyPoB()">📋 Generate &amp; Copy PoB2 Share Code</button>
+        <button class="btn" onclick="modalGenerateGuide(false)">📘 Generate Act 1 → Endgame Guide</button>
+        <button class="btn" onclick="modalGenerateGuide(true)">🎮 Generate &amp; Install to PoE2</button>
+      </div>
+      <div id="mActionOut"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const STATE = {
+  boot: null,
+  liveUnique: true,
+  lastSnap: null,
+  curve: [],
+  feed: [],
+  selectedBuild: null,
+  es: null,
+};
+
+function fmtNum(n) { return (n === undefined || n === null) ? "—" : Math.round(Number(n)).toLocaleString(); }
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab === "leaderboard") loadLeaderboard();
+    if (btn.dataset.tab === "combos") loadCombos();
+  });
+});
+
+document.getElementById("trScope").addEventListener("change", updateScopeInputs);
+function updateScopeInputs() {
+  const v = document.getElementById("trScope").value;
+  document.getElementById("wrapClass").style.display = (v === "class") ? "block" : "none";
+  document.getElementById("wrapAsc").style.display = (v === "ascendancy" || v === "pair") ? "block" : "none";
+  document.getElementById("wrapSkill").style.display = (v === "skill" || v === "pair") ? "block" : "none";
+  if (v === "skill") document.getElementById("trEpisodes").value = 46;
+  else if (v === "ascendancy") document.getElementById("trEpisodes").value = 80;
+  else if (v === "class") document.getElementById("trEpisodes").value = 100;
+  else if (v === "pair") { document.getElementById("trEpisodes").value = 32; document.getElementById("trIters").value = 60; }
+  else { document.getElementById("trEpisodes").value = 400; document.getElementById("trIters").value = 40; }
+}
+
+function setPreset(eps, iters) {
+  document.getElementById("trEpisodes").value = eps;
+  document.getElementById("trIters").value = iters;
+}
+
+function setLiveView(u) {
+  STATE.liveUnique = u;
+  document.getElementById("btnLiveUnique").style.borderColor = u ? "var(--border-gold)" : "var(--border)";
+  document.getElementById("btnLiveUnique").style.color = u ? "var(--gold-bright)" : "var(--muted)";
+  document.getElementById("btnLiveRaw").style.borderColor = !u ? "var(--border-gold)" : "var(--border)";
+  document.getElementById("btnLiveRaw").style.color = !u ? "var(--gold-bright)" : "var(--muted)";
+  if (STATE.lastSnap) renderLiveRankings(STATE.lastSnap);
+}
+
+async function init() {
+  const r = await fetch("/api/bootstrap");
+  const d = await r.json();
+  STATE.boot = d;
+
+  const st = d.status || {};
+  document.getElementById("treePill").textContent = "Tree " + (st.tree_version || "?");
+  document.getElementById("subtitleText").textContent =
+    `Headless Path of Building 2 • ${d.skills.length} Skills • ${d.cpu_cores} CPU Threads • Zero Padding`;
+  document.getElementById("trWorkers").value = d.default_workers || 8;
+
+  // Populate selects
+  const trBudget = document.getElementById("trBudget");
+  trBudget.innerHTML = d.budgets.map(b =>
+    `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div, Lv ${b.level})</option>`
+  ).join("");
+
+  const allAscs = [];
+  d.classes.forEach(c => c.ascendancies.forEach(a => allAscs.push({ cls: c.name, asc: a })));
+  allAscs.sort((a, b) => a.asc.localeCompare(b.asc));
+
+  document.getElementById("trClass").innerHTML = d.classes.map(c => `<option value="${c.name}">${c.name}</option>`).join("");
+  document.getElementById("trAsc").innerHTML = allAscs.map(x => `<option value="${x.asc}">${x.asc} (${x.cls})</option>`).join("");
+  document.getElementById("trSkill").innerHTML = d.skills.map(s => `<option value="${s}">${s}</option>`).join("");
+
+  document.getElementById("lbClass").innerHTML = `<option value="">All Classes</option>` + d.classes.map(c => `<option value="${c.name}">${c.name}</option>`).join("");
+  document.getElementById("lbAsc").innerHTML = `<option value="">All Asc.</option>` + allAscs.map(x => `<option value="${x.asc}">${x.asc}</option>`).join("");
+  document.getElementById("lbSkill").innerHTML = `<option value="">All Skills</option>` + d.skills.map(s => `<option value="${s}">${s}</option>`).join("");
+
+  connectSSE();
+  // Show existing endgame archive in live table initially if idle
+  if (!d.live || !d.live.running) {
+    loadInitialLivePreview();
+  }
+}
+
+async function loadInitialLivePreview() {
+  const r = await fetch("/api/leaderboard?budgets=endgame&goals=all_rounder&top=12&unique_skills=true");
+  const d = await r.json();
+  if (d.ok && d.builds && d.builds.length) {
+    const mapped = d.builds.map(b => ({ ...b, fitness: b.combined_score, rank_delta: 0, is_just_updated: false }));
+    STATE.lastSnap = { top_unique: mapped, top_raw: mapped, cells: {} };
+    renderLiveRankings(STATE.lastSnap);
+    document.getElementById("kpiTop").textContent = mapped[0].fitness.toFixed(1);
+    document.getElementById("kpiTopName").textContent = `${mapped[0].ascendancy_name} ${mapped[0].main_skill}`;
+  }
+}
+
+function setRunningUI(running, label) {
+  const pill = document.getElementById("runPill");
+  document.getElementById("runPillText").textContent = running ? (label || "Forging...") : "Idle";
+  pill.classList.toggle("live", running);
+  document.getElementById("btnStartRun").disabled = running;
+  document.getElementById("btnStopRun").disabled = !running;
+}
+
+function connectSSE() {
+  if (STATE.es) STATE.es.close();
+  const es = new EventSource("/api/events");
+  STATE.es = es;
+
+  es.addEventListener("hello", ev => {
+    const d = JSON.parse(ev.data);
+    setRunningUI(!!d.running, d.running ? "Running" : "Idle");
+    if (d.curve && d.curve.length) { STATE.curve = d.curve; renderCurve(); }
+    if (d.feed && d.feed.length) { STATE.feed = d.feed; renderFeed(); }
+    if (d.snapshot && d.snapshot.top_unique) {
+      STATE.lastSnap = d.snapshot;
+      renderSnapshot(d.snapshot);
+    }
+  });
+
+  es.addEventListener("run_started", ev => {
+    const d = JSON.parse(ev.data);
+    STATE.curve = [];
+    STATE.feed = [];
+    setRunningUI(true, `${d.workers}x Workers`);
+    const target = [d.class_name, d.ascendancy, d.skill].filter(Boolean).join(" / ") || "All Skills";
+    document.getElementById("arenaTitle").textContent = `Live Arena — ${target} (${d.budget}${d.one_button ? " • 1-Button" : ""})`;
+    document.getElementById("arenaStatusText").textContent = `Booting ${d.workers} headless PoB2 workers...`;
+    document.getElementById("progBar").style.width = "1%";
+    document.getElementById("kpiEp").textContent = `0 / ${d.episodes}`;
+    document.getElementById("kpiRecs").textContent = "0";
+    renderFeed();
+    renderCurve();
+    showToast(`Started ${d.episodes}-episode run on ${d.workers} workers!`);
+  });
+
+  es.addEventListener("episode", ev => {
+    const snap = JSON.parse(ev.data);
+    STATE.lastSnap = snap;
+    if (snap.curve_point) {
+      STATE.curve.push(snap.curve_point);
+      if (STATE.curve.length > 500) STATE.curve.shift();
+    }
+    if (snap.latest) {
+      STATE.feed.unshift(snap.latest);
+      if (STATE.feed.length > 40) STATE.feed.pop();
+    }
+    renderSnapshot(snap);
+    renderCurve();
+    renderFeed();
+  });
+
+  es.addEventListener("run_completed", ev => {
+    const d = JSON.parse(ev.data);
+    setRunningUI(false, "Complete");
+    document.getElementById("progBar").style.width = "100%";
+    document.getElementById("arenaStatusText").textContent =
+      `Completed ${d.episodes_run} eps in ${d.elapsed_seconds}s (${d.archetypes_explored} archetypes, ${d.cells_filled} cells)`;
+    showToast(`Run finished! ${d.episodes_run} eps in ${d.elapsed_seconds}s`);
+  });
+
+  es.addEventListener("run_stopped", ev => {
+    const d = JSON.parse(ev.data);
+    setRunningUI(false, "Stopped");
+    document.getElementById("arenaStatusText").textContent =
+      `Stopped safely after ${d.episodes_run} eps (archive saved).`;
+    showToast(`Run stopped cleanly — ${d.episodes_run} eps saved.`);
+  });
+
+  es.addEventListener("run_error", ev => {
+    const d = JSON.parse(ev.data);
+    setRunningUI(false, "Error");
+    document.getElementById("arenaStatusText").textContent = `Error: ${d.error}`;
+    showToast("Run error: " + d.error);
+  });
+}
+
+function renderSnapshot(snap) {
+  const pct = Math.min(100, Math.round((snap.ep / Math.max(1, snap.total)) * 100));
+  document.getElementById("progBar").style.width = pct + "%";
+  document.getElementById("kpiEp").textContent = `${snap.ep} / ${snap.total}`;
+  const etaM = Math.floor(snap.eta_s / 60), etaS = Math.round(snap.eta_s % 60);
+  document.getElementById("kpiEta").textContent = snap.running ? `ETA ${etaM}m ${etaS}s (${snap.elapsed_s}s elapsed)` : `Done in ${snap.elapsed_s}s`;
+  document.getElementById("kpiSpeed").textContent = snap.eps_per_sec.toFixed(2);
+  document.getElementById("kpiWorkers").textContent = `${snap.workers}x PoB2 workers`;
+  document.getElementById("kpiArch").textContent = snap.archetypes_explored;
+  document.getElementById("kpiCells").textContent = `${snap.cells_filled} MAP-Elites cells`;
+  document.getElementById("kpiRecs").textContent = snap.new_records;
+  if (snap.top_unique && snap.top_unique.length) {
+    document.getElementById("kpiTop").textContent = snap.top_unique[0].fitness.toFixed(1);
+    document.getElementById("kpiTopName").textContent = `${snap.top_unique[0].ascendancy_name} — ${snap.top_unique[0].main_skill}`;
+  }
+  if (snap.latest && snap.latest.entry) {
+    const le = snap.latest.entry;
+    document.getElementById("arenaStatusText").textContent =
+      `Ep ${snap.ep}/${snap.total}: ${le.ascendancy_name} — ${le.main_skill} (${fmtNum(le.dps)} DPS | Fit ${le.fitness})`;
+  }
+  renderLiveRankings(snap);
+  renderCells(snap.cells || {});
+}
+
+function renderLiveRankings(snap) {
+  const rows = STATE.liveUnique ? (snap.top_unique || []) : (snap.top_raw || []);
+  const tbody = document.getElementById("liveRankBody");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:16px;">No builds yet...</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map((r, i) => {
+    const rank = r.rank || (i + 1);
+    const comboBadge = r.combo_partner ? `<span class="badge b-combo">+ ${r.combo_partner}</span>` : "";
+    const oneB = r.one_button ? `<span class="badge b-1b">1-BTN</span>` : "";
+    const delta = r.rank_delta > 0 ? `<span class="badge b-up">▲${r.rank_delta}</span>` : "";
+    const upd = r.is_just_updated ? `<span class="badge b-new">NEW PB</span>` : "";
+    return `<tr class="clickable ${r.is_just_updated ? "flash-gold" : ""}" onclick='openBuildModal(${JSON.stringify(r).replace(/'/g, "&#39;")})'>
+      <td class="num"><b>${rank}</b>${delta}</td>
+      <td class="asc-val">${r.ascendancy_name}</td>
+      <td><b>${r.main_skill}</b>${comboBadge}${oneB}${upd}</td>
+      <td class="num dps-val">${fmtNum(r.dps)}</td>
+      <td class="num">${r.boss_kill_pct}% / ${r.boss_ttk}s</td>
+      <td class="num">${r.maps_per_hour}</td>
+      <td class="num">${r.deflect_pct}%</td>
+      <td class="num fit-val">${Number(r.fitness).toFixed(1)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderFeed() {
+  const box = document.getElementById("feedList");
+  if (!STATE.feed.length) {
+    box.innerHTML = `<div style="color:var(--muted);font-size:12.5px;padding:12px;">Waiting for workers...</div>`;
+    return;
+  }
+  box.innerHTML = STATE.feed.map(f => {
+    const e = f.entry;
+    const cls = f.is_new_leader ? "leader" : (f.improved_arch ? "pb" : "");
+    const tag = f.is_new_leader
+      ? `<span class="badge b-new">★ NEW #1</span>`
+      : (f.improved_arch ? `<span class="badge b-up">NEW PB</span>` : "");
+    const cp = e.combo_partner ? ` <span style="color:var(--purple);">+ ${e.combo_partner}</span>` : "";
+    return `<div class="feed-item ${cls}">
+      <div>
+        <span style="color:var(--muted);font-family:var(--mono);font-size:11px;">#${f.ep}</span>
+        <b style="color:var(--cyan);margin-left:5px;">${e.ascendancy_name}</b>
+        <span> — <b>${e.main_skill}</b>${cp}</span>${tag}
+      </div>
+      <div style="font-family:var(--mono);white-space:nowrap;">
+        <span style="color:var(--green);">${fmtNum(e.dps)}</span>
+        <span style="color:var(--muted);margin:0 4px;">|</span>
+        <b style="color:var(--gold-bright);">${Number(e.fitness).toFixed(1)}</b>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderCurve() {
+  const svg = document.getElementById("curveSvg");
+  const pts = STATE.curve;
+  if (!pts.length) {
+    svg.innerHTML = `<text x="300" y="110" text-anchor="middle" fill="#6d768a" font-size="13">Fitness curve streams live as episodes complete...</text>`;
+    return;
+  }
+  const W = 600, H = 210, padL = 38, padR = 12, padT = 14, padB = 22;
+  const maxEp = Math.max(10, pts[pts.length - 1].ep);
+  const allVals = pts.flatMap(p => [p.best_fit, p.top10_avg, Math.max(0, p.ep_fit)]);
+  const minY = Math.max(0, Math.floor(Math.min(...allVals) / 10) * 10 - 5);
+  const maxY = Math.max(minY + 20, Math.ceil(Math.max(...allVals) / 10) * 10 + 5);
+
+  const sx = ep => padL + ((ep / maxEp) * (W - padL - padR));
+  const sy = v => padT + ((maxY - Math.max(minY, Math.min(maxY, v))) / (maxY - minY)) * (H - padT - padB);
+
+  let grid = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = minY + (i / 4) * (maxY - minY);
+    const y = sy(v);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#232a3a" stroke-width="1"/>`;
+    grid += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#77829a" font-size="10">${v.toFixed(0)}</text>`;
+  }
+  const dots = pts.map(p => `<circle cx="${sx(p.ep).toFixed(1)}" cy="${sy(p.ep_fit).toFixed(1)}" r="2.2" fill="rgba(139,149,167,0.45)"/>`).join("");
+  const bestPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.ep).toFixed(1)},${sy(p.best_fit).toFixed(1)}`).join(" ");
+  const avgPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.ep).toFixed(1)},${sy(p.top10_avg).toFixed(1)}`).join(" ");
+  svg.innerHTML = `${grid}${dots}
+    <path d="${avgPath}" fill="none" stroke="#5bc0eb" stroke-width="2"/>
+    <path d="${bestPath}" fill="none" stroke="#f5cd79" stroke-width="2.6"/>`;
+}
+
+function renderCells(cells) {
+  const keys = Object.keys(cells);
+  document.getElementById("cellCountLbl").textContent = `${keys.length} niches filled`;
+  const grid = document.getElementById("cellGrid");
+  const sorted = keys.sort((a, b) => (cells[b].fitness || 0) - (cells[a].fitness || 0)).slice(0, 9);
+  if (!sorted.length) {
+    grid.innerHTML = `<div class="cell-tile"><div class="ct-head">MAP-Elites</div><div class="ct-name" style="color:var(--muted);">Waiting for cells...</div></div>`;
+    return;
+  }
+  grid.innerHTML = sorted.map(k => {
+    const c = cells[k];
+    const shortK = k.replaceAll("boss_", "B:").replaceAll("map_", "M:").replaceAll("tank_", "T:").replaceAll("|", " ");
+    return `<div class="cell-tile filled">
+      <div class="ct-head">${shortK}</div>
+      <div class="ct-name">${c.asc} — ${c.skill}</div>
+      <div class="ct-fit">${c.fitness.toFixed(1)} <span style="color:var(--green);font-weight:600;">(${fmtNum(c.dps)})</span></div>
+    </div>`;
+  }).join("");
+}
+
+async function startTraining(overrideParams) {
+  let payload = overrideParams;
+  if (!payload) {
+    const scope = document.getElementById("trScope").value;
+    payload = {
+      kind: scope === "pair" ? "improve" : "discover",
+      budget: document.getElementById("trBudget").value,
+      episodes: Number(document.getElementById("trEpisodes").value || 400),
+      iterations: Number(document.getElementById("trIters").value || 40),
+      workers: Number(document.getElementById("trWorkers").value || 8),
+      one_button: document.getElementById("trOneButton").checked,
+      strict_single_hit: document.getElementById("trStrict").checked,
+      reset: document.getElementById("trReset").checked,
+      class_name: scope === "class" ? document.getElementById("trClass").value : null,
+      ascendancy: (scope === "ascendancy" || scope === "pair") ? document.getElementById("trAsc").value : null,
+      skill: (scope === "skill" || scope === "pair") ? document.getElementById("trSkill").value : null,
+    };
+    if (payload.reset && !confirm(`Reset the '${payload.budget}' archive before training?`)) return;
+  }
+  const r = await fetch("/api/train/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (!d.ok) showToast(d.error || "Failed to start");
+}
+
+async function stopTraining() {
+  await fetch("/api/train/stop", { method: "POST" });
+  showToast("Stopping after current wave — saving archive cleanly...");
+  document.getElementById("btnStopRun").disabled = true;
+}
+
+// TAB 2: LEADERBOARD
+async function loadLeaderboard() {
+  const params = new URLSearchParams({
+    budgets: document.getElementById("lbBudget").value,
+    goals: document.getElementById("lbGoal").value,
+    top: "30",
+    unique_skills: document.getElementById("lbUnique").checked ? "true" : "false",
+    one_button: document.getElementById("lbOneButton").checked ? "true" : "false",
+    class_name: document.getElementById("lbClass").value,
+    ascendancy: document.getElementById("lbAsc").value,
+    skill: document.getElementById("lbSkill").value,
+  });
+  const r = await fetch("/api/leaderboard?" + params.toString());
+  const d = await r.json();
+  const body = document.getElementById("lbBody");
+  document.getElementById("lbCount").textContent = `${d.count || 0} builds matched`;
+  if (!d.ok || !d.builds || !d.builds.length) {
+    body.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px;">No builds match these filters yet — launch a run in Live Foundry!</td></tr>`;
+    return;
+  }
+  body.innerHTML = d.builds.map(b => {
+    const comboBadge = b.combo_partner ? `<span class="badge b-combo">+ ${b.combo_partner}</span>` : "";
+    const oneB = b.one_button ? `<span class="badge b-1b">1-BTN</span>` : "";
+    const safeObj = JSON.stringify({ ...b, fitness: b.combined_score }).replace(/'/g, "&#39;");
+    return `<tr class="clickable" onclick='openBuildModal(${safeObj})'>
+      <td class="num"><b>#${b.rank}</b></td>
+      <td><span style="color:var(--muted);">${b.class_name}/</span><span class="asc-val">${b.ascendancy_name}</span></td>
+      <td><b>${b.main_skill}</b>${comboBadge}${oneB}</td>
+      <td class="num dps-val">${fmtNum(b.dps)}</td>
+      <td class="num">${fmtNum(b.ehp)}</td>
+      <td class="num">${b.boss_kill_pct}% / ${b.boss_ttk}s</td>
+      <td class="num">${b.maps_per_hour}</td>
+      <td class="num">${b.mana_pct}% / ${b.deflect_pct}%</td>
+      <td class="num fit-val">${Number(b.combined_score).toFixed(1)}</td>
+      <td><button class="btn btn-sm" onclick='event.stopPropagation(); openBuildModal(${safeObj})'>Inspect</button></td>
+    </tr>`;
+  }).join("");
+}
+
+// BUILD MODAL
+function openBuildModal(b) {
+  STATE.selectedBuild = b;
+  document.getElementById("mTitle").textContent = `${b.ascendancy_name} — ${b.main_skill}`;
+  document.getElementById("mSub").textContent =
+    `${b.class_name || ""} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
+  document.getElementById("mStats").innerHTML = `
+    <div class="kpi"><div class="k-lbl">Fitness</div><div class="k-val" style="color:var(--gold-bright);">${Number(b.fitness || b.combined_score).toFixed(1)}</div></div>
+    <div class="kpi"><div class="k-lbl">PoB2 DPS</div><div class="k-val" style="color:var(--green);">${fmtNum(b.dps)}</div></div>
+    <div class="kpi"><div class="k-lbl">Boss Kill / TTK</div><div class="k-val" style="font-size:16px;">${b.boss_kill_pct}% / ${b.boss_ttk}s</div></div>
+    <div class="kpi"><div class="k-lbl">T15 Clear / Deflect</div><div class="k-val" style="font-size:16px;">${b.maps_per_hour} m/h • ${b.deflect_pct}%</div></div>
+  `;
+  document.getElementById("mMeta").innerHTML = `
+    <div><b>Supports:</b> ${(b.supports || []).join(", ") || "—"}</div>
+    <div><b>Spirit Gems:</b> ${(b.spirit_gems || []).join(", ") || "—"}</div>
+    <div><b>v2 Combo Partner:</b> ${b.combo_partner ? `${b.combo_partner} (${b.combo_mechanic})` : (b.one_button ? "None (1-Button Lazy)" : "Standalone")}</div>
+    <div><b>Keystones / Uniques:</b> ${[(b.keystones || []).join(", "), (b.uniques || []).join(", ")].filter(Boolean).join(" | ") || "Rare gear / standard tree"}</div>
+  `;
+  document.getElementById("mActionOut").innerHTML = "";
+  document.getElementById("buildModal").classList.add("open");
+}
+function closeModal() { document.getElementById("buildModal").classList.remove("open"); }
+
+async function modalImproveBuild() {
+  const b = STATE.selectedBuild;
+  if (!b) return;
+  closeModal();
+  document.querySelector('.tab-btn[data-tab="discover"]').click();
+  await startTraining({
+    kind: "improve",
+    budget: b.budget_tier || "endgame",
+    episodes: 32,
+    iterations: 60,
+    workers: STATE.boot ? STATE.boot.default_workers : 8,
+    ascendancy: b.ascendancy_name,
+    skill: b.main_skill,
+    one_button: !!b.one_button,
+    reset: false,
+  });
+}
+
+async function modalCopyPoB() {
+  const b = STATE.selectedBuild;
+  if (!b) return;
+  const out = document.getElementById("mActionOut");
+  out.innerHTML = `<div style="color:var(--muted);">Evaluating live in Headless PoB2 &amp; encoding share code...</div>`;
+  const r = await fetch("/api/build/pob", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill, one_button: !!b.one_button }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
+  try { await navigator.clipboard.writeText(d.pob_code); showToast("PoB2 share code copied to clipboard!"); } catch {}
+  out.innerHTML = `<div style="margin-bottom:6px;color:var(--green);">Live PoB2 Verified (${fmtNum(d.dps)} DPS | ${fmtNum(d.ehp)} EHP) — Share Code:</div>
+    <textarea class="code-box" readonly onclick="this.select()">${d.pob_code}</textarea>`;
+}
+
+async function modalGenerateGuide(installPoe2) {
+  const b = STATE.selectedBuild;
+  if (!b) return;
+  const out = document.getElementById("mActionOut");
+  out.innerHTML = `<div style="color:var(--muted);">Solving Act 1 → Endgame checkpoints (6 stages, ~25-40s)...</div>`;
+  const r = await fetch("/api/guide", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill,
+      one_button: !!b.one_button, install_poe2: installPoe2, iterations: 6,
+    }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
+  const rows = d.stages.map(s => `<tr><td>${s.stage}</td><td>Lv ${s.level}</td><td>${s.label}</td><td><b>${s.skill}</b></td><td class="num">${s.passives} (${s.respecs})</td><td class="num dps-val">${fmtNum(s.dps)}</td></tr>`).join("");
+  out.innerHTML = `
+    <div style="color:var(--green);margin-bottom:8px;">Saved guide to <code>${d.output_dir}</code>${d.installed_to ? `<br>Installed .build files into <code>${d.installed_to}</code>!` : ""}</div>
+    <table><thead><tr><th>#</th><th>Lv</th><th>Stage</th><th>Skill</th><th class="num">Pts (Respec)</th><th class="num">DPS</th></tr></thead><tbody>${rows}</tbody></table>
+    <div style="margin-top:8px;font-size:12px;color:var(--muted);">Unified Multi-Stage PoB2 Share Code:</div>
+    <textarea class="code-box" readonly onclick="this.select()">${d.unified_pob_code}</textarea>`;
+  showToast("Leveling guide generated!");
+}
+
+// TAB 3: PoB2 SIM & AUDIT
+async function runPobSim() {
+  const src = document.getElementById("pobInput").value.trim();
+  const out = document.getElementById("pobResult");
+  out.innerHTML = `<div style="color:var(--muted);">Running Headless PoB2 + Pinnacle Boss &amp; Juiced T15 Map Monte Carlo Simulator...</div>`;
+  const r = await fetch("/api/pob/simulate", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: src }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
+  const pb = d.sim.pinnacle_boss, tm = d.sim.t15_map, s = d.stats;
+  out.innerHTML = `
+    <h3 style="margin:0 0 10px;color:var(--gold-bright);">${d.class_name} / ${d.ascendancy_name} — ${d.main_skill_name}</h3>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="k-lbl">PoB2 DPS</div><div class="k-val" style="color:var(--green);">${fmtNum(s.dps)}</div><div class="k-sub">EHP ${fmtNum(s.ehp)}</div></div>
+      <div class="kpi"><div class="k-lbl">Pinnacle Boss</div><div class="k-val">${Math.round(pb.kill_rate*100)}%</div><div class="k-sub">${pb.avg_ttk_seconds}s TTK • Mana ${Math.round(pb.mana_uptime*100)}%</div></div>
+      <div class="kpi"><div class="k-lbl">Juiced T15</div><div class="k-val">${tm.maps_per_hour}</div><div class="k-sub">maps/hr • ${Math.round(tm.survival_rate*100)}% surv</div></div>
+      <div class="kpi"><div class="k-lbl">Defenses</div><div class="k-val" style="font-size:15px;">${fmtNum(s.life)} L / ${fmtNum(s.es)} ES</div><div class="k-sub">Deflect ${s.deflect}% • Evade ${s.evade}%</div></div>
+      <div class="kpi"><div class="k-lbl">Combined Sim</div><div class="k-val" style="color:var(--gold-bright);">${d.sim.combined_sim_score}</div><div class="k-sub">Boss ${d.sim.bosser_sim_score} • Map ${d.sim.mapper_sim_score}</div></div>
+    </div>
+    <div style="font-size:12.5px;color:var(--muted);">${(d.sim.notes || []).map(n => `• ${n}`).join("<br>")}</div>`;
+}
+
+async function runPobAudit() {
+  const src = document.getElementById("pobInput").value.trim();
+  const out = document.getElementById("pobResult");
+  out.innerHTML = `<div style="color:var(--muted);">Auditing PoB2 config checkboxes &amp; stats against honest defaults...</div>`;
+  const r = await fetch("/api/pob/audit", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: src, budget: "endgame" }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
+  out.innerHTML = `<pre class="code-box" style="min-height:180px;color:var(--text);white-space:pre-wrap;">${JSON.stringify(d.audit, null, 2)}</pre>`;
+}
+
+// TAB 4: COMBOS & SETUP
+async function loadCombos() {
+  const q = encodeURIComponent(document.getElementById("comboSearch").value.trim());
+  const r = await fetch(`/api/combos?skill=${q}`);
+  const d = await r.json();
+  if (!d.ok) return;
+  document.getElementById("comboBody").innerHTML = d.combos.map(c => `<tr>
+    <td><b>${c.main_skill}</b></td>
+    <td style="color:var(--green);">${c.partner_skill}</td>
+    <td><span class="badge b-combo">${c.mechanic}</span></td>
+    <td>${c.co_dps ? '<span class="badge b-up">Co-DPS</span>' : 'Enabler'}</td>
+    <td class="num">${c.rotation_mult.toFixed(2)}x</td>
+  </tr>`).join("");
+  document.getElementById("ascSkillBody").innerHTML = d.ascendancy_skills.map(a => `<tr>
+    <td class="asc-val">${a.ascendancy}</td>
+    <td><b>${a.skill}</b></td>
+    <td class="num" style="color:var(--muted);">${a.node_id}</td>
+  </tr>`).join("");
+}
+
+async function runEngineAudit() {
+  const out = document.getElementById("auditOut");
+  out.innerHTML = "Running live 8-subsystem PoB2 mechanical audit (~5s)...";
+  const r = await fetch("/api/engine/audit", { method: "POST" });
+  const d = await r.json();
+  out.innerHTML = `<div style="margin-bottom:8px;font-weight:700;color:var(--green);">Audit Result: ${d.passed}/${d.total} PASS</div>` +
+    d.checks.map(c => `<div style="margin-bottom:4px;"><span class="badge ${c.passed ? "b-pass" : "b-fail"}">${c.passed ? "PASS" : "FAIL"}</span> <b>${c.name}:</b> <span style="color:var(--muted);">${c.details}</span></div>`).join("");
+}
+
+async function runPoBUpdate() {
+  const out = document.getElementById("auditOut");
+  out.innerHTML = "Pulling latest PathOfBuilding-PoE2 &amp; re-extracting passive tree, gems, bases, and uniques...";
+  const r = await fetch("/api/engine/update", { method: "POST" });
+  const d = await r.json();
+  out.innerHTML = `<pre class="code-box" style="color:var(--green);">${JSON.stringify(d, null, 2)}</pre>`;
+  showToast("Path of Building 2 updated!");
+  init();
+}
+
+init();
+</script>
+</body>
+</html>

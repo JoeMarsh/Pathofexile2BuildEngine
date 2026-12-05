@@ -887,6 +887,8 @@ def train_on_simulator(
     experience_path: Path = EXPERIENCE_PATH,
     out_dir: Path = OUTPUT_DIR,
     progress_cb: Any = None,
+    episode_cb: Any = None,
+    cancel_event: Any = None,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     t0 = time.perf_counter()
@@ -1016,14 +1018,19 @@ def train_on_simulator(
         worker = PoBWorker()
         try:
             for ep in range(episodes):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 arm_key = archive.select_arm_ucb1(candidate_keys)
                 cls, asc, gem = arch_map[arm_key]
                 if progress_cb:
                     progress_cb(ep + 1, episodes, f"[{mode}] {cls.name}/{asc.name} — {gem.name}")
                 res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key))
+                completed += 1
                 entry = ArchiveEntry.from_dict(res["entry"])
-                archive.record(entry)
+                improved_cell, improved_arch = archive.record(entry)
                 _append_experience(entry, res["sim"], path=experience_path)
+                if episode_cb is not None:
+                    episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
             archive.save()
             top_elites = archive.top_diverse_elites(
                 top_n=top_n,
@@ -1043,6 +1050,8 @@ def train_on_simulator(
         with PoBWorkerPool(max_workers=eff_workers) as pool:
             ep_cursor = 0
             while ep_cursor < episodes:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 wave_n = min(eff_workers, episodes - ep_cursor)
                 wave_arms = archive.select_batch_ucb1(candidate_keys, batch_size=wave_n, rng=rng)
                 tasks = [_make_task(ep_cursor + j, arm_k) for j, arm_k in enumerate(wave_arms)]
@@ -1051,10 +1060,13 @@ def train_on_simulator(
                 for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
                     completed += 1
                     entry = ArchiveEntry.from_dict(res["entry"])
-                    archive.record(entry)
+                    improved_cell, improved_arch = archive.record(entry)
                     _append_experience(entry, res["sim"], path=experience_path)
                     if progress_cb:
                         progress_cb(completed, episodes, f"[{eff_workers}x] {res['label']}")
+                    if episode_cb is not None:
+                        episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
+                archive.save()
 
         archive.save()
         top_elites = archive.top_diverse_elites(
@@ -1076,7 +1088,7 @@ def train_on_simulator(
             export_worker.close()
 
     return TrainingSummary(
-        episodes_run=episodes,
+        episodes_run=completed,
         total_archive_episodes=archive.total_episodes,
         cells_filled=len(archive.cells),
         archetypes_explored=len(archive.archetypes),

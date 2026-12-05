@@ -856,6 +856,33 @@ def test_adaptive_stagnation_damping_cools_only_plateaued_builds(tmp_path: Path)
     assert arch.skill_stale_pulls["Bone Cage"] == 0
 
 
+def test_web_ui_endpoints_and_html() -> None:
+    from starlette.testclient import TestClient
+    from poe2_engine.web_ui import create_web_app
+
+    client = TestClient(create_web_app())
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert "PoE2 Build Engine" in r_home.text and "Live Evolution Arena" in r_home.text
+
+    r_boot = client.get("/api/bootstrap")
+    assert r_boot.status_code == 200
+    boot = r_boot.json()
+    assert boot["ok"] is True
+    assert len(boot["classes"]) >= 8
+    assert len(boot["skills"]) >= 140
+
+    r_lb = client.get("/api/leaderboard?budgets=endgame&goals=all_rounder&top=5&unique_skills=true")
+    assert r_lb.status_code == 200
+    assert r_lb.json()["ok"] is True
+
+    r_combos = client.get("/api/combos?skill=Lightning")
+    assert r_combos.status_code == 200
+    cj = r_combos.json()
+    assert cj["ok"] is True and len(cj["combos"]) >= 1 and len(cj["ascendancy_skills"]) >= 10
+
+
+
 
 
 
