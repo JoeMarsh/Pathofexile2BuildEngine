@@ -16,6 +16,36 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css?v=10" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebApplication",
+          "name": "PoE Engine",
+          "url": "https://poeengine.com/",
+          "applicationCategory": "GameApplication",
+          "operatingSystem": "Web",
+          "isAccessibleForFree": true,
+          "publisher": { "@id": "https://digitalmarsh.com/#organization" },
+          "description": "Path of Exile 2 builds discovered through Genetic Evolution inside Headless Path of Building 2, with interactive passive trees, leveling roadmaps, and 1-click PoE2 Trade links."
+        },
+        {
+          "@type": "Organization",
+          "@id": "https://digitalmarsh.com/#organization",
+          "name": "DigitalMarsh",
+          "url": "https://digitalmarsh.com/",
+          "sameAs": [
+            "https://digitalmarsh.com/",
+            "https://poeengine.com/",
+            "https://seasondex.com/",
+            "https://playcaptainswake.com/",
+            "https://github.com/JoeMarsh"
+          ]
+        }
+      ]
+    }
+  </script>
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true"></div>
@@ -275,16 +305,18 @@
   <footer class="site-footer">
     <div class="footer-inner">
       <div>
-        <strong>Path of Exile 2 Build Engine</strong> · Evaluated honestly via Headless Path of Building 2 (<span id="footerTreeVer">0_5</span>)
+        <strong>Path of Exile 2 Build Engine</strong> · Evaluated honestly via Headless Path of Building 2 (<span id="footerTreeVer">0_5</span>) · Built by <a href="https://digitalmarsh.com" target="_blank" rel="noopener noreferrer">DigitalMarsh</a>
       </div>
       <div class="footer-links">
         <a href="https://buy.stripe.com/9B68wRa4Z4ZC3iR53SdfG01" target="_blank" rel="noopener noreferrer" class="footer-support-link">Support the site</a>
         <span>·</span>
-        <a href="https://seasondex.com" target="_blank" rel="noopener noreferrer">SeasonDex</a>
+        <a href="https://seasondex.com" target="_blank" rel="noopener noreferrer" title="ARPG &amp; live-service season tracker by DigitalMarsh">SeasonDex</a>
         <span>·</span>
-        <a href="https://github.com/JoeMarsh/Pathofexile2BuildEngine" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        <a href="https://playcaptainswake.com" target="_blank" rel="noopener noreferrer" title="Open-world pirate ARPG by DigitalMarsh">Captain's Wake</a>
         <span>·</span>
-        <a href="https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases" target="_blank" rel="noopener noreferrer">Download Desktop Optimizer</a>
+        <a href="https://github.com/JoeMarsh/Pathofexile2BuildEngine" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span>·</span>
+        <a href="https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases" target="_blank" rel="noopener noreferrer">Desktop Optimizer</a>
         <span>·</span>
         <a href="https://poe.ninja/poe2/pob" target="_blank" rel="noopener noreferrer">poe.ninja/poe2/pob</a>
       </div>
