@@ -173,6 +173,9 @@ class MAPElitesArchive:
         self.archetypes: dict[str, ArchiveEntry] = {}    # "Asc::Skill" -> best elite
         self.arm_pulls: dict[str, int] = {}
         self.arm_reward_sum: dict[str, float] = {}
+        self.arm_stale_pulls: dict[str, int] = {}
+        self.skill_stale_pulls: dict[str, int] = {}
+        self.skill_best_fitness: dict[str, float] = {}
         self.total_episodes: int = 0
         self.load()
 
@@ -185,6 +188,14 @@ class MAPElitesArchive:
             self.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
             self.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
             self.arm_reward_sum = {k: float(v) for k, v in raw.get("arm_reward_sum", {}).items()}
+            self.arm_stale_pulls = {k: int(v) for k, v in raw.get("arm_stale_pulls", {}).items()}
+            self.skill_stale_pulls = {k: int(v) for k, v in raw.get("skill_stale_pulls", {}).items()}
+            self.skill_best_fitness = {k: float(v) for k, v in raw.get("skill_best_fitness", {}).items()}
+            if not self.skill_best_fitness and self.archetypes:
+                for e in self.archetypes.values():
+                    prev = self.skill_best_fitness.get(e.main_skill, -1e9)
+                    if e.fitness > prev:
+                        self.skill_best_fitness[e.main_skill] = e.fitness
             self.total_episodes = int(raw.get("total_episodes", 0))
         except Exception:
             pass
@@ -195,6 +206,9 @@ class MAPElitesArchive:
             "total_episodes": self.total_episodes,
             "arm_pulls": self.arm_pulls,
             "arm_reward_sum": self.arm_reward_sum,
+            "arm_stale_pulls": self.arm_stale_pulls,
+            "skill_stale_pulls": self.skill_stale_pulls,
+            "skill_best_fitness": self.skill_best_fitness,
             "cells": {k: v.to_dict() for k, v in self.cells.items()},
             "archetypes": {k: v.to_dict() for k, v in self.archetypes.items()},
         }
@@ -239,7 +253,9 @@ class MAPElitesArchive:
                         real_n = self.arm_pulls.get(k, 0)
                         eff_n = virtual_pulls.get(k, 1)
                         mean = (self.arm_reward_sum.get(k, 0.0) / real_n) if real_n > 0 else 45.0
-                        ucb = mean + exploration_c * math.sqrt(math.log(virtual_total + 1.0) / eff_n)
+                        a_stale = self.arm_stale_pulls.get(k, 0)
+                        arm_cool = min(22.0, 4.5 * max(0, a_stale - 1))
+                        ucb = mean + exploration_c * math.sqrt(math.log(virtual_total + 1.0) / eff_n) - arm_cool
                         if ucb > best_ucb:
                             best_ucb = ucb
                             best_key = k
@@ -322,11 +338,16 @@ class MAPElitesArchive:
                 for k in avail:
                     real_n = self.arm_pulls.get(k, 0)
                     eff_n = virtual_pulls.get(k, 0)
+                    a, s = _split(k)
+                    s_stale = self.skill_stale_pulls.get(s, 0)
                     if real_n > 0:
                         mean = self.arm_reward_sum.get(k, 0.0) / real_n
-                        ucb = mean + exploration_c * math.sqrt(log_t / max(1, eff_n))
+                        a_stale = self.arm_stale_pulls.get(k, 0)
+                        # Adaptive stagnation cooldown: ZERO penalty while improving; smoothly cools once plateaued
+                        arm_cool = min(22.0, 4.5 * max(0, a_stale - 1))
+                        skill_cool = min(18.0, 2.5 * max(0, s_stale - 3))
+                        ucb = mean + exploration_c * math.sqrt(log_t / max(1, eff_n)) - arm_cool - skill_cool
                     else:
-                        a, s = _split(k)
                         s_mean = (
                             (0.55 * skill_max[s] + 0.45 * (skill_sum[s] / skill_pulls[s]))
                             if skill_pulls.get(s, 0) > 0
@@ -335,8 +356,10 @@ class MAPElitesArchive:
                         a_mean = (asc_sum[a] / asc_pulls[a]) if asc_pulls.get(a, 0) > 0 else global_mean
                         # Add small uncertainty bump for skills tested on only 1 ascendancy so 1 bad pairing can't bury them
                         one_probe_bump = 12.0 if skill_pulls.get(s, 0) == 1 else 0.0
+                        # Only cool unvisited ascendancies of a skill after it has stalled across >= 5 consecutive pulls
+                        skill_cool = min(24.0, 2.5 * max(0, s_stale - 4))
                         prior = 0.65 * s_mean + 0.35 * a_mean + one_probe_bump
-                        ucb = prior + exploration_c * math.sqrt(log_t / (1 + eff_n))
+                        ucb = prior + exploration_c * math.sqrt(log_t / (1 + eff_n)) - skill_cool
                     if ucb > best_ucb:
                         best_ucb = ucb
                         best_key = k
@@ -366,9 +389,24 @@ class MAPElitesArchive:
 
         improved_arch = False
         existing_arch = self.archetypes.get(k)
+        meaningful_arm_gain = existing_arch is None or entry.fitness > existing_arch.fitness + 0.15
         if existing_arch is None or entry.fitness > existing_arch.fitness:
             self.archetypes[k] = entry
             improved_arch = True
+
+        # Track consecutive non-improving pulls per arm and per skill for adaptive stagnation damping
+        if meaningful_arm_gain:
+            self.arm_stale_pulls[k] = 0
+        else:
+            self.arm_stale_pulls[k] = self.arm_stale_pulls.get(k, 0) + 1
+
+        sk = entry.main_skill
+        prev_sk_best = self.skill_best_fitness.get(sk)
+        if prev_sk_best is None or entry.fitness > prev_sk_best + 0.15:
+            self.skill_best_fitness[sk] = max(prev_sk_best or -1e9, entry.fitness)
+            self.skill_stale_pulls[sk] = 0
+        else:
+            self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
 
         return improved_cell, improved_arch
 

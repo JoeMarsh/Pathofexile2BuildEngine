@@ -814,6 +814,49 @@ def test_synergy_graph_ascendancy_skills_affinity_and_one_button(tmp_path: Path)
     assert res_1b_best["ok"] is True
 
 
+def test_adaptive_stagnation_damping_cools_only_plateaued_builds(tmp_path: Path) -> None:
+    from poe2_engine.trainer import ArchiveEntry, MAPElitesArchive
+
+    arch = MAPElitesArchive(path=tmp_path / "stagnation.json")
+
+    def _mk(asc: str, sk: str, fit: float) -> ArchiveEntry:
+        return ArchiveEntry(
+            archetype_key=f"{asc}::{sk}",
+            behavior_cell="boss_fast|map_fast|tank_high",
+            class_id=1, class_name="Witch", ascendancy_id=1, ascendancy_name=asc,
+            main_skill=sk, supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[],
+            attribute_choices={}, budget_tier="endgame", estimated_divines=50.0,
+            pob_score=fit, sim_combined=fit, sim_bosser=fit, sim_mapper=fit, sim_tank=fit,
+            effective_dps=200_000.0, total_ehp=30_000.0, pinnacle_ttk=20.0, pinnacle_kill_rate=0.9,
+            maps_per_hour=20.0, map_survival_rate=1.0, fitness=fit,
+        )
+
+    # Bone Cage hits 57.0 on pull #1, then stalls for 6 dead pulls with no improvement
+    arch.record(_mk("Blood Mage", "Bone Cage", 57.0))
+    assert arch.arm_stale_pulls["Blood Mage::Bone Cage"] == 0
+    assert arch.skill_stale_pulls["Bone Cage"] == 0
+    for _ in range(6):
+        arch.record(_mk("Blood Mage", "Bone Cage", 56.5))
+    assert arch.arm_stale_pulls["Blood Mage::Bone Cage"] == 6
+    assert arch.skill_stale_pulls["Bone Cage"] == 6
+
+    # Arc is actively climbing (48 -> 53) so its stale counters stay 0
+    arch.record(_mk("Blood Mage", "Arc", 48.0))
+    arch.record(_mk("Blood Mage", "Arc", 53.0))
+    assert arch.arm_stale_pulls["Blood Mage::Arc"] == 0
+    assert arch.skill_stale_pulls["Arc"] == 0
+
+    # UCB1 must now prefer actively climbing Arc over plateaued Bone Cage
+    picked = arch.select_arm_ucb1(["Blood Mage::Bone Cage", "Blood Mage::Arc"])
+    assert picked == "Blood Mage::Arc"
+
+    # If Bone Cage finds a genuine breakthrough (60.0), its stale counters reset immediately to 0!
+    arch.record(_mk("Blood Mage", "Bone Cage", 60.0))
+    assert arch.arm_stale_pulls["Blood Mage::Bone Cage"] == 0
+    assert arch.skill_stale_pulls["Bone Cage"] == 0
+
+
+
 
 
 

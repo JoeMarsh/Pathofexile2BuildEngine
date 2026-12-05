@@ -964,6 +964,185 @@ def build(
 
 
 @app.command()
+def improve(
+    rank: int = typer.Option(
+        1,
+        "--rank",
+        "-r",
+        help="Pick the #N ranked build from the archive when --ascendancy/--skill are omitted (use --unique-skills to match the unique-skills Top N list).",
+    ),
+    ascendancy: Optional[str] = typer.Option(None, "--ascendancy", "-a", help="Specific Ascendancy to refine (e.g. 'Blood Mage', 'Gemling Legionnaire')."),
+    skill: Optional[str] = typer.Option(None, "--skill", "-s", help="Specific Main Skill to refine (e.g. 'Arc', 'Twister', 'Ice Shot')."),
+    budget: str = typer.Option("endgame", help="Target budget tier: ssf, super_budget, league_start, mid_game, endgame."),
+    unique_skills: bool = typer.Option(
+        False,
+        "--unique-skills",
+        help="When selecting by --rank, pick from the 1-build-per-skill leaderboard (matching `best --unique-skills`).",
+    ),
+    one_button: bool = typer.Option(
+        False,
+        "--one-button",
+        "--lazy",
+        help="Refine inside the One-Button / Lazy Build archive (zero manual debuff buttons, passive Blasphemy aura).",
+    ),
+    episodes: int = typer.Option(32, help="Parallel deep refinement episodes on this single build (default 32 = 2 full 16-core waves, ~35s)."),
+    iterations: int = typer.Option(60, help="Deep PoB2 passive tree SA steps per episode (default 60 for 48-hop cross-tree + 10-hop Keystone polish)."),
+    workers: int = typer.Option(
+        min(16, max(1, (os.cpu_count() or 4) // 2)),
+        help="Parallel PoB2 LuaJIT worker processes exploring different mutations of this build simultaneously.",
+    ),
+    guide: bool = typer.Option(False, "--guide", help="Also generate an updated Act 1 -> Endgame .build leveling guide after improving."),
+    install_poe2: bool = typer.Option(False, "--install-poe2", help="When --guide is set, copy all 6 .build files directly into PoE2's BuildPlanner folder."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Deeply optimize ONE specific build (by --rank from your Top N list, or by --ascendancy + --skill) and show Before -> After gains."""
+    try:
+        eff_budget = resolve_budget_list(budget)[0]
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    # Resolve target build from existing archive (or explicit ascendancy + skill)
+    before_entry = None
+    if ascendancy and skill:
+        arch = MAPElitesArchive(path=archive_path_for_budget(eff_budget, one_button=one_button))
+        before_entry = next(
+            (
+                e
+                for e in arch.archetypes.values()
+                if e.ascendancy_name.lower() == ascendancy.strip().lower()
+                and e.main_skill.lower() == skill.strip().lower()
+            ),
+            None,
+        )
+        target_asc = before_entry.ascendancy_name if before_entry else ascendancy
+        target_skill = before_entry.main_skill if before_entry else skill
+    else:
+        matches = query_multi_category_elites(
+            budgets=[eff_budget],
+            goals=["all_rounder"],
+            top_n=max(1, rank),
+            match_mode="any",
+            ascendancy_filter=ascendancy,
+            skill_filter=skill,
+            diverse=True,
+            unique_skills=unique_skills,
+            one_button=one_button,
+        )
+        if not matches or len(matches) < rank:
+            console.print(
+                f"[red]Could not find rank #{rank} in '{eff_budget}' archive"
+                f"{' (1-button)' if one_button else ''}. Pass --ascendancy and --skill or train first.[/red]"
+            )
+            raise typer.Exit(code=1)
+        before_entry = matches[rank - 1].primary_entry
+        target_asc = before_entry.ascendancy_name
+        target_skill = before_entry.main_skill
+
+    mode_lbl = " [1-Button]" if one_button else ""
+    if before_entry is not None:
+        console.print(
+            f"[bold cyan]Improving{mode_lbl}:[/bold cyan] [bold]{before_entry.class_name}/{target_asc} — {target_skill}[/bold] "
+            f"(Current: {before_entry.effective_dps:,.0f} DPS | {before_entry.pinnacle_kill_rate*100:.0f}% boss | "
+            f"{before_entry.maps_per_hour:.1f} m/hr | Fitness [bold yellow]{before_entry.fitness:.1f}[/bold yellow])"
+        )
+    else:
+        console.print(f"[bold cyan]Optimizing new build{mode_lbl}:[/bold cyan] [bold]{target_asc} — {target_skill}[/bold]")
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        tid = prog.add_task(f"Running {episodes} deep polish episodes ({iterations} SA steps) on {target_asc} {target_skill}...")
+
+        def _cb(cur: int, total: int, label: str) -> None:
+            prog.update(tid, description=f"[cyan][Improve {target_asc} {target_skill}] Ep [{cur}/{total}][/cyan] {label}")
+
+        summary = train_on_simulator(
+            game_data=gd,
+            economy=econ,
+            episodes=episodes,
+            budget_name=eff_budget,
+            top_n=1,
+            tree_iterations=iterations,
+            mode="seeded",
+            ascendancy_filter=target_asc,
+            skill_filter=target_skill,
+            all_skills=True,
+            workers=workers,
+            enable_uniques=eff_budget != "ssf",
+            enable_weapon_sets=True,
+            enable_crossover=True,
+            one_button=one_button,
+            progress_cb=_cb,
+        )
+
+    after_entry = summary.top_elites[0][1] if summary.top_elites else None
+    if after_entry is None:
+        console.print("[red]No evaluation produced for this build.[/red]")
+        raise typer.Exit(code=1)
+
+    cmp_table = Table(
+        title=f"Build Polish Summary: {after_entry.class_name}/{target_asc} — {target_skill}{mode_lbl} ({episodes} eps @ {iterations} SA in {summary.elapsed_seconds:.1f}s)"
+    )
+    cmp_table.add_column("Metric", style="bold")
+    cmp_table.add_column("Before", justify="right", style="dim")
+    cmp_table.add_column("After", justify="right", style="bold green")
+    cmp_table.add_column("Delta", justify="right", style="bold yellow")
+
+    def _fmt_delta(a: float, b: float, suffix: str = "", fmt: str = ",.0f") -> str:
+        d = b - a
+        sign = "+" if d > 0 else ""
+        return f"{sign}{format(d, fmt)}{suffix}"
+
+    if before_entry is not None:
+        cmp_table.add_row("Fitness", f"{before_entry.fitness:.1f}", f"{after_entry.fitness:.1f}", _fmt_delta(before_entry.fitness, after_entry.fitness, "", ".1f"))
+        cmp_table.add_row("PoB DPS", f"{before_entry.effective_dps:,.0f}", f"{after_entry.effective_dps:,.0f}", _fmt_delta(before_entry.effective_dps, after_entry.effective_dps))
+        cmp_table.add_row("Total EHP", f"{before_entry.total_ehp:,.0f}", f"{after_entry.total_ehp:,.0f}", _fmt_delta(before_entry.total_ehp, after_entry.total_ehp))
+        cmp_table.add_row("Boss Kill / TTK", f"{before_entry.pinnacle_kill_rate*100:.0f}% / {before_entry.pinnacle_ttk:.1f}s", f"{after_entry.pinnacle_kill_rate*100:.0f}% / {after_entry.pinnacle_ttk:.1f}s", _fmt_delta(before_entry.pinnacle_kill_rate*100, after_entry.pinnacle_kill_rate*100, "%", ".0f"))
+        cmp_table.add_row("T15 Maps/hr", f"{before_entry.maps_per_hour:.1f}", f"{after_entry.maps_per_hour:.1f}", _fmt_delta(before_entry.maps_per_hour, after_entry.maps_per_hour, "", ".1f"))
+        cmp_table.add_row("Mana / Deflect", f"{before_entry.mana_uptime*100:.0f}% / {before_entry.deflect_chance:.0f}%", f"{after_entry.mana_uptime*100:.0f}% / {after_entry.deflect_chance:.0f}%", "-")
+        cmp_table.add_row("Defense Profile", before_entry.defense_profile or "-", after_entry.defense_profile or "-", "-")
+        cmp_table.add_row("Supports", ", ".join(before_entry.supports) or "-", ", ".join(after_entry.supports) or "-", "-")
+    else:
+        cmp_table.add_row("Fitness", "-", f"{after_entry.fitness:.1f}", "NEW")
+        cmp_table.add_row("PoB DPS", "-", f"{after_entry.effective_dps:,.0f}", "NEW")
+        cmp_table.add_row("Boss Kill / TTK", "-", f"{after_entry.pinnacle_kill_rate*100:.0f}% / {after_entry.pinnacle_ttk:.1f}s", "-")
+        cmp_table.add_row("T15 Maps/hr", "-", f"{after_entry.maps_per_hour:.1f}", "-")
+        cmp_table.add_row("Supports", "-", ", ".join(after_entry.supports) or "-", "-")
+
+    console.print(cmp_table)
+    if summary.export_dir:
+        console.print(f"[bold green]Exported polished PoB2 XML, share code & .build file to:[/bold green] [cyan]{summary.export_dir}[/cyan]")
+
+    if guide:
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+            tid = prog.add_task(f"Generating Act 1 -> Endgame guide for polished {target_asc} {target_skill}...")
+            cps = solve_leveling_progression(
+                game_data=gd,
+                economy=econ,
+                class_name=after_entry.class_name,
+                ascendancy_name=after_entry.ascendancy_name,
+                target_skill_name=after_entry.main_skill,
+                tree_iterations=8,
+                endgame_entry=after_entry,
+                budget_name=eff_budget,
+                one_button=one_button,
+                progress_cb=lambda c, t, l: prog.update(tid, description=f"[cyan]Guide [{c}/{t}][/cyan] {l}"),
+            )
+        g_dir = save_leveling_report(
+            after_entry.class_name,
+            after_entry.ascendancy_name,
+            after_entry.main_skill,
+            cps,
+            out_dir=OUTPUT_DIR,
+            tree_version=gd.tree_version,
+            install_to_poe2=install_poe2,
+        )
+        console.print(f"[bold green]Saved leveling guide + .build pack to:[/bold green] [cyan]{g_dir}[/cyan]")
+
+
+@app.command()
 def audit(
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:

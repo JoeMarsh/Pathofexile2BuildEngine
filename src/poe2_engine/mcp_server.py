@@ -735,6 +735,55 @@ def poe2_find_build_for(
     )
 
 
+def poe2_improve_build(
+    rank: Annotated[int, Field(description="Pick the #N ranked build from the archive when ascendancy/skill are omitted (default 1).")] = 1,
+    ascendancy: Annotated[str | None, Field(description="Specific Ascendancy to deeply polish (e.g. 'Blood Mage', 'Gemling Legionnaire').")] = None,
+    skill: Annotated[str | None, Field(description="Specific Main Skill to deeply polish (e.g. 'Arc', 'Twister', 'Ice Shot').")] = None,
+    budget: Annotated[str, Field(description="Budget tier: 'ssf', 'super_budget', 'league_start', 'mid_game', 'endgame'.")] = "endgame",
+    unique_skills: Annotated[bool, Field(description="When selecting by rank, match the `--unique-skills` tier-list numbering.")] = True,
+    one_button: Annotated[bool, Field(description="True polishes inside the One-Button / Lazy Build archive.")] = False,
+    episodes: Annotated[int, Field(description="Parallel deep refinement episodes on this single build (default 32 = ~30-40s on 16 cores).")] = 32,
+    iterations: Annotated[int, Field(description="Deep PoB2 passive tree SA steps per episode (default 60).")] = 60,
+) -> dict[str, Any]:
+    """Deeply optimize ONE specific build (by rank from Top N, or by ascendancy + skill) as a background job.
+
+    Starts from the build's saved archive elite and explores 60-step cross-tree SA, Tree Crossover, defense-profile
+    swaps, keystones, supports, and unique upgrades strictly on that single build. Monitor with `poe2_discovery_status`.
+    """
+    target_asc = ascendancy
+    target_skill = skill
+    if not target_asc or not target_skill:
+        matches = query_multi_category_elites(
+            budgets=[budget],
+            goals=["all_rounder"],
+            top_n=max(1, int(rank)),
+            match_mode="any",
+            ascendancy_filter=target_asc,
+            skill_filter=target_skill,
+            diverse=True,
+            unique_skills=bool(unique_skills),
+            one_button=bool(one_button),
+            cache_dir=CACHE_DIR,
+        )
+        if not matches or len(matches) < rank:
+            return {"ok": False, "error": f"No rank #{rank} build found in '{budget}' archive; pass ascendancy and skill."}
+        chosen = matches[rank - 1].primary_entry
+        target_asc = chosen.ascendancy_name
+        target_skill = chosen.main_skill
+
+    res = poe2_start_discovery(
+        budget=budget,
+        episodes=max(4, int(episodes)),
+        iterations=max(20, int(iterations)),
+        all_skills=True,
+        one_button=bool(one_button),
+        ascendancy=target_asc,
+        skill=target_skill,
+    )
+    res["target_build"] = {"ascendancy": target_asc, "skill": target_skill, "budget": budget, "one_button": one_button}
+    return res
+
+
 def create_mcp_server() -> Any:
     """Create and configure the PoE2 Build Engine MCP server."""
     server = _MCPServer(
@@ -782,6 +831,7 @@ def create_mcp_server() -> Any:
     server.tool()(poe2_discovery_status)
     server.tool()(poe2_list_combos)
     server.tool()(poe2_find_build_for)
+    server.tool()(poe2_improve_build)
     return server
 
 

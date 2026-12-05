@@ -71,6 +71,7 @@ Run `poe2-engine mcp-config` to print the exact path for your virtual environmen
 | `poe2_update_pob2` | `~5-15 s` | Pulls the latest `PathOfBuilding-PoE2` patch (e.g. PoE2 1.0) and re-extracts game data |
 | `poe2_best_builds` | `< 50 ms` | Queries trained archives by budget (`ssf`, `super_budget`, `league_start`, `mid_game`, `endgame`, `all`), goal (`bossing`, `mapping`, `tank`, `value`, `dps`, `all_rounder`), `unique_skills=True/False`, `one_button=True/False`, or class/ascendancy/skill |
 | `poe2_find_build_for` | `< 50 ms` / Async | Finds the best build(s) for a single **Class** (compare ascendancies), single **Ascendancy**, or single **Skill** (instant archive lookup or focused affinity-ranked sweep, with `one_button` option) |
+| `poe2_improve_build` | Async | Deeply optimizes **ONE specific build** (by `--rank` from your Top N list or `ascendancy` + `skill`) starting from its saved archive elite |
 | `poe2_list_combos` | `< 50 ms` | Inspects the live PoB2-parsed **Producer → Consumer 2-skill combo graph** & ascendancy-granted main skills |
 | `poe2_evaluate_pob` | `~2 s` | Evaluates any PoB2 share code / XML in live Headless PoB2 |
 | `poe2_simulate_pob` | `~3 s` | Runs Pinnacle Boss + Juiced T15 Waystone Map Monte Carlo sim on any PoB2 code |
@@ -110,6 +111,7 @@ When a brand-new patch or **PoE2 1.0** drops and Path of Building 2 updates:
 .\.venv\Scripts\poe2-engine build --class Ranger --budget endgame                 # compare Ranger ascendancies
 .\.venv\Scripts\poe2-engine build --ascendancy "Martial Artist" --budget endgame  # best build for one ascendancy
 .\.venv\Scripts\poe2-engine build --skill "Lightning Arrow" --budget endgame      # best ascendancy for one skill
+.\.venv\Scripts\poe2-engine improve --rank 1 --unique-skills --budget endgame      # deeply polish one specific build (Before -> After)
 .\.venv\Scripts\poe2-engine best --budgets endgame --goals all_rounder --one-button --unique-skills --top 10
 .\.venv\Scripts\poe2-engine train --budget endgame --one-button --episodes 250 --workers 16
 ```
