@@ -1222,12 +1222,22 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     asc_nodes = choose_ascendancy_nodes(gd, deadeye, max_points=8, keywords=[], required_node_id=mirage_nid)
     gear = synthesize_gear_plan(gd, la, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
     sups = [gd.gems_by_name[n] for n in ("Elemental Armament II", "Rapid Attacks II") if n in gd.gems_by_name]
-    sp_ma = [gd.gems_by_name["Mirage Archer"]]
+    sp_ma = [gd.gems_by_name[n] for n in ("Ghost Dance", "Wind Dancer", "Mirage Archer") if n in gd.gems_by_name]
 
-    spec_with_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    spec_with_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, utility_groups=u_bow, game_data=gd)
     labels = [g["label"] for g in spec_with_mir["skills"]]
     assert any("Mirage Archer (Lightning Arrow)" in lb for lb in labels)
     assert any("Mirage Deadeye (Lightning Arrow)" in lb for lb in labels)
+    # PoE2 9-skill-slot cap enforced on non-ascendancy socketed skills (Mirage Deadeye is ascendancy-granted = free)
+    non_asc_skills = [g for g in spec_with_mir["skills"] if not g["label"].startswith(("Mirage Deadeye", "Called Shots", "Ascendancy ("))]
+    assert len(non_asc_skills) == 9
+    assert not any(lb.startswith("Boss Payoff") for lb in labels)
+    # Unset Ring grants +1 skill slot (10 non-ascendancy socketed skills)
+    gear.items.append({"slot": "Ring 1", "raw": "Rarity: RARE\nTest Band\nUnset Ring\n"})
+    spec_unset = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, utility_groups=u_bow, game_data=gd)
+    non_asc_unset = [g for g in spec_unset["skills"] if not g["label"].startswith(("Mirage Deadeye", "Called Shots", "Ascendancy ("))]
+    assert len(non_asc_unset) == 10
+    gear.items.pop()
 
     spec_no_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, [], gear, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
     assert all("Mirage Deadeye" not in g["label"] for g in spec_no_mir["skills"])

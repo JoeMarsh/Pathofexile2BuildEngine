@@ -780,6 +780,37 @@ def _build_spec_dict(
     if utility_groups:
         skills.extend(utility_groups)
 
+    # Enforce PoE2's real 9-skill-gem slot cap (+1 per equipped Unset Ring) across socketed active & Spirit gems.
+    # Ascendancy-granted skills (added below) do NOT consume a socketed skill gem slot!
+    unset_bonus = sum(1 for it in gear.items if "unset ring" in str(it.get("raw", "")).lower())
+    skill_slot_cap = 9 + unset_bonus
+    if len(skills) > skill_slot_cap:
+        def _drop_priority(grp: dict[str, Any]) -> int:
+            lbl = str(grp.get("label", "")).lower()
+            # Higher number = drop FIRST when trimming to 9 slots
+            if lbl.startswith("boss payoff"):
+                return 100
+            if lbl.startswith("exposure"):
+                return 90
+            if lbl.startswith("amplifier"):
+                return 80
+            if lbl.startswith("empower") or lbl.startswith("warcry") or lbl.startswith("buff ("):
+                return 70
+            if lbl.startswith("sigil") or lbl.startswith("pain offering"):
+                return 60
+            if lbl.startswith("mark"):
+                return 50
+            if lbl.startswith("curse"):
+                return 40
+            if grp.get("includeInFullDPS"):
+                return 0
+            return 10
+
+        while len(skills) > skill_slot_cap:
+            # Never drop index 0 (Main Skill)
+            drop_idx = max(range(1, len(skills)), key=lambda i: (_drop_priority(skills[i]), i))
+            skills.pop(drop_idx)
+
     # Data-driven Ascendancy-Granted Meta-Container & Companion Auto-Linker (100% honest: ONLY if node is allocated!)
     if game_data is not None and nodes:
         existing_labels_low = {str(g.get("label", "")).lower() for g in skills}
