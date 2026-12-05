@@ -51,6 +51,7 @@ class AscendancyInfo:
     id: int
     name: str
     start_node_id: int | None
+    replace: str | None = None
 
 
 @dataclass
@@ -84,6 +85,9 @@ class GemInfo:
     is_spirit: bool
     spirit_cost: int
     description: str = ""
+    has_second_effect: bool = False
+    stat_sets: list[dict[str, Any]] = field(default_factory=list)
+    max_stages: int = 0
 
     @property
     def unlock_level(self) -> int:
@@ -335,7 +339,12 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     classes_by_name: dict[str, ClassInfo] = {}
     for c in tree_raw["classes"]:
         ascs = [
-            AscendancyInfo(id=int(a["id"]), name=str(a["name"]), start_node_id=a.get("startNodeId"))
+            AscendancyInfo(
+                id=int(a["id"]),
+                name=str(a["name"]),
+                start_node_id=a.get("startNodeId"),
+                replace=a.get("replace"),
+            )
             for a in c.get("ascendancies", [])
         ]
         ci = ClassInfo(
@@ -377,6 +386,16 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             elif not asc_name and not other_asc:
                 main_graph.add_edge(nid, lid_int)
 
+    # Support switchable replacement ascendancies (e.g. Abyssal Lich replacing Lich on shared node IDs!)
+    for ci in classes.values():
+        for asc in ci.ascendancies:
+            if asc.name not in ascendancy_graphs and asc.replace and asc.replace in ascendancy_graphs:
+                ascendancy_graphs[asc.name] = ascendancy_graphs[asc.replace].copy()
+                if asc.start_node_id is None:
+                    base_asc = next((a for a in ci.ascendancies if a.name == asc.replace), None)
+                    if base_asc is not None:
+                        asc.start_node_id = base_asc.start_node_id
+
     def _to_gem(raw: dict[str, Any]) -> GemInfo:
         return GemInfo(
             id=str(raw["id"]),
@@ -397,6 +416,9 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             is_spirit=bool(raw.get("isSpirit", False)),
             spirit_cost=int(raw.get("spiritCost", 0)),
             description=str(raw.get("description") or ""),
+            has_second_effect=bool(raw.get("hasSecondEffect", False)),
+            stat_sets=list(raw.get("statSets") or []),
+            max_stages=int(raw.get("maxStages", 0) or 0),
         )
 
     active_gems = [_to_gem(g) for g in gems_raw["active"]]

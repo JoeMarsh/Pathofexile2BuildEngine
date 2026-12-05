@@ -42,6 +42,14 @@ DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
 
 META_TRIGGER_SKILLS = {"cast on critical", "cast on elemental ailment"}
 EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald", "conditional"}
+_NON_MAIN_SKILL_NAMES = {
+    "skeletal cleric", "tame beast", "disengage", "escape shot", "frost wall",
+    "flame wall", "contagion", "elemental surge", "ancestral spirits",
+}
+_ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
+    "skeletal brute", "ancestral warrior totem", "spell totem", "hammer of the gods",
+    "walking calamity", "wind serpent's fury", "spear of solaris", "pounce", "mortar cannon",
+}
 _NON_MAIN_DESC_PHRASES = (
     "mark a corpse with a profane rune",
     "devour a corpse or cullable enemy",
@@ -59,26 +67,32 @@ def _is_meta_trigger(gem: GemInfo) -> bool:
     return "meta" in tags and "trigger" in tags and low.startswith("cast on ") and "dodge" not in low
 
 
-def is_viable_main_skill(gem: GemInfo) -> bool:
-    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond).
+def _is_meta_totem(gem: GemInfo) -> bool:
+    tags = set(gem.tags)
+    return ("meta" in tags and "totem" in tags) or gem.name.lower() in ("mortar cannon", "ancestral warrior totem", "spell totem")
 
-    Excludes pure utility/curse/mark/buff/aura skills, Glory/Combo-gated 'conditional' finishers,
-    and Cull-only/Corpse-only charge generators that cannot act as standalone bossing skills.
-    """
+
+def is_viable_main_skill(gem: GemInfo) -> bool:
+    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond)."""
     if gem.is_support:
+        return False
+    low = gem.name.lower()
+    if low in _NON_MAIN_SKILL_NAMES:
         return False
     if _is_meta_trigger(gem):
         return True
+    if low in _ALLOWED_CONDITIONAL_OR_META_CARRIERS:
+        return gem.tier > 0
     tags = set(gem.tags)
-    if tags & EXCLUDED_MAIN_SKILL_TAGS:
+    # Exempt permanent Minions from 'warcry' tag exclusion (e.g. Skeletal Brute!)
+    eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set())
+    if tags & eff_excl:
         return False
     desc_low = (gem.description or "").lower()
     if any(phrase in desc_low for phrase in _NON_MAIN_DESC_PHRASES):
         return False
-    # Talisman / Shapeshift innate primary attacks (e.g., Maul, Shred, Rend, Molten Crash) have tier == 0
     if gem.tier == 0:
         return "shapeshift" in tags and "attack" in tags
-    # All player-equippable Uncut Skill Gems have tier > 0 (excludes monster/item/ascendancy internal skills)
     return gem.gem_type in ("Attack", "Spell", "Minion", "Totem")
 
 
@@ -542,6 +556,63 @@ def _compute_main_skill_count(
     return MULTI_HIT_SKILL_COUNTS.get(mlow, 1)
 
 
+def _default_stat_set_for_gem(gem: GemInfo, offense_profile: str = "") -> int | None:
+    """Pick the primary damaging statSet index for PoE2 multi-statSet skills (Essence Drain DoT, Gas Cloud, Totems)."""
+    ss = gem.stat_sets or []
+    if len(ss) < 2:
+        return None
+    low = gem.name.lower()
+    labels = [(int(x.get("index", i + 1)), str(x.get("label", "")).lower()) for i, x in enumerate(ss)]
+    if low in ("essence drain", "vine arrow") or offense_profile == "chaos_dot":
+        for idx, lbl in labels:
+            if "damage over time" in lbl or "vines" in lbl or "dot" in lbl:
+                return idx
+    if low in ("gas arrow", "gas grenade", "toxic growth"):
+        want = "poison cloud" if offense_profile == "poison" else "explosion"
+        for idx, lbl in labels:
+            if want in lbl:
+                return idx
+        for idx, lbl in labels:
+            if "cloud" in lbl or "explosion" in lbl:
+                return idx
+    if low in ("siege ballista", "shockwave totem"):
+        for idx, lbl in labels:
+            if "explosion" in lbl or "eruption" in lbl:
+                return idx
+    return None
+
+
+def _default_stage_count_for_gem(gem: GemInfo) -> int | None:
+    if gem.max_stages > 1:
+        return gem.max_stages
+    if gem.name.lower() == "incinerate":
+        return 8
+    return None
+
+
+def _meta_totem_payload_gem(game_data: GameData | None, main_gem: GemInfo) -> GemInfo | None:
+    if game_data is None:
+        return None
+    low = main_gem.name.lower()
+    desc_low = (main_gem.description or "").lower()
+    if low == "mortar cannon" or "grenade" in desc_low:
+        for cand in ("Explosive Grenade", "Cluster Grenade", "Gas Grenade"):
+            g = game_data.active_gems_by_name.get(cand) or game_data.gems_by_name.get(cand)
+            if g:
+                return g
+    elif low == "ancestral warrior totem" or "mace" in desc_low or "slam" in desc_low:
+        for cand in ("Sunder", "Rolling Slam", "Earthquake"):
+            g = game_data.active_gems_by_name.get(cand) or game_data.gems_by_name.get(cand)
+            if g:
+                return g
+    elif low == "spell totem" or "spell" in desc_low:
+        for cand in ("Spark", "Arc", "Fireball"):
+            g = game_data.active_gems_by_name.get(cand) or game_data.gems_by_name.get(cand)
+            if g:
+                return g
+    return None
+
+
 def _solve_exact_minion_count(
     worker: PoBWorker,
     spec_template: dict[str, Any],
@@ -679,6 +750,22 @@ def infer_earned_config(
         if crit_up >= 0.75:
             cfg["conditionCritRecently"] = True
 
+        # 5. Earned Ascendancy Notable Configs (STRICTLY gated on live allocated ascendancy notables!)
+        asc_notables = {str(x).lower() for x in (getattr(eval_stats, "allocated_asc_notables", None) or [])}
+        if "predatory instinct" in asc_notables:
+            cfg["conditionEnemyHasOpenWeakness"] = True
+            cfg["conditionOpenWeaknessEnemyPresence"] = True
+        if "strike twice" in asc_notables and cfg.get("conditionEnemyShocked"):
+            cfg["ShockStacks"] = 2
+        if "gathering winds" in asc_notables:
+            cfg["multiplierTailwind"] = 6
+        if "...and i shall rage" in asc_notables:
+            cfg["Unbound"] = True
+        if "quicksand hourglass" in asc_notables:
+            cfg["buffQuicksandHourglass"] = True
+        if "forced outcome" in asc_notables:
+            cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
+
     return cfg
 
 
@@ -735,20 +822,77 @@ def _build_spec_dict(
                 "includeInFullDPS": True,
                 "gems": act_gems,
             })
+    elif _is_meta_totem(main_gem) and game_data is not None:
+        payload_gem = _meta_totem_payload_gem(game_data, main_gem)
+        if payload_gem is not None:
+            p_entry: dict[str, Any] = {
+                "id": payload_gem.id,
+                "name": payload_gem.name,
+                "level": gem_level,
+                "quality": gem_quality,
+                "count": max(1, int(main_count)),
+            }
+            p_ss = _default_stat_set_for_gem(payload_gem, gear.offense_profile)
+            if p_ss:
+                p_entry["statSet"] = p_ss
+            skills = [
+                {
+                    "label": f"{main_gem.name} ({payload_gem.name})",
+                    "enabled": True,
+                    "includeInFullDPS": True,
+                    "mainActiveSkill": 2,
+                    "gems": [
+                        {"id": main_gem.id, "name": main_gem.name, "level": gem_level, "quality": gem_quality, "count": max(1, int(main_count))},
+                        p_entry,
+                        *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in supports],
+                    ],
+                }
+            ]
+        else:
+            skills = [
+                {
+                    "label": "Main Skill",
+                    "enabled": True,
+                    "includeInFullDPS": True,
+                    "gems": [
+                        {"id": main_gem.id, "name": main_gem.name, "level": gem_level, "quality": gem_quality, "count": max(1, int(main_count))},
+                        *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in supports],
+                    ],
+                }
+            ]
     else:
+        # Honest Martial Artist Hollow Form gating: count=8 ONLY if Hollow Form Technique is actually allocated!
+        eff_main_count = max(1, int(main_count))
+        if main_gem.name.lower() == "whirling assault" and eff_main_count > 5 and game_data is not None:
+            has_hollow_form = any(
+                "hollow form" in str(game_data.nodes.get(nid, {}).get("name", "")).lower()
+                for nid in (nodes or [])
+            )
+            if not has_hollow_form:
+                eff_main_count = 5
+        main_entry: dict[str, Any] = {
+            "id": main_gem.id,
+            "name": main_gem.name,
+            "level": gem_level,
+            "quality": gem_quality,
+            "count": eff_main_count,
+        }
+        ss_idx = _default_stat_set_for_gem(main_gem, gear.offense_profile)
+        if ss_idx:
+            main_entry["statSet"] = ss_idx
+        stg_cnt = _default_stage_count_for_gem(main_gem)
+        if stg_cnt:
+            main_entry["skillStageCount"] = stg_cnt
+        # 2-effect standalone totems (Shockwave Totem, Artillery/Siege Ballista, Dark Effigy): effect #2 is the attacking skill!
+        main_act_idx = 2 if (main_gem.has_second_effect and "totem" in set(main_gem.tags)) else 1
         skills = [
             {
                 "label": "Main Skill",
                 "enabled": True,
                 "includeInFullDPS": True,
+                "mainActiveSkill": main_act_idx,
                 "gems": [
-                    {
-                        "id": main_gem.id,
-                        "name": main_gem.name,
-                        "level": gem_level,
-                        "quality": gem_quality,
-                        "count": max(1, int(main_count)),
-                    },
+                    main_entry,
                     *[
                         {"id": s.id, "name": s.name, "level": 1, "quality": 0}
                         for s in supports
@@ -1025,6 +1169,16 @@ def optimize_support_gems(
         )
         for extra_n in ("Boundless Energy II", "Energy Retention"):
             ex = game_data.gems_by_name.get(extra_n)
+            if ex and ex not in candidates:
+                candidates.insert(0, ex)
+    elif _is_meta_totem(main_gem):
+        payload_gem = _meta_totem_payload_gem(game_data, main_gem) or main_gem
+        candidates = game_data.get_compatible_supports(
+            payload_gem, max_level=max_gem_level, limit=candidate_limit,
+            offense_profile=off_prof, allow_lineage=allow_lin,
+        )
+        for extra_n in ("Urgent Totems III", "Overabundance II"):
+            ex = game_data.support_gems_by_name.get(extra_n) or game_data.gems_by_name.get(extra_n)
             if ex and ex not in candidates:
                 candidates.insert(0, ex)
     else:

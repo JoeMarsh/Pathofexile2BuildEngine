@@ -1403,6 +1403,68 @@ def test_wave1_integrity_ci_mom_bases_qstaff_supports_meta() -> None:
     assert honest_meta_dps_multiplier(la, BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Mirage Archer"]})) == 1.28
 
 
+def test_wave2_ascendancies_weapons_totems_and_dot() -> None:
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, is_viable_main_skill
+    from poe2_engine.tree_optimizer import choose_ascendancy_nodes
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Abyssal Lich allocates 8/8 ascendancy points + Essence Drain uses statSet[2] Chaos DoT
+    witch = gd.find_class("Witch")
+    alich = gd.find_ascendancy(witch, "Abyssal Lich")
+    al_nodes = choose_ascendancy_nodes(gd, alich, 8, [("chaos damage", 5.0), ("spell damage", 5.0)])
+    ed = gd.find_gem("Essence Drain")
+    g_ed = synthesize_gear_plan(gd, ed, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Abyssal Lich")
+    assert g_ed.offense_profile == "chaos_dot"
+    s_ed = gd.get_compatible_supports(ed, max_level=95, limit=5, offense_profile="chaos_dot")
+    spec_ed = _build_spec_dict(witch, alich, 95, ed, s_ed, [], g_ed, al_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+
+    # 2. Shockwave Totem (2H Mace + mainActiveSkill=2 + statSet=2 + ActiveTotemLimit)
+    war = gd.find_class("Warrior")
+    titan = gd.find_ascendancy(war, "Titan")
+    swt = gd.find_gem("Shockwave Totem")
+    g_swt = synthesize_gear_plan(gd, swt, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Titan")
+    assert g_swt.weapon_type == "Two Hand Mace"
+    s_swt = gd.get_compatible_supports(swt, max_level=95, limit=4)
+    spec_swt = _build_spec_dict(war, titan, 95, swt, s_swt, [], g_swt, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd, main_count=2)
+
+    # 3. Ancestral Warrior Totem (viable + auto-sockets Sunder payload!)
+    awt = gd.find_gem("Ancestral Warrior Totem")
+    assert is_viable_main_skill(awt)
+    g_awt = synthesize_gear_plan(gd, awt, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Titan")
+    s_awt = gd.get_compatible_supports(gd.find_gem("Sunder"), max_level=95, limit=4)
+    spec_awt = _build_spec_dict(war, titan, 95, awt, s_awt, [], g_awt, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd, main_count=2)
+
+    # 4. Shield Charge (1H Mace + high-Armour Tower Shield -> real DPS!)
+    sc = gd.find_gem("Shield Charge")
+    g_sc = synthesize_gear_plan(gd, sc, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Titan")
+    s_sc = gd.get_compatible_supports(sc, max_level=95, limit=4)
+    spec_sc = _build_spec_dict(war, titan, 95, sc, s_sc, [], g_sc, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+
+    # 5. Smith of Kitava Normal Body Armour (unlocks Smith's Masterwork forged notables)
+    g_sk = synthesize_gear_plan(gd, gd.find_gem("Sunder"), tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Smith of Kitava")
+    chest_raw = next(it["raw"] for it in g_sk.items if it["slot"] == "Body Armour")
+    assert "Rarity: NORMAL" in chest_raw
+
+    w = PoBWorker()
+    try:
+        ev_ed = w.evaluate_spec(spec_ed)
+        ev_swt = w.evaluate_spec(spec_swt)
+        ev_awt = w.evaluate_spec(spec_awt)
+        ev_sc = w.evaluate_spec(spec_sc)
+    finally:
+        w.close()
+
+    assert ev_ed.used_ascendancy == 8 and ev_ed.stats.total_dot_dps > 5000
+    assert ev_swt.stats.effective_dps > 3000 and ev_swt.stats.active_totem_limit >= 1.0
+    assert ev_awt.stats.effective_dps > 10_000
+    assert ev_sc.stats.effective_dps > 1000
+
+
+
 
 
 

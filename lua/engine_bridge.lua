@@ -79,6 +79,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					id = aid,
 					name = asc.name,
 					startNodeId = asc.startNodeId,
+					replace = asc.replace,
 				})
 			end
 		end
@@ -113,6 +114,19 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					table.insert(options, { index = idx, name = opt.name or "", sd = opt.sd or {} })
 				end
 			end
+			local switchOptions = nil
+			if node.isSwitchable and type(node.options) == "table" then
+				switchOptions = {}
+				for ascKey, opt in pairs(node.options) do
+					if type(opt) == "table" then
+						switchOptions[tostring(ascKey)] = {
+							name = opt.name or opt.dn or "",
+							stats = opt.sd or {},
+							isNotable = (opt.isNotable == true) or (node.type == "Notable"),
+						}
+					end
+				end
+			end
 			nodesOut[tostring(nid)] = {
 				id = nid,
 				name = node.dn or "",
@@ -124,9 +138,14 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				isAttribute = node.isAttribute == true,
 				isClassStart = node.type == "ClassStart",
 				isAscendancyStart = node.isAscendancyStart == true,
+				isMultipleChoice = node.isMultipleChoice == true,
+				isMultipleChoiceOption = node.isMultipleChoiceOption == true,
+				isSwitchable = node.isSwitchable == true,
+				containJewelSocket = node.containJewelSocket == true,
 				stats = stats,
 				linked = linked,
 				options = options,
+				switchOptions = switchOptions,
 			}
 		end
 	end
@@ -172,11 +191,38 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					end
 				end
 			end
+			local statSetsOut = {}
+			local targetGe = ge
+			local hasSecondEffect = false
+			if gem.additionalGrantedEffectId1 and data.skills and data.skills[gem.additionalGrantedEffectId1] then
+				local ge2 = data.skills[gem.additionalGrantedEffectId1]
+				if not ge2.support then
+					hasSecondEffect = true
+					if ge2.statSets and #ge2.statSets > 0 then
+						targetGe = ge2
+					end
+				end
+			end
+			local maxStages = 0
+			if targetGe and targetGe.statSets then
+				for ssIdx, ss in ipairs(targetGe.statSets) do
+					table.insert(statSetsOut, { index = ssIdx, label = ss.label or ("Part " .. tostring(ssIdx)) })
+					for _, cs in ipairs(ss.constantStats or {}) do
+						if type(cs) == "table" and type(cs[1]) == "string" and string.find(cs[1], "max_stages", 1, true) then
+							maxStages = math.max(maxStages, tonumber(cs[2]) or 0)
+						end
+					end
+				end
+			end
 			local entry = {
 				id = gid,
 				gameId = gem.gameId or gid,
 				name = gem.name or ge.name or gid,
 				grantedEffectId = gem.grantedEffectId,
+				additionalGrantedEffectId1 = gem.additionalGrantedEffectId1,
+				hasSecondEffect = hasSecondEffect,
+				statSets = statSetsOut,
+				maxStages = maxStages,
 				gemType = gem.gemType or "",
 				tier = gem.Tier or 1,
 				reqLevel = reqLevel,
@@ -241,10 +287,18 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 							table.insert(lines, line)
 						end
 						if #lines >= 2 then
+							local realBase = lines[2]
+							for li = 2, math.min(#lines, 12) do
+								local l = lines[li]
+								if not (string.match(l, "^Variant:") or string.match(l, "^Version:") or string.match(l, "^League:") or string.match(l, "^Source:") or string.match(l, "^Has Alt") or string.match(l, "^Selected ") or string.match(l, "^Implicits:")) then
+									realBase = l
+									break
+								end
+							end
 							table.insert(uniquesOut, {
 								category = category,
 								name = lines[1],
-								base = lines[2],
+								base = realBase,
 								raw = raw,
 							})
 						end
@@ -341,6 +395,25 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		local okF, v = pcall(function() return modDB:Flag(nil, name) == true end)
 		return okF and v or false
 	end
+	local activeTotemLim = safeNum(out.ActiveTotemLimit)
+	if activeTotemLim <= 0 and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
+		for _, sk in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
+			local tl = safeNum(sk.output and sk.output.ActiveTotemLimit)
+			if tl > activeTotemLim then
+				activeTotemLim = tl
+			end
+		end
+	end
+	if activeTotemLim <= 0 and modDB then
+		local okTl, tlVal = pcall(function()
+			local extra = modDB:Sum("BASE", nil, "ActiveTotemLimit") or 0
+			local more = modDB:More(nil, "ActiveTotemLimit") or 1
+			return math.max(1, (1 + extra) * more)
+		end)
+		if okTl and type(tlVal) == "number" and tlVal > 0 then
+			activeTotemLim = tlVal
+		end
+	end
 
 	-- Data-driven passive downside / delayed-damage stagger scan (patch-agnostic across 0.5 / 1.0+)
 	local staggerDelayPct = 0
@@ -354,8 +427,14 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local eternalLife = false
 	local canAggravateBleed = false
 	local resonanceKeystone = false
+	local allocatedAscNotables = {}
 	if build.spec and build.spec.allocNodes then
 		for _, node in pairs(build.spec.allocNodes) do
+			if node then
+				if node.ascendancyName and (node.type == "Notable" or node.isMultipleChoiceOption) and node.dn then
+					table.insert(allocatedAscNotables, tostring(node.dn))
+				end
+			end
 			if node and node.sd then
 				local nlow = string.lower(tostring(node.dn or node.name or ""))
 				if nlow == "resonance" then
@@ -497,7 +576,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			eternalLife = eternalLife,
 			canAggravateBleed = canAggravateBleed,
 			resonanceKeystone = resonanceKeystone,
-			activeTotemLimit = safeNum(out.ActiveTotemLimit),
+			allocatedAscNotables = allocatedAscNotables,
+			activeTotemLimit = activeTotemLim,
 			bleedDPS = safeNum(out.BleedDPS),
 			igniteDPS = safeNum(out.IgniteDPS),
 			poisonDPS = safeNum(out.PoisonDPS),
@@ -686,7 +766,7 @@ local function applyBuildSpec(spec)
 					end
 				end
 				if gemData then
-					table.insert(gemList, {
+					local gemEntry = {
 						enabled = g.enabled ~= false,
 						enableGlobal1 = g.enableGlobal1 ~= false,
 						enableGlobal2 = g.enableGlobal2 ~= false,
@@ -696,7 +776,31 @@ local function applyBuildSpec(spec)
 						level = tonumber(g.level) or 20,
 						quality = tonumber(g.quality) or 0,
 						count = tonumber(g.count) or 1,
-					})
+					}
+					local ssIdx = tonumber(g.statSet or grp.statSet)
+					if ssIdx and ssIdx >= 1 then
+						local ssMap = {}
+						local ge1 = data.skills and data.skills[gemData.grantedEffectId]
+						if ge1 and ge1.statSets and #ge1.statSets >= ssIdx then
+							ssMap[gemData.grantedEffectId] = ssIdx
+						end
+						if gemData.additionalGrantedEffectId1 then
+							local ge2 = data.skills and data.skills[gemData.additionalGrantedEffectId1]
+							if ge2 and ge2.statSets and #ge2.statSets >= ssIdx then
+								ssMap[gemData.additionalGrantedEffectId1] = ssIdx
+							end
+						end
+						if next(ssMap) ~= nil then
+							gemEntry.statSet = ssMap
+							gemEntry.statSetCalcs = ssMap
+						end
+					end
+					local stg = tonumber(g.skillStageCount or grp.skillStageCount)
+					if stg and stg >= 1 then
+						gemEntry.skillStageCount = stg
+						gemEntry.skillStageCountCalcs = stg
+					end
+					table.insert(gemList, gemEntry)
 				end
 			end
 			if #gemList > 0 then

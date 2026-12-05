@@ -450,7 +450,9 @@ def simulate_boss_encounter(
             else:
                 active_ticks += 1
                 # Mana / Blood Magic / LifeCost / ES Sacrifice / Infernal Flame consumption
-                casts_this_tick = max(0.2, stats.speed) * dt
+                is_passive_tick = ("totem" in mg_tags) or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags)
+                eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick else max(0.2, stats.speed)
+                casts_this_tick = eff_cast_spd * dt
                 mana_needed = 0.0 if blood_magic else (max(0.0, stats.mana_cost) * casts_this_tick)
                 mana_gain = (
                     max(0.0, stats.mana_regen)
@@ -473,7 +475,8 @@ def simulate_boss_encounter(
                     mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
                     cadence = _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
-                    uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25) * cadence
+                    base_up = 0.94 if is_passive_tick else (0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
+                    uptime = min(0.97, base_up) * cadence
                     dmg = max(0.0, stats.effective_dps * meta_dps_mult) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
                     damage_dealt += dmg

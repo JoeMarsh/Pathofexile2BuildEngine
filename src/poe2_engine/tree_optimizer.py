@@ -113,7 +113,7 @@ def _keywords_for_skill(
     if "duration" in tags and "chaos" in tags:
         kws.append(("chaos damage over time", 5.5))
     if "totem" in tags:
-        kws.extend([("totem", 6.0), ("placement speed", 3.2)])
+        kws.extend([("totem", 6.5), ("maximum number of summoned totems", 11.0), ("placement speed", 3.5)])
     if "shapeshift" in tags or "bear" in tags or "wolf" in tags or "wyvern" in tags:
         kws.extend([("shapeshift", 5.5), ("attack damage", 4.5), ("melee damage", 4.5)])
     if "trap" in tags:
@@ -123,7 +123,9 @@ def _keywords_for_skill(
     if "bleed" in tags or "bleeding" in tags or offense_profile == "bleed":
         kws.extend([("bleeding", 7.2 if offense_profile == "bleed" else 5.2), ("aggravated", 6.5), ("blood barbs", 9.0), ("magnitude of bleeding", 7.5), ("ailment", 3.8)])
     if "poison" in tags or offense_profile == "poison":
-        kws.extend([("poison", 7.2 if offense_profile == "poison" else 5.2), ("magnitude of poison", 7.5), ("chaos damage", 4.5), ("wither", 3.8)])
+        kws.extend([("poison", 7.2 if offense_profile == "poison" else 5.2), ("poisons", 8.5), ("magnitude of poison", 7.5), ("chaos damage", 4.5), ("wither", 3.8)])
+    if offense_profile == "chaos_dot":
+        kws.extend([("chaos damage over time", 8.0), ("damage over time", 7.0), ("chaos damage", 6.0), ("spell damage", 4.8), ("wither", 4.5), ("skill effect duration", 3.5)])
     if offense_profile == "ignite":
         kws.extend([("ignite", 7.2), ("burning", 5.8), ("magnitude of ignite", 7.5), ("fire damage", 4.8), ("ailment", 3.8)])
     if offense_profile == "minion_spirit":
@@ -207,6 +209,45 @@ def score_node_relevance(node: dict[str, Any], keywords: list[tuple[str, float]]
     return val
 
 
+def _asc_node_meta_for(game_data: GameData, nid: int, asc_name: str) -> dict[str, Any]:
+    """Return node metadata with switchOptions overlaid for replacement ascendancies (e.g. Abyssal Lich)."""
+    node = game_data.nodes.get(nid, {})
+    sw = node.get("switchOptions")
+    if isinstance(sw, dict) and asc_name in sw:
+        opt = sw[asc_name]
+        merged = dict(node)
+        if opt.get("name"):
+            merged["name"] = opt["name"]
+        if opt.get("stats"):
+            merged["stats"] = opt["stats"]
+        if opt.get("isNotable") is not None:
+            merged["isNotable"] = bool(opt["isNotable"])
+        return merged
+    return node
+
+
+def _asc_point_cost(game_data: GameData, nids: list[int] | set[int]) -> int:
+    """PoE2 isMultipleChoiceOption nodes cost 0 ascendancy points (their parent choice node costs 1)."""
+    return sum(0 if game_data.nodes.get(x, {}).get("isMultipleChoiceOption") else 1 for x in nids)
+
+
+def _asc_candidate_targets(game_data: GameData, asc: AscendancyInfo) -> list[int]:
+    """Return all notable & multiple-choice option target node IDs in this ascendancy graph."""
+    g = game_data.ascendancy_graphs.get(asc.name)
+    if g is None:
+        return []
+    targets: list[int] = []
+    for nid in g.nodes:
+        if nid == asc.start_node_id:
+            continue
+        meta = _asc_node_meta_for(game_data, nid, asc.name)
+        if meta.get("isMultipleChoice"):
+            continue
+        if meta.get("isNotable") or meta.get("isMultipleChoiceOption"):
+            targets.append(nid)
+    return targets
+
+
 def choose_ascendancy_nodes(
     game_data: GameData,
     asc: AscendancyInfo,
@@ -214,7 +255,11 @@ def choose_ascendancy_nodes(
     keywords: list[tuple[str, float]],
     required_node_id: int | None = None,
 ) -> list[int]:
-    """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree."""
+    """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree.
+
+    Properly treats PoE2 `isMultipleChoice` + `isMultipleChoiceOption` as an atomic 1-point pair
+    (option child costs 0 ascendancy points) and overlays `switchOptions` for replacement ascendancies.
+    """
     if max_points <= 0 or not asc.start_node_id or asc.name not in game_data.ascendancy_graphs:
         return []
     g = game_data.ascendancy_graphs[asc.name]
@@ -224,27 +269,36 @@ def choose_ascendancy_nodes(
 
     allocated: set[int] = {root}
     chosen: list[int] = []
+    used_mc_parents: set[int] = set()
 
-    # If main skill is an ascendancy-granted skill (e.g. Kelari Djinn, Pathfinder Concoction),
-    # always allocate the shortest path to its granting ascendancy notable first!
-    if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
-        req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
-        for nid in req_path:
-            if nid not in allocated and len(chosen) < max_points:
+    def _add_path(nodes_to_add: list[int]) -> None:
+        for nid in nodes_to_add:
+            if nid not in allocated and nid != root:
                 allocated.add(nid)
                 chosen.append(nid)
+                if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
+                    for nb in g.neighbors(nid):
+                        if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
+                            used_mc_parents.add(nb)
 
-    while len(chosen) < max_points:
-        # Score reachable ascendancy notables by value / hops
-        lengths = nx.single_source_shortest_path_length(g, root)
-        # Recompute shortest paths from current allocated set using multi-source BFS
+    if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
+        req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
+        if _asc_point_cost(game_data, req_path) <= max_points:
+            _add_path(req_path)
+
+    while _asc_point_cost(game_data, chosen) < max_points:
+        cur_pts = _asc_point_cost(game_data, chosen)
         best_path: list[int] | None = None
         best_val = -1.0
         for nid in g.nodes:
             if nid in allocated:
                 continue
-            node = game_data.nodes[nid]
-            # Find shortest path from any allocated node
+            meta = _asc_node_meta_for(game_data, nid, asc.name)
+            if meta.get("isMultipleChoice"):
+                continue
+            if meta.get("isMultipleChoiceOption"):
+                if any(nb in used_mc_parents for nb in g.neighbors(nid)):
+                    continue
             try:
                 paths = [nx.shortest_path(g, src, nid) for src in allocated if nx.has_path(g, src, nid)]
             except Exception:
@@ -253,26 +307,141 @@ def choose_ascendancy_nodes(
                 continue
             path = min(paths, key=len)
             new_nodes = [x for x in path if x not in allocated]
-            if not new_nodes or len(chosen) + len(new_nodes) > max_points:
+            if not new_nodes:
+                continue
+            add_cost = _asc_point_cost(game_data, new_nodes)
+            if cur_pts + add_cost > max_points:
+                continue
+            if any(
+                game_data.nodes.get(x, {}).get("isMultipleChoiceOption")
+                and any(nb in used_mc_parents for nb in g.neighbors(x))
+                for x in new_nodes
+            ):
                 continue
             path_val = sum(
-                (score_node_relevance(game_data.nodes[x], keywords) + (4.0 if game_data.nodes[x].get("isNotable") else 0.5))
+                (
+                    score_node_relevance(_asc_node_meta_for(game_data, x, asc.name), keywords)
+                    + (4.0 if _asc_node_meta_for(game_data, x, asc.name).get("isNotable") or _asc_node_meta_for(game_data, x, asc.name).get("isMultipleChoiceOption") else 0.5)
+                )
                 for x in new_nodes
             )
-            eff = path_val / len(new_nodes)
+            eff = path_val / max(1, add_cost)
             if eff > best_val:
                 best_val = eff
                 best_path = new_nodes
 
         if not best_path:
             break
-        for nid in best_path:
-            allocated.add(nid)
-            chosen.append(nid)
-            if len(chosen) >= max_points:
-                break
+        _add_path(best_path)
 
     return chosen
+
+
+def optimize_ascendancy_nodes_live(
+    game_data: GameData,
+    asc: AscendancyInfo,
+    max_points: int,
+    main_nodes: list[int],
+    attr_choices: dict[str, int],
+    init_asc: list[int],
+    eval_fn: Any,
+    required_node_id: int | None = None,
+) -> tuple[list[int], EvaluationResult, BuildScore, float]:
+    """Live PoB2-evaluated greedy ascendancy branch selection (solves 0-keyword notables across all 23 ascendancies!)."""
+    best_asc = list(init_asc)
+    best_ev, best_sc, best_obj = eval_fn(main_nodes, best_asc, attr_choices)
+    if max_points <= 0 or not asc.start_node_id or asc.name not in game_data.ascendancy_graphs:
+        return best_asc, best_ev, best_sc, best_obj
+
+    g = game_data.ascendancy_graphs[asc.name]
+    root = asc.start_node_id
+    if root not in g:
+        return best_asc, best_ev, best_sc, best_obj
+
+    targets = _asc_candidate_targets(game_data, asc)
+    if not targets:
+        return best_asc, best_ev, best_sc, best_obj
+
+    allocated: set[int] = {root}
+    chosen: list[int] = []
+    used_mc_parents: set[int] = set()
+
+    def _add(nodes_to_add: list[int]) -> None:
+        for nid in nodes_to_add:
+            if nid not in allocated and nid != root:
+                allocated.add(nid)
+                chosen.append(nid)
+                if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
+                    for nb in g.neighbors(nid):
+                        if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
+                            used_mc_parents.add(nb)
+
+    if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
+        req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
+        if _asc_point_cost(game_data, req_path) <= max_points:
+            _add(req_path)
+
+    for _step in range(max_points):
+        cur_pts = _asc_point_cost(game_data, chosen)
+        if cur_pts >= max_points:
+            break
+        cand_branches: list[tuple[int, list[int]]] = []
+        seen_branch_sets: set[frozenset[int]] = set()
+        for tid in targets:
+            if tid in allocated:
+                continue
+            if game_data.nodes.get(tid, {}).get("isMultipleChoiceOption"):
+                if any(nb in used_mc_parents for nb in g.neighbors(tid)):
+                    continue
+            try:
+                paths = [nx.shortest_path(g, src, tid) for src in allocated if nx.has_path(g, src, tid)]
+            except Exception:
+                continue
+            if not paths:
+                continue
+            path = min(paths, key=len)
+            new_nodes = [x for x in path if x not in allocated]
+            if not new_nodes:
+                continue
+            add_cost = _asc_point_cost(game_data, new_nodes)
+            if add_cost <= 0 or cur_pts + add_cost > max_points:
+                continue
+            key = frozenset(new_nodes)
+            if key not in seen_branch_sets:
+                seen_branch_sets.add(key)
+                cand_branches.append((add_cost, new_nodes))
+
+        if not cand_branches:
+            break
+        short_b = [b for b in cand_branches if b[0] <= 2]
+        eval_pool = (short_b if short_b else cand_branches)[:12]
+
+        cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, chosen, attr_choices)
+        best_round_branch: list[int] | None = None
+        best_round_gain_per_pt = -1e9
+        best_round_res: tuple[EvaluationResult, BuildScore, float] | None = None
+        for add_cost, new_nodes in eval_pool:
+            trial = chosen + new_nodes
+            ev_t, sc_t, obj_t = eval_fn(main_nodes, trial, attr_choices)
+            gain_per_pt = (obj_t - cur_obj) / max(1, add_cost)
+            if gain_per_pt > best_round_gain_per_pt:
+                best_round_gain_per_pt = gain_per_pt
+                best_round_branch = new_nodes
+                best_round_res = (ev_t, sc_t, obj_t)
+
+        if best_round_branch is None:
+            break
+        _add(best_round_branch)
+        if best_round_res is not None and best_round_res[2] > best_obj:
+            best_asc = list(chosen)
+            best_ev, best_sc, best_obj = best_round_res
+
+    if chosen and _asc_point_cost(game_data, chosen) > 0:
+        ev_f, sc_f, obj_f = eval_fn(main_nodes, chosen, attr_choices)
+        if obj_f > best_obj:
+            best_asc, best_ev, best_sc, best_obj = list(chosen), ev_f, sc_f, obj_f
+
+    return best_asc, best_ev, best_sc, best_obj
 
 
 def auto_attribute_choices(
@@ -649,6 +818,19 @@ def optimize_passive_tree(
     if iterations <= 0 or max_passives <= 4:
         return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
 
+    # Live PoB2 Ascendancy Node Optimization before main tree SA (solves 0-keyword notables across all 23 ascendancies!)
+    if not campaign_mode and ascendancy_points > 0:
+        asc_nodes, best_eval, best_score, best_obj = optimize_ascendancy_nodes_live(
+            game_data=game_data,
+            asc=asc,
+            max_points=ascendancy_points,
+            main_nodes=best_main,
+            attr_choices=best_attr,
+            init_asc=asc_nodes,
+            eval_fn=_eval_nodes,
+            required_node_id=req_asc_nid,
+        )
+
     # Build a rich cross-tree candidate notable/jewel pool (up to 48 hops for deep SA!)
     deep_mode = iterations >= 25
     bfs_cutoff = 48 if deep_mode else 34
@@ -730,12 +912,18 @@ def optimize_passive_tree(
             asc_nodes=asc_nodes,
             eval_fn=_eval_nodes,
             max_hops=10 if deep_mode else 7,
+            offense_profile=offense_profile,
         )
 
     return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
 
 
-def _eligible_keystones(main_gem: GemInfo, defense_profile: str, eval_res: EvaluationResult) -> set[str]:
+def _eligible_keystones(
+    main_gem: GemInfo,
+    defense_profile: str,
+    eval_res: EvaluationResult,
+    offense_profile: str = "",
+) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
     st = eval_res.stats
@@ -755,6 +943,8 @@ def _eligible_keystones(main_gem: GemInfo, defense_profile: str, eval_res: Evalu
         allowed.add("Iron Reflexes")
         allowed.add("Eternal Youth")
 
+    if "totem" in tags:
+        allowed.add("Ancestral Bond")
     if "storm" in tags or "plant" in tags:
         allowed.add("Wildsurge Incantation")
     if "fire" in tags and "spell" in tags:
@@ -762,8 +952,12 @@ def _eligible_keystones(main_gem: GemInfo, defense_profile: str, eval_res: Evalu
     if "attack" in tags:
         allowed.add("Resonance")
         allowed.add("Primal Hunger")
-        if "melee" in tags and "physical" in tags:
+        if "melee" in tags and ("mace" in " ".join(main_gem.weapon_types).lower() or "slam" in tags):
+            allowed.add("Giant's Blood")
+        if ("melee" in tags and "physical" in tags) or offense_profile == "bleed":
             allowed.add("Crimson Assault")
+    if offense_profile == "bleed":
+        allowed.add("Crimson Assault")
     allowed.add("Whispers of Doom")
     return allowed
 
@@ -784,9 +978,10 @@ def _explore_beneficial_keystones(
     asc_nodes: list[int],
     eval_fn: Any,
     max_hops: int = 7,
+    offense_profile: str = "",
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Test nearby compatible PoE2 Keystones directly in PoB2 and keep any that strictly raise score."""
-    eligible_names = _eligible_keystones(main_gem, defense_profile, best_eval)
+    eligible_names = _eligible_keystones(main_gem, defense_profile, best_eval, offense_profile=offense_profile)
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
 

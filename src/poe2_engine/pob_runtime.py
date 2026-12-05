@@ -111,6 +111,7 @@ class BuildStats:
     eternal_life: bool = False
     can_aggravate_bleed: bool = False
     resonance_keystone: bool = False
+    allocated_asc_notables: list[str] = field(default_factory=list)
     active_totem_limit: float = 0.0
     bleed_dps: float = 0.0
     ignite_dps: float = 0.0
@@ -210,6 +211,7 @@ class BuildStats:
             eternal_life=bool(d.get("eternalLife", False)),
             can_aggravate_bleed=bool(d.get("canAggravateBleed", False)),
             resonance_keystone=bool(d.get("resonanceKeystone", False)),
+            allocated_asc_notables=[str(x) for x in (d.get("allocatedAscNotables") or [])],
             active_totem_limit=max(0.0, float(d.get("activeTotemLimit", 0.0) or 0.0)),
             bleed_dps=max(0.0, float(d.get("bleedDPS", 0.0) or 0.0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),

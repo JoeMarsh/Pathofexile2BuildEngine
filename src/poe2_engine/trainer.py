@@ -802,7 +802,23 @@ def _execute_episode_core(
         main_count=main_count, one_button=one_button, combo_pair=combo_pair,
     )
 
-    # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion army count!)
+    # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
+    if "totem" in gem.tags and tree_sol.evaluation.ok:
+        tot_lim = max(1, int(round(tree_sol.evaluation.stats.active_totem_limit or 1.0)))
+        if tot_lim != main_count:
+            main_count = tot_lim
+            tot_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            ev_tot = worker.evaluate_spec(tot_spec)
+            if ev_tot.ok:
+                tree_sol.evaluation = ev_tot
+                tree_sol.score = score_evaluation(
+                    ev_tot, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                )
     if "minion" in gem.tags and gem.spirit_cost > 0 and tree_sol.evaluation.ok:
         probe_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,

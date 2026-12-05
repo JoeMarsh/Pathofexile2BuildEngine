@@ -288,7 +288,10 @@ def score_evaluation(
         + (max(0.0, s.es_recharge_rate) * 0.25 if getattr(s, "es_recharge_applies_to_es", True) and s.es_recharge_delay <= 3.0 else 0.0)
     )
     mana_recovery = max(0.0, s.mana_regen) + max(0.0, s.mana_leech_rate) + max(0.0, s.mana_on_hit_rate)
-    mana_burn = 0.0 if getattr(s, "blood_magic", False) else (max(0.0, s.mana_cost) * max(0.2, s.speed))
+    # Totems & duration Chaos DoTs refresh every ~3-4s rather than spam-casting every attack tick!
+    is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
+    eff_cast_rate = min(0.45, max(0.2, s.speed)) if is_refresh_cadence else max(0.2, s.speed)
+    mana_burn = 0.0 if getattr(s, "blood_magic", False) else (max(0.0, s.mana_cost) * eff_cast_rate)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 
