@@ -2930,6 +2930,36 @@ function bindEvents() {
 }
 
 // ---------------------------------------------------------------------------
+// Pre-Patch 1.0.0 Notice Banner
+// ---------------------------------------------------------------------------
+
+function initPatchBanner() {
+  const banner = document.getElementById("patchNoticeBanner");
+  const btn = document.getElementById("btnDismissPatchBanner");
+  if (!banner) return;
+  const tv = String((state.manifest && state.manifest.treeVersion) || "");
+  let dismissed = false;
+  try {
+    dismissed = localStorage.getItem("poe2_patch_notice_1_0_dismissed") === "1";
+  } catch {
+    dismissed = false;
+  }
+  // Auto-hide once 1.0+ builds are published or if user dismissed it
+  if (dismissed || /^[1-9][._]/.test(tv)) {
+    banner.hidden = true;
+    return;
+  }
+  btn?.addEventListener("click", () => {
+    banner.hidden = true;
+    try {
+      localStorage.setItem("poe2_patch_notice_1_0_dismissed", "1");
+    } catch {
+      // ignore storage errors
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -2947,6 +2977,7 @@ async function boot() {
     state.index = index;
 
     initTradeLeagues();
+    initPatchBanner();
     await loadSavedSnapshotsIntoState();
     bindEvents();
     renderAll();

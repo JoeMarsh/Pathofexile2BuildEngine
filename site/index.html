@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -89,6 +89,18 @@
       </nav>
     </div>
   </header>
+
+  <!-- PoE2 1.0.0 Patch Notice Banner -->
+  <div class="patch-banner" id="patchNoticeBanner" role="region" aria-label="PoE2 1.0.0 update notice">
+    <div class="patch-banner-inner">
+      <div class="patch-banner-copy">
+        <span class="patch-pill">PoE2 1.0.0</span>
+        <span>Currently showing verified <strong>0.5</strong> builds. <strong>1.0.0</strong> builds will be published as soon as Path of Building 2 updates for the new patch.</span>
+        <a class="patch-banner-link" href="https://seasondex.com/poe2" target="_blank" rel="noopener noreferrer">1.0.0 Countdown on SeasonDex ↗</a>
+      </div>
+      <button type="button" class="patch-banner-close" id="btnDismissPatchBanner" aria-label="Dismiss 1.0.0 notice">✕</button>
+    </div>
+  </div>
 
   <main class="shell">
     <!-- Calm Editorial Hero -->
@@ -565,6 +577,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>

@@ -190,6 +190,78 @@ code {
   flex-shrink: 0;
 }
 
+/* Pre-Patch 1.0.0 Notice Banner */
+.patch-banner {
+  position: relative;
+  z-index: 20;
+  background: linear-gradient(90deg, rgba(229, 185, 98, 0.11), rgba(20, 27, 42, 0.92) 45%, rgba(56, 189, 248, 0.09));
+  border-bottom: 1px solid rgba(229, 185, 98, 0.28);
+}
+.patch-banner-inner {
+  max-width: 1580px;
+  margin: 0 auto;
+  padding: 8px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.patch-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  line-height: 1.4;
+}
+.patch-banner-copy strong { color: var(--text); }
+.patch-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--gold-dim);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-bright);
+  white-space: nowrap;
+}
+.patch-banner-link {
+  color: var(--gold-bright);
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.patch-banner-link:hover { color: #fef08a; }
+.patch-banner-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.patch-banner-close:hover {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: var(--border);
+  color: var(--text);
+}
+@media (max-width: 768px) {
+  .patch-banner-inner { padding: 8px 14px; align-items: flex-start; }
+  .patch-banner-copy { font-size: 12px; }
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
