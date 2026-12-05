@@ -1176,6 +1176,14 @@ def test_unique_honest_suffix_rebalancing() -> None:
     seeded_eg = pick_pre_tree_unique_seed(gd, econ, la, base_g, BUDGET_TIERS["endgame"], random.Random(42))
     assert len(seeded_eg.equipped_uniques) == 1
 
+    # 3. Character level override allows Lv 95 endgame progression on a 2-Div / SSF gear budget
+    from poe2_engine.trainer import _resolve_tier_with_level
+
+    ls95 = _resolve_tier_with_level(BUDGET_TIERS["league_start"], 95)
+    assert ls95.character_level == 95 and ls95.ascendancy_points == 8 and ls95.gem_level == 20
+    assert ls95.max_divines == 2.0 and ls95.rare_tier == "starter"
+
+
 
 
 

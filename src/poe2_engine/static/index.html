@@ -304,9 +304,15 @@
         <!-- Left Options Panel -->
         <aside class="card">
           <h2 class="card-title">Foundry Controls</h2>
-          <div class="field">
-            <label>Budget Tier</label>
-            <select id="trBudget" onchange="if(document.getElementById('btnStopRun').disabled) loadInitialLivePreview()"></select>
+          <div class="row-2" style="grid-template-columns: 1.75fr 0.75fr;">
+            <div class="field">
+              <label>Budget Tier</label>
+              <select id="trBudget" onchange="onBudgetChange()"></select>
+            </div>
+            <div class="field">
+              <label title="Auto-fills from the tier preset, or bump to 95 on a 2-Div / SSF tier to play a budget build all the way to Lv 95 Endgame (unlocks 8 Ascendancy pts at Lv 90+).">Char Level</label>
+              <input id="trLevel" type="number" min="50" max="100" value="95" title="Auto-fills from the tier preset, or override (e.g. 95 on league_start or ssf) to optimize an endgame-level character on a budget gear set." />
+            </div>
           </div>
           <div class="field">
             <label>Search Scope</label>
@@ -668,6 +674,18 @@ function updateScopeInputs() {
   else { document.getElementById("trEpisodes").value = 800; document.getElementById("trIters").value = 40; }
 }
 
+function syncLevelToBudget() {
+  if (!STATE.boot || !STATE.boot.budgets) return;
+  const k = document.getElementById("trBudget").value;
+  const match = STATE.boot.budgets.find(b => b.key === k);
+  if (match && match.level) document.getElementById("trLevel").value = match.level;
+}
+
+function onBudgetChange() {
+  syncLevelToBudget();
+  if (document.getElementById("btnStopRun").disabled) loadInitialLivePreview();
+}
+
 function setPreset(eps, iters) {
   document.getElementById("trEpisodes").value = eps;
   document.getElementById("trIters").value = iters;
@@ -696,9 +714,10 @@ async function init() {
   // Populate selects
   const trBudget = document.getElementById("trBudget");
   trBudget.innerHTML = d.budgets.map(b => {
-    const uTxt = (!b.allow_uniques || !b.max_uniques) ? "0 Uniques / Rares Only" : "Uniques within Divine Budget";
-    return `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div • ${uTxt}, Lv ${b.level})</option>`;
+    const uTxt = (!b.allow_uniques || !b.max_uniques) ? "0 Uniques / Rares Only" : "Uniques in Budget";
+    return `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div • ${uTxt})</option>`;
   }).join("");
+  syncLevelToBudget();
 
   const allAscs = [];
   d.classes.forEach(c => c.ascendancies.forEach(a => allAscs.push({ cls: c.name, asc: a })));
@@ -960,6 +979,7 @@ async function startTraining(overrideParams) {
     payload = {
       kind: scope === "pair" ? "improve" : "discover",
       budget: document.getElementById("trBudget").value,
+      char_level: Number(document.getElementById("trLevel").value || 95),
       episodes: Number(document.getElementById("trEpisodes").value || 400),
       iterations: Number(document.getElementById("trIters").value || 40),
       workers: Number(document.getElementById("trWorkers").value || 8),
@@ -1040,7 +1060,7 @@ function openBuildModal(b) {
   STATE.selectedBuild = b;
   document.getElementById("mTitle").textContent = `${b.ascendancy_name} — ${b.main_skill}`;
   document.getElementById("mSub").textContent =
-    `${b.class_name || ""} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Offense: ${b.offense_profile || "hit_crit"} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
+    `${b.class_name || ""} • Lv ${b.character_level || 95} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Offense: ${b.offense_profile || "hit_crit"} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
   document.getElementById("mStats").innerHTML = `
     <div class="kpi"><div class="k-lbl">Fitness</div><div class="k-val" style="color:var(--gold-bright);">${Number(b.fitness || b.combined_score).toFixed(1)}</div></div>
     <div class="kpi"><div class="k-lbl">PoB2 DPS</div><div class="k-val" style="color:var(--green);">${fmtNum(b.dps)}</div></div>
@@ -1066,6 +1086,7 @@ async function modalImproveBuild() {
   await startTraining({
     kind: "improve",
     budget: b.budget_tier || "endgame",
+    char_level: b.character_level || undefined,
     episodes: 32,
     iterations: 60,
     workers: STATE.boot ? STATE.boot.default_workers : 8,

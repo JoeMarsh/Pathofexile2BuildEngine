@@ -48,6 +48,7 @@ from poe2_engine.trainer import (
     ArchiveEntry,
     MAPElitesArchive,
     _apply_saved_uniques,
+    _resolve_tier_with_level,
     archive_path_for_budget,
     query_multi_category_elites,
     resolve_budget_list,
@@ -135,6 +136,8 @@ class _LiveRunHub:
                 skill_filter = params.get("skill") or None
                 one_button = bool(params.get("one_button", False))
                 playstyle = normalize_playstyle(params.get("playstyle", "balanced"))
+                raw_lvl = params.get("char_level")
+                char_level_override = max(50, min(100, int(raw_lvl))) if raw_lvl not in (None, "", 0) else None
                 strict_single_hit = bool(params.get("strict_single_hit", False))
                 reset = bool(params.get("reset", False))
                 mode = "from_zero" if params.get("mode") == "from_zero" else "seeded"
@@ -149,6 +152,7 @@ class _LiveRunHub:
                     "workers": workers,
                     "one_button": one_button,
                     "playstyle": playstyle,
+                    "char_level": char_level_override,
                     "class_name": class_filter,
                     "ascendancy": asc_filter,
                     "skill": skill_filter,
@@ -169,6 +173,7 @@ class _LiveRunHub:
                         "combo_mechanic": e.combo_mechanic,
                         "one_button": e.one_button,
                         "playstyle": e.playstyle,
+                        "character_level": e.character_level,
                         "fitness": round(e.fitness, 1),
                         "dps": round(e.effective_dps, 0),
                         "ehp": round(e.total_ehp, 0),
@@ -317,6 +322,7 @@ class _LiveRunHub:
                     strict_single_hit=strict_single_hit,
                     one_button=one_button,
                     playstyle=playstyle,
+                    char_level_override=char_level_override,
                     episode_cb=_on_episode,
                     cancel_event=cancel_ev,
                 )
@@ -487,6 +493,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
             "combo_mechanic": e.combo_mechanic,
             "one_button": e.one_button,
             "playstyle": e.playstyle,
+            "character_level": e.character_level or BUDGET_TIERS.get(e.budget_tier, BUDGET_TIERS["endgame"]).character_level,
             "cell": e.behavior_cell,
             "ws_split": f"{len(e.weapon_set1_nodes)}/{len(e.weapon_set2_nodes)}" if e.weapon_set2_nodes else "Unified",
             "per_tier": {
@@ -611,7 +618,10 @@ async def api_build_pob(request: Request) -> JSONResponse:
         )
         if entry is None:
             return {"ok": False, "error": f"Build '{asc_name} — {skill_name}' not found in '{budget}' archive."}
-        tier_cfg = BUDGET_TIERS.get(budget, BUDGET_TIERS["endgame"])
+        tier_cfg = _resolve_tier_with_level(
+            BUDGET_TIERS.get(budget, BUDGET_TIERS["endgame"]),
+            entry.character_level or None,
+        )
         cls = gd.find_class(entry.class_id)
         asc = gd.find_ascendancy(cls, entry.ascendancy_name)
         gem = gd.find_gem(entry.main_skill)

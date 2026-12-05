@@ -132,6 +132,7 @@ def optimize(
     ),
     ssf: bool = typer.Option(False, "--ssf", help="Solo Self-Found mode (pure craftable rares, 0 trade uniques)."),
     max_divines: Optional[float] = typer.Option(None, "--max-divines", help="Optional custom Divine Orb budget cap."),
+    level: Optional[int] = typer.Option(None, "--level", help="Optional character level override (50-100, e.g. --level 95 on league_start or ssf to play a budget gear set to endgame; unlocks 8 Ascendancy pts at Lv >= 90)."),
     screen_limit: int = typer.Option(18, help="Max archetypes screened in Stage A."),
     refine_k: int = typer.Option(8, help="Top candidates promoted to Stage B deep optimization."),
     iterations: int = typer.Option(25, help="Simulated annealing passive tree steps per Stage B candidate."),
@@ -493,6 +494,7 @@ def train(
     ),
     ssf: bool = typer.Option(False, "--ssf", help="Solo Self-Found mode (pure craftable rares, 0 trade uniques)."),
     max_divines: Optional[float] = typer.Option(None, "--max-divines", help="Optional custom Divine Orb budget cap."),
+    level: Optional[int] = typer.Option(None, "--level", help="Optional character level override (50-100, e.g. --level 95 on league_start or ssf to play a budget gear set to endgame; unlocks 8 Ascendancy pts at Lv >= 90)."),
     mode: str = typer.Option("seeded", help="Training start mode: 'seeded' (recommended: live PoB2 supports on ep 1) or 'from_zero'."),
     top: int = typer.Option(10, help="Number of top builds to export per tier."),
     iterations: int = typer.Option(40, help="Fast PoB2 passive tree SA steps per episode (40 activates 48-hop cross-tree SA + 10-hop Keystones)."),
@@ -578,6 +580,7 @@ def train(
                 strict_single_hit=strict_single_hit,
                 one_button=one_button,
                 playstyle=eff_playstyle,
+                char_level_override=level,
                 progress_cb=_cb,
             )
 
@@ -801,6 +804,7 @@ def build(
         "endgame",
         help="Target budget tier: ssf, super_budget, league_start, mid_game, endgame.",
     ),
+    level: Optional[int] = typer.Option(None, "--level", help="Optional character level override (50-100, e.g. --level 95 on a 2-Div or SSF budget)."),
     one_button: bool = typer.Option(
         False,
         "--one-button",
@@ -937,6 +941,7 @@ def build(
                 enable_crossover=True,
                 one_button=one_button,
                 playstyle=eff_playstyle,
+                char_level_override=level,
                 progress_cb=_cb,
             )
 
@@ -1007,6 +1012,7 @@ def improve(
     ascendancy: Optional[str] = typer.Option(None, "--ascendancy", "-a", help="Specific Ascendancy to refine (e.g. 'Blood Mage', 'Gemling Legionnaire')."),
     skill: Optional[str] = typer.Option(None, "--skill", "-s", help="Specific Main Skill to refine (e.g. 'Arc', 'Twister', 'Ice Shot')."),
     budget: str = typer.Option("endgame", help="Target budget tier: ssf, super_budget, league_start, mid_game, endgame."),
+    level: Optional[int] = typer.Option(None, "--level", help="Optional character level override (50-100, e.g. --level 95 on a budget tier)."),
     unique_skills: bool = typer.Option(
         False,
         "--unique-skills",
@@ -1116,6 +1122,7 @@ def improve(
             enable_crossover=True,
             one_button=one_button,
             playstyle=eff_playstyle,
+            char_level_override=level,
             progress_cb=_cb,
         )
 

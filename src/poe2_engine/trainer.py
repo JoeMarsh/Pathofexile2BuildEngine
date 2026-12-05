@@ -6,7 +6,7 @@ import json
 import math
 import random
 import time
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +54,18 @@ from poe2_engine.uniques import (
 
 ARCHIVE_PATH = CACHE_DIR / "map_elites_archive.json"
 EXPERIENCE_PATH = CACHE_DIR / "sim_experience.jsonl"
+
+
+def _resolve_tier_with_level(tier: Any, char_level_override: int | None) -> Any:
+    """Apply an optional character level override (e.g. Lv 95 on a 2-Div or SSF gear budget)."""
+    if char_level_override is None:
+        return tier
+    lvl = max(50, min(100, int(char_level_override)))
+    if lvl == tier.character_level:
+        return tier
+    asc_pts = 8 if lvl >= 90 else (6 if lvl >= 75 else 4)
+    gem_lvl = max(tier.gem_level, 20 if lvl >= 92 else (19 if lvl >= 85 else 18))
+    return replace(tier, character_level=lvl, ascendancy_points=asc_pts, gem_level=gem_lvl)
 
 
 def archive_path_for_budget(
@@ -143,6 +155,7 @@ class ArchiveEntry:
     one_button: bool = False
     button_count: int = 2
     playstyle: str = "balanced"
+    character_level: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -577,7 +590,10 @@ def _execute_episode_core(
     donor_nodes = task.get("crossover_donor_nodes")
 
     economy = EconomySnapshot.from_dict(task["economy"])
-    tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
+    tier = _resolve_tier_with_level(
+        BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"]),
+        task.get("char_level_override"),
+    )
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, float(max_divines_override))
     spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
     max_passives = max(20, tier.character_level + 18)
@@ -957,6 +973,7 @@ def _execute_episode_core(
         one_button=one_button,
         button_count=1 if one_button else (2 if combo_pair is not None else max(1, min(3, 1 + len(utility_groups)))),
         playstyle=playstyle,
+        character_level=tier.character_level,
     )
 
     return {
@@ -1006,6 +1023,7 @@ def train_on_simulator(
     strict_single_hit: bool = False,
     one_button: bool = False,
     playstyle: str = "balanced",
+    char_level_override: int | None = None,
     cache_dir: Path = CACHE_DIR,
     archive_path: Path | None = None,
     experience_path: Path = EXPERIENCE_PATH,
@@ -1017,7 +1035,10 @@ def train_on_simulator(
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     t0 = time.perf_counter()
     ps = normalize_playstyle(playstyle)
-    tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
+    tier = _resolve_tier_with_level(
+        BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"]),
+        char_level_override,
+    )
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
     resolved_archive = (
         archive_path
@@ -1133,6 +1154,7 @@ def train_on_simulator(
             "strict_single_hit": strict_single_hit,
             "one_button": one_button,
             "playstyle": ps,
+            "char_level_override": char_level_override,
             "seed": rng.randint(1, 9_999_999),
             "economy": econ_dict,
             "cache_dir": str(cache_dir),
@@ -1245,10 +1267,11 @@ def _export_elites(
         cls = game_data.find_class(e.class_id)
         asc = game_data.find_ascendancy(cls, e.ascendancy_name)
         gem = game_data.find_gem(e.main_skill)
+        eff_tier = _resolve_tier_with_level(tier, e.character_level or None)
         sup_gems = [game_data.gems_by_name[n] for n in e.supports if n in game_data.gems_by_name]
         sp_gems = [game_data.gems_by_name[n] for n in e.spirit_gems if n in game_data.gems_by_name]
         base_gear = synthesize_gear_plan(
-            game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
+            game_data, gem, tier_name=eff_tier.rare_tier, char_level=eff_tier.character_level,
             economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
             defense_profile_override=e.defense_profile or None,
             offense_profile_override=e.offense_profile or None,
@@ -1286,9 +1309,9 @@ def _export_elites(
             main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
         )
         spec = _build_spec_dict(
-            cls, asc, tier.character_level, gem, sup_gems, sp_gems, gear,
+            cls, asc, eff_tier.character_level, gem, sup_gems, sp_gems, gear,
             all_nodes, e.attribute_choices,
-            tier.gem_level, tier.gem_quality, earned_cfg,
+            eff_tier.gem_level, eff_tier.gem_quality, earned_cfg,
             include_exports=True, export_name=title,
             weapon_sets=ws_map or None,
             active_weapon_set=1,
@@ -1701,7 +1724,7 @@ def save_multi_category_report(
                     f"Mana {e.mana_uptime*100:.0f}% (sc {m.per_tier_scores.get(bname, 0.0):.1f})"
                 )
                 if worker is not None and game_data is not None and economy is not None:
-                    tier_cfg = BUDGET_TIERS[bname]
+                    tier_cfg = _resolve_tier_with_level(BUDGET_TIERS[bname], e.character_level or None)
                     cls = game_data.find_class(e.class_id)
                     asc = game_data.find_ascendancy(cls, e.ascendancy_name)
                     gem = game_data.find_gem(e.main_skill)
