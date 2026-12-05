@@ -673,7 +673,7 @@ def _execute_episode_core(
     combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
     spirit_gems = _pick_spirit_gems(
-        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile, playstyle=playstyle
+        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile, playstyle=playstyle, weapon_type=gear.weapon_type
     )
     parent_p_sups = (
         list(parent_dict.get("partner_supports") or [])
@@ -713,6 +713,27 @@ def _execute_episode_core(
         if len(crossed) >= 10:
             seed_nodes = crossed
 
+    # Ensure Unarmed Hollow Palm Technique builds have a CONNECTED path to Hollow Palm seeded BEFORE support optimization
+    # (PoB2 drops disconnected nodes, which previously evaluated 0 DPS and returned supports=[]!)
+    sup_seed_nodes = list(seed_nodes) if seed_nodes else []
+    if gear.weapon_type.lower() == "unarmed":
+        import networkx as nx
+
+        hp_nid = next(
+            (
+                int(nid)
+                for nid, nd in game_data.nodes.items()
+                if str(nd.get("name", "")).strip().lower() == "hollow palm technique"
+            ),
+            64601,
+        )
+        if hp_nid in game_data.main_graph and cls.start_node_id in game_data.main_graph and hp_nid not in sup_seed_nodes:
+            try:
+                hp_path = [n for n in nx.shortest_path(game_data.main_graph, cls.start_node_id, hp_nid) if n != cls.start_node_id]
+                sup_seed_nodes = hp_path + [n for n in sup_seed_nodes if n not in set(hp_path)]
+            except Exception:
+                pass
+
     # 1. Support gem selection / mutation
     if mode == "from_zero" and parent_dict is None:
         pool = game_data.get_compatible_supports(gem, limit=30)
@@ -737,13 +758,13 @@ def _execute_episode_core(
         if rng.random() < sup_recheck_p or len(supports) < min(3, tier.support_slots):
             supports, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
-                seed_nodes or [], {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+                sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=14,
                 config=earned_cfg, utility_groups=utility_groups,
             )
     else:
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
-            [], {}, tier, max_supports=tier.support_slots, candidate_limit=14,
+            sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=14,
             config=earned_cfg, utility_groups=utility_groups,
         )
 
@@ -801,6 +822,29 @@ def _execute_episode_core(
         eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
         main_count=main_count, one_button=one_button, combo_pair=combo_pair,
     )
+
+    # Safeguard: if a keystone discovered during tree SA unlocked damage (e.g. Hollow Palm or new 1.0 keystones)
+    # and pre-tree support optimization returned fewer than 3 supports, re-optimize supports on the full tree!
+    if len(supports) < min(3, tier.support_slots) and tree_sol.evaluation.ok and tree_sol.evaluation.stats.effective_dps > 0:
+        re_sups, _ = optimize_support_gems(
+            worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=14,
+            config=earned_cfg, utility_groups=utility_groups,
+        )
+        if len(re_sups) > len(supports):
+            supports = re_sups
+            re_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            ev_re = worker.evaluate_spec(re_spec)
+            if ev_re.ok:
+                tree_sol.evaluation = ev_re
+                tree_sol.score = score_evaluation(
+                    ev_re, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rotation_mult, playstyle=playstyle
+                )
 
     # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
     if "totem" in gem.tags and tree_sol.evaluation.ok:

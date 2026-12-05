@@ -94,3 +94,61 @@ def test_huntress_spear_affinity_ranks_amazon_and_ritualist() -> None:
 
     sunder_top5 = _top_ascendancies("Sunder", 5)
     assert sunder_top5[0] == "Titan"
+
+
+def test_spirit_gem_strict_compatibility_and_crossbow_scaling() -> None:
+    from poe2_engine.optimizer import _compute_main_skill_count, _default_stat_set_for_gem, _pick_spirit_gems
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    # Spells must NEVER receive Mirage Archer, Attack Heralds, or non-Fire Raging Spirits
+    ef_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Ember Fusillade"), 150, "es_hybrid", "balanced", "Wand")]
+    assert "Mirage Archer" not in ef_sp
+    assert "Herald of Ash" not in ef_sp
+    assert "Raging Spirits" in ef_sp  # Fire spell -> legal!
+
+    bc_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Bone Cage"), 150, "es_hybrid", "balanced", "Wand")]
+    assert "Herald of Blood" not in bc_sp
+    assert "Raging Spirits" not in bc_sp
+    assert "Mirage Archer" not in bc_sp
+
+    # 2H Crossbow must NEVER receive Magma Barrier (Shield-only!) or empty Mirage Archer
+    pb_arm = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Permafrost Bolts"), 150, "life_armour", "balanced", "Crossbow")]
+    assert "Magma Barrier" not in pb_arm
+    assert "Mirage Archer" not in pb_arm
+    assert "Herald of Ice" in pb_arm
+
+    # Crossbow default defense profile should be life_evasion, and Galvanic Shards / Permafrost Bolts scaled accurately
+    gp_pb = synthesize_gear_plan(gd, gd.find_gem("Permafrost Bolts"), "endgame", 95, ascendancy_name="Witchhunter")
+    assert gp_pb.defense_profile == "life_evasion"
+    assert _default_stat_set_for_gem(gd.find_gem("Galvanic Shards")) == 2
+    assert _default_stat_set_for_gem(gd.find_gem("Stormblast Bolts")) == 2
+    assert _compute_main_skill_count(gd.find_gem("Permafrost Bolts"), [], tree_version="0_5") == 5
+    assert _compute_main_skill_count(gd.find_gem("Galvanic Shards"), [], tree_version="0_5") == 2
+
+
+def test_hollow_palm_martial_artist_optimizes_full_supports() -> None:
+    import networkx as nx
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.optimizer import optimize_support_gems
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    cls = gd.find_class("Monk")
+    asc = gd.find_ascendancy(cls, "Martial Artist")
+    gem = gd.find_gem("Whirling Assault")
+    gp = synthesize_gear_plan(gd, gem, "endgame", 95, ascendancy_name="Martial Artist")
+    hp_nid = next(int(nid) for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip().lower() == "hollow palm technique")
+    hp_path = [n for n in nx.shortest_path(gd.main_graph, cls.start_node_id, hp_nid) if n != cls.start_node_id]
+
+    w = PoBWorker()
+    try:
+        sups, ev = optimize_support_gems(
+            w, gd, cls, asc, 95, gem, [], gp, hp_path, {}, BUDGET_TIERS["endgame"], 5,
+            config=dict(HONEST_BOSS_CONFIG),
+        )
+        assert len(sups) == 5, f"Expected 5 Hollow Palm supports, got {[s.name for s in sups]}"
+        assert ev.ok and ev.stats.effective_dps > 1_500
+    finally:
+        w.close()
+

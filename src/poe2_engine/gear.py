@@ -460,6 +460,9 @@ def _defense_profile_for_gem(gem: GemInfo) -> str:
             return "life_evasion"
     if _is_shield_attack_skill(gem):
         return "life_armour"
+    # 2H Crossbow skills tie Str == Dex (50/50) and have no Shield -> Evasion + Deflection fits best!
+    if "ammunition" in tags or any(w.lower() == "crossbow" for w in (gem.weapon_types or ())):
+        return "life_evasion"
     if gem.req_int > max(gem.req_str, gem.req_dex) and gem.req_int > 0:
         return "es_hybrid"
     if gem.req_str >= max(gem.req_dex, gem.req_int) and gem.req_str > 0:

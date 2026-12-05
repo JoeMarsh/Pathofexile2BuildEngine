@@ -102,7 +102,8 @@ MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
     "twister": 5,           # conservative 5 overlapping twisters with Whirling Slash combo
     "whirling assault": 5,  # 5 spinning strikes per cast (8 on Martial Artist with Hollow Form clones)
     "stormblast bolts": 3,  # multi-bolt ground detonation overlap
-    "galvanic shards": 3,   # shotgun shard overlap on bosses
+    "galvanic shards": 2,   # conservative 2 chaining beam hits per burst (statSet=2 Beam)
+    "permafrost bolts": 5,  # conservative 5 of 10 merging shotgun fragments per burst on bosses
     "tornado": 2,
 }
 
@@ -142,9 +143,8 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "attrition": [("Precision II", 10)],
 }
 
-# Preferred Offensive Spirit buffs by archetype tag (automatically checked against Spirit budget in PoB2)
+# Preferred Offensive Spirit buffs by archetype (strictly filtered by _spirit_buff_compatible!)
 SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
-    ("Mirage Archer", ["projectile", "bow"]),
     ("Herald of Thunder", ["lightning", "attack"]),
     ("Herald of Ice", ["cold", "attack"]),
     ("Herald of Ash", ["fire", "attack"]),
@@ -153,16 +153,16 @@ SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
     ("Plague Bearer", ["chaos", "poison", "attack"]),
     ("Savage Fury", ["shapeshift", "bear", "wolf", "wyvern"]),
     ("Raging Spirits", ["fire", "spell"]),
-    ("War Banner", ["melee", "attack"]),
-    ("Elemental Conflux", ["lightning", "cold", "fire"]),
+    ("Shard Scavenger", ["crossbow"]),
     ("Archmage", ["spell", "lightning"]),
+    ("Elemental Conflux", ["lightning", "cold", "fire"]),
     ("Siphon Elements", ["spell", "lightning", "cold", "fire"]),
+    ("War Banner", ["melee", "attack"]),
     ("Eternal Rage", ["melee", "attack"]),
     ("Berserk", ["melee", "attack"]),
-    ("Shard Scavenger", ["crossbow"]),
+    ("Withering Presence", ["chaos"]),
     ("Overwhelming Presence", ["attack", "spell"]),
     ("Attrition", ["attack", "spell"]),
-    ("Withering Presence", ["chaos"]),
     ("Trinity", ["lightning", "cold", "fire"]),
 ]
 
@@ -435,16 +435,82 @@ def _pick_utility_skill_groups(
     return groups
 
 
+def _spirit_buff_compatible(buff_name: str, main_gem: GemInfo, weapon_type: str = "") -> bool:
+    """Strictly verify PoE2 mechanical compatibility between a Spirit buff and the main skill + weapon."""
+    b = buff_name.strip().lower()
+    tags = set(main_gem.tags)
+    desc_low = (main_gem.description or "").lower()
+    wtypes = {w.lower() for w in (main_gem.weapon_types or ())}
+    wt_low = weapon_type.strip().lower()
+    is_attack = "attack" in tags
+    is_spell = "spell" in tags and not is_attack
+    is_minion = "minion" in tags
+    has_ele = bool(tags & {"lightning", "cold", "fire"})
+
+    # PoE2 Heralds ONLY trigger from Attack Hits (never Spells or Minions) and match damage type!
+    if b == "herald of thunder":
+        return is_attack and not is_minion and "lightning" in tags
+    if b == "herald of ice":
+        return is_attack and not is_minion and "cold" in tags
+    if b == "herald of ash":
+        return is_attack and not is_minion and "fire" in tags
+    if b == "herald of blood":
+        return is_attack and not is_minion and ("physical" in tags or "bleed" in desc_low)
+    if b == "herald of plague":
+        return is_attack and not is_minion and ("chaos" in tags or "poison" in tags or "poison" in desc_low)
+    if b == "plague bearer":
+        return not is_minion and ("chaos" in tags or "poison" in tags or "poison" in desc_low)
+    if b == "raging spirits":
+        return is_spell and "fire" in tags
+    if b == "archmage":
+        return is_spell and not is_minion
+    if b == "siphon elements":
+        return is_spell and has_ele and not is_minion
+    if b in ("elemental conflux", "trinity"):
+        return has_ele and not is_minion
+    if b == "savage fury":
+        return bool(tags & {"shapeshift", "bear", "wolf", "wyvern"})
+    if b == "shard scavenger":
+        return wt_low == "crossbow" or "crossbow" in wtypes or "ammunition" in tags
+    if b in ("eternal rage", "berserk"):
+        return is_attack and not is_minion and bool(tags & {"melee", "slam", "strike"})
+    if b == "war banner":
+        return is_attack and not is_minion
+    if b == "withering presence":
+        return "chaos" in tags
+    if b in ("overwhelming presence", "attrition"):
+        return (is_attack or is_spell) and not is_minion
+    if b == "mirage archer":
+        # Empty Mirage Archer without a socketed ranged attack gem wastes 60 Spirit
+        return False
+    return False
+
+
+def _has_shield_offhand(main_gem: GemInfo, weapon_type: str = "") -> bool:
+    """Return True only when the archetype actually equips a Shield in Weapon 2."""
+    from poe2_engine.gear import TWO_HAND_WEAPON_TYPES
+
+    wt = weapon_type.strip()
+    if not wt:
+        wlist = [w for w in (main_gem.weapon_types or ()) if w.lower() != "none"]
+        wt = wlist[0] if wlist else ("Sceptre" if "minion" in main_gem.tags else "Wand")
+    if wt in TWO_HAND_WEAPON_TYPES or wt in ("Bow", "Crossbow", "Staff", "Quarterstaff", "Wand", "Sceptre", "Unarmed"):
+        return False
+    return True
+
+
 def _pick_spirit_gems(
     game_data: GameData,
     main_gem: GemInfo,
     max_spirit: int = 160,
     defense_profile: str = "life_evasion",
     playstyle: str = "balanced",
+    weapon_type: str = "",
 ) -> list[GemInfo]:
     """Select offensive + defensive/sustain Spirit buffs tailored to playstyle within the Spirit pool."""
     ps = normalize_playstyle(playstyle)
     tags = set(main_gem.tags)
+    has_shield = _has_shield_offhand(main_gem, weapon_type)
     chosen: list[GemInfo] = []
     chosen_names: set[str] = set()
     used = 0
@@ -462,6 +528,13 @@ def _pick_spirit_gems(
         chosen.append(g)
         chosen_names.add(name)
         used += cost
+        return True
+
+    def _def_allowed(dname: str) -> bool:
+        if dname == "Mana Remnants" and "spell" not in tags:
+            return False
+        if dname == "Magma Barrier" and not has_shield:
+            return False
         return True
 
     # Meta-Trigger skills (Cast on Critical / Cast on Elemental Ailment) reserve 100 Spirit in Group 1!
@@ -487,21 +560,18 @@ def _pick_spirit_gems(
     elif main_gem.name.lower() in ("lightning spear", "storm lance", "glacial lance", "spiral volley"):
         _try_add("Combat Frenzy")
 
-    if "minion" in tags:
-        _try_add("Grim Feast")
-
     if ps == "softcore":
         # Softcore prioritizes offensive Heralds + Blink travel speedup first, then 1 defense/sustain layer
         off_added = 0
-        for name, req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
-            if any(t in tags for t in req_tags):
+        for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
+            if _spirit_buff_compatible(name, main_gem, weapon_type):
                 if _try_add(name):
                     off_added += 1
                     if off_added >= 2:
                         break
         _try_add("Blink")
         for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
-            if dname == "Mana Remnants" and "spell" not in tags:
+            if not _def_allowed(dname):
                 continue
             if _try_add(dname):
                 break
@@ -510,8 +580,7 @@ def _pick_spirit_gems(
     def_limit = 3 if ps == "hardcore" else 2
     def_added = 0
     for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
-        # Skip Mana Remnants on non-spells so attackers don't waste 30 spirit
-        if dname == "Mana Remnants" and "spell" not in tags:
+        if not _def_allowed(dname):
             continue
         if _try_add(dname):
             def_added += 1
@@ -520,8 +589,8 @@ def _pick_spirit_gems(
 
     # 2. Fill remaining Spirit with compatible offensive heralds / buffs
     off_added = 0
-    for name, req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
-        if any(t in tags for t in req_tags):
+    for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
+        if _spirit_buff_compatible(name, main_gem, weapon_type):
             if _try_add(name):
                 off_added += 1
                 if off_added >= 2 or len(chosen) >= 4:
@@ -583,9 +652,13 @@ def _default_stat_set_for_gem(gem: GemInfo, offense_profile: str = "") -> int | 
         for idx, lbl in labels:
             if "cloud" in lbl or "explosion" in lbl:
                 return idx
-    if low in ("siege ballista", "shockwave totem"):
+    if low in ("siege ballista", "shockwave totem", "stormblast bolts"):
         for idx, lbl in labels:
             if "explosion" in lbl or "eruption" in lbl:
+                return idx
+    if low == "galvanic shards":
+        for idx, lbl in labels:
+            if "beam" in lbl:
                 return idx
     return None
 
