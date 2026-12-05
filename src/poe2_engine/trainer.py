@@ -912,20 +912,24 @@ def _execute_episode_core(
         tree_sol.evaluation = ev_fix
         tree_sol.score = sc_fix
 
-    # 3b. Live PoB2 Spirit Gem Optimization (discovers Mirage Archer, Elemental Conflux, Eternal Rage, Magma Barrier, Heralds!)
-    spirit_gems, tree_sol.evaluation, tree_sol.score, earned_cfg = optimize_spirit_gems(
-        worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
-        tree_sol.all_nodes, tree_sol.attribute_choices, tier,
-        tree_sol.evaluation, tree_sol.score,
-        utility_groups=utility_groups, main_count=main_count,
-        one_button=one_button, combo_pair=combo_pair,
-        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
-    )
+    is_stage1_screen = bool(task.get("is_stage1_screen", False))
 
-    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners (full 4-5 link Lightning Rod / Tempest Bell!)
+    # 3b. Live PoB2 Spirit Gem Optimization (skipped during fast Stage-1 163-skill broad screen; runs full on Stage 2/3!)
+    if not is_stage1_screen:
+        spirit_gems, tree_sol.evaluation, tree_sol.score, earned_cfg = optimize_spirit_gems(
+            worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices, tier,
+            tree_sol.evaluation, tree_sol.score,
+            utility_groups=utility_groups, main_count=main_count,
+            one_button=one_button, combo_pair=combo_pair,
+            combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+        )
+
+    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners (skipped during Stage-1 broad screen!)
     partner_supports_opt: list[str] = list(parent_p_sups)
     if (
-        not one_button
+        not is_stage1_screen
+        and not one_button
         and combo_pair is not None
         and combo_pair.include_partner_in_full_dps
         and (not partner_supports_opt or rng.random() < 0.35)
@@ -941,8 +945,8 @@ def _execute_episode_core(
                 ev_p, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
 
-    # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (strictly skipped on SSF!)
-    if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+    # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (skipped on SSF & Stage-1 broad screen!)
+    if not is_stage1_screen and enable_uniques and tier.allow_uniques and not tier.is_ssf:
         prev_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
         gear, ev_u, sc_u = optimize_unique_synergies(
             worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
@@ -980,8 +984,8 @@ def _execute_episode_core(
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
 
-    # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear)
-    if enable_weapon_sets and tier.weapon_set_points >= 4:
+    # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear; skipped during Stage-1 broad screen!)
+    if not is_stage1_screen and enable_weapon_sets and tier.weapon_set_points >= 4:
         loaded_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices,
@@ -1668,6 +1672,7 @@ def train_on_simulator(
         arm_key: str,
         iters_override: int | None = None,
         is_finals_polish: bool = False,
+        is_stage1_screen: bool = False,
     ) -> dict[str, Any]:
         cls, asc, gem = arch_map[arm_key]
         parent = archive.archetypes.get(arm_key)
@@ -1681,6 +1686,7 @@ def train_on_simulator(
             "mode": mode,
             "tree_iterations": iters_override if iters_override is not None else tree_iterations,
             "is_finals_polish": is_finals_polish,
+            "is_stage1_screen": is_stage1_screen,
             "max_divines_override": max_divines_override,
             "enable_uniques": enable_uniques,
             "enable_weapon_sets": enable_weapon_sets,
@@ -1704,15 +1710,16 @@ def train_on_simulator(
                     break
                 if tourn is not None:
                     wave_arms, wave_iters, is_finals = tourn.select_wave(ep, 1, rng)
+                    is_s1 = (tourn.current_stage == 1 and not is_finals)
                     arm_key = wave_arms[0]
                 else:
                     arm_key = archive.select_arm_ucb1(candidate_keys)
-                    wave_iters, is_finals = tree_iterations, False
+                    wave_iters, is_finals, is_s1 = tree_iterations, False, False
                 cls, asc, gem = arch_map[arm_key]
                 if progress_cb:
                     st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
                     progress_cb(ep + 1, episodes, f"{st_prefix}[{mode}] {cls.name}/{asc.name} — {gem.name}")
-                res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key, wave_iters, is_finals))
+                res = _execute_episode_core(worker, game_data, _make_task(ep, arm_key, wave_iters, is_finals, is_s1))
                 completed += 1
                 entry = ArchiveEntry.from_dict(res["entry"])
                 improved_cell, improved_arch = archive.record(entry)
@@ -1736,62 +1743,105 @@ def train_on_simulator(
         finally:
             worker.close()
     else:
-        # Parallel wave-batched execution across warm PoBWorkerPool processes with automatic crash recovery!
+        # Continuous rolling N-in-flight queue across warm PoBWorkerPool processes (zero wave-barrier straggler idling!)
+        from collections import deque
+        from concurrent.futures import FIRST_COMPLETED, wait
         from concurrent.futures.process import BrokenProcessPool
         import sys
 
-        ep_cursor = 0
+        ep_submitted = 0
         consecutive_pool_crashes = 0
+        pending_specs: deque[tuple[str, int, bool, bool]] = deque()
+
+        def _refill_pending() -> None:
+            rem = episodes - ep_submitted - len(pending_specs)
+            if rem <= 0:
+                return
+            chunk_n = min(eff_workers, rem)
+            if tourn is not None:
+                arms, w_iters, w_fin = tourn.select_wave(ep_submitted + len(pending_specs), chunk_n, rng)
+                w_s1 = (tourn.current_stage == 1 and not w_fin)
+            else:
+                arms = archive.select_batch_ucb1(candidate_keys, batch_size=chunk_n, rng=rng)
+                w_iters, w_fin, w_s1 = tree_iterations, False, False
+            for a_k in arms:
+                pending_specs.append((a_k, w_iters, w_fin, w_s1))
+
         pool = PoBWorkerPool(max_workers=eff_workers)
         pool.__enter__()
+        in_flight: dict[Any, bool] = {}  # future -> was_finals
         try:
-            while ep_cursor < episodes:
+            while completed < episodes:
                 if cancel_event is not None and cancel_event.is_set():
                     break
-                wave_n = min(eff_workers, episodes - ep_cursor)
-                if tourn is not None:
-                    wave_arms, wave_iters, is_finals = tourn.select_wave(ep_cursor, wave_n, rng)
-                else:
-                    wave_arms = archive.select_batch_ucb1(candidate_keys, batch_size=wave_n, rng=rng)
-                    wave_iters, is_finals = tree_iterations, False
-                tasks = [_make_task(ep_cursor + j, arm_k, wave_iters, is_finals) for j, arm_k in enumerate(wave_arms)]
-                ep_cursor += wave_n
 
-                try:
-                    for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
-                        if not res or res.get("ok") is False:
-                            completed += 1
-                            continue
+                # Keep all `eff_workers` slots continuously saturated
+                while len(in_flight) < eff_workers and ep_submitted < episodes:
+                    if not pending_specs:
+                        _refill_pending()
+                    if not pending_specs:
+                        break
+                    arm_k, w_iters, w_fin, w_s1 = pending_specs.popleft()
+                    task = _make_task(ep_submitted, arm_k, w_iters, w_fin, w_s1)
+                    ep_submitted += 1
+                    fut = pool.submit(_parallel_episode_entrypoint, task)
+                    in_flight[fut] = w_fin
+
+                if not in_flight:
+                    break
+
+                done_set, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                pool_crashed = False
+                for fut in done_set:
+                    was_fin = in_flight.pop(fut, False)
+                    try:
+                        res = fut.result()
+                    except BrokenProcessPool as exc:
+                        pool_crashed = True
+                        consecutive_pool_crashes += 1
+                        print(
+                            f"[poe2-engine] Worker process crashed ({exc}); saving progress & respawning pool ({consecutive_pool_crashes}/6)...",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        break
+                    except Exception as exc:
+                        print(f"[poe2-engine] Future error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                         completed += 1
-                        entry = ArchiveEntry.from_dict(res["entry"])
-                        improved_cell, improved_arch = archive.record(entry)
-                        if tourn is not None:
-                            tourn.on_episode_done(entry, was_finals=is_finals)
-                        _append_experience(entry, res["sim"], path=experience_path)
-                        if progress_cb:
-                            st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
-                            progress_cb(completed, episodes, f"{st_prefix}[{eff_workers}x] {res['label']}")
-                        if episode_cb is not None:
-                            episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
-                    consecutive_pool_crashes = 0
-                except BrokenProcessPool as exc:
-                    consecutive_pool_crashes += 1
-                    print(
-                        f"[poe2-engine] Worker process crashed during wave ({exc}); saving progress & respawning pool ({consecutive_pool_crashes}/6)...",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                        continue
+
+                    if not res or res.get("ok") is False:
+                        completed += 1
+                        continue
+                    completed += 1
+                    entry = ArchiveEntry.from_dict(res["entry"])
+                    improved_cell, improved_arch = archive.record(entry)
+                    if tourn is not None:
+                        tourn.on_episode_done(entry, was_finals=was_fin)
+                    _append_experience(entry, res["sim"], path=experience_path)
+                    if progress_cb:
+                        st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
+                        progress_cb(completed, episodes, f"{st_prefix}[{eff_workers}x] {res['label']}")
+                    if episode_cb is not None:
+                        episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
+                    if completed % max(8, eff_workers) == 0:
+                        archive.save()
+
+                if pool_crashed:
                     archive.save()
+                    in_flight.clear()
+                    pending_specs.clear()
+                    ep_submitted = completed
                     try:
                         pool.__exit__(None, None, None)
                     except Exception:
                         pass
                     if consecutive_pool_crashes >= 6:
-                        raise
+                        raise RuntimeError("Exceeded maximum PoBWorkerPool crash respawns (6)")
                     pool = PoBWorkerPool(max_workers=eff_workers)
                     pool.__enter__()
-                    continue
-                archive.save()
+                else:
+                    consecutive_pool_crashes = 0
         finally:
             try:
                 pool.__exit__(None, None, None)

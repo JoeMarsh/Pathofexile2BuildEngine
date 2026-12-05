@@ -1304,14 +1304,14 @@ def optimize_support_gems(
     best_eval = worker.evaluate_spec(base_spec)
     best_dps = best_eval.stats.effective_dps
 
-    # Single-pass screening of candidate supports to find those that actually multiply PoB2 DPS
+    # Single-pass screening of candidate supports using fast Lua skill-only eval (keeps items/tree warm!)
     marginal: list[tuple[float, GemInfo]] = []
     for sup in candidates:
         test_spec = _build_spec_dict(
             cls, asc, level, main_gem, [sup], spirit_gems, gear, nodes, attribute_choices,
             tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
         )
-        ev = worker.evaluate_spec(test_spec)
+        ev = worker.evaluate_skills_fast(test_spec["skills"], test_spec["mainSocketGroup"])
         if ev.ok and ev.stats.effective_dps > best_dps * 1.01:
             gain = ev.stats.effective_dps - best_dps
             if sup.name in pref_set:
@@ -1333,7 +1333,7 @@ def optimize_support_gems(
             cls, asc, level, main_gem, trial, spirit_gems, gear, nodes, attribute_choices,
             tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
         )
-        ev = worker.evaluate_spec(spec)
+        ev = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"])
         if ev.ok and ev.stats.effective_dps > best_dps * 1.005:
             chosen = trial
             used_names.add(family)
@@ -1388,24 +1388,29 @@ def optimize_spirit_gems(
 
     cand_names: list[str] = []
     if is_ranged_proj:
-        cand_names.extend(["Mirage Archer", "Herald of Thunder", "Herald of Ice"])
+        cand_names.extend(["Herald of Thunder", "Herald of Ice", "Herald of Ash", "Shard Scavenger"])
     if is_ele:
         cand_names.extend(["Elemental Conflux", "Herald of Thunder", "Herald of Ice", "Herald of Ash"])
     if is_spell:
-        cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Convalescence", "Mana Remnants"])
+        cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
     if is_melee or "attack" in tags:
         cand_names.extend(["Eternal Rage", "Berserk", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
     if gear.offense_profile == "bleed":
         cand_names.insert(0, "Herald of Blood")
     elif gear.offense_profile == "poison":
         cand_names.insert(0, "Herald of Plague")
-    if has_shield or gear.defense_profile == "life_armour":
+    if has_shield:
         cand_names.extend(["Magma Barrier", "Iron Ward", "Time of Need"])
+    elif gear.defense_profile == "life_armour":
+        cand_names.extend(["Iron Ward", "Time of Need"])
     if ps == "softcore":
         cand_names.append("Blink")
     elif ps == "hardcore":
-        cand_names.extend(["Convalescence", "Ghost Dance", "Wind Dancer", "Magma Barrier", "Time of Need"])
+        cand_names.extend(["Convalescence", "Ghost Dance", "Wind Dancer", "Time of Need"])
+        if has_shield:
+            cand_names.append("Magma Barrier")
 
+    _def_utility_spirits = {"convalescence", "mana remnants", "ghost dance", "wind dancer", "magma barrier", "iron ward", "time of need", "blink"}
     cur_list = list(cur_spirit_gems)
     cur_names = {g.name.lower() for g in cur_list}
     candidates: list[GemInfo] = []
@@ -1414,6 +1419,12 @@ def optimize_spirit_gems(
         low = nm.lower()
         if low in cur_names or low in seen_c:
             continue
+        if low == "mana remnants" and not is_spell:
+            continue
+        if low == "magma barrier" and not has_shield:
+            continue
+        if low not in _def_utility_spirits and not _spirit_buff_compatible(nm, main_gem, gear.weapon_type):
+            continue
         g = game_data.gems_by_name.get(nm)
         if g and g.spirit_cost > 0:
             candidates.append(g)
@@ -1421,10 +1432,21 @@ def optimize_spirit_gems(
             if len(candidates) >= candidate_limit:
                 break
 
+    if not candidates:
+        return list(cur_list), baseline_eval, baseline_score, cfg
+
     best_list = list(cur_list)
     best_eval = baseline_eval
     best_score = baseline_score
     best_cfg = cfg
+
+    # Load items + tree ONCE into the warm worker, then evaluate all Spirit trials via fast skill-only eval!
+    init_sp_spec = _build_spec_dict(
+        cls, asc, tier.character_level, main_gem, supports, cur_list, gear,
+        nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
+        utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+    )
+    worker.evaluate_spec(init_sp_spec)
 
     def _try_spirit_set(trial_list: list[GemInfo]) -> tuple[EvaluationResult, BuildScore, dict[str, Any]] | None:
         t_cfg = infer_earned_config(
@@ -1436,7 +1458,7 @@ def optimize_spirit_gems(
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, t_cfg,
             utility_groups=utility_groups, game_data=game_data, main_count=main_count,
         )
-        ev = worker.evaluate_spec(t_spec)
+        ev = worker.evaluate_skills_fast(t_spec["skills"], t_spec["mainSocketGroup"], t_cfg)
         if not ev.ok or ev.stats.spirit_unreserved < 0:
             return None
         # Re-infer once if the new Spirit gem unlocked Rage / Wither / Armour Break (e.g. Eternal Rage!)
@@ -1445,8 +1467,7 @@ def optimize_spirit_gems(
             eval_stats=ev.stats, main_count=main_count, one_button=one_button, combo_pair=combo_pair,
         )
         if t_cfg2 != t_cfg:
-            t_spec["config"] = t_cfg2
-            ev2 = worker.evaluate_spec(t_spec)
+            ev2 = worker.evaluate_skills_fast(t_spec["skills"], t_spec["mainSocketGroup"], t_cfg2)
             if ev2.ok and ev2.stats.spirit_unreserved >= 0:
                 ev = ev2
                 t_cfg = t_cfg2
@@ -1560,20 +1581,22 @@ def optimize_partner_supports(
         return out_u
 
     base_u = _with_p_sups([])
-    best_eval = worker.evaluate_spec(_build_spec_dict(
+    base_p_spec = _build_spec_dict(
         cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
         nodes, attribute_choices, tier.gem_level, tier.gem_quality, config,
         utility_groups=base_u, game_data=game_data, main_count=main_count,
-    ))
+    )
+    best_eval = worker.evaluate_spec(base_p_spec)
     best_dps = best_eval.stats.effective_dps
 
     marginal: list[tuple[float, GemInfo]] = []
     for sup in candidates:
-        ev = worker.evaluate_spec(_build_spec_dict(
+        t_spec = _build_spec_dict(
             cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, config,
             utility_groups=_with_p_sups([sup]), game_data=game_data, main_count=main_count,
-        ))
+        )
+        ev = worker.evaluate_skills_fast(t_spec["skills"], t_spec["mainSocketGroup"])
         if ev.ok and ev.stats.effective_dps > best_dps * 1.005:
             marginal.append((ev.stats.effective_dps - best_dps, sup))
     marginal.sort(key=lambda x: x[0], reverse=True)
@@ -1587,11 +1610,12 @@ def optimize_partner_supports(
         if fam in used_fams:
             continue
         trial = chosen + [sup]
-        ev = worker.evaluate_spec(_build_spec_dict(
+        t_spec = _build_spec_dict(
             cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, config,
             utility_groups=_with_p_sups(trial), game_data=game_data, main_count=main_count,
-        ))
+        )
+        ev = worker.evaluate_skills_fast(t_spec["skills"], t_spec["mainSocketGroup"])
         if ev.ok and ev.stats.effective_dps > best_dps * 1.003:
             chosen = trial
             used_fams.add(fam)

@@ -398,6 +398,22 @@ class PoBWorker:
         raw = self._call_json("ENGINE_EVAL_TREE_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 
+    def evaluate_skills_fast(
+        self,
+        skills: list[dict[str, Any]],
+        main_socket_group: int = 1,
+        config: dict[str, Any] | None = None,
+    ) -> EvaluationResult:
+        """Fast skill/support/spirit swap on the already-loaded PoB2 build (skips item & tree re-parsing!)."""
+        payload: dict[str, Any] = {
+            "skills": skills,
+            "mainSocketGroup": main_socket_group,
+        }
+        if config is not None:
+            payload["config"] = config
+        raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
+        return EvaluationResult.from_raw(raw)
+
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)
         return EvaluationResult.from_raw(raw)
@@ -467,6 +483,11 @@ class PoBWorkerPool:
             return [self._executor.submit(_worker_eval_spec, specs[0]).result()]
         assert self._executor is not None
         return list(self._executor.map(_worker_eval_spec, specs))
+
+    def submit(self, fn: Callable[[T], R], item: T) -> Any:
+        """Submit a single task to the underlying ProcessPoolExecutor (for rolling continuous queues)."""
+        assert self._executor is not None
+        return self._executor.submit(fn, item)
 
     def map_as_completed(
         self,

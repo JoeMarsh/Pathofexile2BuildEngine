@@ -678,6 +678,90 @@ local function syncAllocatedTreeJewels()
 	end
 end
 
+local function applySkillGroups(skillsList, mainSocketGroup)
+	if not (skillsList and #skillsList > 0) then
+		return
+	end
+	local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
+	activeSkillSet.socketGroupList = {}
+	for _, grp in ipairs(skillsList) do
+		local gemList = {}
+		for _, g in ipairs(grp.gems or {}) do
+			local gemData = nil
+			if g.id and data.gems[g.id] then
+				gemData = data.gems[g.id]
+			elseif g.name then
+				for _, cand in pairs(data.gems) do
+					if cand.name == g.name then
+						gemData = cand
+						break
+					end
+				end
+			end
+			if gemData then
+				local gemEntry = {
+					enabled = g.enabled ~= false,
+					enableGlobal1 = g.enableGlobal1 ~= false,
+					enableGlobal2 = g.enableGlobal2 ~= false,
+					gemData = gemData,
+					skillId = gemData.grantedEffectId,
+					nameSpec = gemData.name,
+					level = tonumber(g.level) or 20,
+					quality = tonumber(g.quality) or 0,
+					count = tonumber(g.count) or 1,
+				}
+				local ssIdx = tonumber(g.statSet or grp.statSet)
+				if ssIdx and ssIdx >= 1 then
+					local ssMap = {}
+					local ge1 = data.skills and data.skills[gemData.grantedEffectId]
+					if ge1 and ge1.statSets and #ge1.statSets >= ssIdx then
+						ssMap[gemData.grantedEffectId] = ssIdx
+					end
+					if gemData.additionalGrantedEffectId1 then
+						local ge2 = data.skills and data.skills[gemData.additionalGrantedEffectId1]
+						if ge2 and ge2.statSets and #ge2.statSets >= ssIdx then
+							ssMap[gemData.additionalGrantedEffectId1] = ssIdx
+						end
+					end
+					if next(ssMap) ~= nil then
+						gemEntry.statSet = ssMap
+						gemEntry.statSetCalcs = ssMap
+					end
+				end
+				local stg = tonumber(g.skillStageCount or grp.skillStageCount)
+				if stg and stg >= 1 then
+					gemEntry.skillStageCount = stg
+					gemEntry.skillStageCountCalcs = stg
+				end
+				table.insert(gemList, gemEntry)
+			end
+		end
+		if #gemList > 0 then
+			local grpObj = {
+				label = grp.label or "",
+				enabled = grp.enabled ~= false,
+				set1 = grp.set1 ~= false,
+				set2 = grp.set2 ~= false,
+				includeInFullDPS = grp.includeInFullDPS == true,
+				mainActiveSkill = tonumber(grp.mainActiveSkill) or 1,
+				mainActiveSkillCalcs = tonumber(grp.mainActiveSkill) or 1,
+				gemList = gemList,
+			}
+			if grp.skillPart then
+				grpObj.skillPart = tonumber(grp.skillPart)
+				grpObj.skillPartCalcs = tonumber(grp.skillPart)
+			end
+			if grp.skillStageCount then
+				grpObj.skillStageCount = tonumber(grp.skillStageCount)
+				grpObj.skillStageCountCalcs = tonumber(grp.skillStageCount)
+			end
+			table.insert(activeSkillSet.socketGroupList, grpObj)
+		end
+	end
+	build.skillsTab.socketGroupList = activeSkillSet.socketGroupList
+	build.mainSocketGroup = tonumber(mainSocketGroup) or 1
+end
+
 local function applyBuildSpec(spec)
 	newBuild()
 	_currentJewelTemplate = spec.jewelTemplate
@@ -773,86 +857,7 @@ local function applyBuildSpec(spec)
 	end
 
 	-- 5. Skills (socket groups using exact PoB2 gem IDs or names, with enableGlobal1/2 active for buffs/curses/marks!)
-	if spec.skills and #spec.skills > 0 then
-		local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
-		activeSkillSet.socketGroupList = {}
-		for idx, grp in ipairs(spec.skills) do
-			local gemList = {}
-			for _, g in ipairs(grp.gems or {}) do
-				local gemData = nil
-				if g.id and data.gems[g.id] then
-					gemData = data.gems[g.id]
-				elseif g.name then
-					for _, cand in pairs(data.gems) do
-						if cand.name == g.name then
-							gemData = cand
-							break
-						end
-					end
-				end
-				if gemData then
-					local gemEntry = {
-						enabled = g.enabled ~= false,
-						enableGlobal1 = g.enableGlobal1 ~= false,
-						enableGlobal2 = g.enableGlobal2 ~= false,
-						gemData = gemData,
-						skillId = gemData.grantedEffectId,
-						nameSpec = gemData.name,
-						level = tonumber(g.level) or 20,
-						quality = tonumber(g.quality) or 0,
-						count = tonumber(g.count) or 1,
-					}
-					local ssIdx = tonumber(g.statSet or grp.statSet)
-					if ssIdx and ssIdx >= 1 then
-						local ssMap = {}
-						local ge1 = data.skills and data.skills[gemData.grantedEffectId]
-						if ge1 and ge1.statSets and #ge1.statSets >= ssIdx then
-							ssMap[gemData.grantedEffectId] = ssIdx
-						end
-						if gemData.additionalGrantedEffectId1 then
-							local ge2 = data.skills and data.skills[gemData.additionalGrantedEffectId1]
-							if ge2 and ge2.statSets and #ge2.statSets >= ssIdx then
-								ssMap[gemData.additionalGrantedEffectId1] = ssIdx
-							end
-						end
-						if next(ssMap) ~= nil then
-							gemEntry.statSet = ssMap
-							gemEntry.statSetCalcs = ssMap
-						end
-					end
-					local stg = tonumber(g.skillStageCount or grp.skillStageCount)
-					if stg and stg >= 1 then
-						gemEntry.skillStageCount = stg
-						gemEntry.skillStageCountCalcs = stg
-					end
-					table.insert(gemList, gemEntry)
-				end
-			end
-			if #gemList > 0 then
-				local grpObj = {
-					label = grp.label or "",
-					enabled = grp.enabled ~= false,
-					set1 = grp.set1 ~= false,
-					set2 = grp.set2 ~= false,
-					includeInFullDPS = grp.includeInFullDPS == true,
-					mainActiveSkill = tonumber(grp.mainActiveSkill) or 1,
-					mainActiveSkillCalcs = tonumber(grp.mainActiveSkill) or 1,
-					gemList = gemList,
-				}
-				if grp.skillPart then
-					grpObj.skillPart = tonumber(grp.skillPart)
-					grpObj.skillPartCalcs = tonumber(grp.skillPart)
-				end
-				if grp.skillStageCount then
-					grpObj.skillStageCount = tonumber(grp.skillStageCount)
-					grpObj.skillStageCountCalcs = tonumber(grp.skillStageCount)
-				end
-				table.insert(activeSkillSet.socketGroupList, grpObj)
-			end
-		end
-		build.skillsTab.socketGroupList = activeSkillSet.socketGroupList
-		build.mainSocketGroup = tonumber(spec.mainSocketGroup) or 1
-	end
+	applySkillGroups(spec.skills, spec.mainSocketGroup)
 
 	build.buildFlag = true
 	runCallback("OnFrame")
@@ -919,6 +924,33 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
+	end
+	local result = collectBuildMetrics(false, nil)
+	return dkjson.encode(result)
+end
+
+function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local patch, pos, err = dkjson.decode(jsonPatch)
+	if not patch then
+		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
+	end
+	local ok, runErr = pcall(function()
+		if patch.config ~= nil then
+			build.configTab.input = {}
+			for k, v in pairs(patch.config) do
+				build.configTab.input[k] = v
+			end
+			build.configTab:BuildModList()
+		end
+		applySkillGroups(patch.skills, patch.mainSocketGroup)
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Fast skills eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(false, nil)
 	return dkjson.encode(result)
