@@ -1213,6 +1213,14 @@ def _export_elites(
             game_data=game_data,
             main_count=main_count,
         )
+        if "minion" in gem.tags and gem.spirit_cost > 0:
+            main_count = _solve_exact_minion_count(worker, spec)
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, sp_gems, utility_groups,
+                main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+            )
+            spec["skills"][0]["gems"][0]["count"] = main_count
+            spec["config"] = earned_cfg
         ev = worker.evaluate_spec(spec)
         ws2_ev = None
         if ws_map:
@@ -1591,6 +1599,14 @@ def save_multi_category_report(
                         weapon_sets=ws_map or None, active_weapon_set=1,
                         utility_groups=u_groups, game_data=game_data, main_count=main_count,
                     )
+                    if "minion" in gem.tags and gem.spirit_cost > 0:
+                        main_count = _solve_exact_minion_count(worker, spec)
+                        earned_cfg = infer_earned_config(
+                            HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
+                            main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+                        )
+                        spec["skills"][0]["gems"][0]["count"] = main_count
+                        spec["config"] = earned_cfg
                     ev = worker.evaluate_spec(spec)
                     slug = f"rank{m.rank}_{bname}_{asc.name}_{gem.name}".replace(" ", "_").lower()
                     if ev.pob_xml:

@@ -34,6 +34,7 @@ from poe2_engine.optimizer import (
     _build_spec_dict,
     _compute_main_skill_count,
     _pick_utility_skill_groups,
+    _solve_exact_minion_count,
     infer_earned_config,
     is_viable_main_skill,
 )
@@ -615,6 +616,14 @@ async def api_build_pob(request: Request) -> JSONResponse:
         )
         w = PoBWorker()
         try:
+            if "minion" in gem.tags and gem.spirit_cost > 0:
+                main_count = _solve_exact_minion_count(w, spec)
+                earned_cfg = infer_earned_config(
+                    HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
+                    main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+                )
+                spec["skills"][0]["gems"][0]["count"] = main_count
+                spec["config"] = earned_cfg
             ev = w.evaluate_spec(spec)
         finally:
             w.close()
