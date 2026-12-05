@@ -8,7 +8,7 @@ An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation
 
 ## Quick Start (Windows — Easiest)
 
-No unsigned `.exe` SmartScreen warnings, auto-scales to your CPU threads:
+Runs locally in your browser and auto-scales to your CPU threads:
 
 1. Install **Python 3.11+** and **Git**, then clone or download this repo.
 2. Double-click **`Launch_UI.bat`** (first run automatically creates `.venv`, installs dependencies, and downloads Headless Path of Building 2).
