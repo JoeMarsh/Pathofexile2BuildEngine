@@ -694,9 +694,10 @@ async function init() {
 
   // Populate selects
   const trBudget = document.getElementById("trBudget");
-  trBudget.innerHTML = d.budgets.map(b =>
-    `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div, Lv ${b.level})</option>`
-  ).join("");
+  trBudget.innerHTML = d.budgets.map(b => {
+    const uTxt = (!b.allow_uniques || !b.max_uniques) ? "0 Uniques / Rares Only" : `up to ${b.max_uniques} Unique${b.max_uniques > 1 ? "s" : ""}`;
+    return `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div • ${uTxt}, Lv ${b.level})</option>`;
+  }).join("");
 
   const allAscs = [];
   d.classes.forEach(c => c.ascendancies.forEach(a => allAscs.push({ cls: c.name, asc: a })));

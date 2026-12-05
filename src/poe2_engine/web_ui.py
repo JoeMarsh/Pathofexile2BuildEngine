@@ -396,7 +396,14 @@ async def api_bootstrap(request: Request) -> JSONResponse:
         "cpu_cores": cores,
         "default_workers": min(16, max(1, cores // 2)),
         "budgets": [
-            {"key": k, "label": t.name, "max_divines": t.max_divines, "level": t.character_level}
+            {
+                "key": k,
+                "label": t.name,
+                "max_divines": t.max_divines,
+                "level": t.character_level,
+                "allow_uniques": t.allow_uniques,
+                "max_uniques": t.max_uniques,
+            }
             for k, t in BUDGET_TIERS.items()
         ],
         "goals": ["all_rounder", "bossing", "mapping", "tank", "value", "dps"],
