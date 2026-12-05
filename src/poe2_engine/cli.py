@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit
+from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, OUTPUT_DIR
 from poe2_engine.data_extractor import extract_all_data, load_game_data
 from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
@@ -23,6 +23,7 @@ from poe2_engine.leveling import (
 from poe2_engine.optimizer import run_endgame_optimization, save_optimization_outputs
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import load_xml_or_code
+from poe2_engine.scoring import normalize_playstyle
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
@@ -418,6 +419,12 @@ def sim(
     source: str = typer.Argument(..., help="Path to a PoB2 XML file, raw XML string, or PoB share code."),
     boss_runs: int = typer.Option(12, help="Monte Carlo runs for Pinnacle Boss encounter."),
     map_runs: int = typer.Option(8, help="Monte Carlo runs for Juiced T15 Waystone map."),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Scoring & sim ruleset: 'softcore' (sc: zoom/DPS + 1 portal revive), 'balanced' (default all-rounder), or 'hardcore' (hc: strict zero-death tank).",
+    ),
 ) -> None:
     """Simulate an existing PoB2 build against Pinnacle Bosses and Juiced T15 Waystone Maps."""
     xml_text = load_xml_or_code(source)
@@ -433,7 +440,7 @@ def sim(
         raise typer.Exit(code=1)
 
     gem = gd.gems_by_name.get(res.main_skill_name)
-    report = simulate_build_suite(res, main_gem=gem, boss_runs=boss_runs, map_runs=map_runs)
+    report = simulate_build_suite(res, main_gem=gem, boss_runs=boss_runs, map_runs=map_runs, playstyle=normalize_playstyle(playstyle))
     b = report.pinnacle_boss
     m = report.t15_map
 
@@ -519,6 +526,12 @@ def train(
         "--lazy",
         help="One-Button / Lazy Build mode: searches only standalone 1-button, passive minion, totem, and auto-trigger builds with zero manual Curse/Mark/Combo buttons (uses passive Blasphemy aura when Spirit fits; saves to separate *_one_button.json archive).",
     ),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle ruleset: 'softcore' (sc: max DPS/zoom/maps-hr, 1 portal revive, separate *_sc.json archive), 'balanced' (default all-rounder), or 'hardcore' (hc: strict Max-Hit & zero-death tank, separate *_hc.json archive).",
+    ),
     reset: bool = typer.Option(False, help="Reset the target MAP-Elites archive(s) before training."),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -529,6 +542,7 @@ def train(
 
     try:
         target_budgets = ["ssf"] if ssf else resolve_budget_list(budget)
+        eff_playstyle = normalize_playstyle(playstyle)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
@@ -563,11 +577,13 @@ def train(
                 enable_crossover=crossover,
                 strict_single_hit=strict_single_hit,
                 one_button=one_button,
+                playstyle=eff_playstyle,
                 progress_cb=_cb,
             )
 
         eps_sec = summary.episodes_run / max(0.1, summary.elapsed_seconds)
-        scope_lbl = ("1-button/" if one_button else "") + ("all-skills" if all_skills else "curated")
+        ps_prefix = f"{eff_playstyle}/" if eff_playstyle != "balanced" else ""
+        scope_lbl = ps_prefix + ("1-button/" if one_button else "") + ("all-skills" if all_skills else "curated")
         table = Table(
             title=f"MAP-Elites Top {len(summary.top_elites)} ({mode}/{scope_lbl}, {eff_budget}, {summary.workers_used} workers, "
             f"{summary.elapsed_seconds:.1f}s @ {eps_sec:.2f} ep/s) — "
@@ -633,6 +649,12 @@ def best(
         "--lazy",
         help="One-Button / Lazy Build view: queries dedicated 1-button archives if trained, or filters standard archives to true 1-button-viable skills.",
     ),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle view: 'softcore' (sc), 'balanced' (default), or 'hardcore' (hc). Reads dedicated SC/HC archives if trained, or instantly re-ranks Balanced archive with SC/HC weights.",
+    ),
     export: bool = typer.Option(False, "--export", help="Also export PoB2 XML, Share Codes & .build JSON for each matched tier."),
     league: str = typer.Option("Standard", help="League for cached economy pricing when exporting."),
 ) -> None:
@@ -640,6 +662,7 @@ def best(
     try:
         b_list = resolve_budget_list(budgets)
         g_list = resolve_goal_list(goals)
+        eff_playstyle = normalize_playstyle(playstyle)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
@@ -659,6 +682,7 @@ def best(
         diverse=True,
         unique_skills=unique_skills,
         one_button=one_button,
+        playstyle=eff_playstyle,
     )
     if not matches:
         hint_flag = " --one-button" if one_button else ""
@@ -783,6 +807,12 @@ def build(
         "--lazy",
         help="One-Button / Lazy Build mode (standalone 1-button skills + passive Blasphemy aura, zero manual debuff buttons).",
     ),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle ruleset: 'softcore' (sc), 'balanced' (default), or 'hardcore' (hc).",
+    ),
     from_archive: bool = typer.Option(
         False,
         "--from-archive",
@@ -817,12 +847,13 @@ def build(
 
     try:
         eff_budget = resolve_budget_list(budget)[0]
+        eff_playstyle = normalize_playstyle(playstyle)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
 
     target_desc = " / ".join(x for x in (class_name, ascendancy, skill) if x)
-    mode_lbl = " [1-Button]" if one_button else ""
+    mode_lbl = (f" [{eff_playstyle.title()}]" if eff_playstyle != "balanced" else "") + (" [1-Button]" if one_button else "")
 
     if from_archive:
         matches = query_multi_category_elites(
@@ -836,6 +867,7 @@ def build(
             diverse=True,
             unique_skills=False,
             one_button=one_button,
+            playstyle=eff_playstyle,
         )
         if not matches:
             console.print(
@@ -904,6 +936,7 @@ def build(
                 enable_weapon_sets=True,
                 enable_crossover=True,
                 one_button=one_button,
+                playstyle=eff_playstyle,
                 progress_cb=_cb,
             )
 
@@ -985,6 +1018,12 @@ def improve(
         "--lazy",
         help="Refine inside the One-Button / Lazy Build archive (zero manual debuff buttons, passive Blasphemy aura).",
     ),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle ruleset: 'softcore' (sc), 'balanced' (default), or 'hardcore' (hc).",
+    ),
     episodes: int = typer.Option(32, help="Parallel deep refinement episodes on this single build (default 32 = 2 full 16-core waves, ~35s)."),
     iterations: int = typer.Option(60, help="Deep PoB2 passive tree SA steps per episode (default 60 for 48-hop cross-tree + 10-hop Keystone polish)."),
     workers: int = typer.Option(
@@ -998,6 +1037,7 @@ def improve(
     """Deeply optimize ONE specific build (by --rank from your Top N list, or by --ascendancy + --skill) and show Before -> After gains."""
     try:
         eff_budget = resolve_budget_list(budget)[0]
+        eff_playstyle = normalize_playstyle(playstyle)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
@@ -1008,7 +1048,7 @@ def improve(
     # Resolve target build from existing archive (or explicit ascendancy + skill)
     before_entry = None
     if ascendancy and skill:
-        arch = MAPElitesArchive(path=archive_path_for_budget(eff_budget, one_button=one_button))
+        arch = MAPElitesArchive(path=archive_path_for_budget(eff_budget, one_button=one_button, playstyle=eff_playstyle))
         before_entry = next(
             (
                 e
@@ -1031,6 +1071,7 @@ def improve(
             diverse=True,
             unique_skills=unique_skills,
             one_button=one_button,
+            playstyle=eff_playstyle,
         )
         if not matches or len(matches) < rank:
             console.print(
@@ -1074,6 +1115,7 @@ def improve(
             enable_weapon_sets=True,
             enable_crossover=True,
             one_button=one_button,
+            playstyle=eff_playstyle,
             progress_cb=_cb,
         )
 
@@ -1249,8 +1291,19 @@ def update() -> None:
         f"[bold green]Updated PathOfBuilding-PoE2 ({res.get('action')}) — Tree {res.get('tree_version')}![/bold green]\n"
         f"  Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
         f"Supports: {counts.get('supportGems')} | Uniques: {counts.get('uniques')}\n"
-        f"  Ready for Day-0 meta discovery: [cyan]poe2-engine train --budget league_start,endgame --episodes 400 --iterations 40 --workers 16 --reset[/cyan]"
+        f"  Ready for Day-0 meta discovery: [cyan]poe2-engine train --budget league_start,endgame --episodes 800 --iterations 40 --workers 16 --reset[/cyan]"
     )
+    try:
+        gd_new = load_game_data(CACHE_DIR, auto_extract=False)
+        scan = scan_patch_special_cases(gd_new)
+        console.print(
+            f"\n[bold cyan]Patch Special-Case Scan (Tree {scan['tree_version']}):[/bold cyan]\n"
+            f"  • Auto-modeled delayed-damage stagger ({len(scan['auto_modeled_stagger'])}): {', '.join(scan['auto_modeled_stagger']) or 'None'}\n"
+            f"  • Auto-modeled dodge/flask restrictions ({len(scan['auto_modeled_restrictions'])}): {', '.join(scan['auto_modeled_restrictions']) or 'None'}\n"
+            f"  • Patch watchlist for review ({len(scan['patch_watchlist'])}): {', '.join(scan['patch_watchlist']) or 'None'}"
+        )
+    except Exception:
+        pass
 
 
 @app.command("mcp-config")

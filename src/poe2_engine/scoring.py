@@ -11,6 +11,46 @@ from poe2_engine.data_extractor import GemInfo
 from poe2_engine.pob_runtime import EvaluationResult
 
 
+PLAYSTYLE_ALIASES: dict[str, str] = {
+    "sc": "softcore",
+    "softcore": "softcore",
+    "zoom": "softcore",
+    "balanced": "balanced",
+    "default": "balanced",
+    "standard": "balanced",
+    "hc": "hardcore",
+    "hardcore": "hardcore",
+}
+
+PLAYSTYLE_INFO: dict[str, dict[str, str]] = {
+    "softcore": {
+        "label": "Softcore",
+        "short": "Zoom & Boss-Delete (65% DPS / 20% QoL / 15% Def, 1 portal revive)",
+        "tooltip": "Prioritizes raw DPS, fast boss TTK, move speed, and high maps/hr. Still enforces capped elemental resists and mana sustain, but relaxes Max-Hit floors and grants 1 portal revive so fast evasion/glass builds aren't forced into 30 defensive tree points.",
+    },
+    "balanced": {
+        "label": "Balanced",
+        "short": "All-Rounder (48% DPS / 37% Def / 15% QoL, single-life sims)",
+        "tooltip": "The default all-rounder balance: rewards high DPS and fast Waystone clear while still requiring reliable single-life Pinnacle boss kills and solid Phys/Ele Max Hit.",
+    },
+    "hardcore": {
+        "label": "Hardcore",
+        "short": "Zero-Death Tank (60% Def / 28% DPS / 12% QoL, strict Max-Hit & no 1-shots)",
+        "tooltip": "Enforces 1.4x stricter Phys/Ele Max Hit floors, higher Chaos Res and Life/ES pools, and heavily punishes ANY Pinnacle one-shot or T15 map death. Surfaces unkillable HC ladder shells.",
+    },
+}
+
+
+def normalize_playstyle(playstyle: str | None) -> str:
+    """Normalize playstyle aliases ('sc', 'softcore', 'balanced', 'hc', 'hardcore') to canonical key."""
+    if not playstyle:
+        return "balanced"
+    key = str(playstyle).strip().lower()
+    if key not in PLAYSTYLE_ALIASES:
+        raise ValueError(f"Unknown playstyle '{playstyle}'. Valid: softcore (sc), balanced, hardcore (hc)")
+    return PLAYSTYLE_ALIASES[key]
+
+
 @dataclass
 class BuildScore:
     overall: float
@@ -78,8 +118,10 @@ def score_evaluation(
     estimated_divines: float,
     campaign_mode: bool = False,
     combo_rotation_mult: float = 1.0,
+    playstyle: str = "balanced",
 ) -> BuildScore:
     """Compute hard constraints + multi-objective scores from honest PoB2 stats."""
+    ps = normalize_playstyle(playstyle)
     if not result.ok:
         return BuildScore(
             overall=-1e6,
@@ -103,10 +145,17 @@ def score_evaluation(
             violations.append(f"{rname} Res {rval:.0f}% < {min_ele_res:.0f}%")
             penalty += short * 0.6
 
-    if not campaign_mode and s.chaos_res < tier.target_min_chaos_res:
-        short = tier.target_min_chaos_res - s.chaos_res
-        violations.append(f"Chaos Res {s.chaos_res:.0f}% < {tier.target_min_chaos_res:.0f}%")
-        penalty += short * 0.25
+    chaos_floor = tier.target_min_chaos_res
+    chaos_weight = 0.25
+    if ps == "hardcore":
+        chaos_floor = min(75.0, max(chaos_floor + 20.0, 45.0))
+        chaos_weight = 0.55
+    elif ps == "softcore":
+        chaos_weight = 0.10
+    if not campaign_mode and s.chaos_res < chaos_floor:
+        short = chaos_floor - s.chaos_res
+        violations.append(f"Chaos Res {s.chaos_res:.0f}% < {chaos_floor:.0f}%")
+        penalty += short * chaos_weight
 
     if s.spirit_unreserved < 0:
         violations.append(f"Spirit over-reserved ({s.spirit_unreserved:.0f})")
@@ -134,28 +183,36 @@ def score_evaluation(
         penalty += 60.0 * (1.0 - realized_dps / max(1.0, floor_dps))
 
     pool = s.life + s.energy_shield
-    if pool < (200.0 if campaign_mode else 1500.0):
-        violations.append(f"Low Life+ES pool ({pool:.0f})")
-        penalty += 40.0
+    min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
+    if pool < min_pool:
+        violations.append(f"Low Life+ES pool ({pool:.0f} < {min_pool:.0f})")
+        penalty += 60.0 if ps == "hardcore" else (25.0 if ps == "softcore" else 40.0)
 
     # PoE2 Deflection reduces incoming hit damage by deflect_effect% (typically 40% -> 1.67x deflected max hit).
     # Compute a conservative reliability-weighted Effective Max Hit so Life+Evasion+Deflection builds are scored
     # fairly alongside ES+Life pools while still penalizing true glass cannons.
     deflect_frac = (min(100.0, max(0.0, s.deflect_chance)) / 100.0) * (min(60.0, max(0.0, s.deflect_effect)) / 100.0)
     avoid_bonus = 1.0 + min(0.15, (min(85.0, max(0.0, s.evade_chance)) + min(75.0, max(0.0, s.block_chance))) / 600.0)
-    deflect_mh_mult = (1.0 / max(0.55, 1.0 - deflect_frac * 0.90)) * avoid_bonus
+    # In Hardcore, pure RNG avoidance gets half credit toward Max Hit so unmitigated 1-shots are caught strictly
+    deflect_rel = 0.55 if ps == "hardcore" else 0.90
+    deflect_mh_mult = (1.0 / max(0.55, 1.0 - deflect_frac * deflect_rel)) * (1.0 if ps == "hardcore" else avoid_bonus)
     eff_phys_max_hit = s.phys_max_hit * deflect_mh_mult
     eff_ele_max_hit = s.min_ele_max_hit * deflect_mh_mult
 
     if not campaign_mode:
-        if eff_phys_max_hit < tier.target_min_phys_max_hit:
-            ratio = (tier.target_min_phys_max_hit - eff_phys_max_hit) / tier.target_min_phys_max_hit
-            violations.append(f"Phys Max Hit {s.phys_max_hit:.0f} (eff {eff_phys_max_hit:.0f}) < {tier.target_min_phys_max_hit:.0f}")
-            penalty += ratio * 30.0
-        if eff_ele_max_hit < tier.target_min_ele_max_hit:
-            ratio = (tier.target_min_ele_max_hit - eff_ele_max_hit) / tier.target_min_ele_max_hit
-            violations.append(f"Ele Max Hit {s.min_ele_max_hit:.0f} (eff {eff_ele_max_hit:.0f}) < {tier.target_min_ele_max_hit:.0f}")
-            penalty += ratio * 25.0
+        mh_mult = 1.40 if ps == "hardcore" else (0.65 if ps == "softcore" else 1.0)
+        phys_pen_w = 55.0 if ps == "hardcore" else (12.0 if ps == "softcore" else 30.0)
+        ele_pen_w = 45.0 if ps == "hardcore" else (10.0 if ps == "softcore" else 25.0)
+        target_phys = tier.target_min_phys_max_hit * mh_mult
+        target_ele = tier.target_min_ele_max_hit * mh_mult
+        if eff_phys_max_hit < target_phys:
+            ratio = (target_phys - eff_phys_max_hit) / max(1.0, target_phys)
+            violations.append(f"Phys Max Hit {s.phys_max_hit:.0f} (eff {eff_phys_max_hit:.0f}) < {target_phys:.0f}")
+            penalty += ratio * phys_pen_w
+        if eff_ele_max_hit < target_ele:
+            ratio = (target_ele - eff_ele_max_hit) / max(1.0, target_ele)
+            violations.append(f"Ele Max Hit {s.min_ele_max_hit:.0f} (eff {eff_ele_max_hit:.0f}) < {target_ele:.0f}")
+            penalty += ratio * ele_pen_w
 
     # --- Normalized Objective Scores (log-scaled so neither DPS nor EHP dominates blindly) ---
     ref_dps = max(100.0, 2000.0 if campaign_mode else tier.target_min_dps)
@@ -209,7 +266,12 @@ def score_evaluation(
 
     qol_score = clear_bonus + speed_bonus + sustain_bonus
 
-    overall = (dps_score * 0.48 + defense_score * 0.37 + qol_score * 0.15) - penalty
+    if ps == "softcore":
+        overall = (dps_score * 0.65 + defense_score * 0.15 + qol_score * 0.20) - penalty
+    elif ps == "hardcore":
+        overall = (dps_score * 0.28 + defense_score * 0.60 + qol_score * 0.12) - penalty
+    else:
+        overall = (dps_score * 0.48 + defense_score * 0.37 + qol_score * 0.15) - penalty
     bosser = (dps_score * 0.62 + max_hit_term * 1.15 + ehp_term * 0.25) - penalty
     mapper = (dps_score * 0.38 + defense_score * 0.22 + qol_score * 1.25) - penalty
     tank = (defense_score * 0.78 + dps_score * 0.22) - penalty

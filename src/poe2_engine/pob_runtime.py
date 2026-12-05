@@ -77,6 +77,10 @@ class BuildStats:
     es_recharge_rate: float = 0.0
     es_recharge_delay: float = 4.0
     area_of_effect_mod: float = 1.0
+    projectile_count: float = 1.0
+    chain_count: float = 0.0
+    pierce_count: float = 0.0
+    fork_count: float = 0.0
     active_buffs: list[str] = field(default_factory=list)
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
@@ -88,6 +92,11 @@ class BuildStats:
     can_wither: bool = False
     additional_ring_slot: bool = False
     socket_runes_on_character: bool = False
+    stagger_delay_pct: float = 0.0
+    stagger_delay_seconds: float = 0.0
+    stagger_is_dot: bool = False
+    cannot_dodge_roll: bool = False
+    no_life_flask_recovery: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
@@ -148,6 +157,10 @@ class BuildStats:
             es_recharge_rate=float(d.get("esRechargeRate", 0.0)),
             es_recharge_delay=float(d.get("esRechargeDelay", 4.0) or 4.0),
             area_of_effect_mod=float(d.get("areaOfEffectMod", 1.0) or 1.0),
+            projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
+            chain_count=max(0.0, float(d.get("chainCount", 0.0) or 0.0)),
+            pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),
+            fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
             active_buffs=[str(b) for b in buffs],
             shock_chance=float(d.get("shockChance", 0.0)),
             ignite_chance=float(d.get("igniteChance", 0.0)),
@@ -159,6 +172,11 @@ class BuildStats:
             can_wither=bool(d.get("canWither", False)),
             additional_ring_slot=bool(d.get("additionalRingSlot", False)),
             socket_runes_on_character=bool(d.get("socketRunesOnCharacter", False)),
+            stagger_delay_pct=max(0.0, min(80.0, float(d.get("staggerDelayPct", 0.0) or 0.0))),
+            stagger_delay_seconds=max(0.0, float(d.get("staggerDelaySeconds", 0.0) or 0.0)),
+            stagger_is_dot=bool(d.get("staggerIsDot", False)),
+            cannot_dodge_roll=bool(d.get("cannotDodgeRoll", False)),
+            no_life_flask_recovery=bool(d.get("noLifeFlaskRecovery", False)),
         )
 
 

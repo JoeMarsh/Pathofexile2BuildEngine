@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit
+from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
 from poe2_engine.data_extractor import GameData, load_game_data
 from poe2_engine.economy import load_economy_snapshot
@@ -40,6 +40,7 @@ from poe2_engine.optimizer import (
 )
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
+from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
@@ -132,6 +133,7 @@ class _LiveRunHub:
                 asc_filter = params.get("ascendancy") or None
                 skill_filter = params.get("skill") or None
                 one_button = bool(params.get("one_button", False))
+                playstyle = normalize_playstyle(params.get("playstyle", "balanced"))
                 strict_single_hit = bool(params.get("strict_single_hit", False))
                 reset = bool(params.get("reset", False))
                 mode = "from_zero" if params.get("mode") == "from_zero" else "seeded"
@@ -145,6 +147,7 @@ class _LiveRunHub:
                     "iterations": iterations,
                     "workers": workers,
                     "one_button": one_button,
+                    "playstyle": playstyle,
                     "class_name": class_filter,
                     "ascendancy": asc_filter,
                     "skill": skill_filter,
@@ -164,6 +167,7 @@ class _LiveRunHub:
                         "combo_partner": e.combo_partner,
                         "combo_mechanic": e.combo_mechanic,
                         "one_button": e.one_button,
+                        "playstyle": e.playstyle,
                         "fitness": round(e.fitness, 1),
                         "dps": round(e.effective_dps, 0),
                         "ehp": round(e.total_ehp, 0),
@@ -311,6 +315,7 @@ class _LiveRunHub:
                     enable_crossover=True,
                     strict_single_hit=strict_single_hit,
                     one_button=one_button,
+                    playstyle=playstyle,
                     episode_cb=_on_episode,
                     cancel_event=cancel_ev,
                 )
@@ -395,6 +400,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
             for k, t in BUDGET_TIERS.items()
         ],
         "goals": ["all_rounder", "bossing", "mapping", "tank", "value", "dps"],
+        "playstyles": PLAYSTYLE_INFO,
         "classes": classes,
         "skills": viable_skills,
         "live": live_state,
@@ -409,6 +415,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
     top_n = max(1, min(100, int(q.get("top", "20"))))
     unique_skills = q.get("unique_skills", "true").lower() in ("1", "true", "yes")
     one_button = q.get("one_button", "false").lower() in ("1", "true", "yes")
+    playstyle_raw = q.get("playstyle", "balanced")
     class_name = q.get("class_name") or None
     ascendancy = q.get("ascendancy") or None
     skill = q.get("skill") or None
@@ -416,8 +423,14 @@ async def api_leaderboard(request: Request) -> JSONResponse:
     try:
         b_list = resolve_budget_list(budgets_raw)
         g_list = resolve_goal_list(goals_raw)
+        playstyle = normalize_playstyle(playstyle_raw)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    has_dedicated_archive = (
+        playstyle == "balanced"
+        or any(archive_path_for_budget(b, CACHE_DIR, one_button=one_button, playstyle=playstyle).exists() for b in b_list)
+    )
 
     matches = await asyncio.to_thread(
         query_multi_category_elites,
@@ -431,6 +444,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
         True,
         unique_skills,
         one_button,
+        playstyle,
         CACHE_DIR,
     )
     rows: list[dict[str, Any]] = []
@@ -464,6 +478,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
             "combo_partner": e.combo_partner,
             "combo_mechanic": e.combo_mechanic,
             "one_button": e.one_button,
+            "playstyle": e.playstyle,
             "cell": e.behavior_cell,
             "ws_split": f"{len(e.weapon_set1_nodes)}/{len(e.weapon_set2_nodes)}" if e.weapon_set2_nodes else "Unified",
             "per_tier": {
@@ -475,7 +490,13 @@ async def api_leaderboard(request: Request) -> JSONResponse:
                 for b in m.budgets_matched
             },
         })
-    return JSONResponse({"ok": True, "count": len(rows), "builds": rows})
+    return JSONResponse({
+        "ok": True,
+        "count": len(rows),
+        "playstyle": playstyle,
+        "preview_rerank": bool(playstyle != "balanced" and not has_dedicated_archive),
+        "builds": rows,
+    })
 
 
 async def api_combos(request: Request) -> JSONResponse:
@@ -557,13 +578,18 @@ async def api_build_pob(request: Request) -> JSONResponse:
     asc_name = str(body.get("ascendancy", ""))
     skill_name = str(body.get("skill", ""))
     one_button = bool(body.get("one_button", False))
+    playstyle = normalize_playstyle(body.get("playstyle", "balanced"))
 
     def _export_one() -> dict[str, Any]:
         gd = _get_gd()
         econ = load_economy_snapshot(allow_network=False)
-        ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button)
+        ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button, playstyle=playstyle)
+        if not ap.exists() and playstyle != "balanced":
+            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button, playstyle="balanced")
         if not ap.exists() and one_button:
-            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=False)
+            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=False, playstyle=playstyle)
+        if not ap.exists():
+            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=False, playstyle="balanced")
         if not ap.exists():
             return {"ok": False, "error": f"No trained archive found for '{budget}'."}
         arch = MAPElitesArchive(path=ap)
@@ -647,15 +673,18 @@ async def api_generate_guide(request: Request) -> JSONResponse:
     asc_name = str(body.get("ascendancy", ""))
     skill_name = str(body.get("skill", ""))
     one_button = bool(body.get("one_button", False))
+    playstyle = normalize_playstyle(body.get("playstyle", "balanced"))
     install_poe2 = bool(body.get("install_poe2", False))
     iterations = max(2, min(20, int(body.get("iterations", 6))))
 
     def _run_guide() -> dict[str, Any]:
         gd = _get_gd()
         econ = load_economy_snapshot(allow_network=False)
-        ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button)
+        ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button, playstyle=playstyle)
+        if not ap.exists() and playstyle != "balanced":
+            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button, playstyle="balanced")
         if not ap.exists() and one_button:
-            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=False)
+            ap = archive_path_for_budget(budget, CACHE_DIR, one_button=False, playstyle="balanced")
         endgame_entry = None
         if ap.exists():
             arch = MAPElitesArchive(path=ap)
@@ -718,6 +747,7 @@ async def api_generate_guide(request: Request) -> JSONResponse:
 async def api_pob_simulate(request: Request) -> JSONResponse:
     body = await request.json()
     source = str(body.get("source", "")).strip()
+    playstyle = normalize_playstyle(body.get("playstyle", "balanced"))
     if not source:
         return JSONResponse({"ok": False, "error": "Paste a PoB2 share code or XML first."}, status_code=400)
 
@@ -732,7 +762,7 @@ async def api_pob_simulate(request: Request) -> JSONResponse:
         if not ev.ok:
             return {"ok": False, "error": ev.error}
         gem = gd.gems_by_name.get(ev.main_skill_name)
-        rep = simulate_build_suite(ev, main_gem=gem, boss_runs=10, map_runs=6)
+        rep = simulate_build_suite(ev, main_gem=gem, boss_runs=10, map_runs=6, playstyle=playstyle)
         return {
             "ok": True,
             "class_name": ev.class_name,
@@ -795,7 +825,9 @@ async def api_engine_audit(request: Request) -> JSONResponse:
 async def api_engine_update(request: Request) -> JSONResponse:
     def _upd() -> dict[str, Any]:
         res = bootstrap_pob2(update=True, extract=True)
-        _get_gd(force_reload=True)
+        gd = _get_gd(force_reload=True)
+        if res.get("ok"):
+            res["patch_special_cases"] = scan_patch_special_cases(gd)
         return res
     res = await asyncio.to_thread(_upd)
     return JSONResponse(res)

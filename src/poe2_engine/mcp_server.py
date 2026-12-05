@@ -335,6 +335,10 @@ def poe2_best_builds(
         bool,
         Field(description="True returns One-Button / Lazy Builds (queries dedicated *_one_button.json archives if trained, otherwise filters standard archives to true 1-button-viable skills)."),
     ] = False,
+    playstyle: Annotated[
+        str,
+        Field(description="Playstyle ruleset: 'softcore' (sc: max DPS/zoom/maps-hr), 'balanced' (default all-rounder), or 'hardcore' (hc: strict zero-death tank). Reads dedicated SC/HC archive if trained, else re-ranks Balanced archive."),
+    ] = "balanced",
     class_name: Annotated[str | None, Field(description="Optional class filter (e.g. 'Ranger', 'Witch', 'Mercenary', 'Monk', 'Sorceress', 'Warrior', 'Huntress', 'Druid').")] = None,
     ascendancy: Annotated[str | None, Field(description="Optional ascendancy filter (e.g. 'Gemling Legionnaire', 'Infernalist', 'Deadeye', 'Chronomancer').")] = None,
     skill: Annotated[str | None, Field(description="Optional main skill filter (e.g. 'Twister', 'Hexblast', 'Detonate Dead', 'Lightning Warp').")] = None,
@@ -361,6 +365,7 @@ def poe2_best_builds(
         diverse=True,
         unique_skills=bool(unique_skills),
         one_button=bool(one_button),
+        playstyle=playstyle,
         cache_dir=CACHE_DIR,
     )
     rows: list[dict[str, Any]] = []
@@ -493,6 +498,7 @@ def poe2_start_discovery(
     mode: Annotated[str, Field(description="'seeded' (recommended: live PoB2-optimized supports on episode 1, zero skill bias) or 'from_zero' (random supports + random-walk tree on episode 1).")] = "seeded",
     strict_single_hit: Annotated[bool, Field(description="Disable patch 0.5 multi-hit overlaps (auto-disabled automatically on PoE2 1.0+ trees anyway).")] = False,
     one_button: Annotated[bool, Field(description="True runs One-Button / Lazy Build discovery (standalone 1-button, passive minion, totem, and auto-trigger builds only; passive Blasphemy aura instead of manual curses; saves to separate *_one_button.json archive).")] = False,
+    playstyle: Annotated[str, Field(description="Playstyle ruleset: 'softcore' (sc: zoom/DPS + 1 portal revive), 'balanced' (default all-rounder), or 'hardcore' (hc: strict zero-death tank).")] = "balanced",
     reset: Annotated[bool, Field(description="True wipes the target tier archive before starting (use after a new PoE2 patch); False continues deepening the existing archive.")] = False,
     class_name: Annotated[str | None, Field(description="Optional class filter to focus search on one class.")] = None,
     ascendancy: Annotated[str | None, Field(description="Optional ascendancy filter.")] = None,
@@ -533,6 +539,8 @@ def poe2_start_discovery(
         cmd.append("--strict-single-hit")
     if one_button:
         cmd.append("--one-button")
+    if playstyle and playstyle.strip().lower() not in ("balanced", "default", "standard"):
+        cmd.extend(["--playstyle", playstyle.strip().lower()])
     if reset:
         cmd.append("--reset")
     if class_name:
@@ -557,6 +565,7 @@ def poe2_start_discovery(
         "mode": mode,
         "strict_single_hit": strict_single_hit,
         "one_button": one_button,
+        "playstyle": playstyle,
         "reset": reset,
         "started_at": time.time(),
         "log_path": str(log_path),
@@ -603,7 +612,12 @@ def poe2_discovery_status(
         first_budget = str(meta.get("budget", "endgame")).split(",")[0].strip()
         arch_snap: dict[str, Any] = {}
         if first_budget in BUDGET_TIERS:
-            ap = archive_path_for_budget(first_budget, CACHE_DIR, one_button=bool(meta.get("one_button", False)))
+            ap = archive_path_for_budget(
+                first_budget,
+                CACHE_DIR,
+                one_button=bool(meta.get("one_button", False)),
+                playstyle=str(meta.get("playstyle", "balanced")),
+            )
             if ap.exists():
                 arch = MAPElitesArchive(path=ap)
                 arch_snap = {
@@ -682,6 +696,7 @@ def poe2_find_build_for(
     skill: Annotated[str | None, Field(description="Target single Main Skill (e.g. 'Lightning Arrow', 'Ice Shot', 'Whirling Assault').")] = None,
     budget: Annotated[str, Field(description="Budget tier: 'ssf', 'super_budget', 'league_start', 'mid_game', 'endgame'.")] = "endgame",
     one_button: Annotated[bool, Field(description="True for One-Button / Lazy Build mode (standalone 1-button skills + passive Blasphemy aura).")] = False,
+    playstyle: Annotated[str, Field(description="Playstyle ruleset: 'softcore' (sc), 'balanced' (default), or 'hardcore' (hc).")] = "balanced",
     from_archive: Annotated[bool, Field(description="True (default) instantly queries trained archive; False launches a focused background discovery sweep specifically for that class, ascendancy, or skill.")] = True,
     top_n: Annotated[int, Field(description="Number of top matching builds to return (1-20).")] = 5,
     episodes: Annotated[int, Field(description="Episodes when from_archive=False (0 = smart default: 100 for a class, 80 for an ascendancy, 46 for a skill across all 23 ascendancies, 24 for class+skill, 12 for ascendancy+skill).")] = 0,
@@ -703,6 +718,7 @@ def poe2_find_build_for(
             match_mode="any",
             unique_skills=False,
             one_button=one_button,
+            playstyle=playstyle,
             class_name=class_name,
             ascendancy=ascendancy,
             skill=skill,
@@ -729,6 +745,7 @@ def poe2_find_build_for(
         iterations=32,
         all_skills=True,
         one_button=one_button,
+        playstyle=playstyle,
         class_name=class_name,
         ascendancy=ascendancy,
         skill=skill,
@@ -742,6 +759,7 @@ def poe2_improve_build(
     budget: Annotated[str, Field(description="Budget tier: 'ssf', 'super_budget', 'league_start', 'mid_game', 'endgame'.")] = "endgame",
     unique_skills: Annotated[bool, Field(description="When selecting by rank, match the `--unique-skills` tier-list numbering.")] = True,
     one_button: Annotated[bool, Field(description="True polishes inside the One-Button / Lazy Build archive.")] = False,
+    playstyle: Annotated[str, Field(description="Playstyle ruleset: 'softcore' (sc), 'balanced' (default), or 'hardcore' (hc).")] = "balanced",
     episodes: Annotated[int, Field(description="Parallel deep refinement episodes on this single build (default 32 = ~30-40s on 16 cores).")] = 32,
     iterations: Annotated[int, Field(description="Deep PoB2 passive tree SA steps per episode (default 60).")] = 60,
 ) -> dict[str, Any]:
@@ -763,6 +781,7 @@ def poe2_improve_build(
             diverse=True,
             unique_skills=bool(unique_skills),
             one_button=bool(one_button),
+            playstyle=playstyle,
             cache_dir=CACHE_DIR,
         )
         if not matches or len(matches) < rank:
@@ -777,6 +796,7 @@ def poe2_improve_build(
         iterations=max(20, int(iterations)),
         all_skills=True,
         one_button=bool(one_button),
+        playstyle=playstyle,
         ascendancy=target_asc,
         skill=target_skill,
     )

@@ -17,7 +17,7 @@ from typing import Any
 
 from poe2_engine.data_extractor import GemInfo
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
-from poe2_engine.scoring import realized_cycle_dps_multiplier
+from poe2_engine.scoring import normalize_playstyle, realized_cycle_dps_multiplier
 
 
 @dataclass(frozen=True)
@@ -223,8 +223,17 @@ def _evasion_avoid_prob(evasion: float, enemy_accuracy: float = 1200.0, pob_evad
     return min(0.75, evasion / (evasion + enemy_accuracy * 1.4))
 
 
-def _skill_coverage_factor(gem: GemInfo | None, aoe_mod: float = 1.0) -> float:
-    """Estimate how many mobs in a pack a skill effectively hits per cast/attack (1.5 .. 9.0)."""
+def _skill_coverage_factor(
+    gem: GemInfo | None,
+    aoe_mod: float = 1.0,
+    stats: BuildStats | None = None,
+) -> float:
+    """Estimate how many mobs in a pack a skill effectively hits per cast/attack (1.5 .. 11.0).
+
+    Uses live PoB2 AoE, ProjectileCount, ChainMax, PierceCount, ForkCountMax, and Herald explosion
+    buffs (Herald of Ice / Thunder / Ash) so genuine screen-clearing mappers separate cleanly from
+    single-target skills.
+    """
     if gem is None:
         base = 3.5
     else:
@@ -245,8 +254,32 @@ def _skill_coverage_factor(gem: GemInfo | None, aoe_mod: float = 1.0) -> float:
         if "strike" in tags and "area" not in tags and "projectile" not in tags:
             cov = min(cov, 2.2)
         base = cov
+
+    # Live PoB2 projectile / chain / pierce / fork clear multipliers
+    if stats is not None:
+        extra_proj = max(0.0, float(stats.projectile_count or 1.0) - 1.0)
+        if extra_proj > 0.0:
+            base += min(3.5, extra_proj * 0.75)
+        if float(stats.chain_count or 0.0) > 0.0:
+            base += min(3.0, float(stats.chain_count) * 0.85)
+        if float(stats.pierce_count or 0.0) > 0.0:
+            base += min(2.5, min(5.0, float(stats.pierce_count)) * 0.55)
+        if float(stats.fork_count or 0.0) > 0.0:
+            base += min(2.0, float(stats.fork_count) * 1.1)
+
+        # Herald pack-clear explosions / auto-chaining stragglers
+        buffs_low = {b.lower() for b in (stats.active_buffs or [])}
+        herald_bonus = 0.0
+        if "herald of ice" in buffs_low:
+            herald_bonus += 2.4
+        if "herald of thunder" in buffs_low:
+            herald_bonus += 1.8
+        if "herald of ash" in buffs_low:
+            herald_bonus += 1.6
+        base += min(3.6, herald_bonus)
+
     aoe_scale = 1.0 + max(-0.2, min(0.65, (aoe_mod - 1.0) * 0.55))
-    return min(9.0, max(1.5, base * aoe_scale))
+    return min(11.0, max(1.5, base * aoe_scale))
 
 
 def _skill_boss_uptime_factor(main_gem: GemInfo | None, pob_speed: float = 1.5) -> float:
@@ -261,8 +294,11 @@ def simulate_boss_encounter(
     seed: int = 1337,
     main_gem: GemInfo | None = None,
     combo_rotation_mult: float = 1.0,
+    playstyle: str = "balanced",
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations."""
+    ps = normalize_playstyle(playstyle)
+    extra_portals = 1 if ps == "softcore" else 0
     boss = BOSS_PROFILES[profile] if isinstance(profile, str) else profile
     rng = random.Random(seed)
 
@@ -289,7 +325,11 @@ def simulate_boss_encounter(
     es_cap = max_es * (1.5 if has_grim_feast and max_es > 0 else 1.0)
 
     # Dodge-roll avoidance on telegraphed slams + realistic kiting/positioning avoidance on normal swings
-    slam_dodge_p = min(0.82, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55))
+    slam_dodge_p = 0.0 if stats.cannot_dodge_roll else min(0.82, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55))
+    stagger_pct = max(0.0, min(75.0, float(stats.stagger_delay_pct or 0.0)))
+    stagger_delay_s = max(0.5, float(stats.stagger_delay_seconds or 0.0)) if stagger_pct > 0 else 0.0
+    stagger_echo_ratio = (stagger_pct / max(1.0, 100.0 - stagger_pct)) if stagger_pct > 0 else 0.0
+    stagger_is_dot = bool(stats.stagger_is_dot)
     mg_tags = set(main_gem.tags) if main_gem is not None else set()
     ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
     if "minion" in mg_tags or "totem" in mg_tags:
@@ -317,9 +357,11 @@ def simulate_boss_encounter(
         life = max_life
         es = es_cap if has_grim_feast else max_es
         mana = max_mana
-        life_flask_charges = 5
+        life_flask_charges = 0 if stats.no_life_flask_recovery else 5
         mana_flask_charges = 5
         es_recharge_delay = 0.0
+        delayed_hits: list[tuple[float, float]] = []      # (due_t, echo_dmg) for Phased Form-style delayed hits
+        stagger_dots: list[tuple[float, float]] = []      # (end_t, dps_rate) for Grasping Wounds-style delayed DoT
 
         # Active PoE2 Spirit defensive layer timers
         ghost_shrouds = 4 if has_ghost_dance else 0
@@ -340,6 +382,8 @@ def simulate_boss_encounter(
         mana_ok_ticks = 0
         damage_dealt = 0.0
         dead = False
+        had_death = False
+        portals_left = extra_portals
 
         while t < boss.timeout_seconds and boss_hp > 0 and not dead:
             t += dt
@@ -438,8 +482,52 @@ def simulate_boss_encounter(
                 else:
                     es = min(max_es, es + es_recharge_ps * dt)
 
-            # Emergency life flask
-            if life < max_life * 0.55 and life_flask_charges > 0:
+            # Resolve due delayed-damage stagger hits (e.g. Phased Form 4s echo) & delayed DoT (e.g. Grasping Wounds)
+            if delayed_hits:
+                still_pending: list[tuple[float, float]] = []
+                for due_t, echo_dmg in delayed_hits:
+                    if t >= due_t:
+                        if conv_uninterruptible <= 0:
+                            es_recharge_delay = es_delay_cfg
+                        if es >= echo_dmg:
+                            es -= echo_dmg
+                        else:
+                            rem_e = echo_dmg - es
+                            es = 0.0
+                            life -= rem_e
+                    else:
+                        still_pending.append((due_t, echo_dmg))
+                delayed_hits = still_pending
+            if stagger_dots:
+                active_dots: list[tuple[float, float]] = []
+                dot_tick = 0.0
+                for end_t, rate in stagger_dots:
+                    if t <= end_t:
+                        dot_tick += rate * dt
+                        active_dots.append((end_t, rate))
+                stagger_dots = active_dots
+                if dot_tick > 0.0:
+                    life -= dot_tick
+            if life <= 0:
+                had_death = True
+                attrition_deaths += 1
+                if portals_left > 0:
+                    portals_left -= 1
+                    t += 8.0
+                    life = max_life
+                    es = max_es
+                    mana = max_mana
+                    life_flask_charges = 0 if stats.no_life_flask_recovery else 5
+                    mana_flask_charges = 5
+                    es_recharge_delay = 0.0
+                    delayed_hits.clear()
+                    stagger_dots.clear()
+                    continue
+                dead = True
+                break
+
+            # Emergency life flask (disabled if Vaal Pact / no_life_flask_recovery)
+            if not stats.no_life_flask_recovery and life < max_life * 0.55 and life_flask_charges > 0:
                 life = min(max_life, life + max_life * 0.45)
                 life_flask_charges -= 1
 
@@ -461,20 +549,40 @@ def simulate_boss_encounter(
                         es_recharge_delay = es_delay_cfg
                     if es >= hit_dmg:
                         es -= hit_dmg
+                        life_loss = 0.0
                     else:
                         rem = hit_dmg - es
                         es = 0.0
                         life -= rem
+                        life_loss = rem
+                    if life > 0 and stagger_echo_ratio > 0.0:
+                        if stagger_is_dot and life_loss > 0.0:
+                            stagger_dots.append((t + stagger_delay_s, (life_loss * stagger_echo_ratio) / stagger_delay_s))
+                        elif not stagger_is_dot:
+                            delayed_hits.append((t + stagger_delay_s, hit_dmg * stagger_echo_ratio))
                     # Ghost Dance triggers immediately on hit if still alive (recover ES = 5% of Evasion)
                     if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
                         ghost_shrouds -= 1
                         es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
                     if life <= 0:
-                        dead = True
+                        had_death = True
                         if hit_dmg >= pool * 0.85:
                             one_shot_deaths += 1
                         else:
                             attrition_deaths += 1
+                        if portals_left > 0:
+                            portals_left -= 1
+                            t += 8.0  # Softcore portal re-entry time penalty
+                            life = max_life
+                            es = max_es
+                            mana = max_mana
+                            life_flask_charges = 0 if stats.no_life_flask_recovery else 5
+                            mana_flask_charges = 5
+                            es_recharge_delay = 0.0
+                            delayed_hits.clear()
+                            stagger_dots.clear()
+                        else:
+                            dead = True
 
             # Incoming telegraphed heavy slam (single damage-type slam tested directly against Max Hit Taken)
             if not dead and t >= next_slam and boss_hp > 0 and phase_stall <= 0:
@@ -493,21 +601,41 @@ def simulate_boss_encounter(
                         es_recharge_delay = es_delay_cfg
                     if es >= slam_dmg:
                         es -= slam_dmg
+                        slam_life_loss = 0.0
                     else:
                         rem = slam_dmg - es
                         es = 0.0
                         life -= rem
+                        slam_life_loss = rem
+                    if life > 0 and stagger_echo_ratio > 0.0:
+                        if stagger_is_dot and slam_life_loss > 0.0:
+                            stagger_dots.append((t + stagger_delay_s, (slam_life_loss * stagger_echo_ratio) / stagger_delay_s))
+                        elif not stagger_is_dot:
+                            delayed_hits.append((t + stagger_delay_s, slam_dmg * stagger_echo_ratio))
                     if life > 0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0:
                         ghost_shrouds -= 1
                         es = min(es_cap, es + max(80.0, stats.evasion * 0.055))
                     if life <= 0:
-                        dead = True
+                        had_death = True
                         if slam_dmg >= pool * 0.75:
                             one_shot_deaths += 1
                         else:
                             attrition_deaths += 1
+                        if portals_left > 0:
+                            portals_left -= 1
+                            t += 8.0  # Softcore portal re-entry time penalty
+                            life = max_life
+                            es = max_es
+                            mana = max_mana
+                            life_flask_charges = 0 if stats.no_life_flask_recovery else 5
+                            mana_flask_charges = 5
+                            es_recharge_delay = 0.0
+                            delayed_hits.clear()
+                            stagger_dots.clear()
+                        else:
+                            dead = True
 
-        if not dead:
+        if not dead and not had_death:
             survivals += 1
         if boss_hp <= 0 and not dead:
             kills += 1
@@ -556,6 +684,7 @@ def simulate_map_run(
     boss_stats: BuildStats | None = None,
     combo_rotation_mult: float = 1.0,
     clear_gem: GemInfo | None = None,
+    playstyle: str = "balanced",
 ) -> MapSimReport:
     """Simulate full PoE2 Waystone map clear (pack clearing + movement + rares + map boss).
 
@@ -563,14 +692,38 @@ def simulate_map_run(
     and optional `clear_gem` (Set-2 Clear Skill), then automatically swaps to `boss_stats` +
     `main_gem` for the Map Boss encounter!
     """
+    ps = normalize_playstyle(playstyle)
     mp = MAP_PROFILES[profile] if isinstance(profile, str) else profile
     rng = random.Random(seed)
     pack_gem = clear_gem if clear_gem is not None else main_gem
 
-    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod)
+    buffs_low = {b.lower() for b in (stats.active_buffs or [])}
+    has_ghost_dance = "ghost dance" in buffs_low
+    has_grim_feast = "grim feast" in buffs_low
+    has_blink = "blink" in buffs_low
+    has_herald_clear = any(h in buffs_low for h in ("herald of ice", "herald of thunder", "herald of ash"))
+
+    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
     move_mps = max(2.5, 5.2 * max(0.6, stats.move_speed_mod))
     if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
+    if has_blink:
+        move_mps *= 1.22
+
+    # Ranged / projectile / chaining / minion builds engage packs from afar while moving;
+    # pure melee strikes must walk all the way into each pack.
+    ptags_move = set(pack_gem.tags) if pack_gem is not None else set()
+    is_ranged_clear = bool(ptags_move & {"projectile", "chaining", "minion", "totem"}) or (
+        "spell" in ptags_move and "area" in ptags_move and "melee" not in ptags_move
+    )
+    is_pure_melee = "melee" in ptags_move and not (ptags_move & {"projectile", "travel", "slam"}) and "area" not in ptags_move
+    if is_ranged_clear:
+        engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5) else 0.85
+    elif is_pure_melee:
+        engage_dist_mult = 1.04
+    else:
+        engage_dist_mult = 0.94 if has_herald_clear else 1.0
+    eff_pack_dist = mp.distance_between_packs * engage_dist_mult
 
     max_life = max(1.0, stats.life)
     max_es = max(0.0, stats.energy_shield)
@@ -581,9 +734,6 @@ def simulate_map_run(
     deflect_mult = max(0.35, 1.0 - max(0.0, min(65.0, stats.deflect_effect)) / 100.0)
     mit_factor = max(0.05, min(2.0, pool / max(1.0, stats.total_ehp)))
 
-    buffs_low = {b.lower() for b in (stats.active_buffs or [])}
-    has_ghost_dance = "ghost dance" in buffs_low
-    has_grim_feast = "grim feast" in buffs_low
     es_cap = max_es * (1.75 if has_grim_feast and max_es > 0 else 1.0)
 
     completions = 0
@@ -595,9 +745,13 @@ def simulate_map_run(
 
     pack_rot = 1.0 if clear_gem is not None else max(0.2, min(1.0, float(combo_rotation_mult)))
     eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(pack_gem, stats.speed) * pack_rot)
-    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.4s), 2-button skills pay setup time,
-    # and heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack!
+    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.2s), 2-button skills pay setup time,
+    # heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack,
+    # while high-speed + high-coverage / Herald screen-clearers smoothly drop down to ~0.18s/pack!
     pack_min_clear_s = 0.35
+    if coverage >= 6.5 and (stats.speed >= 2.0 or has_herald_clear):
+        fast_cut = min(0.17, (coverage - 5.5) * 0.025 + (0.06 if has_herald_clear else 0.0))
+        pack_min_clear_s = max(0.18, 0.35 - fast_cut)
     if pack_gem is not None:
         mlow = pack_gem.name.lower()
         ptags = set(pack_gem.tags)
@@ -619,11 +773,14 @@ def simulate_map_run(
         life = max_life
         es = max_es
         dead = False
+        had_death = False
+        map_portals_left = 1 if ps == "softcore" else 0
+        portal_penalty_t = 0.0
 
         # 1. Travel time across all packs
-        travel_t = (mp.num_packs * mp.distance_between_packs) / move_mps
+        travel_t = (mp.num_packs * eff_pack_dist) / move_mps
 
-        # 2. Pack clearing (scaled by skill coverage + AoE vs mobs per pack)
+        # 2. Pack clearing (scaled by skill coverage + AoE/Proj/Chain/Herald vs mobs per pack)
         pack_t = 0.0
         effective_pack_dps = eff_dps * min(mp.mobs_per_pack, coverage)
         for _ in range(mp.num_packs):
@@ -645,7 +802,7 @@ def simulate_map_run(
                 if life > 0 and has_ghost_dance and max_es > 0:
                     es = min(es_cap, es + max(60.0, stats.evasion * 0.05))
             # Recovery while clearing & moving to next pack (Regen + Leech + On-Kill + Grim Feast + ES Recharge)
-            step_travel = mp.distance_between_packs / move_mps
+            step_travel = eff_pack_dist / move_mps
             life_gain = (
                 (max(0.0, stats.life_regen) + max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * (t_clear + step_travel * 0.6)
                 + max(0.0, stats.life_on_kill) * mp.mobs_per_pack
@@ -661,8 +818,15 @@ def simulate_map_run(
                 )
                 es = min(es_cap, es + es_gain)
             if life <= 0:
-                dead = True
-                break
+                had_death = True
+                if map_portals_left > 0:
+                    map_portals_left -= 1
+                    portal_penalty_t += 10.0
+                    life = max_life
+                    es = max_es
+                else:
+                    dead = True
+                    break
 
         # 3. Rare monsters
         if not dead:
@@ -680,8 +844,15 @@ def simulate_map_run(
                         life -= (burst - es)
                         es = 0.0
                     if life <= 0:
-                        dead = True
-                        break
+                        had_death = True
+                        if map_portals_left > 0:
+                            map_portals_left -= 1
+                            portal_penalty_t += 10.0
+                            life = max_life
+                            es = max_es
+                        else:
+                            dead = True
+                            break
                 life = min(
                     max_life,
                     life + (max(0.0, stats.life_regen) + max(0.0, stats.life_leech_rate)) * 2.0 + max(0.0, stats.life_on_kill) + max_life * 0.12,
@@ -694,17 +865,20 @@ def simulate_map_run(
             b_rep = simulate_boss_encounter(
                 boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31,
                 main_gem=main_gem, combo_rotation_mult=combo_rotation_mult,
+                playstyle=ps,
             )
             boss_t = b_rep.avg_ttk_seconds
             if b_rep.survival_rate <= 0.0:
-                dead = True
-            elif b_rep.kill_rate > 0.0:
+                had_death = True
+            if b_rep.kill_rate > 0.0:
                 completions += 1
+            elif b_rep.survival_rate <= 0.0:
+                dead = True
 
-        if not dead:
+        if not dead and not had_death:
             survivals += 1
 
-        run_total = travel_t + pack_t + boss_t
+        run_total = travel_t + pack_t + boss_t + portal_penalty_t
         total_time += run_total
         total_pack_time += pack_t
         total_travel_time += travel_t
@@ -715,10 +889,15 @@ def simulate_map_run(
     completion_rate = completions / runs
     survival_rate = survivals / runs
 
-    # 0..100 Map Score favoring fast, zero-death maps/hour
-    speed_score = min(60.0, maps_per_hour * 2.4)
-    reliability_score = 25.0 * completion_rate + 15.0 * survival_rate
-    map_score = round(speed_score + reliability_score, 2)
+    # 0..100 Map Score: rewards fast Waystone speed past 25+ maps/hr (up to ~37 maps/hr) + completion/survival
+    speed_score = min(65.0, 2.2 * min(22.0, maps_per_hour) + 1.1 * max(0.0, maps_per_hour - 22.0))
+    if ps == "softcore":
+        reliability_score = 27.0 * completion_rate + 8.0 * survival_rate
+    elif ps == "hardcore":
+        reliability_score = 15.0 * completion_rate + 20.0 * survival_rate
+    else:
+        reliability_score = 22.0 * completion_rate + 13.0 * survival_rate
+    map_score = round(min(100.0, speed_score + reliability_score), 2)
 
     return MapSimReport(
         map_name=mp.name,
@@ -744,18 +923,20 @@ def simulate_build_suite(
     map_evaluation: EvaluationResult | None = None,
     combo_rotation_mult: float = 1.0,
     clear_gem: GemInfo | None = None,
+    playstyle: str = "balanced",
 ) -> SimSuiteReport:
     """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 / Clear Skill if present) simulations."""
+    ps = normalize_playstyle(playstyle)
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
     pinnacle = simulate_boss_encounter(
         boss_s, "pinnacle_boss", runs=boss_runs, seed=seed, main_gem=main_gem,
-        combo_rotation_mult=combo_rotation_mult,
+        combo_rotation_mult=combo_rotation_mult, playstyle=ps,
     )
     t15_map = simulate_map_run(
         map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs,
         seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
-        clear_gem=clear_gem,
+        clear_gem=clear_gem, playstyle=ps,
     )
 
     tank_sim = round(
@@ -766,7 +947,18 @@ def simulate_build_suite(
     )
     bosser_sim = pinnacle.boss_score
     mapper_sim = t15_map.map_score
-    combined = round(0.42 * bosser_sim + 0.38 * mapper_sim + 0.20 * tank_sim, 2)
+    if ps == "softcore":
+        combined = round(0.50 * bosser_sim + 0.42 * mapper_sim + 0.08 * tank_sim, 2)
+    elif ps == "hardcore":
+        hc_base = 0.30 * bosser_sim + 0.20 * mapper_sim + 0.50 * tank_sim
+        hc_pen = (
+            18.0 * (pinnacle.one_shot_deaths / max(1, pinnacle.runs))
+            + 35.0 * max(0.0, 1.0 - t15_map.survival_rate)
+            + 20.0 * max(0.0, 0.90 - pinnacle.survival_rate)
+        )
+        combined = round(max(0.0, hc_base - hc_pen), 2)
+    else:
+        combined = round(0.42 * bosser_sim + 0.38 * mapper_sim + 0.20 * tank_sim, 2)
 
     notes: list[str] = []
     if pinnacle.one_shot_deaths > 0:
@@ -777,6 +969,11 @@ def simulate_build_suite(
         notes.append(f"Mana sustain bottleneck ({pinnacle.mana_uptime * 100:.0f}% uptime)")
     if t15_map.coverage_factor <= 2.5:
         notes.append("Low AoE/clear coverage slows pack clearing")
+    if boss_s.stagger_delay_pct > 0:
+        kind = "delayed DoT" if boss_s.stagger_is_dot else "delayed echo hit"
+        notes.append(f"Stagger mechanic active: {boss_s.stagger_delay_pct:.0f}% {kind} after {boss_s.stagger_delay_seconds:.1f}s")
+    if boss_s.cannot_dodge_roll:
+        notes.append("Dodge Roll disabled by keystone (0% slam dodge avoidance)")
     if boss_s.deflect_chance >= 15.0:
         notes.append(f"Deflection active ({boss_s.deflect_chance:.0f}% chance, {boss_s.deflect_effect:.0f}% less hit dmg)")
     if boss_s.life_leech_rate > 50 or boss_s.mana_leech_rate > 20:

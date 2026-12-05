@@ -14,7 +14,7 @@ from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
-from poe2_engine.scoring import BuildScore, score_evaluation, select_diverse_top_n
+from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation, select_diverse_top_n
 from poe2_engine.synergy import (
     ComboPair,
     ascendancy_granted_skills_for,
@@ -290,8 +290,10 @@ def _pick_spirit_gems(
     main_gem: GemInfo,
     max_spirit: int = 160,
     defense_profile: str = "life_evasion",
+    playstyle: str = "balanced",
 ) -> list[GemInfo]:
-    """Select balanced offensive + defensive/sustain Spirit buffs that fit within the Spirit pool."""
+    """Select offensive + defensive/sustain Spirit buffs tailored to playstyle within the Spirit pool."""
+    ps = normalize_playstyle(playstyle)
     tags = set(main_gem.tags)
     chosen: list[GemInfo] = []
     chosen_names: set[str] = set()
@@ -335,6 +337,25 @@ def _pick_spirit_gems(
 
     if "minion" in tags:
         _try_add("Grim Feast")
+
+    if ps == "softcore":
+        # Softcore prioritizes offensive Heralds + Blink travel speedup first, then 1 defense/sustain layer
+        off_added = 0
+        for name, req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
+            if any(t in tags for t in req_tags):
+                if _try_add(name):
+                    off_added += 1
+                    if off_added >= 2:
+                        break
+        _try_add("Blink")
+        for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
+            if dname == "Mana Remnants" and "spell" not in tags:
+                continue
+            if _try_add(dname):
+                break
+        return chosen
+
+    def_limit = 3 if ps == "hardcore" else 2
     def_added = 0
     for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
         # Skip Mana Remnants on non-spells so attackers don't waste 30 spirit
@@ -342,7 +363,7 @@ def _pick_spirit_gems(
             continue
         if _try_add(dname):
             def_added += 1
-            if def_added >= 2:
+            if def_added >= def_limit:
                 break
 
     # 2. Fill remaining Spirit with compatible offensive heralds / buffs

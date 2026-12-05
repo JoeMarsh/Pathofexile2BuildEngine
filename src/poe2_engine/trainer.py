@@ -28,7 +28,7 @@ from poe2_engine.optimizer import (
 )
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
-from poe2_engine.scoring import score_evaluation
+from poe2_engine.scoring import normalize_playstyle, score_evaluation
 from poe2_engine.sim import SimSuiteReport, simulate_build_suite
 from poe2_engine.synergy import (
     compute_skill_ascendancy_affinity,
@@ -53,21 +53,26 @@ def archive_path_for_budget(
     budget_name: str,
     cache_dir: Path = CACHE_DIR,
     one_button: bool = False,
+    playstyle: str = "balanced",
 ) -> Path:
-    """Return a dedicated persistent MAP-Elites archive file per budget tier so tiers never overwrite each other."""
+    """Return a dedicated persistent MAP-Elites archive file per budget tier & playstyle so modes never overwrite each other."""
     safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in budget_name.strip().lower())
-    suffix = "_one_button" if one_button else ""
-    return cache_dir / f"map_elites_{safe}{suffix}.json"
+    ps = normalize_playstyle(playstyle)
+    ps_suffix = "_sc" if ps == "softcore" else ("_hc" if ps == "hardcore" else "")
+    ob_suffix = "_one_button" if one_button else ""
+    return cache_dir / f"map_elites_{safe}{ps_suffix}{ob_suffix}.json"
 
 
 def load_all_tier_archives(
     cache_dir: Path = CACHE_DIR,
     one_button: bool = False,
+    playstyle: str = "balanced",
 ) -> dict[str, "MAPElitesArchive"]:
-    """Load all trained per-tier MAP-Elites archives present on disk."""
+    """Load all trained per-tier MAP-Elites archives present on disk for a playstyle."""
+    ps = normalize_playstyle(playstyle)
     out: dict[str, MAPElitesArchive] = {}
     for tier_name in BUDGET_TIERS:
-        p = archive_path_for_budget(tier_name, cache_dir, one_button=one_button)
+        p = archive_path_for_budget(tier_name, cache_dir, one_button=one_button, playstyle=ps)
         if p.exists():
             arch = MAPElitesArchive(path=p)
             if arch.archetypes:
@@ -130,6 +135,7 @@ class ArchiveEntry:
     combo_mechanic: str = ""
     one_button: bool = False
     button_count: int = 2
+    playstyle: str = "balanced"
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -558,6 +564,7 @@ def _execute_episode_core(
     enable_crossover = bool(task.get("enable_crossover", True))
     strict_single_hit = bool(task.get("strict_single_hit", False))
     one_button = bool(task.get("one_button", False))
+    playstyle = normalize_playstyle(task.get("playstyle", "balanced"))
     seed = int(task["seed"])
     parent_dict = task.get("parent")
     donor_nodes = task.get("crossover_donor_nodes")
@@ -574,17 +581,22 @@ def _execute_episode_core(
     rng = random.Random(seed)
 
     # Searchable defense profile: allows discovering CI/ES Rangers, Evasion Witches, Armour Casters, etc.!
+    # Hardcore biases exploration toward tanky ES/Armour shells; Softcore explores freely including fast Evasion.
     all_profiles = ("es_hybrid", "life_evasion", "life_armour")
+    hc_profiles = ("es_hybrid", "es_hybrid", "life_armour", "life_armour", "life_evasion")
+    profile_bag = hc_profiles if playstyle == "hardcore" else all_profiles
     def_override: str | None = None
     if parent_dict and parent_dict.get("budget_tier") == budget_name:
         saved_dp = str(parent_dict.get("defense_profile") or "")
         if rng.random() < 0.35:
-            alts = [p for p in all_profiles if p != saved_dp] or list(all_profiles)
+            alts = [p for p in profile_bag if p != saved_dp] or list(profile_bag)
             def_override = rng.choice(alts)
         elif saved_dp in all_profiles:
             def_override = saved_dp
     elif mode == "from_zero" and rng.random() < 0.30:
-        def_override = rng.choice(all_profiles)
+        def_override = rng.choice(profile_bag)
+    elif playstyle == "hardcore" and rng.random() < 0.45:
+        def_override = rng.choice(("es_hybrid", "life_armour"))
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Bleed (e.g. Blood Mage Blood Barbs) vs Ignite vs Poison vs Minion!
     elig_off = eligible_offense_profiles(gem, asc.name)
@@ -610,7 +622,7 @@ def _execute_episode_core(
     combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
     spirit_gems = _pick_spirit_gems(
-        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile
+        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile, playstyle=playstyle
     )
     utility_groups = _pick_utility_skill_groups(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
@@ -717,6 +729,7 @@ def _execute_episode_core(
         rng_seed=rng.randint(1, 999_999),
         combo_rotation_mult=combo_rot_mult,
         offense_profile=gear.offense_profile,
+        playstyle=playstyle,
     )
 
     # Refresh earned config with tree-level Crit/Rage/Wither/ArmourBreak flags
@@ -746,7 +759,7 @@ def _execute_episode_core(
         if ev_min.ok:
             tree_sol.evaluation = ev_min
             tree_sol.score = score_evaluation(
-                ev_min, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult
+                ev_min, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
     while tree_sol.evaluation.stats.spirit_unreserved < 0 and (len(spirit_gems) > 0 or (one_button and len(utility_groups) > 0)):
         if len(spirit_gems) > 0:
@@ -761,7 +774,7 @@ def _execute_episode_core(
         )
         ev_fix = worker.evaluate_spec(loaded_spec)
         sc_fix = score_evaluation(
-            ev_fix, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult
+            ev_fix, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
         )
         tree_sol.evaluation = ev_fix
         tree_sol.score = sc_fix
@@ -773,7 +786,7 @@ def _execute_episode_core(
             tree_sol.all_nodes, tree_sol.attribute_choices, tier,
             tree_sol.evaluation, tree_sol.score, _build_spec_dict,
             max_divines_override=eff_max_div, candidate_limit=10,
-            config=earned_cfg, utility_groups=utility_groups,
+            config=earned_cfg, utility_groups=utility_groups, playstyle=playstyle,
         )
         tree_sol.evaluation = ev_u
         tree_sol.score = sc_u
@@ -789,11 +802,12 @@ def _execute_episode_core(
         ev_reload = worker.evaluate_spec(loaded_spec)
         if ev_reload.ok:
             tree_sol.evaluation = ev_reload
-            tree_sol.score = score_evaluation(ev_reload, tier, gem, gear.estimated_divines)
+            tree_sol.score = score_evaluation(ev_reload, tier, gem, gear.estimated_divines, playstyle=playstyle)
         tree_sol = optimize_weapon_set_split(
             worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
             tier, gear.estimated_divines, tree_sol,
             ws_points=tier.weapon_set_points, map_iterations=5, rng_seed=rng.randint(1, 999_999),
+            playstyle=playstyle,
         )
 
     # 5b. Set-2 Dedicated Map Clear Skill for heavy channelling / boss-nuke skills (e.g. Plasma Blast -> Galvanic Shards)
@@ -826,6 +840,7 @@ def _execute_episode_core(
         map_evaluation=map_eval_for_sim,
         combo_rotation_mult=combo_rot_mult,
         clear_gem=active_clear_gem,
+        playstyle=playstyle,
     )
 
     joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
@@ -878,6 +893,7 @@ def _execute_episode_core(
         combo_mechanic=combo_pair.mechanic if combo_pair is not None else "",
         one_button=one_button,
         button_count=1 if one_button else (2 if combo_pair is not None else max(1, min(3, 1 + len(utility_groups)))),
+        playstyle=playstyle,
     )
 
     return {
@@ -926,6 +942,7 @@ def train_on_simulator(
     enable_crossover: bool = True,
     strict_single_hit: bool = False,
     one_button: bool = False,
+    playstyle: str = "balanced",
     cache_dir: Path = CACHE_DIR,
     archive_path: Path | None = None,
     experience_path: Path = EXPERIENCE_PATH,
@@ -936,12 +953,13 @@ def train_on_simulator(
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     t0 = time.perf_counter()
+    ps = normalize_playstyle(playstyle)
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
     resolved_archive = (
         archive_path
         if archive_path is not None
-        else archive_path_for_budget(budget_name, cache_dir, one_button=one_button)
+        else archive_path_for_budget(budget_name, cache_dir, one_button=one_button, playstyle=ps)
     )
     if reset_archive and resolved_archive.exists():
         resolved_archive.unlink()
@@ -1051,6 +1069,7 @@ def train_on_simulator(
             "enable_crossover": enable_crossover,
             "strict_single_hit": strict_single_hit,
             "one_button": one_button,
+            "playstyle": ps,
             "seed": rng.randint(1, 9_999_999),
             "economy": econ_dict,
             "cache_dir": str(cache_dir),
@@ -1085,7 +1104,7 @@ def train_on_simulator(
             )
             export_dir = _export_elites(
                 worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
-                strict_single_hit=strict_single_hit, one_button=one_button,
+                strict_single_hit=strict_single_hit, one_button=one_button, playstyle=ps,
             )
         finally:
             worker.close()
@@ -1126,7 +1145,7 @@ def train_on_simulator(
         try:
             export_dir = _export_elites(
                 export_worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
-                strict_single_hit=strict_single_hit, one_button=one_button,
+                strict_single_hit=strict_single_hit, one_button=one_button, playstyle=ps,
             )
         finally:
             export_worker.close()
@@ -1154,6 +1173,7 @@ def _export_elites(
     out_dir: Path,
     strict_single_hit: bool = False,
     one_button: bool = False,
+    playstyle: str = "balanced",
 ) -> Path | None:
     if not top_elites:
         return None
@@ -1228,7 +1248,7 @@ def _export_elites(
                 cls.id, asc.id, all_nodes, e.attribute_choices,
                 weapon_sets=ws_map, active_weapon_set=2,
             )
-        sc = score_evaluation(ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult)
+        sc = score_evaluation(ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle)
         winners.append(
             OptimizedBuild(
                 rank=idx + 1,
@@ -1253,7 +1273,9 @@ def _export_elites(
                 keystones=list(e.keystones),
             )
         )
-    label = f"trained_{budget_name}_one_button" if one_button else f"trained_{budget_name}"
+    ps = normalize_playstyle(playstyle)
+    ps_tag = f"_{ps}" if ps != "balanced" else ""
+    label = f"trained_{budget_name}{ps_tag}_one_button" if one_button else f"trained_{budget_name}{ps_tag}"
     return save_optimization_outputs(winners, label, out_dir=out_dir)
 
 
@@ -1336,7 +1358,43 @@ def resolve_goal_list(raw_goals: list[str] | str) -> list[str]:
     return out
 
 
-def _score_entry_for_goal(entry: ArchiveEntry, goal: str) -> float:
+def score_entry_for_playstyle(entry: ArchiveEntry, playstyle: str = "balanced") -> float:
+    """Compute an instant playstyle-weighted fitness score for any ArchiveEntry (enables 0-second preview re-ranking)."""
+    ps = normalize_playstyle(playstyle)
+    if ps == "balanced":
+        return entry.fitness
+    dps_term = 32.0 * math.log10(1.0 + max(0.0, entry.effective_dps) / 2500.0)
+    ehp_term = 28.0 * math.log10(1.0 + max(0.0, entry.total_ehp) / 2500.0)
+    mph_term = min(65.0, 2.2 * min(22.0, entry.maps_per_hour) + 1.1 * max(0.0, entry.maps_per_hour - 22.0))
+    if ps == "softcore":
+        return round(
+            0.34 * dps_term
+            + 0.30 * mph_term
+            + 0.28 * entry.sim_bosser
+            + 0.08 * entry.sim_tank
+            + 0.12 * entry.pob_score,
+            2,
+        )
+    hc_pen = (
+        35.0 * max(0.0, 1.0 - entry.map_survival_rate)
+        + 25.0 * max(0.0, 0.85 - entry.pinnacle_kill_rate)
+    )
+    return round(
+        max(
+            0.0,
+            0.42 * entry.sim_tank
+            + 0.24 * ehp_term
+            + 0.22 * entry.sim_bosser
+            + 0.12 * entry.sim_mapper
+            + 0.18 * entry.pob_score
+            - hc_pen,
+        ),
+        2,
+    )
+
+
+def _score_entry_for_goal(entry: ArchiveEntry, goal: str, playstyle: str = "balanced", rerank_preview: bool = False) -> float:
+    base_fit = score_entry_for_playstyle(entry, playstyle) if rerank_preview else entry.fitness
     if goal == "bossing":
         return entry.sim_bosser + 0.35 * entry.pob_score
     if goal == "mapping":
@@ -1344,10 +1402,10 @@ def _score_entry_for_goal(entry: ArchiveEntry, goal: str) -> float:
     if goal == "tank":
         return entry.sim_tank + 0.30 * entry.pob_score
     if goal == "value":
-        return entry.fitness / math.log2(2.0 + max(0.0, entry.estimated_divines))
+        return base_fit / math.log2(2.0 + max(0.0, entry.estimated_divines))
     if goal == "dps":
-        return 30.0 * math.log10(1.0 + max(0.0, entry.effective_dps) / 2000.0) + 0.35 * entry.fitness
-    return entry.fitness
+        return 30.0 * math.log10(1.0 + max(0.0, entry.effective_dps) / 2000.0) + 0.35 * base_fit
+    return base_fit
 
 
 def _blend_scores(scores: list[float]) -> float:
@@ -1388,6 +1446,7 @@ def query_multi_category_elites(
     diverse: bool = True,
     unique_skills: bool = False,
     one_button: bool = False,
+    playstyle: str = "balanced",
     cache_dir: Path = CACHE_DIR,
 ) -> list[MultiCategoryMatch]:
     """Find the best builds combining ANY set of budget tiers and playstyle goals across trained archives.
@@ -1400,13 +1459,24 @@ def query_multi_category_elites(
       - `one_button=True`:
         Reads dedicated 1-button lazy-build archives if trained, otherwise filters standard archives
         to true 1-button-viable skills automatically.
+      - `playstyle="softcore" | "balanced" | "hardcore"`:
+        Reads dedicated Softcore/Hardcore archives if trained; otherwise instantly previews & re-ranks
+        the Balanced archive under Softcore or Hardcore scoring weights.
     """
+    ps = normalize_playstyle(playstyle)
     budget_list = resolve_budget_list(budgets)
     goal_list = resolve_goal_list(goals)
-    archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button)
+    archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button, playstyle=ps)
+    rerank_preview = False
     fallback_filter_1b = False
+    if ps != "balanced" and not any(b in archives for b in budget_list):
+        archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button, playstyle="balanced")
+        rerank_preview = True
     if one_button and not any(b in archives for b in budget_list):
-        archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False)
+        archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False, playstyle=ps)
+        if ps != "balanced" and not any(b in archives for b in budget_list):
+            archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False, playstyle="balanced")
+            rerank_preview = True
         fallback_filter_1b = True
     available_budgets = [b for b in budget_list if b in archives]
     if not available_budgets:
@@ -1445,7 +1515,10 @@ def query_multi_category_elites(
             for e in arch.archetypes.values():
                 if not _passes_filters(e):
                     continue
-                g_scores = {g: round(_score_entry_for_goal(e, g), 2) for g in goal_list}
+                g_scores = {
+                    g: round(_score_entry_for_goal(e, g, playstyle=ps, rerank_preview=rerank_preview), 2)
+                    for g in goal_list
+                }
                 combo = round(_blend_scores(list(g_scores.values())), 2)
                 raw_matches.append(
                     MultiCategoryMatch(
@@ -1477,7 +1550,7 @@ def query_multi_category_elites(
             for bname, ent in entries.items():
                 tier_goal_vals: list[float] = []
                 for g in goal_list:
-                    gv = _score_entry_for_goal(ent, g)
+                    gv = _score_entry_for_goal(ent, g, playstyle=ps, rerank_preview=rerank_preview)
                     tier_goal_vals.append(gv)
                     per_goal_acc[g].append(gv)
                 per_tier[bname] = round(_blend_scores(tier_goal_vals), 2)

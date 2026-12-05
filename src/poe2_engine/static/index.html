@@ -242,6 +242,38 @@
     opacity: 0; transform: translateY(10px); pointer-events: none; transition: all .2s;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
+
+  /* Playstyle segmented selector & rich hover tooltips */
+  .seg-group {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+    background: var(--bg2); padding: 4px; border-radius: 8px; border: 1px solid var(--border);
+  }
+  .seg-btn {
+    position: relative; padding: 7px 6px; border-radius: 6px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); font-size: 12px; font-weight: 700;
+    cursor: pointer; transition: all .15s; text-align: center;
+  }
+  .seg-btn:hover { color: var(--text); background: rgba(255,255,255,.04); }
+  .seg-btn.active-sc { background: rgba(91,192,235,.16); color: var(--cyan); border-color: rgba(91,192,235,.45); }
+  .seg-btn.active-bal { background: rgba(216,168,82,.18); color: var(--gold-bright); border-color: var(--border-gold); }
+  .seg-btn.active-hc { background: rgba(239,83,80,.18); color: #ff8a80; border-color: rgba(239,83,80,.5); }
+  .seg-btn[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute; left: 50%; bottom: calc(100% + 9px); transform: translateX(-50%);
+    width: 240px; padding: 8px 10px; border-radius: 7px; z-index: 95;
+    background: #0d111a; border: 1px solid var(--border-gold); color: var(--text);
+    font-size: 11.5px; font-weight: 500; line-height: 1.4; text-align: left;
+    box-shadow: 0 10px 28px rgba(0,0,0,.7); pointer-events: none; white-space: normal;
+  }
+  .ps-hint {
+    font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.35;
+    padding: 6px 8px; border-radius: 6px; background: var(--bg2); border: 1px solid var(--border);
+  }
+  .preview-banner {
+    display: none; margin-bottom: 10px; padding: 8px 12px; border-radius: 7px; font-size: 12px;
+    background: rgba(91,192,235,.1); border: 1px solid rgba(91,192,235,.35); color: var(--cyan);
+  }
+  .preview-banner.show { display: block; }
 </style>
 </head>
 <body>
@@ -318,6 +350,19 @@
             <button class="chip-btn" onclick="setPreset(200,25)">Fast (200)</button>
             <button class="chip-btn" onclick="setPreset(400,40)">Standard (400)</button>
             <button class="chip-btn" style="border-color:var(--border-gold);color:var(--gold-bright);" onclick="setPreset(800,40)">Full Meta (800)</button>
+          </div>
+
+          <div class="field">
+            <label>Playstyle Ruleset <span style="color:var(--muted);font-weight:400;">(hover for details)</span></label>
+            <div class="seg-group" id="trPlaystyleGroup">
+              <button type="button" class="seg-btn" data-ps="softcore" onclick="setTrainPlaystyle('softcore')"
+                data-tip="Softcore (Zoom & Boss-Delete): 65% DPS / 20% QoL / 15% Def. Relaxes Max-Hit floors and grants 1 portal revive so fast evasion/glass builds push max DPS, Move Speed, Heralds & Blink. Saves to separate *_sc.json archive.">Softcore</button>
+              <button type="button" class="seg-btn active-bal" data-ps="balanced" onclick="setTrainPlaystyle('balanced')"
+                data-tip="Balanced (Default All-Rounder): 48% DPS / 37% Def / 15% QoL with single-life Pinnacle & T15 sims. Rewards fast Waystone clear and strong DPS while still requiring reliable boss survival.">Balanced</button>
+              <button type="button" class="seg-btn" data-ps="hardcore" onclick="setTrainPlaystyle('hardcore')"
+                data-tip="Hardcore (Zero-Death Tank): 60% Def / 28% DPS / 12% QoL. Enforces 1.4x stricter Phys/Ele Max Hit & Chaos Res floors and heavily punishes ANY Pinnacle one-shot or T15 map death. Saves to separate *_hc.json archive.">Hardcore</button>
+            </div>
+            <div class="ps-hint" id="trPlaystyleHint">All-Rounder (48% DPS / 37% Def / 15% QoL, single-life Pinnacle &amp; T15 sims).</div>
           </div>
 
           <label class="toggle-row">
@@ -435,10 +480,21 @@
           </div>
         </div>
         <div style="display:flex;gap:14px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
+          <div style="min-width:250px;">
+            <div class="seg-group" id="lbPlaystyleGroup">
+              <button type="button" class="seg-btn" data-ps="softcore" onclick="setLbPlaystyle('softcore')"
+                data-tip="Softcore: Shows dedicated Softcore archive if trained, or instantly previews Balanced builds re-ranked for max DPS, Move Speed, and T15 zoom.">Softcore</button>
+              <button type="button" class="seg-btn active-bal" data-ps="balanced" onclick="setLbPlaystyle('balanced')"
+                data-tip="Balanced: Default All-Rounder archive balancing DPS, T15 clear speed, and single-life Pinnacle survival.">Balanced</button>
+              <button type="button" class="seg-btn" data-ps="hardcore" onclick="setLbPlaystyle('hardcore')"
+                data-tip="Hardcore: Shows dedicated Hardcore archive if trained, or instantly previews Balanced builds re-ranked for zero-death Tank survival & EHP.">Hardcore</button>
+            </div>
+          </div>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="lbUnique" checked onchange="loadLeaderboard()" /> <b>Unique Skills (1 per skill tier list)</b></label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="lbOneButton" onchange="loadLeaderboard()" /> <b>One-Button / Lazy Builds Only</b></label>
           <span id="lbCount" style="color:var(--muted);margin-left:auto;font-size:12px;"></span>
         </div>
+        <div id="lbPreviewBanner" class="preview-banner"></div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -461,7 +517,12 @@
         <div class="field">
           <textarea id="pobInput" rows="5" placeholder="Paste a Path of Building 2 share code (eNr...) or raw XML here..."></textarea>
         </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <select id="simPlaystyle" style="width:auto;min-width:170px;" title="Choose Softcore (1 portal), Balanced (default), or Hardcore (strict zero-death) simulation rules.">
+            <option value="balanced" selected>Sim: Balanced</option>
+            <option value="softcore">Sim: Softcore (1 Portal)</option>
+            <option value="hardcore">Sim: Hardcore (Zero-Death)</option>
+          </select>
           <button class="btn btn-gold" onclick="runPobSim()">Evaluate + Run Boss &amp; T15 Map Sim</button>
           <button class="btn btn-cyan" onclick="runPobAudit()">Audit for PoB-Warrior Padding</button>
         </div>
@@ -475,7 +536,7 @@
         <div class="card-title">
           <span>Engine Health &amp; Day-0 Patch Updater</span>
           <div style="display:flex;gap:8px;">
-            <button class="btn btn-sm btn-cyan" onclick="runEngineAudit()">Run 8/8 Mechanical Audit</button>
+            <button class="btn btn-sm btn-cyan" onclick="runEngineAudit()">Run Mechanical Audit</button>
             <button class="btn btn-sm btn-gold" onclick="runPoBUpdate()">Update PoB2 (Pull Latest Patch)</button>
           </div>
         </div>
@@ -536,12 +597,41 @@
 const STATE = {
   boot: null,
   liveUnique: true,
+  trainPlaystyle: "balanced",
+  lbPlaystyle: "balanced",
   lastSnap: null,
   curve: [],
   feed: [],
   selectedBuild: null,
   es: null,
 };
+
+const PS_HINTS = {
+  softcore: "Zoom & Boss-Delete (65% DPS / 20% QoL / 15% Def, 1 portal revive, prioritizes Heralds, Blink & Move Speed). Saves to *_sc.json.",
+  balanced: "All-Rounder (48% DPS / 37% Def / 15% QoL, single-life Pinnacle & T15 sims). Default archive.",
+  hardcore: "Zero-Death Tank (60% Def / 28% DPS / 12% QoL, 1.4x Max-Hit floors, heavy penalty on ANY 1-shot or map death). Saves to *_hc.json.",
+};
+
+function _applySegActive(groupId, ps) {
+  document.querySelectorAll(`#${groupId} .seg-btn`).forEach(btn => {
+    btn.classList.remove("active-sc", "active-bal", "active-hc");
+    if (btn.dataset.ps === ps) {
+      btn.classList.add(ps === "softcore" ? "active-sc" : (ps === "hardcore" ? "active-hc" : "active-bal"));
+    }
+  });
+}
+
+function setTrainPlaystyle(ps) {
+  STATE.trainPlaystyle = ps;
+  _applySegActive("trPlaystyleGroup", ps);
+  document.getElementById("trPlaystyleHint").textContent = PS_HINTS[ps] || "";
+}
+
+function setLbPlaystyle(ps) {
+  STATE.lbPlaystyle = ps;
+  _applySegActive("lbPlaystyleGroup", ps);
+  loadLeaderboard();
+}
 
 function fmtNum(n) { return (n === undefined || n === null) ? "—" : Math.round(Number(n)).toLocaleString(); }
 function showToast(msg) {
@@ -668,7 +758,8 @@ function connectSSE() {
     STATE.feed = [];
     setRunningUI(true, `${d.workers}x Workers`);
     const target = [d.class_name, d.ascendancy, d.skill].filter(Boolean).join(" / ") || "All Skills";
-    document.getElementById("arenaTitle").textContent = `Live Arena — ${target} (${d.budget}${d.one_button ? " • 1-Button" : ""})`;
+    const psTag = (d.playstyle && d.playstyle !== "balanced") ? ` • ${d.playstyle.toUpperCase()}` : "";
+    document.getElementById("arenaTitle").textContent = `Live Arena — ${target} (${d.budget}${psTag}${d.one_button ? " • 1-Button" : ""})`;
     document.getElementById("arenaStatusText").textContent = `Booting ${d.workers} headless PoB2 workers...`;
     document.getElementById("progBar").style.width = "1%";
     document.getElementById("kpiEp").textContent = `0 / ${d.episodes}`;
@@ -861,6 +952,7 @@ async function startTraining(overrideParams) {
       iterations: Number(document.getElementById("trIters").value || 40),
       workers: Number(document.getElementById("trWorkers").value || 8),
       one_button: document.getElementById("trOneButton").checked,
+      playstyle: STATE.trainPlaystyle,
       strict_single_hit: document.getElementById("trStrict").checked,
       reset: document.getElementById("trReset").checked,
       class_name: scope === "class" ? document.getElementById("trClass").value : null,
@@ -890,6 +982,7 @@ async function loadLeaderboard() {
     top: "30",
     unique_skills: document.getElementById("lbUnique").checked ? "true" : "false",
     one_button: document.getElementById("lbOneButton").checked ? "true" : "false",
+    playstyle: STATE.lbPlaystyle,
     class_name: document.getElementById("lbClass").value,
     ascendancy: document.getElementById("lbAsc").value,
     skill: document.getElementById("lbSkill").value,
@@ -898,6 +991,13 @@ async function loadLeaderboard() {
   const d = await r.json();
   const body = document.getElementById("lbBody");
   document.getElementById("lbCount").textContent = `${d.count || 0} builds matched`;
+  const banner = document.getElementById("lbPreviewBanner");
+  if (d.preview_rerank) {
+    banner.textContent = `Previewing your Balanced archive re-ranked with ${STATE.lbPlaystyle.toUpperCase()} weights (no dedicated ${STATE.lbPlaystyle} archive trained yet — select ${STATE.lbPlaystyle.toUpperCase()} in Live Foundry to train dedicated ${STATE.lbPlaystyle} builds).`;
+    banner.classList.add("show");
+  } else {
+    banner.classList.remove("show");
+  }
   if (!d.ok || !d.builds || !d.builds.length) {
     body.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px;">No builds match these filters yet — launch a run in Live Foundry!</td></tr>`;
     return;
@@ -960,6 +1060,7 @@ async function modalImproveBuild() {
     ascendancy: b.ascendancy_name,
     skill: b.main_skill,
     one_button: !!b.one_button,
+    playstyle: b.playstyle || STATE.lbPlaystyle || STATE.trainPlaystyle || "balanced",
     reset: false,
   });
 }
@@ -971,7 +1072,7 @@ async function modalCopyPoB() {
   out.innerHTML = `<div style="color:var(--muted);">Evaluating live in Headless PoB2 &amp; encoding share code...</div>`;
   const r = await fetch("/api/build/pob", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill, one_button: !!b.one_button }),
+    body: JSON.stringify({ budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill, one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || "balanced" }),
   });
   const d = await r.json();
   if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
@@ -989,7 +1090,7 @@ async function modalGenerateGuide(installPoe2) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill,
-      one_button: !!b.one_button, install_poe2: installPoe2, iterations: 6,
+      one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || "balanced", install_poe2: installPoe2, iterations: 6,
     }),
   });
   const d = await r.json();
@@ -1009,7 +1110,7 @@ async function runPobSim() {
   const out = document.getElementById("pobResult");
   out.innerHTML = `<div style="color:var(--muted);">Running Headless PoB2 + Pinnacle Boss &amp; Juiced T15 Map Monte Carlo Simulator...</div>`;
   const r = await fetch("/api/pob/simulate", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: src }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: src, playstyle: document.getElementById("simPlaystyle").value }),
   });
   const d = await r.json();
   if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }

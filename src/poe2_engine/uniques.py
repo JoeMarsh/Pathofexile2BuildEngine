@@ -305,6 +305,7 @@ def optimize_unique_synergies(
     min_score_gain: float = 0.6,
     config: dict[str, Any] | None = None,
     utility_groups: list[dict[str, Any]] | None = None,
+    playstyle: str = "balanced",
 ) -> tuple[GearPlan, EvaluationResult, BuildScore]:
     """Test budget-legal PoE2 unique item swaps directly in Headless PoB2 and keep strict upgrades."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -373,7 +374,7 @@ def optimize_unique_synergies(
         ev = worker.evaluate_spec(spec)
         if not ev.ok:
             continue
-        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines)
+        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
         delta = sc.overall - best_score.overall
         if delta >= min_score_gain:
             improvements.append((delta, cand))
@@ -418,7 +419,7 @@ def optimize_unique_synergies(
         ev = worker.evaluate_spec(spec)
         if not ev.ok:
             continue
-        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines)
+        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
         if sc.overall >= best_score.overall + min_score_gain:
             cur_gear = trial_gear
             best_eval = ev
@@ -465,7 +466,7 @@ def optimize_unique_synergies(
                 )
                 p_ev = worker.evaluate_spec(p_spec)
                 if p_ev.ok:
-                    p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines)
+                    p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines, playstyle=playstyle)
                     if p_sc.overall >= best_score.overall + min_score_gain * 1.25:
                         cur_gear, best_eval, best_score = p_gear, p_ev, p_sc
                         used_slots.update((c1.slot, c2.slot))

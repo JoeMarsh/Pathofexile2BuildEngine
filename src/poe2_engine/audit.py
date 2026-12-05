@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,73 @@ class PoBDiffReport:
     engine_match_tier: str | None
     engine_stats: dict[str, Any] | None
     gaps_detected: list[str]
+
+
+def scan_patch_special_cases(game_data: GameData) -> dict[str, Any]:
+    """Scan PoB2's extracted tree & gems for patch special-case mechanics (delayed hits, keystones, self-damage).
+
+    Runs automatically in `poe2-engine audit` and `poe2-engine update` so whenever a new PoE2 patch
+    (e.g. 1.0) adds or changes stagger/tradeoff mechanics, they are immediately surfaced.
+    """
+    stagger_nodes: list[str] = []
+    dodge_or_flask_nodes: list[str] = []
+    watchlist_nodes: list[str] = []
+
+    stagger_re = re.compile(
+        r"(\d+)\s+seconds?\s+after being damaged by an enemy hit,\s+take damage equal to\s+(\d+)%"
+        r"|(\d+)%\s+of life loss from hits is prevented,\s+then that much life is lost over\s+(\d+)\s+seconds?"
+    )
+    watch_triggers = (
+        "when infernal flame reaches maximum",
+        "if your current mana is higher than your current life",
+        "cannot recover energy shield to above",
+        "take 50% more damage over time",
+        "your life cannot change while you have energy shield",
+        "after being damaged",
+        "take damage equal to",
+        "delayed",
+    )
+
+    for node in game_data.nodes.values():
+        if not (node.get("isNotable") or node.get("isKeystone")):
+            continue
+        if not (node.get("ascendancyName") or node.get("isKeystone")):
+            continue
+        name = str(node.get("name", ""))
+        scope = str(node.get("ascendancyName") or "Keystone")
+        label = f"{scope}: {name}"
+        stats = [str(s) for s in (node.get("stats") or [])]
+        joined = " | ".join(stats).lower()
+
+        if stagger_re.search(joined):
+            stagger_nodes.append(label)
+        elif (
+            "cannot dodge roll" in joined
+            or "dodge roll cannot avoid damage" in joined
+            or "cannot recover life other than from leech" in joined
+        ):
+            dodge_or_flask_nodes.append(label)
+        elif any(trig in joined for trig in watch_triggers):
+            watchlist_nodes.append(label)
+
+    charge_or_expiry_skills: list[str] = []
+    for g in game_data.active_gems:
+        dlow = (g.description or "").lower()
+        tags = set(g.tags)
+        if (
+            "half of the duration has expired" in dlow
+            or "lengthy charging" in dlow
+            or ("channelling" in tags and "sustained" not in tags and "travel" not in tags)
+        ):
+            charge_or_expiry_skills.append(g.name)
+
+    return {
+        "tree_version": game_data.tree_version,
+        "auto_modeled_stagger": sorted(set(stagger_nodes)),
+        "auto_modeled_restrictions": sorted(set(dodge_or_flask_nodes)),
+        "patch_watchlist": sorted(set(watchlist_nodes)),
+        "auto_modeled_charge_or_expiry_skills": sorted(set(charge_or_expiry_skills)),
+    }
 
 
 def run_engine_mechanical_audit(
@@ -222,6 +290,17 @@ def run_engine_mechanical_audit(
             "Meta-Trigger Loops (Cast on Critical / Cast on Elemental Ailment + Comet)",
             "PASS" if (ev_coc.ok and ev_coc.stats.effective_dps > 30_000 and ev_coc.stats.spirit_unreserved >= 0) else "PARTIAL",
             f"CoC Comet + Spark Base FullDPS (0 passives)={ev_coc.stats.effective_dps:,.0f} | Spirit={ev_coc.stats.spirit_unreserved:.0f}/{ev_coc.stats.spirit:.0f}",
+        ))
+
+        # Probe 5: Patch Special-Case & Unmodeled Mechanic Scanner (stagger hits, dodge/flask restrictions, watchlist)
+        patch_scan = scan_patch_special_cases(game_data)
+        samples["PatchSpecialCases"] = patch_scan
+        checks.append(AuditCheck(
+            "Patch Special-Case & Delayed-Damage Scanner (Auto-Parsed from Tree/Gems)",
+            "PASS" if patch_scan["auto_modeled_stagger"] else "PARTIAL",
+            f"Auto-modeled stagger={len(patch_scan['auto_modeled_stagger'])} ({', '.join(patch_scan['auto_modeled_stagger'][:3])}) | "
+            f"Restrictions={len(patch_scan['auto_modeled_restrictions'])} | "
+            f"Watchlist={len(patch_scan['patch_watchlist'])} ({', '.join(patch_scan['patch_watchlist'][:3])})",
         ))
 
         return EngineAuditReport(tree_version=w.tree_version, checks=checks, sample_builds=samples)

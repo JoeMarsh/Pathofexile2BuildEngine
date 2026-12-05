@@ -315,6 +315,40 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		return okF and v or false
 	end
 
+	-- Data-driven passive downside / delayed-damage stagger scan (patch-agnostic across 0.5 / 1.0+)
+	local staggerDelayPct = 0
+	local staggerDelaySeconds = 0
+	local staggerIsDot = false
+	local cannotDodgeRoll = false
+	local noLifeFlaskRecovery = false
+	if build.spec and build.spec.allocNodes then
+		for _, node in pairs(build.spec.allocNodes) do
+			if node and node.sd then
+				for _, line in ipairs(node.sd) do
+					local low = string.lower(tostring(line))
+					local dSec, dPct = string.match(low, "(%d+) seconds? after being damaged by an enemy hit, take damage equal to (%d+)%%")
+					if dSec and dPct then
+						staggerDelaySeconds = math.max(staggerDelaySeconds, tonumber(dSec) or 0)
+						staggerDelayPct = math.max(staggerDelayPct, tonumber(dPct) or 0)
+						staggerIsDot = false
+					end
+					local pPct, pSec = string.match(low, "(%d+)%% of life loss from hits is prevented, then that much life is lost over (%d+) seconds?")
+					if pPct and pSec and staggerDelayPct == 0 then
+						staggerDelayPct = tonumber(pPct) or 0
+						staggerDelaySeconds = tonumber(pSec) or 0
+						staggerIsDot = true
+					end
+					if string.find(low, "cannot dodge roll", 1, true) or string.find(low, "dodge roll cannot avoid damage", 1, true) then
+						cannotDodgeRoll = true
+					end
+					if string.find(low, "cannot recover life other than from leech", 1, true) then
+						noLifeFlaskRecovery = true
+					end
+				end
+			end
+		end
+	end
+
 	local res = {
 		ok = true,
 		characterLevel = build.characterLevel or 1,
@@ -376,6 +410,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			esRechargeRate = safeNum(out.EnergyShieldRecharge),
 			esRechargeDelay = esDelay,
 			areaOfEffectMod = aoeMod,
+			projectileCount = safeNum(out.ProjectileCount),
+			chainCount = safeNum(out.ChainMax),
+			pierceCount = safeNum(out.PierceCount),
+			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
 			shockChance = safeNum(out.ShockChance),
 			igniteChance = safeNum(out.IgniteChance),
@@ -387,6 +425,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			canWither = hasFlag("Condition:CanWither"),
 			additionalRingSlot = hasFlag("AdditionalRingSlot"),
 			socketRunesOnCharacter = hasFlag("SocketRunesOnCharacter"),
+			staggerDelayPct = staggerDelayPct,
+			staggerDelaySeconds = staggerDelaySeconds,
+			staggerIsDot = staggerIsDot,
+			cannotDodgeRoll = cannotDodgeRoll,
+			noLifeFlaskRecovery = noLifeFlaskRecovery,
 			moveSpeedMod = safeNum(out.EffectiveMovementSpeedMod),
 			str = safeNum(out.Str),
 			dex = safeNum(out.Dex),

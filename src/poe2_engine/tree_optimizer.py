@@ -570,6 +570,7 @@ def optimize_passive_tree(
     rng_seed: int = 42,
     combo_rotation_mult: float = 1.0,
     offense_profile: str = "hit_crit",
+    playstyle: str = "balanced",
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -578,6 +579,10 @@ def optimize_passive_tree(
     """
     rng = random.Random(rng_seed)
     keywords = _keywords_for_skill(main_gem, weapon_type, defense_profile, offense_profile=offense_profile)
+    if playstyle == "softcore":
+        keywords = keywords + [("critical", 4.5), ("attack speed", 4.0), ("cast speed", 4.0), ("movement speed", 5.0), ("additional projectile", 5.0)]
+    elif playstyle == "hardcore":
+        keywords = keywords + [("maximum life", 6.5), ("maximum energy shield", 6.5), ("armour", 4.5), ("block", 5.0), ("chaos resistance", 5.0), ("recharge", 4.5)]
     g = game_data.main_graph
     root = cls.start_node_id
 
@@ -606,6 +611,7 @@ def optimize_passive_tree(
         sc = score_evaluation(
             ev, tier, main_gem, estimated_divines,
             campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+            playstyle=playstyle,
         )
         adj = sc.overall
         if seed_nodes and respec_penalty_per_node > 0:
@@ -901,6 +907,7 @@ def optimize_weapon_set_split(
     ws_points: int = 16,
     map_iterations: int = 8,
     rng_seed: int = 777,
+    playstyle: str = "balanced",
 ) -> TreeSolution:
     """Optimize PoE2's Dual Weapon-Set Passive Points: Set 1 (Boss/Single-Target) vs Set 2 (Map/Clear/AoE).
 
@@ -1025,7 +1032,7 @@ def optimize_weapon_set_split(
         ev2 = worker.evaluate_tree_fast(
             cls.id, asc.id, all_n, attr, weapon_sets=ws_map, active_weapon_set=2
         )
-        sc2 = score_evaluation(ev2, tier, main_gem, estimated_divines)
+        sc2 = score_evaluation(ev2, tier, main_gem, estimated_divines, playstyle=playstyle)
         return ev2, sc2, _map_objective(ev2, sc2), attr
 
     best_ev2, best_sc2, best_obj2, best_attr = _eval_ws2(best_ws2)

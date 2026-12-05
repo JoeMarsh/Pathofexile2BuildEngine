@@ -938,6 +938,191 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     assert ent.offense_profile in ("hit_crit", "bleed")
 
 
+def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import normalize_playstyle, score_evaluation
+    from poe2_engine.sim import simulate_build_suite, simulate_map_run
+    from poe2_engine.trainer import ArchiveEntry, MAPElitesArchive, archive_path_for_budget, query_multi_category_elites
+    from poe2_engine.web_ui import create_web_app
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    la = gd.find_gem("Lightning Arrow")
+    melee = gd.find_gem("Mace Strike")
+    tier = BUDGET_TIERS["endgame"]
+
+    assert normalize_playstyle("sc") == "softcore"
+    assert normalize_playstyle("hc") == "hardcore"
+    assert normalize_playstyle(None) == "balanced"
+
+    # 1. Glass zoomer vs Tanky caster scoring across Softcore / Balanced / Hardcore
+    glass_st = BuildStats.from_dict({
+        "effectiveDPS": 450_000.0, "combinedDPS": 450_000.0, "totalDPS": 450_000.0,
+        "life": 1900.0, "energyShield": 300.0, "totalEHP": 16_000.0,
+        "physMaxHit": 4200.0, "minEleMaxHit": 11_000.0, "chaosMaxHit": 6000.0,
+        "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 15.0,
+        "moveSpeedMod": 1.48, "speed": 3.5, "evadeChance": 72.0, "deflectChance": 45.0,
+        "projectileCount": 5.0, "pierceCount": 2.0,
+        "activeBuffs": ["Herald of Ice", "Herald of Thunder", "Blink"],
+        "str": 150.0, "dex": 250.0, "int": 150.0,
+    })
+    tank_st = BuildStats.from_dict({
+        "effectiveDPS": 120_000.0, "combinedDPS": 120_000.0, "totalDPS": 120_000.0,
+        "life": 2400.0, "energyShield": 6500.0, "totalEHP": 65_000.0,
+        "physMaxHit": 13_500.0, "minEleMaxHit": 42_000.0, "chaosMaxHit": 22_000.0,
+        "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 75.0,
+        "moveSpeedMod": 1.15, "speed": 1.8, "esRechargeRate": 2600.0, "esRechargeDelay": 2.0,
+        "str": 150.0, "dex": 150.0, "int": 250.0,
+    })
+    ev_glass = EvaluationResult(
+        ok=True, character_level=95, class_name="Ranger", ascendancy_name="Deadeye",
+        main_skill_name="Lightning Arrow", used_passives=100, used_ascendancy=8, stats=glass_st,
+    )
+    ev_tank = EvaluationResult(
+        ok=True, character_level=95, class_name="Sorceress", ascendancy_name="Disciple of Varashta",
+        main_skill_name="Firestorm", used_passives=100, used_ascendancy=8, stats=tank_st,
+    )
+
+    sc_glass = score_evaluation(ev_glass, tier, la, 80.0, playstyle="softcore")
+    sc_tank = score_evaluation(ev_tank, tier, la, 80.0, playstyle="softcore")
+    hc_glass = score_evaluation(ev_glass, tier, la, 80.0, playstyle="hardcore")
+    hc_tank = score_evaluation(ev_tank, tier, la, 80.0, playstyle="hardcore")
+
+    assert sc_glass.overall > sc_tank.overall, "Softcore must favor high-DPS zoomer over low-DPS tank"
+    assert hc_tank.overall > hc_glass.overall, "Hardcore must strongly favor high-Max-Hit tank over glass zoomer"
+
+    # 2. Map clear physics: Heralds + Blink + Multi-Proj + Ranged engagement beat bare single-proj / pure melee
+    bare_st = BuildStats.from_dict({
+        "effectiveDPS": 450_000.0, "combinedDPS": 450_000.0, "totalDPS": 450_000.0,
+        "life": 3500.0, "energyShield": 1000.0, "totalEHP": 35_000.0,
+        "physMaxHit": 9000.0, "minEleMaxHit": 28_000.0, "moveSpeedMod": 1.30, "speed": 2.5,
+        "projectileCount": 1.0, "activeBuffs": [],
+    })
+    zoom_st = BuildStats.from_dict({
+        "effectiveDPS": 450_000.0, "combinedDPS": 450_000.0, "totalDPS": 450_000.0,
+        "life": 3500.0, "energyShield": 1000.0, "totalEHP": 35_000.0,
+        "physMaxHit": 9000.0, "minEleMaxHit": 28_000.0, "moveSpeedMod": 1.30, "speed": 2.5,
+        "projectileCount": 5.0, "chainCount": 2.0, "activeBuffs": ["Herald of Ice", "Blink"],
+    })
+    rep_melee = simulate_map_run(bare_st, main_gem=melee, runs=4, seed=7)
+    rep_bare = simulate_map_run(bare_st, main_gem=la, runs=4, seed=7)
+    rep_zoom = simulate_map_run(zoom_st, main_gem=la, runs=4, seed=7)
+    assert rep_bare.maps_per_hour > rep_melee.maps_per_hour
+    assert rep_zoom.coverage_factor > rep_bare.coverage_factor
+    assert rep_zoom.maps_per_hour > rep_bare.maps_per_hour + 4.0
+    assert rep_zoom.map_score > rep_bare.map_score + 4.0
+    assert rep_zoom.maps_per_hour > 25.0  # Uncapped past old 25 maps/hr ceiling!
+
+    # 3. Softcore 1-portal forgiveness vs Hardcore strict death penalty in full sim suite
+    sim_sc = simulate_build_suite(ev_glass, main_gem=la, boss_runs=10, map_runs=6, seed=99, playstyle="softcore")
+    sim_hc = simulate_build_suite(ev_glass, main_gem=la, boss_runs=10, map_runs=6, seed=99, playstyle="hardcore")
+    assert sim_sc.pinnacle_boss.kill_rate >= sim_hc.pinnacle_boss.kill_rate
+    assert sim_sc.combined_sim_score > sim_hc.combined_sim_score + 15.0
+
+    # 4. Separate archive paths per playstyle + zero-wait preview re-ranking + Web UI endpoints
+    assert archive_path_for_budget("endgame", tmp_path, playstyle="balanced").name == "map_elites_endgame.json"
+    assert archive_path_for_budget("endgame", tmp_path, playstyle="softcore").name == "map_elites_endgame_sc.json"
+    assert archive_path_for_budget("endgame", tmp_path, playstyle="hardcore").name == "map_elites_endgame_hc.json"
+    assert archive_path_for_budget("endgame", tmp_path, one_button=True, playstyle="hardcore").name == "map_elites_endgame_hc_one_button.json"
+
+    bal_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", tmp_path, playstyle="balanced"))
+    bal_arch.record(ArchiveEntry(
+        archetype_key="Deadeye::Lightning Arrow", behavior_cell="boss_mid|map_fast|tank_glass",
+        class_id=2, class_name="Ranger", ascendancy_id=1, ascendancy_name="Deadeye", main_skill="Lightning Arrow",
+        supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
+        budget_tier="endgame", estimated_divines=90.0, pob_score=50.0, sim_combined=60.0,
+        sim_bosser=65.0, sim_mapper=88.0, sim_tank=40.0, effective_dps=420_000.0, total_ehp=18_000.0,
+        pinnacle_ttk=24.0, pinnacle_kill_rate=0.6, maps_per_hour=28.5, map_survival_rate=0.7, fitness=58.0,
+    ))
+    bal_arch.record(ArchiveEntry(
+        archetype_key="Disciple of Varashta::Firestorm", behavior_cell="boss_mid|map_mid|tank_high",
+        class_id=6, class_name="Sorceress", ascendancy_id=3, ascendancy_name="Disciple of Varashta", main_skill="Firestorm",
+        supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
+        budget_tier="endgame", estimated_divines=80.0, pob_score=48.0, sim_combined=72.0,
+        sim_bosser=68.0, sim_mapper=74.0, sim_tank=96.0, effective_dps=160_000.0, total_ehp=45_000.0,
+        pinnacle_ttk=48.0, pinnacle_kill_rate=0.9, maps_per_hour=17.5, map_survival_rate=1.0, fitness=63.0,
+    ))
+    bal_arch.save()
+
+    sc_prev = query_multi_category_elites("endgame", "all_rounder", top_n=2, playstyle="softcore", cache_dir=tmp_path)
+    hc_prev = query_multi_category_elites("endgame", "all_rounder", top_n=2, playstyle="hardcore", cache_dir=tmp_path)
+    assert sc_prev[0].main_skill == "Lightning Arrow"
+    assert hc_prev[0].main_skill == "Firestorm"
+
+    client = TestClient(create_web_app())
+    r_boot = client.get("/api/bootstrap")
+    assert r_boot.status_code == 200 and "softcore" in r_boot.json()["playstyles"]
+    r_sc = client.get("/api/leaderboard?budgets=endgame&goals=all_rounder&playstyle=softcore&top=5")
+    assert r_sc.status_code == 200 and r_sc.json()["ok"] is True and r_sc.json()["playstyle"] == "softcore"
+    r_home = client.get("/")
+    assert "Playstyle Ruleset" in r_home.text and "setTrainPlaystyle" in r_home.text
+
+
+def test_stagger_delayed_damage_and_patch_special_case_scanner() -> None:
+    from poe2_engine.audit import scan_patch_special_cases
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.pob_runtime import BuildStats, PoBWorker
+    from poe2_engine.sim import simulate_boss_encounter
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Patch special-case scanner automatically detects stagger, dodge/flask restrictions, and watchlist
+    scan = scan_patch_special_cases(gd)
+    assert "Chronomancer: Phased Form" in scan["auto_modeled_stagger"]
+    assert "Blood Mage: Grasping Wounds" in scan["auto_modeled_stagger"]
+    assert "Keystone: Unwavering Stance" in scan["auto_modeled_restrictions"]
+    assert "Keystone: Vaal Pact" in scan["auto_modeled_restrictions"]
+    assert "Infernalist: Pyromantic Pact" in scan["patch_watchlist"]
+
+    # 2. Live PoB2 bridge parses Phased Form's 30% / 4s delayed hit directly from allocated node text
+    from poe2_engine.tree_optimizer import choose_ascendancy_nodes
+
+    sorc = gd.find_class("Sorceress")
+    chrono = gd.find_ascendancy(sorc, "Chronomancer")
+    phased_nid = next(
+        nid for nid, meta in gd.nodes.items()
+        if meta.get("ascendancyName") == "Chronomancer" and meta.get("name") == "Phased Form"
+    )
+    asc_nodes = choose_ascendancy_nodes(gd, chrono, max_points=8, keywords=[], required_node_id=phased_nid)
+    gem = gd.find_gem("Bone Cage")
+    gear = synthesize_gear_plan(gd, gem, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Chronomancer")
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_spec(_build_spec_dict(
+            sorc, chrono, 95, gem, [], [], gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd
+        ))
+    finally:
+        w.close()
+    assert ev.ok and ev.used_ascendancy >= 2
+    assert ev.stats.stagger_delay_pct == 30.0
+    assert ev.stats.stagger_delay_seconds == 4.0
+    assert ev.stats.stagger_is_dot is False
+
+    # 3. Simulator enforces delayed echo hit (eliminating free permanent 30% DR) and keystone downsides
+    base_kwargs = dict(
+        effectiveDPS=120_000.0, combinedDPS=120_000.0, totalDPS=120_000.0,
+        life=2500.0, energyShield=1500.0, totalEHP=22_000.0,
+        physMaxHit=8500.0, minEleMaxHit=24_000.0, chaosMaxHit=12_000.0,
+        moveSpeedMod=1.20, speed=2.0, lifeRegen=80.0, esRechargeRate=400.0, esRechargeDelay=3.0,
+    )
+    st_fake_free_dr = BuildStats.from_dict(base_kwargs)
+    st_honest_stagger = BuildStats.from_dict({**base_kwargs, "staggerDelayPct": 30.0, "staggerDelaySeconds": 4.0})
+    st_no_dodge = BuildStats.from_dict({**base_kwargs, "cannotDodgeRoll": True, "noLifeFlaskRecovery": True})
+
+    r_free = simulate_boss_encounter(st_fake_free_dr, "pinnacle_boss", runs=20, seed=123, main_gem=gem)
+    r_stagger = simulate_boss_encounter(st_honest_stagger, "pinnacle_boss", runs=20, seed=123, main_gem=gem)
+    r_nododge = simulate_boss_encounter(st_no_dodge, "pinnacle_boss", runs=20, seed=123, main_gem=gem)
+    assert r_stagger.survival_rate <= r_free.survival_rate
+    assert r_stagger.boss_score < r_free.boss_score
+    assert r_nododge.survival_rate <= r_free.survival_rate
+
+
+
+
 
 
 
