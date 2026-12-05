@@ -81,7 +81,8 @@ class EconomySnapshot:
     unique_prices_divine: dict[str, float] = field(default_factory=dict)
     source: str = "fallback"
 
-    def price_of_unique(self, name: str, default_divines: float = 0.35) -> float:
+    def price_of_unique(self, name: str, default_divines: float = 3.0) -> float:
+        """Return live poe.ninja Divine price, known floor price, or conservative 3.0 Div fallback for unpriced/new uniques."""
         if name in self.unique_prices_divine:
             return self.unique_prices_divine[name]
         low = name.lower()

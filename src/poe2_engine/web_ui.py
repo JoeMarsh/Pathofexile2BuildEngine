@@ -24,7 +24,7 @@ from starlette.routing import Route
 from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
 from poe2_engine.data_extractor import GameData, load_game_data
-from poe2_engine.economy import load_economy_snapshot
+from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
 from poe2_engine.leveling import (
     default_poe2_build_planner_dir,
     save_leveling_report,
@@ -844,6 +844,32 @@ async def api_engine_update(request: Request) -> JSONResponse:
     return JSONResponse(res)
 
 
+async def api_economy_refresh(request: Request) -> JSONResponse:
+    league = "Standard"
+    try:
+        body = await request.json()
+        if body and body.get("league"):
+            league = str(body["league"]).strip()
+    except Exception:
+        pass
+
+    def _fetch() -> dict[str, Any]:
+        snap = fetch_economy_snapshot(league=league, cache_dir=CACHE_DIR)
+        return {
+            "ok": True,
+            "league": snap.league,
+            "source": snap.source,
+            "divine_in_exalts": snap.divine_in_exalts,
+            "unique_count": len(snap.unique_prices_divine),
+        }
+
+    try:
+        res = await asyncio.to_thread(_fetch)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
 def create_web_app() -> Starlette:
     """Create the local Starlette web GUI app."""
     routes = [
@@ -860,6 +886,7 @@ def create_web_app() -> Starlette:
         Route("/api/pob/audit", api_pob_audit, methods=["POST"]),
         Route("/api/engine/audit", api_engine_audit, methods=["POST"]),
         Route("/api/engine/update", api_engine_update, methods=["POST"]),
+        Route("/api/economy/refresh", api_economy_refresh, methods=["POST"]),
     ]
     return Starlette(debug=False, routes=routes)
 

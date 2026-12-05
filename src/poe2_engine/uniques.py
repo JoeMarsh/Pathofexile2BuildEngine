@@ -321,7 +321,7 @@ def rank_candidate_uniques(
             if weapon_type == "Staff" and is_qstaff_base:
                 continue
 
-        price = economy.price_of_unique(name, default_divines=0.35)
+        price = economy.price_of_unique(name, default_divines=3.0)
         if price > max_single:
             continue
 

@@ -1127,6 +1127,8 @@ def test_unique_honest_suffix_rebalancing() -> None:
 
     econ = load_economy_snapshot(allow_network=False)
     assert econ.price_of_unique("Headhunter") >= 50.0
+    assert econ.price_of_unique("Brand New 1.0 Mystery Unique") == 3.0
+    assert econ.price_of_unique("Goldrim") <= 0.25
 
     items = [
         {"slot": "Belt", "raw": "Rarity: UNIQUE\nIngenuity\nUtility Belt\n+20% to Cold Resistance"},

@@ -535,8 +535,9 @@
       <div class="card">
         <div class="card-title">
           <span>Engine Health &amp; Day-0 Patch Updater</span>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-sm btn-cyan" onclick="runEngineAudit()">Run Mechanical Audit</button>
+            <button class="btn btn-sm" onclick="refreshEconomyPrices()" title="Pull live poe.ninja Unique Divine prices so cheap uniques unlock in League Start and chase uniques stay gated to Endgame.">Refresh poe.ninja Prices</button>
             <button class="btn btn-sm btn-gold" onclick="runPoBUpdate()">Update PoB2 (Pull Latest Patch)</button>
           </div>
         </div>
@@ -1177,6 +1178,18 @@ async function runEngineAudit() {
   const d = await r.json();
   out.innerHTML = `<div style="margin-bottom:8px;font-weight:700;color:var(--green);">Audit Result: ${d.passed}/${d.total} PASS</div>` +
     d.checks.map(c => `<div style="margin-bottom:4px;"><span class="badge ${c.passed ? "b-pass" : "b-fail"}">${c.passed ? "PASS" : "FAIL"}</span> <b>${c.name}:</b> <span style="color:var(--muted);">${c.details}</span></div>`).join("");
+}
+
+async function refreshEconomyPrices() {
+  const out = document.getElementById("auditOut");
+  out.innerHTML = "Fetching live poe.ninja Unique prices &amp; Divine/Exalt ratio...";
+  const r = await fetch("/api/economy/refresh", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ league: "Standard" }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<span style="color:var(--red);">${d.error}</span>`; return; }
+  out.innerHTML = `<div style="color:var(--green);font-weight:700;">Economy updated (${d.source}) — League: ${d.league} • ${d.unique_count} priced uniques • 1 Div ≈ ${d.divine_in_exalts} Ex</div>`;
+  showToast(`Loaded ${d.unique_count} live unique prices (${d.source})`);
 }
 
 async function runPoBUpdate() {
