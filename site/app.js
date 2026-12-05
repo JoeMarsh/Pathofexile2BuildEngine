@@ -1,12 +1,12 @@
-import { PassiveTreeCanvas, renderMiniTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js";
+import { PassiveTreeCanvas, renderMiniTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=2";
 import {
   listSavedBuilds,
   putSavedBuild,
   deleteSavedBuild,
   buildBackupBundle,
   parseBackupBundle,
-} from "./saved_store.js";
-import { importPob2CodeToSnapshot } from "./pob_importer.js";
+} from "./saved_store.js?v=2";
+import { importPob2CodeToSnapshot } from "./pob_importer.js?v=2";
 
 const state = {
   manifest: null,
