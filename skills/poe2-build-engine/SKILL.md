@@ -28,9 +28,20 @@ This repository powers honest, patch-agnostic **Path of Exile 2** build discover
 - MCP:
   Call `poe2_start_discovery(budget="endgame", episodes=400, iterations=40, workers=16, all_skills=True, mode="seeded", reset=True)` and monitor with `poe2_discovery_status(job_id=...)`.
 - Notes:
-  - `--all-skills` is the default on `train` and sweeps all viable player skills across all ascendancies using Factorized Skill x Ascendancy UCB1, 48-hop cross-tree SA, Connected Tree Crossover, and searchable defense profiles.
+  - `--all-skills` is the default on `train` and sweeps all viable player skills + ascendancy-granted main skills (`Kelari`/`Navira`/`Ruzhan` Djinns, Pathfinder Concoctions, `Manifest Weapon`, etc.) across all ascendancies using PoB2 affinity-ranked Pass-1, Factorized Skill x Ascendancy UCB1, live Producer -> Consumer 2-skill combos, 48-hop cross-tree SA, Connected Tree Crossover, and searchable defense profiles.
+  - Add `--one-button` / `--lazy` (MCP: `one_button=True`) to search true 1-button lazy builds (zero manual Curse/Mark/Combo buttons, passive `Blasphemy` curse aura when Spirit fits, stored in separate `map_elites_<tier>_one_button.json` archives).
   - Patch `0.5` multi-hit overlaps auto-disable whenever `tree_version != "0_5"` (or with `--strict-single-hit`), keeping Day-0 PoE2 `1.0` sweeps strictly neutral.
   - Archives persist in `data/cache/map_elites_<tier>.json`; omit `--reset` to continue deepening an existing archive.
+
+### 1b. Focused Single-Class, Single-Ascendancy, or Single-Skill Finder & Combo Graph
+- Best build/ascendancy for a single **Class** (helps pick an ascendancy):
+  `.\.venv\Scripts\poe2-engine build --class Ranger --budget endgame` (add `--from-archive` for instant lookup)
+- Best build for a single **Ascendancy** or single **Skill**:
+  `.\.venv\Scripts\poe2-engine build --ascendancy "Martial Artist" --budget endgame`
+  `.\.venv\Scripts\poe2-engine build --skill "Lightning Arrow" --budget endgame`
+- Inspect live PoB2-parsed Producer -> Consumer combos & ascendancy-granted skills:
+  `.\.venv\Scripts\poe2-engine combos --top 35 --ascendancy-skills`
+- MCP equivalents: `poe2_find_build_for(class_name=..., ascendancy=..., skill=..., one_button=..., from_archive=...)` and `poe2_list_combos(...)`.
 
 ### 2. Querying Top Builds Across Budgets & Goals
 - Unrestricted top builds (deduplicates only exact `(Ascendancy, Skill)` pairs):

@@ -36,6 +36,7 @@ from poe2_engine.optimizer import (
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, score_evaluation
+from poe2_engine.synergy import get_synergy_graph
 from poe2_engine.tree_optimizer import auto_attribute_choices, optimize_passive_tree
 from poe2_engine.uniques import _replace_slot_item, format_unique_for_pob
 
@@ -209,6 +210,7 @@ def solve_leveling_progression(
     respec_penalty: float = 0.35,
     endgame_entry: Any | None = None,
     budget_name: str = "endgame",
+    one_button: bool = False,
     progress_cb: Any = None,
 ) -> list[CheckpointResult]:
     """Solve Act 1 -> Endgame checkpoints with gem unlock tiers, gold respec minimization, and optional endgame anchor.
@@ -270,14 +272,20 @@ def solve_leveling_progression(
                     *endgame_entry.weapon_set2_nodes,
                     *endgame_entry.ascendancy_nodes,
                 ]))
+                is_1b = bool(one_button or getattr(endgame_entry, "one_button", False))
+                combo_pair = get_synergy_graph(game_data).resolve_combo_partner(target_gem, one_button=is_1b)
                 u_groups = _pick_utility_skill_groups(
-                    game_data, target_gem, gem_level=eg_tier.gem_level, gem_quality=eg_tier.gem_quality
+                    game_data, target_gem, gem_level=eg_tier.gem_level, gem_quality=eg_tier.gem_quality,
+                    one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
                 )
                 main_count = _compute_main_skill_count(
                     target_gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
-                    tree_version=game_data.tree_version,
+                    tree_version=game_data.tree_version, one_button=is_1b,
                 )
-                earned_cfg = infer_earned_config(HONEST_BOSS_CONFIG, target_gem, sp_gems, u_groups, main_count=main_count)
+                earned_cfg = infer_earned_config(
+                    HONEST_BOSS_CONFIG, target_gem, sp_gems, u_groups,
+                    main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+                )
                 spec = _build_spec_dict(
                     cls, asc, eg_tier.character_level, target_gem, sup_gems, sp_gems, gear,
                     all_nodes, dict(endgame_entry.attribute_choices),

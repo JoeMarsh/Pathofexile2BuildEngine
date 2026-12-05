@@ -25,6 +25,7 @@ from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import load_xml_or_code
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
 from poe2_engine.sim import simulate_build_suite
+from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
     MAPElitesArchive,
     archive_path_for_budget,
@@ -287,6 +288,12 @@ def guide(
         "--install-poe2",
         help="Copy all 6 annotated .build loadouts directly into Documents\\My Games\\Path of Exile 2\\BuildPlanner\\.",
     ),
+    one_button: bool = typer.Option(
+        False,
+        "--one-button",
+        "--lazy",
+        help="Generate a 1-button / lazy-build guide (anchors to the 1-button archive if available and strips manual debuff buttons).",
+    ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
     """Generate an Act 1 -> Endgame PoE2 in-game importable .build leveling pack + unified multi-stage PoB2 code."""
@@ -295,7 +302,9 @@ def guide(
 
     # Resolve target endgame elite from the trained archive (if available)
     endgame_entry = None
-    arch_path = archive_path_for_budget(budget)
+    arch_path = archive_path_for_budget(budget, one_button=one_button)
+    if not arch_path.exists() and one_button:
+        arch_path = archive_path_for_budget(budget, one_button=False)
     if arch_path.exists():
         arch = MAPElitesArchive(path=arch_path)
         pool = list(arch.archetypes.values())
@@ -358,6 +367,7 @@ def guide(
             respec_penalty=respec_penalty,
             endgame_entry=endgame_entry,
             budget_name=budget,
+            one_button=one_button,
             progress_cb=_cb,
         )
 
@@ -503,6 +513,12 @@ def train(
         "--strict-single-hit",
         help="Disable patch 0.5 multi-hit overlap multipliers (auto-disabled automatically on PoE2 1.0+ trees).",
     ),
+    one_button: bool = typer.Option(
+        False,
+        "--one-button",
+        "--lazy",
+        help="One-Button / Lazy Build mode: searches only standalone 1-button, passive minion, totem, and auto-trigger builds with zero manual Curse/Mark/Combo buttons (uses passive Blasphemy aura when Spirit fits; saves to separate *_one_button.json archive).",
+    ),
     reset: bool = typer.Option(False, help="Reset the target MAP-Elites archive(s) before training."),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -546,11 +562,12 @@ def train(
                 enable_weapon_sets=not no_weapon_sets,
                 enable_crossover=crossover,
                 strict_single_hit=strict_single_hit,
+                one_button=one_button,
                 progress_cb=_cb,
             )
 
         eps_sec = summary.episodes_run / max(0.1, summary.elapsed_seconds)
-        scope_lbl = "all-skills" if all_skills else "curated"
+        scope_lbl = ("1-button/" if one_button else "") + ("all-skills" if all_skills else "curated")
         table = Table(
             title=f"MAP-Elites Top {len(summary.top_elites)} ({mode}/{scope_lbl}, {eff_budget}, {summary.workers_used} workers, "
             f"{summary.elapsed_seconds:.1f}s @ {eps_sec:.2f} ep/s) — "
@@ -610,6 +627,12 @@ def best(
         "--unique-skills",
         help="Show only the #1 best ascendancy per distinct Main Skill (tier-list overview mode).",
     ),
+    one_button: bool = typer.Option(
+        False,
+        "--one-button",
+        "--lazy",
+        help="One-Button / Lazy Build view: queries dedicated 1-button archives if trained, or filters standard archives to true 1-button-viable skills.",
+    ),
     export: bool = typer.Option(False, "--export", help="Also export PoB2 XML, Share Codes & .build JSON for each matched tier."),
     league: str = typer.Option("Standard", help="League for cached economy pricing when exporting."),
 ) -> None:
@@ -635,16 +658,19 @@ def best(
         skill_filter=skill,
         diverse=True,
         unique_skills=unique_skills,
+        one_button=one_button,
     )
     if not matches:
+        hint_flag = " --one-button" if one_button else ""
         console.print(
             f"[yellow]No trained archive entries found matching budgets={','.join(b_list)} (match={match}). "
-            f"Run `poe2-engine train --budget {','.join(b_list)}` first.[/yellow]"
+            f"Run `poe2-engine train --budget {','.join(b_list)}{hint_flag}` first.[/yellow]"
         )
         raise typer.Exit(code=0)
 
+    mode_lbl = " [1-Button / Lazy]" if one_button else ""
     table = Table(
-        title=f"Best PoE2 Builds — Budgets: {', '.join(b_list)} ({match}) | Goals: {', '.join(g_list)}"
+        title=f"Best PoE2 Builds{mode_lbl} — Budgets: {', '.join(b_list)} ({match}) | Goals: {', '.join(g_list)}"
     )
     table.add_column("#", justify="right")
     table.add_column("Ascendancy", style="bold cyan")
@@ -679,6 +705,262 @@ def best(
         export_pob=export,
     )
     console.print(f"\n[bold green]Saved multi-category report{' + PoB2 exports' if export else ''} to:[/bold green] [cyan]{out_dir}[/cyan]")
+
+
+@app.command()
+def combos(
+    skill: Optional[str] = typer.Option(None, "--skill", help="Optional substring filter on main skill name."),
+    top: int = typer.Option(35, help="Maximum number of Producer -> Consumer combos to display."),
+    ascendancy_skills: bool = typer.Option(
+        False,
+        "--ascendancy-skills",
+        help="Also list all ascendancy-granted offensive/minion main skills parsed from PoB2's tree.",
+    ),
+) -> None:
+    """Inspect the live PoB2-parsed Producer -> Consumer 2-skill combo graph (patch-agnostic, works on Day 0 of 1.0)."""
+    gd = load_game_data()
+    sg = get_synergy_graph(gd)
+    pairs = sg.list_combos(skill_filter=skill, limit=max(1, top))
+    table = Table(title=f"PoE2 Producer -> Consumer Synergy Graph (tree {gd.tree_version}, {len(pairs)} pairs)")
+    table.add_column("Main Skill", style="bold cyan")
+    table.add_column("Partner Skill", style="bold green")
+    table.add_column("Mechanic", style="magenta")
+    table.add_column("Role")
+    table.add_column("Co-DPS", justify="center")
+    table.add_column("Rot Mult", justify="right")
+    table.add_column("Earned PoB2 Config", style="dim")
+
+    for p in pairs:
+        table.add_row(
+            p.main_skill,
+            p.partner_skill,
+            p.mechanic,
+            p.role,
+            "Yes" if p.include_partner_in_full_dps else "Enabler",
+            f"{p.rotation_dps_mult:.2f}x",
+            ", ".join(f"{k}={v}" for k, v in p.earned_config.items()) or "-",
+        )
+    console.print(table)
+
+    if ascendancy_skills:
+        granted = extract_ascendancy_granted_skills(gd)
+        gtab = Table(title=f"Ascendancy-Granted Main Skills ({len(granted)})")
+        gtab.add_column("Ascendancy", style="bold cyan")
+        gtab.add_column("Granted Skill", style="bold")
+        gtab.add_column("Node ID", justify="right", style="dim")
+        for (aname, sname), nid in sorted(granted.items()):
+            gtab.add_row(aname, sname, str(nid))
+        console.print(gtab)
+
+
+@app.command()
+def build(
+    class_name: Optional[str] = typer.Option(
+        None,
+        "--class",
+        "-c",
+        help="Find the best build(s) & Ascendancy for a single base Class (e.g. 'Ranger', 'Witch', 'Monk', 'Sorceress', 'Mercenary', 'Warrior', 'Huntress', 'Druid').",
+    ),
+    ascendancy: Optional[str] = typer.Option(
+        None,
+        "--ascendancy",
+        "-a",
+        help="Find the best build(s) for a specific Ascendancy (e.g. 'Deadeye', 'Martial Artist', 'Disciple of Varashta').",
+    ),
+    skill: Optional[str] = typer.Option(
+        None,
+        "--skill",
+        "-s",
+        help="Find the best build(s) & Ascendancy for a specific Skill (e.g. 'Lightning Arrow', 'Ice Shot', 'Whirling Assault').",
+    ),
+    budget: str = typer.Option(
+        "endgame",
+        help="Target budget tier: ssf, super_budget, league_start, mid_game, endgame.",
+    ),
+    one_button: bool = typer.Option(
+        False,
+        "--one-button",
+        "--lazy",
+        help="One-Button / Lazy Build mode (standalone 1-button skills + passive Blasphemy aura, zero manual debuff buttons).",
+    ),
+    from_archive: bool = typer.Option(
+        False,
+        "--from-archive",
+        help="Instant (<50ms) lookup from existing trained archive instead of running a focused PoB2 discovery sweep.",
+    ),
+    episodes: Optional[int] = typer.Option(
+        None,
+        help="Focused episodes to run (smart defaults: 100 for a Class, 80 for an Ascendancy, 46 for a Skill across all 23 ascendancies, 24 for Class+Skill, 12 for Ascendancy+Skill).",
+    ),
+    iterations: int = typer.Option(32, help="Passive tree SA steps per episode."),
+    top: int = typer.Option(5, help="Number of top matching builds to return & export."),
+    workers: int = typer.Option(
+        min(16, max(1, (os.cpu_count() or 4) // 2)),
+        help="Parallel PoB2 LuaJIT worker processes.",
+    ),
+    guide: bool = typer.Option(
+        False,
+        "--guide",
+        help="Also generate an Act 1 -> Endgame importable .build leveling guide for the #1 winner.",
+    ),
+    install_poe2: bool = typer.Option(
+        False,
+        "--install-poe2",
+        help="When --guide is set, copy all 6 .build files directly into PoE2's BuildPlanner folder.",
+    ),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Find the best build for a single Class, single Ascendancy, OR single Skill (or any combination)."""
+    if not class_name and not ascendancy and not skill:
+        console.print("[red]Specify at least one of --class, --ascendancy, or --skill (e.g. `poe2-engine build --class Ranger`, `--ascendancy Deadeye`, or `--skill \"Lightning Arrow\"`).[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        eff_budget = resolve_budget_list(budget)[0]
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    target_desc = " / ".join(x for x in (class_name, ascendancy, skill) if x)
+    mode_lbl = " [1-Button]" if one_button else ""
+
+    if from_archive:
+        matches = query_multi_category_elites(
+            budgets=[eff_budget],
+            goals=["all_rounder"],
+            top_n=top,
+            match_mode="any",
+            class_filter=class_name,
+            ascendancy_filter=ascendancy,
+            skill_filter=skill,
+            diverse=True,
+            unique_skills=False,
+            one_button=one_button,
+        )
+        if not matches:
+            console.print(
+                f"[yellow]No archived '{eff_budget}' builds found for {target_desc}{mode_lbl}. "
+                f"Re-run without --from-archive to run a focused PoB2 discovery sweep.[/yellow]"
+            )
+            raise typer.Exit(code=0)
+
+        table = Table(title=f"Best Archived Builds for {target_desc}{mode_lbl} ({eff_budget})")
+        table.add_column("#", justify="right")
+        table.add_column("Ascendancy", style="bold cyan")
+        table.add_column("Main Skill", style="bold")
+        table.add_column("PoB DPS", justify="right", style="green")
+        table.add_column("Boss Kill / TTK", justify="right")
+        table.add_column("T15 Maps/hr", justify="right")
+        table.add_column("Fitness", justify="right", style="bold yellow")
+        for m in matches:
+            e = m.primary_entry
+            table.add_row(
+                str(m.rank),
+                f"{e.class_name}/{e.ascendancy_name}",
+                e.main_skill,
+                f"{e.effective_dps:,.0f}",
+                f"{e.pinnacle_kill_rate * 100:.0f}% / {e.pinnacle_ttk:.1f}s",
+                f"{e.maps_per_hour:.1f}",
+                f"{e.fitness:.1f}",
+            )
+        console.print(table)
+        winner_entry = matches[0].primary_entry
+    else:
+        gd = load_game_data()
+        econ = load_economy_snapshot(league=league, allow_network=False)
+        if episodes is not None:
+            eff_eps = episodes
+        elif ascendancy and skill:
+            eff_eps = 12
+        elif class_name and skill:
+            eff_eps = 24
+        elif skill:
+            eff_eps = 46
+        elif ascendancy:
+            eff_eps = 80
+        else:
+            eff_eps = 100
+
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+            tid = prog.add_task(f"Searching best {target_desc}{mode_lbl} ({eff_budget}) across {workers} workers...")
+
+            def _cb(cur: int, total: int, label: str) -> None:
+                prog.update(tid, description=f"[cyan][{target_desc}] Ep [{cur}/{total}][/cyan] {label}")
+
+            summary = train_on_simulator(
+                game_data=gd,
+                economy=econ,
+                episodes=eff_eps,
+                budget_name=eff_budget,
+                top_n=top,
+                tree_iterations=iterations,
+                mode="seeded",
+                class_filter=class_name,
+                ascendancy_filter=ascendancy,
+                skill_filter=skill,
+                all_skills=True,
+                workers=workers,
+                enable_uniques=eff_budget != "ssf",
+                enable_weapon_sets=True,
+                enable_crossover=True,
+                one_button=one_button,
+                progress_cb=_cb,
+            )
+
+        table = Table(
+            title=f"Best Builds for {target_desc}{mode_lbl} ({eff_budget}, {summary.episodes_run} eps in {summary.elapsed_seconds:.1f}s)"
+        )
+        table.add_column("Niche", style="magenta")
+        table.add_column("Ascendancy", style="bold cyan")
+        table.add_column("Main Skill", style="bold")
+        table.add_column("PoB DPS", justify="right", style="green")
+        table.add_column("Boss Kill / TTK", justify="right")
+        table.add_column("Mana / Deflect", justify="right")
+        table.add_column("T15 Maps/hr", justify="right")
+        table.add_column("Fitness", justify="right", style="bold yellow")
+        for niche, e in summary.top_elites:
+            table.add_row(
+                niche,
+                e.ascendancy_name,
+                e.main_skill,
+                f"{e.effective_dps:,.0f}",
+                f"{e.pinnacle_kill_rate * 100:.0f}% / {e.pinnacle_ttk:.1f}s",
+                f"{e.mana_uptime * 100:.0f}% / {e.deflect_chance:.0f}%",
+                f"{e.maps_per_hour:.1f}",
+                f"{e.fitness:.1f}",
+            )
+        console.print(table)
+        if summary.export_dir:
+            console.print(f"[bold green]Exported PoB2 XML, share codes & .build files to:[/bold green] [cyan]{summary.export_dir}[/cyan]")
+        winner_entry = summary.top_elites[0][1] if summary.top_elites else None
+
+    if guide and winner_entry is not None:
+        gd = load_game_data()
+        econ = load_economy_snapshot(league=league, allow_network=False)
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+            tid = prog.add_task(f"Generating Act 1 -> Endgame guide for {winner_entry.ascendancy_name} {winner_entry.main_skill}...")
+            cps = solve_leveling_progression(
+                game_data=gd,
+                economy=econ,
+                class_name=winner_entry.class_name,
+                ascendancy_name=winner_entry.ascendancy_name,
+                target_skill_name=winner_entry.main_skill,
+                tree_iterations=8,
+                endgame_entry=winner_entry,
+                budget_name=eff_budget,
+                one_button=one_button,
+                progress_cb=lambda c, t, l: prog.update(tid, description=f"[cyan]Guide [{c}/{t}][/cyan] {l}"),
+            )
+        g_dir = save_leveling_report(
+            winner_entry.class_name,
+            winner_entry.ascendancy_name,
+            winner_entry.main_skill,
+            cps,
+            out_dir=OUTPUT_DIR,
+            tree_version=gd.tree_version,
+            install_to_poe2=install_poe2,
+        )
+        console.print(f"[bold green]Saved leveling guide + .build pack to:[/bold green] [cyan]{g_dir}[/cyan]")
 
 
 @app.command()

@@ -2,7 +2,8 @@
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
-- **Day-0 Patch / 1.0 Meta Discovery**: Pulls *every* real skill, support, class, ascendancy, passive node, keystone, base, and unique straight from PoB2 (`poe2-engine update`), then searches **all `(Ascendancy, Skill)` combinations** in parallel across CPU cores using Factorized Skill × Ascendancy UCB1, 48-hop cross-tree Simulated Annealing, Connected Tree Crossover, and searchable defense profiles (`es_hybrid`, `life_evasion`, `life_armour`).
+- **Day-0 Patch / 1.0 Meta Discovery + v2 Producer → Consumer Synergy Graph**: Pulls *every* real skill, ascendancy-granted skill (e.g. Djinn minions, Pathfinder Concoctions, Manifest Weapon), support, class, ascendancy, passive node, keystone, base, and unique straight from PoB2 (`poe2-engine update`). Auto-parses a **Producer → Consumer 2-skill combo graph** (Lightning Rod, Tempest Bell, Elemental Infusions, Drenched Plants, Whirlwinds, Corpses, Charges) with honest cast-time splits, pairs Pass-1 by PoB2 affinity, and searches **all `(Ascendancy, Skill)` combinations** across CPU cores via Factorized UCB1, 48-hop cross-tree SA, Connected Tree Crossover, and searchable defense profiles (`es_hybrid`, `life_evasion`, `life_armour`).
+- **One-Button / Lazy Build Mode (`--one-button` / `--lazy`) & Focused Class/Ascendancy/Skill Finder (`poe2-engine build`)**: Find the best build for any single **Class** (to decide which ascendancy to pick), single **Ascendancy**, or single **Skill**, or toggle `--one-button` for true lazy builds (standalone 1-button skills + passive `Blasphemy` curse aura, zero manual debuff buttons, saved to separate `*_one_button.json` archives).
 - **Zero Fake PoB Padding**: Evaluates against honest Lv 82 Pinnacle Bosses with strictly earned combat conditions (`infer_earned_config`), live PoB2 Curses/Marks/Exposure/Spirit buffs/Runes/Catalysts/Anoints/Jewels, Dual Weapon-Set Passive Splits, and a tick-by-tick Pinnacle Boss + Juiced T15 Waystone Map combat simulator.
 - **In-Game Importable Leveling Guides**: Generates Act 1 → Endgame leveling roadmaps with automatic early-skill pivots, Uncut Gem unlock checks, gold-respec minimization, support-gem continuity, a **6-stage annotated PoE2 BuildPlanner `.build` loadout pack** (`--install-poe2`), and a **single unified multi-stage PoB2 share code**.
 - **Built-in MCP Server (`poe2-engine-mcp`)**: Connect directly to **Claude Desktop, Cursor, Antigravity, Windsurf, or Claude Code** via stdio MCP.
@@ -68,12 +69,14 @@ Run `poe2-engine mcp-config` to print the exact path for your virtual environmen
 |---|---|---|
 | `poe2_engine_status` | `< 50 ms` | Shows PoB2 tree version, extracted counts, and all trained tier archives |
 | `poe2_update_pob2` | `~5-15 s` | Pulls the latest `PathOfBuilding-PoE2` patch (e.g. PoE2 1.0) and re-extracts game data |
-| `poe2_best_builds` | `< 50 ms` | Queries trained archives by budget (`ssf`, `super_budget`, `league_start`, `mid_game`, `endgame`, `all`), goal (`bossing`, `mapping`, `tank`, `value`, `dps`, `all_rounder`), `unique_skills=True/False`, or class/ascendancy/skill |
+| `poe2_best_builds` | `< 50 ms` | Queries trained archives by budget (`ssf`, `super_budget`, `league_start`, `mid_game`, `endgame`, `all`), goal (`bossing`, `mapping`, `tank`, `value`, `dps`, `all_rounder`), `unique_skills=True/False`, `one_button=True/False`, or class/ascendancy/skill |
+| `poe2_find_build_for` | `< 50 ms` / Async | Finds the best build(s) for a single **Class** (compare ascendancies), single **Ascendancy**, or single **Skill** (instant archive lookup or focused affinity-ranked sweep, with `one_button` option) |
+| `poe2_list_combos` | `< 50 ms` | Inspects the live PoB2-parsed **Producer → Consumer 2-skill combo graph** & ascendancy-granted main skills |
 | `poe2_evaluate_pob` | `~2 s` | Evaluates any PoB2 share code / XML in live Headless PoB2 |
 | `poe2_simulate_pob` | `~3 s` | Runs Pinnacle Boss + Juiced T15 Waystone Map Monte Carlo sim on any PoB2 code |
 | `poe2_audit_pob` | `~3 s` | Diffs a streamer / `poe.ninja` PoB2 code against honest settings and flags fake config padding |
-| `poe2_generate_guide` | `~30 s` | Builds an Act 1 → Endgame leveling guide, 6-stage PoE2 `.build` pack (optional `install_poe2=True`), and unified multi-stage PoB2 share code |
-| `poe2_start_discovery` | Instant | Launches a background Day-0 unrestricted `--all-skills` MAP-Elites training sweep (returns `job_id`, never hits MCP timeouts) |
+| `poe2_generate_guide` | `~30 s` | Builds an Act 1 → Endgame leveling guide (`one_button=True/False`), 6-stage PoE2 `.build` pack (optional `install_poe2=True`), and unified multi-stage PoB2 share code |
+| `poe2_start_discovery` | Instant | Launches a background Day-0 unrestricted `--all-skills` MAP-Elites training sweep (`one_button=True/False`, returns `job_id`, never hits MCP timeouts) |
 | `poe2_discovery_status` | `< 50 ms` | Monitors live progress, log tail, and top discovered builds of background discovery jobs |
 
 > All LuaJIT/PoB2 calls inside `poe2-engine-mcp` run in isolated child subprocesses so C-level Lua output never corrupts the MCP stdio JSON-RPC stream.
@@ -101,6 +104,14 @@ When a brand-new patch or **PoE2 1.0** drops and Path of Building 2 updates:
 
 # 5. Generate an Act 1 -> Endgame guide for the #1 discovered build and install into PoE2 in-game BuildPlanner!
 .\.venv\Scripts\poe2-engine guide --budget endgame --rank 1 --install-poe2
+
+# 6. Focused Class / Ascendancy / Skill finder, One-Button Lazy mode, & Producer -> Consumer combos:
+.\.venv\Scripts\poe2-engine combos --top 35 --ascendancy-skills
+.\.venv\Scripts\poe2-engine build --class Ranger --budget endgame                 # compare Ranger ascendancies
+.\.venv\Scripts\poe2-engine build --ascendancy "Martial Artist" --budget endgame  # best build for one ascendancy
+.\.venv\Scripts\poe2-engine build --skill "Lightning Arrow" --budget endgame      # best ascendancy for one skill
+.\.venv\Scripts\poe2-engine best --budgets endgame --goals all_rounder --one-button --unique-skills --top 10
+.\.venv\Scripts\poe2-engine train --budget endgame --one-button --episodes 250 --workers 16
 ```
 
 ### Recommended Training Presets (Per Tier)

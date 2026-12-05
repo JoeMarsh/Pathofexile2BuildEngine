@@ -29,7 +29,9 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, OUTPUT_DIR
+from poe2_engine.data_extractor import load_game_data
 from poe2_engine.setup_helper import get_engine_status
+from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
     MAPElitesArchive,
     archive_path_for_budget,
@@ -187,9 +189,12 @@ def _handle_worker_op(op: str, payload: dict[str, Any]) -> dict[str, Any]:
         class_name = payload.get("class_name")
         iterations = int(payload.get("iterations", 8))
         install_poe2 = bool(payload.get("install_poe2", False))
+        one_button = bool(payload.get("one_button", False))
 
         endgame_entry = None
-        arch_path = archive_path_for_budget(budget)
+        arch_path = archive_path_for_budget(budget, one_button=one_button)
+        if not arch_path.exists() and one_button:
+            arch_path = archive_path_for_budget(budget, one_button=False)
         if arch_path.exists():
             arch = MAPElitesArchive(path=arch_path)
             pool = list(arch.archetypes.values())
@@ -232,6 +237,7 @@ def _handle_worker_op(op: str, payload: dict[str, Any]) -> dict[str, Any]:
             tree_iterations=iterations,
             endgame_entry=endgame_entry,
             budget_name=budget,
+            one_button=one_button,
         )
         out_dir = save_leveling_report(
             eff_class,
@@ -325,6 +331,10 @@ def poe2_best_builds(
         bool,
         Field(description="False (default) allows the same skill on different ascendancies and multiple skills on the same ascendancy (deduplicating only exact Ascendancy+Skill pairs). True returns a 1-build-per-skill tier-list overview."),
     ] = False,
+    one_button: Annotated[
+        bool,
+        Field(description="True returns One-Button / Lazy Builds (queries dedicated *_one_button.json archives if trained, otherwise filters standard archives to true 1-button-viable skills)."),
+    ] = False,
     class_name: Annotated[str | None, Field(description="Optional class filter (e.g. 'Ranger', 'Witch', 'Mercenary', 'Monk', 'Sorceress', 'Warrior', 'Huntress', 'Druid').")] = None,
     ascendancy: Annotated[str | None, Field(description="Optional ascendancy filter (e.g. 'Gemling Legionnaire', 'Infernalist', 'Deadeye', 'Chronomancer').")] = None,
     skill: Annotated[str | None, Field(description="Optional main skill filter (e.g. 'Twister', 'Hexblast', 'Detonate Dead', 'Lightning Warp').")] = None,
@@ -350,6 +360,7 @@ def poe2_best_builds(
         skill_filter=skill,
         diverse=True,
         unique_skills=bool(unique_skills),
+        one_button=bool(one_button),
         cache_dir=CACHE_DIR,
     )
     rows: list[dict[str, Any]] = []
@@ -443,6 +454,10 @@ def poe2_generate_guide(
         bool,
         Field(description="If True, copies all 6 annotated .build loadouts directly into Documents/My Games/Path of Exile 2/BuildPlanner/ so the user can load them in-game."),
     ] = False,
+    one_button: Annotated[
+        bool,
+        Field(description="If True, generates a 1-button / lazy-build guide (anchors to the 1-button archive if present and strips manual Curse/Mark/Combo buttons)."),
+    ] = False,
 ) -> dict[str, Any]:
     """Generate a complete Act 1 -> Endgame importable PoE2 leveling guide (~25-45s).
 
@@ -463,6 +478,7 @@ def poe2_generate_guide(
             "skill": skill,
             "iterations": max(2, min(30, int(iterations))),
             "install_poe2": bool(install_poe2),
+            "one_button": bool(one_button),
         },
         timeout_s=240,
     )
@@ -476,6 +492,7 @@ def poe2_start_discovery(
     all_skills: Annotated[bool, Field(description="True (default) searches ALL viable player skills across ALL ascendancies (Day-0 meta finder); False uses the smaller curated seed list.")] = True,
     mode: Annotated[str, Field(description="'seeded' (recommended: live PoB2-optimized supports on episode 1, zero skill bias) or 'from_zero' (random supports + random-walk tree on episode 1).")] = "seeded",
     strict_single_hit: Annotated[bool, Field(description="Disable patch 0.5 multi-hit overlaps (auto-disabled automatically on PoE2 1.0+ trees anyway).")] = False,
+    one_button: Annotated[bool, Field(description="True runs One-Button / Lazy Build discovery (standalone 1-button, passive minion, totem, and auto-trigger builds only; passive Blasphemy aura instead of manual curses; saves to separate *_one_button.json archive).")] = False,
     reset: Annotated[bool, Field(description="True wipes the target tier archive before starting (use after a new PoE2 patch); False continues deepening the existing archive.")] = False,
     class_name: Annotated[str | None, Field(description="Optional class filter to focus search on one class.")] = None,
     ascendancy: Annotated[str | None, Field(description="Optional ascendancy filter.")] = None,
@@ -514,6 +531,8 @@ def poe2_start_discovery(
     ]
     if strict_single_hit:
         cmd.append("--strict-single-hit")
+    if one_button:
+        cmd.append("--one-button")
     if reset:
         cmd.append("--reset")
     if class_name:
@@ -537,6 +556,7 @@ def poe2_start_discovery(
         "all_skills": all_skills,
         "mode": mode,
         "strict_single_hit": strict_single_hit,
+        "one_button": one_button,
         "reset": reset,
         "started_at": time.time(),
         "log_path": str(log_path),
@@ -583,7 +603,7 @@ def poe2_discovery_status(
         first_budget = str(meta.get("budget", "endgame")).split(",")[0].strip()
         arch_snap: dict[str, Any] = {}
         if first_budget in BUDGET_TIERS:
-            ap = archive_path_for_budget(first_budget, CACHE_DIR)
+            ap = archive_path_for_budget(first_budget, CACHE_DIR, one_button=bool(meta.get("one_button", False)))
             if ap.exists():
                 arch = MAPElitesArchive(path=ap)
                 arch_snap = {
@@ -615,6 +635,104 @@ def poe2_discovery_status(
 
     jids = [p.stem for p in sorted(MCP_JOBS_DIR.glob("*.json"), reverse=True)[:10]]
     return {"ok": True, "jobs": [_inspect_one(j) for j in jids]}
+
+
+def poe2_list_combos(
+    skill_filter: Annotated[str | None, Field(description="Optional substring filter on main skill name (e.g. 'Lightning', 'Entangle', 'Arc').")] = None,
+    limit: Annotated[int, Field(description="Maximum number of Producer -> Consumer pairs to return (1-100).")] = 35,
+    include_ascendancy_skills: Annotated[bool, Field(description="If True, also returns all ascendancy-granted main skills parsed from PoB2's passive tree (e.g. Disciple of Varashta Djinns, Pathfinder Concoctions).")] = True,
+) -> dict[str, Any]:
+    """Inspect the live PoB2-parsed Producer -> Consumer 2-skill combo graph and ascendancy-granted main skills (<50ms).
+
+    Useful on Day 0 of a new PoE2 patch (e.g. PoE2 1.0) to immediately see which new skills produce vs consume
+    Infusions, Whirlwinds, Corpses, Lightning Rods, Drenched Plants, Charges, Armour Break, and Tempest Bells.
+    """
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    sg = get_synergy_graph(gd)
+    pairs = sg.list_combos(skill_filter=skill_filter, limit=max(1, min(100, int(limit))))
+    out: dict[str, Any] = {
+        "ok": True,
+        "tree_version": gd.tree_version,
+        "combo_count": len(pairs),
+        "combos": [
+            {
+                "main_skill": p.main_skill,
+                "partner_skill": p.partner_skill,
+                "mechanic": p.mechanic,
+                "role": p.role,
+                "include_partner_in_full_dps": p.include_partner_in_full_dps,
+                "rotation_dps_mult": p.rotation_dps_mult,
+                "earned_config": dict(p.earned_config),
+            }
+            for p in pairs
+        ],
+    }
+    if include_ascendancy_skills:
+        granted = extract_ascendancy_granted_skills(gd)
+        out["ascendancy_granted_skills"] = [
+            {"ascendancy": aname, "skill": sname, "node_id": nid}
+            for (aname, sname), nid in sorted(granted.items())
+        ]
+    return out
+
+
+def poe2_find_build_for(
+    class_name: Annotated[str | None, Field(description="Target single base Class (e.g. 'Ranger', 'Witch', 'Monk', 'Sorceress', 'Mercenary', 'Warrior', 'Huntress', 'Druid') — compares all ascendancies for that class to help choose which ascendancy to pick.")] = None,
+    ascendancy: Annotated[str | None, Field(description="Target single Ascendancy (e.g. 'Deadeye', 'Martial Artist', 'Disciple of Varashta').")] = None,
+    skill: Annotated[str | None, Field(description="Target single Main Skill (e.g. 'Lightning Arrow', 'Ice Shot', 'Whirling Assault').")] = None,
+    budget: Annotated[str, Field(description="Budget tier: 'ssf', 'super_budget', 'league_start', 'mid_game', 'endgame'.")] = "endgame",
+    one_button: Annotated[bool, Field(description="True for One-Button / Lazy Build mode (standalone 1-button skills + passive Blasphemy aura).")] = False,
+    from_archive: Annotated[bool, Field(description="True (default) instantly queries trained archive; False launches a focused background discovery sweep specifically for that class, ascendancy, or skill.")] = True,
+    top_n: Annotated[int, Field(description="Number of top matching builds to return (1-20).")] = 5,
+    episodes: Annotated[int, Field(description="Episodes when from_archive=False (0 = smart default: 100 for a class, 80 for an ascendancy, 46 for a skill across all 23 ascendancies, 24 for class+skill, 12 for ascendancy+skill).")] = 0,
+) -> dict[str, Any]:
+    """Find the best build(s) for a single Class, single Ascendancy, OR single Skill (or any combination).
+
+    Ideal for deciding which Ascendancy to pick for a Class (e.g. `class_name='Ranger'`) or which Ascendancy
+    maximizes a favorite Skill (e.g. `skill='Lightning Arrow'`). Use `from_archive=True` for an instant (<50ms)
+    lookup, or `from_archive=False` to launch a focused affinity-prioritized background sweep.
+    """
+    if not class_name and not ascendancy and not skill:
+        return {"ok": False, "error": "Provide at least one of 'class_name', 'ascendancy', or 'skill'."}
+
+    if from_archive:
+        res = poe2_best_builds(
+            budgets=budget,
+            goals="all_rounder",
+            top_n=max(1, min(20, int(top_n))),
+            match_mode="any",
+            unique_skills=False,
+            one_button=one_button,
+            class_name=class_name,
+            ascendancy=ascendancy,
+            skill=skill,
+        )
+        res["mode"] = "archive_lookup"
+        res["target"] = {"class_name": class_name, "ascendancy": ascendancy, "skill": skill, "one_button": one_button}
+        return res
+
+    if episodes > 0:
+        eff_eps = episodes
+    elif ascendancy and skill:
+        eff_eps = 12
+    elif class_name and skill:
+        eff_eps = 24
+    elif skill:
+        eff_eps = 46
+    elif ascendancy:
+        eff_eps = 80
+    else:
+        eff_eps = 100
+    return poe2_start_discovery(
+        budget=budget,
+        episodes=eff_eps,
+        iterations=32,
+        all_skills=True,
+        one_button=one_button,
+        class_name=class_name,
+        ascendancy=ascendancy,
+        skill=skill,
+    )
 
 
 def create_mcp_server() -> Any:
@@ -662,6 +780,8 @@ def create_mcp_server() -> Any:
     server.tool()(poe2_generate_guide)
     server.tool()(poe2_start_discovery)
     server.tool()(poe2_discovery_status)
+    server.tool()(poe2_list_combos)
+    server.tool()(poe2_find_build_for)
     return server
 
 

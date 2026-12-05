@@ -1,0 +1,616 @@
+"""Patch-agnostic PoE2 Producer -> Consumer synergy graph, Ascendancy affinity, and One-Button classifier.
+
+Parses mechanics directly from Path of Building 2's live extracted gem & passive tree data
+(`gems.json` and `tree.json`) so Day-0 PoE2 1.0 skills, ascendancies, and combos are
+automatically discovered without hardcoded patch-specific build lists.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
+
+
+# ---------------------------------------------------------------------------
+# 1. Ascendancy-Granted Main Skills (parsed live from tree.json)
+# ---------------------------------------------------------------------------
+
+_UTILITY_GRANTED_PHRASES = (
+    "teleport",
+    "ward",
+    "recover life",
+    "recover mana",
+    "recharge",
+    "freeze time",
+    "reset cooldown",
+    "meditate",
+    "encase yourself",
+    "sacrifice a corpse",
+    "curse",
+    "mark",
+    "stance",
+    "aura",
+    "transform into a demon",
+    "prevent",
+    "dash",
+    "blink",
+    "dodge",
+    "trigger socketed",
+)
+
+_UTILITY_GRANTED_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald", "travel", "movement"}
+
+
+def extract_ascendancy_granted_skills(game_data: GameData) -> dict[tuple[str, str], int]:
+    """Scan PoB2's passive tree for ascendancy notables that grant real offensive/minion skills.
+
+    Returns a mapping `(ascendancy_name, skill_name) -> granting_node_id`.
+    Automatically picks up Disciple of Varashta Djinn minions, Pathfinder Concoctions,
+    Smith of Kitava Manifest Weapon, Spirit Walker Vivid Stampede, Warbringer Ancestral
+    Spirits, and any brand-new ascendancy-granted main skills in PoE2 1.0+.
+    """
+    cache_attr = "_ascendancy_granted_skills_cache"
+    cached = getattr(game_data, cache_attr, None)
+    if cached is not None:
+        return cached
+
+    granted: dict[tuple[str, str], int] = {}
+    for nid, node in game_data.nodes.items():
+        asc_name = str(node.get("ascendancyName") or "").strip()
+        if not asc_name:
+            continue
+        for stat in node.get("stats", []) or []:
+            if "Grants Skill:" not in stat:
+                continue
+            skill_name = stat.split("Grants Skill:", 1)[1].strip()
+            gem = game_data.gems_by_name.get(skill_name)
+            if not gem or gem.is_support:
+                continue
+            if gem.gem_type not in ("Attack", "Spell", "Minion", "Totem"):
+                continue
+            tags = set(gem.tags)
+            if tags & _UTILITY_GRANTED_TAGS:
+                continue
+            desc_low = (gem.description or "").lower()
+            name_low = gem.name.lower()
+            # Filter out pure defensive/utility spells that happen to have gem_type == "Spell"
+            if any(p in desc_low for p in _UTILITY_GRANTED_PHRASES) and gem.gem_type != "Minion":
+                # Allow skills that still explicitly deal damage (e.g., Blink-like attack or concoction)
+                if "damage" not in desc_low and "attack" not in tags:
+                    continue
+            if any(k in name_low for k in ("ward", "rift", "freeze", "snap", "meditate", "jade", "agony", "vulnerability", "hollow ")):
+                continue
+            # Require either Minion, Attack, Totem, or explicit damaging Spell description
+            if gem.gem_type == "Spell" and "damage" not in desc_low and "explode" not in desc_low:
+                continue
+            granted[(asc_name, gem.name)] = int(nid)
+
+    setattr(game_data, cache_attr, granted)
+    return granted
+
+
+def ascendancy_granted_skills_for(game_data: GameData, asc_name: str) -> list[tuple[GemInfo, int]]:
+    """Return `(GemInfo, granting_node_id)` pairs granted exclusively by `asc_name`."""
+    granted = extract_ascendancy_granted_skills(game_data)
+    out: list[tuple[GemInfo, int]] = []
+    for (aname, sname), nid in granted.items():
+        if aname == asc_name and sname in game_data.gems_by_name:
+            out.append((game_data.gems_by_name[sname], nid))
+    return out
+
+
+def required_ascendancy_node_for_skill(game_data: GameData, asc_name: str, skill_name: str) -> int | None:
+    """Return the ascendancy node ID that grants `skill_name` for `asc_name`, or None if standard gem."""
+    granted = extract_ascendancy_granted_skills(game_data)
+    return granted.get((asc_name, skill_name))
+
+
+# ---------------------------------------------------------------------------
+# 2. Patch-Agnostic Skill <-> Ascendancy Affinity Scorer
+# ---------------------------------------------------------------------------
+
+def _ascendancy_text(game_data: GameData, asc_name: str) -> str:
+    cache_attr = "_ascendancy_text_cache"
+    cache = getattr(game_data, cache_attr, None)
+    if cache is None:
+        cache = {}
+        for node in game_data.nodes.values():
+            aname = str(node.get("ascendancyName") or "").strip()
+            if not aname:
+                continue
+            txt = " ".join(node.get("stats", []) or [])
+            name_txt = str(node.get("name") or "")
+            cache[aname] = (cache.get(aname, "") + " " + name_txt + " " + txt).lower()
+        setattr(game_data, cache_attr, cache)
+    return cache.get(asc_name, "")
+
+
+def compute_skill_ascendancy_affinity(
+    gem: GemInfo,
+    asc: AscendancyInfo,
+    cls: ClassInfo,
+    game_data: GameData,
+) -> float:
+    """Compute pure PoB2-data-driven synergy affinity between a skill and an ascendancy.
+
+    Used ONLY to pick a sensible natural-home Pass-1 probe for each skill so strong skills
+    (e.g., Whirling Assault, Ice Shot, Skeletal Arsonist, Entangle, Kelari) aren't buried by
+    a random incompatible Pass-1 pairing. Pass-2+ UCB1 still freely explores cross-class pairs!
+    """
+    granted = extract_ascendancy_granted_skills(game_data)
+    # Check if this gem is exclusively granted by a specific ascendancy
+    granting_ascs = {aname for (aname, sname) in granted if sname == gem.name}
+    if granting_ascs:
+        return 100.0 if asc.name in granting_ascs else -100.0
+
+    score = 0.0
+    tags = set(gem.tags)
+    desc_low = (gem.description or "").lower()
+    wtypes = {w.lower() for w in (gem.weapon_types or [])}
+    asc_txt = _ascendancy_text(game_data, asc.name)
+
+    # 1. Attribute / tree-region alignment from PoB2 class base stats
+    attr_weights = {"strength": cls.base_str, "dexterity": cls.base_dex, "intelligence": cls.base_int}
+    max_attr = max(attr_weights.values()) or 1
+    for attr_tag, val in attr_weights.items():
+        if attr_tag in tags:
+            score += 4.5 * (val / max_attr)
+
+    # 2. Direct tag & weapon keyword matches against PoB2's actual ascendancy notable text
+    keyword_checks: list[tuple[bool, tuple[str, ...], float]] = [
+        ("minion" in tags, ("minion", "djinn", "ally", "allies", "command", "spirit", "presence"), 7.0),
+        ("totem" in tags, ("totem", "ancestral"), 8.0),
+        ("projectile" in tags, ("projectile", "bow", "crossbow", "spear", "additional projectile", "tailwind", "mark"), 4.5),
+        ("bow" in wtypes or "bow" in tags, ("bow", "projectile", "quiver", "mark", "tailwind", "frenzy"), 6.0),
+        ("crossbow" in wtypes or "crossbow" in tags or "grenade" in tags, ("crossbow", "grenade", "reload", "bolt", "ammo", "projectile"), 6.0),
+        ("quarterstaff" in wtypes or "staff" in wtypes or "quarterstaff" in tags or "combo" in desc_low, ("combo", "quarterstaff", "hollow form", "unarmed", "strike", "power charge", "elemental expression"), 7.5),
+        ("spear" in wtypes or "spear" in tags, ("spear", "projectile", "frenzy", "bleed", "critical", "parry", "wind"), 5.5),
+        ("shapeshift" in tags or "talisman" in wtypes, ("shapeshift", "bear", "wolf", "wyvern", "rage", "primal", "apocalypse"), 7.5),
+        ("plant" in tags or "storm" in tags, ("plant", "storm", "totem", "elemental", "spell", "critical", "inevitable"), 6.5),
+        ("spell" in tags, ("spell", "cast speed", "mana", "energy shield", "critical", "elemental", "infusion", "life"), 4.0),
+        ("melee" in tags or "slam" in tags or "strike" in tags, ("melee", "slam", "strike", "aftershock", "armour", "rage", "heavy stun", "combo"), 5.0),
+        ("fire" in tags, ("fire", "ignite", "demon", "infernal", "elemental"), 3.5),
+        ("cold" in tags, ("cold", "freeze", "chill", "elemental"), 3.5),
+        ("lightning" in tags, ("lightning", "shock", "electrocute", "elemental"), 3.5),
+        ("chaos" in tags or "poison" in desc_low, ("chaos", "poison", "wither", "curse", "darkness", "flask"), 5.0),
+        ("bleed" in desc_low or "physical" in tags, ("bleed", "physical", "impale", "armour", "critical"), 3.0),
+        ("meta" in tags and "trigger" in tags, ("trigger", "critical", "energy", "cast speed", "mana", "elemental", "cooldown"), 6.0),
+    ]
+    for cond, kws, w in keyword_checks:
+        if cond:
+            hits = sum(1 for kw in kws if kw in asc_txt)
+            if hits > 0:
+                score += w * min(2.2, 0.7 + 0.45 * hits)
+
+    # 3. Avoid pairing 0-Spirit ascendancies (e.g. Embrace the Darkness) with Spirit-reserving main skills
+    if ("embrace the darkness" in asc_txt or "cannot have spirit" in asc_txt) and (
+        gem.spirit_cost > 0 or ("minion" in tags) or ("meta" in tags and "trigger" in tags)
+    ):
+        score -= 20.0
+
+    return round(score, 2)
+
+
+# ---------------------------------------------------------------------------
+# 3. Producer -> Consumer Synergy Graph (parsed live from gems.json)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SkillMechanics:
+    gem_name: str
+    produces: frozenset[str]
+    consumes: frozenset[str]
+    cast_time: float
+    is_co_dps_ground: bool = False  # True for persistent ground payoffs (Lightning Rod, Tempest Bell)
+
+
+@dataclass(frozen=True)
+class ComboPair:
+    main_skill: str
+    partner_skill: str
+    mechanic: str
+    role: str  # "producer" (partner enables main) or "co_dps_payoff" (partner placed & triggered by main)
+    include_partner_in_full_dps: bool
+    rotation_dps_mult: float  # Honest combined cast-time multiplier (<= 1.0)
+    earned_config: dict[str, Any] = field(default_factory=dict)
+    partner_supports: tuple[str, ...] = ()
+
+
+class ProducerConsumerGraph:
+    """Data-driven Producer -> Consumer synergy graph built directly from PoB2 gem metadata."""
+
+    def __init__(self, game_data: GameData) -> None:
+        self.game_data = game_data
+        self.mechanics: dict[str, SkillMechanics] = {}
+        self.producers_by_mech: dict[str, list[GemInfo]] = {}
+        self.consumers_by_mech: dict[str, list[GemInfo]] = {}
+        self._build()
+
+    @staticmethod
+    def _extract_mechanics(gem: GemInfo) -> SkillMechanics:
+        name_low = gem.name.lower()
+        desc_low = (gem.description or "").lower()
+        tags = set(gem.tags)
+        ct = max(0.35, float(gem.cast_time or 0.75))
+
+        produces: set[str] = set()
+        consumes: set[str] = set()
+        is_co_dps_ground = False
+
+        # Whirlwind
+        if "kicks up a whirlwind" in desc_low or "creates a whirlwind" in desc_low:
+            produces.add("whirlwind")
+        if "consumes the whirlwind" in desc_low or "touches a whirlwind" in desc_low:
+            consumes.add("whirlwind")
+
+        # Corpses
+        if name_low == "unearth" or "bone construct" in desc_low or ("create" in desc_low and "corpse" in desc_low):
+            produces.add("corpse")
+        if "consume a corpse" in desc_low or "cause a corpse to" in desc_low or "consumes corpses" in desc_low or "detonate a corpse" in desc_low:
+            consumes.add("corpse")
+
+        # Ball Lightning -> Lightning Warp
+        if name_low == "ball lightning":
+            produces.add("ball_lightning")
+        if "ball lightning" in desc_low and name_low != "ball lightning":
+            consumes.add("ball_lightning")
+
+        # Lightning Rod <-> Chaining Lightning Arrows / Spells
+        if name_low == "lightning rod" or ("remains in the ground" in desc_low and "chaining lightning" in desc_low):
+            produces.add("lightning_rod")
+            is_co_dps_ground = True
+        if ("lightning" in tags and ("chains" in desc_low or "chaining" in desc_low or "beam" in desc_low)) and name_low != "lightning rod":
+            consumes.add("lightning_rod")
+
+        # Elemental Infusions (Fire / Cold / Lightning)
+        if "fire infusion" in desc_low:
+            if any(w in desc_low for w in ("consume", "consumes")):
+                consumes.add("fire_infusion")
+            else:
+                produces.add("fire_infusion")
+        if "cold infusion" in desc_low:
+            if any(w in desc_low for w in ("consume", "consumes")):
+                consumes.add("cold_infusion")
+            else:
+                produces.add("cold_infusion")
+        if "lightning infusion" in desc_low:
+            if any(w in desc_low for w in ("consume", "consumes")):
+                consumes.add("lightning_infusion")
+            else:
+                produces.add("lightning_infusion")
+        if "all three types of elemental infusion" in desc_low or "elemental infusion" in desc_low:
+            if any(w in desc_low for w in ("consume", "consumes")):
+                consumes.update(("fire_infusion", "cold_infusion", "lightning_infusion"))
+            elif any(w in desc_low for w in ("leaves behind", "remnant", "create", "grant")):
+                produces.update(("fire_infusion", "cold_infusion", "lightning_infusion"))
+
+        # Drenched / Storm -> Plant skills (Druid/Oracle synergy)
+        if "drenched" in desc_low or ("storm" in tags and ("rain" in desc_low or "water" in desc_low)):
+            produces.add("drenched_plant")
+        if "plant" in tags or "overgrown" in desc_low:
+            consumes.add("drenched_plant")
+
+        # Combo / Tempest Bell
+        if "strike" in tags and "melee" in tags and "conditional" not in tags:
+            produces.add("combo_strike")
+        if name_low == "tempest bell" or ("build combo" in desc_low and "bell" in name_low):
+            consumes.add("combo_strike")
+            produces.add("tempest_bell")
+            is_co_dps_ground = True
+
+        # Shock / Freeze / Ignite producers & consumers
+        if "orb" in tags or name_low in ("orb of storms", "frost bomb", "solar orb", "flame wall", "thunderstorm"):
+            if "lightning" in tags:
+                produces.add("shock")
+                produces.add("lightning_infusion")
+            if "cold" in tags:
+                produces.add("freeze")
+                produces.add("cold_infusion")
+            if "fire" in tags:
+                produces.add("ignite")
+                produces.add("fire_infusion")
+        if "lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low):
+            produces.add("shock")
+        if "cold" in tags and ("freeze" in desc_low or "chill" in desc_low):
+            produces.add("freeze")
+        if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low):
+            produces.add("ignite")
+
+        if any(p in desc_low for p in ("consumes shock", "shocked enemies", "detonates shock", "extra damage to shocked")):
+            consumes.add("shock")
+        if any(p in desc_low for p in ("consumes freeze", "frozen enemies", "shatter", "chilled or frozen")):
+            consumes.add("freeze")
+        if any(p in desc_low for p in ("consumes ignite", "ignited enemies", "burning enemies")):
+            consumes.add("ignite")
+
+        # Armour Break
+        if "breaks" in desc_low and "armour" in desc_low:
+            produces.add("armour_break")
+        if "fully broken armour" in desc_low or ("consumes" in desc_low and "broken armour" in desc_low):
+            consumes.add("armour_break")
+
+        # Charges (Frenzy / Power)
+        if re.search(r"gain.*frenzy charge|grant.*frenzy charge", desc_low) or name_low in ("sniper's mark", "combat frenzy"):
+            produces.add("frenzy_charge")
+        if re.search(r"consume.*frenzy charge|expending.*frenzy charge", desc_low):
+            consumes.add("frenzy_charge")
+        if re.search(r"gain.*power charge|grant.*power charge", desc_low) or name_low in ("profane ritual", "siphoning strike", "killing palm", "lingering illusion"):
+            produces.add("power_charge")
+        if re.search(r"consume.*power charge|expending.*power charge", desc_low):
+            consumes.add("power_charge")
+
+        # Flammable Poisonous Gas -> Detonator
+        if "flammable" in desc_low or "poisonous gas" in desc_low:
+            produces.add("poison_gas")
+        if "detonator" in tags and ("fire" in tags or "ignite" in desc_low):
+            consumes.add("poison_gas")
+
+        # Curse Expiry Window (Hexblast)
+        if "curse" in tags and "mark" not in tags:
+            produces.add("curse")
+        if "half of the duration has expired" in desc_low or ("detonates" in desc_low and "curse" in desc_low):
+            consumes.add("curse")
+
+        return SkillMechanics(
+            gem_name=gem.name,
+            produces=frozenset(produces),
+            consumes=frozenset(consumes),
+            cast_time=ct,
+            is_co_dps_ground=is_co_dps_ground,
+        )
+
+    def _build(self) -> None:
+        for gem in self.game_data.active_gems:
+            if gem.is_support:
+                continue
+            sm = self._extract_mechanics(gem)
+            self.mechanics[gem.name] = sm
+            for m in sm.produces:
+                self.producers_by_mech.setdefault(m, []).append(gem)
+            for m in sm.consumes:
+                self.consumers_by_mech.setdefault(m, []).append(gem)
+
+    @staticmethod
+    def _weapons_compatible(main_gem: GemInfo, partner_gem: GemInfo) -> bool:
+        """Return True if both skills can be cast with the same equipped weapon (or partner is weapon-agnostic)."""
+        pw = set(partner_gem.weapon_types or [])
+        if not pw:
+            return True  # Spells / curses / marks / spirit skills work with any weapon
+        mw = set(main_gem.weapon_types or [])
+        if not mw:
+            return False  # Don't ask a pure Spell caster to swap to a Bow/Quarterstaff mid-rotation
+        return bool(mw & pw)
+
+    def resolve_combo_partner(
+        self,
+        main_gem: GemInfo,
+        one_button: bool = False,
+    ) -> ComboPair | None:
+        """Find the highest-value, weapon-compatible Producer or Co-DPS Payoff partner for `main_gem`.
+
+        Returns None in `one_button=True` mode (strictly zero manual 2-button rotations!).
+        """
+        if one_button:
+            return None
+        sm = self.mechanics.get(main_gem.name)
+        if sm is None:
+            return None
+
+        main_tags = set(main_gem.tags)
+        m_ct = sm.cast_time
+
+        # Priority order of mechanical synergies (most impactful / mandatory first)
+        priority_mechs = (
+            "whirlwind",
+            "ball_lightning",
+            "corpse",
+            "lightning_rod",
+            "drenched_plant",
+            "lightning_infusion",
+            "cold_infusion",
+            "fire_infusion",
+            "armour_break",
+            "frenzy_charge",
+            "power_charge",
+            "shock",
+            "freeze",
+            "ignite",
+        )
+
+        # Special producer -> persistent co-DPS ground payoff: Melee Strike -> Tempest Bell
+        wtypes_low = {w.lower() for w in (main_gem.weapon_types or [])}
+        if "combo_strike" in sm.produces and ({"quarterstaff", "staff", "unarmed"} & wtypes_low or "quarterstaff" in main_tags):
+            bell = self.game_data.gems_by_name.get("Tempest Bell")
+            if bell and self._weapons_compatible(main_gem, bell):
+                # Placed once every ~4.5s (1.0s cast) -> honest action-time factor ~0.82
+                rot = round(4.5 / (4.5 + max(0.6, float(bell.cast_time or 1.0))), 3)
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=bell.name,
+                    mechanic="tempest_bell",
+                    role="co_dps_payoff",
+                    include_partner_in_full_dps=True,
+                    rotation_dps_mult=rot,
+                    earned_config={"multiplierCombo": 6},
+                )
+
+        # Standard consumer -> producer search
+        for mech in priority_mechs:
+            if mech not in sm.consumes:
+                continue
+            candidates = [
+                g for g in self.producers_by_mech.get(mech, [])
+                if g.name != main_gem.name
+                and self._weapons_compatible(main_gem, g)
+                and (g.tier > 0 or g.name in ("Whirling Slash", "Unearth", "Ball Lightning"))
+            ]
+            if not candidates:
+                continue
+
+            # Prefer dedicated fast enablers / same-weapon skills / ground orbs over heavy main skills
+            def _rank_producer(g: GemInfo) -> tuple[int, int, float]:
+                nm = g.name.lower()
+                gtags = set(g.tags)
+                preferred = 1 if nm in (
+                    "whirling slash", "ball lightning", "unearth", "lightning rod",
+                    "thunderstorm", "orb of storms", "frost bomb", "solar orb",
+                    "living bomb", "flame wall", "armour piercing rounds", "sniper's mark",
+                    "profane ritual", "siphoning strike",
+                ) else 0
+                is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard"}) else 0
+                ct = float(g.cast_time or 0.75)
+                return (preferred, is_orb_or_dur, -ct)
+
+            candidates.sort(key=_rank_producer, reverse=True)
+            partner = candidates[0]
+            p_sm = self.mechanics.get(partner.name)
+            p_ct = p_sm.cast_time if p_sm else 0.75
+
+            # Determine honest includeInFullDPS + earned PoB2 config + rotation cast-time factor
+            earned: dict[str, Any] = {}
+            include_full = False
+            rot_mult = 1.0
+            role = "producer"
+
+            if mech == "whirlwind":
+                earned["whirlwindStages"] = 3
+            elif mech == "lightning_rod":
+                # Lightning Rod is planted every ~4.0s and triggered by chaining Lightning Arrow
+                include_full = True
+                role = "co_dps_payoff"
+                rot_mult = round(4.0 / (4.0 + p_ct), 3)  # ~0.80 honest action-time factor
+                earned["conditionEnemyShocked"] = True
+            elif mech == "drenched_plant":
+                earned["conditionEnemyShocked"] = True
+            elif mech == "lightning_infusion":
+                earned["conditionInfusionConsumedRecently"] = True
+                if main_gem.name.lower() == "arc":
+                    earned["arcLightningInfused"] = True
+                earned["conditionEnemyShocked"] = True
+            elif mech == "cold_infusion":
+                earned["conditionInfusionConsumedRecently"] = True
+                earned["conditionEnemyChilled"] = True
+            elif mech == "fire_infusion":
+                earned["conditionInfusionConsumedRecently"] = True
+                earned["conditionEnemyIgnited"] = True
+            elif mech == "armour_break":
+                earned["conditionEnemyArmourBroken"] = True
+            elif mech == "frenzy_charge":
+                earned["useFrenzyCharges"] = True
+            elif mech == "power_charge":
+                earned["usePowerCharges"] = True
+            elif mech == "shock":
+                earned["conditionEnemyShocked"] = True
+            elif mech == "freeze":
+                earned["conditionEnemyChilled"] = True
+            elif mech == "ignite":
+                earned["conditionEnemyIgnited"] = True
+
+            # Avoid duplicate-counting for skills whose mandatory 1:1 cast cadence is already modeled in scoring.py
+            if mech in ("ball_lightning", "corpse"):
+                rot_mult = 1.0  # scoring.py already computes exact 1:1 cycle rate for Lightning Warp / DD
+
+            return ComboPair(
+                main_skill=main_gem.name,
+                partner_skill=partner.name,
+                mechanic=mech,
+                role=role,
+                include_partner_in_full_dps=include_full,
+                rotation_dps_mult=rot_mult,
+                earned_config=earned,
+            )
+
+        return None
+
+    def list_combos(self, skill_filter: str | None = None, limit: int = 40) -> list[ComboPair]:
+        """List discovered Producer -> Consumer pairs across all active skills in the current PoB2 patch."""
+        out: list[ComboPair] = []
+        seen: set[tuple[str, str]] = set()
+        filt = skill_filter.strip().lower() if skill_filter else None
+        for gem in sorted(self.game_data.active_gems, key=lambda g: g.name):
+            if gem.is_support or gem.tier <= 0:
+                continue
+            if filt and filt not in gem.name.lower():
+                continue
+            pair = self.resolve_combo_partner(gem, one_button=False)
+            if pair is None:
+                continue
+            key = (pair.main_skill, pair.partner_skill)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(pair)
+            if len(out) >= limit:
+                break
+        return out
+
+
+def get_synergy_graph(game_data: GameData) -> ProducerConsumerGraph:
+    """Cached ProducerConsumerGraph builder attached to `game_data`."""
+    cached = getattr(game_data, "_synergy_graph_cache", None)
+    if cached is None:
+        cached = ProducerConsumerGraph(game_data)
+        setattr(game_data, "_synergy_graph_cache", cached)
+    return cached
+
+
+# ---------------------------------------------------------------------------
+# 4. One-Button / "Lazy Build" Eligibility Classifier
+# ---------------------------------------------------------------------------
+
+_MANDATORY_TWO_BUTTON_NAMES = {
+    "hexblast",
+    "detonate dead",
+    "lightning warp",
+    "living bomb",
+    "volatile dead",
+    "bitter dead",
+    "decompose",
+    "elemental sundering",
+    "snap",
+    "tempest bell",
+    "shockburst rounds",
+    "snipe",
+    "flameblast",
+}
+
+
+def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
+    """Return `(eligible, reason)` for true One-Button / Lazy Build gameplay.
+
+    Excludes skills that mechanically require a second setup skill (corpses, curses,
+    Ball Lightning, ailment payoffs, combo finishers). Allows standalone 1-button attacks,
+    spells, persistent minions, totems, shapeshift attacks, and auto-trigger Meta skills
+    (Cast on Critical / Cast on Elemental Ailment).
+    """
+    name_low = gem.name.lower()
+    tags = set(gem.tags)
+    desc_low = (gem.description or "").lower()
+
+    if name_low in _MANDATORY_TWO_BUTTON_NAMES:
+        return False, "requires mandatory setup skill"
+    if "conditional" in tags:
+        return False, "conditional/combo finisher"
+    if "payoff" in tags:
+        return False, "requires setup ailment payoff"
+    if "half of the duration has expired" in desc_low:
+        return False, "requires curse expiry window"
+    if "ball lightning" in desc_low and name_low != "ball lightning":
+        return False, "requires Ball Lightning setup"
+    if ("consume a corpse" in desc_low or "cause a corpse to" in desc_low or "detonate a corpse" in desc_low) and "minion" not in tags:
+        return False, "requires corpse generator"
+    if "build combo by" in desc_low:
+        return False, "requires combo-builder strike"
+    if "consumes shock" in desc_low or "consumes freeze" in desc_low or "consumes ignite" in desc_low:
+        return False, "requires ailment setup"
+
+    if "minion" in tags:
+        return True, "passive minion army (0-1 button)"
+    if "meta" in tags and "trigger" in tags:
+        return True, "auto-trigger meta loop (1 button)"
+    if "totem" in tags:
+        return True, "totem placement (1 button)"
+    return True, "standalone 1-button skill"

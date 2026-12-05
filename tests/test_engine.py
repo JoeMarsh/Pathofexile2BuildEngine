@@ -705,6 +705,116 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
     assert not any("caltrops" in n for n in sup_names)
 
 
+def test_synergy_graph_ascendancy_skills_affinity_and_one_button(tmp_path: Path) -> None:
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.mcp_server import poe2_best_builds, poe2_list_combos
+    from poe2_engine.optimizer import (
+        _compute_main_skill_count,
+        _pick_utility_skill_groups,
+        enumerate_archetypes,
+        infer_earned_config,
+    )
+    from poe2_engine.synergy import (
+        compute_skill_ascendancy_affinity,
+        extract_ascendancy_granted_skills,
+        get_synergy_graph,
+        is_one_button_skill,
+        required_ascendancy_node_for_skill,
+    )
+    from poe2_engine.trainer import archive_path_for_budget, train_on_simulator
+    from poe2_engine.tree_optimizer import choose_ascendancy_nodes
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+    sg = get_synergy_graph(gd)
+
+    # 1. Producer -> Consumer graph discovers real PoE2 combos live from gem metadata
+    la_pair = sg.resolve_combo_partner(gd.find_gem("Lightning Arrow"))
+    assert la_pair is not None and la_pair.partner_skill == "Lightning Rod"
+    assert la_pair.include_partner_in_full_dps is True and la_pair.rotation_dps_mult < 0.90
+
+    is_pair = sg.resolve_combo_partner(gd.find_gem("Ice Strike"))
+    assert is_pair is not None and is_pair.partner_skill == "Tempest Bell"
+    assert is_pair.include_partner_in_full_dps is True
+
+    arc_pair = sg.resolve_combo_partner(gd.find_gem("Arc"))
+    assert arc_pair is not None and arc_pair.partner_skill == "Orb of Storms"
+    assert arc_pair.earned_config.get("arcLightningInfused") is True
+    assert arc_pair.include_partner_in_full_dps is False
+
+    ent_pair = sg.resolve_combo_partner(gd.find_gem("Entangle"))
+    assert ent_pair is not None and ent_pair.partner_skill == "Thunderstorm"
+    assert ent_pair.mechanic == "drenched_plant"
+
+    # 2. Ascendancy-granted main skills parsed from tree.json & exclusively bound to granting ascendancy
+    granted = extract_ascendancy_granted_skills(gd)
+    assert ("Disciple of Varashta", "Kelari, the Tainted Sands") in granted
+    assert ("Pathfinder", "Explosive Concoction") in granted
+    req_nid = required_ascendancy_node_for_skill(gd, "Disciple of Varashta", "Kelari, the Tainted Sands")
+    assert req_nid is not None
+
+    sorc = gd.find_class("Sorceress")
+    varashta = gd.find_ascendancy(sorc, "Disciple of Varashta")
+    asc_nodes = choose_ascendancy_nodes(gd, varashta, max_points=8, keywords=[], required_node_id=req_nid)
+    assert req_nid in asc_nodes
+
+    all_pairs = enumerate_archetypes(gd, all_skills=True)
+    kelari_ascs = {asc.name for _, asc, gem in all_pairs if gem.name == "Kelari, the Tainted Sands"}
+    assert kelari_ascs == {"Disciple of Varashta"}
+
+    # 3. Data-driven affinity scorer ranks natural-home ascendancies at top without hardcoded lists
+    ranger = gd.find_class("Ranger")
+    deadeye = gd.find_ascendancy(ranger, "Deadeye")
+    witch = gd.find_class("Witch")
+    infernalist = gd.find_ascendancy(witch, "Infernalist")
+    assert compute_skill_ascendancy_affinity(gd.find_gem("Ice Shot"), deadeye, ranger, gd) > compute_skill_ascendancy_affinity(gd.find_gem("Ice Shot"), infernalist, witch, gd)
+    assert compute_skill_ascendancy_affinity(gd.find_gem("Skeletal Arsonist"), infernalist, witch, gd) > compute_skill_ascendancy_affinity(gd.find_gem("Skeletal Arsonist"), deadeye, ranger, gd)
+    assert compute_skill_ascendancy_affinity(gd.find_gem("Kelari, the Tainted Sands"), varashta, sorc, gd) == 100.0
+    assert compute_skill_ascendancy_affinity(gd.find_gem("Kelari, the Tainted Sands"), deadeye, ranger, gd) == -100.0
+
+    # 4. One-Button / Lazy Build mode strips manual active buttons & uses passive Blasphemy aura
+    for bad_1b in ("Hexblast", "Detonate Dead", "Lightning Warp", "Living Bomb", "Tempest Bell"):
+        assert is_one_button_skill(gd.find_gem(bad_1b))[0] is False
+    for good_1b in ("Ice Shot", "Bone Cage", "Skeletal Arsonist", "Cast on Critical", "Kelari, the Tainted Sands"):
+        assert is_one_button_skill(gd.find_gem(good_1b))[0] is True
+
+    twister = gd.find_gem("Twister")
+    assert _compute_main_skill_count(twister, [], tree_version="0_5", one_button=True) == 1
+    assert sg.resolve_combo_partner(twister, one_button=True) is None
+    u_1b = _pick_utility_skill_groups(gd, gd.find_gem("Bone Cage"), one_button=True, spirit_gems=[], max_spirit=190)
+    assert len(u_1b) == 1 and "Blasphemy" in u_1b[0]["label"]
+    cfg_1b = infer_earned_config(HONEST_BOSS_CONFIG, twister, [], u_1b, one_button=True)
+    assert "whirlwindStages" not in cfg_1b
+
+    # 5. End-to-end 1-button training writes separate *_one_button.json archive & MCP tools succeed
+    p_1b = archive_path_for_budget("endgame", tmp_path, one_button=True)
+    assert p_1b.name == "map_elites_endgame_one_button.json"
+    summary = train_on_simulator(
+        game_data=gd,
+        economy=econ,
+        episodes=1,
+        budget_name="endgame",
+        top_n=1,
+        tree_iterations=3,
+        class_filter="Ranger",
+        ascendancy_filter="Deadeye",
+        skill_filter="Ice Shot",
+        one_button=True,
+        workers=1,
+        cache_dir=tmp_path,
+        out_dir=tmp_path / "out",
+    )
+    assert summary.episodes_run == 1 and p_1b.exists()
+    ent = summary.top_elites[0][1]
+    assert ent.one_button is True and ent.button_count == 1 and ent.effective_dps > 0
+
+    res_combos = poe2_list_combos(skill_filter="Lightning", limit=10)
+    assert res_combos["ok"] is True and res_combos["combo_count"] >= 1
+    res_1b_best = poe2_best_builds(budgets="endgame", goals="all_rounder", top_n=5, one_button=True)
+    assert res_1b_best["ok"] is True
+
+
+
 
 
 

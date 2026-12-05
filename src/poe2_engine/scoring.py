@@ -77,6 +77,7 @@ def score_evaluation(
     main_gem: GemInfo,
     estimated_divines: float,
     campaign_mode: bool = False,
+    combo_rotation_mult: float = 1.0,
 ) -> BuildScore:
     """Compute hard constraints + multi-objective scores from honest PoB2 stats."""
     if not result.ok:
@@ -121,7 +122,7 @@ def score_evaluation(
             violations.append(f"{aname} {have:.0f} < req {req:.0f}")
             penalty += short * 0.8
 
-    cycle_mult = realized_cycle_dps_multiplier(main_gem, s.speed)
+    cycle_mult = realized_cycle_dps_multiplier(main_gem, s.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
     realized_dps = s.effective_dps * cycle_mult
 
     if s.effective_dps <= 1.0:

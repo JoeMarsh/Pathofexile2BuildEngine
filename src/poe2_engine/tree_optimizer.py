@@ -13,6 +13,7 @@ from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
+from poe2_engine.synergy import required_ascendancy_node_for_skill
 
 
 @dataclass
@@ -202,6 +203,7 @@ def choose_ascendancy_nodes(
     asc: AscendancyInfo,
     max_points: int,
     keywords: list[tuple[str, float]],
+    required_node_id: int | None = None,
 ) -> list[int]:
     """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree."""
     if max_points <= 0 or not asc.start_node_id or asc.name not in game_data.ascendancy_graphs:
@@ -213,6 +215,15 @@ def choose_ascendancy_nodes(
 
     allocated: set[int] = {root}
     chosen: list[int] = []
+
+    # If main skill is an ascendancy-granted skill (e.g. Kelari Djinn, Pathfinder Concoction),
+    # always allocate the shortest path to its granting ascendancy notable first!
+    if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
+        req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
+        for nid in req_path:
+            if nid not in allocated and len(chosen) < max_points:
+                allocated.add(nid)
+                chosen.append(nid)
 
     while len(chosen) < max_points:
         # Score reachable ascendancy notables by value / hops
@@ -548,6 +559,7 @@ def optimize_passive_tree(
     seed_nodes: list[int] | None = None,
     respec_penalty_per_node: float = 0.0,
     rng_seed: int = 42,
+    combo_rotation_mult: float = 1.0,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -559,7 +571,8 @@ def optimize_passive_tree(
     g = game_data.main_graph
     root = cls.start_node_id
 
-    asc_nodes = choose_ascendancy_nodes(game_data, asc, ascendancy_points, keywords)
+    req_asc_nid = required_ascendancy_node_for_skill(game_data, asc.name, main_gem.name)
+    asc_nodes = choose_ascendancy_nodes(game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid)
 
     # Mandatory Keystone seed for Unarmed Hollow Palm Technique builds (node 64601)
     protected_nodes: set[int] = set()
@@ -580,7 +593,10 @@ def optimize_passive_tree(
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + a_nodes, a_choices)
-        sc = score_evaluation(ev, tier, main_gem, estimated_divines, campaign_mode=campaign_mode)
+        sc = score_evaluation(
+            ev, tier, main_gem, estimated_divines,
+            campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+        )
         adj = sc.overall
         if seed_nodes and respec_penalty_per_node > 0:
             seed_set = set(seed_nodes)

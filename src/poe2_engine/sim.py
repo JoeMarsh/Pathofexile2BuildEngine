@@ -260,6 +260,7 @@ def simulate_boss_encounter(
     runs: int = 12,
     seed: int = 1337,
     main_gem: GemInfo | None = None,
+    combo_rotation_mult: float = 1.0,
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations."""
     boss = BOSS_PROFILES[profile] if isinstance(profile, str) else profile
@@ -391,7 +392,7 @@ def simulate_boss_encounter(
                     mana_ok_ticks += 1
                     # Small uptime factor for dodging/repositioning (~88% baseline + move speed bonus)
                     # multiplied by exact rotation cycle-time physics for setup/expiry skills
-                    cadence = _skill_boss_uptime_factor(main_gem, stats.speed)
+                    cadence = _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
                     uptime = min(0.96, 0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25) * cadence
                     dmg = max(0.0, stats.effective_dps) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
@@ -545,6 +546,7 @@ def simulate_map_run(
     runs: int = 8,
     seed: int = 4242,
     boss_stats: BuildStats | None = None,
+    combo_rotation_mult: float = 1.0,
 ) -> MapSimReport:
     """Simulate full PoE2 Waystone map clear (pack clearing + movement + rares + map boss).
 
@@ -580,7 +582,7 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(main_gem, stats.speed))
+    eff_dps = max(1.0, stats.effective_dps * _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult))))
     # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.4s) & 2-button skills pay setup time per pack!
     pack_min_clear_s = 0.35
     if main_gem is not None:
@@ -669,7 +671,8 @@ def simulate_map_run(
         boss_t = 0.0
         if not dead:
             b_rep = simulate_boss_encounter(
-                boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31, main_gem=main_gem
+                boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31,
+                main_gem=main_gem, combo_rotation_mult=combo_rotation_mult,
             )
             boss_t = b_rep.avg_ttk_seconds
             if b_rep.survival_rate <= 0.0:
@@ -718,13 +721,18 @@ def simulate_build_suite(
     map_runs: int = 6,
     seed: int = 2026,
     map_evaluation: EvaluationResult | None = None,
+    combo_rotation_mult: float = 1.0,
 ) -> SimSuiteReport:
     """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 if present) simulations."""
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
-    pinnacle = simulate_boss_encounter(boss_s, "pinnacle_boss", runs=boss_runs, seed=seed, main_gem=main_gem)
+    pinnacle = simulate_boss_encounter(
+        boss_s, "pinnacle_boss", runs=boss_runs, seed=seed, main_gem=main_gem,
+        combo_rotation_mult=combo_rotation_mult,
+    )
     t15_map = simulate_map_run(
-        map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs, seed=seed + 101, boss_stats=boss_s
+        map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs,
+        seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
     )
 
     tank_sim = round(

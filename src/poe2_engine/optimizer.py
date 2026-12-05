@@ -15,6 +15,13 @@ from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, score_evaluation, select_diverse_top_n
+from poe2_engine.synergy import (
+    ComboPair,
+    ascendancy_granted_skills_for,
+    extract_ascendancy_granted_skills,
+    get_synergy_graph,
+    is_one_button_skill,
+)
 from poe2_engine.tree_optimizer import optimize_passive_tree, optimize_weapon_set_split
 from poe2_engine.uniques import optimize_unique_synergies
 
@@ -154,8 +161,17 @@ def _pick_utility_skill_groups(
     gem_level: int = 20,
     gem_quality: int = 0,
     campaign_mode: bool = False,
+    one_button: bool = False,
+    combo_pair: ComboPair | None = None,
+    spirit_gems: list[GemInfo] | None = None,
+    max_spirit: int = 190,
 ) -> list[dict[str, Any]]:
-    """Build honest PoE2 0.5 multi-skill utility/debuff groups (Curse, Mark, Exposure, Sigil, Offering)."""
+    """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
+
+    In `one_button=True` ("Lazy Build") mode, strips ALL manual active buttons (Curse, Mark,
+    Sigil, Exposure Orb, Combo setups) and optionally sockets passive `Blasphemy` + Curse aura
+    only if Spirit budget allows.
+    """
     if campaign_mode:
         return []
     tags = set(main_gem.tags)
@@ -163,7 +179,6 @@ def _pick_utility_skill_groups(
     is_spell = is_meta or ("spell" in tags and "attack" not in tags)
     is_minion = "minion" in tags
     is_ele = is_meta or bool(tags & {"fire", "cold", "lightning"})
-    groups: list[dict[str, Any]] = []
 
     def _gem_entry(name: str, lvl: int = gem_level, qual: int = gem_quality) -> dict[str, Any] | None:
         g = game_data.gems_by_name.get(name)
@@ -171,8 +186,31 @@ def _pick_utility_skill_groups(
             return None
         return {"id": g.id, "name": g.name, "level": 1 if g.is_support else lvl, "quality": 0 if g.is_support else qual}
 
-    # 1. Primary Curse (+ Heightened Curse / Focused Curse)
     curse_name = "Elemental Weakness" if is_ele else ("Despair" if "chaos" in tags else "Vulnerability")
+
+    # One-Button / Lazy Build mode: ZERO manual active buttons! Only passive Blasphemy aura if Spirit fits.
+    if one_button:
+        groups_1b: list[dict[str, Any]] = []
+        used_spirit = sum(max(0, sg.spirit_cost) for sg in (spirit_gems or []))
+        if is_meta:
+            used_spirit += max(100, main_gem.spirit_cost)
+        is_spirit_minion = is_minion and main_gem.spirit_cost > 0
+        if not is_spirit_minion and not is_meta and (max_spirit - used_spirit) >= 60:
+            bl = _gem_entry("Blasphemy")
+            cu = _gem_entry(curse_name)
+            if bl and cu:
+                groups_1b.append({
+                    "label": f"Passive Aura (Blasphemy - {curse_name})",
+                    "enabled": True,
+                    "includeInFullDPS": False,
+                    "gems": [bl, cu],
+                })
+        return groups_1b
+
+    groups: list[dict[str, Any]] = []
+    added_gem_names: set[str] = {main_gem.name.lower()}
+
+    # 1. Primary Curse (+ Heightened Curse / Focused Curse)
     c_gems = [x for x in (_gem_entry(curse_name), _gem_entry("Heightened Curse"), _gem_entry("Focused Curse")) if x]
     if c_gems:
         groups.append({
@@ -181,56 +219,68 @@ def _pick_utility_skill_groups(
             "includeInFullDPS": False,
             "gems": c_gems,
         })
+        added_gem_names.add(curse_name.lower())
 
-    # 2. Secondary Boss Debuff / Buff / Exposure / Mark / Offering / Mechanical Trigger Enablers
+    # 2. Data-Driven Producer -> Consumer Combo Partner (parsed live from PoB2 gem data!)
+    resolved_combo = combo_pair if combo_pair is not None else get_synergy_graph(game_data).resolve_combo_partner(
+        main_gem, one_button=False
+    )
+    if resolved_combo is not None and resolved_combo.partner_skill.lower() not in added_gem_names:
+        pg = _gem_entry(resolved_combo.partner_skill)
+        if pg:
+            p_gems = [pg]
+            for sname in resolved_combo.partner_supports:
+                sg = _gem_entry(sname)
+                if sg:
+                    p_gems.append(sg)
+            role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
+            groups.append({
+                "label": f"{role_tag} ({resolved_combo.partner_skill} [{resolved_combo.mechanic}])",
+                "enabled": True,
+                "includeInFullDPS": bool(resolved_combo.include_partner_in_full_dps),
+                "gems": p_gems,
+            })
+            added_gem_names.add(resolved_combo.partner_skill.lower())
+
+    # 3. Secondary Boss Debuff / Buff / Exposure / Mark / Offering
     mlow = main_gem.name.lower()
-    desc_low = (main_gem.description or "").lower()
-    if mlow == "twister":
-        ws = _gem_entry("Whirling Slash")
-        if ws:
-            groups.append({"label": "Combo (Whirling Slash)", "enabled": True, "includeInFullDPS": False, "gems": [ws]})
-    if mlow == "lightning warp" or "ball lightning" in desc_low:
-        bl = _gem_entry("Ball Lightning")
-        if bl:
-            groups.append({"label": "Trigger Enabler (Ball Lightning)", "enabled": True, "includeInFullDPS": False, "gems": [bl]})
-    if mlow == "detonate dead" or ("corpse" in desc_low and is_spell and mlow != "unearth"):
-        un = _gem_entry("Unearth")
-        if un:
-            groups.append({"label": "Corpse Enabler (Unearth)", "enabled": True, "includeInFullDPS": False, "gems": [un]})
-    if mlow in ("galvanic shards", "stormblast bolts"):
+    if mlow in ("galvanic shards", "stormblast bolts") and "shockburst rounds" not in added_gem_names:
         sb = _gem_entry("Shockburst Rounds")
         if sb:
             groups.append({"label": "Boss Payoff (Shockburst Rounds)", "enabled": True, "includeInFullDPS": False, "gems": [sb]})
-    if mlow in ("ice shot", "lightning arrow"):
+            added_gem_names.add("shockburst rounds")
+    if mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
         sn = _gem_entry("Snipe")
         if sn:
             groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": [sn]})
+            added_gem_names.add("snipe")
 
     if is_minion:
         po = _gem_entry("Pain Offering")
-        if po:
+        if po and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": [po]})
     elif is_spell:
         sigil = _gem_entry("Sigil of Power")
-        if sigil:
+        if sigil and "sigil of power" not in added_gem_names:
             groups.append({"label": "Sigil of Power", "enabled": True, "includeInFullDPS": False, "gems": [sigil]})
-        # Elemental exposure orb matching spell element
+        # Elemental exposure orb matching spell element (skip if already socketed as combo partner)
         exp_pair = (
             ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in tags) else
             ("Orb of Storms", "Lightning Exposure") if "lightning" in tags else
             ("Solar Orb", "Fire Exposure") if "fire" in tags else
             None
         )
-        if exp_pair:
+        if exp_pair and exp_pair[0].lower() not in added_gem_names:
             e_gems = [x for x in (_gem_entry(exp_pair[0]), _gem_entry(exp_pair[1])) if x]
             if len(e_gems) == 2:
                 groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
     else:
         # Attack builds: Mark (Sniper's Mark for crit/bow/spear, Voltaic Mark for lightning)
         mark_name = "Voltaic Mark" if "lightning" in tags else ("Freezing Mark" if "cold" in tags else "Sniper's Mark")
-        mk = _gem_entry(mark_name)
-        if mk:
-            groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": [mk]})
+        if mark_name.lower() not in added_gem_names:
+            mk = _gem_entry(mark_name)
+            if mk:
+                groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": [mk]})
 
     return groups
 
@@ -314,6 +364,7 @@ def _compute_main_skill_count(
     ascendancy_name: str = "",
     tree_version: str = "0_5",
     strict_single_hit: bool = False,
+    one_button: bool = False,
 ) -> int:
     """Compute honest active count for Spirit-reserved Minions or patch-verified multi-hit skills.
 
@@ -331,6 +382,9 @@ def _compute_main_skill_count(
     if strict_single_hit or tree_version != "0_5":
         return 1
     mlow = main_gem.name.lower()
+    if one_button and mlow == "twister":
+        # Without Whirling Slash combo in 1-button mode, Twister fires a single twister per cast
+        return 1
     if mlow == "whirling assault" and ascendancy_name.strip().lower() == "martial artist":
         # 5 spinning strikes + 3 Hollow Form astral clones (consuming Power Charges)
         return 8
@@ -375,6 +429,8 @@ def infer_earned_config(
     eval_stats: Any = None,
     main_count: int = 1,
     campaign_mode: bool = False,
+    one_button: bool = False,
+    combo_pair: ComboPair | None = None,
 ) -> dict[str, Any]:
     """Build an honest PoB2 config enabling ONLY mechanics the build's equipped kit provably generates.
 
@@ -400,12 +456,17 @@ def infer_earned_config(
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
         cfg["windDancerStacks"] = 3
-    if "whirling slash" in equipped_names or mname == "twister":
+    if not one_button and "whirling slash" in equipped_names:
         cfg["whirlwindStages"] = 3
-    if mname in ("whirling assault", "tempest bell", "falling thunder"):
+    if not one_button and mname in ("whirling assault", "tempest bell", "falling thunder"):
         cfg["multiplierCombo"] = 6
     if "minion" in tags and main_count > 1:
         cfg["multiplierMinionsInPresence"] = main_count
+
+    # 1b. Earned PoB2 flags from the resolved Producer -> Consumer combo partner (only when socketed!)
+    if not one_button and combo_pair is not None and combo_pair.partner_skill.lower() in equipped_names:
+        for k, v in combo_pair.earned_config.items():
+            cfg[k] = v
 
     # 2. Earned Ailments (only when skill element / mark / PoB2 chance earns it!)
     if _is_meta_trigger(main_gem):
@@ -690,19 +751,31 @@ def enumerate_archetypes(
     ascendancy_filter: str | None = None,
     skill_filter: str | None = None,
     all_skills: bool = False,
+    one_button: bool = False,
+    include_ascendancy_skills: bool = True,
 ) -> list[tuple[ClassInfo, AscendancyInfo, GemInfo]]:
-    """Generate (Class, Ascendancy, Main Skill) tuples to screen."""
+    """Generate (Class, Ascendancy, Main Skill) tuples to screen.
+
+    Automatically includes ascendancy-granted main skills (e.g. Disciple of Varashta Djinn
+    minions, Pathfinder Concoctions, Smith of Kitava Manifest Weapon) bound exclusively to
+    their granting ascendancy, and filters to true 1-button skills when `one_button=True`.
+    """
     classes = list(game_data.classes.values())
     if class_filter:
         classes = [game_data.find_class(class_filter)]
 
+    granted_map = extract_ascendancy_granted_skills(game_data)
     pairs: list[tuple[ClassInfo, AscendancyInfo, GemInfo]] = []
     for cls in classes:
         ascs = cls.ascendancies
         if ascendancy_filter:
             ascs = [a for a in ascs if a.name.lower() == ascendancy_filter.strip().lower()]
         if skill_filter:
-            gems = [game_data.find_gem(skill_filter)]
+            target_g = game_data.find_gem(skill_filter)
+            gems = [target_g]
+            granting_ascs = {aname for (aname, sname) in granted_map if sname == target_g.name}
+            if granting_ascs and not ascendancy_filter:
+                ascs = [a for a in ascs if a.name in granting_ascs]
         elif all_skills:
             gems = [g for g in game_data.active_gems if is_viable_main_skill(g)]
         else:
@@ -711,9 +784,23 @@ def enumerate_archetypes(
             if not gems:
                 gems = [g for g in game_data.active_gems if is_viable_main_skill(g)][:8]
 
+        if one_button and not skill_filter:
+            gems = [g for g in gems if is_one_button_skill(g)[0]]
+
         for asc in ascs:
+            seen_names: set[str] = set()
             for g in gems:
                 pairs.append((cls, asc, g))
+                seen_names.add(g.name)
+            # Append ascendancy-granted main skills exclusively to their granting ascendancy
+            if include_ascendancy_skills and not skill_filter:
+                for granted_gem, _nid in ascendancy_granted_skills_for(game_data, asc.name):
+                    if granted_gem.name in seen_names:
+                        continue
+                    if one_button and not is_one_button_skill(granted_gem)[0]:
+                        continue
+                    pairs.append((cls, asc, granted_gem))
+                    seen_names.add(granted_gem.name)
     return pairs
 
 
