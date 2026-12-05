@@ -373,14 +373,14 @@
 
           <label class="toggle-row">
             <div><span>One-Button / Lazy Build</span><small>Zero manual curses/marks; passive Blasphemy aura</small></div>
-            <input type="checkbox" id="trOneButton" onchange="if(document.getElementById('btnStopRun').disabled) loadInitialLivePreview()" />
+            <input type="checkbox" id="trOneButton" onchange="updateResetHint(); if(document.getElementById('btnStopRun').disabled) loadInitialLivePreview()" />
           </label>
           <label class="toggle-row">
             <div><span>Strict Single-Hit</span><small>Disable 0.5 overlaps (auto-off on PoE2 1.0)</small></div>
             <input type="checkbox" id="trStrict" />
           </label>
           <label class="toggle-row">
-            <div><span>Reset Tier Archive</span><small>Wipe existing tier archive before starting</small></div>
+            <div><span>Reset This Tier Only</span><small id="trResetHint">Only wipes endgame (Balanced) — other tiers stay saved</small></div>
             <input type="checkbox" id="trReset" />
           </label>
 
@@ -545,6 +545,7 @@
             <button class="btn btn-sm btn-cyan" onclick="runEngineAudit()">Run Mechanical Audit</button>
             <button class="btn btn-sm" onclick="refreshEconomyPrices()" title="Pull live poe.ninja Unique Divine prices so cheap uniques unlock in League Start and chase uniques stay gated to Endgame.">Refresh poe.ninja Prices</button>
             <button class="btn btn-sm btn-gold" onclick="runPoBUpdate()">Update PoB2 (Pull Latest Patch)</button>
+            <button class="btn btn-sm btn-danger" onclick="clearAllArchives()" title="Delete all trained map_elites_*.json archives across all tiers/playstyles (keeps extracted PoB2 tree/gems/uniques intact). Useful on a brand-new PoE2 patch.">Clear All Archives</button>
           </div>
         </div>
         <div id="auditOut" style="font-size:12.5px;color:var(--muted);">Click "Run 8/8 Mechanical Audit" to verify all PoB2 subsystems live, or "Update PoB2" on Day 0 of PoE2 1.0.</div>
@@ -628,10 +629,19 @@ function _applySegActive(groupId, ps) {
   });
 }
 
+function updateResetHint() {
+  const b = (document.getElementById("trBudget") && document.getElementById("trBudget").value) || "endgame";
+  const ps = STATE.trainPlaystyle ? (STATE.trainPlaystyle[0].toUpperCase() + STATE.trainPlaystyle.slice(1)) : "Balanced";
+  const ob = (document.getElementById("trOneButton") && document.getElementById("trOneButton").checked) ? " • 1-Button" : "";
+  const el = document.getElementById("trResetHint");
+  if (el) el.textContent = `Only wipes ${b} (${ps}${ob}) — other tiers stay saved`;
+}
+
 function setTrainPlaystyle(ps) {
   STATE.trainPlaystyle = ps;
   _applySegActive("trPlaystyleGroup", ps);
   document.getElementById("trPlaystyleHint").textContent = PS_HINTS[ps] || "";
+  updateResetHint();
   if (document.getElementById("btnStopRun").disabled) loadInitialLivePreview();
 }
 
@@ -683,6 +693,7 @@ function syncLevelToBudget() {
 
 function onBudgetChange() {
   syncLevelToBudget();
+  updateResetHint();
   if (document.getElementById("btnStopRun").disabled) loadInitialLivePreview();
 }
 
@@ -718,6 +729,7 @@ async function init() {
     return `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div • ${uTxt})</option>`;
   }).join("");
   syncLevelToBudget();
+  updateResetHint();
 
   const allAscs = [];
   d.classes.forEach(c => c.ascendancies.forEach(a => allAscs.push({ cls: c.name, asc: a })));
@@ -1211,6 +1223,20 @@ async function refreshEconomyPrices() {
   if (!d.ok) { out.innerHTML = `<span style="color:var(--red);">${d.error}</span>`; return; }
   out.innerHTML = `<div style="color:var(--green);font-weight:700;">Economy updated (${d.source}) — League: ${d.league} • ${d.unique_count} priced uniques • 1 Div ≈ ${d.divine_in_exalts} Ex</div>`;
   showToast(`Loaded ${d.unique_count} live unique prices (${d.source})`);
+}
+
+async function clearAllArchives() {
+  if (!confirm("Delete ALL trained build archives across every budget tier & playstyle? (Extracted PoB2 tree, gems, and uniques will NOT be deleted.)")) return;
+  const out = document.getElementById("auditOut");
+  const r = await fetch("/api/archives/clear", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: "all" }),
+  });
+  const d = await r.json();
+  if (!d.ok) { out.innerHTML = `<span style="color:var(--red);">${d.error}</span>`; return; }
+  out.innerHTML = `<div style="color:var(--green);font-weight:700;">Cleared ${d.count} archive file(s): ${d.deleted.join(", ") || "none present"}</div>`;
+  showToast(`Cleared ${d.count} archive file(s)`);
+  loadLeaderboard();
+  if (document.getElementById("btnStopRun").disabled) loadInitialLivePreview();
 }
 
 async function runPoBUpdate() {

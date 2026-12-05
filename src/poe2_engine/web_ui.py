@@ -880,6 +880,39 @@ async def api_economy_refresh(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
 
+async def api_archives_clear(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse({"ok": False, "error": "Stop the active training run before clearing archives."}, status_code=409)
+    scope = "all"
+    budget = "endgame"
+    playstyle = "balanced"
+    one_button = False
+    try:
+        body = await request.json()
+        if body:
+            scope = str(body.get("scope", "all"))
+            budget = str(body.get("budget", "endgame"))
+            playstyle = normalize_playstyle(body.get("playstyle", "balanced"))
+            one_button = bool(body.get("one_button", False))
+    except Exception:
+        pass
+
+    deleted: list[str] = []
+    if scope == "all":
+        for p in sorted(CACHE_DIR.glob("map_elites_*.json")):
+            try:
+                p.unlink()
+                deleted.append(p.name)
+            except Exception:
+                pass
+    else:
+        p = archive_path_for_budget(budget, CACHE_DIR, one_button=one_button, playstyle=playstyle)
+        if p.exists():
+            p.unlink()
+            deleted.append(p.name)
+    return JSONResponse({"ok": True, "deleted": deleted, "count": len(deleted)})
+
+
 def create_web_app() -> Starlette:
     """Create the local Starlette web GUI app."""
     routes = [
@@ -897,6 +930,7 @@ def create_web_app() -> Starlette:
         Route("/api/engine/audit", api_engine_audit, methods=["POST"]),
         Route("/api/engine/update", api_engine_update, methods=["POST"]),
         Route("/api/economy/refresh", api_economy_refresh, methods=["POST"]),
+        Route("/api/archives/clear", api_archives_clear, methods=["POST"]),
     ]
     return Starlette(debug=False, routes=routes)
 
