@@ -591,7 +591,8 @@
       <div id="mMeta" style="font-size:12.5px;margin-bottom:14px;display:grid;gap:6px;"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         <button class="btn btn-gold" onclick="modalImproveBuild()">⚡ Improve This Build (32 eps @ 60 SA)</button>
-        <button class="btn btn-cyan" onclick="modalCopyPoB()">📋 Generate &amp; Copy PoB2 Share Code</button>
+        <button class="btn btn-cyan" onclick="modalCopyPoB(false)">📋 Generate &amp; Copy PoB2 Share Code</button>
+        <button class="btn" onclick="modalCopyPoB(true)" title="Generates & copies the PoB2 share code to your clipboard and opens poe.ninja/poe2/pob so you can paste (Ctrl+V) to inspect the build in your browser.">🌐 Open in poe.ninja/poe2/pob</button>
         <button class="btn" onclick="modalGenerateGuide(false)">📘 Generate Act 1 → Endgame Guide</button>
         <button class="btn" onclick="modalGenerateGuide(true)">🎮 Generate &amp; Install to PoE2</button>
       </div>
@@ -1121,7 +1122,7 @@ async function modalImproveBuild() {
   });
 }
 
-async function modalCopyPoB() {
+async function modalCopyPoB(openInNinja) {
   const b = STATE.selectedBuild;
   if (!b) return;
   const out = document.getElementById("mActionOut");
@@ -1132,8 +1133,17 @@ async function modalCopyPoB() {
   });
   const d = await r.json();
   if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
-  try { await navigator.clipboard.writeText(d.pob_code); showToast("PoB2 share code copied to clipboard!"); } catch {}
-  out.innerHTML = `<div style="margin-bottom:6px;color:var(--green);">Live PoB2 Verified (${fmtNum(d.dps)} DPS | ${fmtNum(d.ehp)} EHP) — Share Code:</div>
+  try { await navigator.clipboard.writeText(d.pob_code); } catch {}
+  if (openInNinja) {
+    window.open("https://poe.ninja/poe2/pob", "_blank", "noopener");
+    showToast("PoB2 code copied! Paste (Ctrl+V) into poe.ninja/poe2/pob");
+  } else {
+    showToast("PoB2 share code copied to clipboard!");
+  }
+  out.innerHTML = `<div style="margin-bottom:6px;color:var(--green);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span>Live PoB2 Verified (${fmtNum(d.dps)} DPS | ${fmtNum(d.ehp)} EHP) — Share Code:</span>
+      <a href="https://poe.ninja/poe2/pob" target="_blank" rel="noopener" style="color:var(--cyan);font-weight:700;text-decoration:none;">Open poe.ninja/poe2/pob ↗</a>
+    </div>
     <textarea class="code-box" readonly onclick="this.select()">${d.pob_code}</textarea>`;
 }
 
