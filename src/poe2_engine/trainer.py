@@ -843,7 +843,7 @@ def _execute_episode_core(
             if ev_re.ok:
                 tree_sol.evaluation = ev_re
                 tree_sol.score = score_evaluation(
-                    ev_re, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rotation_mult, playstyle=playstyle
+                    ev_re, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                 )
 
     # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
