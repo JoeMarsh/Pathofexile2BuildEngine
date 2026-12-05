@@ -625,6 +625,7 @@ function setTrainPlaystyle(ps) {
   STATE.trainPlaystyle = ps;
   _applySegActive("trPlaystyleGroup", ps);
   document.getElementById("trPlaystyleHint").textContent = PS_HINTS[ps] || "";
+  if (document.getElementById("btnStopRun").disabled) loadInitialLivePreview();
 }
 
 function setLbPlaystyle(ps) {
@@ -717,14 +718,22 @@ async function init() {
 }
 
 async function loadInitialLivePreview() {
-  const r = await fetch("/api/leaderboard?budgets=endgame&goals=all_rounder&top=12&unique_skills=true");
-  const d = await r.json();
-  if (d.ok && d.builds && d.builds.length) {
-    const mapped = d.builds.map(b => ({ ...b, fitness: b.combined_score, rank_delta: 0, is_just_updated: false }));
-    STATE.lastSnap = { top_unique: mapped, top_raw: mapped, cells: {} };
+  const budget = (document.getElementById("trBudget") && document.getElementById("trBudget").value) || "endgame";
+  const ps = STATE.trainPlaystyle || "balanced";
+  const [ru, rr] = await Promise.all([
+    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&top=12&unique_skills=true`),
+    fetch(`/api/leaderboard?budgets=${encodeURIComponent(budget)}&goals=all_rounder&playstyle=${encodeURIComponent(ps)}&top=12&unique_skills=false`),
+  ]);
+  const [du, dr] = await Promise.all([ru.json(), rr.json()]);
+  const mapList = d => (d.ok && d.builds) ? d.builds.map(b => ({ ...b, fitness: b.combined_score, rank_delta: 0, is_just_updated: false })) : [];
+  const topU = mapList(du);
+  const topR = mapList(dr);
+  if (topU.length || topR.length) {
+    STATE.lastSnap = { top_unique: topU, top_raw: topR.length ? topR : topU, cells: {} };
     renderLiveRankings(STATE.lastSnap);
-    document.getElementById("kpiTop").textContent = mapped[0].fitness.toFixed(1);
-    document.getElementById("kpiTopName").textContent = `${mapped[0].ascendancy_name} ${mapped[0].main_skill}`;
+    const leader = topU[0] || topR[0];
+    document.getElementById("kpiTop").textContent = leader.fitness.toFixed(1);
+    document.getElementById("kpiTopName").textContent = `${leader.ascendancy_name} — ${leader.main_skill}`;
   }
 }
 
