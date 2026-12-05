@@ -695,7 +695,7 @@ async function init() {
   // Populate selects
   const trBudget = document.getElementById("trBudget");
   trBudget.innerHTML = d.budgets.map(b => {
-    const uTxt = (!b.allow_uniques || !b.max_uniques) ? "0 Uniques / Rares Only" : `up to ${b.max_uniques} Unique${b.max_uniques > 1 ? "s" : ""}`;
+    const uTxt = (!b.allow_uniques || !b.max_uniques) ? "0 Uniques / Rares Only" : "Uniques within Divine Budget";
     return `<option value="${b.key}" ${b.key === "endgame" ? "selected" : ""}>${b.label} (${b.max_divines} Div • ${uTxt}, Lv ${b.level})</option>`;
   }).join("");
 
