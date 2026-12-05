@@ -968,8 +968,24 @@ def export_static_site(
                 rank_all_map = {row[0]: i + 1 for i, row in enumerate(top_all)}
                 rank_uniq_map = {row[0]: i + 1 for i, row in enumerate(top_uniq)}
 
+                # Also include Top-10 unique skills per Ascendancy so filtering by ANY class or ascendancy
+                # (e.g. Blood Mage, Warrior, Mercenary, Oracle) always surfaces rich verified builds!
+                per_asc_limit = 10
+                top_per_asc: list[tuple[str, ArchiveEntry, str, str, bool, float]] = []
+                rank_asc_map: dict[str, int] = {}
+                seen_per_asc: dict[str, set[str]] = {}
+                for row in scored:
+                    aname = row[1].ascendancy_name
+                    sk = row[1].main_skill
+                    aset = seen_per_asc.setdefault(aname, set())
+                    if sk in aset or len(aset) >= per_asc_limit:
+                        continue
+                    aset.add(sk)
+                    rank_asc_map[row[0]] = len(aset)
+                    top_per_asc.append(row)
+
                 union_rows: dict[str, tuple[str, ArchiveEntry, str, str, bool, float]] = {}
-                for row in top_all + top_uniq:
+                for row in top_all + top_uniq + top_per_asc:
                     union_rows[row[0]] = row
 
                 niche_badges = _assign_niche_badges([(r[0], r[1], r[5]) for r in top_all])
@@ -982,6 +998,7 @@ def export_static_site(
                         "id": bid,
                         "rankAll": rank_all_map.get(bid),
                         "rankUnique": rank_uniq_map.get(bid),
+                        "rankAsc": rank_asc_map.get(bid),
                         "viewScore": vs,
                         "niches": niche_badges.get(bid, []),
                         "isDedicated1b": bool(s1b),

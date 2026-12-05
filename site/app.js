@@ -578,26 +578,51 @@ function getCurrentViewMeta() {
   return (state.index && state.index.views && state.index.views[currentViewKey()]) || null;
 }
 
-function getViewRows(ignoreClassAndSearch = false) {
-  const view = getCurrentViewMeta();
+function getAllPoolRows(view) {
   if (!view) return [];
   const rows = [];
   for (const ent of view.entries) {
-    const rank = state.dedupe === "unique" ? ent.rankUnique : ent.rankAll;
-    if (!rank) continue;
     const b = state.index.builds[ent.id];
     if (!b) continue;
     rows.push({
       ...b,
-      viewRank: rank,
+      rankAll: ent.rankAll || null,
+      rankUnique: ent.rankUnique || null,
+      rankAsc: ent.rankAsc || null,
+      viewRank: ent.rankUnique || ent.rankAll || ent.rankAsc || 999,
       viewScore: ent.viewScore,
       niches: ent.niches || [],
       isDedicated1b: ent.isDedicated1b,
     });
   }
+  rows.sort((a, b) => b.viewScore - a.viewScore || b.dps - a.dps);
+  return rows;
+}
 
-  let filtered = rows;
-  if (!ignoreClassAndSearch) {
+function dedupeBySkill(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const r of rows) {
+    if (seen.has(r.mainSkill)) continue;
+    seen.add(r.mainSkill);
+    out.push(r);
+  }
+  return out;
+}
+
+function getViewRows(ignoreClassAndSearch = false) {
+  const view = getCurrentViewMeta();
+  if (!view) return [];
+
+  const hasSubFilter = !ignoreClassAndSearch && Boolean(
+    state.classFilter || state.ascFilter || state.search.trim()
+  );
+
+  let filtered;
+  if (hasSubFilter) {
+    // Filter first from the full exported pool (global Top-20 + Top-5 per Ascendancy),
+    // THEN apply Unique Skills deduplication within the selected class/ascendancy/search!
+    filtered = getAllPoolRows(view);
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
     if (state.search.trim()) {
@@ -612,6 +637,26 @@ function getViewRows(ignoreClassAndSearch = false) {
         if ((r.uniques || []).some((u) => u.name.toLowerCase().includes(q))) return true;
         if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) return true;
         return false;
+      });
+    }
+    if (state.dedupe === "unique") {
+      filtered = dedupeBySkill(filtered);
+    }
+    filtered = filtered.map((r, i) => ({ ...r, viewRank: i + 1 }));
+  } else {
+    // Unfiltered global Top-20 leaderboard (keeps landing page focused & uncluttered)
+    filtered = [];
+    for (const ent of view.entries) {
+      const rank = state.dedupe === "unique" ? ent.rankUnique : ent.rankAll;
+      if (!rank) continue;
+      const b = state.index.builds[ent.id];
+      if (!b) continue;
+      filtered.push({
+        ...b,
+        viewRank: rank,
+        viewScore: ent.viewScore,
+        niches: ent.niches || [],
+        isDedicated1b: ent.isDedicated1b,
       });
     }
   }
@@ -693,11 +738,17 @@ function renderTopBarAndControls() {
 
 function renderFiltersAndProvenance() {
   const allRows = getViewRows(true);
-  const classCounts = new Map();
+  const poolRows = getAllPoolRows(getCurrentViewMeta());
+  const byClassPool = new Map();
   const ascSet = new Set();
-  for (const r of allRows) {
-    classCounts.set(r.className, (classCounts.get(r.className) || 0) + 1);
+  for (const r of poolRows) {
+    if (!byClassPool.has(r.className)) byClassPool.set(r.className, []);
+    byClassPool.get(r.className).push(r);
     if (!state.classFilter || r.className === state.classFilter) ascSet.add(r.ascendancy);
+  }
+  const classCounts = new Map();
+  for (const [cname, list] of byClassPool.entries()) {
+    classCounts.set(cname, state.dedupe === "unique" ? dedupeBySkill(list).length : list.length);
   }
 
   const classes = (state.topo.classes || []).map((c) => c.name);
