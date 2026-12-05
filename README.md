@@ -156,3 +156,6 @@ For agents that support skills (Antigravity, Claude Code, Cursor, Codex, Gemini 
 .\.venv\Scripts\pip install -e ".[dev]"
 .\.venv\Scripts\pytest -v
 ```
+
+<img width="2287" height="1900" alt="Screenshot 2026-12-05 020402" src="https://github.com/user-attachments/assets/8824b77e-21c3-404e-8598-8a34cb6a210b" />
+
