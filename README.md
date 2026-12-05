@@ -2,7 +2,7 @@
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
-<img width="2302" height="1893" alt="Screenshot 2026-12-05 021038" src="https://github.com/user-attachments/assets/9b9d40fb-4dc0-4531-a77e-ad1770d57acc" />
+![PoE2 Build Engine Live Web GUI](docs/web-ui-foundry.jpg)
 
 ---
 
@@ -16,7 +16,7 @@ Runs locally in your browser and auto-scales to your CPU threads:
 
 *(Or launch the Web GUI from terminal anytime: `.\.venv\Scripts\poe2-engine ui`)*
 
-> **Instant Pre-Trained Builds:** Download `poe2-0.5-v2-trained-archives.zip` from [Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases) and extract it into `data/cache/` to browse builds immediately without waiting for a sweep.
+> **Instant Pre-Trained Builds:** Download the latest `trained-archives.zip` from [Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases) and extract it into `data/cache/` to browse builds immediately without waiting for a sweep.
 
 ---
 
