@@ -169,6 +169,7 @@ class _LiveRunHub:
                         "class_name": e.class_name,
                         "ascendancy_name": e.ascendancy_name,
                         "main_skill": e.main_skill,
+                        "budget_tier": e.budget_tier,
                         "combo_partner": e.combo_partner,
                         "combo_mechanic": e.combo_mechanic,
                         "one_button": e.one_button,

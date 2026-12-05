@@ -209,9 +209,55 @@ def _pick_utility_skill_groups(
 
     groups: list[dict[str, Any]] = []
     added_gem_names: set[str] = {main_gem.name.lower()}
+    used_sup_families: set[str] = set()
+
+    def _sup_family(name: str) -> str:
+        return name.replace(" III", "").replace(" II", "").replace(" I", "").strip().lower()
+
+    def _attach_supports(
+        skill_name: str,
+        preferred: tuple[str, ...] = (),
+        max_sups: int = 3,
+        fallback_from_pob: bool = False,
+    ) -> list[dict[str, Any]]:
+        base = _gem_entry(skill_name)
+        if not base:
+            return []
+        gems_list = [base]
+        for sname in preferred:
+            if len(gems_list) - 1 >= max_sups:
+                break
+            fam = _sup_family(sname)
+            if fam in used_sup_families:
+                continue
+            sg = _gem_entry(sname)
+            if sg:
+                gems_list.append(sg)
+                used_sup_families.add(fam)
+        if fallback_from_pob and len(gems_list) - 1 < min(2, max_sups):
+            g_obj = game_data.gems_by_name.get(skill_name)
+            if g_obj is not None:
+                is_melee = "melee" in set(g_obj.tags)
+                is_spear = any("spear" in w.lower() for w in (g_obj.weapon_types or ()))
+                for cand in game_data.get_compatible_supports(g_obj, limit=14):
+                    if len(gems_list) - 1 >= min(2, max_sups):
+                        break
+                    clow = cand.name.lower()
+                    if "close combat" in clow and not is_melee:
+                        continue
+                    if "caltrops" in clow and not is_spear:
+                        continue
+                    fam = _sup_family(cand.name)
+                    if fam in used_sup_families:
+                        continue
+                    sg = _gem_entry(cand.name)
+                    if sg:
+                        gems_list.append(sg)
+                        used_sup_families.add(fam)
+        return gems_list
 
     # 1. Primary Curse (+ Heightened Curse / Focused Curse)
-    c_gems = [x for x in (_gem_entry(curse_name), _gem_entry("Heightened Curse"), _gem_entry("Focused Curse")) if x]
+    c_gems = _attach_supports(curse_name, ("Heightened Curse", "Focused Curse"), max_sups=2)
     if c_gems:
         groups.append({
             "label": f"Curse ({curse_name})",
@@ -222,17 +268,26 @@ def _pick_utility_skill_groups(
         added_gem_names.add(curse_name.lower())
 
     # 2. Data-Driven Producer -> Consumer Combo Partner (parsed live from PoB2 gem data!)
+    _PARTNER_DEFAULT_SUPPORTS: dict[str, tuple[str, ...]] = {
+        "lightning rod": ("Multishot II", "Concentrated Area", "Lightning Exposure"),
+        "tempest bell": ("Overabundance II", "Concentrated Area", "Close Combat II"),
+        "orb of storms": ("Overabundance II", "Chain II", "Lightning Exposure"),
+        "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Cold Exposure"),
+        "solar orb": ("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
+        "whirling slash": ("Magnified Area II", "Rapid Attacks II"),
+        "unearth": ("Multishot II", "Prolonged Duration II"),
+        "ball lightning": ("Multishot II", "Magnified Area II"),
+        "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
+    }
     resolved_combo = combo_pair if combo_pair is not None else get_synergy_graph(game_data).resolve_combo_partner(
         main_gem, one_button=False
     )
     if resolved_combo is not None and resolved_combo.partner_skill.lower() not in added_gem_names:
-        pg = _gem_entry(resolved_combo.partner_skill)
-        if pg:
-            p_gems = [pg]
-            for sname in resolved_combo.partner_supports:
-                sg = _gem_entry(sname)
-                if sg:
-                    p_gems.append(sg)
+        pref_psups = tuple(resolved_combo.partner_supports) or _PARTNER_DEFAULT_SUPPORTS.get(
+            resolved_combo.partner_skill.lower(), ()
+        )
+        p_gems = _attach_supports(resolved_combo.partner_skill, pref_psups, max_sups=3, fallback_from_pob=True)
+        if p_gems:
             role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
             groups.append({
                 "label": f"{role_tag} ({resolved_combo.partner_skill} [{resolved_combo.mechanic}])",
@@ -242,27 +297,27 @@ def _pick_utility_skill_groups(
             })
             added_gem_names.add(resolved_combo.partner_skill.lower())
 
-    # 3. Secondary Boss Debuff / Buff / Exposure / Mark / Offering
+    # 3. Secondary Boss Debuff / Buff / Exposure / Mark / Offering (with real PoE2 supports!)
     mlow = main_gem.name.lower()
     if mlow in ("galvanic shards", "stormblast bolts") and "shockburst rounds" not in added_gem_names:
-        sb = _gem_entry("Shockburst Rounds")
-        if sb:
-            groups.append({"label": "Boss Payoff (Shockburst Rounds)", "enabled": True, "includeInFullDPS": False, "gems": [sb]})
+        sb_gems = _attach_supports("Shockburst Rounds", ("Concentrated Area", "Stormchain", "Execute II"), max_sups=3)
+        if sb_gems:
+            groups.append({"label": "Boss Payoff (Shockburst Rounds)", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
             added_gem_names.add("shockburst rounds")
     if mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
-        sn = _gem_entry("Snipe")
-        if sn:
-            groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": [sn]})
+        sn_gems = _attach_supports("Snipe", ("Window of Opportunity II", "Ambush", "Execute II"), max_sups=3)
+        if sn_gems:
+            groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": sn_gems})
             added_gem_names.add("snipe")
 
     if is_minion:
-        po = _gem_entry("Pain Offering")
-        if po and "pain offering" not in added_gem_names:
-            groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": [po]})
+        po_gems = _attach_supports("Pain Offering", ("Danse Macabre", "Prolonged Duration II", "Magnified Area II"), max_sups=3)
+        if po_gems and "pain offering" not in added_gem_names:
+            groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
     elif is_spell:
-        sigil = _gem_entry("Sigil of Power")
-        if sigil and "sigil of power" not in added_gem_names:
-            groups.append({"label": "Sigil of Power", "enabled": True, "includeInFullDPS": False, "gems": [sigil]})
+        sig_gems = _attach_supports("Sigil of Power", ("Magnified Area II", "Prolonged Duration II", "Arcane Surge"), max_sups=3)
+        if sig_gems and "sigil of power" not in added_gem_names:
+            groups.append({"label": "Sigil of Power", "enabled": True, "includeInFullDPS": False, "gems": sig_gems})
         # Elemental exposure orb matching spell element (skip if already socketed as combo partner)
         exp_pair = (
             ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in tags) else
@@ -271,16 +326,16 @@ def _pick_utility_skill_groups(
             None
         )
         if exp_pair and exp_pair[0].lower() not in added_gem_names:
-            e_gems = [x for x in (_gem_entry(exp_pair[0]), _gem_entry(exp_pair[1])) if x]
-            if len(e_gems) == 2:
+            e_gems = _attach_supports(exp_pair[0], (exp_pair[1], "Magnified Area II"), max_sups=2)
+            if len(e_gems) >= 2:
                 groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
     else:
         # Attack builds: Mark (Sniper's Mark for crit/bow/spear, Voltaic Mark for lightning)
         mark_name = "Voltaic Mark" if "lightning" in tags else ("Freezing Mark" if "cold" in tags else "Sniper's Mark")
         if mark_name.lower() not in added_gem_names:
-            mk = _gem_entry(mark_name)
-            if mk:
-                groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": [mk]})
+            mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
+            if mk_gems:
+                groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": mk_gems})
 
     return groups
 

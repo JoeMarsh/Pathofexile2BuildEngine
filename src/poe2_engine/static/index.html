@@ -1067,12 +1067,23 @@ async function loadLeaderboard() {
   }).join("");
 }
 
+function _modalBudget(b) {
+  if (b && b.budget_tier) return b.budget_tier;
+  const activeTab = document.querySelector(".tab-btn.active");
+  if (activeTab && activeTab.dataset.tab === "discover") {
+    return (document.getElementById("trBudget") && document.getElementById("trBudget").value) || "endgame";
+  }
+  const lb = (document.getElementById("lbBudget") && document.getElementById("lbBudget").value) || "endgame";
+  return lb.split(",")[0] || "endgame";
+}
+
 // BUILD MODAL
 function openBuildModal(b) {
   STATE.selectedBuild = b;
+  const effBudget = _modalBudget(b);
   document.getElementById("mTitle").textContent = `${b.ascendancy_name} — ${b.main_skill}`;
   document.getElementById("mSub").textContent =
-    `${b.class_name || ""} • Lv ${b.character_level || 95} • Budget: ${b.budget_tier || document.getElementById("lbBudget").value.split(",")[0]} • Offense: ${b.offense_profile || "hit_crit"} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
+    `${b.class_name || ""} • Lv ${b.character_level || 88} • Budget: ${effBudget} • Offense: ${b.offense_profile || "hit_crit"} • Defense: ${b.defense_profile || "auto"} • ${b.ws_split || "Unified"} • Est. ${b.divines || 0} Div`;
   document.getElementById("mStats").innerHTML = `
     <div class="kpi"><div class="k-lbl">Fitness</div><div class="k-val" style="color:var(--gold-bright);">${Number(b.fitness || b.combined_score).toFixed(1)}</div></div>
     <div class="kpi"><div class="k-lbl">PoB2 DPS</div><div class="k-val" style="color:var(--green);">${fmtNum(b.dps)}</div></div>
@@ -1097,7 +1108,7 @@ async function modalImproveBuild() {
   document.querySelector('.tab-btn[data-tab="discover"]').click();
   await startTraining({
     kind: "improve",
-    budget: b.budget_tier || "endgame",
+    budget: _modalBudget(b),
     char_level: b.character_level || undefined,
     episodes: 32,
     iterations: 60,
@@ -1117,7 +1128,7 @@ async function modalCopyPoB() {
   out.innerHTML = `<div style="color:var(--muted);">Evaluating live in Headless PoB2 &amp; encoding share code...</div>`;
   const r = await fetch("/api/build/pob", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill, one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || "balanced" }),
+    body: JSON.stringify({ budget: _modalBudget(b), ascendancy: b.ascendancy_name, skill: b.main_skill, one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || STATE.trainPlaystyle || "balanced" }),
   });
   const d = await r.json();
   if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${d.error}</div>`; return; }
@@ -1134,8 +1145,8 @@ async function modalGenerateGuide(installPoe2) {
   const r = await fetch("/api/guide", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      budget: b.budget_tier || "endgame", ascendancy: b.ascendancy_name, skill: b.main_skill,
-      one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || "balanced", install_poe2: installPoe2, iterations: 6,
+      budget: _modalBudget(b), ascendancy: b.ascendancy_name, skill: b.main_skill,
+      one_button: !!b.one_button, playstyle: b.playstyle || STATE.lbPlaystyle || STATE.trainPlaystyle || "balanced", install_poe2: installPoe2, iterations: 6,
     }),
   });
   const d = await r.json();
