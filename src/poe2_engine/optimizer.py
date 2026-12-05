@@ -1916,7 +1916,8 @@ def run_endgame_optimization(
             idx += 1
         archetypes = sampled
 
-    max_passives = max(20, tier.character_level + 23)  # PoE2 0.5: (level - 1) + 24 quest passives = 118 at Lv95, 123 at Lv100
+    quest_passives = int(game_data.constants.get("campaignQuestPassives", 24))
+    max_passives = max(20, (tier.character_level - 1) + quest_passives)  # PoE2: (level - 1) + campaign quest passives (118 at Lv95, 123 at Lv100)
     worker = PoBWorker()
     try:
         # === STAGE A: Coarse Screening ===

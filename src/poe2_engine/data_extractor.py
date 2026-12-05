@@ -49,6 +49,117 @@ SUPPORT_TIER_MIN_LEVEL: dict[int, int] = {
 
 _ROMAN_SUFFIX_RE = re.compile(r"\s+(?:i|ii|iii|iv|v)$", re.IGNORECASE)
 
+# PoE2 0.5 verified fallback game constants & ModItem.lua T1 affix ceilings.
+# Automatically overridden at runtime by `data/cache/constants.json` produced by `poe2-engine extract`.
+DEFAULT_GAME_CONSTANTS: dict[str, Any] = {
+    "treeVersion": "0_5",
+    "armourRatio": 10,
+    "maxPlayerPDR": 90,
+    "evadeChanceCap": 95,
+    "baseBlockCap": 50,
+    "deflectChanceCap": 95,
+    "baseDeflectEffect": 40,
+    "maxDeflectEffect": 100,
+    "baseEsRechargeDelay": 4.0,
+    "baseEsRechargeRatePct": 12.5,
+    "baseMoveSpeed": 3.7,
+    "chaosEsDamageMult": 2.0,
+    "campaignQuestPassives": 24,
+    "maxWeaponSetPoints": 24,
+    "maxAscendancyPoints": 8,
+    "monsterAccuracyByLevel": {
+        "65": 1114,
+        "66": 1158,
+        "67": 1204,
+        "68": 1251,
+        "69": 1300,
+        "70": 1351,
+        "71": 1403,
+        "72": 1457,
+        "73": 1514,
+        "74": 1572,
+        "75": 1632,
+        "76": 1694,
+        "77": 1758,
+        "78": 1824,
+        "79": 1893,
+        "80": 1964,
+        "81": 2038,
+        "82": 2114,
+        "83": 2192,
+        "84": 2273,
+        "85": 2357,
+    },
+    "modItemCaps": {
+        "chaos_res": 27,
+        "all_attr_amulet": 24,
+        "all_attr_ring": 13,
+        "single_attr_high": 36,
+        "single_attr_std": 33,
+        "weapon_phys_pct": 179,
+        "ranged_attack_speed": 19,
+        "sceptre_minion_lvl": 4,
+        "proj_lvl_bow_spear": 4,
+        "proj_lvl_crossbow": 5,
+        "melee_lvl_1h": 4,
+        "melee_lvl_2h": 5,
+        "focus_spell_lvl": 2,
+        "amulet_skill_lvl": 3,
+        "wand_spell_pct": 119,
+        "wand_spell_crit": 73,
+        "focus_spell_crit": 59,
+        "sceptre_allies_dmg": 119,
+        "sceptre_allies_spd": 16,
+        "sceptre_spirit_pct": 65,
+        "ring_life": 119,
+        "armour_def_pct_body": 110,
+        "armour_def_pct_slot": 100,
+        "flat_es_body": 96,
+        "flat_es_focus": 90,
+        "flat_es_helm": 73,
+        "spirit_body": 61,
+        "spirit_amulet": 50,
+        "mana_regen_pct": 69,
+        "helmet_crit": 34,
+        "ring_mana_leech": 6.9,
+    },
+}
+
+_CONSTANTS_CACHE: dict[tuple[str, float], dict[str, Any]] = {}
+
+
+def load_game_constants(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
+    """Load PoB2-extracted `constants.json` merged over `DEFAULT_GAME_CONSTANTS` (mtime-cached)."""
+    const_path = Path(cache_dir) / "constants.json"
+    try:
+        mtime = const_path.stat().st_mtime if const_path.exists() else -1.0
+    except OSError:
+        mtime = -1.0
+    cache_key = (str(const_path.resolve()), mtime)
+    cached = _CONSTANTS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    merged: dict[str, Any] = {
+        **DEFAULT_GAME_CONSTANTS,
+        "monsterAccuracyByLevel": dict(DEFAULT_GAME_CONSTANTS["monsterAccuracyByLevel"]),
+        "modItemCaps": dict(DEFAULT_GAME_CONSTANTS["modItemCaps"]),
+    }
+    if mtime >= 0.0:
+        try:
+            raw = json.loads(const_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if k in ("monsterAccuracyByLevel", "modItemCaps") and isinstance(v, dict):
+                        merged[k] = {**merged[k], **v}
+                    elif v is not None:
+                        merged[k] = v
+        except Exception:
+            pass
+
+    _CONSTANTS_CACHE[cache_key] = merged
+    return merged
+
 
 @dataclass
 class AscendancyInfo:
@@ -137,6 +248,7 @@ class GameData:
     uniques_by_name: dict[str, dict[str, Any]] = field(default_factory=dict)
     active_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
     support_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
+    constants: dict[str, Any] = field(default_factory=lambda: load_game_constants())
 
     def find_class(self, name_or_id: str | int) -> ClassInfo:
         if isinstance(name_or_id, int):
@@ -485,4 +597,5 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         uniques_by_name=uniques_by_name,
         active_gems_by_name=active_gems_by_name,
         support_gems_by_name=support_gems_by_name,
+        constants=load_game_constants(cache_dir),
     )

@@ -607,7 +607,8 @@ def _execute_episode_core(
     )
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, float(max_divines_override))
     spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
-    max_passives = max(20, tier.character_level + 23)
+    quest_passives = int(game_data.constants.get("campaignQuestPassives", 24))
+    max_passives = max(20, (tier.character_level - 1) + quest_passives)
 
     cls = game_data.find_class(class_id)
     asc = game_data.find_ascendancy(cls, asc_name)

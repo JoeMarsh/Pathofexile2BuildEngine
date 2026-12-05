@@ -533,4 +533,48 @@ def test_poe2_05_sim_evade_block_chaos_es_mom_and_ghost_dance() -> None:
     assert "ghost_regen_timer = 4.0" in sim_src
 
 
+def test_poe2_05_live_extracted_constants_json_and_dynamic_caps() -> None:
+    """Verify data/cache/constants.json + load_game_constants() match PoE2 0.5 ground truth and propagate to GameData."""
+    import json
+    from poe2_engine.data_extractor import load_game_constants
+
+    const_path = CACHE_DIR / "constants.json"
+    assert const_path.exists(), f"Missing extracted {const_path}; run poe2-engine extract"
+    raw_const = json.loads(const_path.read_text(encoding="utf-8"))
+    loaded = load_game_constants(CACHE_DIR)
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    for src in (raw_const, loaded, gd.constants):
+        assert float(src["armourRatio"]) == 10.0
+        assert float(src["maxPlayerPDR"]) == 90.0
+        assert float(src["evadeChanceCap"]) == 95.0
+        assert float(src["baseBlockCap"]) == 50.0
+        assert float(src["deflectChanceCap"]) == 95.0
+        assert float(src["baseDeflectEffect"]) == 40.0
+        assert float(src["maxDeflectEffect"]) == 100.0
+        assert float(src["baseEsRechargeDelay"]) == 4.0
+        assert float(src["baseMoveSpeed"]) == 3.7
+        assert float(src["chaosEsDamageMult"]) == 2.0
+        assert int(src["campaignQuestPassives"]) == 24
+        assert int(src["maxWeaponSetPoints"]) == 24
+        assert int(src["maxAscendancyPoints"]) == 8
+
+        acc = src["monsterAccuracyByLevel"]
+        assert int(acc["79"]) == 1893
+        assert int(acc["82"]) == 2114
+
+        caps = src["modItemCaps"]
+        assert isinstance(caps, dict) and len(caps) >= 30
+        assert int(caps["chaos_res"]) == 27
+        assert int(caps["weapon_phys_pct"]) == 179
+        assert int(caps["sceptre_spirit_pct"]) == 65
+        assert int(caps["ring_life"]) == 119
+        assert int(caps["armour_def_pct_body"]) == 110
+        assert int(caps["flat_es_body"]) == 96
+        assert int(caps["spirit_body"]) == 61
+        assert int(caps["spirit_amulet"]) == 50
+        assert float(caps["ring_mana_leech"]) == 6.9
+
+
+
 

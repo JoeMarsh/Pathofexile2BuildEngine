@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,27 @@ LUA_BRIDGE_PATH = PROJECT_ROOT / "lua" / "engine_bridge.lua"
 DATA_DIR = PROJECT_ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"
 OUTPUT_DIR = DATA_DIR / "output"
+
+
+def get_max_weapon_set_points(cache_dir: Path = CACHE_DIR) -> int:
+    """Return PoE2 max Weapon Set passive points from live-extracted `constants.json`."""
+    try:
+        from poe2_engine.data_extractor import load_game_constants
+        return max(0, int(load_game_constants(cache_dir).get("maxWeaponSetPoints", 24)))
+    except ImportError:
+        # Circular-import-safe fallback when `config.py` is imported mid-initialization by `data_extractor.py`
+        const_path = Path(cache_dir) / "constants.json"
+        if const_path.exists():
+            try:
+                raw = json.loads(const_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("maxWeaponSetPoints") is not None:
+                    return max(0, int(raw["maxWeaponSetPoints"]))
+            except Exception:
+                pass
+        return 24
+
+
+_MAX_WEAPON_SET_POINTS: int = get_max_weapon_set_points()
 
 
 @dataclass(frozen=True)
@@ -37,7 +59,7 @@ class BudgetTier:
     max_uniques: int = 2
     max_unique_divines: float = 10.0
     is_ssf: bool = False
-    weapon_set_points: int = 24
+    weapon_set_points: int = _MAX_WEAPON_SET_POINTS
 
 
 BUDGET_TIERS: dict[str, BudgetTier] = {
@@ -60,7 +82,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=0,
         max_unique_divines=0.0,
         is_ssf=True,
-        weapon_set_points=24,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
     "super_budget": BudgetTier(
         name="super_budget",
@@ -81,7 +103,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=0.35,
         is_ssf=False,
-        weapon_set_points=24,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
     "league_start": BudgetTier(
         name="league_start",
@@ -102,7 +124,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=1.2,
         is_ssf=False,
-        weapon_set_points=24,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
     "mid_game": BudgetTier(
         name="mid_game",
@@ -123,7 +145,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=16.0,
         is_ssf=False,
-        weapon_set_points=24,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
     "endgame": BudgetTier(
         name="endgame",
@@ -144,7 +166,7 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         max_uniques=99,
         max_unique_divines=150.0,
         is_ssf=False,
-        weapon_set_points=24,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
 }
 

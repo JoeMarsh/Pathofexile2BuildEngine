@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from poe2_engine.config import BudgetTier
-from poe2_engine.data_extractor import GemInfo
+from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import EvaluationResult
 
 
@@ -227,11 +227,19 @@ def score_evaluation(
         violations.append(f"Low Effective Pool ({pool:.0f} < {min_pool:.0f})")
         penalty += 60.0 if ps == "hardcore" else (25.0 if ps == "softcore" else 40.0)
 
+    gc = load_game_constants()
+    deflect_chance_cap = float(gc.get("deflectChanceCap", 95.0))
+    base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
+    max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
+    base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
+
     # PoE2 Deflection is ALREADY inside PoB2 TotalEHP; do NOT double-count Evade/Block RNG toward Max Hit!
     # In Hardcore, Max Hit floors are strictly un-deflected (no RNG bypass). In Balanced/Softcore, allow a
-    # modest reliability-weighted Deflection factor (PoE2 0.5 caps: 95% chance, 100% effect, 40% base).
-    deflect_eff = float(s.deflect_effect) if float(getattr(s, "deflect_effect", 0.0) or 0.0) > 0.0 else 40.0
-    deflect_frac = (min(95.0, max(0.0, s.deflect_chance)) / 100.0) * (min(100.0, max(0.0, deflect_eff)) / 100.0)
+    # modest reliability-weighted Deflection factor using live PoB2 caps (`constants.json`).
+    deflect_eff = float(s.deflect_effect) if float(getattr(s, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
+    deflect_frac = (min(deflect_chance_cap, max(0.0, s.deflect_chance)) / 100.0) * (
+        min(max_deflect_eff, max(0.0, deflect_eff)) / 100.0
+    )
     deflect_rel = 0.0 if ps == "hardcore" else (0.60 if ps == "softcore" else 0.45)
     deflect_mh_mult = 1.0 / max(0.65, 1.0 - deflect_frac * deflect_rel)
     eff_phys_max_hit = s.phys_max_hit * deflect_mh_mult
@@ -279,11 +287,13 @@ def score_evaluation(
         clear_bonus += min(5.0, (s.area_of_effect_mod - 1.0) * 8.0)
     speed_bonus = min(15.0, max(0.0, (s.move_speed_mod - 0.9) * 35.0)) + min(10.0, math.log10(1.0 + s.speed) * 10.0)
 
-    # Real PoE2 Sustain scoring: life/ES recovery (regen + leech + on-hit + smooth ES recharge up to 4.5s) & mana ratio
-    delay_val = float(s.es_recharge_delay if s.es_recharge_delay > 0 else 4.0)
-    if delay_val <= 4.5:
-        # Smoothly scale credit from 0.30 (<=1.5s) through 0.133 (4.0s PoE2 baseline) to 0.10 (4.5s)
-        recharge_credit = max(0.10, min(0.30, 0.30 - (max(1.5, delay_val) - 1.5) * (0.20 / 3.0)))
+    # Real PoE2 Sustain scoring: life/ES recovery (regen + leech + on-hit + smooth ES recharge) & mana ratio
+    delay_val = float(s.es_recharge_delay if s.es_recharge_delay > 0 else base_es_delay)
+    max_credit_delay = base_es_delay + 0.5
+    if delay_val <= max_credit_delay:
+        # Smoothly scale credit from 0.30 (<=1.5s) through baseline `baseEsRechargeDelay` to 0.10 at +0.5s
+        span = max(0.5, max_credit_delay - 1.5)
+        recharge_credit = max(0.10, min(0.30, 0.30 - (max(1.5, delay_val) - 1.5) * (0.20 / span)))
     else:
         recharge_credit = 0.0
     hp_recovery = (

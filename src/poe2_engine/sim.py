@@ -15,9 +15,16 @@ import random
 from dataclasses import dataclass, field
 from typing import Any
 
-from poe2_engine.data_extractor import GemInfo
+from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine.scoring import honest_meta_dps_multiplier, normalize_playstyle, realized_cycle_dps_multiplier
+
+
+def _monster_accuracy(level: int, fallback: float) -> float:
+    """Resolve monster accuracy for `level` from live-extracted `constants.json`."""
+    acc_map = load_game_constants().get("monsterAccuracyByLevel") or {}
+    val = acc_map.get(str(level))
+    return float(val) if val is not None else fallback
 
 
 @dataclass(frozen=True)
@@ -36,6 +43,7 @@ class BossProfile:
     phases: int = 1
     phase_thresholds: tuple[float, ...] = ()
     enemy_accuracy: float = 2114.0
+    enemy_level: int = 82
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,7 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         timeout_seconds=90.0,
         phases=1,
         enemy_accuracy=800.0,
+        enemy_level=45,
     ),
     "map_boss_t15": BossProfile(
         name="T15 Waystone Boss",
@@ -81,7 +90,8 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         slam_chaos=1_800.0,
         timeout_seconds=90.0,
         phases=2,
-        enemy_accuracy=1893.0,
+        enemy_accuracy=_monster_accuracy(79, 1893.0),
+        enemy_level=79,
     ),
     "pinnacle_boss": BossProfile(
         name="Pinnacle Boss (Arbiter)",
@@ -97,7 +107,8 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         timeout_seconds=120.0,
         phases=2,
         phase_thresholds=(0.55,),
-        enemy_accuracy=2114.0,
+        enemy_accuracy=_monster_accuracy(82, 2114.0),
+        enemy_level=82,
     ),
 }
 
@@ -125,7 +136,8 @@ MAP_PROFILES: dict[str, MapProfile] = {
             slam_chaos=900.0,
             timeout_seconds=90.0,
             phases=1,
-            enemy_accuracy=1200.0,
+            enemy_accuracy=_monster_accuracy(65, 1114.0),
+            enemy_level=65,
         ),
     ),
     "waystone_t15_juiced": MapProfile(
@@ -231,42 +243,55 @@ def _mitigated_damage(
         return 0.0
     if max_hit_taken <= 1.0:
         return pool * 2.0
+    gc = load_game_constants()
+    armour_ratio = max(1.0, float(gc.get("armourRatio", 10.0)))
+    max_pdr = min(1.0, max(0.0, float(gc.get("maxPlayerPDR", 90.0)) / 100.0))
     if is_phys and armour > 0.0:
-        # PoE2 exact concave Armour mitigation: A / (A + 10 * raw) capped at 90%
-        pdr_mh = min(0.90, armour / (armour + 10.0 * max_hit_taken))
-        pdr_raw = min(0.90, armour / (armour + 10.0 * raw_dmg))
+        # PoE2 exact concave Armour mitigation: A / (A + armourRatio * raw) capped at maxPlayerPDR
+        pdr_mh = min(max_pdr, armour / (armour + armour_ratio * max_hit_taken))
+        pdr_raw = min(max_pdr, armour / (armour + armour_ratio * raw_dmg))
         other_mult = pool / max(1.0, max_hit_taken * (1.0 - pdr_mh))
         return raw_dmg * (1.0 - pdr_raw) * other_mult
     if is_ele and armour > 0.0 and armour_applies_to_ele_pct > 0.0:
         eff_armour = armour * (max(0.0, armour_applies_to_ele_pct) / 100.0)
         res_mult = max(0.05, 1.0 - min(90.0, ele_res) / 100.0)
-        pdr_mh = min(0.90, eff_armour / (eff_armour + 10.0 * max_hit_taken * res_mult))
-        pdr_raw = min(0.90, eff_armour / (eff_armour + 10.0 * raw_dmg * res_mult))
+        pdr_mh = min(max_pdr, eff_armour / (eff_armour + armour_ratio * max_hit_taken * res_mult))
+        pdr_raw = min(max_pdr, eff_armour / (eff_armour + armour_ratio * raw_dmg * res_mult))
         other_mult = pool / max(1.0, max_hit_taken * (1.0 - pdr_mh))
         return raw_dmg * (1.0 - pdr_raw) * other_mult
     return (raw_dmg / max_hit_taken) * pool
 
 
-def _evasion_avoid_prob(evasion: float, enemy_accuracy: float = 2114.0, pob_evade_chance: float = 0.0) -> float:
-    """Compute PoE2 0.5 evasion chance (95% cap; CalcDefence.lua curve & monsterAccuracyTable defaults)."""
+def _evasion_avoid_prob(
+    evasion: float,
+    enemy_accuracy: float | None = None,
+    pob_evade_chance: float = 0.0,
+) -> float:
+    """Compute PoE2 evasion chance using live `evadeChanceCap` and `monsterAccuracyByLevel`."""
+    gc = load_game_constants()
+    evade_cap = min(1.0, max(0.0, float(gc.get("evadeChanceCap", 95.0)) / 100.0))
     if pob_evade_chance > 0.0:
-        return min(0.95, max(0.0, pob_evade_chance / 100.0))
+        return min(evade_cap, max(0.0, pob_evade_chance / 100.0))
     if evasion <= 0:
         return 0.0
-    # PoE2 exact fallback evasion curve capped at 95%
-    return min(0.95, 0.95 * evasion / (evasion + 4.0 * max(1.0, enemy_accuracy)))
+    acc = float(enemy_accuracy) if enemy_accuracy is not None else _monster_accuracy(82, 2114.0)
+    return min(evade_cap, evade_cap * evasion / (evasion + 4.0 * max(1.0, acc)))
 
 
 def _effective_block_probs(stats: BuildStats) -> tuple[float, float, float]:
-    """Return (attack_block_p, spell_block_p, dmg_taken_on_block_frac) under PoE2 0.5 rules.
+    """Return (attack_block_p, spell_block_p, dmg_taken_on_block_frac) using live `baseBlockCap`.
 
-    Default Block cap is 50% (Misc.lua); only builds exceeding 50% (e.g. Turtle Charm / unique)
-    can reach up to 75%, and Turtle Charm applies 20% damage taken on blocked hits.
+    Default Block cap is `baseBlockCap` (50% in PoE2 0.5); only builds exceeding it
+    (e.g. Turtle Charm / unique) can reach up to 75%, with Turtle Charm applying 20% damage taken on block.
     """
+    gc = load_game_constants()
+    base_block_cap_pct = float(gc.get("baseBlockCap", 50.0))
+    base_block_cap = min(1.0, max(0.0, base_block_cap_pct / 100.0))
+    overcap_max = max(base_block_cap, 0.75)
     raw_atk = max(0.0, float(stats.block_chance or 0.0))
     raw_spell = max(0.0, float(getattr(stats, "spell_block_chance", 0.0) or 0.0))
-    atk_cap = 0.75 if raw_atk > 50.0 else 0.50
-    spell_cap = 0.75 if raw_spell > 50.0 else 0.50
+    atk_cap = overcap_max if raw_atk > base_block_cap_pct else base_block_cap
+    spell_cap = overcap_max if raw_spell > base_block_cap_pct else base_block_cap
     atk_p = min(atk_cap, raw_atk / 100.0)
     spell_p = min(spell_cap, raw_spell / 100.0) if raw_spell > 0.0 else atk_p
     dmg_taken_on_block = min(1.0, max(0.0, float(getattr(stats, "damage_taken_on_block", 0.0) or 0.0) / 100.0))
@@ -289,16 +314,17 @@ def _apply_hit_damage(
 ) -> tuple[float, float, float, float]:
     """Apply post-mitigation hit damage to ES -> Mana (MoM) -> Life.
 
-    In PoE2 0.5, Chaos damage removes 2x as much Energy Shield (`esDamageTypeMultiplier = 2`)
+    Chaos damage removes `chaosEsDamageMult`x as much Energy Shield (2x in PoE2 0.5)
     unless the character is Chaos Immune (CI).
     """
     if dmg_val <= 0.0 or (is_chaos and chaos_immune):
         return cur_es, cur_mana, cur_life, 0.0
     if cur_es > 0.0:
         if is_chaos:
-            es_loss = min(cur_es, dmg_val * 2.0)
+            chaos_es_mult = max(1.0, float(load_game_constants().get("chaosEsDamageMult", 2.0)))
+            es_loss = min(cur_es, dmg_val * chaos_es_mult)
             cur_es -= es_loss
-            rem = max(0.0, dmg_val - es_loss * 0.5)
+            rem = max(0.0, dmg_val - es_loss / chaos_es_mult)
         else:
             es_loss = min(cur_es, dmg_val)
             cur_es -= es_loss
@@ -402,6 +428,13 @@ def simulate_boss_encounter(
     boss = BOSS_PROFILES[profile] if isinstance(profile, str) else profile
     rng = random.Random(seed)
 
+    gc = load_game_constants()
+    deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
+    base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
+    max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
+    base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
+    boss_acc = _monster_accuracy(boss.enemy_level, boss.enemy_accuracy)
+
     dt = 0.25
     max_life = max(1.0, stats.life)
     max_es = max(0.0, stats.energy_shield)
@@ -409,11 +442,11 @@ def simulate_boss_encounter(
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     max_mana = unreserved_mana
     pool = max_life + max_es + (max_mana * mom_frac)
-    evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=boss.enemy_accuracy, pob_evade_chance=stats.evade_chance)
+    evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=boss_acc, pob_evade_chance=stats.evade_chance)
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
-    deflect_p = min(0.95, max(0.0, stats.deflect_chance / 100.0))
-    deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else 40.0
-    deflect_mult = max(0.0, 1.0 - max(0.0, min(100.0, deflect_eff)) / 100.0)
+    deflect_p = min(deflect_cap, max(0.0, stats.deflect_chance / 100.0))
+    deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
+    deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
     min_ele_res = min(stats.fire_res, stats.cold_res, stats.lightning_res)
     chaos_immune = bool(getattr(stats, "chaos_immune", False))
@@ -426,7 +459,7 @@ def simulate_boss_encounter(
     has_alchemist_boon = "alchemist's boon" in buffs_low
     meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
 
-    es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0))
+    es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else base_es_delay))
     es_recharge_ps = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
     life_recharge_ps = max(0.0, getattr(stats, "life_recharge", 0.0)) if getattr(stats, "es_recharge_applies_to_life", False) else 0.0
     es_cap = max_es  # PoE2 0.5 Grim Feast no longer grants ES overflow
@@ -991,9 +1024,17 @@ def simulate_map_run(
         for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
     )
 
+    gc = load_game_constants()
+    base_move_speed = max(1.0, float(gc.get("baseMoveSpeed", 3.7)))
+    deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
+    base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
+    max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
+    base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
+    map_acc = _monster_accuracy(79, 1893.0)
+
     coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
-    # PoE2 base player movement speed is 3.7 m/s (Misc.lua base_speed = 37)
-    move_mps = max(2.0, 3.7 * max(0.6, stats.move_speed_mod))
+    # PoE2 base player movement speed from live `constants.json` (3.7 m/s in 0.5)
+    move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
     if has_blink:
@@ -1020,12 +1061,12 @@ def simulate_map_run(
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     max_mana = unreserved_mana
     pool = max_life + max_es + (max_mana * mom_frac)
-    evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=1893.0, pob_evade_chance=stats.evade_chance)
+    evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=map_acc, pob_evade_chance=stats.evade_chance)
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
     avg_block_p = 0.5 * (block_p + spell_block_p)
-    deflect_p = min(0.95, max(0.0, stats.deflect_chance / 100.0))
-    deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else 40.0
-    deflect_mult = max(0.0, 1.0 - max(0.0, min(100.0, deflect_eff)) / 100.0)
+    deflect_p = min(deflect_cap, max(0.0, stats.deflect_chance / 100.0))
+    deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
+    deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
     min_ele_res = min(stats.fire_res, stats.cold_res, stats.lightning_res)
     chaos_immune = bool(getattr(stats, "chaos_immune", False))
@@ -1041,7 +1082,7 @@ def simulate_map_run(
     # Use un-avoided hit mitigation (NOT pool/total_ehp) so Evade/Block/Deflect are never double-counted!
     base_mh = max(1.0, min(max(1.0, stats.phys_max_hit), max(1.0, stats.min_ele_max_hit)))
     mit_factor = max(0.08, min(2.0, pool / base_mh))
-    es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0))
+    es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else base_es_delay))
     es_recharge_map_ps = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
     life_recharge_map_ps = max(0.0, getattr(stats, "life_recharge", 0.0)) if getattr(stats, "es_recharge_applies_to_life", False) else 0.0
     es_cap = max_es  # PoE2 0.5 Grim Feast no longer grants ES overflow

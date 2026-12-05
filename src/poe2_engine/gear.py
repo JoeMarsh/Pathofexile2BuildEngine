@@ -9,7 +9,7 @@ import re
 from typing import Any
 
 from poe2_engine.config import POB_SRC
-from poe2_engine.data_extractor import GameData, GemInfo
+from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
 
 
@@ -1159,20 +1159,37 @@ def _base_defense_kind(game_data: GameData, base_name: str, base_type: str) -> s
     return "str"
 
 
+def _resolve_mod_caps(game_data: GameData) -> dict[str, float]:
+    """Read live PoB2 `ModItem.lua` T1 ceilings from `game_data.constants['modItemCaps']` with safe defaults."""
+    base_caps = dict(DEFAULT_GAME_CONSTANTS.get("modItemCaps") or {})
+    live_caps = (getattr(game_data, "constants", None) or {}).get("modItemCaps")
+    if isinstance(live_caps, dict):
+        for k, v in live_caps.items():
+            if isinstance(v, (int, float)) and v > 0:
+                base_caps[str(k)] = float(v)
+    return base_caps
+
+
 def _armour_defence_prefixes(
     slot_key: str,
     def_kind: str,
     sc: float,
     def_pct: int,
     include_flat: bool = True,
+    mod_caps: dict[str, float] | None = None,
 ) -> list[str | tuple[str, ...]]:
-    """Return legal local defence Prefix mod(s) matching exact ModItem.lua slot & base-tag T1 ceilings."""
-    # Exact PoE2 0.5 ModItem.lua flat defence T1 caps per slot & base kind
+    """Return legal local defence Prefix mod(s) matching live ModItem.lua slot & base-tag T1 ceilings."""
+    mc = mod_caps or {}
+    es_body_cap = int(mc.get("flat_es_body", 96))
+    es_focus_cap = int(mc.get("flat_es_focus", 90))
+    es_helm_cap = int(mc.get("flat_es_helm", 73))
+    es_small_cap = max(20, int(round(es_helm_cap * (60.0 / 73.0))))
+    # Exact PoE2 ModItem.lua flat defence T1 caps per slot & base kind (ES ceilings live-driven from modItemCaps)
     flat_caps: dict[str, dict[str, tuple[int, ...]]] = {
         "body": {
             "str": (310,),
             "dex": (300,),
-            "int": (96,),
+            "int": (es_body_cap,),
             "dex_int": (161, 48),
             "str_int": (170, 48),
             "str_dex": (170, 161),
@@ -1180,7 +1197,7 @@ def _armour_defence_prefixes(
         "shield": {
             "str": (277,),
             "dex": (261,),
-            "int": (90,),
+            "int": (es_focus_cap,),
             "dex_int": (141, 42),
             "str_int": (149, 42),
             "str_dex": (149, 141),
@@ -1188,7 +1205,7 @@ def _armour_defence_prefixes(
         "helmet": {
             "str": (221,),
             "dex": (207,),
-            "int": (73,),
+            "int": (es_helm_cap,),
             "dex_int": (94, 29),
             "str_int": (102, 29),
             "str_dex": (102, 94),
@@ -1196,7 +1213,7 @@ def _armour_defence_prefixes(
         "gloves": {
             "str": (190,),
             "dex": (176,),
-            "int": (60,),
+            "int": (es_small_cap,),
             "dex_int": (78, 25),
             "str_int": (85, 25),
             "str_dex": (85, 78),
@@ -1204,13 +1221,13 @@ def _armour_defence_prefixes(
         "boots": {
             "str": (190,),
             "dex": (176,),
-            "int": (60,),
+            "int": (es_small_cap,),
             "dex_int": (78, 25),
             "str_int": (85, 25),
             "str_dex": (85, 78),
         },
     }
-    pct_cap = 110 if slot_key in ("body", "shield") else 100
+    pct_cap = int(mc.get("armour_def_pct_body", 110)) if slot_key in ("body", "shield") else int(mc.get("armour_def_pct_slot", 100))
     pct_val = _clamp_int(def_pct, 15, pct_cap)
     out: list[str | tuple[str, ...]] = []
     caps = flat_caps[slot_key].get(def_kind, flat_caps[slot_key]["str"])
@@ -1272,6 +1289,36 @@ def synthesize_gear_plan(
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
     sc = float(t.get("scale", 0.78))
+    mc = _resolve_mod_caps(game_data)
+    cap_chaos_res = int(mc.get("chaos_res", 27))
+    cap_all_attr_amulet = int(mc.get("all_attr_amulet", 24))
+    cap_all_attr_ring = int(mc.get("all_attr_ring", 13))
+    cap_single_attr_high = int(mc.get("single_attr_high", 36))
+    cap_single_attr_std = int(mc.get("single_attr_std", 33))
+    cap_weapon_phys_pct = int(mc.get("weapon_phys_pct", 179))
+    cap_ranged_spd = int(mc.get("ranged_attack_speed", 19))
+    cap_sceptre_minion_lvl = int(mc.get("sceptre_minion_lvl", 4))
+    cap_proj_bow_spear = int(mc.get("proj_lvl_bow_spear", 4))
+    cap_proj_crossbow = int(mc.get("proj_lvl_crossbow", 5))
+    cap_melee_1h = int(mc.get("melee_lvl_1h", 4))
+    cap_melee_2h = int(mc.get("melee_lvl_2h", 5))
+    cap_focus_spell_lvl = int(mc.get("focus_spell_lvl", 2))
+    cap_amulet_skill_lvl = int(mc.get("amulet_skill_lvl", 3))
+    cap_wand_spell_pct = int(mc.get("wand_spell_pct", 119))
+    cap_wand_spell_crit = int(mc.get("wand_spell_crit", 73))
+    cap_focus_spell_crit = int(mc.get("focus_spell_crit", 59))
+    cap_sceptre_allies_dmg = int(mc.get("sceptre_allies_dmg", 119))
+    cap_sceptre_allies_spd = int(mc.get("sceptre_allies_spd", 16))
+    cap_sceptre_spirit_pct = int(mc.get("sceptre_spirit_pct", 65))
+    cap_ring_life = int(mc.get("ring_life", 119))
+    cap_armour_def_slot = int(mc.get("armour_def_pct_slot", 100))
+    cap_flat_es_focus = int(mc.get("flat_es_focus", 90))
+    cap_spirit_body = int(mc.get("spirit_body", 61))
+    cap_spirit_amulet = int(mc.get("spirit_amulet", 50))
+    cap_mana_regen = int(mc.get("mana_regen_pct", 69))
+    cap_helmet_crit = int(mc.get("helmet_crit", 34))
+    cap_ring_mana_leech = float(mc.get("ring_mana_leech", 6.9))
+
     max_lvl = min(char_level, int(t["max_req_level"]))
     asc_low = ascendancy_name.strip().lower()
     is_meta_trigger = main_gem.name.lower() in ("cast on critical", "cast on elemental ailment")
@@ -1328,33 +1375,35 @@ def synthesize_gear_plan(
         w_suf: list[str | tuple[str, ...]] = []
         if is_spell or is_minion:
             if is_minion:
-                # Sceptre: LocalIncreasedSpiritPercent (<=65%), Allies Dmg (<=119%), +Mana (<=164) = 3P
-                #          +Minion Lvl (<=+4), Allies Atk Spd (<=16%), +Int (<=33) = 3S
+                # Sceptre: LocalIncreasedSpiritPercent, Allies Dmg, +Mana = 3P; +Minion Lvl, Allies Atk Spd, +Int = 3S
                 w_pre = [
-                    f"{_clamp_int(t['sceptre_spirit_pct'], 20, 65)}% increased Spirit",
-                    f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, 119)}% increased Damage",
+                    f"{_clamp_int(min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct), min(20, cap_sceptre_spirit_pct), cap_sceptre_spirit_pct)}% increased Spirit",
+                    f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, cap_sceptre_allies_dmg)}% increased Damage",
                     f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
                 ]
                 w_suf = [
-                    f"+{min(4, int(t['gem_lvl']))} to Level of all Minion Skills",
-                    f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, 16)}% increased Attack Speed",
-                    f"+{min(33, int(t['attr']))} to Intelligence",
+                    f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
+                    f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
+                    f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
                 ]
             else:
                 # Wand (1H) vs Staff (2H) legal ceilings — NO unrollable Critical Damage Bonus!
                 is_staff_w = weapon_type == "Staff"
                 lvl_tag = element if element in ("Lightning", "Cold", "Fire", "Chaos") else "Spell"
-                w_spell_pct = _clamp_int(t["spell_pct"] * (1.7 if is_staff_w else 1.0), 25, 238 if is_staff_w else 119)
+                staff_spell_cap = int(round(cap_wand_spell_pct * 2.0))
+                staff_mreg_cap = int(round(cap_mana_regen * 1.5))
+                staff_scrit_cap = int(round(cap_wand_spell_crit * 1.493))
+                w_spell_pct = _clamp_int(t["spell_pct"] * (1.7 if is_staff_w else 1.0), 25, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
                 w_mana = _clamp_int((300 if is_staff_w else 155) * sc, 25, 328 if is_staff_w else 164)
                 w_cspd = _clamp_int(t["spd"] * (1.8 if is_staff_w else 1.25), 8, 52 if is_staff_w else 35)
-                w_mreg = _clamp_int(t["mana_regen_pct"] * (1.45 if is_staff_w else 1.0), 15, 104 if is_staff_w else 69)
-                w_scrit = _clamp_int(t["spell_crit"] * (1.45 if is_staff_w else 1.0), 0, 109 if is_staff_w else 73)
+                w_mreg = _clamp_int(t["mana_regen_pct"] * (1.45 if is_staff_w else 1.0), 15, staff_mreg_cap if is_staff_w else cap_mana_regen)
+                w_scrit = _clamp_int(t["spell_crit"] * (1.45 if is_staff_w else 1.0), 0, staff_scrit_cap if is_staff_w else cap_wand_spell_crit)
                 max_spell_lvl = (6 if lvl_tag == "Spell" else 7) if is_staff_w else (4 if lvl_tag == "Spell" else 5)
                 w_lvl = min(max_spell_lvl, int(t["gem_lvl"]) + (1 if is_staff_w and tier_name == "endgame" else 0))
 
                 w_pre.append(f"{w_spell_pct}% increased Spell Damage")
                 if off_profile == "chaos_dot":
-                    w_chaos = _clamp_int(w_spell_pct * 0.85, 20, 238 if is_staff_w else 119)
+                    w_chaos = _clamp_int(w_spell_pct * 0.85, 20, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
                     w_pre.append(f"{w_chaos}% increased Chaos Damage")
                 elif element in ("Lightning", "Cold", "Fire"):
                     extra_cap = 60 if is_staff_w else 30
@@ -1374,7 +1423,7 @@ def synthesize_gear_plan(
         else:
             # Attack Weapon: strict <=3P / <=3S
             lo, hi = _weapon_flat_phys_range(weapon_type, t)
-            w_pre.append(f"{min(179, int(t['phys_pct']))}% increased Physical Damage")
+            w_pre.append(f"{min(cap_weapon_phys_pct, int(t['phys_pct']))}% increased Physical Damage")
             w_pre.append(f"Adds {lo} to {hi} Physical Damage")
             if asc_low == "amazon":
                 # Amazon Penetrate (+25% Weapon Accuracy as flat Phys) replaces 3rd flat ele prefix -> strictly 3P!
@@ -1383,15 +1432,15 @@ def synthesize_gear_plan(
                 elo, ehi = _weapon_flat_ele_range(element, weapon_type, t)
                 w_pre.append(f"Adds {elo} to {ehi} {element} Damage")
 
-            atk_spd = min(19, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
+            atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
             w_suf.append(f"{atk_spd}% increased Attack Speed")
             if is_proj_weapon:
-                proj_cap = 5 if weapon_type == "Crossbow" else 4
-                proj_min = 2 if weapon_type == "Crossbow" else 1
+                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
+                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
             else:
-                melee_cap = 5 if is_2h_melee else 4
-                melee_min = 2 if is_2h_melee else 1
+                melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
+                melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
             if float(t["local_crit"]) > 0 and off_profile == "hit_crit":
                 w_suf.append(f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance")
@@ -1432,28 +1481,29 @@ def synthesize_gear_plan(
             q_suf.append(f"{_clamp_int(36 * sc, 12, 38)}% increased Critical Hit Chance for Attacks")
             q_suf.append(f"{_clamp_int(37 * sc, 12, 39)}% increased Critical Damage Bonus for Attack Damage")
         else:
-            q_suf.append(f"+{min(33, int(t['attr']))} to Dexterity")
+            q_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Dexterity")
             q_suf.append(f"Gain {_clamp_int(t['life_on_kill'], 6, 53)} Life per enemy killed")
 
         w2_raw = _make_raw_item("Engine Quiver", q_base, _flatten_affixes(q_pre, q_suf), quality=0, implicits=q_imps)
     elif weapon_type in ("Wand", "Sceptre") or (weapon_type == "Staff" and asc_low == "disciple of varashta"):
-        # Focus: strict 3P/3S, Focus Spell <= +2, Focus Spell Crit <= 59%, Focus Flat ES <= 90, %ES <= 100%
+        # Focus: strict 3P/3S with ceilings live-clamped from game_data.constants['modItemCaps']
         f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es")
         f_imps = _resolve_base_implicits(game_data, f_base, tier_name, base_type="Focus")
         f_pre: list[str | tuple[str, ...]] = [
             f"{_clamp_int(84 * sc, 20, 89)}% increased Spell Damage",
-            f"+{_clamp_int(86 * sc, 18, 90)} to maximum Energy Shield",
-            f"{_clamp_int(t['def_pct_small'], 20, 100)}% increased Energy Shield",
+            f"+{_clamp_int(cap_flat_es_focus * 0.955 * sc, min(18, cap_flat_es_focus), cap_flat_es_focus)} to maximum Energy Shield",
+            f"{_clamp_int(t['def_pct_small'], min(20, cap_armour_def_slot), cap_armour_def_slot)}% increased Energy Shield",
         ]
         f_suf: list[str | tuple[str, ...]] = [
-            f"+{min(2, max(1, int(t['gem_lvl']) - 2))} to Level of all Spell Skills",
+            f"+{min(cap_focus_spell_lvl, max(1, int(t['gem_lvl']) - 2))} to Level of all Spell Skills",
         ]
+        f_crit_v = _clamp_int(cap_focus_spell_crit * 0.95 * sc, min(18, cap_focus_spell_crit), cap_focus_spell_crit)
         if int(t["spell_crit"]) > 0 and off_profile == "hit_crit":
-            f_suf.append(f"{_clamp_int(56 * sc, 18, 59)}% increased Critical Hit Chance for Spells")
+            f_suf.append(f"{f_crit_v}% increased Critical Hit Chance for Spells")
             f_suf.append(f"{_clamp_int(33 * sc, 12, 34)}% increased Critical Spell Damage Bonus")
         elif int(t["spell_crit"]) > 0 and off_profile != "chaos_dot":
             f_suf.append(f"+{int(t['res'])}% to Fire Resistance")
-            f_suf.append(f"{_clamp_int(56 * sc, 18, 59)}% increased Critical Hit Chance for Spells")
+            f_suf.append(f"{f_crit_v}% increased Critical Hit Chance for Spells")
         else:
             f_suf.append(f"+{int(t['res'])}% to Fire Resistance")
             f_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
@@ -1467,7 +1517,7 @@ def synthesize_gear_plan(
         s_kind = _base_defense_kind(game_data, s_base, "Shield")
         s_pre: list[str | tuple[str, ...]] = [
             f"+{_clamp_int(178 * sc, 30, 189)} to maximum Life",
-            *_armour_defence_prefixes("shield", s_kind, sc, int(t["def_pct"]), include_flat=True),
+            *_armour_defence_prefixes("shield", s_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc),
         ]
         s_suf: list[str | tuple[str, ...]] = [
             f"+{int(t['res'])}% to Fire Resistance",
@@ -1498,20 +1548,20 @@ def synthesize_gear_plan(
         body_pre: list[str | tuple[str, ...]] = []
         if is_hollow_palm or is_invoker_grace:
             # Strictly 2 ModItem Prefixes (3 stat lines: +EV, +ES, % EV/ES) — NO +Life or +Spirit!
-            body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True))
+            body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
         elif def_profile == "es_hybrid":
-            body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True))
+            body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
             if int(t["spirit"]) > 0:
-                body_pre.append(f"+{min(61, int(t['spirit']))} to Spirit")
+                body_pre.append(f"+{min(cap_spirit_body, int(t['spirit']))} to Spirit")
             else:
                 body_pre.append(f"+{_clamp_int(185 * sc, 35, 214)} to maximum Life")
         else:
             body_pre.append(f"+{_clamp_int(185 * sc, 35, 214)} to maximum Life")
             if int(t["spirit"]) > 0 and (is_minion or is_meta_trigger or is_spell):
-                body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=False))
-                body_pre.append(f"+{min(61, int(t['spirit']))} to Spirit")
+                body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=False, mod_caps=mc))
+                body_pre.append(f"+{min(cap_spirit_body, int(t['spirit']))} to Spirit")
             else:
-                body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True))
+                body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
         body_suf: list[str | tuple[str, ...]] = [
             f"+{int(t['res'])}% to Fire Resistance",
             f"+{int(t['res'])}% to Cold Resistance",
@@ -1527,11 +1577,11 @@ def synthesize_gear_plan(
     helm_imps = _resolve_base_implicits(game_data, helm_base, tier_name, base_type="Helmet")
     helm_kind = _base_defense_kind(game_data, helm_base, "Helmet")
     if is_hollow_palm or is_invoker_grace:
-        helm_pre: list[str | tuple[str, ...]] = _armour_defence_prefixes("helmet", helm_kind, sc, int(t["def_pct_small"]), include_flat=True)
+        helm_pre: list[str | tuple[str, ...]] = _armour_defence_prefixes("helmet", helm_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc)
     else:
         helm_pre = [
             f"+{_clamp_int(158 * sc, 30, 174)} to maximum Life",
-            *_armour_defence_prefixes("helmet", helm_kind, sc, int(t["def_pct_small"]), include_flat=True),
+            *_armour_defence_prefixes("helmet", helm_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc),
         ]
     helm_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Fire Resistance",
@@ -1542,11 +1592,11 @@ def synthesize_gear_plan(
     elif is_minion and tier_name in ("ssf", "starter"):
         helm_suf.append("+1 to Level of all Minion Skills")
     elif int(t["global_crit"]) > 0 and off_profile == "hit_crit":
-        helm_suf.append(f"{min(34, int(t['global_crit']))}% increased Critical Hit Chance")
+        helm_suf.append(f"{min(cap_helmet_crit, int(t['global_crit']))}% increased Critical Hit Chance")
     elif int(t["chaos_res"]) > 0:
-        helm_suf.append(f"+{min(27, int(t['chaos_res']))}% to Chaos Resistance")
+        helm_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
     else:
-        helm_suf.append(f"+{min(36, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Intelligence")
+        helm_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Intelligence")
     helm_runes = ["Greater Iron Rune"] if (is_hollow_palm and rune_tier in ("greater", "soul_core")) else _pick_armour_runes("Helmet", def_profile, rune_tier)
     items.append({
         "slot": "Helmet",
@@ -1560,7 +1610,7 @@ def synthesize_gear_plan(
     gloves_pre: list[str | tuple[str, ...]] = []
     if is_hollow_palm:
         # 2 ModItem Prefixes (3 stat lines: Hybrid +EV/+ES + Flat Phys to Attacks)
-        gloves_pre.append(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=True)[0])
+        gloves_pre.append(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc)[0])
         g_lo, g_hi = _attack_flat_phys_range(t)
         gloves_pre.append(f"Adds {g_lo} to {g_hi} Physical Damage to Attacks")
     elif not is_spell and not is_minion:
@@ -1573,10 +1623,10 @@ def synthesize_gear_plan(
             g_elo, g_ehi = _attack_flat_ele_range(element, t)
             gloves_pre.append(f"Adds {g_elo} to {g_ehi} {element} Damage to Attacks")
         else:
-            gloves_pre.extend(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=False))
+            gloves_pre.extend(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=False, mod_caps=mc))
     else:
         gloves_pre.append(f"+{_clamp_int(138 * sc, 28, 149)} to maximum Life")
-        gloves_pre.extend(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=True))
+        gloves_pre.extend(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc))
 
     gloves_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Lightning Resistance",
@@ -1590,9 +1640,9 @@ def synthesize_gear_plan(
     elif is_spell and off_profile == "hit_crit" and int(t["crit_dmg"]) > 0:
         gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
     elif int(t["chaos_res"]) > 0:
-        gloves_suf.append(f"+{min(27, int(t['chaos_res']))}% to Chaos Resistance")
+        gloves_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
     else:
-        gloves_suf.append(f"+{min(36, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Dexterity")
+        gloves_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Dexterity")
     gloves_runes = ["Greater Iron Rune"] if (is_hollow_palm and rune_tier in ("greater", "soul_core")) else _pick_armour_runes("Gloves", def_profile, rune_tier)
     items.append({
         "slot": "Gloves",
@@ -1606,10 +1656,10 @@ def synthesize_gear_plan(
     boots_pre: list[str | tuple[str, ...]] = [f"{min(35, int(t['ms']))}% increased Movement Speed"]
     if is_hollow_palm:
         # Strictly 2 ModItem Prefixes (3 stat lines: Move Speed + Hybrid (+EV, +ES))
-        boots_pre.append(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=True)[0])
+        boots_pre.append(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc)[0])
     else:
         boots_pre.append(f"+{_clamp_int(138 * sc, 28, 149)} to maximum Life")
-        boots_pre.extend(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=False))
+        boots_pre.extend(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=False, mod_caps=mc))
 
     boots_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Fire Resistance",
@@ -1618,7 +1668,7 @@ def synthesize_gear_plan(
     if def_profile == "life_evasion" or is_hollow_palm or is_invoker_grace:
         boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
     elif int(t["chaos_res"]) > 0:
-        boots_suf.append(f"+{min(27, int(t['chaos_res']))}% to Chaos Resistance")
+        boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
     elif def_profile == "es_hybrid":
         boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
     else:
@@ -1641,7 +1691,7 @@ def synthesize_gear_plan(
         f"+{_clamp_int(138 * sc, 30, 149)} to maximum Life",
     ]
     if int(t["spirit"]) > 0:
-        amu_pre.append(f"+{_clamp_int(48 * sc, 30, 50)} to Spirit")
+        amu_pre.append(f"+{_clamp_int(cap_spirit_amulet * 0.96 * sc, min(30, cap_spirit_amulet), cap_spirit_amulet)} to Spirit")
     else:
         amu_pre.append(f"+{_clamp_int(76 * sc, 15, 89)} to maximum Energy Shield")
     if is_spell:
@@ -1654,14 +1704,19 @@ def synthesize_gear_plan(
         amu_pre.append(f"{_clamp_int(46 * sc, 15, 50)}% increased Armour")
 
     amu_suf: list[str | tuple[str, ...]] = [
-        f"+{min(24, int(t['all_attr_amulet']))} to all Attributes",
+        f"+{min(cap_all_attr_amulet, int(t['all_attr_amulet']))} to all Attributes",
     ]
+    amu_high_lvl = max(1, cap_amulet_skill_lvl)
     if is_minion and tier_name in ("mid", "endgame"):
-        amu_suf.append("+3 to Level of all Minion Skills")
+        amu_suf.append(f"+{amu_high_lvl} to Level of all Minion Skills")
     elif is_minion and tier_name in ("ssf", "starter", "super_budget"):
         amu_suf.append("+1 to Level of all Minion Skills")
     elif tier_name in ("mid", "endgame"):
-        amu_suf.append("+3 to Level of all Spell Skills" if is_spell else "+3 to Level of all Projectile Skills" if is_proj_weapon else "+3 to Level of all Melee Skills")
+        amu_suf.append(
+            f"+{amu_high_lvl} to Level of all Spell Skills" if is_spell
+            else f"+{amu_high_lvl} to Level of all Projectile Skills" if is_proj_weapon
+            else f"+{amu_high_lvl} to Level of all Melee Skills"
+        )
     elif tier_name in ("ssf", "starter", "super_budget"):
         amu_suf.append("+1 to Level of all Spell Skills" if is_spell else "+1 to Level of all Projectile Skills" if is_proj_weapon else "+1 to Level of all Melee Skills")
     else:
@@ -1670,7 +1725,7 @@ def synthesize_gear_plan(
     if int(t["crit_dmg"]) > 0 and off_profile == "hit_crit":
         amu_suf.append(f"{_clamp_int(37 * sc, 12, 39)}% increased Critical Damage Bonus")
     else:
-        amu_suf.append(f"{min(69, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
+        amu_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
 
     anoint_notable = _pick_anoint_notable(game_data, main_gem, weapon_type, def_profile, off_profile) if t.get("use_anoint") else ""
     amu_enchants = [f"Allocates {anoint_notable}"] if anoint_notable else []
@@ -1693,9 +1748,9 @@ def synthesize_gear_plan(
     belt_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Fire Resistance",
         f"+{int(t['res'])}% to Cold Resistance",
-        f"+{min(36, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Strength"
+        f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Strength"
         if (def_profile == "life_armour" or int(t["chaos_res"]) == 0)
-        else f"+{min(27, int(t['chaos_res']))}% to Chaos Resistance",
+        else f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance",
     ]
     items.append({
         "slot": "Belt",
@@ -1708,7 +1763,7 @@ def synthesize_gear_plan(
         prefer_names=("Prismatic Ring", "Amethyst Ring", "Topaz Ring", "Sapphire Ring", "Ruby Ring", "Lazuli Ring", "Iron Ring"),
     )
     ring_imps = _resolve_base_implicits(game_data, ring_base, tier_name, base_type="Ring")
-    ring_life = _clamp_int(112 * sc, 28, 119)
+    ring_life = _clamp_int(cap_ring_life * 0.941 * sc, min(28, cap_ring_life), cap_ring_life)
     ring_mana = _clamp_int(165 * sc, 30, 179)
     r_lo, r_hi = _attack_flat_phys_range(t)
 
@@ -1735,11 +1790,11 @@ def synthesize_gear_plan(
     if is_spell:
         r1_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
     elif is_minion:
-        r1_suf.append(f"+{min(33, int(t['attr']))} to Intelligence")
+        r1_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
     elif float(t["life_leech_pct"]) > 0:
         r1_suf.append(f"Leech {min(7.9, float(t['life_leech_pct'])):g}% of Physical Attack Damage as Life")
     else:
-        r1_suf.append(f"+{min(33, int(t['attr']))} to Dexterity")
+        r1_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Dexterity")
 
     # Ring 1 Catalyst strictly matches actual mod tags present on Ring 1
     r1_cat = ("Sibilant" if is_spell else ("Flesh" if is_minion else "Reaver")) if cat_q > 0 else None
@@ -1761,15 +1816,15 @@ def synthesize_gear_plan(
         f"+{int(t['res'])}% to Cold Resistance",
     ]
     if is_spell or is_minion:
-        r2_suf.append(f"{min(69, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
+        r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
     elif float(t["mana_leech_pct"]) > 0:
-        r2_suf.append(f"Leech {min(6.9, float(t['mana_leech_pct'])):g}% of Physical Attack Damage as Mana")
+        r2_suf.append(f"Leech {min(cap_ring_mana_leech, float(t['mana_leech_pct'])):g}% of Physical Attack Damage as Mana")
     else:
         r2_suf.append(f"+{int(t['res'])}% to Lightning Resistance")
     if int(t["chaos_res"]) > 0:
-        r2_suf.append(f"+{min(27, int(t['chaos_res']))}% to Chaos Resistance")
+        r2_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
     else:
-        r2_suf.append(f"+{min(33, int(t['attr']))} to Intelligence")
+        r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
 
     # Ring 2 Catalyst strictly matches actual mod tags on Ring 2 (Neural for mana casters/minions, Flesh for life)
     r2_cat = ("Neural" if (is_spell or is_minion) else "Flesh") if cat_q > 0 else None
@@ -1795,7 +1850,7 @@ def synthesize_gear_plan(
         r3_suf: list[str | tuple[str, ...]] = [
             f"+{int(t['res'])}% to Fire Resistance",
             f"+{int(t['res'])}% to Cold Resistance",
-            f"+{min(13, int(t['all_attr_ring']))} to all Attributes",
+            f"+{min(cap_all_attr_ring, int(t['all_attr_ring']))} to all Attributes",
         ]
         r3_cat = "Adaptive" if cat_q > 0 else None
         items.append({

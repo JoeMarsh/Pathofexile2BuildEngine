@@ -347,6 +347,158 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	local ok4, err4 = writeJsonFile(cacheDir .. "/uniques.json", { uniques = uniquesOut })
 	if not ok4 then return dkjson.encode({ ok = false, error = err4 }) end
 
+	-- Live PoB2 Game Constants & T1 ModItem Affix Ceilings (self-updating across PoE2 patches!)
+	local misc = data.misc or {}
+	local charConst = data.characterConstants or {}
+	local gameConst = data.gameConstants or {}
+
+	local campaignQuestPassives = 0
+	if type(data.questRewards) == "table" then
+		for _, q in ipairs(data.questRewards) do
+			if type(q) == "table" and type(q.questPoints) == "number" then
+				campaignQuestPassives = campaignQuestPassives + q.questPoints
+			end
+		end
+	end
+	if campaignQuestPassives <= 0 then
+		campaignQuestPassives = (type(build.maxWeaponSets) == "number" and build.maxWeaponSets > 0) and build.maxWeaponSets or 24
+	end
+	local maxWeaponSetPoints = (type(build.maxWeaponSets) == "number" and build.maxWeaponSets > 0) and build.maxWeaponSets or campaignQuestPassives
+
+	local monsterAccByLevel = {}
+	if type(data.monsterAccuracyTable) == "table" then
+		for lv = 65, 85 do
+			local acc = data.monsterAccuracyTable[lv]
+			if type(acc) == "number" then
+				monsterAccByLevel[tostring(lv)] = acc
+			end
+		end
+	end
+
+	-- Extract live T1 ModItem.lua affix caps respecting PoB2 weightKey precedence & weightVal > 0
+	local itemMods = (data.itemMods and data.itemMods.Item) or {}
+	local function modWeightForTags(modEntry, tagSet)
+		local wks = modEntry.weightKey
+		local wvs = modEntry.weightVal
+		if type(wks) ~= "table" or type(wvs) ~= "table" then
+			return 0
+		end
+		for i = 1, #wks do
+			local wk = wks[i]
+			if tagSet[wk] then
+				return tonumber(wvs[i]) or 0
+			end
+		end
+		return 0
+	end
+
+	local function parseMaxModNumber(statLine)
+		if type(statLine) ~= "string" then
+			return 0
+		end
+		local _, hi = string.match(statLine, "%(([%d%.]+)%-([%d%.]+)%)")
+		if hi then
+			return tonumber(hi) or 0
+		end
+		local single = string.match(statLine, "%+?([%d%.]+)")
+		return tonumber(single) or 0
+	end
+
+	local function maxItemModCap(groupName, tagList, isFloat, fallbackVal)
+		local tagSet = {}
+		for _, t in ipairs(tagList) do
+			tagSet[t] = true
+		end
+		local best = 0
+		for _, modEntry in pairs(itemMods) do
+			if type(modEntry) == "table" and modEntry.group == groupName then
+				if modWeightForTags(modEntry, tagSet) > 0 then
+					local line = modEntry[1]
+					local v = parseMaxModNumber(line)
+					if v > best then
+						best = v
+					end
+				end
+			end
+		end
+		if best <= 0 then
+			return fallbackVal
+		end
+		if isFloat then
+			return math.floor(best * 100 + 0.5) / 100
+		end
+		return math.floor(best + 0.5)
+	end
+
+	local modItemCaps = {
+		chaos_res = maxItemModCap("ChaosResistance", { "ring", "default" }, false, 27),
+		all_attr_amulet = maxItemModCap("AllAttributes", { "amulet", "default" }, false, 24),
+		all_attr_ring = maxItemModCap("AllAttributes", { "ring", "default" }, false, 13),
+		single_attr_high = maxItemModCap("Strength", { "belt", "default" }, false, 36),
+		single_attr_std = maxItemModCap("Strength", { "ring", "default" }, false, 33),
+		weapon_phys_pct = maxItemModCap("LocalPhysicalDamagePercent", { "one_hand_weapon", "weapon", "default" }, false, 179),
+		ranged_attack_speed = maxItemModCap("LocalIncreasedAttackSpeed", { "bow", "ranged", "weapon", "default" }, false, 19),
+		sceptre_minion_lvl = maxItemModCap("GlobalIncreaseMinionSpellSkillGemLevelWeapon", { "sceptre", "default" }, false, 4),
+		proj_lvl_bow_spear = maxItemModCap("GlobalIncreaseProjectileSkillGemLevelWeapon", { "bow", "ranged", "weapon", "default" }, false, 4),
+		proj_lvl_crossbow = maxItemModCap("GlobalIncreaseProjectileSkillGemLevelWeapon", { "crossbow", "ranged", "two_hand_weapon", "weapon", "default" }, false, 5),
+		melee_lvl_1h = maxItemModCap("GlobalIncreaseMeleeSkillGemLevel", { "one_hand_weapon", "weapon", "default" }, false, 4),
+		melee_lvl_2h = maxItemModCap("GlobalIncreaseMeleeSkillGemLevelWeapon", { "two_hand_weapon", "weapon", "default" }, false, 5),
+		focus_spell_lvl = maxItemModCap("GlobalIncreaseSpellSkillGemLevel", { "focus", "default" }, false, 2),
+		amulet_skill_lvl = maxItemModCap("GlobalIncreaseSpellSkillGemLevel", { "amulet", "default" }, false, 3),
+		wand_spell_pct = maxItemModCap("WeaponSpellDamage", { "wand", "default" }, false, 119),
+		wand_spell_crit = maxItemModCap("SpellCriticalStrikeChance", { "wand", "default" }, false, 73),
+		focus_spell_crit = maxItemModCap("SpellCriticalStrikeChance", { "focus", "default" }, false, 59),
+		sceptre_allies_dmg = maxItemModCap("AlliesInPresenceAllDamage", { "sceptre", "default" }, false, 119),
+		sceptre_allies_spd = maxItemModCap("AlliesInPresenceIncreasedAttackSpeed", { "sceptre", "default" }, false, 16),
+		sceptre_spirit_pct = maxItemModCap("LocalIncreasedSpiritPercent", { "sceptre", "default" }, false, 65),
+		ring_life = maxItemModCap("IncreasedLife", { "ring", "default" }, false, 119),
+		armour_def_pct_body = maxItemModCap("LocalPhysicalDamageReductionRatingPercent", { "body_armour", "str_armour", "armour", "default" }, false, 110),
+		armour_def_pct_slot = maxItemModCap("LocalPhysicalDamageReductionRatingPercent", { "helmet", "str_armour", "armour", "default" }, false, 100),
+		flat_es_body = maxItemModCap("LocalEnergyShield", { "body_armour", "int_armour", "armour", "default" }, false, 96),
+		flat_es_focus = maxItemModCap("LocalEnergyShield", { "focus", "int_armour", "armour", "default" }, false, 90),
+		flat_es_helm = maxItemModCap("LocalEnergyShield", { "helmet", "int_armour", "armour", "default" }, false, 73),
+		spirit_body = maxItemModCap("BaseSpirit", { "body_armour", "armour", "default" }, false, 61),
+		spirit_amulet = maxItemModCap("BaseSpirit", { "amulet", "default" }, false, 50),
+		mana_regen_pct = maxItemModCap("ManaRegeneration", { "ring", "default" }, false, 69),
+		helmet_crit = maxItemModCap("CriticalStrikeChance", { "helmet", "default" }, false, 34),
+		ring_mana_leech = maxItemModCap("ManaLeechPermyriad", { "ring", "default" }, true, 6.9),
+	}
+
+	local esRechargeRatePct = 12.5
+	if type(misc.EnergyShieldRechargeBase) == "number" and misc.EnergyShieldRechargeBase > 0 then
+		esRechargeRatePct = math.floor(misc.EnergyShieldRechargeBase * 10000 + 0.5) / 100
+	elseif type(charConst["energy_shield_recharge_rate_per_minute_%"]) == "number" then
+		esRechargeRatePct = math.floor((charConst["energy_shield_recharge_rate_per_minute_%"] / 60) * 100 + 0.5) / 100
+	end
+	local rawMoveSpeed = misc.PlayerMovementSpeed or charConst["base_speed"] or 37
+	local baseMoveSpeed = math.floor((rawMoveSpeed / 10.0) * 100 + 0.5) / 100
+
+	local constantsOut = {
+		treeVersion = build.spec.treeVersion or "0_5",
+		armourRatio = safeNum(misc.ArmourRatio) > 0 and safeNum(misc.ArmourRatio) or 10,
+		maxPlayerPDR = safeNum(misc.DamageReductionCap or charConst["maximum_physical_damage_reduction_%"]) > 0
+			and safeNum(misc.DamageReductionCap or charConst["maximum_physical_damage_reduction_%"]) or 90,
+		evadeChanceCap = safeNum(misc.EvadeChanceCap or gameConst["DefaultMaxEvadeChancePercent"]) > 0
+			and safeNum(misc.EvadeChanceCap or gameConst["DefaultMaxEvadeChancePercent"]) or 95,
+		baseBlockCap = safeNum(charConst["object_inherent_base_maximum_block_%_from_ot"]) > 0
+			and safeNum(charConst["object_inherent_base_maximum_block_%_from_ot"]) or 50,
+		deflectChanceCap = safeNum(misc.DeflectionChanceCap) > 0 and safeNum(misc.DeflectionChanceCap) or 95,
+		baseDeflectEffect = safeNum(misc.DeflectEffect or gameConst["BasePercentDamageDeflected"]) > 0
+			and safeNum(misc.DeflectEffect or gameConst["BasePercentDamageDeflected"]) or 40,
+		maxDeflectEffect = 100,
+		baseEsRechargeDelay = safeNum(misc.EnergyShieldRechargeDelay) > 0 and safeNum(misc.EnergyShieldRechargeDelay) or 4.0,
+		baseEsRechargeRatePct = esRechargeRatePct,
+		baseMoveSpeed = baseMoveSpeed,
+		chaosEsDamageMult = 2.0,
+		campaignQuestPassives = campaignQuestPassives,
+		maxWeaponSetPoints = maxWeaponSetPoints,
+		maxAscendancyPoints = 8,
+		monsterAccuracyByLevel = monsterAccByLevel,
+		modItemCaps = modItemCaps,
+	}
+	local ok5, err5 = writeJsonFile(cacheDir .. "/constants.json", constantsOut)
+	if not ok5 then return dkjson.encode({ ok = false, error = err5 }) end
+
 	return dkjson.encode({
 		ok = true,
 		treeVersion = build.spec.treeVersion,
@@ -356,6 +508,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			supportGems = #supportGems,
 			bases = #basesOut,
 			uniques = #uniquesOut,
+			modItemCaps = 31,
 		},
 	})
 end
