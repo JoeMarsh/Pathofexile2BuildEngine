@@ -2483,6 +2483,7 @@ function bindEvents() {
   });
 
   document.getElementById("btnMethodology").addEventListener("click", () => openModal("methodModal"));
+  document.getElementById("btnHeroHowItWorks")?.addEventListener("click", () => openModal("methodModal"));
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {

@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true"></div>
@@ -37,9 +37,9 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="verified-pill" id="btnMethodology" title="See how builds are verified without PoB padding">
+        <button type="button" class="verified-pill" id="btnMethodology" title="See how builds are evolved and verified in real Path of Building 2">
           <span class="pulse-dot"></span>
-          <span>Zero Padding · Headless PoB2 Verified</span>
+          <span>How It Works · PoB2 Verified</span>
           <span class="pill-info">?</span>
         </button>
         <button type="button" class="btn btn-ghost" id="btnOpenMatcher">
@@ -70,7 +70,7 @@
     <section class="hero-strip">
       <div class="hero-copy">
         <h1>Wraeclast Meta Observatory</h1>
-        <p>Honest Path of Building 2 builds discovered across <strong>5 budget tiers</strong>, <strong>3 playstyles</strong>, and <strong>23 ascendancies</strong>. Click any bubble or card to inspect its live passive constellation, gem links, and zero-respec <code>.build</code> leveling guide.</p>
+        <p>Not scraped from build guides and not written by LLMs—every build here is discovered through <strong>Genetic Evolution</strong> inside real <strong>Path of Building 2</strong> across <strong>5 budget tiers</strong>, <strong>3 playstyles</strong>, and <strong>23 ascendancies</strong>. <button type="button" class="hero-how-link" id="btnHeroHowItWorks">How does it work? →</button></p>
       </div>
       <div class="hero-kpis" id="heroKpis">
         <div class="kpi-card">
@@ -426,33 +426,56 @@
     </div>
   </div>
 
-  <!-- Zero Padding Methodology Modal -->
+  <!-- How It Works & Zero Padding Methodology Modal -->
   <div class="modal-backdrop" id="methodModal" aria-hidden="true">
-    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" aria-labelledby="methodTitle">
+    <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="methodTitle">
       <div class="modal-sticky-head">
-        <h2 id="methodTitle">Zero Padding · Verification Rules</h2>
+        <div>
+          <h2 id="methodTitle">How It Works · Genetic Evolution &amp; Zero Padding</h2>
+          <div class="insp-subtitle">Not scraped from build sites · Not hand-picked · Not written by an LLM</div>
+        </div>
         <button type="button" class="modal-close" data-close-modal="methodModal" aria-label="Close methodology">✕</button>
       </div>
       <div class="insp-body method-copy">
-        <div class="method-item">
-          <h4>1. Live Headless Path of Building 2</h4>
-          <p>Every build is evaluated inside the real <code>PathOfBuilding-PoE2</code> LuaJIT calculation engine—never synthetic formulas or estimated sheet multipliers.</p>
+        <div class="evo-pipeline" aria-label="Evolutionary build discovery loop">
+          <div class="evo-step">
+            <span class="evo-badge">Step 1</span>
+            <strong>Mutate &amp; Cross-Breed</strong>
+            <p>Starts from raw PoE2 game data and evolves thousands of tree routes, keystones, gem links, and uniques.</p>
+          </div>
+          <div class="evo-arrow" aria-hidden="true">→</div>
+          <div class="evo-step">
+            <span class="evo-badge">Step 2</span>
+            <strong>Crunch in Real PoB2</strong>
+            <p>Every candidate runs through live Path of Building 2 with strict legal 3P/3S gear and zero fake checkboxes.</p>
+          </div>
+          <div class="evo-arrow" aria-hidden="true">→</div>
+          <div class="evo-step">
+            <span class="evo-badge">Step 3</span>
+            <strong>Survive Boss &amp; T15 Sim</strong>
+            <p>Candidates fight simulated Lv 82 Pinnacle Bosses &amp; T15 Waystones—only the fittest builds survive.</p>
+          </div>
+        </div>
+
+        <div class="method-item method-item-evo">
+          <h4>1. Evolved by Genetic Evolution (Zero Guides, Zero LLMs)</h4>
+          <p>Nothing here is copied from poe.ninja, Maxroll, or guessed by a chatbot. Our solver treats every build like an organism with DNA—passive tree branches, ascendancy notables, support links, Spirit buffs, and uniques. Across thousands of generations, it mutates nodes, swaps gear synergies, and cross-breeds winning trees together so strong meta and off-meta builds emerge purely from survival of the fittest.</p>
         </div>
         <div class="method-item">
-          <h4>2. Strictly Earned Configs (<code>infer_earned_config</code>)</h4>
-          <p>Shock, Chill, Ignite, Bleed, Poison, Charges, Rage, Wither, and Tailwind are enabled ONLY when an equipped gem, notable, or >= 70% steady-state proc probability proves the build actually generates them.</p>
+          <h4>2. Verified Inside Real Path of Building 2</h4>
+          <p>Every single generation is calculated inside the real <code>PathOfBuilding-PoE2</code> engine—never spreadsheets or rough formulas. When you copy a build code and paste it into desktop PoB2, you see the exact same DPS, EHP, resistances, and Spirit reservation.</p>
         </div>
         <div class="method-item">
-          <h4>3. Lv 82 Pinnacle Boss &amp; Juiced T15 Sim</h4>
-          <p>Builds fight a multi-phase Lv 82 Pinnacle Arbiter and run Juiced T15 Waystone maps tick-by-tick to measure real mana uptime, Deflection-aware Max Hit survival, Boss TTK, and Maps/hr.</p>
+          <h4>3. Zero PoB Padding &amp; Strict Legal Gear</h4>
+          <p>Combat checkboxes (Shock, Chill, Ignite, Bleed, Poison, Charges, Rage, Wither, Tailwind) stay <strong>OFF</strong> unless the build's equipped skills, passives, or hit rate genuinely sustain them. Every synthesized rare obeys PoE2's 3-Prefix / 3-Suffix limit and real roll ceilings, within strict SSF (0 Div) to Endgame (150 Div) budgets priced from live trade data.</p>
         </div>
         <div class="method-item">
-          <h4>4. Honest Budget Ceilings</h4>
-          <p>SSF (0 Div, craftable rares only), Super Budget (0.5 Div), League Start (2 Div), Midgame (25 Div), and Endgame (150 Div) enforce real Divine caps using poe.ninja pricing.</p>
+          <h4>4. Lv 82 Pinnacle Boss &amp; Juiced T15 Stress Test</h4>
+          <p>Sheet DPS alone doesn't win. Survivors are run tick-by-tick through a multi-phase Lv 82 Pinnacle Arbiter fight and Juiced T15 Waystone maps to measure real mana uptime, one-shot protection, boss kill time, and clear speed.</p>
         </div>
         <div class="method-item method-item-note">
           <h4>5. Known Limitations &amp; PoB2 Scope</h4>
-          <p>Path of Building 2 is used strictly as our single source of truth so every exported code matches desktop PoB2 1:1. Because we do not inject guesswork multipliers on top of PoB2, builds whose core power depends on mechanics PoB2 does not yet simulate natively—such as certain clones, ground-effect detonations, complex multi-hit overlaps, or bespoke defensive transfers—can rank lower here than in live gameplay. Simulated Boss and Waystone scores also evaluate standardized encounters rather than every arena pattern or piloting nuance.</p>
+          <p>Because Path of Building 2 is strictly our single source of truth (so exported codes match desktop PoB2 1:1), we never bolt on guesswork multipliers. Builds whose main power relies on mechanics PoB2 does not yet simulate natively—such as certain clones, ground-effect detonations, complex multi-hit overlaps, or companion damage transfers—may rank lower here than in live play. Standardized boss/map sims also cannot capture every arena pattern or player piloting nuance.</p>
         </div>
       </div>
     </div>
@@ -464,6 +487,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>
