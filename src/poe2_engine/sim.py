@@ -267,7 +267,7 @@ def _skill_coverage_factor(
         if float(stats.fork_count or 0.0) > 0.0:
             base += min(2.0, float(stats.fork_count) * 1.1)
 
-        # Herald pack-clear explosions / auto-chaining stragglers
+        # Herald pack-clear explosions / auto-chaining stragglers / bleed & poison prolif
         buffs_low = {b.lower() for b in (stats.active_buffs or [])}
         herald_bonus = 0.0
         if "herald of ice" in buffs_low:
@@ -276,7 +276,11 @@ def _skill_coverage_factor(
             herald_bonus += 1.8
         if "herald of ash" in buffs_low:
             herald_bonus += 1.6
-        base += min(3.6, herald_bonus)
+        if "herald of blood" in buffs_low:
+            herald_bonus += 2.2
+        if "herald of plague" in buffs_low:
+            herald_bonus += 2.2
+        base += min(3.8, herald_bonus)
 
     aoe_scale = 1.0 + max(-0.2, min(0.65, (aoe_mod - 1.0) * 0.55))
     return min(11.0, max(1.5, base * aoe_scale))
@@ -701,7 +705,10 @@ def simulate_map_run(
     has_ghost_dance = "ghost dance" in buffs_low
     has_grim_feast = "grim feast" in buffs_low
     has_blink = "blink" in buffs_low
-    has_herald_clear = any(h in buffs_low for h in ("herald of ice", "herald of thunder", "herald of ash"))
+    has_herald_clear = any(
+        h in buffs_low
+        for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
+    )
 
     coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
     move_mps = max(2.5, 5.2 * max(0.6, stats.move_speed_mod))

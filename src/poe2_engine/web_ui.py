@@ -643,6 +643,7 @@ async def api_build_pob(request: Request) -> JSONResponse:
         u_groups = _pick_utility_skill_groups(
             gd, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality,
             one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
+            partner_supports_override=entry.partner_supports or None, weapon_type=gear.weapon_type,
         )
         main_count = _compute_main_skill_count(
             gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,

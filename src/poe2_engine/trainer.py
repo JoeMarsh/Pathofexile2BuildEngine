@@ -23,6 +23,8 @@ from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     enumerate_archetypes,
     infer_earned_config,
+    optimize_partner_supports,
+    optimize_spirit_gems,
     optimize_support_gems,
     save_optimization_outputs,
 )
@@ -152,6 +154,7 @@ class ArchiveEntry:
     clear_skill: str = ""
     combo_partner: str = ""
     combo_mechanic: str = ""
+    partner_supports: list[str] = field(default_factory=list)
     one_button: bool = False
     button_count: int = 2
     playstyle: str = "balanced"
@@ -671,9 +674,15 @@ def _execute_episode_core(
     spirit_gems = _pick_spirit_gems(
         game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile, playstyle=playstyle
     )
+    parent_p_sups = (
+        list(parent_dict.get("partner_supports") or [])
+        if (parent_dict and parent_dict.get("budget_tier") == budget_name)
+        else []
+    )
     utility_groups = _pick_utility_skill_groups(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
         one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
+        partner_supports_override=parent_p_sups or None, weapon_type=gear.weapon_type,
     )
     main_count = _compute_main_skill_count(
         gem, spirit_gems, estimated_spirit=spirit_cap + 60,
@@ -831,6 +840,35 @@ def _execute_episode_core(
         tree_sol.evaluation = ev_fix
         tree_sol.score = sc_fix
 
+    # 3b. Live PoB2 Spirit Gem Optimization (discovers Mirage Archer, Elemental Conflux, Eternal Rage, Magma Barrier, Heralds!)
+    spirit_gems, tree_sol.evaluation, tree_sol.score, earned_cfg = optimize_spirit_gems(
+        worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
+        tree_sol.all_nodes, tree_sol.attribute_choices, tier,
+        tree_sol.evaluation, tree_sol.score,
+        utility_groups=utility_groups, main_count=main_count,
+        one_button=one_button, combo_pair=combo_pair,
+        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+    )
+
+    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners (full 4-5 link Lightning Rod / Tempest Bell!)
+    partner_supports_opt: list[str] = list(parent_p_sups)
+    if (
+        not one_button
+        and combo_pair is not None
+        and combo_pair.include_partner_in_full_dps
+        and (not partner_supports_opt or rng.random() < 0.35)
+    ):
+        partner_supports_opt, utility_groups, ev_p = optimize_partner_supports(
+            worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices, tier, combo_pair,
+            earned_cfg, utility_groups, main_count=main_count,
+        )
+        if ev_p.ok:
+            tree_sol.evaluation = ev_p
+            tree_sol.score = score_evaluation(
+                ev_p, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
+
     # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (strictly skipped on SSF!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf:
         prev_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
@@ -970,6 +1008,7 @@ def _execute_episode_core(
         clear_skill=active_clear_gem.name if active_clear_gem is not None else "",
         combo_partner=combo_pair.partner_skill if combo_pair is not None else "",
         combo_mechanic=combo_pair.mechanic if combo_pair is not None else "",
+        partner_supports=partner_supports_opt,
         one_button=one_button,
         button_count=1 if one_button else (2 if combo_pair is not None else max(1, min(3, 1 + len(utility_groups)))),
         playstyle=playstyle,
@@ -1296,8 +1335,9 @@ def _export_elites(
         tag_prefix = "[1-Button] " if is_1b else ""
         title = f"#{idx + 1} {tag_prefix}{niche_name} - {asc.name} {gem.name}"
         utility_groups = _pick_utility_skill_groups(
-            game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
+            game_data, gem, gem_level=eff_tier.gem_level, gem_quality=eff_tier.gem_quality,
             one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
+            partner_supports_override=e.partner_supports or None, weapon_type=gear.weapon_type,
         )
         main_count = _compute_main_skill_count(
             gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
@@ -1746,6 +1786,7 @@ def save_multi_category_report(
                     u_groups = _pick_utility_skill_groups(
                         game_data, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality,
                         one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
+                        partner_supports_override=e.partner_supports or None, weapon_type=gear.weapon_type,
                     )
                     main_count = _compute_main_skill_count(
                         gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,

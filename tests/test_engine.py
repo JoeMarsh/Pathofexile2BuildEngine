@@ -1184,6 +1184,68 @@ def test_unique_honest_suffix_rebalancing() -> None:
     assert ls95.max_divines == 2.0 and ls95.rare_tier == "starter"
 
 
+def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path: Path) -> None:
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_utility_skill_groups, infer_earned_config
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.trainer import train_on_simulator
+    from poe2_engine.tree_optimizer import choose_ascendancy_nodes
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+
+    # 1. Class Empower / Repeat / Warcry force-multipliers automatically attach with real supports (and stay off in 1-button!)
+    u_bow = _pick_utility_skill_groups(gd, gd.find_gem("Lightning Arrow"), 20, 20, weapon_type="Bow")
+    u_bow_labels = " | ".join(g["label"] for g in u_bow)
+    assert "Barrage" in u_bow_labels and "Tornado Shot" in u_bow_labels
+    u_bow_1b = _pick_utility_skill_groups(gd, gd.find_gem("Lightning Arrow"), 20, 20, one_button=True, weapon_type="Bow")
+    assert all("Barrage" not in g["label"] and "Tornado Shot" not in g["label"] for g in u_bow_1b)
+
+    u_xbow = _pick_utility_skill_groups(gd, gd.find_gem("Galvanic Shards"), 20, 20, weapon_type="Crossbow")
+    assert any("Emergency Reload" in g["label"] for g in u_xbow)
+
+    u_slam = _pick_utility_skill_groups(gd, gd.find_gem("Sunder"), 20, 20, weapon_type="Two Hand Mace")
+    assert any("Cry" in g["label"] for g in u_slam)
+
+    u_qs = _pick_utility_skill_groups(gd, gd.find_gem("Ice Strike"), 20, 20, weapon_type="Quarterstaff")
+    assert any("Charged Staff" in g["label"] for g in u_qs)
+
+    u_spk = _pick_utility_skill_groups(gd, gd.find_gem("Spark"), 20, 20, weapon_type="Wand")
+    assert any("Mana Tempest" in g["label"] for g in u_spk)
+
+    # 2. Ascendancy Meta-Container auto-linker sockets Lightning Arrow inside Mirage Deadeye ONLY when node is allocated
+    ranger = gd.find_class("Ranger")
+    deadeye = gd.find_ascendancy(ranger, "Deadeye")
+    la = gd.find_gem("Lightning Arrow")
+    mirage_nid = next(nid for nid, m in gd.nodes.items() if m.get("ascendancyName") == "Deadeye" and m.get("name") == "Mirage Deadeye")
+    asc_nodes = choose_ascendancy_nodes(gd, deadeye, max_points=8, keywords=[], required_node_id=mirage_nid)
+    gear = synthesize_gear_plan(gd, la, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
+    sups = [gd.gems_by_name[n] for n in ("Elemental Armament II", "Rapid Attacks II") if n in gd.gems_by_name]
+    sp_ma = [gd.gems_by_name["Mirage Archer"]]
+
+    spec_with_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    labels = [g["label"] for g in spec_with_mir["skills"]]
+    assert any("Mirage Archer (Lightning Arrow)" in lb for lb in labels)
+    assert any("Mirage Deadeye (Lightning Arrow)" in lb for lb in labels)
+
+    spec_no_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, [], gear, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+    assert all("Mirage Deadeye" not in g["label"] for g in spec_no_mir["skills"])
+
+    # 3. End-to-end training episode optimizes Spirit gems AND Co-DPS Lightning Rod supports (4-5 links)
+    summary = train_on_simulator(
+        game_data=gd, economy=econ, episodes=1, budget_name="endgame", top_n=1,
+        tree_iterations=4, class_filter="Ranger", ascendancy_filter="Deadeye",
+        skill_filter="Lightning Arrow", playstyle="softcore", workers=1,
+        cache_dir=tmp_path, out_dir=tmp_path / "out",
+    )
+    ent = summary.top_elites[0][1]
+    assert ent.combo_partner == "Lightning Rod"
+    assert len(ent.partner_supports) >= 3
+    assert ent.effective_dps > 100_000.0
+
+
+
 
 
 
