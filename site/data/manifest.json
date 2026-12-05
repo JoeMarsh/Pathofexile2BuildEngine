@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05T18:39:44Z",
+  "generatedAt": "2026-12-05T18:43:47Z",
   "treeVersion": "0_5",
   "treeFile": "tree_0_5.json",
   "tradeLeagues": [
@@ -12,8 +12,8 @@
   ],
   "totalArchiveEpisodes": 5960,
   "totalArchiveEntries": 4182,
-  "exportedBuildsCount": 435,
-  "pobEnrichedCount": 435,
+  "exportedBuildsCount": 429,
+  "pobEnrichedCount": 429,
   "tiers": [
     {
       "key": "ssf",
