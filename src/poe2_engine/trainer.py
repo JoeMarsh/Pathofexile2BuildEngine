@@ -244,6 +244,7 @@ class MAPElitesArchive:
 
         skill_pulls: dict[str, int] = {}
         skill_sum: dict[str, float] = {}
+        skill_max: dict[str, float] = {}
         asc_pulls: dict[str, int] = {}
         asc_sum: dict[str, float] = {}
         total_pulls_real = 0
@@ -252,13 +253,18 @@ class MAPElitesArchive:
             if n <= 0:
                 continue
             r = self.arm_reward_sum.get(k, 0.0)
+            avg_r = r / n
+            # Clamp floor when forming cross-class priors so one incompatible ascendancy (e.g. attr/spirit mismatch)
+            # never permanently buries a strong skill after a single Pass-1 probe.
+            prior_r = max(25.0, avg_r)
             a, s = _split(k)
             skill_pulls[s] = skill_pulls.get(s, 0) + n
-            skill_sum[s] = skill_sum.get(s, 0.0) + r
+            skill_sum[s] = skill_sum.get(s, 0.0) + prior_r * n
+            skill_max[s] = max(skill_max.get(s, 0.0), prior_r)
             asc_pulls[a] = asc_pulls.get(a, 0) + n
-            asc_sum[a] = asc_sum.get(a, 0.0) + r
+            asc_sum[a] = asc_sum.get(a, 0.0) + prior_r * n
             total_pulls_real += n
-            total_reward_real += r
+            total_reward_real += prior_r * n
 
         global_mean = (total_reward_real / total_pulls_real) if total_pulls_real > 0 else 45.0
         virtual_skill_pulls = dict(skill_pulls)
@@ -304,9 +310,15 @@ class MAPElitesArchive:
                         ucb = mean + exploration_c * math.sqrt(log_t / max(1, eff_n))
                     else:
                         a, s = _split(k)
-                        s_mean = (skill_sum[s] / skill_pulls[s]) if skill_pulls.get(s, 0) > 0 else global_mean
+                        s_mean = (
+                            (0.55 * skill_max[s] + 0.45 * (skill_sum[s] / skill_pulls[s]))
+                            if skill_pulls.get(s, 0) > 0
+                            else global_mean
+                        )
                         a_mean = (asc_sum[a] / asc_pulls[a]) if asc_pulls.get(a, 0) > 0 else global_mean
-                        prior = 0.65 * s_mean + 0.35 * a_mean
+                        # Add small uncertainty bump for skills tested on only 1 ascendancy so 1 bad pairing can't bury them
+                        one_probe_bump = 12.0 if skill_pulls.get(s, 0) == 1 else 0.0
+                        prior = 0.65 * s_mean + 0.35 * a_mean + one_probe_bump
                         ucb = prior + exploration_c * math.sqrt(log_t / (1 + eff_n))
                     if ucb > best_ucb:
                         best_ucb = ucb
@@ -631,7 +643,7 @@ def _execute_episode_core(
         if ev_min.ok:
             tree_sol.evaluation = ev_min
             tree_sol.score = score_evaluation(ev_min, tier, gem, gear.estimated_divines)
-    while tree_sol.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 1:
+    while tree_sol.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 0:
         spirit_gems.pop()
         loaded_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,

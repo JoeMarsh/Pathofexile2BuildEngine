@@ -868,8 +868,8 @@ def run_endgame_optimization(
                 rng_seed=100 + i,
             )
 
-            # 3. Verify Spirit budget; trim lowest-priority spirit gem until unreserved >= 0
-            while opt_tree.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 1:
+            # 3. Verify Spirit budget; trim lowest-priority spirit gem until unreserved >= 0 (supports 0-Spirit Acolyte!)
+            while opt_tree.evaluation.stats.spirit_unreserved < 0 and len(spirit_gems) > 0:
                 spirit_gems.pop()
                 loaded_spec = _build_spec_dict(
                     cls, asc, tier.character_level, gem, best_supports, spirit_gems, gear,
