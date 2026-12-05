@@ -342,7 +342,16 @@ class _LiveRunHub:
                 }
                 self.broadcast("run_stopped" if was_cancelled else "run_completed", done_payload)
             except Exception as exc:
-                self.broadcast("run_error", {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                import sys
+                import traceback
+
+                err_msg = f"{type(exc).__name__}: {exc}"
+                print(f"[poe2-engine web_ui] Training run error: {err_msg}", file=sys.stderr, flush=True)
+                traceback.print_exc(file=sys.stderr)
+                with self._lock:
+                    if self.last_snapshot is not None:
+                        self.last_snapshot["error"] = err_msg
+                self.broadcast("run_error", {"ok": False, "error": err_msg})
             finally:
                 with self._lock:
                     self.running = False

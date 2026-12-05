@@ -1096,9 +1096,20 @@ def _execute_episode_core(
 
 def _parallel_episode_entrypoint(task: dict[str, Any]) -> dict[str, Any]:
     """Top-level picklable entrypoint executed inside each warm ProcessPoolExecutor worker."""
-    worker = _get_process_worker()
-    gd = _get_worker_game_data(str(task["cache_dir"]))
-    return _execute_episode_core(worker, gd, task)
+    try:
+        worker = _get_process_worker()
+        gd = _get_worker_game_data(str(task["cache_dir"]))
+        res = _execute_episode_core(worker, gd, task)
+        res["ok"] = True
+        return res
+    except Exception as exc:
+        import sys
+        import traceback
+
+        arm = task.get("arm_key", "unknown")
+        print(f"[poe2-engine worker error] {arm}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        traceback.print_exc(file=sys.stderr)
+        return {"ok": False, "arm_key": arm, "error": f"{type(exc).__name__}: {exc}"}
 
 
 @dataclass
@@ -1725,9 +1736,15 @@ def train_on_simulator(
         finally:
             worker.close()
     else:
-        # Parallel wave-batched execution across warm PoBWorkerPool processes!
-        with PoBWorkerPool(max_workers=eff_workers) as pool:
-            ep_cursor = 0
+        # Parallel wave-batched execution across warm PoBWorkerPool processes with automatic crash recovery!
+        from concurrent.futures.process import BrokenProcessPool
+        import sys
+
+        ep_cursor = 0
+        consecutive_pool_crashes = 0
+        pool = PoBWorkerPool(max_workers=eff_workers)
+        pool.__enter__()
+        try:
             while ep_cursor < episodes:
                 if cancel_event is not None and cancel_event.is_set():
                     break
@@ -1740,19 +1757,46 @@ def train_on_simulator(
                 tasks = [_make_task(ep_cursor + j, arm_k, wave_iters, is_finals) for j, arm_k in enumerate(wave_arms)]
                 ep_cursor += wave_n
 
-                for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
-                    completed += 1
-                    entry = ArchiveEntry.from_dict(res["entry"])
-                    improved_cell, improved_arch = archive.record(entry)
-                    if tourn is not None:
-                        tourn.on_episode_done(entry, was_finals=is_finals)
-                    _append_experience(entry, res["sim"], path=experience_path)
-                    if progress_cb:
-                        st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
-                        progress_cb(completed, episodes, f"{st_prefix}[{eff_workers}x] {res['label']}")
-                    if episode_cb is not None:
-                        episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
+                try:
+                    for res in pool.map_as_completed(_parallel_episode_entrypoint, tasks):
+                        if not res or res.get("ok") is False:
+                            completed += 1
+                            continue
+                        completed += 1
+                        entry = ArchiveEntry.from_dict(res["entry"])
+                        improved_cell, improved_arch = archive.record(entry)
+                        if tourn is not None:
+                            tourn.on_episode_done(entry, was_finals=is_finals)
+                        _append_experience(entry, res["sim"], path=experience_path)
+                        if progress_cb:
+                            st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
+                            progress_cb(completed, episodes, f"{st_prefix}[{eff_workers}x] {res['label']}")
+                        if episode_cb is not None:
+                            episode_cb(completed, episodes, entry, improved_cell, improved_arch, archive)
+                    consecutive_pool_crashes = 0
+                except BrokenProcessPool as exc:
+                    consecutive_pool_crashes += 1
+                    print(
+                        f"[poe2-engine] Worker process crashed during wave ({exc}); saving progress & respawning pool ({consecutive_pool_crashes}/6)...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    archive.save()
+                    try:
+                        pool.__exit__(None, None, None)
+                    except Exception:
+                        pass
+                    if consecutive_pool_crashes >= 6:
+                        raise
+                    pool = PoBWorkerPool(max_workers=eff_workers)
+                    pool.__enter__()
+                    continue
                 archive.save()
+        finally:
+            try:
+                pool.__exit__(None, None, None)
+            except Exception:
+                pass
 
         archive.save()
         top_elites = archive.top_diverse_elites(
