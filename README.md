@@ -2,6 +2,9 @@
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
+<img width="2302" height="1893" alt="Screenshot 2026-12-05 021038" src="https://github.com/user-attachments/assets/9b9d40fb-4dc0-4531-a77e-ad1770d57acc" />
+
+
 - **Day-0 Patch / 1.0 Meta Discovery + v2 Producer → Consumer Synergy Graph**: Pulls *every* real skill, ascendancy-granted skill (e.g. Djinn minions, Pathfinder Concoctions, Manifest Weapon), support, class, ascendancy, passive node, keystone, base, and unique straight from PoB2 (`poe2-engine update`). Auto-parses a **Producer → Consumer 2-skill combo graph** (Lightning Rod, Tempest Bell, Elemental Infusions, Drenched Plants, Whirlwinds, Corpses, Charges) with honest cast-time splits, pairs Pass-1 by PoB2 affinity, and searches **all `(Ascendancy, Skill)` combinations** across CPU cores via Factorized UCB1, 48-hop cross-tree SA, Connected Tree Crossover, and searchable defense profiles (`es_hybrid`, `life_evasion`, `life_armour`).
 - **One-Button / Lazy Build Mode (`--one-button` / `--lazy`) & Focused Class/Ascendancy/Skill Finder (`poe2-engine build`)**: Find the best build for any single **Class** (to decide which ascendancy to pick), single **Ascendancy**, or single **Skill**, or toggle `--one-button` for true lazy builds (standalone 1-button skills + passive `Blasphemy` curse aura, zero manual debuff buttons, saved to separate `*_one_button.json` archives).
 - **Zero Fake PoB Padding**: Evaluates against honest Lv 82 Pinnacle Bosses with strictly earned combat conditions (`infer_earned_config`), live PoB2 Curses/Marks/Exposure/Spirit buffs/Runes/Catalysts/Anoints/Jewels, Dual Weapon-Set Passive Splits, and a tick-by-tick Pinnacle Boss + Juiced T15 Waystone Map combat simulator.
@@ -156,6 +159,4 @@ For agents that support skills (Antigravity, Claude Code, Cursor, Codex, Gemini 
 .\.venv\Scripts\pip install -e ".[dev]"
 .\.venv\Scripts\pytest -v
 ```
-
-<img width="2287" height="1900" alt="Screenshot 2026-12-05 020402" src="https://github.com/user-attachments/assets/8824b77e-21c3-404e-8598-8a34cb6a210b" />
 
