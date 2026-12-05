@@ -152,3 +152,81 @@ def test_hollow_palm_martial_artist_optimizes_full_supports() -> None:
     finally:
         w.close()
 
+
+def test_poe2_max_hit_floors_do_not_crush_life_evasion_builds() -> None:
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+
+    assert (BUDGET_TIERS["ssf"].target_min_phys_max_hit, BUDGET_TIERS["ssf"].target_min_ele_max_hit) == (2500.0, 8000.0)
+    assert (BUDGET_TIERS["super_budget"].target_min_phys_max_hit, BUDGET_TIERS["super_budget"].target_min_ele_max_hit) == (2500.0, 8000.0)
+    assert (BUDGET_TIERS["league_start"].target_min_phys_max_hit, BUDGET_TIERS["league_start"].target_min_ele_max_hit) == (2800.0, 9500.0)
+    assert (BUDGET_TIERS["mid_game"].target_min_phys_max_hit, BUDGET_TIERS["mid_game"].target_min_ele_max_hit) == (3500.0, 12000.0)
+    assert (BUDGET_TIERS["endgame"].target_min_phys_max_hit, BUDGET_TIERS["endgame"].target_min_ele_max_hit) == (4500.0, 15000.0)
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    tier = BUDGET_TIERS["endgame"]
+    twister = gd.find_gem("Twister")
+    arsonist = gd.find_gem("Skeletal Arsonist")
+
+    common = {
+        "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 65.0,
+        "spirit": 200.0, "spiritUnreserved": 20.0,
+        "str": 150.0, "dex": 200.0, "int": 150.0,
+        "reqStr": 100.0, "reqDex": 150.0, "reqInt": 100.0,
+        "manaRegen": 90.0, "manaCost": 20.0,
+    }
+    # Realistic PoE2 0.5 Life+Evasion endgame Twister (Spirit Walker / Deadeye / Amazon)
+    ev_twister = EvaluationResult(
+        ok=True,
+        character_level=95,
+        class_name="Huntress",
+        ascendancy_name="Spirit Walker",
+        main_skill_name="Twister",
+        used_passives=100,
+        used_ascendancy=8,
+        stats=BuildStats.from_dict({
+            **common,
+            "effectiveDPS": 650_000.0, "combinedDPS": 650_000.0, "totalDPS": 650_000.0,
+            "life": 3100.0, "energyShield": 300.0, "totalEHP": 34_000.0,
+            "physMaxHit": 4200.0, "minEleMaxHit": 14_000.0,
+            "fireMaxHit": 14_000.0, "coldMaxHit": 14_000.0, "lightningMaxHit": 14_000.0, "chaosMaxHit": 10_000.0,
+            "evasion": 18_000.0, "evadeChance": 74.0, "deflectChance": 50.0, "deflectEffect": 40.0,
+            "moveSpeedMod": 1.35, "speed": 3.5, "lifeRegen": 60.0, "lifeLeechRate": 450.0,
+        }),
+    )
+    # Realistic ES-stacking Infernalist with lower DPS but huge ES max-hit
+    ev_infernalist = EvaluationResult(
+        ok=True,
+        character_level=95,
+        class_name="Witch",
+        ascendancy_name="Infernalist",
+        main_skill_name="Skeletal Arsonist",
+        used_passives=100,
+        used_ascendancy=8,
+        stats=BuildStats.from_dict({
+            **common,
+            "effectiveDPS": 320_000.0, "combinedDPS": 320_000.0, "totalDPS": 320_000.0,
+            "life": 1800.0, "energyShield": 7200.0, "totalEHP": 58_000.0,
+            "physMaxHit": 10_500.0, "minEleMaxHit": 34_000.0,
+            "fireMaxHit": 34_000.0, "coldMaxHit": 34_000.0, "lightningMaxHit": 34_000.0, "chaosMaxHit": 20_000.0,
+            "moveSpeedMod": 1.15, "speed": 2.0, "esRechargeRate": 2500.0, "esRechargeDelay": 2.2,
+        }),
+    )
+
+    sc_twister = score_evaluation(ev_twister, tier, twister, 80.0, playstyle="balanced")
+    sc_infernalist = score_evaluation(ev_infernalist, tier, arsonist, 80.0, playstyle="balanced")
+
+    assert sc_twister.feasible, f"Realistic Life+Evasion endgame build should pass balanced floors: {sc_twister.violations}"
+    assert not any("Max Hit" in v for v in sc_twister.violations), f"Unexpected Max Hit violation: {sc_twister.violations}"
+    assert sc_twister.overall > sc_infernalist.overall, (
+        f"High-DPS Life+Evasion Twister ({sc_twister.overall:.2f}) should beat lower-DPS Infernalist ES-stacker ({sc_infernalist.overall:.2f})"
+    )
+
+    # Hardcore still enforces strict 1.40x un-deflected Max-Hit floors (6300 / 21000)
+    hc_twister = score_evaluation(ev_twister, tier, twister, 80.0, playstyle="hardcore")
+    hc_infernalist = score_evaluation(ev_infernalist, tier, arsonist, 80.0, playstyle="hardcore")
+    assert any("Phys Max Hit" in v for v in hc_twister.violations)
+    assert hc_infernalist.overall > hc_twister.overall
+
+
