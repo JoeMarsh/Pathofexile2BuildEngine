@@ -939,6 +939,10 @@ def synthesize_gear_plan(
         items.append({"slot": "Weapon 2 Swap", "raw": w2_raw})
 
     # 3. Body Armour (Smith of Kitava uses Rarity: NORMAL Q20 2-socket chest so Smith's Masterwork + forged notables activate!)
+    # PoE2 rare items have strictly <= 3 Prefixes:
+    # - Invoker (Lead me through Grace) / Hollow Palm: 3 defense prefixes (+EV, +ES, % EV/ES) -> NO +Life or +Spirit!
+    # - ES Hybrid with Spirit: 3 prefixes (+ES, % ES, +Spirit) -> NO +Life (Blood Mage Crimson Power converts chest ES to Life).
+    # - Life Armour / Evasion: 3 prefixes (+Life, % Def, +Spirit if caster/minion/meta else +Flat Def).
     body_base = _pick_best_base(game_data, "Body Armour", max_lvl, prefer_defense="armour" if is_smith_masterwork else arm_pref)
     body_runes = (
         ["Greater Iron Rune", "Greater Iron Rune"]
@@ -949,12 +953,12 @@ def synthesize_gear_plan(
         items.append({"slot": "Body Armour", "raw": _make_raw_item("Engine Chest", body_base, [], quality=q, runes=body_runes, rarity="NORMAL")})
     else:
         body_mods = [
-            f"+{int(t['life'] * 1.25)} to maximum Life",
             f"+{t['res']}% to Fire Resistance",
             f"+{t['res']}% to Cold Resistance",
             f"+{t['res']}% to Lightning Resistance",
         ]
         if is_hollow_palm or is_invoker_grace:
+            # Strictly 3 legal Prefixes: +Flat EV, +Flat ES, % EV/ES (no 4th +Life or +Spirit prefix!)
             body_mods.append(f"+{int(t['es'] * 2.4)} to Evasion Rating")
             body_mods.append(f"+{int(t['es'] * 1.3)} to maximum Energy Shield")
             body_mods.append(f"{t['def_pct']}% increased Evasion and Energy Shield")
@@ -962,39 +966,52 @@ def synthesize_gear_plan(
         elif def_profile == "es_hybrid":
             body_mods.append(f"+{int(t['es'] * 1.4)} to maximum Energy Shield")
             body_mods.append(f"{t['def_pct']}% increased Energy Shield")
+            if t["spirit"] > 0:
+                body_mods.append(f"+{t['spirit']} to Spirit")
+            else:
+                body_mods.append(f"+{int(t['life'] * 1.25)} to maximum Life")
             body_mods.append(f"{t['life_regen']} Life Regeneration per second")
         elif def_profile == "life_armour":
-            body_mods.append(f"+{int(t['es'] * 2.4)} to Armour")
+            body_mods.append(f"+{int(t['life'] * 1.25)} to maximum Life")
             body_mods.append(f"{t['def_pct']}% increased Armour")
+            if t["spirit"] > 0 and (is_minion or is_meta_trigger or is_spell):
+                body_mods.append(f"+{t['spirit']} to Spirit")
+            else:
+                body_mods.append(f"+{int(t['es'] * 2.4)} to Armour")
             body_mods.append(f"{int(t['life_regen'] * 1.35)} Life Regeneration per second")
         else:
-            body_mods.append(f"+{int(t['es'] * 2.6)} to Evasion Rating")
+            body_mods.append(f"+{int(t['life'] * 1.25)} to maximum Life")
             body_mods.append(f"{t['def_pct']}% increased Evasion Rating")
+            if t["spirit"] > 0 and (is_minion or is_meta_trigger or is_spell):
+                body_mods.append(f"+{t['spirit']} to Spirit")
+            else:
+                body_mods.append(f"+{int(t['es'] * 2.6)} to Evasion Rating")
             body_mods.append(f"Gain Deflection Rating equal to {t['deflect_pct']}% of Evasion Rating")
-        if t["spirit"] > 0 and not is_invoker_grace:
-            body_mods.append(f"+{t['spirit']} to Spirit")
         items.append({"slot": "Body Armour", "raw": _make_raw_item("Engine Chest", body_base, body_mods, quality=q, runes=body_runes)})
 
-    # 4. Helmet (with Global Crit Chance + Rune/Soul Core; EV+ES for Hollow Palm)
+    # 4. Helmet (with Global Crit Chance + Rune/Soul Core; strict 3-prefix EV+ES for Hollow Palm)
     helm_base = _pick_best_base(game_data, "Helmet", max_lvl, prefer_defense=arm_pref)
     helm_mods = [
-        f"+{t['life']} to maximum Life",
         f"+{t['res']}% to Fire Resistance",
         f"+{t['res']}% to Cold Resistance",
         f"+{t['attr']} to Intelligence",
     ]
     if is_hollow_palm:
+        # Strictly 3 legal Prefixes: +Flat EV, +Flat ES, % EV/ES (no 4th +Life prefix)
         helm_mods.append(f"+{int(t['es'] * 1.5)} to Evasion Rating")
         helm_mods.append(f"+{t['es']} to maximum Energy Shield")
         helm_mods.append(f"{t['def_pct']}% increased Evasion and Energy Shield")
     elif def_profile == "es_hybrid":
+        helm_mods.append(f"+{t['life']} to maximum Life")
         helm_mods.append(f"+{t['es']} to maximum Energy Shield")
         helm_mods.append(f"{t['es_recharge_faster']}% faster start of Energy Shield Recharge")
     elif def_profile == "life_evasion":
+        helm_mods.append(f"+{t['life']} to maximum Life")
         helm_mods.append(f"+{int(t['es'] * 1.4)} to Evasion Rating")
         helm_mods.append(f"{t['def_pct']}% increased Evasion Rating")
         helm_mods.append(f"Gain Deflection Rating equal to {max(10, t['deflect_pct'] - 4)}% of Evasion Rating")
     else:
+        helm_mods.append(f"+{t['life']} to maximum Life")
         helm_mods.append(f"+{int(t['es'] * 1.4)} to Armour")
         helm_mods.append(f"{t['def_pct']}% increased Armour")
         helm_mods.append(f"{t['life_regen']} Life Regeneration per second")
@@ -1010,18 +1027,19 @@ def synthesize_gear_plan(
     helm_runes = ["Greater Iron Rune"] if (is_hollow_palm and rune_tier in ("greater", "soul_core")) else _pick_armour_runes("Helmet", def_profile, rune_tier)
     items.append({"slot": "Helmet", "raw": _make_raw_item("Engine Helm", helm_base, helm_mods, quality=q, runes=helm_runes)})
 
-    # 5. Gloves (with Critical Damage Bonus + Leech/On-Kill + EV/ES for Hollow Palm)
+    # 5. Gloves (with Critical Damage Bonus + Leech/On-Kill; strict 3-prefix EV/ES + Flat Phys for Hollow Palm)
     gloves_base = _pick_best_base(game_data, "Gloves", max_lvl, prefer_defense=arm_pref)
     gloves_mods = [
-        f"+{t['life']} to maximum Life",
         f"+{t['res']}% to Lightning Resistance",
         f"+{t['res']}% to Cold Resistance",
         f"+{t['attr']} to Dexterity",
     ]
     if is_hollow_palm:
+        # 2 defense prefixes here (+Flat EV, % EV/ES) + 1 Flat Phys attack prefix below = strictly 3 legal Prefixes
         gloves_mods.append(f"+{int(t['es'] * 1.2)} to Evasion Rating")
-        gloves_mods.append(f"+{int(t['es'] * 0.75)} to maximum Energy Shield")
         gloves_mods.append(f"{t['def_pct']}% increased Evasion and Energy Shield")
+    else:
+        gloves_mods.append(f"+{t['life']} to maximum Life")
     if off_profile == "bleed":
         gloves_mods.append(f"{int(28 * ail_scale)}% increased Magnitude of Bleeding you inflict")
         gloves_mods.append(f"{int(20 * ail_scale)}% chance to inflict Bleeding on Hit")
@@ -1048,23 +1066,25 @@ def synthesize_gear_plan(
     gloves_runes = ["Greater Iron Rune"] if (is_hollow_palm and rune_tier in ("greater", "soul_core")) else _pick_armour_runes("Gloves", def_profile, rune_tier)
     items.append({"slot": "Gloves", "raw": _make_raw_item("Engine Gloves", gloves_base, gloves_mods, quality=q, runes=gloves_runes)})
 
-    # 6. Boots (with Move Speed + Recharge/Deflection + EV/ES for Hollow Palm)
+    # 6. Boots (with Move Speed + Recharge/Deflection; strict 3-prefix MS + EV/ES for Hollow Palm)
     boots_base = _pick_best_base(game_data, "Boots", max_lvl, prefer_defense=arm_pref)
     boots_mods = [
         f"{t['ms']}% increased Movement Speed",
-        f"+{t['life']} to maximum Life",
         f"+{t['res']}% to Fire Resistance",
         f"+{t['res']}% to Lightning Resistance",
     ]
     if is_hollow_palm:
+        # Strictly 3 legal Prefixes: Move Speed, +Flat EV, % EV/ES (no 4th +Life or 5th +Flat ES)
         boots_mods.append(f"+{int(t['es'] * 1.2)} to Evasion Rating")
-        boots_mods.append(f"+{int(t['es'] * 0.75)} to maximum Energy Shield")
         boots_mods.append(f"{t['def_pct']}% increased Evasion and Energy Shield")
     elif def_profile == "es_hybrid":
+        boots_mods.append(f"+{t['life']} to maximum Life")
         boots_mods.append(f"{t['es_recharge_faster']}% faster start of Energy Shield Recharge")
     elif def_profile == "life_evasion":
+        boots_mods.append(f"+{t['life']} to maximum Life")
         boots_mods.append(f"Gain Deflection Rating equal to {max(10, t['deflect_pct'] - 4)}% of Evasion Rating")
     else:
+        boots_mods.append(f"+{t['life']} to maximum Life")
         boots_mods.append(f"{t['life_regen']} Life Regeneration per second")
     if t["chaos_res"] > 0:
         boots_mods.append(f"+{t['chaos_res']}% to Chaos Resistance")
