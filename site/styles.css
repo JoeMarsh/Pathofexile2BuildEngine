@@ -211,6 +211,33 @@ code {
   border-color: rgba(56, 189, 248, 0.45);
   color: #e0f2fe;
 }
+.btn-saved {
+  background: rgba(229, 185, 98, 0.10);
+  border-color: rgba(229, 185, 98, 0.42);
+  color: var(--gold-bright);
+}
+.btn-saved.is-saved {
+  background: rgba(229, 185, 98, 0.24);
+  border-color: var(--gold-bright);
+  color: #fff8e1;
+}
+.saved-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(229, 185, 98, 0.22);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.btn-star {
+  padding: 5px 8px;
+  font-size: 13px;
+  line-height: 1;
+}
+.btn-star.saved {
+  border-color: var(--gold);
+  background: rgba(229, 185, 98, 0.20);
+  color: var(--gold-bright);
+}
 .btn-compare { background: rgba(192, 132, 252, 0.12); border-color: rgba(192, 132, 252, 0.38); color: #e9d5ff; }
 .btn-support {
   background: linear-gradient(180deg, rgba(249, 115, 22, 0.20), rgba(194, 65, 12, 0.16));
@@ -1261,13 +1288,151 @@ code {
   flex-direction: column;
 }
 .gear-slot-card.unique { border-color: rgba(249, 115, 22, 0.5); background: linear-gradient(180deg, rgba(249, 115, 22, 0.08), var(--panel)); }
+.gear-slot-card.equipped {
+  border-color: rgba(61, 220, 151, 0.52);
+  background: linear-gradient(180deg, rgba(61, 220, 151, 0.09), var(--panel));
+}
+.gear-slot-card.equipped .gs-mods { opacity: 0.62; }
 .gs-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 2px;
 }
+.gs-top-right { display: inline-flex; align-items: center; gap: 5px; }
+.gs-check-btn {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.gs-check-btn:hover { border-color: var(--green); color: var(--green); }
+.gs-check-btn.checked {
+  border-color: rgba(61, 220, 151, 0.6);
+  background: rgba(61, 220, 151, 0.18);
+  color: var(--green);
+}
+
+/* Saved Builds Modal & PoB2 Importer */
+.pob-import-box {
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-gold);
+}
+.pob-import-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--green);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  resize: vertical;
+  outline: none;
+}
+.pob-import-textarea:focus { border-color: var(--gold); }
+.pob-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.pob-import-name {
+  flex: 1;
+  min-width: 200px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.pob-import-name:focus { border-color: var(--gold); }
+.pob-import-err {
+  margin-top: 7px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.saved-builds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.saved-empty {
+  padding: 24px 16px;
+  text-align: center;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  font-size: 13px;
+}
+.saved-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.saved-card.archived { border-color: rgba(245, 158, 11, 0.45); }
+.saved-card.imported { border-color: rgba(56, 189, 248, 0.45); }
+.saved-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.saved-card-title { font-size: 15px; font-weight: 800; color: var(--text); }
+.saved-card-meta { font-size: 11.5px; color: var(--text-soft); margin-top: 2px; }
+.saved-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+.saved-pill.live { color: var(--green); border-color: rgba(61, 220, 151, 0.4); background: rgba(61, 220, 151, 0.10); }
+.saved-pill.archived { color: var(--gold-bright); border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); }
+.saved-pill.imported { color: var(--cyan); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.12); }
+.saved-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.saved-note-input {
+  flex: 1;
+  min-width: 170px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  outline: none;
+}
+.saved-note-input:focus { border-color: var(--gold); color: var(--text); }
+.saved-card-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .gs-slot { font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
 .gs-name { font-weight: 800; font-size: 13px; color: var(--gold-bright); margin: 2px 0; }
 .gear-slot-card.unique .gs-name { color: #fb923c; }

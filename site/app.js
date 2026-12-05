@@ -1,4 +1,12 @@
 import { PassiveTreeCanvas, renderMiniTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js";
+import {
+  listSavedBuilds,
+  putSavedBuild,
+  deleteSavedBuild,
+  buildBackupBundle,
+  parseBackupBundle,
+} from "./saved_store.js";
+import { importPob2CodeToSnapshot } from "./pob_importer.js";
 
 const state = {
   manifest: null,
@@ -6,6 +14,7 @@ const state = {
   catalog: null,
   index: null,
   exportsCache: new Map(),
+  savedMap: new Map(),
 
   tier: "endgame",
   playstyle: "balanced",
@@ -24,6 +33,7 @@ const state = {
 
   pinnedIds: [],
   activeBuildId: null,
+  activePreferSaved: false,
   activeBottomTab: "leveling",
   activeLevelingStageIdx: 0,
   tradeLeague: "Standard",
@@ -128,21 +138,50 @@ function setTradeLeague(newLeague) {
   });
 }
 
-function gearCardHtml(it) {
+function gearCardHtml(it, checkKey = "", isChecked = false) {
   const isUnique = it.rarity === "UNIQUE" || it.rarity === "RELIC";
   const tradeBtn = it.tradeSlug
     ? `<a class="trade-btn ${isUnique ? "unique-trade" : ""}" href="${esc(buildTradeUrl(it.tradeSlug))}" data-trade-slug="${esc(it.tradeSlug)}" target="_blank" rel="noopener" title="Search PoE2 Trade: ${esc(it.tradeSummary || it.name)}">PoE2 Trade ↗</a>`
     : "";
-  return `<div class="gear-slot-card ${isUnique ? "unique" : ""}">
+  const checkBtn = checkKey
+    ? `<button type="button" class="gs-check-btn ${isChecked ? "checked" : ""}" data-gear-check="${esc(checkKey)}" title="Track equipped/bought progress for this slot">${isChecked ? "✓ Got" : "○ Got"}</button>`
+    : "";
+  return `<div class="gear-slot-card ${isUnique ? "unique" : ""} ${isChecked ? "equipped" : ""}">
     <div class="gs-top">
       <div class="gs-slot">${esc(it.slot)} · ${esc(it.rarity)}</div>
-      ${tradeBtn}
+      <div class="gs-top-right">
+        ${checkBtn}
+        ${tradeBtn}
+      </div>
     </div>
     <div class="gs-name">${esc(it.name)}</div>
     <div class="gs-base">${esc(it.base)}</div>
     <ul class="gs-mods">${(it.mods || []).slice(0, 8).map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
     ${it.tradeSummary ? `<div class="gs-trade-foot" title="${esc(it.tradeSummary)}">Filter: ${esc(it.tradeSummary)}</div>` : ""}
   </div>`;
+}
+
+function resolveBuild(buildId, preferSaved = false) {
+  const saved = state.savedMap.get(buildId);
+  const live = state.index && state.index.builds ? state.index.builds[buildId] : null;
+  if (preferSaved && saved && saved.build) return saved.build;
+  return live || (saved && saved.build) || null;
+}
+
+function updateSavedCountUi() {
+  const cnt = state.savedMap.size;
+  const badge = document.getElementById("savedCountBadge");
+  if (badge) badge.textContent = String(cnt);
+  const listCnt = document.getElementById("savedListCount");
+  if (listCnt) listCnt.textContent = String(cnt);
+  if (state.activeBuildId) {
+    const btn = document.getElementById("btnInspSave");
+    if (btn) {
+      const isSaved = state.savedMap.has(state.activeBuildId);
+      btn.textContent = isSaved ? "★ Saved ✓" : "☆ Save Build";
+      btn.classList.toggle("is-saved", isSaved);
+    }
+  }
 }
 
 function showToast(msg) {
@@ -171,13 +210,23 @@ async function copyText(text) {
   }
 }
 
-async function loadBuildExport(buildId) {
+async function loadBuildExport(buildId, preferSaved = false) {
+  const saved = state.savedMap.get(buildId);
+  const hasLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
+  if ((preferSaved || !hasLive) && saved && saved.exportData) {
+    return saved.exportData;
+  }
   if (state.exportsCache.has(buildId)) return state.exportsCache.get(buildId);
-  const res = await fetch(`./data/exports/${encodeURIComponent(buildId)}.json`);
-  if (!res.ok) throw new Error(`Failed to load build export (${res.status})`);
-  const data = await res.json();
-  state.exportsCache.set(buildId, data);
-  return data;
+  try {
+    const res = await fetch(`./data/exports/${encodeURIComponent(buildId)}.json`);
+    if (!res.ok) throw new Error(`Failed to load build export (${res.status})`);
+    const data = await res.json();
+    state.exportsCache.set(buildId, data);
+    return data;
+  } catch (err) {
+    if (saved && saved.exportData) return saved.exportData;
+    throw err;
+  }
 }
 
 function downloadBlob(blob, filename) {
@@ -927,6 +976,7 @@ function renderBuildsList(rows) {
           <div class="bc-footer">
             <span class="bc-score">Score ${b.viewScore.toFixed(1)}</span>
             <div class="bc-btns">
+              <button type="button" class="btn btn-sm btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="${state.savedMap.has(b.id) ? "Saved snapshot (click to remove)" : "Save full retrain-proof build snapshot"}">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
               <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "Pinned ✓" : "Pin"}</button>
               <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
               <button type="button" class="btn btn-sm btn-gold" data-open-build="${esc(b.id)}">Inspect</button>
@@ -962,6 +1012,7 @@ function renderBuildsList(rows) {
           <td class="num text-gold"><strong>${b.viewScore.toFixed(1)}</strong></td>
           <td>
             <div style="display:flex;gap:5px">
+              <button type="button" class="btn btn-sm btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="Save snapshot">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
               <button type="button" class="btn btn-sm" data-pin-build="${esc(b.id)}">${pinned ? "✓" : "Pin"}</button>
               <button type="button" class="btn btn-sm btn-cyan" data-copy-pob="${esc(b.id)}">PoB2</button>
             </div>
@@ -979,7 +1030,7 @@ function updatePinnedUi() {
   document.getElementById("btnLaunchCompare").disabled = state.pinnedIds.length < 2;
   document.getElementById("pinnedChips").innerHTML = state.pinnedIds
     .map((id) => {
-      const b = state.index.builds[id];
+      const b = resolveBuild(id);
       if (!b) return "";
       return `<span class="pin-chip">
         <span>${esc(b.ascendancy)} · ${esc(b.mainSkill)}</span>
@@ -1088,20 +1139,41 @@ function closeModal(id) {
   el.setAttribute("aria-hidden", "true");
 }
 
-async function openInspector(buildId) {
-  const b = state.index.builds[buildId];
-  if (!b) return;
+async function openInspector(buildId, opts = {}) {
+  const preferSaved = Boolean(opts.preferSaved) || !Boolean(state.index && state.index.builds && state.index.builds[buildId]);
+  const b = resolveBuild(buildId, preferSaved);
+  if (!b) {
+    showToast("Build not found in current archive or Saved Builds.");
+    return;
+  }
   state.activeBuildId = buildId;
+  state.activePreferSaved = preferSaved;
 
+  const savedRec = state.savedMap.get(buildId);
+  if (Number.isFinite(opts.stageIdx)) {
+    state.activeLevelingStageIdx = Math.max(0, opts.stageIdx);
+  } else if (savedRec && Number.isFinite(savedRec.activeStageIdx)) {
+    state.activeLevelingStageIdx = savedRec.activeStageIdx;
+  }
+  if (b.isImportedPob && !opts.tab) {
+    state.activeBottomTab = "gear";
+  }
+
+  const isLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   const tMeta = state.manifest.tiers.find((t) => t.key === b.budgetTier);
   const col = classColor(b.className);
   document.getElementById("inspTitle").innerHTML =
     `<span style="color:${col}">${esc(b.ascendancy)}</span> — ${esc(b.mainSkill)}`;
-  document.getElementById("inspSubtitle").textContent =
-    `${b.className} · Level ${b.charLevel} · ${tMeta ? tMeta.label : b.budgetTier} (~${b.divines} Div) · ${b.weaponType} · ${b.defenseProfile}`;
+  document.getElementById("inspSubtitle").textContent = b.isImportedPob
+    ? `${b.className} · Level ${b.charLevel} · Imported from PoB2 · ${b.weaponType} · ${b.defenseProfile}`
+    : `${b.className} · Level ${b.charLevel} · ${tMeta ? tMeta.label : b.budgetTier} (~${b.divines} Div) · ${b.weaponType} · ${b.defenseProfile}`;
 
   const badges = [
-    `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    b.isImportedPob
+      ? `<span class="saved-pill imported">PoB2 Import</span>`
+      : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
+    isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
     b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
     b.oneButton ? `<span class="micro-tag ws">1-Button</span>` : "",
     b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
@@ -1109,6 +1181,7 @@ async function openInspector(buildId) {
   document.getElementById("inspBadges").innerHTML = badges.join("");
 
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Pin to Compare";
+  updateSavedCountUi();
 
   // Radar
   document.getElementById("inspRadarWrap").innerHTML = `<div style="text-align:center;width:100%">${buildRadarSvg(b.radar)}</div>`;
@@ -1205,14 +1278,15 @@ async function openInspector(buildId) {
   for (const u of b.uniques || []) {
     const um = state.catalog.uniques[u.name] || {};
     const lines = [...(um.implicits || []), ...(um.explicits || [])];
-    const uTradeBtn = um.tradeSlug
-      ? `<a class="trade-btn unique-trade" href="${esc(buildTradeUrl(um.tradeSlug))}" data-trade-slug="${esc(um.tradeSlug)}" target="_blank" rel="noopener" title="Search ${esc(u.name)} on PoE2 Trade">Trade ↗</a>`
+    const uSlug = u.tradeSlug || um.tradeSlug || "";
+    const uTradeBtn = uSlug
+      ? `<a class="trade-btn unique-trade" href="${esc(buildTradeUrl(uSlug))}" data-trade-slug="${esc(uSlug)}" target="_blank" rel="noopener" title="Search ${esc(u.name)} on PoE2 Trade">Trade ↗</a>`
       : "";
     hlCards.push(`<div class="hl-card" style="border-color:rgba(249,115,22,0.42)">
       <div class="hl-head">
         <span class="hl-name" style="color:#fb923c">${esc(u.name)}</span>
         <div style="display:flex;align-items:center;gap:6px">
-          <span class="hl-type">${esc(u.slot)} · ${u.divines}d</span>
+          <span class="hl-type">${esc(u.slot)}${u.divines ? ` · ${u.divines}d` : ""}</span>
           ${uTradeBtn}
         </div>
       </div>
@@ -1240,10 +1314,10 @@ async function openInspector(buildId) {
   document.querySelectorAll("#treeCamMode .seg-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.cam === "fit"));
   inspectorTree.setBuild(b, "fit");
 
-  // Load heavy export payload lazily
+  // Load heavy export payload lazily (or directly from saved IndexedDB snapshot if archived/preferred)
   document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--muted)">Loading leveling roadmap, gear blueprint &amp; PoB2 code...</div>`;
   try {
-    const exp = await loadBuildExport(b.id);
+    const exp = await loadBuildExport(b.id, preferSaved);
     if (state.activeBuildId === b.id) renderInspectorBottom(b, exp);
   } catch (err) {
     document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--ember)">Failed to load export details: ${esc(err.message)}</div>`;
@@ -1279,6 +1353,8 @@ function renderInspectorBottom(b, exp) {
   document.querySelectorAll("#inspBottomTabSwitcher .seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.btab === state.activeBottomTab);
   });
+  const savedRec = state.savedMap.get(b.id);
+  const checkedGear = (savedRec && savedRec.checkedGear) || {};
 
   if (state.activeBottomTab === "leveling") {
     const stages = exp.levelingStages || [];
@@ -1290,6 +1366,9 @@ function renderInspectorBottom(b, exp) {
     const stageCapNote = activeStage
       ? (isFinalStage ? `Full Endgame Gear + Uniques` : `Trade searches capped at Req Level ≤ ${activeStage.level}`)
       : "";
+    const stageCheckedCnt = activeStage
+      ? stageGear.filter((it) => Boolean(checkedGear[`s${activeStage.stage}:${it.slot}`])).length
+      : 0;
 
     wrap.innerHTML = `
       <div style="overflow-x:auto">
@@ -1341,6 +1420,7 @@ function renderInspectorBottom(b, exp) {
                 <div class="stage-gear-title">
                   <span>Stage ${activeStage.stage} Gear &amp; PoE2 Trade Links — ${esc(activeStage.label)}</span>
                   <span class="stage-lvl-badge">${esc(stageCapNote)}</span>
+                  ${stageGear.length ? `<span class="stage-lvl-badge" style="color:var(--green);border-color:rgba(61,220,151,0.4);background:rgba(61,220,151,0.12)">${stageCheckedCnt}/${stageGear.length} Equipped</span>` : ""}
                 </div>
                 <span style="font-size:11.5px;color:var(--muted)">League: <strong class="text-gold" data-trade-league-label>${esc(state.tradeLeague)}</strong> · Skill: <strong>${esc(activeStage.skill)}</strong></span>
               </div>
@@ -1355,7 +1435,12 @@ function renderInspectorBottom(b, exp) {
               </div>
               ${
                 stageGear.length
-                  ? `<div class="gear-grid">${stageGear.map(gearCardHtml).join("")}</div>`
+                  ? `<div class="gear-grid">${stageGear
+                      .map((it) => {
+                        const key = `s${activeStage.stage}:${it.slot}`;
+                        return gearCardHtml(it, key, Boolean(checkedGear[key]));
+                      })
+                      .join("")}</div>`
                   : `<div style="color:var(--muted);font-size:12px">No gear slots exported for this stage.</div>`
               }
             </div>`
@@ -1363,13 +1448,19 @@ function renderInspectorBottom(b, exp) {
       }`;
   } else if (state.activeBottomTab === "gear") {
     const slots = (exp.gearSlots || []).filter((it) => it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap");
+    const eqCnt = slots.filter((it) => Boolean(checkedGear[`endgame:${it.slot}`])).length;
     wrap.innerHTML = `
       <div class="trade-banner">
-        <span>Click any item's <strong>PoE2 Trade ↗</strong> button to open a pre-filtered official Path of Exile 2 Trade search in <strong data-trade-league-label>${esc(state.tradeLeague)}</strong>.</span>
+        <span>Click any item's <strong>PoE2 Trade ↗</strong> button to search in <strong data-trade-league-label>${esc(state.tradeLeague)}</strong>, or tick <strong>○ Got</strong> to track your equipped gear (<strong>${eqCnt}/${slots.length}</strong>).</span>
         <span style="font-size:11px;color:var(--muted)">Thresholds are relaxed (~60–68%) &amp; use pseudo totals so real buyable upgrades appear.</span>
       </div>
       <div class="gear-grid">
-        ${slots.map(gearCardHtml).join("")}
+        ${slots
+          .map((it) => {
+            const key = `endgame:${it.slot}`;
+            return gearCardHtml(it, key, Boolean(checkedGear[key]));
+          })
+          .join("")}
       </div>`;
   } else {
     const code = exp.pobCode || "";
@@ -1394,7 +1485,7 @@ function togglePin(buildId) {
   } else {
     if (state.pinnedIds.length >= 2) state.pinnedIds.shift();
     state.pinnedIds.push(buildId);
-    const b = state.index.builds[buildId];
+    const b = resolveBuild(buildId);
     if (b) showToast(`Pinned ${b.ascendancy} ${b.mainSkill} (${state.pinnedIds.length}/2)`);
   }
   updatePinnedUi();
@@ -1419,8 +1510,8 @@ function openComparator() {
     return;
   }
 
-  const bA = state.index.builds[state.pinnedIds[0]];
-  const bB = state.index.builds[state.pinnedIds[1]];
+  const bA = resolveBuild(state.pinnedIds[0]);
+  const bB = resolveBuild(state.pinnedIds[1]);
   if (!bA || !bB) return;
 
   const setA = new Set([...(bA.mainNodes || []), ...(bA.ascNodes || []), ...(bA.ws1Nodes || []), ...(bA.ws2Nodes || [])]);
@@ -1459,10 +1550,22 @@ function openComparator() {
     })
     .join("");
 
-  const allViewBuilds = rows.length >= 2 ? rows : Object.values(state.index.builds).slice(0, 40);
+  const viewPool = rows.length >= 2 ? rows : Object.values(state.index.builds).slice(0, 40);
+  const seenOptIds = new Set(viewPool.map((x) => x.id));
+  const savedExtras = [];
+  for (const rec of state.savedMap.values()) {
+    if (rec.build && !seenOptIds.has(rec.build.id)) {
+      savedExtras.push(rec.build);
+      seenOptIds.add(rec.build.id);
+    }
+  }
+  const allViewBuilds = [...savedExtras, ...viewPool];
   const buildOptions = (selectedId) =>
     allViewBuilds
-      .map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? "selected" : ""}>${esc(item.ascendancy)} — ${esc(item.mainSkill)} (${esc(item.budgetTier)}, ${fmtCompact(item.dps)} DPS)</option>`)
+      .map((item) => {
+        const tag = item.isImportedPob ? "PoB2 Import" : item.budgetTier;
+        return `<option value="${esc(item.id)}" ${item.id === selectedId ? "selected" : ""}>${esc(item.ascendancy)} — ${esc(item.mainSkill)} (${esc(tag)}, ${fmtCompact(item.dps)} DPS)</option>`;
+      })
       .join("");
 
   const renderSlotSkills = (b) =>
@@ -1663,14 +1766,161 @@ function renderMatcherModal() {
 }
 
 // ---------------------------------------------------------------------------
+// Retrain-Proof Saved Build Snapshots, Gear Checklists & PoB2 Importer
+// ---------------------------------------------------------------------------
+
+async function loadSavedSnapshotsIntoState() {
+  const rows = await listSavedBuilds();
+  state.savedMap = new Map(rows.map((r) => [r.savedId, r]));
+  updateSavedCountUi();
+}
+
+async function saveFullBuildSnapshot(buildId, { silent = false, forceFromLive = false } = {}) {
+  const existing = state.savedMap.get(buildId);
+  const b = resolveBuild(buildId, !forceFromLive && !state.index.builds[buildId]);
+  if (!b) return null;
+  const exp = await loadBuildExport(buildId, !forceFromLive && !state.index.builds[buildId]);
+  const rec = await putSavedBuild({
+    savedId: buildId,
+    savedAt: new Date().toISOString(),
+    treeVersion: (state.manifest && state.manifest.treeVersion) || "0_5",
+    note: existing ? existing.note : "",
+    activeStageIdx: existing ? existing.activeStageIdx : state.activeLevelingStageIdx || 0,
+    checkedGear: existing ? existing.checkedGear : {},
+    build: b,
+    exportData: exp,
+  });
+  state.savedMap.set(rec.savedId, rec);
+  updateSavedCountUi();
+  renderBuildsList(getViewRows(false));
+  if (!silent) showToast(`Saved full snapshot: ${b.ascendancy} ${b.mainSkill}`);
+  return rec;
+}
+
+async function toggleSaveBuild(buildId) {
+  if (state.savedMap.has(buildId)) {
+    const rec = state.savedMap.get(buildId);
+    await deleteSavedBuild(buildId);
+    state.savedMap.delete(buildId);
+    updateSavedCountUi();
+    renderBuildsList(getViewRows(false));
+    showToast(`Removed ${rec?.build?.mainSkill || "build"} from Saved Builds`);
+  } else {
+    try {
+      await saveFullBuildSnapshot(buildId);
+    } catch (err) {
+      showToast(`Failed to save snapshot: ${err.message}`);
+    }
+  }
+}
+
+async function toggleGearCheck(checkKey) {
+  if (!state.activeBuildId) return;
+  let rec = state.savedMap.get(state.activeBuildId);
+  if (!rec) {
+    rec = await saveFullBuildSnapshot(state.activeBuildId, { silent: true });
+    if (!rec) return;
+    showToast("Auto-saved build snapshot to track your gear checklist!");
+  }
+  const nextChecked = { ...(rec.checkedGear || {}) };
+  if (nextChecked[checkKey]) delete nextChecked[checkKey];
+  else nextChecked[checkKey] = true;
+  const updated = await putSavedBuild({
+    ...rec,
+    activeStageIdx: state.activeLevelingStageIdx || 0,
+    checkedGear: nextChecked,
+  });
+  state.savedMap.set(updated.savedId, updated);
+  const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+  const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+  if (b && exp) renderInspectorBottom(b, exp);
+}
+
+async function handleShareBuild(buildId) {
+  const isLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
+  if (!isLive) {
+    showToast("Saved/imported snapshot — use Export Backup (.json) in Saved Builds to share!");
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.searchParams.set("build", buildId);
+  if (state.activeBottomTab === "leveling") {
+    url.searchParams.set("stage", String((state.activeLevelingStageIdx || 0) + 1));
+  }
+  await copyText(url.toString());
+  showToast("Copied direct build link to clipboard!");
+}
+
+function renderSavedModal() {
+  const listEl = document.getElementById("savedBuildsList");
+  const records = Array.from(state.savedMap.values()).sort((a, b) =>
+    String(b.savedAt || "").localeCompare(String(a.savedAt || ""))
+  );
+  updateSavedCountUi();
+
+  if (!records.length) {
+    listEl.innerHTML = `<div class="saved-empty">
+      No saved builds yet. Click <strong>☆</strong> on any build card (or <strong>☆ Save Build</strong> inside the Inspector) to store a full retrain-proof snapshot locally, or paste a PoB2 share code above!
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = records
+    .map((rec) => {
+      const b = rec.build;
+      const live = state.index && state.index.builds ? state.index.builds[rec.savedId] : null;
+      const isImported = Boolean(b.isImportedPob);
+      const isArchived = !isImported && !live;
+      const liveDiffers = Boolean(
+        live && !isImported && (Math.round(live.dps) !== Math.round(b.dps) || Number(live.fitness).toFixed(1) !== Number(b.fitness).toFixed(1))
+      );
+      const pillClass = isImported ? "imported" : isArchived ? "archived" : "live";
+      const pillText = isImported
+        ? "PoB2 Import"
+        : isArchived
+          ? "Archived Snapshot · Preserved across retrain"
+          : "Live + Saved Snapshot";
+      const savedDate = rec.savedAt ? new Date(rec.savedAt).toLocaleDateString() : "";
+      const checkedCnt = Object.keys(rec.checkedGear || {}).length;
+      const stageNum = (rec.activeStageIdx || 0) + 1;
+
+      return `<div class="saved-card ${isArchived ? "archived" : isImported ? "imported" : ""}">
+        <div class="saved-card-top">
+          <div>
+            <div class="saved-card-title">
+              <span style="color:${classColor(b.className)}">${esc(b.ascendancy)}</span> — ${esc(b.mainSkill)}
+            </div>
+            <div class="saved-card-meta">
+              ${esc(b.className)} · Lv ${b.charLevel} · <strong class="text-green">${fmtCompact(b.dps)} DPS</strong> · <strong class="text-cyan">${fmtCompact(b.ehp)} EHP</strong> · Stage ${stageNum}${checkedCnt ? ` · ${checkedCnt} gear ✓` : ""} · Saved ${esc(savedDate)}
+            </div>
+          </div>
+          <span class="saved-pill ${pillClass}">${esc(pillText)}</span>
+        </div>
+        <div class="saved-card-foot">
+          <input type="text" class="saved-note-input" data-saved-note="${esc(rec.savedId)}" value="${esc(rec.note || "")}" placeholder="Add note (e.g. League starter, Act 2)..." />
+          <div class="saved-card-btns">
+            <button type="button" class="btn btn-sm btn-gold" data-open-saved="${esc(rec.savedId)}">Inspect</button>
+            <button type="button" class="btn btn-sm" data-pin-build="${esc(rec.savedId)}">${state.pinnedIds.includes(rec.savedId) ? "Pinned ✓" : "Pin"}</button>
+            ${liveDiffers ? `<button type="button" class="btn btn-sm btn-cyan" data-refresh-saved="${esc(rec.savedId)}" title="Live archive DPS is now ${fmtCompact(live.dps)}">Update from Live</button>` : ""}
+            <button type="button" class="btn btn-sm" data-export-one-saved="${esc(rec.savedId)}">.json</button>
+            <button type="button" class="btn btn-sm" data-del-saved="${esc(rec.savedId)}" style="color:#fca5a5">Delete</button>
+          </div>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+// ---------------------------------------------------------------------------
 // Event Wiring & Actions
 // ---------------------------------------------------------------------------
 
 async function handleCopyPob(buildId) {
   try {
-    const exp = await loadBuildExport(buildId);
+    const exp = await loadBuildExport(buildId, state.activeBuildId === buildId && state.activePreferSaved);
     if (!exp.pobCode) {
-      showToast("PoB2 code unavailable in --no-pob mode. Re-run `poe2-engine export-site`.");
+      showToast("PoB2 code unavailable for this snapshot.");
       return;
     }
     await copyText(exp.pobCode);
@@ -1682,7 +1932,7 @@ async function handleCopyPob(buildId) {
 
 async function handleOpenNinja(buildId) {
   try {
-    const exp = await loadBuildExport(buildId);
+    const exp = await loadBuildExport(buildId, state.activeBuildId === buildId && state.activePreferSaved);
     if (exp.pobCode) {
       await copyText(exp.pobCode);
       showToast("PoB2 code copied! Paste into poe.ninja/poe2/pob.");
@@ -1694,9 +1944,10 @@ async function handleOpenNinja(buildId) {
 }
 
 async function handleDownloadStage(buildId, stageIdx = null) {
-  const b = state.index.builds[buildId];
+  const preferSaved = state.activeBuildId === buildId && state.activePreferSaved;
+  const b = resolveBuild(buildId, preferSaved);
   if (!b) return;
-  const exp = await loadBuildExport(buildId);
+  const exp = await loadBuildExport(buildId, preferSaved);
   const stages = exp.levelingStages || [];
   const idx = stageIdx === null ? Math.max(0, stages.length - 1) : stageIdx;
   const jsonObj = buildStagePoe2Json(b, exp, idx);
@@ -1709,9 +1960,10 @@ async function handleDownloadStage(buildId, stageIdx = null) {
 }
 
 async function handleDownloadAllZip(buildId) {
-  const b = state.index.builds[buildId];
+  const preferSaved = state.activeBuildId === buildId && state.activePreferSaved;
+  const b = resolveBuild(buildId, preferSaved);
   if (!b) return;
-  const exp = await loadBuildExport(buildId);
+  const exp = await loadBuildExport(buildId, preferSaved);
   const stages = exp.levelingStages || [];
   const ver = (state.manifest.treeVersion || "0_5").replace("_", ".");
   const files = stages
@@ -1728,7 +1980,7 @@ async function handleDownloadAllZip(buildId) {
   const zipBlob = createStoreZip(files);
   const safeSlug = `${b.ascendancy}_${b.mainSkill}_leveling_pack`.replace(/[^a-zA-Z0-9_-]+/g, "_");
   downloadBlob(zipBlob, `${safeSlug}.zip`);
-  showToast(`Downloaded 6-stage .build pack (${safeSlug}.zip)`);
+  showToast(`Downloaded ${files.length}-stage .build pack (${safeSlug}.zip)`);
 }
 
 function bindEvents() {
@@ -1907,10 +2159,17 @@ function bindEvents() {
 
   // Build card / table / matcher clicks (event delegation)
   document.addEventListener("click", (e) => {
+    const saveBtn = e.target.closest("[data-save-build]");
+    if (saveBtn) {
+      e.stopPropagation();
+      toggleSaveBuild(saveBtn.dataset.saveBuild);
+      return;
+    }
     const pinBtn = e.target.closest("[data-pin-build]");
     if (pinBtn) {
       e.stopPropagation();
       togglePin(pinBtn.dataset.pinBuild);
+      if (document.getElementById("savedModal").classList.contains("open")) renderSavedModal();
       return;
     }
     const copyBtn = e.target.closest("[data-copy-pob]");
@@ -1941,6 +2200,12 @@ function bindEvents() {
   });
 
   // Inspector controls
+  document.getElementById("btnInspSave").addEventListener("click", () => {
+    if (state.activeBuildId) toggleSaveBuild(state.activeBuildId);
+  });
+  document.getElementById("btnInspShare").addEventListener("click", () => {
+    if (state.activeBuildId) handleShareBuild(state.activeBuildId);
+  });
   document.getElementById("btnInspPin").addEventListener("click", () => {
     if (state.activeBuildId) togglePin(state.activeBuildId);
   });
@@ -1995,16 +2260,29 @@ function bindEvents() {
     const btn = e.target.closest("[data-btab]");
     if (!btn || !state.activeBuildId) return;
     state.activeBottomTab = btn.dataset.btab;
-    const exp = await loadBuildExport(state.activeBuildId);
-    renderInspectorBottom(state.index.builds[state.activeBuildId], exp);
+    const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+    const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+    if (b && exp) renderInspectorBottom(b, exp);
   });
 
   document.getElementById("inspBottomContent").addEventListener("click", async (e) => {
+    const checkBtn = e.target.closest("[data-gear-check]");
+    if (checkBtn) {
+      e.stopPropagation();
+      await toggleGearCheck(checkBtn.dataset.gearCheck);
+      return;
+    }
     const stgBtn = e.target.closest("[data-select-stage]");
     if (stgBtn && state.activeBuildId) {
       state.activeLevelingStageIdx = Number(stgBtn.dataset.selectStage);
-      const exp = await loadBuildExport(state.activeBuildId);
-      renderInspectorBottom(state.index.builds[state.activeBuildId], exp);
+      const savedRec = state.savedMap.get(state.activeBuildId);
+      if (savedRec) {
+        const updated = await putSavedBuild({ ...savedRec, activeStageIdx: state.activeLevelingStageIdx });
+        state.savedMap.set(updated.savedId, updated);
+      }
+      const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+      const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+      if (b && exp) renderInspectorBottom(b, exp);
       return;
     }
     const dlBtn = e.target.closest("[data-dl-stage]");
@@ -2104,11 +2382,111 @@ function bindEvents() {
     renderMatcherModal();
   });
 
+  // Saved Builds & PoB2 Importer Modal
+  document.getElementById("btnOpenSaved").addEventListener("click", () => {
+    document.getElementById("pobImportError").hidden = true;
+    renderSavedModal();
+    openModal("savedModal");
+  });
+
+  document.getElementById("btnRunPobImport").addEventListener("click", async () => {
+    const inp = document.getElementById("pobImportInput");
+    const nameInp = document.getElementById("pobImportName");
+    const errEl = document.getElementById("pobImportError");
+    errEl.hidden = true;
+    try {
+      const rec = await importPob2CodeToSnapshot(inp.value, state.topo, nameInp.value);
+      const saved = await putSavedBuild(rec);
+      state.savedMap.set(saved.savedId, saved);
+      updateSavedCountUi();
+      inp.value = "";
+      nameInp.value = "";
+      closeModal("savedModal");
+      showToast(`Imported ${saved.build.ascendancy} ${saved.build.mainSkill} from PoB2!`);
+      openInspector(saved.savedId, { preferSaved: true });
+    } catch (err) {
+      errEl.textContent = err.message || "Failed to import PoB2 code.";
+      errEl.hidden = false;
+    }
+  });
+
+  document.getElementById("btnExportSavedJson").addEventListener("click", () => {
+    const records = Array.from(state.savedMap.values());
+    if (!records.length) {
+      showToast("No saved builds to export yet.");
+      return;
+    }
+    const day = new Date().toISOString().slice(0, 10);
+    downloadBlob(new Blob([buildBackupBundle(records)], { type: "application/json" }), `poeengine_saved_builds_${day}.json`);
+    showToast(`Exported ${records.length} saved build snapshot(s)!`);
+  });
+
+  const savedFileInp = document.getElementById("savedJsonFileInput");
+  document.getElementById("btnImportSavedJson").addEventListener("click", () => savedFileInp.click());
+  savedFileInp.addEventListener("change", async () => {
+    const file = savedFileInp.files && savedFileInp.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const imported = parseBackupBundle(text);
+      for (const rec of imported) {
+        const saved = await putSavedBuild(rec);
+        state.savedMap.set(saved.savedId, saved);
+      }
+      renderSavedModal();
+      renderBuildsList(getViewRows(false));
+      showToast(`Imported ${imported.length} build snapshot(s) into Saved Builds!`);
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`);
+    } finally {
+      savedFileInp.value = "";
+    }
+  });
+
+  document.getElementById("savedBuildsList").addEventListener("click", async (e) => {
+    const openBtn = e.target.closest("[data-open-saved]");
+    if (openBtn) {
+      closeModal("savedModal");
+      openInspector(openBtn.dataset.openSaved, { preferSaved: true });
+      return;
+    }
+    const refreshBtn = e.target.closest("[data-refresh-saved]");
+    if (refreshBtn) {
+      await saveFullBuildSnapshot(refreshBtn.dataset.refreshSaved, { forceFromLive: true });
+      renderSavedModal();
+      return;
+    }
+    const expOneBtn = e.target.closest("[data-export-one-saved]");
+    if (expOneBtn) {
+      const rec = state.savedMap.get(expOneBtn.dataset.exportOneSaved);
+      if (rec) {
+        const slug = `${rec.build.ascendancy}_${rec.build.mainSkill}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+        downloadBlob(new Blob([buildBackupBundle([rec])], { type: "application/json" }), `poeengine_${slug}.json`);
+        showToast(`Exported ${rec.build.mainSkill} snapshot (.json)`);
+      }
+      return;
+    }
+    const delBtn = e.target.closest("[data-del-saved]");
+    if (delBtn) {
+      await toggleSaveBuild(delBtn.dataset.delSaved);
+      renderSavedModal();
+    }
+  });
+
+  document.getElementById("savedBuildsList").addEventListener("change", async (e) => {
+    const noteInp = e.target.closest("[data-saved-note]");
+    if (!noteInp) return;
+    const rec = state.savedMap.get(noteInp.dataset.savedNote);
+    if (!rec) return;
+    const updated = await putSavedBuild({ ...rec, note: noteInp.value.trim() });
+    state.savedMap.set(updated.savedId, updated);
+  });
+
   document.getElementById("btnMethodology").addEventListener("click", () => openModal("methodModal"));
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      ["inspectorModal", "compareModal", "matcherModal", "methodModal"].forEach(closeModal);
+      ["inspectorModal", "compareModal", "matcherModal", "savedModal", "methodModal"].forEach(closeModal);
     }
   });
   window.addEventListener("resize", () => renderScatterChart(getViewRows(false)));
@@ -2132,16 +2510,23 @@ async function boot() {
     state.index = index;
 
     initTradeLeagues();
+    await loadSavedSnapshotsIntoState();
     bindEvents();
     renderAll();
 
-    // Show a thank-you toast if returning from Stripe Support link
     const params = new URLSearchParams(window.location.search);
     if (params.get("thanks") === "1") {
       showToast("Thank you for supporting PoE Engine! Good luck in Wraeclast!");
       params.delete("thanks");
       const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : "") + window.location.hash;
       window.history.replaceState({}, "", cleanUrl);
+    }
+    const buildParam = params.get("build");
+    if (buildParam) {
+      const stgNum = Number(params.get("stage"));
+      openInspector(buildParam, {
+        stageIdx: Number.isFinite(stgNum) && stgNum >= 1 ? stgNum - 1 : undefined,
+      });
     }
   } catch (err) {
     document.getElementById("corpusSummary").textContent = `Error loading showcase data: ${err.message}`;
