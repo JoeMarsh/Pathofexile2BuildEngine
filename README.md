@@ -16,6 +16,13 @@ Runs locally in your browser and auto-scales to your CPU threads:
 
 *(Or launch the Web GUI from terminal anytime: `.\.venv\Scripts\poe2-engine ui`)*
 
+## Quick Start (Linux / macOS)
+
+1. Install **Python 3.11+**, **Git**, and **LuaJIT 2.1** (Arch: `pacman -S luajit`, Debian/Ubuntu: `apt install libluajit-5.1-2`, macOS: `brew install luajit`).
+2. Run **`./Launch_UI.sh`** (same first-run bootstrap as the Windows launcher), then open **`http://127.0.0.1:8765`**.
+
+PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the system `libluajit-5.1` instead (override with `POE2_LUAJIT=/path/to/libluajit-5.1.so`). Windows-only Lua C modules are replaced by pure-Lua shims in `lua/compat/`.
+
 > **Instant Pre-Trained Builds:** Download the latest `trained-archives.zip` from [Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases) and extract it into `data/cache/` to browse builds immediately without waiting for a sweep.
 
 ---
