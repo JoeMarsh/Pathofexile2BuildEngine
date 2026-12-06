@@ -44,6 +44,7 @@ from poe2_engine.trainer import (
     fit_off_attribute_gem_levels,
     resolve_totem_limit,
     score_entry_for_playstyle,
+    set_main_skill_count,
     solve_companion_minion_army_count,
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
@@ -1102,7 +1103,16 @@ def export_static_site(
                         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
                     )
                     init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
-                    mc = int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1
+                    ma_idx = (
+                        max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1)
+                        if spec.get("skills")
+                        else 0
+                    )
+                    mc = (
+                        int(spec["skills"][0]["gems"][min(ma_idx, len(spec["skills"][0]["gems"]) - 1)].get("count", 1))
+                        if spec.get("skills") and spec["skills"][0].get("gems")
+                        else 1
+                    )
 
                     ev1 = worker.evaluate_spec(spec)
                     if gear.equipped_uniques and ev1.ok:
@@ -1133,14 +1143,13 @@ def export_static_site(
                             )
                             if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
                                 mc = tot_lim
-                                spec["skills"][0]["gems"][0]["count"] = mc
+                                set_main_skill_count(spec, mc)
                                 ev_tot = worker.evaluate_spec(spec)
                                 if ev_tot.ok:
                                     ev1 = ev_tot
                         if "minion" in gem.tags and gem.spirit_cost > 0:
                             mc = _solve_exact_minion_count(worker, spec)
-                            if spec.get("skills") and spec["skills"][0].get("gems"):
-                                spec["skills"][0]["gems"][0]["count"] = mc
+                            set_main_skill_count(spec, mc)
                             ev_min = worker.evaluate_spec(spec)
                             if ev_min.ok:
                                 ev1 = ev_min
@@ -1222,7 +1231,12 @@ def export_static_site(
                             "poe2_build_json": build_json_obj,
                             "gear_slots": gear_from_build,
                             "anoint_notable": gear.anoint_notable,
-                            "main_count": int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
+                            "main_count": int(
+                                spec["skills"][0]["gems"][
+                                    min(max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1), len(spec["skills"][0]["gems"]) - 1)
+                                ].get("count", 1)
+                            ) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
+                            "main_active_idx": max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1) if spec.get("skills") else 0,
                             "group_counts": {
                                 str(grp.get("label", "")): int(grp["gems"][0].get("count", 1))
                                 for grp in spec.get("skills", [])[1:]
@@ -1265,7 +1279,11 @@ def export_static_site(
         cached_ev = eval_cache.get(bid)
         ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
-            skill_groups[0]["gems"][0]["c"] = int(cached_ev["main_count"])
+            c_main = int(cached_ev["main_count"])
+            ma_i = min(int(cached_ev.get("main_active_idx", 0) or 0), len(skill_groups[0]["gems"]) - 1)
+            skill_groups[0]["gems"][ma_i]["c"] = c_main
+            if ma_i == 0 or "totem" in str(skill_groups[0]["gems"][0].get("n", "")).lower():
+                skill_groups[0]["gems"][0]["c"] = c_main
         if cached_ev and isinstance(cached_ev.get("group_counts"), dict):
             g_cnts = cached_ev["group_counts"]
             for grp in skill_groups[1:]:

@@ -1851,8 +1851,8 @@ def synthesize_gear_plan(
                 staff_mreg_cap = int(round(cap_mana_regen * 1.5))
                 staff_scrit_cap = int(round(cap_wand_spell_crit * 1.493))
                 w_spell_pct = _clamp_int(t["spell_pct"] * (1.7 if is_staff_w else 1.0), 25, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
-                w_mana = _clamp_int((300 if is_staff_w else 155) * sc, 25, 328 if is_staff_w else 164)
-                w_cspd = _clamp_int(t["spd"] * (1.8 if is_staff_w else 1.25), 8, 52 if is_staff_w else 35)
+                w_mana = _clamp_int((315 if is_staff_w else 162) * sc, 25, 328 if is_staff_w else 164)
+                w_cspd = _clamp_int(t["spd"] * (1.85 if is_staff_w else 1.34), 8, 49 if is_staff_w else 32)
                 w_mreg = _clamp_int(t["mana_regen_pct"] * (1.45 if is_staff_w else 1.0), 15, staff_mreg_cap if is_staff_w else cap_mana_regen)
                 w_scrit = _clamp_int(t["spell_crit"] * (1.45 if is_staff_w else 1.0), 0, staff_scrit_cap if is_staff_w else cap_wand_spell_crit)
                 max_spell_lvl = (6 if lvl_tag == "Spell" else 7) if is_staff_w else (4 if lvl_tag == "Spell" else 5)
@@ -2134,8 +2134,16 @@ def synthesize_gear_plan(
                 f"+{min(cap_focus_spell_lvl, max(1, int(t['gem_lvl']) - 2))} to Level of all Spell Skills",
             ]
             f_crit_v = _clamp_int(cap_focus_spell_crit * 0.95 * sc, min(18, cap_focus_spell_crit), cap_focus_spell_crit)
+            is_fast_ele_spell = (
+                is_spell
+                and (element == "Lightning" or main_gem.name.lower() in ("spark", "arc", "ball lightning"))
+            )
             if int(t["spell_crit"]) > 0 and off_profile == "hit_crit":
-                f_suf.append(f"{f_crit_v}% increased Critical Hit Chance for Spells")
+                if is_fast_ele_spell:
+                    # Archmage / Spark / Lightning casters keep BOTH T1 Cast Speed (<=32%) AND Critical Spell Damage Bonus!
+                    f_suf.append(f"{_clamp_int(31 * sc, 10, 32)}% increased Cast Speed")
+                else:
+                    f_suf.append(f"{f_crit_v}% increased Critical Hit Chance for Spells")
                 f_suf.append(f"{_clamp_int(33 * sc, 12, 34)}% increased Critical Spell Damage Bonus")
             elif int(t["spell_crit"]) > 0:
                 f_suf.append(f"+{int(t['res'])}% to Fire Resistance")
@@ -2262,6 +2270,13 @@ def synthesize_gear_plan(
                 f"+{int(t['res'])}% to Lightning Resistance",
                 f"Gain Deflection Rating equal to {min(25, int(t['deflect_pct']))}% of Evasion Rating",
             ]
+        elif is_shield_skill and body_kind in ("str", "str_dex", "str_int"):
+            # Shield Wall Ele Max Hit unlock: ModItem.lua ArmourAppliesToElementalDamage6 (Body/Shield <=50%)!
+            body_suf = [
+                f"+{int(t['res'])}% to Cold Resistance",
+                f"+{int(t['res'])}% to Lightning Resistance",
+                f"+{_clamp_int(48 * sc, 26, 50)}% of Armour also applies to Elemental Damage",
+            ]
         else:
             body_suf = [
                 f"+{int(t['res'])}% to Fire Resistance",
@@ -2312,6 +2327,9 @@ def synthesize_gear_plan(
         helm_suf.append("+2 to Level of all Minion Skills")
     elif is_minion and tier_name in ("ssf", "starter"):
         helm_suf.append("+1 to Level of all Minion Skills")
+    elif is_shield_skill and helm_kind in ("str", "str_dex", "str_int"):
+        # Shield Wall Ele Max Hit: ModItem.lua ArmourAppliesToElementalDamage5 (Helmet <=43%)
+        helm_suf.append(f"+{_clamp_int(42 * sc, 20, 43)}% of Armour also applies to Elemental Damage")
     elif int(t["global_crit"]) > 0 and allow_crit_mods:
         helm_suf.append(f"{min(cap_helmet_crit, int(t['global_crit']))}% increased Critical Hit Chance")
     elif int(t["chaos_res"]) > 0 and not is_ci_profile:
@@ -2412,7 +2430,7 @@ def synthesize_gear_plan(
         if allow_crit_mods and int(t["crit_dmg"]) > 0 and is_hollow_palm:
             gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
         else:
-            gloves_suf.append(f"{_clamp_int(15 * sc, 5, 16)}% increased Attack Speed")
+            gloves_suf.append(f"{_clamp_int(16 * sc, 5, 16)}% increased Attack Speed")
     elif is_spell and off_profile == "hit_crit" and int(t["crit_dmg"]) > 0:
         gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
     elif int(t["chaos_res"]) > 0 and not is_ci_profile:
@@ -2450,20 +2468,32 @@ def synthesize_gear_plan(
         boots_pre.append(f"+{_clamp_int(138 * sc, 28, 149)} to maximum Life")
         boots_pre.extend(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=False, mod_caps=mc))
 
-    boots_suf: list[str | tuple[str, ...]] = [
-        f"+{int(t['res'])}% to Fire Resistance",
-        f"+{int(t['res'])}% to Lightning Resistance",
-    ]
-    if def_profile in ("life_evasion", "evasion_es", "ci_evasion_es") or is_hollow_palm or (is_invoker_grace and def_profile != "ci_es"):
-        boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
-    elif def_profile == "ci_es":
-        boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
-    elif int(t["chaos_res"]) > 0:
-        boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
-    elif def_profile == "es_hybrid":
-        boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+    if is_shield_skill and boots_kind in ("str", "str_dex", "str_int"):
+        # Shield Wall Boots: Lightning Res + Chaos Res + Armour applies to Elemental Damage (<=43%)
+        boots_suf: list[str | tuple[str, ...]] = [
+            f"+{int(t['res'])}% to Lightning Resistance",
+            f"+{_clamp_int(42 * sc, 20, 43)}% of Armour also applies to Elemental Damage",
+            (
+                f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance"
+                if int(t["chaos_res"]) > 0
+                else f"+{int(t['res'])}% to Fire Resistance"
+            ),
+        ]
     else:
-        boots_suf.append(f"{min(23, int(t['life_regen']))} Life Regeneration per second")
+        boots_suf = [
+            f"+{int(t['res'])}% to Fire Resistance",
+            f"+{int(t['res'])}% to Lightning Resistance",
+        ]
+        if def_profile in ("life_evasion", "evasion_es", "ci_evasion_es") or is_hollow_palm or (is_invoker_grace and def_profile != "ci_es"):
+            boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
+        elif def_profile == "ci_es":
+            boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+        elif int(t["chaos_res"]) > 0:
+            boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
+        elif def_profile == "es_hybrid":
+            boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+        else:
+            boots_suf.append(f"{min(23, int(t['life_regen']))} Life Regeneration per second")
     boots_runes = (
         ["Greater Iron Rune"]
         if (is_hollow_palm and not is_ci_profile and rune_tier in ("greater", "soul_core"))
@@ -2566,7 +2596,7 @@ def synthesize_gear_plan(
     if is_ci_profile:
         # CI Belt: ZERO Life, ZERO Chaos Res -> Mana + Flask Mana Recovery / 3x Ele Res!
         belt_pre: list[str | tuple[str, ...]] = [
-            f"+{_clamp_int(114 * sc, 25, 124)} to maximum Mana",
+            f"+{_clamp_int(122 * sc, 25, 124)} to maximum Mana",
             f"{_clamp_int(38 * sc, 10, 42)}% increased Flask Mana Recovery rate",
         ]
         belt_suf: list[str | tuple[str, ...]] = [
@@ -2600,7 +2630,7 @@ def synthesize_gear_plan(
     )
     ring_imps = _resolve_base_implicits(game_data, ring_base, tier_name, base_type="Ring")
     ring_life = _clamp_int(cap_ring_life * 0.941 * sc, min(28, cap_ring_life), cap_ring_life)
-    ring_mana = _clamp_int(165 * sc, 30, 179)
+    ring_mana = _clamp_int(174 * sc, 30, 179)
     r_lo, r_hi = _attack_flat_phys_range(t)
 
     # Ring 1
@@ -2703,6 +2733,9 @@ def synthesize_gear_plan(
         r2_suf.append(f"+{int(t['res'])}% to Lightning Resistance")
     if int(t["chaos_res"]) > 0 and not is_ci_profile:
         r2_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
+    elif is_ci_profile and is_spell:
+        # CI Casters (Spark/Comet/Essence Drain) convert freed Chaos Res suffix on Ring 2 into a 2nd Cast Speed roll!
+        r2_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
     else:
         r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
 
@@ -2774,7 +2807,7 @@ def synthesize_gear_plan(
     if asc_low == "martial artist" and rune_tier != "none":
         if rune_tier == "soul_core":
             character_runes = {
-                "Helmet Rune #1": "Perfect Body Rune",
+                "Helmet Rune #1": "Perfect Mind Rune" if is_ci_profile else "Perfect Body Rune",
                 "Body Armour Rune #1": "Craiceann's Rune of Recovery",
                 "Body Armour Rune #2": "Perfect Adept Rune",
                 "Gloves Rune #1": "The Greatwolf's Rune of Claws",
@@ -2782,16 +2815,16 @@ def synthesize_gear_plan(
             }
         elif rune_tier == "greater":
             character_runes = {
-                "Helmet Rune #1": "Greater Body Rune",
-                "Body Armour Rune #1": "Greater Body Rune",
+                "Helmet Rune #1": "Greater Mind Rune" if is_ci_profile else "Greater Body Rune",
+                "Body Armour Rune #1": "Greater Mind Rune" if is_ci_profile else "Greater Body Rune",
                 "Body Armour Rune #2": "Greater Adept Rune",
                 "Gloves Rune #1": "Greater Storm Rune",
                 "Boots Rune #1": "Greater Glacial Rune",
             }
         else:
             character_runes = {
-                "Helmet Rune #1": "Body Rune",
-                "Body Armour Rune #1": "Body Rune",
+                "Helmet Rune #1": "Mind Rune" if is_ci_profile else "Body Rune",
+                "Body Armour Rune #1": "Mind Rune" if is_ci_profile else "Body Rune",
                 "Body Armour Rune #2": "Adept Rune",
                 "Gloves Rune #1": "Storm Rune",
                 "Boots Rune #1": "Glacial Rune",

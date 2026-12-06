@@ -146,23 +146,23 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
 
 # Preferred Offensive Spirit buffs by archetype (strictly filtered by _spirit_buff_compatible!)
 SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
+    ("Archmage", ["spell", "lightning"]),
+    ("Withering Presence", ["chaos"]),
     ("Herald of Thunder", ["lightning", "attack"]),
     ("Herald of Ice", ["cold", "attack"]),
     ("Herald of Ash", ["fire", "attack"]),
     ("Herald of Blood", ["physical", "attack"]),
     ("Herald of Plague", ["chaos", "attack"]),
+    ("Eternal Rage", ["melee", "attack"]),
+    ("Berserk", ["melee", "attack"]),
+    ("Charge Regulation", ["attack"]),
     ("Plague Bearer", ["chaos", "poison", "attack"]),
     ("Savage Fury", ["shapeshift", "bear", "wolf", "wyvern"]),
     ("Raging Spirits", ["fire", "spell"]),
     ("Shard Scavenger", ["crossbow"]),
-    ("Archmage", ["spell", "lightning"]),
     ("Elemental Conflux", ["lightning", "cold", "fire"]),
     ("Siphon Elements", ["spell", "lightning", "cold", "fire"]),
     ("War Banner", ["melee", "attack"]),
-    ("Eternal Rage", ["melee", "attack"]),
-    ("Berserk", ["melee", "attack"]),
-    ("Charge Regulation", ["attack"]),
-    ("Withering Presence", ["chaos"]),
     ("Overwhelming Presence", ["attack", "spell"]),
     ("Attrition", ["attack", "spell"]),
     ("Trinity", ["lightning", "cold", "fire"]),
@@ -1045,9 +1045,25 @@ def _pick_spirit_gems(
         if can_proc_cf:
             _try_add("Combat Frenzy")
 
-    # Tri-Elemental Twister & elemental_hit attacks: prioritize Trinity when Spirit fits!
-    if (is_ele_twister or (eff_off_prof.lower() == "elemental_hit" and mlow in ("flicker strike", "falling thunder", "oil barrage", "galvanic shards"))) and ps != "hardcore" and max_spirit >= 130:
+    # Core archetype-defining Spirit enablers before secondary defensive buffs so tight Spirit pools
+    # never crowd out Withering Presence (Chaos DoT), Archmage (Spark/Lightning spells), or Eternal Rage (Bleed)!
+    eff_off_low = eff_off_prof.lower()
+    if eff_off_low == "chaos_dot" or mlow in ("essence drain", "contagion", "dark effigy"):
+        _try_add("Withering Presence")
+    if (mlow == "spark" or ("spell" in tags and "lightning" in tags and "attack" not in tags and "chaos" not in tags)) and ps != "hardcore":
+        if _spirit_buff_compatible("Archmage", main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear):
+            _try_add("Archmage")
+    if eff_off_low == "bleed" and "attack" in tags and "minion" not in tags:
+        _try_add("Eternal Rage")
+
+    # Tri-Elemental Twister & elemental_hit attacks (incl. Whirling Assault & Ice Strike): prioritize Trinity + Charge Regulation!
+    if (
+        is_ele_twister
+        or (eff_off_low == "elemental_hit" and mlow in ("whirling assault", "ice strike", "flicker strike", "falling thunder", "oil barrage", "galvanic shards"))
+    ) and ps != "hardcore" and max_spirit >= 130:
         _try_add("Trinity")
+        if mlow in ("whirling assault", "ice strike"):
+            _try_add("Charge Regulation")
 
     if ps == "softcore":
         # Softcore prioritizes offensive Heralds + Blink travel speedup first, then 1 defense/sustain layer
@@ -1474,10 +1490,28 @@ def infer_earned_config(
             cfg["conditionBleedAggravated"] = True
     if poison_up >= 0.70:
         cfg["conditionEnemyPoisoned"] = True
-    if "withering presence" in equipped_names or (eval_stats and getattr(eval_stats, "can_wither", False)):
+    if "withering presence" in equipped_names:
+        # PoE2 0.5 ConfigOptions.lua: Withered stacks up to 10 (5% inc Chaos Damage Taken per stack)
+        cfg["multiplierWitheredStackCount"] = 10
+    elif eval_stats and getattr(eval_stats, "can_wither", False):
         cfg["multiplierWitheredStackCount"] = 8
     if eval_stats and getattr(eval_stats, "can_armour_break", False):
         cfg["conditionEnemyArmourBroken"] = True
+    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked AND continuous mana recovery >= drain!
+    if eval_stats and any(sn in ("zenith ii", "zenith i") for sn in support_names):
+        m_cost_z = max(0.0, float(getattr(eval_stats, "mana_cost", 0.0) or 0.0))
+        m_rec_z = (
+            max(0.0, float(getattr(eval_stats, "mana_regen", 0.0) or 0.0))
+            + max(0.0, float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0))
+            + max(0.0, float(getattr(eval_stats, "mana_on_hit_rate", 0.0) or 0.0))
+        )
+        is_ref_z = ("totem" in tags) or (
+            float(getattr(eval_stats, "total_dot_dps", 0.0) or 0.0) > float(getattr(eval_stats, "effective_dps", 0.0) or 0.0) * 0.55
+            and "duration" in tags
+        )
+        eff_z_spd = min(0.45, hit_speed) if is_ref_z else hit_speed
+        if m_cost_z <= 0.0 or m_rec_z >= (m_cost_z * eff_z_spd * 1.05):
+            cfg["conditionFullMana"] = True
 
     # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set; respects Resonance keystone!)
     has_resonance = bool(eval_stats and getattr(eval_stats, "resonance_keystone", False))
@@ -2202,6 +2236,9 @@ def optimize_support_gems(
         if sg.unlock_level > max_gem_level:
             return
         sl = sg.name.lower()
+        if sl == "hourglass":
+            # Hourglass adds a long 10s cooldown to non-cooldown main skills (crushing cast rate to 0.1/s on Essence Drain!)
+            return
         if is_ci_build and sl in ("lifetap", "extraction"):
             return
         if not allow_minion_buff:
@@ -2367,7 +2404,7 @@ def optimize_support_gems(
                 ):
                     _seed_support(m_sup)
 
-        # Chaos DoT support seeding (Essence Drain / Contagion / chaos_dot -> full 5/5 real DoT multipliers!)
+        # Chaos DoT support seeding (Essence Drain / Contagion / chaos_dot -> full 5/5 real DoT multipliers, NO Hourglass!)
         if off_low == "chaos_dot" or mlow in ("essence drain", "contagion", "vine arrow"):
             for cd_sup in (
                 "Swift Affliction II",
@@ -2383,11 +2420,10 @@ def optimize_support_gems(
                 "Chain III",
                 "Chaotic Freeze",
                 "Prolonged Duration II",
-                "Hourglass",
             ):
                 _seed_support(cd_sup)
 
-        # Elemental & Hit Spell support seeding (Spark, Comet, etc. — unlocks Rakiata's Flow & 0.5 Lineage!)
+        # Elemental & Hit Spell support seeding (Spark, Comet, etc. — unlocks Rakiata's Flow, Zenith II, Vilenta's, Rapid Casting II!)
         if is_spell_skill and not is_minion_skill and off_low != "chaos_dot":
             is_ele_spell = bool(main_tags & {"fire", "cold", "lightning"}) or off_low == "elemental_hit"
             if is_ele_spell:
@@ -2402,9 +2438,8 @@ def optimize_support_gems(
                 ):
                     _seed_support(sp_ele)
             for sp_sup in (
-                "Considered Casting",
-                "Rapid Casting III",
                 "Rapid Casting II",
+                "Considered Casting",
                 "Spell Echo",
                 "Spell Cascade",
                 "Pinpoint Critical",
@@ -2412,6 +2447,7 @@ def optimize_support_gems(
                 "Controlled Destruction",
                 "Concentrated Area",
                 "Deliberation",
+                "Rapid Casting III",
             ):
                 _seed_support(sp_sup)
             if "projectile" in main_tags or mlow == "spark":
@@ -2466,7 +2502,7 @@ def optimize_support_gems(
             for bl_sup in (
                 "Deep Cuts II",
                 "Bleed III",
-                "Bleed IV",
+                "Poison III",
                 "Rageforged II",
                 "Rigwald's Ferocity",
                 "Garukhan's Resolve",
@@ -2480,7 +2516,6 @@ def optimize_support_gems(
                 "Stoicism II",
                 "Concentrated Area",
                 "Concoct II",
-                "Poison III",
                 "Burgeon II",
             ):
                 _seed_support(bl_sup)
@@ -2509,6 +2544,7 @@ def optimize_support_gems(
                 "Fire Attunement",
                 "Concentrated Area",
                 "Deliberation",
+                "Rapid Attacks II",
                 "Defy II",
                 "Rageforged II",
                 "Vorana's Siege",
@@ -2581,6 +2617,9 @@ def optimize_support_gems(
             # Exclude Minion Instability for permanent Skeletons/Minions (falsely triggers one-shot suicide DPS in PoB2!)
             if clow == "minion instability":
                 continue
+            # Exclude Hourglass on non-cooldown main skills (adds 10s cooldown -> 0.1/s cast rate!)
+            if clow == "hourglass":
+                continue
             # Never seed Lifetap on CI / 1-Life builds!
             if is_ci_build and clow == "lifetap":
                 continue
@@ -2614,7 +2653,7 @@ def optimize_support_gems(
                 if pg.is_lineage and not allow_lin:
                     continue
                 plow = pg.name.lower()
-                if plow == "minion instability":
+                if plow in ("minion instability", "hourglass"):
                     continue
                 if is_ci_build and plow in ("lifetap", "extraction"):
                     continue
@@ -2710,11 +2749,32 @@ def optimize_support_gems(
     ]
 
     # Single-pass screening of damage candidate supports using fast Lua skill-only eval (keeps items/tree warm!)
+    # Only credit Zenith II's >90% Mana bonus during screening when continuous mana recovery >= drain (matching infer_earned_config)!
+    base_mana_healthy = False
+    if best_eval.ok:
+        _bs = best_eval.stats
+        _b_rec = (
+            max(0.0, float(_bs.mana_regen or 0.0))
+            + max(0.0, float(_bs.mana_leech_rate or 0.0))
+            + max(0.0, float(_bs.mana_on_hit_rate or 0.0))
+        )
+        _b_spd = max(0.25, float(_bs.speed or 1.0))
+        _b_ref = ("totem" in main_tags_eval) or (
+            float(getattr(_bs, "total_dot_dps", 0.0) or 0.0) > float(_bs.effective_dps or 0.0) * 0.55
+            and "duration" in main_tags_eval
+        )
+        _b_drain = max(0.0, float(_bs.mana_cost or 0.0)) * (min(0.45, _b_spd) if _b_ref else _b_spd)
+        base_mana_healthy = (_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05)
     marginal: list[tuple[float, GemInfo]] = []
     for sup in damage_candidates:
+        sup_cfg = (
+            {**cfg, "conditionFullMana": True}
+            if (base_mana_healthy and sup.name.lower() in ("zenith ii", "zenith i"))
+            else cfg
+        )
         test_spec = _build_spec_dict(
             cls, asc, level, main_gem, [sup], spirit_gems, gear, nodes, attribute_choices,
-            tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
+            tier.gem_level, tier.gem_quality, sup_cfg, utility_groups=utility_groups, game_data=game_data,
             one_button=one_button,
         )
         cfg_arg = test_spec["config"] if test_spec["config"] != last_cfg else None
@@ -2731,40 +2791,69 @@ def optimize_support_gems(
 
     marginal.sort(key=lambda x: x[0], reverse=True)
 
-    # Greedily stack top damage supports while enforcing PoE2 0.5 per-skill gemFamily & Brutality/Biting Frost exclusion
-    for _, sup in marginal:
-        if len(chosen) >= eff_max_supports:
-            break
-        # Enforce PoB2 gemFamily mutual exclusion (handles Bleed I-IV, Arbiter's Ignition, and all 49 cross-name groups!)
-        fams = _support_fams(game_data, sup)
-        if fams & used_names:
-            continue
-        sup_low = sup.name.lower()
-        # Never stack two mana-sustain supports together (e.g. Defy II + Efficiency II / Lifetap)
-        if sup_low in _MANA_SUSTAIN_SUPPORTS and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in chosen):
-            continue
-        # BUG-S2: Never stack Biting Frost alongside Brutality!
-        if "biting frost" in sup_low and any("brutality" in s.name.lower() for s in chosen):
-            continue
-        if "brutality" in sup_low and any("biting frost" in s.name.lower() for s in chosen):
-            continue
-        trial = chosen + [sup]
-        spec = _build_spec_dict(
-            cls, asc, level, main_gem, trial, spirit_gems, gear, nodes, attribute_choices,
-            tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
-            one_button=one_button,
-        )
-        cfg_arg = spec["config"] if spec["config"] != last_cfg else None
-        ev = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], cfg_arg)
-        if cfg_arg is not None:
-            last_cfg = cfg_arg
-        if ev.ok:
-            s_dps = _eval_dps_metric(ev, enforce_mana=False)
-            if s_dps > best_raw_dps * 1.002:
-                chosen = trial
-                used_names.update(fams)
-                best_raw_dps = s_dps
-                best_eval = ev
+    def _is_poison_sup_name(sl: str) -> bool:
+        return ("poison" in sl) or ("bursting plague" in sl) or ("corrosion" in sl)
+
+    def _greedy_stack(skip_brutality: bool = False) -> tuple[list[GemInfo], set[str], float, EvaluationResult]:
+        nonlocal last_cfg
+        loc_chosen: list[GemInfo] = []
+        loc_used: set[str] = set()
+        loc_dps = best_raw_dps
+        loc_eval = best_eval
+        for _, sup in marginal:
+            if len(loc_chosen) >= eff_max_supports:
+                break
+            sup_low = sup.name.lower()
+            if skip_brutality and "brutality" in sup_low:
+                continue
+            # Enforce PoB2 gemFamily mutual exclusion (handles Bleed I-IV, Arbiter's Ignition, and all 49 cross-name groups!)
+            fams = _support_fams(game_data, sup)
+            if fams & loc_used:
+                continue
+            # Never stack two mana-sustain supports together (e.g. Defy II + Efficiency II / Lifetap)
+            if sup_low in _MANA_SUSTAIN_SUPPORTS and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in loc_chosen):
+                continue
+            # BUG-S2: Never stack Biting Frost alongside Brutality!
+            if "biting frost" in sup_low and any("brutality" in s.name.lower() for s in loc_chosen):
+                continue
+            if "brutality" in sup_low and any("biting frost" in s.name.lower() for s in loc_chosen):
+                continue
+            # PoE2 Brutality disables Chaos damage, which zeroes out Poison — enforce Brutality vs Poison mutual exclusion!
+            if _is_poison_sup_name(sup_low) and any("brutality" in s.name.lower() for s in loc_chosen):
+                continue
+            if "brutality" in sup_low and any(_is_poison_sup_name(s.name.lower()) for s in loc_chosen):
+                continue
+            trial = loc_chosen + [sup]
+            trial_cfg = (
+                {**cfg, "conditionFullMana": True}
+                if (base_mana_healthy and any(s.name.lower() in ("zenith ii", "zenith i") for s in trial))
+                else cfg
+            )
+            spec = _build_spec_dict(
+                cls, asc, level, main_gem, trial, spirit_gems, gear, nodes, attribute_choices,
+                tier.gem_level, tier.gem_quality, trial_cfg, utility_groups=utility_groups, game_data=game_data,
+                one_button=one_button,
+            )
+            cfg_arg = spec["config"] if spec["config"] != last_cfg else None
+            ev = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], cfg_arg)
+            if cfg_arg is not None:
+                last_cfg = cfg_arg
+            if ev.ok:
+                s_dps = _eval_dps_metric(ev, enforce_mana=False)
+                if s_dps > loc_dps * 1.002:
+                    loc_chosen = trial
+                    loc_used.update(fams)
+                    loc_dps = s_dps
+                    loc_eval = ev
+        return loc_chosen, loc_used, loc_dps, loc_eval
+
+    chosen, used_names, best_raw_dps, best_eval = _greedy_stack(skip_brutality=False)
+    # If Brutality won slot #1 while a Poison support was also a strong marginal candidate (e.g. Shield Wall
+    # dual-ailment Bleed III + Poison III), also evaluate the non-Brutality branch live and keep the true DPS winner!
+    if any("brutality" in s.name.lower() for s in chosen) and any(_is_poison_sup_name(s.name.lower()) for _, s in marginal):
+        alt_chosen, alt_used, alt_dps, alt_eval = _greedy_stack(skip_brutality=True)
+        if alt_dps > best_raw_dps * 1.005:
+            chosen, used_names, best_raw_dps, best_eval = alt_chosen, alt_used, alt_dps, alt_eval
 
     # Phase 2: Post-stack single-slot mana-sustain safeguard (ZERO Lifetap+Efficiency double-tax; ZERO Lifetap on CI!).
     # Only trigger when mana is genuinely unsustainable AFTER gear/tree regen+leech (higher bar pre-tree so
@@ -2909,17 +2998,21 @@ def optimize_spirit_gems(
     has_shield = any(it.get("slot") == "Weapon 2" and "Shield" in str(it.get("raw", "")) for it in gear.items)
 
     cand_names: list[str] = []
+    if gear.offense_profile == "chaos_dot" or mlow in ("essence drain", "contagion", "dark effigy"):
+        cand_names.extend(["Withering Presence", "Convalescence", "Grim Feast", "Ghost Dance", "Wind Dancer"])
+    if mlow == "spark" or (is_spell and "lightning" in tags and "chaos" not in tags):
+        cand_names.extend(["Archmage", "Siphon Elements", "Elemental Conflux", "Mana Remnants", "Convalescence", "Grim Feast"])
     if mlow == "comet":
         # Allow Comet to evaluate Cast on Critical / Cast on Elemental Ailment meta-trigger setups vs self-cast!
-        cand_names.extend(["Cast on Critical", "Cast on Elemental Ailment"])
+        cand_names.extend(["Cast on Critical", "Cast on Elemental Ailment", "Archmage"])
     if mlow == "stormblast bolts":
         if not one_button:
             cand_names.append("Mirage Archer")
         cand_names.extend(["Trinity", "Eternal Rage", "Wind Dancer", "Herald of Thunder", "Berserk", "Charge Regulation"])
-    if mlow in ("flicker strike", "falling thunder", "oil barrage", "shred", "galvanic shards"):
-        cand_names.extend(["Lingering Illusion", "Trinity", "Charge Regulation", "Berserk", "Eternal Rage", "Combat Frenzy", "Savage Fury"])
+    if mlow in ("whirling assault", "ice strike", "flicker strike", "falling thunder", "oil barrage", "shred", "galvanic shards"):
+        cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Eternal Rage", "Berserk", "Lingering Illusion", "Combat Frenzy", "Savage Fury"])
     if is_ele_twister or gear.offense_profile == "elemental_hit":
-        cand_names.extend(["Trinity", "Berserk", "Charge Regulation", "Eternal Rage", "Herald of Ice", "Herald of Thunder", "Herald of Ash"])
+        cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Herald of Ash", "Eternal Rage", "Berserk"])
     if gear.defense_profile in ("evasion_es", "ci_evasion_es"):
         cand_names.extend(["Wind Dancer", "Ghost Dance", "Convalescence", "Grim Feast"])
     elif gear.defense_profile == "ci_es":
@@ -2934,6 +3027,8 @@ def optimize_spirit_gems(
         cand_names.extend(["Eternal Rage", "Berserk", "Charge Regulation", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
     if gear.offense_profile == "bleed":
         cand_names.insert(0, "Herald of Blood")
+        cand_names.insert(0, "Eternal Rage")
+        cand_names.insert(1, "Berserk")
     elif gear.offense_profile == "poison":
         cand_names.insert(0, "Herald of Plague")
     if has_shield:

@@ -444,6 +444,8 @@ def pick_pre_tree_unique_seed(
     excl = {n.lower() for n in (exclude_names or ())}
     # Guard blind pre-tree Max-Hit / unmodeled-mod traps
     excl.update({"pariah's embrace", "the flesh poppet"})
+    if "minion" not in set(main_gem.tags) or gear_plan.defense_profile in ("ci_es", "ci_evasion_es"):
+        excl.add("prism guardian")
     if gear_plan.offense_profile == "elemental_hit":
         excl.add("tangletongue")
     if gear_plan.offense_profile == "poison":
@@ -665,16 +667,16 @@ def rank_candidate_uniques(
         # Plaguefinger Current variant disables Elemental Ailments -> strictly Poison builds only!
         if nlow == "plaguefinger" and offense_profile != "poison":
             continue
-        # Guard Max-Hit / unmodeled-mod traps (The Flesh Poppet, Pariah's Embrace on non-minions)
+        # Guard Max-Hit / unmodeled-mod traps (The Flesh Poppet, Pariah's Embrace on non-minions, Prism Guardian on non-minions/CI)
         if nlow == "the flesh poppet":
             continue
-        if nlow == "pariah's embrace" and (not is_minion or is_ci):
+        if nlow in ("pariah's embrace", "prism guardian") and (not is_minion or is_ci):
             continue
         # Chaos Inoculation safety: NEVER equip ES-bypass (instant death!), Life-cost, Low-Life, Life-to-ES, or Chaos-Res-only uniques!
         if is_ci:
             if nlow in (
                 "atziri's disdain", "ghostwrithe", "cloak of flame", "kaom's heart",
-                "ming's heart", "blood price", "pariah's embrace", "ryslatha's coil",
+                "ming's heart", "blood price", "pariah's embrace", "prism guardian", "ryslatha's coil",
             ):
                 continue
             if any(

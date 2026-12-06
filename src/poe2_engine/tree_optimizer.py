@@ -247,6 +247,18 @@ def _keywords_for_skill(
             kws.extend([("ruzhan", 18.0), ("reckoning", 14.0), ("fury", 14.0), ("command", 8.0)])
     if "lightning" in tags:
         kws.extend([("lightning damage", 5.2), ("shock", 2.8), ("elemental damage", 3.6)])
+    if g_name_low == "spark" or ("lightning" in tags and "spell" in tags and "projectile" in tags):
+        # Spark / Archmage mana + cast speed + projectile speed + pierce scaling
+        kws.extend([
+            ("maximum mana", 6.5),
+            ("mana regeneration", 5.5),
+            ("cast speed", 6.5),
+            ("projectile speed", 5.8),
+            ("additional projectile", 6.5),
+            ("pierce", 4.5),
+            ("arcane surge", 5.5),
+            ("archmage", 8.0),
+        ])
     if "cold" in tags:
         kws.extend([("cold damage", 5.2), ("freeze", 2.5), ("elemental damage", 3.6)])
     if "fire" in tags:
@@ -272,6 +284,7 @@ def _keywords_for_skill(
         kws.extend([
             ("bleeding", 8.5 if offense_profile == "bleed" else 5.5),
             ("aggravated", 9.0 if offense_profile == "bleed" else 6.5),
+            ("crimson assault", 12.0 if offense_profile == "bleed" else 6.0),
             ("magnitude of bleeding", 9.0 if offense_profile == "bleed" else 7.5),
             ("bleed", 6.8 if offense_profile == "bleed" else 4.5),
             ("blood barbs", 9.0),
@@ -2208,12 +2221,19 @@ def _explore_beneficial_keystones(
     if defense_profile in ("ci_es", "ci_evasion_es"):
         prot.add(56349)
 
+    is_spark_eb = (
+        main_gem.name.strip().lower() == "spark"
+        and defense_profile == "es_hybrid"
+        and "Eldritch Battery" in eligible_names
+    )
     priority_ks = (
         ("Dance with Death" in eligible_names and empty_offhand)
         or ("Giant's Blood" in eligible_names and giants_blood_shield)
+        or ("Crimson Assault" in eligible_names and offense_profile == "bleed")
         or ("Blood Magic" in eligible_names)
+        or is_spark_eb
     )
-    eff_max_hops = max(max_hops, 16) if priority_ks else max_hops
+    eff_max_hops = max(max_hops, 18) if priority_ks else max_hops
     cur_set = {root} | set(best_main)
     # Multi-source BFS up to eff_max_hops from current allocated tree to find reachable compatible Keystones
     dists: dict[int, int] = {u: 0 for u in cur_set}
@@ -2239,7 +2259,9 @@ def _explore_beneficial_keystones(
             is_pri = (
                 (kname == "Dance with Death" and empty_offhand)
                 or (kname == "Giant's Blood" and giants_blood_shield)
+                or (kname == "Crimson Assault" and offense_profile == "bleed")
                 or (kname == "Blood Magic")
+                or (kname == "Eldritch Battery" and is_spark_eb)
             )
             if d <= max_hops or (is_pri and d <= eff_max_hops):
                 ks_targets.append((0 if is_pri else d, nid))

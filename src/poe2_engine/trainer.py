@@ -612,6 +612,21 @@ def _apply_saved_uniques(
     )
 
 
+def set_main_skill_count(spec: dict[str, Any], count: int) -> None:
+    """Set active count on the primary skill gem(s) in skills[0], respecting meta-wrapped mainActiveSkill."""
+    skills = spec.get("skills") or []
+    if not skills or not skills[0].get("gems"):
+        return
+    gems = skills[0]["gems"]
+    cnt = max(1, int(count))
+    ma_idx = max(0, int(skills[0].get("mainActiveSkill", 1)) - 1)
+    if ma_idx < len(gems):
+        gems[ma_idx]["count"] = cnt
+    # Keep gems[0]["count"] in sync for non-wrapped skills and meta totems (mirrors _build_spec_dict)
+    if ma_idx == 0 or "totem" in str(gems[0].get("name", "")).lower():
+        gems[0]["count"] = cnt
+
+
 def resolve_totem_limit(
     game_data: GameData,
     gem: GemInfo,
@@ -888,7 +903,23 @@ def _execute_episode_core(
     elig_off = eligible_offense_profiles(gem, asc.name)
     off_override: str | None = None
 
-    # Enforce native DoT / ailment / shield-shatter offense priors so DoT archetypes don't waste episodes on hit_crit!
+    # Blood Mage (`Blood Barbs`) should ONLY explore `bleed` on attacks or slow high-hit spells (cast_time >= 1.0 / channelling / slam),
+    # NEVER on fast spam spells like `Spark` or `Arc`!
+    bm_bleed_viable = (
+        asc_low == "blood mage"
+        and "bleed" in elig_off
+        and (
+            "attack" in gem_tags_set
+            or "bleed" in gem_tags_set
+            or "channelling" in gem_tags_set
+            or "slam" in gem_tags_set
+            or float(getattr(gem, "cast_time", 0.0) or 0.0) >= 1.0
+        )
+    )
+    if asc_low == "blood mage" and not bm_bleed_viable and "bleed" in elig_off:
+        elig_off = tuple(p for p in elig_off if p != "bleed") or elig_off
+
+    # Enforce native DoT / ailment / shield-shatter / ele-quarterstaff offense priors so builds don't waste episodes!
     is_native_chaos_dot = (
         "chaos_dot" in elig_off
         and (
@@ -909,6 +940,7 @@ def _execute_episode_core(
         and (mlow in ("rake", "blood hunt") or "bleed" in gem_tags_set)
     )
     is_shield_wall_skill = mlow in ("shield wall", "resonating shield", "shield charge")
+    is_ele_monk_strike = mlow in ("whirling assault", "ice strike") and "elemental_hit" in elig_off
 
     if is_native_chaos_dot:
         off_override = "chaos_dot"
@@ -947,17 +979,29 @@ def _execute_episode_core(
                 off_override = "bleed" if ("bleed" in sw_opts and rng.random() < 0.70) else rng.choice(sw_opts)
         else:
             off_override = "bleed" if ("bleed" in sw_opts and rng.random() < 0.72) else sw_opts[0]
+    elif is_ele_monk_strike:
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op == "elemental_hit" and rng.random() < 0.78:
+                off_override = "elemental_hit"
+            elif rng.random() < 0.72:
+                off_override = "elemental_hit"
+            else:
+                alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
+                off_override = rng.choice(alts_op)
+        else:
+            off_override = "elemental_hit" if rng.random() < 0.82 else elig_off[0]
     elif len(elig_off) > 1:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_op = str(parent_dict.get("offense_profile") or "")
-            mut_p = 0.42 if (asc_low == "blood mage" and "bleed" in elig_off) else 0.35
+            mut_p = 0.42 if bm_bleed_viable else 0.35
             if rng.random() < mut_p:
                 alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
                 off_override = rng.choice(alts_op)
             elif saved_op in elig_off:
                 off_override = saved_op
-        elif asc_low == "blood mage" and "bleed" in elig_off:
-            # Blood Mage (`Blood Barbs` Elemental-Bleed) actively explores Bleed (& Ignite if eligible) alongside Hit/Crit
+        elif bm_bleed_viable:
+            # Blood Mage (`Blood Barbs` Elemental-Bleed) explores Bleed (& Ignite if eligible) on attacks & slow high-hit spells
             r_bm = rng.random()
             if r_bm < 0.55:
                 off_override = "bleed"
@@ -1017,8 +1061,14 @@ def _execute_episode_core(
         hc_profiles = ("life_armour", "life_armour", "life_armour", "evasion_es")
     elif is_top_right_ci_archetype:
         if cls.name.strip().lower() == "monk" or mlow in ("ice strike", "whirling assault"):
-            all_profiles = ("ci_evasion_es", "ci_es", "evasion_es", "es_hybrid", "life_evasion")
-            hc_profiles = ("ci_evasion_es", "ci_es", "ci_evasion_es", "evasion_es", "es_hybrid")
+            all_profiles = ("ci_evasion_es", "ci_evasion_es", "ci_evasion_es", "evasion_es", "ci_es")
+            hc_profiles = ("ci_evasion_es", "ci_evasion_es", "ci_evasion_es", "evasion_es", "ci_es")
+        elif mlow == "kelari, the tainted sands" or asc_low == "disciple of varashta":
+            all_profiles = ("ci_es", "ci_es", "ci_es", "es_hybrid", "ci_evasion_es")
+            hc_profiles = ("ci_es", "ci_es", "ci_es", "ci_evasion_es", "es_hybrid")
+        elif mlow == "spark" and asc_low == "stormweaver":
+            all_profiles = ("ci_es", "es_hybrid", "ci_es", "es_hybrid", "ci_evasion_es")
+            hc_profiles = ("ci_es", "ci_es", "es_hybrid", "ci_evasion_es")
         else:
             all_profiles = ("ci_es", "ci_evasion_es", "es_hybrid", "evasion_es", "life_evasion", "life_armour")
             hc_profiles = ("ci_es", "ci_evasion_es", "es_hybrid", "evasion_es", "life_armour")
@@ -1045,9 +1095,17 @@ def _execute_episode_core(
         def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
     elif is_2h_slam_str or is_shield_wall_skill:
         def_override = rng.choice(profile_bag)
-    elif is_top_right_ci_archetype and rng.random() < (0.55 if playstyle == "hardcore" else 0.45):
+    elif is_top_right_ci_archetype and (
+        mlow in ("ice strike", "whirling assault", "kelari, the tainted sands")
+        or (mlow == "spark" and asc_low == "stormweaver")
+        or rng.random() < (0.55 if playstyle == "hardcore" else 0.45)
+    ):
         if cls.name.strip().lower() == "monk" or mlow in ("ice strike", "whirling assault"):
-            def_override = rng.choice(("ci_evasion_es", "ci_evasion_es", "ci_es", "evasion_es"))
+            def_override = rng.choice(("ci_evasion_es", "ci_evasion_es", "ci_evasion_es", "evasion_es", "ci_es"))
+        elif mlow == "kelari, the tainted sands" or asc_low == "disciple of varashta":
+            def_override = rng.choice(("ci_es", "ci_es", "ci_es", "es_hybrid", "ci_evasion_es"))
+        elif mlow == "spark" and asc_low == "stormweaver":
+            def_override = rng.choice(("ci_es", "es_hybrid", "ci_es", "es_hybrid"))
         else:
             def_override = rng.choice(("ci_es", "ci_es", "ci_evasion_es", "es_hybrid"))
     elif off_override == "elemental_hit" and rng.random() < 0.55:
@@ -2743,7 +2801,7 @@ def _export_elites(
                 tot_lim = resolve_totem_limit(game_data, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
                 if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                     main_count = tot_lim
-                    spec["skills"][0]["gems"][0]["count"] = main_count
+                    set_main_skill_count(spec, main_count)
                     ev_tot = worker.evaluate_spec(spec)
                     if ev_tot.ok:
                         ev1 = ev_tot
@@ -3225,7 +3283,7 @@ def save_multi_category_report(
                             tot_lim = resolve_totem_limit(game_data, gem, ev.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
                             if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                                 main_count = tot_lim
-                                spec["skills"][0]["gems"][0]["count"] = main_count
+                                set_main_skill_count(spec, main_count)
                                 ev = worker.evaluate_spec(spec)
                         elif "minion" in gem.tags and gem.spirit_cost == 0:
                             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
