@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T01:30:44Z",
+  "generatedAt": "2026-12-06T21:42:13Z",
   "treeVersion": "0_5",
   "treeFile": "tree_0_5.json",
   "tradeLeagues": [
@@ -10,39 +10,25 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 11912,
-  "totalArchiveEntries": 7783,
-  "exportedBuildsCount": 2642,
-  "pobEnrichedCount": 2642,
+  "totalArchiveEpisodes": 6964,
+  "totalArchiveEntries": 4692,
+  "exportedBuildsCount": 2005,
+  "pobEnrichedCount": 2005,
   "tiers": [
-    {
-      "key": "ssf",
-      "label": "SSF",
-      "short": "0 Div \u2022 Craft-Only",
-      "maxDivines": 0.0,
-      "level": 90,
-      "hasDedicated": true
-    },
-    {
-      "key": "super_budget",
-      "label": "Super Budget",
-      "short": "0.5 Div \u2022 Starter",
-      "maxDivines": 0.5,
-      "level": 86,
-      "hasDedicated": true
-    },
     {
       "key": "league_start",
       "label": "League Start",
       "short": "2 Div \u2022 Day 1\u20132",
+      "mode": "trade",
       "maxDivines": 2.0,
       "level": 88,
       "hasDedicated": true
     },
     {
       "key": "mid_game",
-      "label": "Midgame",
+      "label": "Mid-Game",
       "short": "25 Div \u2022 Atlas Push",
+      "mode": "trade",
       "maxDivines": 25.0,
       "level": 92,
       "hasDedicated": true
@@ -51,8 +37,18 @@
       "key": "endgame",
       "label": "Endgame",
       "short": "150 Div \u2022 Pinnacle",
+      "mode": "trade",
       "maxDivines": 150.0,
       "level": 95,
+      "hasDedicated": true
+    },
+    {
+      "key": "ssf",
+      "label": "SSF",
+      "short": "Self-Found \u2022 0 Uniques",
+      "mode": "ssf",
+      "maxDivines": 0.0,
+      "level": 90,
       "hasDedicated": true
     }
   ],
@@ -84,69 +80,61 @@
     "Druid": "#a3e635"
   },
   "archives": {
-    "map_elites_ssf.json": {
-      "tier": "ssf",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 1450,
-      "archetypes": 943,
-      "cells": 14
-    },
-    "map_elites_super_budget.json": {
-      "tier": "super_budget",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 1450,
-      "archetypes": 967,
-      "cells": 8
-    },
     "map_elites_league_start.json": {
       "tier": "league_start",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 1450,
-      "archetypes": 966,
-      "cells": 10
+      "episodes": 900,
+      "archetypes": 650,
+      "cells": 18
     },
     "map_elites_mid_game.json": {
       "tier": "mid_game",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 1450,
-      "archetypes": 922,
-      "cells": 17
+      "episodes": 916,
+      "archetypes": 614,
+      "cells": 22
     },
     "map_elites_endgame.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 1662,
-      "archetypes": 1041,
-      "cells": 20
+      "episodes": 1200,
+      "archetypes": 781,
+      "cells": 22
     },
     "map_elites_endgame_one_button.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": true,
-      "episodes": 1450,
-      "archetypes": 967,
-      "cells": 17
+      "episodes": 1024,
+      "archetypes": 674,
+      "cells": 19
     },
     "map_elites_endgame_sc.json": {
       "tier": "endgame",
       "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 1500,
-      "archetypes": 943,
-      "cells": 16
+      "episodes": 1000,
+      "archetypes": 678,
+      "cells": 23
     },
     "map_elites_endgame_hc.json": {
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 1500,
-      "archetypes": 1034,
-      "cells": 20
+      "episodes": 1024,
+      "archetypes": 672,
+      "cells": 22
+    },
+    "map_elites_ssf.json": {
+      "tier": "ssf",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 900,
+      "archetypes": 623,
+      "cells": 19
     }
   }
 }
