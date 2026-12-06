@@ -162,6 +162,7 @@ SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
     ("War Banner", ["melee", "attack"]),
     ("Eternal Rage", ["melee", "attack"]),
     ("Berserk", ["melee", "attack"]),
+    ("Charge Regulation", ["attack"]),
     ("Withering Presence", ["chaos"]),
     ("Overwhelming Presence", ["attack", "spell"]),
     ("Attrition", ["attack", "spell"]),
@@ -171,6 +172,7 @@ SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
 # Preferred Defensive & Sustain Spirit buffs by defense profile / skill archetype
 SPIRIT_DEFENSIVE_PRIORITIES: dict[str, list[str]] = {
     "es_hybrid": ["Convalescence", "Mana Remnants", "Ghost Dance", "Arctic Armour"],
+    "evasion_es": ["Wind Dancer", "Ghost Dance", "Convalescence"],
     "life_evasion": ["Wind Dancer", "Alchemist's Boon"],
     "life_armour": ["Magma Barrier", "Time of Need", "Iron Ward", "Scavenged Plating", "Alchemist's Boon"],
 }
@@ -197,6 +199,52 @@ def _is_lineage_support(game_data: GameData | None, sup_or_name: GemInfo | str) 
         return False
     gem = game_data.support_gems_by_name.get(sup_or_name) or game_data.gems_by_name.get(sup_or_name)
     return bool(gem is not None and gem.is_lineage)
+
+
+_ELE_RES_LOWERING_CURSES: frozenset[str] = frozenset({
+    "elemental weakness",
+    "flammability",
+    "conductivity",
+    "hypothermia",
+})
+_ELE_EXPOSURE_SUPPORTS: frozenset[str] = frozenset({
+    "fire exposure",
+    "cold exposure",
+    "lightning exposure",
+})
+_NO_ELE_AILMENT_SUPPORTS: frozenset[str] = frozenset({
+    "elemental focus",
+    "elemental armament iii",
+})
+
+
+def strip_rakiata_conflicting_utilities(
+    utility_groups: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Strip resistance-lowering curses & Exposure supports that invert against Rakiata's Flow."""
+    if not utility_groups:
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for grp in utility_groups:
+        gems = list(grp.get("gems") or ())
+        if not gems:
+            continue
+        g0_low = str(gems[0].get("name", "")).strip().lower()
+        g1_low = str(gems[1].get("name", "")).strip().lower() if len(gems) > 1 else ""
+        if g0_low in _ELE_RES_LOWERING_CURSES or (g0_low == "blasphemy" and g1_low in _ELE_RES_LOWERING_CURSES):
+            continue
+        if str(grp.get("label", "")).lower().startswith("exposure"):
+            continue
+        kept_gems = [
+            g for g in gems
+            if str(g.get("name", "")).strip().lower() not in _ELE_EXPOSURE_SUPPORTS
+        ]
+        if not kept_gems:
+            continue
+        new_grp = dict(grp)
+        new_grp["gems"] = kept_gems
+        cleaned.append(new_grp)
+    return cleaned
 
 
 _KNOWN_DETONATOR_NAMES: frozenset[str] = frozenset({
@@ -415,6 +463,7 @@ def _pick_utility_skill_groups(
     partner_supports_override: list[str] | None = None,
     weapon_type: str = "",
     offense_profile: str = "",
+    ascendancy_name: str = "",
 ) -> list[dict[str, Any]]:
     """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
 
@@ -485,13 +534,15 @@ def _pick_utility_skill_groups(
         if fallback_from_pob and len(gems_list) - 1 < min(2, max_sups):
             g_obj = game_data.gems_by_name.get(skill_name)
             if g_obj is not None:
-                is_melee = "melee" in set(g_obj.tags)
+                g_tags = set(g_obj.tags)
                 is_spear = any("spear" in w.lower() for w in (g_obj.weapon_types or ()))
+                is_xbow = "ammunition" in g_tags or any("crossbow" in w.lower() for w in (g_obj.weapon_types or ()))
+                is_close_range_partner = ("melee" in g_tags) or is_xbow or is_spear
                 for cand in game_data.get_compatible_supports(g_obj, limit=14, allow_lineage=False):
                     if len(gems_list) - 1 >= min(2, max_sups):
                         break
                     clow = cand.name.lower()
-                    if "close combat" in clow and not is_melee:
+                    if "close combat" in clow and not is_close_range_partner:
                         continue
                     if "caltrops" in clow and not is_spear:
                         continue
@@ -521,7 +572,7 @@ def _pick_utility_skill_groups(
         "tempest bell": ("Overabundance II", "Concentrated Area", "Close Combat II"),
         "orb of storms": ("Overabundance II", "Chain II", "Lightning Exposure"),
         "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Cold Exposure"),
-        "whirling slash": ("Magnified Area II", "Rapid Attacks II"),
+        "whirling slash": ("Magnified Area II", "Rapid Attacks II", "Rage III"),
         "explosive shot": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
         "unearth": ("Multishot II", "Prolonged Duration II"),
         "ball lightning": ("Multishot II", "Magnified Area II"),
@@ -643,6 +694,16 @@ def _pick_utility_skill_groups(
                             "gems": a_gems,
                         })
                         added_gem_names.add(army_name.lower())
+        if mlow == "skeletal sniper" and ascendancy_name.strip().lower() != "infernalist" and "flame wall" not in added_gem_names:
+            fw_gems = _attach_supports("Flame Wall", ("Magnified Area II", "Prolonged Duration II"), max_sups=2)
+            if fw_gems:
+                groups.append({
+                    "label": "Detonator (Flame Wall)",
+                    "enabled": True,
+                    "includeInFullDPS": False,
+                    "gems": fw_gems,
+                })
+                added_gem_names.add("flame wall")
         po_gems = _attach_supports("Pain Offering", ("Danse Macabre", "Prolonged Duration II", "Magnified Area II"), max_sups=3)
         if po_gems and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
@@ -718,8 +779,8 @@ def _spirit_buff_compatible(
         return bool(tags & {"shapeshift", "bear", "wolf", "wyvern"})
     if b == "shard scavenger":
         return is_crossbow
-    if b in ("eternal rage", "berserk"):
-        return is_attack and not is_minion and (bool(tags & {"melee", "slam", "strike"}) or is_crossbow)
+    if b in ("eternal rage", "berserk", "charge regulation"):
+        return is_attack and not is_minion
     if b == "war banner":
         return is_attack and not is_minion
     if b == "withering presence":
@@ -791,7 +852,7 @@ def _pick_spirit_gems(
             return False
         if dname == "Magma Barrier" and not has_shield:
             return False
-        if dname == "Ghost Dance" and defense_profile != "es_hybrid":
+        if dname == "Ghost Dance" and defense_profile not in ("es_hybrid", "evasion_es"):
             return False
         return True
 
@@ -1075,11 +1136,11 @@ def infer_earned_config(
         support_names.add((s.name if hasattr(s, "name") else str(s)).lower())
 
     if supports is not None:
-        main_has_ele_focus = "elemental focus" in support_names
+        main_has_ele_focus = bool(support_names & _NO_ELE_AILMENT_SUPPORTS)
         main_has_brutality = any("brutality" in sn for sn in support_names)
     else:
         main_has_ele_focus = (
-            "elemental focus" in equipped_names
+            bool(equipped_names & _NO_ELE_AILMENT_SUPPORTS)
             and (
                 "elemental expression" not in equipped_names
                 or (
@@ -1264,8 +1325,11 @@ def infer_earned_config(
             cfg["useFrenzyCharges"] = True
         if gen_power:
             cfg["usePowerCharges"] = True
-    if any(k in equipped_names for k in ("berserk", "eternal rage")) or (eval_stats and getattr(eval_stats, "can_gain_rage", False)):
-        cfg["multiplierRage"] = 25
+    if (
+        any(k in equipped_names for k in ("berserk", "eternal rage", "rage iii", "rage ii", "rage i"))
+        or (eval_stats and getattr(eval_stats, "can_gain_rage", False))
+    ):
+        cfg["multiplierRage"] = 30
 
     # 4. Earned Crit Recently using exact steady-state probability 1 - (1 - crit)^(4s * speed) >= 0.75
     if eval_stats:
@@ -1449,8 +1513,10 @@ def _build_spec_dict(
     else:
         extra_spirit_budget = 0
 
+    has_rakiata = any(s.name.lower() == "rakiata's flow" for s in supports)
+    eff_utility_groups = strip_rakiata_conflicting_utilities(utility_groups) if has_rakiata else utility_groups
     used_active_names: set[str] = {main_gem.name.lower()}
-    for grp in (utility_groups or ()):
+    for grp in (eff_utility_groups or ()):
         if grp.get("gems"):
             g0_low = str(grp["gems"][0].get("name", "")).lower()
             # Allow Stormblast Bolts Mirage Archer to claim Explosive Shot (dedup drops redundant standalone group)
@@ -1518,8 +1584,8 @@ def _build_spec_dict(
                 "gems": sg_gems,
             }
         )
-    if utility_groups:
-        skills.extend(utility_groups)
+    if eff_utility_groups:
+        skills.extend(eff_utility_groups)
 
     # Data-driven Ascendancy-Granted Meta-Container & Companion Auto-Linker (100% honest: ONLY if node is allocated!)
     asc_granted_groups: set[int] = set()
@@ -1730,7 +1796,7 @@ def _build_spec_dict(
             return 40
         if grp.get("includeInFullDPS"):
             return 0
-        if lbl.startswith("combo (") or lbl.startswith("mirage archer"):
+        if lbl.startswith("combo (") or lbl.startswith("mirage archer") or lbl.startswith("detonator ("):
             return 5
         return 15
 
@@ -1755,8 +1821,8 @@ def _build_spec_dict(
     # Enforce PoE2 0.5 per-skill gemFamily exclusion & global MaxLineageCount = 1 across ALL socket groups
     _enforce_poe2_support_legality(skills, game_data)
 
-    # Final safety net: NEVER allow Elemental Focus on Main Skill to pair with illegal main-skill Elemental Ailments
-    if any(s.name.lower() == "elemental focus" for s in supports):
+    # Final safety net: NEVER allow Elemental Focus / Elemental Armament III on Main Skill to pair with illegal main-skill Elemental Ailments
+    if any(s.name.lower() in _NO_ELE_AILMENT_SUPPORTS for s in supports):
         other_names = {
             str(g.get("name", "")).lower()
             for grp in skills[1:]
@@ -1770,6 +1836,11 @@ def _build_spec_dict(
             spec_cfg.pop("conditionEnemyFrozen", None)
         if one_button or not (other_names & {"flame wall", "oil grenade", "summon infernal hound"}):
             spec_cfg.pop("conditionEnemyIgnited", None)
+
+    # Guard Rage config if a Rage-disabling keystone (e.g. Primal Hunger) is allocated
+    if game_data is not None and nodes:
+        if any(str(game_data.nodes.get(nid, {}).get("name", "")).strip().lower() == "primal hunger" for nid in nodes):
+            spec_cfg.pop("multiplierRage", None)
 
     spec_dict: dict[str, Any] = {
         "level": level,
@@ -1860,11 +1931,13 @@ def optimize_support_gems(
             main_gem, max_level=max_gem_level, limit=candidate_limit + 6,
             offense_profile=off_prof, allow_lineage=allow_lin,
         )
-        # Filter range/weapon-mismatched supports (e.g., Close Combat on ranged non-melee skills, Caltrops on non-Spears)
+        # Filter weapon-mismatched supports (Close Combat supports ALL Attacks in PoE2; Caltrops requires Spear)
         main_tags = set(main_gem.tags)
         mlow = main_gem.name.lower()
-        is_melee_skill = "melee" in main_tags
+        is_attack_skill = "attack" in main_tags
         is_spear_skill = any("spear" in w.lower() for w in (main_gem.weapon_types or ()))
+        is_xbow_skill = "ammunition" in main_tags or any("crossbow" in w.lower() for w in (main_gem.weapon_types or ()))
+        is_close_range_attack = ("melee" in main_tags) or is_xbow_skill or is_spear_skill
         candidates = []
 
         def _seed_support(sname: str) -> None:
@@ -1884,18 +1957,27 @@ def optimize_support_gems(
             for tw_sup in (
                 "Projectile Acceleration III",
                 "Elemental Armament II",
+                "Elemental Armament III",
                 "Retreat III",
                 "Prolonged Duration II",
                 "Rakiata's Flow",
+                "Rapid Attacks II",
+                "Close Combat II",
+                "Execute III",
                 "Deliberation",
                 "Brutality III",
             ):
                 _seed_support(tw_sup)
-        elif "attack" in main_tags and (
-            off_prof.lower() == "elemental_hit" or bool(main_tags & {"fire", "cold", "lightning"})
-        ):
-            for ele_sup in ("Elemental Armament II", "Rakiata's Flow"):
-                _seed_support(ele_sup)
+        elif is_attack_skill:
+            for atk_sup in ("Rapid Attacks II", "Execute III"):
+                _seed_support(atk_sup)
+            if is_close_range_attack:
+                _seed_support("Close Combat II")
+            if off_prof.lower() == "elemental_hit" or bool(main_tags & {"fire", "cold", "lightning"}):
+                for ele_sup in ("Elemental Armament II", "Elemental Armament III", "Rakiata's Flow"):
+                    _seed_support(ele_sup)
+            if is_xbow_skill:
+                _seed_support("Fresh Clip II")
 
         for c in raw_cands:
             if c in candidates:
@@ -1906,7 +1988,7 @@ def optimize_support_gems(
                 continue
             if c.is_lineage and not allow_lin:
                 continue
-            if "close combat" in clow and not is_melee_skill:
+            if "close combat" in clow and not is_close_range_attack:
                 continue
             if "caltrops" in clow and not is_spear_skill:
                 continue
@@ -1929,7 +2011,7 @@ def optimize_support_gems(
                 plow = pg.name.lower()
                 if plow == "minion instability":
                     continue
-                if "close combat" in plow and not is_melee_skill:
+                if "close combat" in plow and not is_close_range_attack:
                     continue
                 if "caltrops" in plow and not is_spear_skill:
                     continue
@@ -2014,7 +2096,7 @@ def optimize_spirit_gems(
     combo_pair: ComboPair | None = None,
     combo_rotation_mult: float = 1.0,
     playstyle: str = "balanced",
-    candidate_limit: int = 7,
+    candidate_limit: int = 10,
 ) -> tuple[list[GemInfo], EvaluationResult, BuildScore, dict[str, Any]]:
     """Live Headless PoB2 Spirit Gem Optimizer: tests archetype-compatible Spirit gems (Mirage Archer,
     Elemental Conflux, Eternal Rage, Magma Barrier, Heralds, Blink, etc.) within actual Spirit budget.
@@ -2023,7 +2105,7 @@ def optimize_spirit_gems(
     mlow = main_gem.name.lower()
     ps = normalize_playstyle(playstyle)
     has_es_for_ghost_dance = (
-        gear.defense_profile == "es_hybrid"
+        gear.defense_profile in ("es_hybrid", "evasion_es")
         or (baseline_eval.ok and float(getattr(baseline_eval.stats, "energy_shield", 0.0) or 0.0) >= 300.0)
     )
     clean_cur_spirit = [
@@ -2052,9 +2134,11 @@ def optimize_spirit_gems(
     if mlow == "stormblast bolts":
         if not one_button:
             cand_names.append("Mirage Archer")
-        cand_names.extend(["Trinity", "Eternal Rage", "Herald of Thunder", "Berserk"])
+        cand_names.extend(["Trinity", "Eternal Rage", "Wind Dancer", "Herald of Thunder", "Berserk", "Charge Regulation"])
     if is_ele_twister or gear.offense_profile == "elemental_hit":
-        cand_names.extend(["Trinity", "Herald of Ice", "Herald of Thunder", "Herald of Ash"])
+        cand_names.extend(["Trinity", "Berserk", "Charge Regulation", "Eternal Rage", "Herald of Ice", "Herald of Thunder", "Herald of Ash"])
+    if gear.defense_profile == "evasion_es":
+        cand_names.extend(["Wind Dancer", "Ghost Dance", "Convalescence"])
     if is_ranged_proj:
         cand_names.extend(["Herald of Thunder", "Herald of Ice", "Herald of Ash", "Shard Scavenger"])
     if is_ele:
@@ -2062,7 +2146,7 @@ def optimize_spirit_gems(
     if is_spell:
         cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
     if is_melee or "attack" in tags:
-        cand_names.extend(["Eternal Rage", "Berserk", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
+        cand_names.extend(["Eternal Rage", "Berserk", "Charge Regulation", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
     if gear.offense_profile == "bleed":
         cand_names.insert(0, "Herald of Blood")
     elif gear.offense_profile == "poison":
@@ -2229,8 +2313,9 @@ def optimize_partner_supports(
         ))
 
     p_tags = set(partner_gem.tags)
-    is_melee = "melee" in p_tags
     is_spear = any("spear" in w.lower() for w in (partner_gem.weapon_types or ()))
+    is_xbow_p = "ammunition" in p_tags or any("crossbow" in w.lower() for w in (partner_gem.weapon_types or ()))
+    is_close_range_p = ("melee" in p_tags) or is_xbow_p or is_spear
     allow_partner_lin = getattr(tier, "name", "") in ("endgame", "mid_game")
     raw_cands = game_data.get_compatible_supports(partner_gem, limit=candidate_limit + 6, allow_lineage=allow_partner_lin)
     candidates: list[GemInfo] = []
@@ -2243,7 +2328,7 @@ def optimize_partner_supports(
             seen_c.add(sg.name)
     for c in raw_cands:
         clow = c.name.lower()
-        if "close combat" in clow and not is_melee:
+        if "close combat" in clow and not is_close_range_p:
             continue
         if "caltrops" in clow and not is_spear:
             continue
@@ -2453,6 +2538,7 @@ def run_endgame_optimization(
             utility_groups = _pick_utility_skill_groups(
                 game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
                 weapon_type=gear.weapon_type, offense_profile=gear.offense_profile,
+                ascendancy_name=asc.name,
             )
             main_count = _compute_main_skill_count(
                 gem, spirit_gems, estimated_spirit=spirit_cap + 60,

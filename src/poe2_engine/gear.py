@@ -18,7 +18,7 @@ class GearPlan:
     items: list[dict[str, str]]  # [{"slot": "Weapon 1", "raw": "..."}]
     estimated_divines: float
     weapon_type: str
-    defense_profile: str  # "life_evasion", "life_armour", "es_hybrid"
+    defense_profile: str  # "life_evasion", "evasion_es", "life_armour", "es_hybrid"
     offense_profile: str = "hit_crit"  # "hit_crit", "elemental_hit", "chaos_dot", "bleed", "ignite", "poison", "minion_spirit"
     equipped_uniques: list[dict[str, Any]] = field(default_factory=list)
     jewel_raw: str = ""
@@ -29,6 +29,7 @@ class GearPlan:
     jewel_pool: list[str] = field(default_factory=list)
 
 
+DEFENSE_PROFILES = ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
 OFFENSE_PROFILES = ("hit_crit", "elemental_hit", "chaos_dot", "bleed", "ignite", "poison", "minion_spirit")
 
 
@@ -651,17 +652,19 @@ def _pick_weapon_base(
             and ("grenade" in main_gem.name.lower() or "grenade" in set(main_gem.tags))
         )
         if not is_grenade:
-            # Avoid Siege Crossbow's dead grenade implicit on bolt skills (Stormblast/Galvanic/Permafrost Bolts)
-            pref_xbows = (
-                ("Gemini Crossbow", "Elegant Crossbow", "Desolate Crossbow", "Flexed Crossbow")
-                if offense_profile == "elemental_hit"
-                else ("Desolate Crossbow", "Elegant Crossbow", "Gemini Crossbow", "Flexed Crossbow")
-            )
+            # Prefer Gemini Crossbow ('Loads an additional bolt') first for all non-grenade bolt skills
+            pref_xbows = ("Gemini Crossbow", "Elegant Crossbow", "Desolate Crossbow", "Flexed Crossbow")
             return _pick_best_base(game_data, "Crossbow", max_req_level, prefer_names=pref_xbows)
     return _pick_best_base(game_data, weapon_type, max_req_level)
 
 
-def _defense_profile_for_gem(gem: GemInfo) -> str:
+def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
+    asc_low = ascendancy_name.strip().lower()
+    if asc_low == "witchhunter":
+        # Witchhunter's Sorcery Ward scales 100% off Armour + Evasion — never default to es_hybrid!
+        if _is_shield_attack_skill(gem) or (gem.req_str > gem.req_dex and gem.req_str > 0 and "ammunition" not in set(gem.tags)):
+            return "life_armour"
+        return "life_evasion"
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
         return "es_hybrid"
     tags = set(gem.tags)
@@ -917,6 +920,8 @@ def _pick_anoint_notable(
             kws.append((f"{elem} damage", 5.5))
     if defense_profile == "es_hybrid":
         kws.append(("maximum energy shield", 3.5))
+    elif defense_profile == "evasion_es":
+        kws.extend([("deflection", 3.5), ("maximum energy shield", 3.5), ("evasion", 2.5)])
     elif defense_profile == "life_evasion":
         kws.append(("deflection", 3.5))
     wt_low = weapon_type.lower()
@@ -1092,6 +1097,8 @@ def synthesize_rare_jewel(
         base = "Sapphire"
     elif is_spell or defense_profile == "es_hybrid":
         base = "Sapphire"
+    elif defense_profile == "evasion_es":
+        base = "Emerald" if (v_idx % 2 == 0) else "Sapphire"
     elif defense_profile == "life_evasion":
         base = "Emerald"
     elif defense_profile == "life_armour":
@@ -1297,6 +1304,8 @@ def _estimate_structural_rare_cost(
     # 3. Defensive armour base & suffix pressure
     if def_profile == "es_hybrid":
         mult += 0.10  # Triple-ES + Spirit + Recharge bases are structurally priciest
+    elif def_profile == "evasion_es":
+        mult += 0.08  # EV/ES + Deflection + pure-ES Subterfuge Mask helm
     elif def_profile == "life_evasion":
         mult += 0.04  # Evasion + Deflection
     else:
@@ -1605,7 +1614,7 @@ def synthesize_gear_plan(
     is_minion = "minion" in main_gem.tags and not is_manifest_weapon
     is_smith_masterwork = asc_low == "smith of kitava" and not tier_name.startswith("campaign")
     is_invoker_grace = asc_low == "invoker" and not tier_name.startswith("campaign")
-    valid_profiles = ("es_hybrid", "life_evasion", "life_armour")
+    valid_profiles = DEFENSE_PROFILES
     if is_hollow_palm:
         def_profile = "es_hybrid"
     elif is_shield_skill:
@@ -1613,7 +1622,7 @@ def synthesize_gear_plan(
     elif defense_profile_override in valid_profiles:
         def_profile = defense_profile_override
     else:
-        def_profile = _defense_profile_for_gem(main_gem)
+        def_profile = _defense_profile_for_gem(main_gem, ascendancy_name=ascendancy_name)
     elig_off = eligible_offense_profiles(main_gem, ascendancy_name)
     if is_minion:
         off_profile = "minion_spirit"
@@ -1624,7 +1633,7 @@ def synthesize_gear_plan(
     else:
         off_profile = "hit_crit"
     arm_pref = (
-        "ev_es" if (is_hollow_palm or is_invoker_grace)
+        "ev_es" if (is_hollow_palm or is_invoker_grace or def_profile == "evasion_es")
         else ("es" if def_profile == "es_hybrid" else ("armour" if def_profile == "life_armour" else "evasion"))
     )
     q = 0 if tier_name.startswith("campaign") else 20
@@ -1838,8 +1847,12 @@ def synthesize_gear_plan(
     body_imps = _resolve_base_implicits(game_data, body_base, tier_name, base_type="Body Armour")
     body_runes = (
         ["Greater Iron Rune", "Greater Iron Rune"]
-        if ((is_hollow_palm or is_invoker_grace) and rune_tier in ("greater", "soul_core"))
-        else _pick_armour_runes("Body Armour", def_profile, rune_tier)
+        if ((is_hollow_palm or is_invoker_grace or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
+        else (
+            ["Iron Rune", "Iron Rune"]
+            if (def_profile == "evasion_es" and rune_tier == "basic")
+            else _pick_armour_runes("Body Armour", def_profile, rune_tier)
+        )
     )
     if is_smith_masterwork:
         items.append({
@@ -1852,7 +1865,7 @@ def synthesize_gear_plan(
         if is_hollow_palm or is_invoker_grace:
             # Strictly 2 ModItem Prefixes (3 stat lines: +EV, +ES, % EV/ES) — NO +Life or +Spirit!
             body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
-        elif def_profile == "es_hybrid":
+        elif def_profile in ("es_hybrid", "evasion_es"):
             body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
             if int(t["spirit"]) > 0:
                 body_pre.append(f"+{min(cap_spirit_body, int(t['spirit']))} to Spirit")
@@ -1865,18 +1878,26 @@ def synthesize_gear_plan(
                 body_pre.append(f"+{min(cap_spirit_body, int(t['spirit']))} to Spirit")
             else:
                 body_pre.extend(_armour_defence_prefixes("body", body_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc))
-        body_suf: list[str | tuple[str, ...]] = [
-            f"+{int(t['res'])}% to Fire Resistance",
-            f"+{int(t['res'])}% to Cold Resistance",
-            f"+{int(t['res'])}% to Lightning Resistance",
-        ]
+        if def_profile == "evasion_es" and body_kind in ("dex", "dex_int", "str_dex"):
+            body_suf: list[str | tuple[str, ...]] = [
+                f"+{int(t['res'])}% to Cold Resistance",
+                f"+{int(t['res'])}% to Lightning Resistance",
+                f"Gain Deflection Rating equal to {min(25, int(t['deflect_pct']))}% of Evasion Rating",
+            ]
+        else:
+            body_suf = [
+                f"+{int(t['res'])}% to Fire Resistance",
+                f"+{int(t['res'])}% to Cold Resistance",
+                f"+{int(t['res'])}% to Lightning Resistance",
+            ]
         items.append({
             "slot": "Body Armour",
             "raw": _make_raw_item("Engine Chest", body_base, _flatten_affixes(body_pre, body_suf), quality=q, runes=body_runes, implicits=body_imps),
         })
 
-    # 4. Helmet (strict 3P / 3S; NO disabled % faster start of ES Recharge!)
-    helm_base = _pick_best_base(game_data, "Helmet", max_lvl, prefer_defense=arm_pref)
+    # 4. Helmet (strict 3P / 3S; evasion_es uses pure-ES Ancestral Tiara for Subterfuge Mask!)
+    helm_pref = "es" if def_profile == "evasion_es" else arm_pref
+    helm_base = _pick_best_base(game_data, "Helmet", max_lvl, prefer_defense=helm_pref)
     helm_imps = _resolve_base_implicits(game_data, helm_base, tier_name, base_type="Helmet")
     helm_kind = _base_defense_kind(game_data, helm_base, "Helmet")
     if is_hollow_palm or is_invoker_grace:
@@ -1888,7 +1909,7 @@ def synthesize_gear_plan(
         ]
     helm_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Fire Resistance",
-        f"+{int(t['res'])}% to Cold Resistance",
+        f"+{int(t['res'])}% to {'Lightning' if def_profile == 'evasion_es' else 'Cold'} Resistance",
     ]
     if is_minion and tier_name in ("mid", "endgame"):
         helm_suf.append("+2 to Level of all Minion Skills")
@@ -1900,7 +1921,15 @@ def synthesize_gear_plan(
         helm_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
     else:
         helm_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Intelligence")
-    helm_runes = ["Greater Iron Rune"] if (is_hollow_palm and rune_tier in ("greater", "soul_core")) else _pick_armour_runes("Helmet", def_profile, rune_tier)
+    helm_runes = (
+        ["Greater Iron Rune"]
+        if ((is_hollow_palm or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
+        else (
+            ["Iron Rune"]
+            if (def_profile == "evasion_es" and rune_tier == "basic")
+            else _pick_armour_runes("Helmet", def_profile, rune_tier)
+        )
+    )
     items.append({
         "slot": "Helmet",
         "raw": _make_raw_item("Engine Helm", helm_base, _flatten_affixes(helm_pre, helm_suf), quality=q, runes=helm_runes, implicits=helm_imps),
@@ -1979,7 +2008,7 @@ def synthesize_gear_plan(
         f"+{int(t['res'])}% to Fire Resistance",
         f"+{int(t['res'])}% to Lightning Resistance",
     ]
-    if def_profile == "life_evasion" or is_hollow_palm or is_invoker_grace:
+    if def_profile in ("life_evasion", "evasion_es") or is_hollow_palm or is_invoker_grace:
         boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
     elif int(t["chaos_res"]) > 0:
         boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
@@ -1996,7 +2025,7 @@ def synthesize_gear_plan(
     # 7. Amulet (strict 3P / 3S; standard base + real Implicits + Liquid Emotion Anoint + Adaptive Catalyst!)
     amu_pref = (
         ("Solar Amulet", "Pearlescent Amulet", "Stellar Amulet", "Bloodstone Amulet")
-        if (is_minion or is_spell or is_meta_trigger or def_profile == "es_hybrid")
+        if (is_minion or is_spell or is_meta_trigger or def_profile in ("es_hybrid", "evasion_es"))
         else ("Pearlescent Amulet", "Stellar Amulet", "Solar Amulet", "Bloodstone Amulet")
     )
     amu_base = _pick_best_base(game_data, "Amulet", max_lvl, prefer_names=amu_pref)
@@ -2010,7 +2039,7 @@ def synthesize_gear_plan(
         amu_pre.append(f"+{_clamp_int(76 * sc, 15, 89)} to maximum Energy Shield")
     if is_spell:
         amu_pre.append(f"{_clamp_int(28 * sc, 8, 30)}% increased Spell Damage")
-    elif def_profile == "es_hybrid":
+    elif def_profile in ("es_hybrid", "evasion_es"):
         amu_pre.append(f"{_clamp_int(46 * sc, 15, 50)}% increased maximum Energy Shield")
     elif def_profile == "life_evasion":
         amu_pre.append(f"{_clamp_int(46 * sc, 15, 50)}% increased Evasion Rating")

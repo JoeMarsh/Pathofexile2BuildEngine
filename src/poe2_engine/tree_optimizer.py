@@ -78,6 +78,23 @@ def _keywords_for_skill(
             ("mana regeneration", 2.8),
             ("life regeneration", 1.8),
         ])
+    elif defense_profile == "evasion_es":
+        kws.extend([
+            ("evasion", 4.5),
+            ("maximum energy shield", 4.5),
+            ("energy shield", 3.2),
+            ("deflection", 5.2),
+            ("deflected hits", 4.5),
+            ("prevent +", 4.2),
+            ("subterfuge mask", 12.0),
+            ("spectral ward", 10.0),
+            ("per 1 item energy shield on equipped helmet", 12.0),
+            ("per 12 item evasion on equipped body armour", 10.0),
+            ("energy shield recharge", 2.8),
+            ("faster start of energy shield", 2.8),
+            ("life leech", 2.2),
+            ("mana leech", 2.2),
+        ])
     elif defense_profile == "life_armour":
         kws.extend([
             ("armour", 2.8),
@@ -289,11 +306,12 @@ def score_node_relevance(
     if node.get("isKeystone"):
         # Keystones have major downsides; let PoB2 evaluate them selectively rather than blindly grabbing
         return 0.5
-    text = " ".join(node.get("stats", [])).lower()
-    if not text:
+    stats_text = " ".join(node.get("stats", [])).lower()
+    if not stats_text:
         return 0.0
-    if exclude_phrases and any(ph in text for ph in exclude_phrases):
+    if exclude_phrases and any(ph in stats_text for ph in exclude_phrases):
         return 0.0
+    text = f"{str(node.get('name', '')).lower()} {stats_text}"
     val = 0.0
     for kw, weight in keywords:
         if kw in text:
@@ -446,6 +464,7 @@ def optimize_ascendancy_nodes_live(
     main_gem: GemInfo | None = None,
     keywords: list[tuple[str, float]] | None = None,
     offense_profile: str = "",
+    defense_profile: str = "",
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
 
@@ -501,6 +520,8 @@ def optimize_ascendancy_nodes_live(
             and abs(ev_t.stats.phys_max_hit - cur_ev.stats.phys_max_hit) < 1.0
             and abs(ev_t.stats.spirit - cur_ev.stats.spirit) < 1.0
         )
+        asc_low = asc.name.strip().lower()
+        main_name_low = main_gem.name.strip().lower() if main_gem is not None else ""
         kw_score = 0.0
         for nid in new_nodes:
             meta = _asc_node_meta_for(game_data, nid, asc.name)
@@ -535,6 +556,42 @@ def optimize_ascendancy_nodes_live(
             elif not is_spell and zero_live_impact:
                 if any(bad in txt for bad in ("cascadable spells", "repeatable spells", "for spells", "cast a spell")):
                     bonus -= 1.5
+
+            # Witchhunter: value Obsessive Rituals + Ceremonial Ablution Sorcery Ward pair for Armour/Evasion builds;
+            # penalize Obsessive Rituals on pure-ES shells where Armour+Evasion ~ 0.
+            if asc_low == "witchhunter":
+                if "ceremonial ablution" in nlow and defense_profile != "es_hybrid":
+                    if cur_ev.ok and ev_t.ok and ev_t.stats.phys_max_hit > cur_ev.stats.phys_max_hit * 1.15:
+                        bonus += 3.5
+                    else:
+                        bonus += 2.0
+                elif "obsessive rituals" in nlow and defense_profile == "es_hybrid":
+                    bonus -= 4.0
+
+            # Spirit Walker: penalize dead Companion/Idol/Tame Beast notables on non-companion builds,
+            # and credit unmodeled Primal Bounty / Vivid Stampede / Mhacha's Gift triggers.
+            if asc_low == "spirit walker" and not is_minion:
+                if "idolatry" in nlow:
+                    bonus -= 18.0
+                elif "the natural order" in nlow and main_name_low != "tame beast":
+                    bonus -= 12.0
+                elif "catha's balance" in nlow:
+                    bonus -= 8.0
+                elif any(
+                    good in nlow
+                    for good in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")
+                ):
+                    bonus += 2.0
+
+            # Gemling Legionnaire: credit Implanted Gems (+2 to Level of matching-attribute skills) cleanly
+            if asc_low == "gemling legionnaire" and main_gem is not None:
+                if (
+                    ("motoric implants" in nlow and main_gem.req_dex > 0)
+                    or ("bolstering implants" in nlow and main_gem.req_str > 0)
+                    or ("neurological implants" in nlow and main_gem.req_int > 0)
+                ):
+                    if cur_ev.ok and ev_t.ok and ev_t.stats.effective_dps > cur_ev.stats.effective_dps * 1.05:
+                        bonus += 2.5
 
         if zero_live_impact:
             # Prefer nodes with genuine keyword/utility synergy over truly dead 0%-impact notables
@@ -613,8 +670,10 @@ def optimize_ascendancy_nodes_live(
 
         if not cand_branches:
             break
-        short_b = [b for b in cand_branches if b[0] <= 2]
-        eval_pool = (short_b if short_b else cand_branches)[:20]
+        # Include both 2-pt Tier-1 AND 4-pt Tier-2 ascendancy branches (e.g. Obsessive Rituals + Ceremonial Ablution,
+        # Essence of Virtue + Implanted Gems -> Motoric Implants, Primal Bounty + The Mhacha's Gift)!
+        short_b = [b for b in cand_branches if b[0] <= 4]
+        eval_pool = (short_b if short_b else cand_branches)[:24]
 
         cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, chosen, attr_choices)
         best_round_branch: list[int] | None = None
@@ -640,14 +699,40 @@ def optimize_ascendancy_nodes_live(
         ev_f, sc_f, obj_f = eval_fn(main_nodes, chosen, attr_choices)
         init_pts = _asc_point_cost(game_data, best_asc)
         chosen_pts = _asc_point_cost(game_data, chosen)
-        # Apply Spirit-minion parity when comparing full-point chosen vs init_asc
+        # Apply Spirit-minion & archetype notable parity when comparing full-point chosen vs init_asc
         bonus_diff = 0.0
         if is_spirit_minion and best_ev.ok and ev_f.ok:
             sp_diff = ev_f.stats.spirit - best_ev.stats.spirit
             if abs(sp_diff) > 5.0:
                 base_sp = max(100.0, min(ev_f.stats.spirit, best_ev.stats.spirit))
                 sign = 1.0 if sp_diff > 0 else -1.0
-                bonus_diff = sign * 42.0 * math.log10(1.0 + abs(sp_diff) / base_sp)
+                bonus_diff += sign * 42.0 * math.log10(1.0 + abs(sp_diff) / base_sp)
+
+        asc_low_cmp = asc.name.strip().lower()
+        main_low_cmp = main_gem.name.strip().lower() if main_gem is not None else ""
+
+        def _static_set_adj(nids: list[int]) -> float:
+            adj_v = 0.0
+            for nid in nids:
+                meta = _asc_node_meta_for(game_data, nid, asc.name)
+                nlow = str(meta.get("name", "")).lower()
+                if asc_low_cmp == "spirit walker" and not is_minion:
+                    if "idolatry" in nlow:
+                        adj_v -= 18.0
+                    elif "the natural order" in nlow and main_low_cmp != "tame beast":
+                        adj_v -= 12.0
+                    elif "catha's balance" in nlow:
+                        adj_v -= 8.0
+                    elif any(g_k in nlow for g_k in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")):
+                        adj_v += 2.0
+                elif asc_low_cmp == "witchhunter":
+                    if "ceremonial ablution" in nlow and defense_profile != "es_hybrid":
+                        adj_v += 2.5
+                    elif "obsessive rituals" in nlow and defense_profile == "es_hybrid":
+                        adj_v -= 4.0
+            return adj_v
+
+        bonus_diff += _static_set_adj(chosen) - _static_set_adj(best_asc)
         # Prefer full ascendancy allocation unless it catastrophically breaks the build (e.g. > 5 pts worse)
         if (
             (chosen_pts > init_pts and (obj_f + bonus_diff) >= best_obj - 5.0)
@@ -1456,6 +1541,7 @@ def optimize_passive_tree(
             main_gem=main_gem,
             keywords=keywords,
             offense_profile=offense_profile,
+            defense_profile=defense_profile,
         )
 
     # Build a rich cross-tree candidate notable/jewel pool (up to 48 hops for deep SA!)
@@ -1615,6 +1701,10 @@ def _eligible_keystones(
         if st.life_regen >= 35:
             allowed.add("Zealot's Oath")
         allowed.add("Eldritch Battery")
+    elif defense_profile == "evasion_es":
+        allowed.add("Glancing Blows")
+        if st.mana >= 800:
+            allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
         allowed.add("Glancing Blows")
         allowed.add("Iron Reflexes")
@@ -1630,7 +1720,6 @@ def _eligible_keystones(
         allowed.add("Blackflame Covenant")
     if "attack" in tags:
         allowed.add("Resonance")
-        allowed.add("Primal Hunger")
         wt_low = weapon_type.strip().lower()
         gem_wts = " ".join(main_gem.weapon_types).lower()
         if empty_offhand and (

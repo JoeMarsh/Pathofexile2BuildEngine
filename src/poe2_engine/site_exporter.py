@@ -28,6 +28,7 @@ from poe2_engine.optimizer import (
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
+    strip_rakiata_conflicting_utilities,
 )
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
@@ -503,7 +504,10 @@ def _reconstruct_spec_and_gear(
         partner_supports_override=entry.partner_supports or None,
         weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile,
+        ascendancy_name=asc.name,
     )
+    if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
+        u_groups = strip_rakiata_conflicting_utilities(u_groups)
     main_count = _compute_main_skill_count(
         gem,
         sp_gems,
@@ -1036,7 +1040,7 @@ def export_static_site(
 
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
-        sig = f"v2|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}|{len(e.main_nodes)}|{len(e.supports)}"
+        sig = f"v3|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}|{len(e.main_nodes)}|{len(e.supports)}"
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
             pending_evals.append((bid, sig, e, stier, sps, s1b))

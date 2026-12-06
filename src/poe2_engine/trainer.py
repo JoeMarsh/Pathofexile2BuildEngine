@@ -32,6 +32,7 @@ from poe2_engine.optimizer import (
     optimize_spirit_gems,
     optimize_support_gems,
     save_optimization_outputs,
+    strip_rakiata_conflicting_utilities,
 )
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
@@ -783,24 +784,6 @@ def _execute_episode_core(
     gem = game_data.find_gem(skill_name)
     rng = random.Random(seed)
 
-    # Searchable defense profile: allows discovering CI/ES Rangers, Evasion Witches, Armour Casters, etc.!
-    # Hardcore biases exploration toward tanky ES/Armour shells; Softcore explores freely including fast Evasion.
-    all_profiles = ("es_hybrid", "life_evasion", "life_armour")
-    hc_profiles = ("es_hybrid", "es_hybrid", "life_armour", "life_armour", "life_evasion")
-    profile_bag = hc_profiles if playstyle == "hardcore" else all_profiles
-    def_override: str | None = None
-    if parent_dict and parent_dict.get("budget_tier") == budget_name:
-        saved_dp = str(parent_dict.get("defense_profile") or "")
-        if rng.random() < 0.35:
-            alts = [p for p in profile_bag if p != saved_dp] or list(profile_bag)
-            def_override = rng.choice(alts)
-        elif saved_dp in all_profiles:
-            def_override = saved_dp
-    elif mode == "from_zero" and rng.random() < 0.30:
-        def_override = rng.choice(profile_bag)
-    elif playstyle == "hardcore" and rng.random() < 0.45:
-        def_override = rng.choice(("es_hybrid", "life_armour"))
-
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     elig_off = eligible_offense_profiles(gem, asc.name)
     off_override: str | None = None
@@ -812,13 +795,46 @@ def _execute_episode_core(
                 off_override = rng.choice(alts_op)
             elif saved_op in elig_off:
                 off_override = saved_op
-        elif "elemental_hit" in elig_off and rng.random() < 0.45:
+        elif "elemental_hit" in elig_off and rng.random() < 0.50:
             # Actively explore Tri-Elemental attack scaling (Skysliver/Painter's Servant/Trinity/Yoke/Taming)
             off_override = "elemental_hit"
         elif rng.random() < 0.35:
             off_override = rng.choice(elig_off)
     elif elig_off:
         off_override = elig_off[0]
+
+    # Searchable defense profile: includes 4th hybrid `evasion_es` (Ancestral Tiara + Subterfuge Mask + EV/ES Deflection)!
+    # Witchhunter excludes `es_hybrid` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` always gets Armour/Evasion.
+    is_witchhunter = asc.name.strip().lower() == "witchhunter"
+    all_profiles = (
+        ("life_evasion", "evasion_es", "life_armour")
+        if is_witchhunter
+        else ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
+    )
+    hc_profiles = (
+        ("life_evasion", "evasion_es", "life_armour", "life_armour")
+        if is_witchhunter
+        else ("es_hybrid", "evasion_es", "life_armour", "life_armour", "life_evasion")
+    )
+    profile_bag = hc_profiles if playstyle == "hardcore" else all_profiles
+    def_override: str | None = None
+    if parent_dict and parent_dict.get("budget_tier") == budget_name:
+        saved_dp = str(parent_dict.get("defense_profile") or "")
+        if saved_dp not in all_profiles:
+            def_override = rng.choice(profile_bag)
+        elif rng.random() < 0.35:
+            alts = [p for p in profile_bag if p != saved_dp] or list(profile_bag)
+            def_override = rng.choice(alts)
+        else:
+            def_override = saved_dp
+    elif is_witchhunter:
+        def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
+    elif off_override == "elemental_hit" and rng.random() < 0.55:
+        def_override = rng.choice(("evasion_es", "evasion_es", "life_evasion"))
+    elif mode == "from_zero" and rng.random() < 0.45:
+        def_override = rng.choice(profile_bag)
+    elif playstyle == "hardcore" and rng.random() < 0.45:
+        def_override = rng.choice(("es_hybrid", "evasion_es", "life_armour"))
 
     # Searchable empty-offhand axis for 1H Martial Weapon attack skills (unlocks `Dance with Death` +25% more Skill Speed!)
     gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
@@ -889,7 +905,7 @@ def _execute_episode_core(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
         one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
         partner_supports_override=parent_p_sups or None, weapon_type=gear.weapon_type,
-        offense_profile=gear.offense_profile,
+        offense_profile=gear.offense_profile, ascendancy_name=asc.name,
     )
     main_count = _compute_main_skill_count(
         gem, spirit_gems, estimated_spirit=spirit_cap + 60,
@@ -996,6 +1012,9 @@ def _execute_episode_core(
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
         )
 
+    if any(s.name.lower() == "rakiata's flow" for s in supports):
+        utility_groups = strip_rakiata_conflicting_utilities(utility_groups)
+
     base_spec = _build_spec_dict(
         cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
         seed_nodes or [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
@@ -1082,6 +1101,8 @@ def _execute_episode_core(
         )
         if len(re_sups) > len(supports):
             supports = re_sups
+            if any(s.name.lower() == "rakiata's flow" for s in supports):
+                utility_groups = strip_rakiata_conflicting_utilities(utility_groups)
             earned_cfg = infer_earned_config(
                 HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
                 eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
@@ -2389,8 +2410,10 @@ def _export_elites(
             game_data, gem, gem_level=eff_tier.gem_level, gem_quality=eff_tier.gem_quality,
             one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
             partner_supports_override=e.partner_supports or None, weapon_type=gear.weapon_type,
-            offense_profile=gear.offense_profile,
+            offense_profile=gear.offense_profile, ascendancy_name=asc.name,
         )
+        if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
+            utility_groups = strip_rakiata_conflicting_utilities(utility_groups)
         main_count = _compute_main_skill_count(
             gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
             tree_version=game_data.tree_version, strict_single_hit=strict_single_hit,

@@ -179,8 +179,20 @@ def format_unique_for_pob(
         last_v = max(i for i, ln in enumerate(out) if ln.startswith("Variant:"))
         out.insert(last_v + 1, f"Selected Variant: {sel}")
 
-    # Fill innate sockets on socket-scaling uniques (Morior Invictus: 4 sockets, Darkness Enthroned: 2 sockets)
+    # Set Quality: 20 on non-campaign weapon/armour uniques (skipping jewellery, flasks, charms, jewels, and quivers)
     tlow = (tier_name or "endgame").strip().lower()
+    has_quality = any(ln.startswith("Quality:") for ln in out)
+    base_line_low = out[2].lower() if len(out) >= 3 else ""
+    if (
+        not has_quality
+        and not tlow.startswith("campaign")
+        and slot in ("Weapon 1", "Weapon 2", "Body Armour", "Helmet", "Gloves", "Boots")
+        and "quiver" not in base_line_low
+    ):
+        q_idx = min(3, len(out))
+        out.insert(q_idx, "Quality: 20")
+
+    # Fill innate sockets on socket-scaling uniques (Morior Invictus: 4 sockets, Darkness Enthroned: 2 sockets)
     sock_idx = next((i for i, ln in enumerate(out) if ln.startswith("Sockets:")), None)
     has_runes = any(ln.startswith(("Rune: ", "{rune}")) for ln in out)
     if sock_idx is not None and not has_runes and (is_morior_invictus or is_darkness_enthroned or slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Belt", "Weapon 1", "Weapon 2")):
@@ -415,6 +427,8 @@ def pick_pre_tree_unique_seed(
         empty_offhand=eff_empty_offhand,
     )
     excl = {n.lower() for n in (exclude_names or ())}
+    if gear_plan.offense_profile == "elemental_hit":
+        excl.add("tangletongue")
     cands = [c for c in cands if c.name.lower() not in excl]
     if not cands:
         return gear_plan
@@ -510,6 +524,8 @@ def _synergy_keywords(
         kws.extend([("minion", 6.5), ("allies in your presence", 5.0), ("spirit", 5.0)])
     if defense_profile == "es_hybrid":
         kws.extend([("energy shield", 3.2), ("recharge", 2.4), ("intelligence", 1.8), ("mana", 1.6)])
+    elif defense_profile == "evasion_es":
+        kws.extend([("evasion", 3.0), ("energy shield", 3.2), ("deflection", 3.5), ("dexterity", 1.8), ("intelligence", 1.6)])
     elif defense_profile == "life_evasion":
         kws.extend([("evasion", 2.8), ("deflection", 3.0), ("dexterity", 1.8)])
     else:
@@ -553,6 +569,7 @@ def rank_candidate_uniques(
     kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile)
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
+    asc_low = ascendancy_name.strip().lower()
     is_spell = "spell" in tags and "attack" not in tags
     is_attack = "attack" in tags
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
@@ -604,6 +621,10 @@ def rank_candidate_uniques(
         if "no physical damage" in low:
             if offense_profile in ("bleed", "poison") or (offense_profile != "elemental_hit" and "lightning" not in tags):
                 continue
+        nlow = name.lower()
+        # Tangletongue (low flat phys, 0 ele, 0 +Proj) is a 3.5x DPS trap on elemental_hit builds!
+        if nlow == "tangletongue" and offense_profile == "elemental_hit":
+            continue
 
         syn = 0.0
         for kw, w in kws:
@@ -612,13 +633,12 @@ def rank_candidate_uniques(
         # Boost build-defining stat-stacking, converter, trigger & unique jewel hooks
         if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:19]):
             syn += 4.5
-        nlow = name.lower()
         if nlow in (
             "prism of belief", "against the darkness", "heart of the well", "megalomaniac",
             "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch",
             "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze",
-            "beacon of azis", "tangletongue", "widowhail", "from nothing", "voices",
-        ):
+            "beacon of azis", "widowhail", "from nothing", "voices",
+        ) or (nlow == "tangletongue" and offense_profile != "elemental_hit"):
             syn += 6.0
         # Scoped PoE2 0.5 / 0.5.5 Meta Unique synergy boosts
         if nlow == "skysliver" and (offense_profile == "elemental_hit" or "lightning" in tags):
@@ -631,15 +651,22 @@ def rank_candidate_uniques(
             syn += 9.5
         elif nlow == "morior invictus":
             syn += 6.5
-        elif nlow == "hyrri's ire" and (defense_profile == "life_evasion" or offense_profile == "elemental_hit"):
-            syn += 7.0
+        elif nlow == "forgotten warden" and defense_profile in ("evasion_es", "life_evasion"):
+            syn += 15.0 if defense_profile == "evasion_es" else 9.0
+        elif nlow == "hyrri's ire" and (
+            defense_profile in ("life_evasion", "evasion_es")
+            or offense_profile == "elemental_hit"
+            or asc_low == "witchhunter"
+        ):
+            syn += 10.5 if asc_low == "witchhunter" else 7.5
         elif nlow == "alpha's howl" and (
-            defense_profile == "life_evasion"
+            defense_profile in ("life_evasion", "evasion_es")
             or offense_profile in ("elemental_hit", "minion_spirit")
             or is_minion
             or "stormblast" in mlow
+            or asc_low == "witchhunter"
         ):
-            syn += 17.0 if ("stormblast" in mlow or is_minion) else 15.0
+            syn += 17.0 if ("stormblast" in mlow or is_minion or asc_low == "witchhunter") else 15.0
         elif nlow == "darkness enthroned":
             syn += 6.5
         elif nlow == "constricting command" and is_attack:
