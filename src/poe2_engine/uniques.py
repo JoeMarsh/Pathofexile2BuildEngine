@@ -145,11 +145,17 @@ def format_unique_for_pob(
     current_idx = 0
     version_count = 0
     has_alt_variant = False
+    first_low = lines[0].lower()
+    is_darkness_enthroned = "darkness enthroned" in first_low
+    is_morior_invictus = "morior invictus" in first_low
+    body_armour_variant_idx = 0
     for ln in lines:
         if ln.startswith("Variant:"):
             variant_count += 1
             if "current" in ln.lower():
                 current_idx = variant_count
+            if "body armour" in ln.lower():
+                body_armour_variant_idx = variant_count
         elif ln.startswith("Version:"):
             version_count += 1
         elif ln.startswith("Has Alt Variant:"):
@@ -165,14 +171,37 @@ def format_unique_for_pob(
         last_ver = max(i for i, ln in enumerate(out) if ln.startswith("Version:"))
         out.insert(last_ver + 1, f"Selected Version: {version_count}")
     if variant_count > 0 and not has_alt_variant:
-        sel = current_idx if current_idx > 0 else variant_count
+        if is_darkness_enthroned and body_armour_variant_idx > 0:
+            # Darkness Enthroned: pick Body Armour variant so it works cleanly even with empty offhand (Dance with Death)
+            sel = body_armour_variant_idx
+        else:
+            sel = current_idx if current_idx > 0 else variant_count
         last_v = max(i for i, ln in enumerate(out) if ln.startswith("Variant:"))
         out.insert(last_v + 1, f"Selected Variant: {sel}")
+
+    # Fill innate sockets on socket-scaling uniques (Morior Invictus: 4 sockets, Darkness Enthroned: 2 sockets)
+    tlow = (tier_name or "endgame").strip().lower()
+    sock_idx = next((i for i, ln in enumerate(out) if ln.startswith("Sockets:")), None)
+    has_runes = any(ln.startswith(("Rune: ", "{rune}")) for ln in out)
+    if sock_idx is not None and not has_runes and (is_morior_invictus or is_darkness_enthroned or slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Belt", "Weapon 1", "Weapon 2")):
+        sock_tokens = [tok for tok in out[sock_idx].split(":", 1)[1].split() if tok]
+        n_sock = len(sock_tokens)
+        if n_sock > 0:
+            if tlow in ("mid", "mid_game", "endgame"):
+                # Respect limit=1 on Soul Core of Jiquani (max 1 across character); fill remaining with Citaqualotl (+res)
+                fill_runes = ["Soul Core of Citaqualotl"] * n_sock
+            elif tlow in ("starter", "league_start", "ssf"):
+                fill_runes = ["Greater Iron Rune"] * n_sock
+            else:
+                fill_runes = ["Iron Rune"] * n_sock
+            for offset, rname in enumerate(fill_runes, start=1):
+                out.insert(sock_idx + offset, f"Rune: {rname}")
+            has_runes = True
 
     # Inherit slot-legal Catalysts, Anoints, and Runes/Soul Cores from the replaced rare item!
     if replaced_rare_raw and slot not in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3"):
         cat_lines, rune_lines, enc_lines = _extract_rare_inheritance(replaced_rare_raw)
-        has_sock = any(ln.startswith(("Sockets:", "Rune: ", "{rune}")) for ln in out)
+        has_sock = any(ln.startswith("Sockets:") for ln in out)
         has_cat = any(ln.startswith("Catalyst:") for ln in out)
         has_enc = any(ln.startswith("{enchant}Allocates ") for ln in out)
         insert_lines: list[str] = []
@@ -180,7 +209,7 @@ def format_unique_for_pob(
             insert_lines.extend(cat_lines)
         if slot == "Amulet" and enc_lines and not has_enc:
             insert_lines.extend(enc_lines)
-        if slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Weapon 1", "Weapon 2") and rune_lines and not has_sock:
+        if slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Weapon 1", "Weapon 2") and rune_lines and not has_sock and not has_runes:
             insert_lines.extend(rune_lines)
         if insert_lines:
             # Insert right before Implicits: (or after base name line)
@@ -212,6 +241,19 @@ def _is_two_hand_mace_base(
     return any(kw in probe for kw in _TWO_HAND_MACE_KEYWORDS)
 
 
+def _is_empty_offhand_plan(gear_plan: GearPlan, empty_offhand: bool | None = None) -> bool:
+    """Return True if the build requires an empty offhand (e.g. Dance with Death keystone)."""
+    if empty_offhand is not None:
+        return bool(empty_offhand)
+    if bool(getattr(gear_plan, "empty_offhand", False)):
+        return True
+    if gear_plan.weapon_type not in TWO_HAND_WEAPON_TYPES and gear_plan.weapon_type != "Unarmed":
+        has_w2 = any(it.get("slot") == "Weapon 2" for it in gear_plan.items)
+        if not has_w2:
+            return True
+    return False
+
+
 def _slot_compatible(
     category: str,
     weapon_type: str,
@@ -220,6 +262,7 @@ def _slot_compatible(
     ascendancy_name: str = "",
     two_hand_mace_bases: set[str] | None = None,
     one_hand_mace_bases: set[str] | None = None,
+    empty_offhand: bool = False,
 ) -> str | None:
     """Resolve PoB2 equipment slot for a unique category (including 'generated' and 'flask'/Charm) given weapon_type."""
     cat = category.lower()
@@ -273,7 +316,7 @@ def _slot_compatible(
         return None
 
     if slot == "Weapon 2":
-        if weapon_type == "Unarmed":
+        if weapon_type == "Unarmed" or empty_offhand:
             return None
         if cat == "quiver":
             return "Weapon 2" if weapon_type == "Bow" else None
@@ -304,6 +347,11 @@ _UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
     (re.compile(r"bonuses gained from equipped quiver|equipped quiver"), [("quiver", 9.5), ("bow", 5.0)]),
     (re.compile(r"bonuses gained from equipped rings|equipped rings|reflects your other ring"), [("ring", 5.0)]),
     (re.compile(r"when you block|block chance|block chance is lucky"), [("block", 7.5)]),
+    (re.compile(r"each type of elemental ailment|elemental ailment type"), [("elemental damage", 7.5), ("ailment", 6.5)]),
+    (re.compile(r"wind skills|elemental ground"), [("elemental damage", 7.0), ("attack speed", 6.0), ("projectile", 5.5)]),
+    (re.compile(r"per socket filled|socketed augment"), [("all attributes", 5.5), ("maximum life", 5.0), ("spirit", 5.0)]),
+    (re.compile(r"fewer enemies to be surrounded|surrounded"), [("surrounded", 9.0), ("attack damage", 5.5)]),
+    (re.compile(r"no physical damage"), [("elemental damage", 7.5), ("lightning damage", 6.5), ("attack speed", 6.0)]),
     (re.compile(r"ignore.*resistance|bifurcate|converted to|as extra|lucky|cooldown recovery|socketed"), [("critical", 6.0)]),
     (re.compile(r"critical hit chance|critical damage|on critical"), [("critical", 6.0)]),
 ]
@@ -341,6 +389,7 @@ def pick_pre_tree_unique_seed(
     max_divines_override: float | None = None,
     exclude_names: set[str] | None = None,
     ascendancy_name: str = "",
+    empty_offhand: bool | None = None,
 ) -> GearPlan:
     """Equip 1 budget-legal high-synergy / build-defining Unique BEFORE passive tree SA so the tree builds around it."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -351,6 +400,7 @@ def pick_pre_tree_unique_seed(
     if effective_rem <= 0.02:
         return gear_plan
 
+    eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     cands = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -362,17 +412,18 @@ def pick_pre_tree_unique_seed(
         limit=12,
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=ascendancy_name,
+        empty_offhand=eff_empty_offhand,
     )
     excl = {n.lower() for n in (exclude_names or ())}
     cands = [c for c in cands if c.name.lower() not in excl]
     if not cands:
         return gear_plan
 
-    # Favor build-defining scaling uniques (stat-stackers, quiver/ring multipliers, conversion/keystone uniques)
+    # Favor build-defining scaling uniques (stat-stackers, tri-ele/ailment enablers, quiver/ring multipliers, conversion/keystone uniques)
     build_defining = [
         c
         for c in cands
-        if any(pat.search(c.pob_raw.lower()) for pat, _ in _UNIQUE_SCALING_HOOKS[:11])
+        if any(pat.search(c.pob_raw.lower()) for pat, _ in _UNIQUE_SCALING_HOOKS[:17])
     ]
     pool = build_defining[:6] if (build_defining and rng.random() < 0.70) else cands[:8]
     cand = rng.choice(pool)
@@ -404,6 +455,8 @@ def pick_pre_tree_unique_seed(
         unique_jewel_raw=new_uj,
         anoint_notable=gear_plan.anoint_notable,
         character_runes=dict(gear_plan.character_runes),
+        empty_offhand=eff_empty_offhand,
+        jewel_pool=list(gear_plan.jewel_pool),
     )
 
 
@@ -413,6 +466,7 @@ def _synergy_keywords(
     offense_profile: str = "hit_crit",
 ) -> list[tuple[str, float]]:
     tags = set(main_gem.tags)
+    mlow = main_gem.name.lower()
     kws: list[tuple[str, float]] = [
         ("maximum life", 2.0),
         ("all elemental resistances", 2.4),
@@ -424,9 +478,26 @@ def _synergy_keywords(
         ("mana regeneration", 2.2),
         ("life regeneration", 1.8),
         ("leech", 2.0),
+        ("per socket filled", 2.8),
+        ("socketed augment", 2.8),
     ]
     if "totem" in tags:
         kws.extend([("totem", 6.0), ("ballista", 5.5)])
+    if offense_profile == "elemental_hit":
+        kws.extend([
+            ("elemental damage", 5.5),
+            ("lightning damage", 4.5),
+            ("cold damage", 4.5),
+            ("fire damage", 4.5),
+            ("as extra", 5.0),
+            ("converted to", 4.5),
+            ("elemental ailment", 5.5),
+            ("ailment", 3.8),
+            ("attack speed", 4.0),
+            ("surrounded", 4.0),
+        ])
+    if "twister" in mlow:
+        kws.extend([("wind skills", 6.5), ("elemental ground", 5.0)])
     if offense_profile == "chaos_dot":
         kws.extend([("damage over time", 5.5), ("chaos damage", 4.8), ("wither", 4.0)])
     if offense_profile == "bleed":
@@ -447,7 +518,9 @@ def _synergy_keywords(
     if "spell" in tags and "attack" not in tags:
         kws.extend([("spell damage", 4.0), ("cast speed", 3.2), ("extra", 3.2)])
     if "attack" in tags:
-        kws.extend([("attack speed", 3.4), ("physical damage", 2.8), ("attack damage", 3.5)])
+        kws.extend([("attack speed", 3.4), ("attack damage", 3.5)])
+        if offense_profile != "elemental_hit":
+            kws.append(("physical damage", 2.8))
     if "projectile" in tags:
         kws.extend([("projectile", 3.6), ("bow", 2.5), ("quiver", 3.2)])
     if "minion" in tags:
@@ -470,6 +543,7 @@ def rank_candidate_uniques(
     limit: int = 10,
     offense_profile: str = "hit_crit",
     ascendancy_name: str = "",
+    empty_offhand: bool = False,
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or remaining_divines <= 0.0:
@@ -477,7 +551,12 @@ def rank_candidate_uniques(
 
     max_single = min(remaining_divines, tier.max_unique_divines)
     kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile)
-    is_spell = "spell" in main_gem.tags and "attack" not in main_gem.tags
+    tags = set(main_gem.tags)
+    mlow = main_gem.name.lower()
+    is_spell = "spell" in tags and "attack" not in tags
+    is_attack = "attack" in tags
+    is_minion = "minion" in tags or offense_profile == "minion_spirit"
+    has_ele_tag = any(e in tags for e in ("lightning", "cold", "fire"))
     two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
     one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
 
@@ -498,6 +577,7 @@ def rank_candidate_uniques(
             ascendancy_name=ascendancy_name,
             two_hand_mace_bases=two_hand_mace_bases,
             one_hand_mace_bases=one_hand_mace_bases,
+            empty_offhand=empty_offhand,
         )
         if not slot:
             continue
@@ -520,16 +600,55 @@ def rank_candidate_uniques(
             continue
         if is_spell and "cannot cast spells" in low:
             continue
+        # Guard zero-physical weapons (e.g. Skysliver) from pure-phys / bleed / poison builds
+        if "no physical damage" in low:
+            if offense_profile in ("bleed", "poison") or (offense_profile != "elemental_hit" and "lightning" not in tags):
+                continue
 
         syn = 0.0
         for kw, w in kws:
             if kw in low:
                 syn += w
         # Boost build-defining stat-stacking, converter, trigger & unique jewel hooks
-        if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:14]):
+        if any(pat.search(low) for pat, _ in _UNIQUE_SCALING_HOOKS[:19]):
             syn += 4.5
-        if name.lower() in ("prism of belief", "against the darkness", "heart of the well", "megalomaniac", "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch", "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze", "beacon of azis", "tangletongue", "widowhail"):
+        nlow = name.lower()
+        if nlow in (
+            "prism of belief", "against the darkness", "heart of the well", "megalomaniac",
+            "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch",
+            "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze",
+            "beacon of azis", "tangletongue", "widowhail", "from nothing", "voices",
+        ):
             syn += 6.0
+        # Scoped PoE2 0.5 / 0.5.5 Meta Unique synergy boosts
+        if nlow == "skysliver" and (offense_profile == "elemental_hit" or "lightning" in tags):
+            syn += 11.0
+        elif nlow == "painter's servant" and (offense_profile == "elemental_hit" or (is_attack and has_ele_tag)):
+            syn += 9.5
+        elif nlow == "the taming" and (offense_profile == "elemental_hit" or "twister" in mlow or (is_attack and has_ele_tag)):
+            syn += 10.5
+        elif nlow == "yoke of suffering" and (offense_profile == "elemental_hit" or has_ele_tag or "twister" in mlow):
+            syn += 9.5
+        elif nlow == "morior invictus":
+            syn += 6.5
+        elif nlow == "hyrri's ire" and (defense_profile == "life_evasion" or offense_profile == "elemental_hit"):
+            syn += 7.0
+        elif nlow == "alpha's howl" and (
+            defense_profile == "life_evasion"
+            or offense_profile in ("elemental_hit", "minion_spirit")
+            or is_minion
+            or "stormblast" in mlow
+        ):
+            syn += 17.0 if ("stormblast" in mlow or is_minion) else 15.0
+        elif nlow == "darkness enthroned":
+            syn += 6.5
+        elif nlow == "constricting command" and is_attack:
+            syn += 8.0
+        elif nlow == "sacred flame" and (is_minion or offense_profile in ("elemental_hit", "ignite")):
+            syn += 7.0
+        elif nlow == "essentia sanguis" and is_attack and defense_profile == "es_hybrid":
+            syn += 6.0
+
         if slot != "Weapon 1":
             syn += 1.0
         min_syn = 2.0 if slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1") else 3.5
@@ -871,6 +990,7 @@ def optimize_unique_synergies(
     config: dict[str, Any] | None = None,
     utility_groups: list[dict[str, Any]] | None = None,
     playstyle: str = "balanced",
+    empty_offhand: bool | None = None,
 ) -> tuple[GearPlan, EvaluationResult, BuildScore]:
     """Test budget-legal PoE2 unique item swaps directly in Headless PoB2 and keep strict upgrades."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -884,6 +1004,7 @@ def optimize_unique_synergies(
     if effective_rem <= 0.02:
         return gear_plan, baseline_eval, baseline_score
 
+    eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     candidates = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -895,6 +1016,7 @@ def optimize_unique_synergies(
         limit=candidate_limit,
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=asc.name,
+        empty_offhand=eff_empty_offhand,
     )
     if not candidates:
         return gear_plan, baseline_eval, baseline_score
@@ -950,6 +1072,8 @@ def optimize_unique_synergies(
             unique_jewel_raw=trial_uj,
             anoint_notable=cur_gear.anoint_notable,
             character_runes=dict(cur_gear.character_runes),
+            empty_offhand=eff_empty_offhand,
+            jewel_pool=list(cur_gear.jewel_pool),
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
@@ -1014,6 +1138,8 @@ def optimize_unique_synergies(
             unique_jewel_raw=trial_uj,
             anoint_notable=cur_gear.anoint_notable,
             character_runes=dict(cur_gear.character_runes),
+            empty_offhand=eff_empty_offhand,
+            jewel_pool=list(cur_gear.jewel_pool),
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,

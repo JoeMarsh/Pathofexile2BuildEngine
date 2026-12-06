@@ -374,6 +374,14 @@ class ProducerConsumerGraph:
         if "detonator" in tags and ("fire" in tags or "ignite" in desc_low):
             consumes.add("poison_gas")
 
+        # Detonator skills (Explosive Shot, Explosive Grenade, Explosive Spear, etc.) -> Detonate-triggered payloads (Stormblast Bolts, Rapid Assault)
+        if "detonator" in tags:
+            produces.add("detonator")
+        if name_low == "stormblast bolts" or (
+            "detonator skill" in desc_low and "poison" not in desc_low and "oil" not in name_low
+        ):
+            consumes.add("detonator")
+
         # Curse Expiry Window (Hexblast)
         if "curse" in tags and "mark" not in tags:
             produces.add("curse")
@@ -441,6 +449,7 @@ class ProducerConsumerGraph:
             "chaos_dot",
             "curse",
             "poison_gas",
+            "detonator",
             "lightning_rod",
             "warcry_shatter",
             "heavy_stun",
@@ -523,10 +532,11 @@ class ProducerConsumerGraph:
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
                     "sniper's mark", "seismic cry", "infernal cry", "rolling slam", "flash grenade", "rake",
-                    "ice shot", "oil grenade",
+                    "ice shot", "oil grenade", "explosive shot",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
                     "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
+                    "explosive grenade", "explosive spear",
                 ) else 0)
                 is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard", "warcry", "curse"}) else 0
                 ct = float(g.cast_time or 0.75)
@@ -545,6 +555,10 @@ class ProducerConsumerGraph:
 
             if mech == "whirlwind":
                 earned["whirlwindStages"] = 3
+                earned["conditionHitMeleeRecently"] = True
+            elif mech == "detonator":
+                # Firing bolts + detonating with Explosive Shot (or Mirage Archer auto-detonation)
+                rot_mult = 0.88
             elif mech == "lightning_rod":
                 # Lightning Rod is planted every ~4.0s and triggered by chaining Lightning Arrow
                 include_full = True

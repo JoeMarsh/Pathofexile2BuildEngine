@@ -19,7 +19,7 @@ from poe2_engine.config import (
     PROJECT_ROOT,
 )
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
-from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
+from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
 from poe2_engine.optimizer import (
@@ -36,11 +36,14 @@ from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_g
 from poe2_engine.trainer import (
     ArchiveEntry,
     MAPElitesArchive,
+    _alloc_notable_names,
     _apply_saved_uniques,
     _resolve_tier_with_level,
     archive_path_for_budget,
+    fit_off_attribute_gem_levels,
     score_entry_for_playstyle,
 )
+from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
 from poe2_engine.uniques import rebalance_spec_for_uniques
 
@@ -454,6 +457,8 @@ def _reconstruct_spec_and_gear(
     entry: ArchiveEntry,
     budget_name: str,
     is_1b: bool,
+    eval_stats: Any = None,
+    include_exports: bool = True,
 ) -> tuple[dict[str, Any], GearPlan, list[dict[str, Any]], list[dict[str, Any]]]:
     """Reconstruct exact PoB2 spec, GearPlan, resolved skill groups, and item summaries."""
     tier_cfg = _resolve_tier_with_level(
@@ -466,6 +471,11 @@ def _reconstruct_spec_and_gear(
     sup_gems = [gd.gems_by_name[n] for n in entry.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in entry.spirit_gems if n in gd.gems_by_name]
 
+    ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
+    ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
+    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
+    alloc_notables = _alloc_notable_names(gd, all_nodes)
+
     base_gear = synthesize_gear_plan(
         gd,
         gem,
@@ -476,11 +486,10 @@ def _reconstruct_spec_and_gear(
         ascendancy_name=asc.name,
         defense_profile_override=entry.defense_profile or None,
         offense_profile_override=entry.offense_profile or None,
+        excluded_notables=alloc_notables,
+        empty_offhand=bool(getattr(entry, "empty_offhand", False)),
     )
     gear = _apply_saved_uniques(gd, base_gear, entry.equipped_uniques)
-    ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
-    ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
-    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
     combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
     u_groups = _pick_utility_skill_groups(
         gd,
@@ -493,6 +502,7 @@ def _reconstruct_spec_and_gear(
         max_spirit=190,
         partner_supports_override=entry.partner_supports or None,
         weapon_type=gear.weapon_type,
+        offense_profile=gear.offense_profile,
     )
     main_count = _compute_main_skill_count(
         gem,
@@ -507,9 +517,12 @@ def _reconstruct_spec_and_gear(
         gem,
         sp_gems,
         u_groups,
+        eval_stats=eval_stats,
         main_count=main_count,
         one_button=is_1b,
         combo_pair=combo_pair,
+        supports=sup_gems,
+        gear=gear,
     )
     spec = _build_spec_dict(
         cls,
@@ -524,13 +537,14 @@ def _reconstruct_spec_and_gear(
         tier_cfg.gem_level,
         tier_cfg.gem_quality,
         earned_cfg,
-        include_exports=True,
+        include_exports=include_exports,
         export_name=f"{asc.name} {gem.name} ({budget_name})",
         weapon_sets=ws_map or None,
         active_weapon_set=1,
         utility_groups=u_groups,
         game_data=gd,
         main_count=main_count,
+        one_button=is_1b,
     )
     gear_slots = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in gear.items]
     if gear.unique_jewel_raw:
@@ -679,7 +693,7 @@ def _build_leveling_roadmap(
                 max_level=cp.level,
                 limit=16,
                 offense_profile=entry.offense_profile,
-                allow_lineage=cp.level >= 75,
+                allow_lineage=is_lineage_allowed_for_tier(budget_name, cp.level),
             )
             compat_by_name = {s.name: s for s in compat}
             chosen_sups: list[str] = []
@@ -1022,7 +1036,7 @@ def export_static_site(
 
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
-        sig = f"{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}|{len(e.main_nodes)}|{len(e.supports)}"
+        sig = f"v2|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}|{len(e.main_nodes)}|{len(e.supports)}"
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
@@ -1038,27 +1052,54 @@ def export_static_site(
                 if progress_cb:
                     progress_cb(idx, len(to_eval), f"{e.ascendancy_name} {e.main_skill} ({stier})")
                 try:
-                    spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(gd, econ, e, stier, s1b)
+                    # 2-Pass Live Evaluation for 1:1 Index-vs-XML Parity:
+                    # Pass 1 evaluates the build to collect real live `eval_stats` (hit/crit/shock/ailment/notables)
+                    spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
+                        gd, econ, e, stier, s1b, eval_stats=None, include_exports=False
+                    )
+                    cls = gd.find_class(e.class_id)
+                    asc = gd.find_ascendancy(cls, e.ascendancy_name)
                     gem = gd.find_gem(e.main_skill)
+                    sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
+                    sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
+                    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+                    mc = int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1
                     if "minion" in gem.tags and gem.spirit_cost > 0:
                         mc = _solve_exact_minion_count(worker, spec)
                         spec["skills"][0]["gems"][0]["count"] = mc
-                        sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
-                        combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
-                        spec["config"] = infer_earned_config(
-                            HONEST_BOSS_CONFIG,
-                            gem,
-                            sp_gems,
-                            spec["skills"][1:],
-                            main_count=mc,
-                            one_button=s1b,
-                            combo_pair=combo_pair,
-                        )
-                    ev = worker.evaluate_spec(spec)
-                    if gear.equipped_uniques:
+
+                    ev1 = worker.evaluate_spec(spec)
+                    if gear.equipped_uniques and ev1.ok:
                         u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
                         tier_cfg = _resolve_tier_with_level(BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None)
-                        spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier_cfg.target_min_ele_res)
+                        spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier_cfg.target_min_ele_res)
+                    if ev1.ok:
+                        ws_map_p1 = spec.get("weaponSets") or None
+                        rep_attr, rep_ev = repair_attribute_choices(
+                            worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
+                            current_choices=spec.get("attributeChoices"), eval_result=ev1,
+                            weapon_sets=ws_map_p1, active_weapon_set=1,
+                        )
+                        if rep_ev.ok:
+                            spec["attributeChoices"] = rep_attr
+                            ev1 = rep_ev
+                        spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
+
+                    # Pass 2 regenerates final PoB2 XML with REAL live `eval_stats` and re-evaluates so Index == XML 1:1!
+                    spec["config"] = infer_earned_config(
+                        HONEST_BOSS_CONFIG,
+                        gem,
+                        sp_gems,
+                        spec.get("skills", [])[1:],
+                        eval_stats=ev1.stats if ev1.ok else None,
+                        main_count=mc,
+                        one_button=s1b,
+                        combo_pair=combo_pair,
+                        supports=sup_gems,
+                        gear=gear,
+                    )
+                    spec["includeExports"] = True
+                    ev = worker.evaluate_spec(spec)
                     if ev.ok and ev.pob_xml:
                         st = ev.stats
                         pob_code = encode_pob_code(ev.pob_xml)
@@ -1066,11 +1107,14 @@ def export_static_site(
                         gear_from_build = None
                         if build_json_obj and build_json_obj.get("inventory_slots"):
                             # Keep clean item summaries alongside exact PoB2-evaluated stats
-                            gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in gear.items]
+                            spec_items = spec.get("items") or gear.items
+                            gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in spec_items]
                         eval_cache[bid] = {
                             "sig": sig,
                             "pob_verified": True,
                             "stats": {
+                                "effective_dps": round(st.effective_dps, 1),
+                                "total_ehp": round(st.total_ehp, 1),
                                 "phys_max_hit": round(st.phys_max_hit, 0),
                                 "ele_max_hit": round(st.min_ele_max_hit, 0),
                                 "chaos_max_hit": round(st.chaos_max_hit, 0),
@@ -1101,6 +1145,7 @@ def export_static_site(
                             "pob_code": pob_code,
                             "poe2_build_json": build_json_obj,
                             "gear_slots": gear_from_build,
+                            "anoint_notable": gear.anoint_notable,
                             "main_count": int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
                         }
                         new_evals_done += 1
@@ -1188,7 +1233,8 @@ def export_static_site(
             for nid in e.ascendancy_nodes
             if gd.nodes.get(nid, {}).get("isNotable")
         ]
-        anoint_nid = topo["notablesByName"].get(e.anoint_notable.lower()) if e.anoint_notable else None
+        resolved_anoint = (cached_ev.get("anoint_notable") if cached_ev and cached_ev.get("anoint_notable") else None) or gear.anoint_notable or e.anoint_notable or ""
+        anoint_nid = topo["notablesByName"].get(resolved_anoint.lower()) if resolved_anoint else None
 
         # Ascendancy-granted skills allocated on this build
         alloc_asc_set = set(e.ascendancy_nodes)
@@ -1211,8 +1257,8 @@ def export_static_site(
             "weaponType": gear.weapon_type,
             "divines": round(e.estimated_divines, 1),
             "fitness": round(e.fitness, 2),
-            "dps": round(e.effective_dps, 0),
-            "ehp": round(e.total_ehp, 0),
+            "dps": round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0),
+            "ehp": round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0),
             "bossKillPct": round(e.pinnacle_kill_rate * 100.0, 0),
             "bossTtk": round(e.pinnacle_ttk, 1),
             "mapsPerHour": round(e.maps_per_hour, 1),
@@ -1249,7 +1295,7 @@ def export_static_site(
             "keystoneNodes": keystone_nodes,
             "ascNotableNodes": asc_notable_nodes,
             "ascGrantedSkills": asc_granted_active,
-            "anoint": e.anoint_notable or "",
+            "anoint": resolved_anoint,
             "anointNodeId": anoint_nid,
             "uniques": [
                 {

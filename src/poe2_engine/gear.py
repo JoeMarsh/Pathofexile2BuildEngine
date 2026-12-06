@@ -19,15 +19,17 @@ class GearPlan:
     estimated_divines: float
     weapon_type: str
     defense_profile: str  # "life_evasion", "life_armour", "es_hybrid"
-    offense_profile: str = "hit_crit"  # "hit_crit", "bleed", "ignite", "poison", "minion_spirit"
+    offense_profile: str = "hit_crit"  # "hit_crit", "elemental_hit", "chaos_dot", "bleed", "ignite", "poison", "minion_spirit"
     equipped_uniques: list[dict[str, Any]] = field(default_factory=list)
     jewel_raw: str = ""
     unique_jewel_raw: str = ""
     anoint_notable: str = ""
     character_runes: dict[str, str] = field(default_factory=dict)
+    empty_offhand: bool = False
+    jewel_pool: list[str] = field(default_factory=list)
 
 
-OFFENSE_PROFILES = ("hit_crit", "chaos_dot", "bleed", "ignite", "poison", "minion_spirit")
+OFFENSE_PROFILES = ("hit_crit", "elemental_hit", "chaos_dot", "bleed", "ignite", "poison", "minion_spirit")
 
 
 def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> tuple[str, ...]:
@@ -45,6 +47,9 @@ def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> t
         opts.append("chaos_dot")
     opts.append("hit_crit")
     is_attack = "attack" in tags
+    if is_attack:
+        # Tri-Elemental flat attack scaling (Skysliver / Painter's Servant / The Taming / Yoke / Trinity)
+        opts.append("elemental_hit")
     # Blood Mage's Blood Barbs lets elemental hits contribute to Bleed magnitude!
     if asc_low == "blood mage" or "bleed" in tags or "bleeding" in desc_low or (is_attack and "physical" in tags):
         opts.append("bleed")
@@ -594,7 +599,13 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
     return "Wand"
 
 
-def _pick_weapon_base(game_data: GameData, weapon_type: str, max_req_level: int) -> str:
+def _pick_weapon_base(
+    game_data: GameData,
+    weapon_type: str,
+    max_req_level: int,
+    offense_profile: str = "hit_crit",
+    main_gem: GemInfo | None = None,
+) -> str:
     if weapon_type == "Quarterstaff":
         all_qs = [
             b
@@ -626,6 +637,27 @@ def _pick_weapon_base(game_data: GameData, weapon_type: str, max_req_level: int)
             max_lvl := max_req_level,
             prefer_names=("Dueling Wand", "Twisted Wand", "Critical Wand", "Torture Wand", "Acrid Wand", "Siphoning Wand", "Attuned Wand"),
         )
+    elif weapon_type == "Spear" and offense_profile == "elemental_hit":
+        # Elemental spears scale flat ele damage -> prefer high APS & 7% base Crit (Akoyan / Soaring / Flying Spear)!
+        return _pick_best_base(
+            game_data,
+            "Spear",
+            max_req_level,
+            prefer_names=("Akoyan Spear", "Soaring Spear", "Flying Spear", "Seaglass Spear", "Grand Spear"),
+        )
+    elif weapon_type == "Crossbow":
+        is_grenade = bool(
+            main_gem
+            and ("grenade" in main_gem.name.lower() or "grenade" in set(main_gem.tags))
+        )
+        if not is_grenade:
+            # Avoid Siege Crossbow's dead grenade implicit on bolt skills (Stormblast/Galvanic/Permafrost Bolts)
+            pref_xbows = (
+                ("Gemini Crossbow", "Elegant Crossbow", "Desolate Crossbow", "Flexed Crossbow")
+                if offense_profile == "elemental_hit"
+                else ("Desolate Crossbow", "Elegant Crossbow", "Gemini Crossbow", "Flexed Crossbow")
+            )
+            return _pick_best_base(game_data, "Crossbow", max_req_level, prefer_names=pref_xbows)
     return _pick_best_base(game_data, weapon_type, max_req_level)
 
 
@@ -705,6 +737,7 @@ def _pick_weapon_runes(
     is_spell: bool,
     is_minion: bool,
     rune_tier: str,
+    offense_profile: str = "hit_crit",
 ) -> list[str]:
     if rune_tier == "none":
         return []
@@ -724,6 +757,13 @@ def _pick_weapon_runes(
             r = "Greater Iron Rune" if rune_tier in ("greater", "soul_core") else "Iron Rune"
         return [r] * slots
     # Attack weapons
+    if offense_profile == "elemental_hit":
+        if rune_tier == "soul_core":
+            # Soul Core of Citaqualotl grants 40% increased Elemental Damage with Attacks on martial weapons
+            return (["Soul Core of Citaqualotl", "Soul Core of Ticaba"] if slots == 2 else ["Soul Core of Citaqualotl"])
+        if rune_tier == "greater":
+            return (["Greater Storm Rune", "Greater Glacial Rune"] if slots == 2 else ["Greater Storm Rune"])
+        return (["Storm Rune", "Glacial Rune"] if slots == 2 else ["Storm Rune"])
     if rune_tier == "soul_core" and element in ("Lightning", "Cold", "Fire"):
         return (["Greater Iron Rune", "Soul Core of Citaqualotl"] if slots == 2 else ["Soul Core of Citaqualotl"])
     if rune_tier == "soul_core":
@@ -751,15 +791,46 @@ def _pick_armour_runes(slot: str, def_profile: str, rune_tier: str) -> list[str]
     return ["Greater Iron Rune" if rune_tier == "greater" else "Iron Rune"]
 
 
+# PoE2 0.5 Liquid/Distilled Emotion tier ladder (from PoB2 Data/LiquidEmotions.lua)
+EMOTION_TIER: dict[str, int] = {
+    "ire": 1,
+    "guilt": 2,
+    "greed": 3,
+    "paranoia": 4,
+    "envy": 5,
+    "disgust": 6,
+    "despair": 7,
+    "fear": 8,
+    "suffering": 9,
+    "isolation": 10,
+    "melancholy": 11,
+    "ferocity": 11,
+    "contempt": 11,
+}
+
+# Max Liquid Emotion tier allowed per budget tier (never T9 Suffering / T10 Isolation on SSF/Super Budget/League Start!)
+TIER_MAX_ANOINT_EMOTION: dict[str, int] = {
+    "campaign_early": 0,
+    "campaign_mid": 0,
+    "super_budget": 5,   # Up to Envy (T5); blocks Disgust/Despair/Fear/Suffering/Isolation on 0.5D
+    "ssf": 6,            # Up to Disgust (T6); realistic self-found Delirium, blocks T8-T10
+    "starter": 7,        # Up to Despair (T7); blocks T8 Fear / T9 Suffering / T10 Isolation on 2D
+    "league_start": 7,
+    "mid": 9,            # Up to Suffering (T9); Isolation reserved for Endgame
+    "mid_game": 9,
+    "endgame": 11,       # Full access including T10 Isolation & Potent Endgame emotions
+}
+
 _ANOINTABLE_NOTABLES_CACHE: dict[str, set[str]] = {}
+_ANOINT_RECIPES_CACHE: dict[str, dict[str, tuple[str, ...]]] = {}
 
 
-def _get_anointable_notable_names(tree_version: str) -> set[str]:
-    """Load exact anointable notable names (with non-empty Liquid Emotion `recipe`) from PoB2 TreeData."""
+def _get_anoint_recipes(tree_version: str) -> dict[str, tuple[str, ...]]:
+    """Load exact notable -> Liquid Emotion recipe tuple mapping from PoB2 TreeData."""
     ver = tree_version or "0_5"
-    if ver in _ANOINTABLE_NOTABLES_CACHE:
-        return _ANOINTABLE_NOTABLES_CACHE[ver]
-    names: set[str] = set()
+    if ver in _ANOINT_RECIPES_CACHE:
+        return _ANOINT_RECIPES_CACHE[ver]
+    recipes: dict[str, tuple[str, ...]] = {}
     cand = POB_SRC / "TreeData" / ver / "tree.json"
     if not cand.exists():
         cand = POB_SRC / "TreeData" / "0_5" / "tree.json"
@@ -769,12 +840,25 @@ def _get_anointable_notable_names(tree_version: str) -> set[str]:
             for n in (raw_tree.get("nodes") or {}).values():
                 if n.get("isNotable") and not n.get("ascendancyName") and n.get("recipe"):
                     nm = str(n.get("name", "")).strip()
-                    if nm:
-                        names.add(nm)
+                    rec = tuple(str(e).strip() for e in (n.get("recipe") or []) if str(e).strip())
+                    if nm and rec:
+                        recipes[nm] = rec
         except Exception:
             pass
-    _ANOINTABLE_NOTABLES_CACHE[ver] = names
-    return names
+    _ANOINT_RECIPES_CACHE[ver] = recipes
+    _ANOINTABLE_NOTABLES_CACHE[ver] = set(recipes.keys())
+    return recipes
+
+
+def _get_anointable_notable_names(tree_version: str) -> set[str]:
+    """Load exact anointable notable names (with non-empty Liquid Emotion `recipe`) from PoB2 TreeData."""
+    return set(_get_anoint_recipes(tree_version).keys())
+
+
+def _anoint_recipe_max_tier(recipe: tuple[str, ...] | list[str] | None) -> int:
+    if not recipe:
+        return 99
+    return max((EMOTION_TIER.get(str(e).strip().lower(), 10) for e in recipe), default=99)
 
 
 def _pick_anoint_notable(
@@ -783,16 +867,36 @@ def _pick_anoint_notable(
     weapon_type: str,
     defense_profile: str,
     offense_profile: str = "hit_crit",
+    tier_name: str = "endgame",
+    excluded_notables: set[str] | None = None,
 ) -> str:
-    """Dynamically pick the strongest Liquid Emotion Amulet Anoint Notable (requiring a valid `recipe`)."""
+    """Dynamically pick the strongest budget-legal Liquid Emotion Amulet Anoint Notable (excluding already allocated notables)."""
+    tlow = (tier_name or "endgame").strip().lower()
+    max_emotion_tier = TIER_MAX_ANOINT_EMOTION.get(tlow, 11)
+    if max_emotion_tier <= 0:
+        return ""
+
+    excl = {n.strip().lower() for n in (excluded_notables or ()) if n and n.strip()}
     tags = set(main_gem.tags)
+    is_minion = "minion" in tags or offense_profile == "minion_spirit"
+    is_crit_profile = offense_profile in ("hit_crit", "elemental_hit")
     kws: list[tuple[str, float]] = [
-        ("critical damage bonus", 5.5 if offense_profile == "hit_crit" else 2.0),
-        ("critical hit chance", 4.5 if offense_profile == "hit_crit" else 1.8),
+        ("critical damage bonus", 5.5 if is_crit_profile else 2.0),
+        ("critical hit chance", 4.5 if is_crit_profile else 1.8),
         ("more damage", 6.0),
         ("damage penetrates", 5.5),
     ]
-    if offense_profile == "bleed":
+    if offense_profile == "elemental_hit":
+        kws.extend([
+            ("elemental damage", 6.5),
+            ("attack speed", 5.5),
+            ("damage penetrates", 6.0),
+            ("ailment", 4.5),
+            ("lightning damage", 4.0),
+            ("cold damage", 4.0),
+            ("fire damage", 4.0),
+        ])
+    elif offense_profile == "bleed":
         kws.extend([("bleeding", 7.5), ("aggravated", 7.0), ("magnitude of bleeding", 8.0), ("ailment", 4.5)])
     elif offense_profile == "ignite":
         kws.extend([("ignite", 7.5), ("burning", 6.0), ("magnitude of ignite", 8.0), ("flammability", 6.5), ("ailment", 4.5)])
@@ -820,9 +924,13 @@ def _pick_anoint_notable(
         kws.append(("bow", 5.0))
     elif "quarterstaff" in wt_low:
         kws.append(("quarterstaff", 5.0))
+    elif "spear" in wt_low:
+        kws.append(("spear", 4.5))
+    elif "crossbow" in wt_low:
+        kws.append(("crossbow", 4.5))
 
+    recipe_map = _get_anoint_recipes(game_data.tree_version)
     has_node_recipes = any(bool(n.get("recipe")) for n in game_data.nodes.values())
-    anointable_names = set() if has_node_recipes else _get_anointable_notable_names(game_data.tree_version)
 
     best_name = ""
     best_val = 0.0
@@ -832,13 +940,20 @@ def _pick_anoint_notable(
         name = str(node.get("name", "")).strip()
         if not name or not all(ch.isalpha() or ch in (" ", "'", "-") for ch in name):
             continue
-        if has_node_recipes:
-            if not node.get("recipe"):
-                continue
-        elif anointable_names and name not in anointable_names:
+        if name.lower() in excl:
+            continue
+        recipe = node.get("recipe") if has_node_recipes else recipe_map.get(name)
+        if not recipe:
+            recipe = recipe_map.get(name)
+        if not recipe:
+            continue
+        if _anoint_recipe_max_tier(recipe) > max_emotion_tier:
             continue
         text = " ".join(node.get("stats", [])).lower()
         if not text or "cannot " in text or "less " in text:
+            continue
+        # Avoid conditional dead traps on passive minion builds (e.g. "if you've Hit Recently" on Emboldening Lead)
+        if is_minion and ("if you've hit recently" in text or "if you have hit recently" in text):
             continue
         val = sum(w for kw, w in kws if kw in text)
         if val > best_val:
@@ -847,8 +962,98 @@ def _pick_anoint_notable(
     return best_name
 
 
+def _replace_amulet_anoint_in_raw(raw: str, new_notable: str) -> str:
+    """Replace or insert `{enchant}Allocates <new_notable>` on an Amulet item raw text while keeping `Implicits:` exact."""
+    lines = raw.splitlines()
+    old_idx = next((i for i, ln in enumerate(lines) if ln.strip().startswith("{enchant}Allocates ")), None)
+    if old_idx is not None:
+        if new_notable:
+            lines[old_idx] = f"{{enchant}}Allocates {new_notable}"
+        else:
+            lines.pop(old_idx)
+            imp_idx = next((i for i, ln in enumerate(lines) if ln.strip().startswith("Implicits:")), None)
+            if imp_idx is not None:
+                try:
+                    cur_imp = int(lines[imp_idx].split(":", 1)[1].strip())
+                    lines[imp_idx] = f"Implicits: {max(0, cur_imp - 1)}"
+                except ValueError:
+                    pass
+        return "\n".join(lines)
+    if not new_notable:
+        return raw
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.strip().startswith("Implicits:")), None)
+    if imp_idx is not None:
+        try:
+            cur_imp = int(lines[imp_idx].split(":", 1)[1].strip())
+            lines[imp_idx] = f"Implicits: {cur_imp + 1}"
+        except ValueError:
+            pass
+        lines.insert(imp_idx + 1, f"{{enchant}}Allocates {new_notable}")
+    else:
+        lines.append("Implicits: 1")
+        lines.append(f"{{enchant}}Allocates {new_notable}")
+    return "\n".join(lines)
+
+
+def reselect_amulet_anoint(
+    gear_plan: GearPlan,
+    game_data: GameData,
+    main_gem: GemInfo,
+    tier_name: str = "endgame",
+    excluded_notables: set[str] | None = None,
+) -> GearPlan:
+    """Re-select a budget-legal Amulet anoint if the current anoint duplicates an allocated tree notable or exceeds tier cap."""
+    tlow = (tier_name or "endgame").strip().lower()
+    t_key = "starter" if tlow == "league_start" else ("mid" if tlow == "mid_game" else tlow)
+    t = TIER_MODS.get(t_key, TIER_MODS["starter"])
+    if not t.get("use_anoint"):
+        return gear_plan
+
+    excl = {n.strip().lower() for n in (excluded_notables or ()) if n and n.strip()}
+    recipe_map = _get_anoint_recipes(game_data.tree_version)
+    max_tier = TIER_MAX_ANOINT_EMOTION.get(tlow, 11)
+    cur = (gear_plan.anoint_notable or "").strip()
+    cur_recipe = recipe_map.get(cur)
+    cur_ok = bool(cur) and (cur.lower() not in excl) and (cur_recipe is None or _anoint_recipe_max_tier(cur_recipe) <= max_tier)
+    if cur_ok:
+        return gear_plan
+
+    new_anoint = _pick_anoint_notable(
+        game_data=game_data,
+        main_gem=main_gem,
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        offense_profile=gear_plan.offense_profile,
+        tier_name=tlow,
+        excluded_notables=excluded_notables,
+    )
+    new_items = []
+    for it in gear_plan.items:
+        if it.get("slot") == "Amulet":
+            new_items.append({"slot": "Amulet", "raw": _replace_amulet_anoint_in_raw(str(it.get("raw", "")), new_anoint)})
+        else:
+            new_items.append(dict(it))
+    return GearPlan(
+        items=new_items,
+        estimated_divines=gear_plan.estimated_divines,
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        offense_profile=gear_plan.offense_profile,
+        equipped_uniques=list(gear_plan.equipped_uniques),
+        jewel_raw=gear_plan.jewel_raw,
+        unique_jewel_raw=gear_plan.unique_jewel_raw,
+        anoint_notable=new_anoint,
+        character_runes=dict(gear_plan.character_runes),
+        empty_offhand=gear_plan.empty_offhand,
+        jewel_pool=list(gear_plan.jewel_pool),
+    )
+
+
 def _clamp_int(val: float, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(round(val))))
+
+
+_JEWEL_ROMANS = ("I", "II", "III", "IV", "V", "VI")
 
 
 def synthesize_rare_jewel(
@@ -856,8 +1061,13 @@ def synthesize_rare_jewel(
     defense_profile: str,
     tier_name: str,
     offense_profile: str = "hit_crit",
+    variant_index: int = 0,
 ) -> str:
-    """Create a strictly legal 2P+2S PoE2 Rare Jewel (Ruby/Emerald/Sapphire) validated against ModJewel.lua."""
+    """Create a strictly legal 2P+2S PoE2 Rare Jewel (Ruby/Emerald/Sapphire) validated against ModJewel.lua.
+
+    `variant_index` generates distinct per-socket jewel names and legal roll/mod variations so multi-socket
+    builds never rely on cloned identical jewels.
+    """
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
     if not t.get("use_jewels"):
         return ""
@@ -865,7 +1075,10 @@ def synthesize_rare_jewel(
     is_spell = "spell" in tags and "attack" not in tags
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     is_melee = "melee" in tags
-    scale = 1.0 if tier_name == "endgame" else (0.85 if tier_name == "mid" else 0.70)
+    v_idx = max(0, int(variant_index))
+    base_scale = 1.0 if tier_name == "endgame" else (0.85 if tier_name == "mid" else 0.70)
+    # Subtle deterministic roll variation across distinct jewel sockets (never exceeds T1 ceiling)
+    scale = max(0.55, base_scale - 0.04 * (v_idx % 4))
 
     # Select jewel base whose ModJewel.lua tag pool (strjewel / dexjewel / intjewel) legally supports the archetype.
     # Offense-specific ailment/minion pools take priority before generic defense_profile fallbacks!
@@ -918,6 +1131,15 @@ def synthesize_rare_jewel(
                 f"{_clamp_int(19 * scale, 10, 20)}% increased Flammability Magnitude",
                 f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
             ]
+        elif offense_profile == "elemental_hit":
+            prefixes = [
+                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
+            ]
+            suffixes = [
+                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
+                f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance",
+            ]
         elif is_spell:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
@@ -948,6 +1170,15 @@ def synthesize_rare_jewel(
                 f"{_clamp_int(10 * scale, 5, 10)}% chance to Poison on Hit",
                 f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
             ]
+        elif offense_profile == "elemental_hit" and v_idx % 2 == 1:
+            prefixes = [
+                f"{_clamp_int(18 * scale, 10, 20)}% increased Evasion Rating",
+                f"{_clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
+            ]
+            suffixes = [
+                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus for Attack Damage",
+                f"{_clamp_int(4 * scale, 2, 4)}% increased Attack Speed",
+            ]
         else:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased Evasion Rating",
@@ -977,6 +1208,15 @@ def synthesize_rare_jewel(
                 f"{_clamp_int(19 * scale, 10, 20)}% increased Flammability Magnitude",
                 f"{_clamp_int(10 * scale, 5, 10)}% increased Life Regeneration rate",
             ]
+        elif offense_profile == "elemental_hit":
+            prefixes = [
+                f"{_clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
+                f"{_clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
+            ]
+            suffixes = [
+                "+1% to Maximum Fire Resistance",
+                f"{_clamp_int(10 * scale, 5, 10)}% increased Life Regeneration rate",
+            ]
         else:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased Armour",
@@ -987,7 +1227,25 @@ def synthesize_rare_jewel(
                 f"{_clamp_int(10 * scale, 5, 10)}% increased Life Regeneration rate",
             ]
 
-    return _make_raw_item("Engine Jewel", base, prefixes[:2] + suffixes[:2], quality=0)
+    title = "Engine Jewel" if v_idx == 0 else f"Engine Jewel {_JEWEL_ROMANS[v_idx] if v_idx < len(_JEWEL_ROMANS) else v_idx + 1}"
+    return _make_raw_item(title, base, prefixes[:2] + suffixes[:2], quality=0)
+
+
+def synthesize_rare_jewel_pool(
+    main_gem: GemInfo,
+    defense_profile: str,
+    tier_name: str,
+    offense_profile: str = "hit_crit",
+    count: int = 4,
+) -> list[str]:
+    """Create `count` distinct legal 2P+2S PoE2 Rare Jewels so every socket receives its own distinct item."""
+    t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
+    if not t.get("use_jewels"):
+        return []
+    return [
+        synthesize_rare_jewel(main_gem, defense_profile, tier_name, offense_profile, variant_index=i)
+        for i in range(max(1, int(count)))
+    ]
 
 
 def _estimate_structural_rare_cost(
@@ -1278,6 +1536,15 @@ def _armour_defence_prefixes(
     return out
 
 
+def _weapon_ele_dmg_pct(weapon_type: str, t: dict[str, Any]) -> int:
+    """Legal ModItem.lua `increased Elemental Damage with Attacks` Prefix roll (1H/Bow <=100%, 2H non-Bow <=139%)."""
+    sc = float(t.get("scale", 0.78))
+    is_2h_non_bow = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow")
+    if is_2h_non_bow:
+        return _clamp_int(134 * sc, 34, 139)
+    return _clamp_int(96 * sc, 19, 100)
+
+
 def synthesize_gear_plan(
     game_data: GameData,
     main_gem: GemInfo,
@@ -1289,6 +1556,8 @@ def synthesize_gear_plan(
     defense_profile_override: str | None = None,
     offense_profile_override: str | None = None,
     force_hollow_palm: bool = False,
+    excluded_notables: set[str] | None = None,
+    empty_offhand: bool = False,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
@@ -1369,7 +1638,7 @@ def synthesize_gear_plan(
     is_ranged_weapon = weapon_type in ("Bow", "Crossbow")
     is_2h_melee = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman")
     if not is_unarmed_weapon:
-        w_base = _pick_weapon_base(game_data, weapon_type, max_lvl)
+        w_base = _pick_weapon_base(game_data, weapon_type, max_lvl, offense_profile=off_profile, main_gem=main_gem)
         w_imps = _resolve_base_implicits(game_data, w_base, tier_name)
         w_pre: list[str | tuple[str, ...]] = []
         w_suf: list[str | tuple[str, ...]] = []
@@ -1420,6 +1689,30 @@ def synthesize_gear_plan(
                     w_suf.append(f"{w_scrit}% increased Critical Hit Chance for Spells")
                 else:
                     w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+        elif off_profile == "elemental_hit":
+            # Tri-Elemental Attack Weapon: 2x flat Elemental Damage + % increased Elemental Damage with Attacks = 3P
+            ele1 = element if element in ("Lightning", "Cold", "Fire") else "Lightning"
+            ele2 = "Cold" if ele1 != "Cold" else "Fire"
+            e1_lo, e1_hi = _weapon_flat_ele_range(ele1, weapon_type, t)
+            e2_lo, e2_hi = _weapon_flat_ele_range(ele2, weapon_type, t)
+            w_pre.append(f"Adds {e1_lo} to {e1_hi} {ele1} Damage")
+            w_pre.append(f"Adds {e2_lo} to {e2_hi} {ele2} Damage")
+            w_pre.append(f"{_weapon_ele_dmg_pct(weapon_type, t)}% increased Elemental Damage with Attacks")
+
+            atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
+            w_suf.append(f"{atk_spd}% increased Attack Speed")
+            if is_proj_weapon:
+                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
+                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
+                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
+            else:
+                melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
+                melee_min = min(melee_cap, 2 if is_2h_melee else 1)
+                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            if float(t["local_crit"]) > 0:
+                w_suf.append(f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance")
+            elif int(t["local_crit_dmg"]) > 0:
+                w_suf.append(f"{min(28, int(t['local_crit_dmg']))}% increased Critical Damage Bonus")
         else:
             # Attack Weapon: strict <=3P / <=3S
             lo, hi = _weapon_flat_phys_range(weapon_type, t)
@@ -1448,36 +1741,46 @@ def synthesize_gear_plan(
                 w_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
 
         w_mods = _flatten_affixes(w_pre, w_suf)
-        w_runes = _pick_weapon_runes(weapon_type, element, is_spell, is_minion, rune_tier)
+        w_runes = _pick_weapon_runes(weapon_type, element, is_spell, is_minion, rune_tier, offense_profile=off_profile)
         w1_raw = _make_raw_item("Engine Weapon", w_base, w_mods, quality=q, runes=w_runes, implicits=w_imps)
         items.append({"slot": "Weapon 1", "raw": w1_raw})
         items.append({"slot": "Weapon 1 Swap", "raw": w1_raw})
 
-    # 2. Weapon 2 (Offhand: EMPTY for Hollow Palm/Concoctions; Quiver for Bow; Focus for Wand/Sceptre or Varashta Staff; Shield for 1H)
+    # 2. Weapon 2 (Offhand: EMPTY for Hollow Palm/Concoctions/Dance with Death; Quiver for Bow; Focus for Wand/Sceptre or Varashta Staff; Shield for 1H)
+    eff_empty_offhand = bool(empty_offhand) and not is_shield_skill
     w2_raw: str | None = None
-    if is_unarmed_weapon:
+    if is_unarmed_weapon or eff_empty_offhand:
         w2_raw = None
     elif weapon_type == "Bow":
         # Quiver: strict 3P/3S, NO +maximum Life (cannot roll on Quiver in PoE2 0.5!)
         q_base = _pick_best_base(game_data, "Quiver", max_lvl)
         q_imps = _resolve_base_implicits(game_data, q_base, tier_name, base_type="Quiver")
-        q_lo, q_hi = _attack_flat_phys_range(t)
-        q_pre: list[str | tuple[str, ...]] = [
-            f"Adds {q_lo} to {q_hi} Physical Damage to Attacks",
-            f"{_clamp_int(56 * sc, 15, 59)}% increased Damage with Bow Skills",
-        ]
-        if asc_low == "amazon":
-            q_pre.append(f"+{_clamp_int(500 * sc, 100, 550)} to Accuracy Rating")
-        elif element in ("Lightning", "Cold", "Fire"):
-            q_elo, q_ehi = _attack_flat_ele_range(element, t)
-            q_pre.append(f"Adds {q_elo} to {q_ehi} {element} Damage to Attacks")
+        if off_profile == "elemental_hit":
+            ql_lo, ql_hi = _attack_flat_ele_range("Lightning", t)
+            qc_lo, qc_hi = _attack_flat_ele_range("Cold", t)
+            q_pre: list[str | tuple[str, ...]] = [
+                f"Adds {ql_lo} to {ql_hi} Lightning Damage to Attacks",
+                f"Adds {qc_lo} to {qc_hi} Cold Damage to Attacks",
+                f"{_clamp_int(56 * sc, 15, 59)}% increased Damage with Bow Skills",
+            ]
         else:
-            q_pre.append(f"{_clamp_int(42 * sc, 15, 46)}% increased Projectile Speed")
+            q_lo, q_hi = _attack_flat_phys_range(t)
+            q_pre = [
+                f"Adds {q_lo} to {q_hi} Physical Damage to Attacks",
+                f"{_clamp_int(56 * sc, 15, 59)}% increased Damage with Bow Skills",
+            ]
+            if asc_low == "amazon":
+                q_pre.append(f"+{_clamp_int(500 * sc, 100, 550)} to Accuracy Rating")
+            elif element in ("Lightning", "Cold", "Fire"):
+                q_elo, q_ehi = _attack_flat_ele_range(element, t)
+                q_pre.append(f"Adds {q_elo} to {q_ehi} {element} Damage to Attacks")
+            else:
+                q_pre.append(f"{_clamp_int(42 * sc, 15, 46)}% increased Projectile Speed")
 
         q_suf: list[str | tuple[str, ...]] = [
             f"{_clamp_int(15 * sc, 5, 16)}% increased Attack Speed",
         ]
-        if int(t["global_crit"]) > 0 and off_profile == "hit_crit":
+        if int(t["global_crit"]) > 0 and off_profile in ("hit_crit", "elemental_hit"):
             q_suf.append(f"{_clamp_int(36 * sc, 12, 38)}% increased Critical Hit Chance for Attacks")
             q_suf.append(f"{_clamp_int(37 * sc, 12, 39)}% increased Critical Damage Bonus for Attack Damage")
         else:
@@ -1591,7 +1894,7 @@ def synthesize_gear_plan(
         helm_suf.append("+2 to Level of all Minion Skills")
     elif is_minion and tier_name in ("ssf", "starter"):
         helm_suf.append("+1 to Level of all Minion Skills")
-    elif int(t["global_crit"]) > 0 and off_profile == "hit_crit":
+    elif int(t["global_crit"]) > 0 and off_profile in ("hit_crit", "elemental_hit"):
         helm_suf.append(f"{min(cap_helmet_crit, int(t['global_crit']))}% increased Critical Hit Chance")
     elif int(t["chaos_res"]) > 0:
         helm_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
@@ -1609,10 +1912,21 @@ def synthesize_gear_plan(
     gloves_kind = _base_defense_kind(game_data, gloves_base, "Gloves")
     gloves_pre: list[str | tuple[str, ...]] = []
     if is_hollow_palm:
-        # 2 ModItem Prefixes (3 stat lines: Hybrid +EV/+ES + Flat Phys to Attacks)
+        # 2 ModItem Prefixes (3 stat lines: Hybrid +EV/+ES + Flat Dmg to Attacks)
         gloves_pre.append(_armour_defence_prefixes("gloves", gloves_kind, sc, int(t["def_pct_small"]), include_flat=True, mod_caps=mc)[0])
-        g_lo, g_hi = _attack_flat_phys_range(t)
-        gloves_pre.append(f"Adds {g_lo} to {g_hi} Physical Damage to Attacks")
+        if off_profile == "elemental_hit":
+            gl_lo, gl_hi = _attack_flat_ele_range("Lightning", t)
+            gloves_pre.append(f"Adds {gl_lo} to {gl_hi} Lightning Damage to Attacks")
+        else:
+            g_lo, g_hi = _attack_flat_phys_range(t)
+            gloves_pre.append(f"Adds {g_lo} to {g_hi} Physical Damage to Attacks")
+    elif not is_spell and not is_minion and off_profile == "elemental_hit":
+        # Tri-Elemental Attack Gloves: +Life + Flat Lightning + Flat Fire to Attacks = 3P
+        gl_lo, gl_hi = _attack_flat_ele_range("Lightning", t)
+        gf_lo, gf_hi = _attack_flat_ele_range("Fire", t)
+        gloves_pre.append(f"+{_clamp_int(138 * sc, 28, 149)} to maximum Life")
+        gloves_pre.append(f"Adds {gl_lo} to {gl_hi} Lightning Damage to Attacks")
+        gloves_pre.append(f"Adds {gf_lo} to {gf_hi} Fire Damage to Attacks")
     elif not is_spell and not is_minion:
         g_lo, g_hi = _attack_flat_phys_range(t)
         gloves_pre.append(f"+{_clamp_int(138 * sc, 28, 149)} to maximum Life")
@@ -1633,7 +1947,7 @@ def synthesize_gear_plan(
         f"+{int(t['res'])}% to Cold Resistance",
     ]
     if not is_spell and not is_minion:
-        if off_profile == "hit_crit" and int(t["crit_dmg"]) > 0 and is_hollow_palm:
+        if off_profile in ("hit_crit", "elemental_hit") and int(t["crit_dmg"]) > 0 and is_hollow_palm:
             gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
         else:
             gloves_suf.append(f"{_clamp_int(15 * sc, 5, 16)}% increased Attack Speed")
@@ -1722,12 +2036,24 @@ def synthesize_gear_plan(
     else:
         amu_suf.append(f"+{int(t['res'])}% to Fire Resistance")
 
-    if int(t["crit_dmg"]) > 0 and off_profile == "hit_crit":
+    if int(t["crit_dmg"]) > 0 and off_profile in ("hit_crit", "elemental_hit"):
         amu_suf.append(f"{_clamp_int(37 * sc, 12, 39)}% increased Critical Damage Bonus")
     else:
         amu_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
 
-    anoint_notable = _pick_anoint_notable(game_data, main_gem, weapon_type, def_profile, off_profile) if t.get("use_anoint") else ""
+    anoint_notable = (
+        _pick_anoint_notable(
+            game_data,
+            main_gem,
+            weapon_type,
+            def_profile,
+            off_profile,
+            tier_name=tier_name,
+            excluded_notables=excluded_notables,
+        )
+        if t.get("use_anoint")
+        else ""
+    )
     amu_enchants = [f"Allocates {anoint_notable}"] if anoint_notable else []
     items.append({
         "slot": "Amulet",
@@ -1775,6 +2101,11 @@ def synthesize_gear_plan(
         r1_pre.append(f"+{ring_mana} to maximum Mana")
     elif is_minion:
         r1_pre.append(f"+{ring_mana} to maximum Mana")
+    elif off_profile == "elemental_hit":
+        rc_lo, rc_hi = _attack_flat_ele_range("Cold", t)
+        rf_lo, rf_hi = _attack_flat_ele_range("Fire", t)
+        r1_pre.append(f"Adds {rc_lo} to {rc_hi} Cold Damage to Attacks")
+        r1_pre.append(f"Adds {rf_lo} to {rf_hi} Fire Damage to Attacks")
     else:
         r1_pre.append(f"Adds {r_lo} to {r_hi} Physical Damage to Attacks")
         if element in ("Lightning", "Cold", "Fire"):
@@ -1791,6 +2122,8 @@ def synthesize_gear_plan(
         r1_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
     elif is_minion:
         r1_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
+    elif off_profile == "elemental_hit":
+        r1_suf.append(f"+{min(cap_all_attr_ring, int(t['all_attr_ring']))} to all Attributes")
     elif float(t["life_leech_pct"]) > 0:
         r1_suf.append(f"Leech {min(7.9, float(t['life_leech_pct'])):g}% of Physical Attack Damage as Life")
     else:
@@ -1805,6 +2138,11 @@ def synthesize_gear_plan(
         r2_pre.append(f"+{ring_mana} to maximum Mana")
         if is_spell and element in ("Lightning", "Cold", "Fire", "Chaos"):
             r2_pre.append(f"{_clamp_int(28 * sc, 8, 30)}% increased {element} Damage")
+    elif off_profile == "elemental_hit":
+        rl_lo, rl_hi = _attack_flat_ele_range("Lightning", t)
+        rc_lo, rc_hi = _attack_flat_ele_range("Cold", t)
+        r2_pre.append(f"Adds {rl_lo} to {rl_hi} Lightning Damage to Attacks")
+        r2_pre.append(f"Adds {rc_lo} to {rc_hi} Cold Damage to Attacks")
     else:
         if element in ("Lightning", "Cold", "Fire"):
             r_elo, r_ehi = _attack_flat_ele_range(element, t)
@@ -1815,7 +2153,7 @@ def synthesize_gear_plan(
     r2_suf: list[str | tuple[str, ...]] = [
         f"+{int(t['res'])}% to Cold Resistance",
     ]
-    if is_spell or is_minion:
+    if is_spell or is_minion or off_profile == "elemental_hit":
         r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
     elif float(t["mana_leech_pct"]) > 0:
         r2_suf.append(f"Leech {min(cap_ring_mana_leech, float(t['mana_leech_pct'])):g}% of Physical Attack Damage as Mana")
@@ -1826,8 +2164,8 @@ def synthesize_gear_plan(
     else:
         r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
 
-    # Ring 2 Catalyst strictly matches actual mod tags on Ring 2 (Neural for mana casters/minions, Flesh for life)
-    r2_cat = ("Neural" if (is_spell or is_minion) else "Flesh") if cat_q > 0 else None
+    # Ring 2 Catalyst strictly matches actual mod tags on Ring 2
+    r2_cat = ("Neural" if (is_spell or is_minion) else ("Reaver" if off_profile == "elemental_hit" else "Flesh")) if cat_q > 0 else None
 
     items.append({
         "slot": "Ring 1",
@@ -1845,6 +2183,11 @@ def synthesize_gear_plan(
             r3_pre.append(f"{_clamp_int(28 * sc, 8, 30)}% increased {element} Damage")
         elif is_spell or is_minion:
             r3_pre.append(f"+{ring_mana} to maximum Mana")
+        elif off_profile == "elemental_hit":
+            rf_lo, rf_hi = _attack_flat_ele_range("Fire", t)
+            rl_lo, rl_hi = _attack_flat_ele_range("Lightning", t)
+            r3_pre.append(f"Adds {rf_lo} to {rf_hi} Fire Damage to Attacks")
+            r3_pre.append(f"Adds {rl_lo} to {rl_hi} Lightning Damage to Attacks")
         else:
             r3_pre.append(f"Adds {r_lo} to {r_hi} Physical Damage to Attacks")
         r3_suf: list[str | tuple[str, ...]] = [
@@ -1910,7 +2253,8 @@ def synthesize_gear_plan(
                 "Boots Rune #1": "Glacial Rune",
             }
 
-    jewel_raw = synthesize_rare_jewel(main_gem, def_profile, tier_name, off_profile)
+    jewel_pool = synthesize_rare_jewel_pool(main_gem, def_profile, tier_name, off_profile, count=4)
+    jewel_raw = jewel_pool[0] if jewel_pool else ""
 
     est_div = _estimate_structural_rare_cost(
         base_cost=float(t["cost_div"]),
@@ -1932,4 +2276,6 @@ def synthesize_gear_plan(
         jewel_raw=jewel_raw,
         anoint_notable=anoint_notable,
         character_runes=character_runes,
+        empty_offhand=eff_empty_offhand,
+        jewel_pool=jewel_pool,
     )

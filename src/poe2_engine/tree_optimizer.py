@@ -55,14 +55,19 @@ def _keywords_for_skill(
 ) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
     tags = set(gem.tags)
+    is_minion = "minion" in tags or offense_profile == "minion_spirit"
+    is_dot_only = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")
     kws: list[tuple[str, float]] = [
         ("maximum life", 3.5),
         ("all elemental resistances", 2.8),
         ("chaos resistance", 1.8),
         ("movement speed", 2.0),
-        ("critical hit chance", 2.4),
-        ("critical damage bonus", 2.4),
     ]
+    if not is_minion and not is_dot_only:
+        kws.extend([
+            ("critical hit chance", 2.4),
+            ("critical damage bonus", 2.4),
+        ])
 
     if defense_profile == "es_hybrid":
         kws.extend([
@@ -93,15 +98,28 @@ def _keywords_for_skill(
     if "spell" in tags and "attack" not in tags:
         kws.extend([("spell damage", 5.0), ("cast speed", 4.2), ("elemental damage", 3.5), ("maximum mana", 2.2)])
     if "attack" in tags:
-        kws.extend([("attack damage", 4.8), ("attack speed", 4.5), ("accuracy", 2.0), ("physical damage", 3.2)])
+        kws.extend([("attack damage", 4.8), ("attack speed", 4.5), ("accuracy", 2.0)])
+        if offense_profile != "elemental_hit":
+            kws.append(("physical damage", 3.2))
     if "projectile" in tags:
-        kws.extend([("projectile damage", 4.8), ("projectile speed", 1.8), ("additional projectile", 5.5)])
+        kws.extend([("projectile damage", 4.8), ("projectile speed", 2.2), ("additional projectile", 5.5)])
     if "melee" in tags:
         kws.extend([("melee damage", 4.8), ("area of effect", 2.2)])
     if "slam" in tags:
         kws.extend([("slam", 4.5), ("aftershock", 4.0), ("area damage", 3.8)])
-    if "minion" in tags:
-        kws.extend([("minions deal", 6.0), ("minion", 4.5), ("allies in your presence", 4.0)])
+    if is_minion:
+        kws.extend([
+            ("minions deal", 7.0),
+            ("minions have", 5.5),
+            ("minion", 5.0),
+            ("allies in your presence", 4.8),
+            ("maximum spirit", 8.5),
+            ("increased spirit", 8.0),
+            ("to spirit", 7.0),
+            ("reservation efficiency", 6.5),
+            ("infernal hound", 7.0),
+            ("hellhound", 7.0),
+        ])
         g_low = gem.name.lower()
         if "kelari" in g_low:
             kws.extend([("kelari", 18.0), ("deception", 14.0), ("judgment", 14.0), ("command", 8.0)])
@@ -140,8 +158,26 @@ def _keywords_for_skill(
         kws.extend([("chaos damage over time", 8.0), ("damage over time", 7.0), ("chaos damage", 6.0), ("spell damage", 4.8), ("wither", 4.5), ("skill effect duration", 3.5)])
     if offense_profile == "ignite":
         kws.extend([("ignite", 7.2), ("burning", 5.8), ("magnitude of ignite", 7.5), ("fire damage", 4.8), ("ailment", 3.8)])
+    if offense_profile == "elemental_hit":
+        kws.extend([
+            ("elemental damage with attacks", 7.2),
+            ("attack elemental damage", 7.0),
+            ("elemental damage", 6.2),
+            ("penetrates", 5.5),
+            ("lightning damage", 4.6),
+            ("cold damage", 4.6),
+            ("fire damage", 4.6),
+            ("attack speed", 5.0),
+            ("skill speed", 5.0),
+            ("ailment", 4.2),
+            ("shock", 3.4),
+            ("chill", 2.8),
+            ("ignite", 2.8),
+            ("critical hit chance", 3.8),
+            ("critical damage bonus", 3.8),
+        ])
     if offense_profile == "minion_spirit":
-        kws.extend([("minions deal", 7.5), ("minion", 5.5), ("allies in your presence", 5.2), ("spirit", 4.5)])
+        kws.extend([("minions deal", 7.5), ("minion", 5.5), ("allies in your presence", 5.2), ("spirit", 5.0)])
 
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment") or (
         "meta" in tags and "trigger" in tags
@@ -202,7 +238,51 @@ def _keywords_for_skill(
     return kws
 
 
-def score_node_relevance(node: dict[str, Any], keywords: list[tuple[str, float]]) -> float:
+def _excluded_node_phrases(
+    gem: GemInfo,
+    weapon_type: str,
+    offense_profile: str = "hit_crit",
+) -> tuple[str, ...]:
+    """Return stat phrases for weapon/archetype-exclusive notables that cannot affect this build."""
+    tags = set(gem.tags)
+    wt = weapon_type.lower()
+    excl: list[str] = ["while dual wielding", "dual wielding"]
+    if "minion" not in tags and offense_profile != "minion_spirit":
+        excl.extend(["minions deal", "minions have", "minion maximum life", "companion"])
+    if "totem" not in tags:
+        excl.extend(["totem", "ballista"])
+    if "attack" in tags and "spell" not in tags:
+        excl.extend(["for spells", "spell skills"])
+    if "bow" not in wt or "crossbow" in wt:
+        excl.extend(["with bows", "bow skills", "equipped quiver"])
+    if "crossbow" not in wt:
+        excl.append("with crossbows")
+    if "quarterstaff" not in wt and wt != "unarmed":
+        excl.append("with quarterstaves")
+    if "dagger" not in wt:
+        excl.append("with daggers")
+    if "claw" not in wt:
+        excl.append("with claws")
+    if "spear" not in wt:
+        excl.append("with spears")
+    if "mace" not in wt:
+        excl.append("with maces")
+    if "axe" not in wt:
+        excl.append("with axes")
+    if "sword" not in wt:
+        excl.append("with swords")
+    if "crossbow" in wt or "bow" in wt:
+        excl.append("parried")
+    if "projectile" in tags and "melee" not in tags:
+        excl.append("melee attack speed")
+    return tuple(excl)
+
+
+def score_node_relevance(
+    node: dict[str, Any],
+    keywords: list[tuple[str, float]],
+    exclude_phrases: tuple[str, ...] = (),
+) -> float:
     """Fast heuristic score for a passive tree node based on its stat lines."""
     if node.get("isClassStart") or node.get("isAscendancyStart"):
         return 0.0
@@ -211,6 +291,8 @@ def score_node_relevance(node: dict[str, Any], keywords: list[tuple[str, float]]
         return 0.5
     text = " ".join(node.get("stats", [])).lower()
     if not text:
+        return 0.0
+    if exclude_phrases and any(ph in text for ph in exclude_phrases):
         return 0.0
     val = 0.0
     for kw, weight in keywords:
@@ -361,8 +443,16 @@ def optimize_ascendancy_nodes_live(
     init_asc: list[int],
     eval_fn: Any,
     required_node_id: int | None = None,
+    main_gem: GemInfo | None = None,
+    keywords: list[tuple[str, float]] | None = None,
+    offense_profile: str = "",
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
-    """Live PoB2-evaluated greedy ascendancy branch selection (solves 0-keyword notables across all 23 ascendancies!)."""
+    """Live PoB2-evaluated greedy ascendancy branch selection.
+
+    Always spends ALL reachable ascendancy points (up to `max_points`), properly values Spirit-scaling
+    minion notables (e.g. Infernalist `Beidat's Will`, `Loyal Hellhound`), and avoids zero-value or
+    archetype-mismatched notables when stronger branches exist.
+    """
     best_asc = list(init_asc)
     best_ev, best_sc, best_obj = eval_fn(main_nodes, best_asc, attr_choices)
     if max_points <= 0 or not asc.start_node_id or asc.name not in game_data.ascendancy_graphs:
@@ -376,6 +466,82 @@ def optimize_ascendancy_nodes_live(
     targets = _asc_candidate_targets(game_data, asc)
     if not targets:
         return best_asc, best_ev, best_sc, best_obj
+
+    main_tags = set(main_gem.tags) if main_gem is not None else set()
+    is_minion = ("minion" in main_tags) or (offense_profile == "minion_spirit")
+    is_spirit_minion = is_minion and main_gem is not None and main_gem.spirit_cost > 0
+    is_spell = ("spell" in main_tags) and ("attack" not in main_tags)
+    kw_list = list(keywords or ())
+
+    def _asc_branch_bonus(
+        new_nodes: list[int],
+        cur_ev: EvaluationResult,
+        ev_t: EvaluationResult,
+    ) -> float:
+        """Physics-exact & archetype bonus for unmodeled/deferred ascendancy effects (e.g. Minion Spirit)."""
+        bonus = 0.0
+        # 1. Spirit-costing Minions: main_count is fixed during tree_fast eval, so +Spirit doesn't yet
+        #    spawn extra minions! Credit +Spirit proportionally to the extra army DPS it unlocks.
+        if is_spirit_minion and cur_ev.ok and ev_t.ok:
+            delta_spirit = ev_t.stats.spirit - cur_ev.stats.spirit
+            if delta_spirit > 5.0:
+                base_sp = max(100.0, cur_ev.stats.spirit)
+                # +25% Spirit -> ~+25% MORE minions -> strong real DPS multiplier
+                bonus += 42.0 * math.log10(1.0 + delta_spirit / base_sp)
+            elif delta_spirit < -5.0:
+                base_sp = max(100.0, cur_ev.stats.spirit)
+                bonus -= 35.0 * math.log10(1.0 + abs(delta_spirit) / base_sp)
+
+        # 2. Check node texts for minion-specific value vs zero-value archetype mismatches
+        zero_live_impact = (
+            cur_ev.ok
+            and ev_t.ok
+            and abs(ev_t.stats.effective_dps - cur_ev.stats.effective_dps) < 1.0
+            and abs(ev_t.stats.total_ehp - cur_ev.stats.total_ehp) < 1.0
+            and abs(ev_t.stats.phys_max_hit - cur_ev.stats.phys_max_hit) < 1.0
+            and abs(ev_t.stats.spirit - cur_ev.stats.spirit) < 1.0
+        )
+        kw_score = 0.0
+        for nid in new_nodes:
+            meta = _asc_node_meta_for(game_data, nid, asc.name)
+            nlow = str(meta.get("name", "")).lower()
+            txt = " ".join(meta.get("stats", [])).lower()
+            if kw_list:
+                kw_score += score_node_relevance(meta, kw_list)
+            if is_minion:
+                if "infernal hound" in txt or "hellhound" in nlow:
+                    # 20% damage redirect + Ignite/Detonator enabler for Command minions
+                    bonus += 3.2
+                if "beidat's will" in nlow or ("maximum spirit" in txt and "maximum life" in txt):
+                    bonus += 2.5
+                if "minion" in txt or "allies in your presence" in txt:
+                    if zero_live_impact:
+                        bonus += 1.2
+                # Penalize strictly non-minion player-only notables on minion builds
+                if zero_live_impact and any(
+                    bad in txt or bad in nlow
+                    for bad in (
+                        "grinning immolation",
+                        "50% more critical damage bonus",
+                        "cascadable spells",
+                        "repeatable spells",
+                        "elemental archon",
+                        "demon form",
+                        "pyromantic pact",
+                        "temporal rift",
+                    )
+                ):
+                    bonus -= 2.5
+            elif not is_spell and zero_live_impact:
+                if any(bad in txt for bad in ("cascadable spells", "repeatable spells", "for spells", "cast a spell")):
+                    bonus -= 1.5
+
+        if zero_live_impact:
+            # Prefer nodes with genuine keyword/utility synergy over truly dead 0%-impact notables
+            bonus += 0.12 * min(12.0, kw_score) - (0.35 if kw_score <= 0.1 else 0.0)
+        else:
+            bonus += 0.02 * min(10.0, kw_score)
+        return bonus
 
     allocated: set[int] = {root}
     chosen: list[int] = []
@@ -421,15 +587,34 @@ def optimize_ascendancy_nodes_live(
             add_cost = _asc_point_cost(game_data, new_nodes)
             if add_cost <= 0 or cur_pts + add_cost > max_points:
                 continue
+            if any(
+                game_data.nodes.get(x, {}).get("isMultipleChoiceOption")
+                and any(nb in used_mc_parents for nb in g.neighbors(x))
+                for x in new_nodes
+            ):
+                continue
             key = frozenset(new_nodes)
             if key not in seen_branch_sets:
                 seen_branch_sets.add(key)
                 cand_branches.append((add_cost, new_nodes))
 
+        # Also include 1-point small ascendancy nodes if only 1 point remains and no notable fits
+        if not cand_branches and cur_pts < max_points:
+            for nid in g.nodes:
+                if nid in allocated or nid == root:
+                    continue
+                meta = _asc_node_meta_for(game_data, nid, asc.name)
+                if meta.get("isMultipleChoice"):
+                    continue
+                if any(nb in allocated for nb in g.neighbors(nid)):
+                    add_cost = _asc_point_cost(game_data, [nid])
+                    if 0 < add_cost <= (max_points - cur_pts):
+                        cand_branches.append((add_cost, [nid]))
+
         if not cand_branches:
             break
         short_b = [b for b in cand_branches if b[0] <= 2]
-        eval_pool = (short_b if short_b else cand_branches)[:12]
+        eval_pool = (short_b if short_b else cand_branches)[:20]
 
         cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, chosen, attr_choices)
         best_round_branch: list[int] | None = None
@@ -438,7 +623,8 @@ def optimize_ascendancy_nodes_live(
         for add_cost, new_nodes in eval_pool:
             trial = chosen + new_nodes
             ev_t, sc_t, obj_t = eval_fn(main_nodes, trial, attr_choices)
-            gain_per_pt = (obj_t - cur_obj) / max(1, add_cost)
+            adj_gain = (obj_t - cur_obj) + _asc_branch_bonus(new_nodes, cur_ev, ev_t)
+            gain_per_pt = adj_gain / max(1, add_cost)
             if gain_per_pt > best_round_gain_per_pt:
                 best_round_gain_per_pt = gain_per_pt
                 best_round_branch = new_nodes
@@ -447,16 +633,96 @@ def optimize_ascendancy_nodes_live(
         if best_round_branch is None:
             break
         _add(best_round_branch)
-        if best_round_res is not None and best_round_res[2] > best_obj:
-            best_asc = list(chosen)
-            best_ev, best_sc, best_obj = best_round_res
 
+    # Always prefer the full-point greedy allocation (spending all reachable ascendancy points)
+    # over a partially spent tree, and compare against init_asc (also full-point) using live + spirit bonus!
     if chosen and _asc_point_cost(game_data, chosen) > 0:
         ev_f, sc_f, obj_f = eval_fn(main_nodes, chosen, attr_choices)
-        if obj_f > best_obj:
+        init_pts = _asc_point_cost(game_data, best_asc)
+        chosen_pts = _asc_point_cost(game_data, chosen)
+        # Apply Spirit-minion parity when comparing full-point chosen vs init_asc
+        bonus_diff = 0.0
+        if is_spirit_minion and best_ev.ok and ev_f.ok:
+            sp_diff = ev_f.stats.spirit - best_ev.stats.spirit
+            if abs(sp_diff) > 5.0:
+                base_sp = max(100.0, min(ev_f.stats.spirit, best_ev.stats.spirit))
+                sign = 1.0 if sp_diff > 0 else -1.0
+                bonus_diff = sign * 42.0 * math.log10(1.0 + abs(sp_diff) / base_sp)
+        # Prefer full ascendancy allocation unless it catastrophically breaks the build (e.g. > 5 pts worse)
+        if (
+            (chosen_pts > init_pts and (obj_f + bonus_diff) >= best_obj - 5.0)
+            or (chosen_pts >= init_pts and (obj_f + bonus_diff) >= best_obj - 0.05)
+            or (obj_f + bonus_diff) > best_obj
+        ):
             best_asc, best_ev, best_sc, best_obj = list(chosen), ev_f, sc_f, obj_f
 
+    # Final safety guarantee: if best_asc STILL has unspent reachable points (e.g. init_asc was short),
+    # extend it with connected non-destructive ascendancy nodes until max_points is reached!
+    if _asc_point_cost(game_data, best_asc) < max_points:
+        ext_alloc = {root} | set(best_asc)
+        ext_list = list(best_asc)
+        ext_mc: set[int] = set()
+        for nid in ext_list:
+            if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
+                for nb in g.neighbors(nid):
+                    if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
+                        ext_mc.add(nb)
+        while _asc_point_cost(game_data, ext_list) < max_points:
+            rem = max_points - _asc_point_cost(game_data, ext_list)
+            cands: list[tuple[float, list[int]]] = []
+            for tid in targets:
+                if tid in ext_alloc:
+                    continue
+                if game_data.nodes.get(tid, {}).get("isMultipleChoiceOption") and any(nb in ext_mc for nb in g.neighbors(tid)):
+                    continue
+                paths = [nx.shortest_path(g, src, tid) for src in ext_alloc if nx.has_path(g, src, tid)]
+                if not paths:
+                    continue
+                new_n = [x for x in min(paths, key=len) if x not in ext_alloc]
+                c = _asc_point_cost(game_data, new_n)
+                if 0 < c <= rem:
+                    ev_t, _, obj_t = eval_fn(main_nodes, ext_list + new_n, attr_choices)
+                    if ev_t.ok:
+                        cands.append((obj_t + _asc_branch_bonus(new_n, best_ev, ev_t), new_n))
+            if not cands:
+                # Try any 1-pt connected small node
+                for nid in g.nodes:
+                    if nid in ext_alloc or nid == root:
+                        continue
+                    meta = _asc_node_meta_for(game_data, nid, asc.name)
+                    if meta.get("isMultipleChoice") or meta.get("isMultipleChoiceOption"):
+                        continue
+                    if any(nb in ext_alloc for nb in g.neighbors(nid)):
+                        if _asc_point_cost(game_data, [nid]) <= rem:
+                            ev_t, _, obj_t = eval_fn(main_nodes, ext_list + [nid], attr_choices)
+                            if ev_t.ok:
+                                cands.append((obj_t, [nid]))
+            if not cands:
+                break
+            cands.sort(key=lambda x: x[0], reverse=True)
+            _, pick_nodes = cands[0]
+            for nid in pick_nodes:
+                if nid not in ext_alloc:
+                    ext_alloc.add(nid)
+                    ext_list.append(nid)
+                    if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
+                        for nb in g.neighbors(nid):
+                            if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
+                                ext_mc.add(nb)
+        if _asc_point_cost(game_data, ext_list) > _asc_point_cost(game_data, best_asc):
+            ev_e, sc_e, obj_e = eval_fn(main_nodes, ext_list, attr_choices)
+            if ev_e.ok and obj_e >= best_obj - 5.0:
+                best_asc, best_ev, best_sc, best_obj = ext_list, ev_e, sc_e, obj_e
+
     return best_asc, best_ev, best_sc, best_obj
+
+
+def _primary_attr_idx(gem: GemInfo) -> int:
+    if gem.req_int >= max(gem.req_str, gem.req_dex) and gem.req_int > 0:
+        return 3
+    if gem.req_str >= max(gem.req_dex, gem.req_int) and gem.req_str > 0:
+        return 1
+    return 2
 
 
 def auto_attribute_choices(
@@ -469,38 +735,380 @@ def auto_attribute_choices(
     have_str: float = 0.0,
     have_dex: float = 0.0,
     have_int: float = 0.0,
+    existing_choices: dict[str, int] | None = None,
 ) -> dict[str, int]:
-    """Assign switchable PoE2 +5 Attribute nodes (1=Str, 2=Dex, 3=Int) to cover requirements."""
+    """Assign switchable PoE2 +5 Attribute nodes (1=Str, 2=Dex, 3=Int) to cover requirements.
+
+    When `existing_choices` is provided alongside live PoB2 `have_*` values, subtracts the existing
+    travel nodes' +5 contributions first so deficits are computed accurately without double-counting!
+    """
     attr_nodes = [nid for nid in main_nodes if game_data.nodes.get(nid, {}).get("isAttribute")]
     if not attr_nodes:
         return {}
 
-    # Primary attribute preference from gem
-    if gem.req_int >= max(gem.req_str, gem.req_dex) and gem.req_int > 0:
-        default_idx = 3
-    elif gem.req_str >= max(gem.req_dex, gem.req_int) and gem.req_str > 0:
-        default_idx = 1
-    else:
-        default_idx = 2
+    default_idx = _primary_attr_idx(gem)
+
+    # Subtract existing travel-node contributions when estimating baseline attributes before reassignment
+    base_str, base_dex, base_int = have_str, have_dex, have_int
+    if existing_choices and (have_str > 0.0 or have_dex > 0.0 or have_int > 0.0):
+        c1 = sum(1 for v in existing_choices.values() if int(v) == 1)
+        c2 = sum(1 for v in existing_choices.values() if int(v) == 2)
+        c3 = sum(1 for v in existing_choices.values() if int(v) == 3)
+        base_str = max(0.0, have_str - 5.0 * c1)
+        base_dex = max(0.0, have_dex - 5.0 * c2)
+        base_int = max(0.0, have_int - 5.0 * c3)
 
     deficits = {
-        1: max(0.0, req_str - have_str),
-        2: max(0.0, req_dex - have_dex),
-        3: max(0.0, req_int - have_int),
+        1: max(0.0, req_str - base_str),
+        2: max(0.0, req_dex - base_dex),
+        3: max(0.0, req_int - base_int),
     }
+
+    # Priority order: main gem's required attributes first (clears main skill & primary gear),
+    # then smallest fillable deficit first so tighter requirements are 100% cleared!
+    gem_req_attrs: set[int] = set()
+    if gem.req_str > 0:
+        gem_req_attrs.add(1)
+    if gem.req_dex > 0:
+        gem_req_attrs.add(2)
+    if gem.req_int > 0:
+        gem_req_attrs.add(3)
+
+    ordered_attrs = sorted(
+        (1, 2, 3),
+        key=lambda idx: (0 if idx in gem_req_attrs else 1, deficits[idx] if deficits[idx] > 0 else 1e9, idx),
+    )
 
     choices: dict[str, int] = {}
     for nid in attr_nodes:
-        # Allocate to largest deficit first, otherwise primary stat
         pick = default_idx
-        max_def = 0.0
-        for idx in (1, 2, 3):
-            if deficits[idx] > max_def:
-                max_def = deficits[idx]
+        for idx in ordered_attrs:
+            if deficits[idx] > 0.0:
                 pick = idx
+                break
         choices[str(nid)] = pick
         deficits[pick] = max(0.0, deficits[pick] - 5.0)
     return choices
+
+
+def repair_attribute_choices(
+    worker: PoBWorker,
+    game_data: GameData,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    main_gem: GemInfo,
+    main_nodes: list[int],
+    ascendancy_nodes: list[int],
+    current_choices: dict[str, int] | None = None,
+    eval_result: EvaluationResult | None = None,
+    weapon_sets: dict[str, int] | None = None,
+    active_weapon_set: int = 1,
+    max_passes: int = 4,
+) -> tuple[dict[str, int], EvaluationResult]:
+    """Deterministically reassign switchable +5 Attribute travel nodes using live PoB2 STR/DEX/INT shortfalls.
+
+    Guarantees that any reachable STR/DEX/INT deficit across equipped gear + active/support gems is
+    repaired by shifting surplus travel nodes (preserving already-met requirements whenever possible),
+    verified directly in Headless PoB2.
+    """
+    ws_map = weapon_sets or {}
+    all_nodes = list(dict.fromkeys([*main_nodes, *ascendancy_nodes]))
+    # Only nodes active on the active weapon set contribute to current attributes
+    active_attr_nodes = [
+        nid
+        for nid in main_nodes
+        if game_data.nodes.get(nid, {}).get("isAttribute")
+        and ws_map.get(str(nid), active_weapon_set) == active_weapon_set
+    ]
+    default_idx = _primary_attr_idx(main_gem)
+    cur: dict[str, int] = dict(current_choices or {})
+    for nid in main_nodes:
+        if game_data.nodes.get(nid, {}).get("isAttribute"):
+            val = int(cur.get(str(nid), default_idx))
+            cur[str(nid)] = val if val in (1, 2, 3) else default_idx
+
+    def _eval(choices_map: dict[str, int]) -> EvaluationResult:
+        if ws_map:
+            return worker.evaluate_tree_fast(
+                cls.id, asc.id, all_nodes, choices_map,
+                weapon_sets=ws_map, active_weapon_set=active_weapon_set,
+            )
+        return worker.evaluate_tree_fast(cls.id, asc.id, all_nodes, choices_map)
+
+    ev = eval_result if (eval_result is not None and eval_result.ok) else _eval(cur)
+    if not ev.ok or not active_attr_nodes:
+        return cur, ev
+
+    gem_req_attrs: set[int] = set()
+    if main_gem.req_str > 0:
+        gem_req_attrs.add(1)
+    if main_gem.req_dex > 0:
+        gem_req_attrs.add(2)
+    if main_gem.req_int > 0:
+        gem_req_attrs.add(3)
+
+    best_cur = dict(cur)
+    best_ev = ev
+
+    def _total_shortfall(e_res: EvaluationResult) -> float:
+        s = e_res.stats
+        return (
+            max(0.0, s.req_str - s.str_val)
+            + max(0.0, s.req_dex - s.dex_val)
+            + max(0.0, s.req_int - s.int_val)
+        )
+
+    best_short = _total_shortfall(best_ev)
+    if best_short <= 0.0:
+        return best_cur, best_ev
+
+    for _ in range(max_passes):
+        st = best_ev.stats
+        shortfalls = {
+            1: max(0.0, st.req_str - st.str_val),
+            2: max(0.0, st.req_dex - st.dex_val),
+            3: max(0.0, st.req_int - st.int_val),
+        }
+        if sum(shortfalls.values()) <= 0.0:
+            break
+        surpluses = {
+            1: max(0.0, st.str_val - st.req_str),
+            2: max(0.0, st.dex_val - st.req_dex),
+            3: max(0.0, st.int_val - st.req_int),
+        }
+        nodes_by_attr: dict[int, list[int]] = {1: [], 2: [], 3: []}
+        for nid in active_attr_nodes:
+            a_idx = int(best_cur.get(str(nid), default_idx))
+            if a_idx not in (1, 2, 3):
+                a_idx = default_idx
+            nodes_by_attr[a_idx].append(nid)
+
+        trial = dict(best_cur)
+        moved = 0
+        # Prioritize main_gem's required attributes first, then smallest fillable shortfall first
+        target_order = sorted(
+            [a for a in (1, 2, 3) if shortfalls[a] > 0.0],
+            key=lambda a: (0 if a in gem_req_attrs else 1, shortfalls[a], a),
+        )
+        for dst in target_order:
+            while shortfalls[dst] > 0.0:
+                # Pick donor attribute with largest safe surplus (>= 5.0 so we never break a met attribute!)
+                donors = [
+                    src
+                    for src in (1, 2, 3)
+                    if src != dst and nodes_by_attr[src] and surpluses[src] >= 5.0
+                ]
+                if not donors:
+                    break
+                donors.sort(key=lambda s: surpluses[s], reverse=True)
+                src = donors[0]
+                nid = nodes_by_attr[src].pop()
+                nodes_by_attr[dst].append(nid)
+                trial[str(nid)] = dst
+                surpluses[src] = max(0.0, surpluses[src] - 5.0)
+                shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
+                moved += 1
+
+        # If main_gem's OWN required attribute is still short and a non-main-gem attribute has surplus > 0
+        # (even < 5) or non-zero nodes, allow stealing 1 extra node when it strictly reduces total shortfall
+        if moved == 0:
+            for dst in target_order:
+                if dst not in gem_req_attrs or shortfalls[dst] <= 0.0:
+                    continue
+                donors = [
+                    src
+                    for src in (1, 2, 3)
+                    if src != dst and src not in gem_req_attrs and nodes_by_attr[src]
+                ]
+                if not donors:
+                    continue
+                donors.sort(key=lambda s: surpluses[s], reverse=True)
+                src = donors[0]
+                nid = nodes_by_attr[src].pop()
+                nodes_by_attr[dst].append(nid)
+                trial[str(nid)] = dst
+                shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
+                moved += 1
+                break
+
+        if moved == 0 or trial == best_cur:
+            break
+
+        ev_next = _eval(trial)
+        if not ev_next.ok:
+            break
+        next_short = _total_shortfall(ev_next)
+        if next_short < best_short - 0.1 or (next_short <= best_short and next_short == 0.0):
+            best_cur = trial
+            best_ev = ev_next
+            best_short = next_short
+            if best_short <= 0.0:
+                break
+        else:
+            break
+
+    return best_cur, best_ev
+
+
+def prune_and_replace_dead_leaves(
+    game_data: GameData,
+    g: nx.Graph,
+    root: int,
+    main_gem: GemInfo,
+    max_passives: int,
+    keywords: list[tuple[str, float]],
+    exclude_phrases: tuple[str, ...],
+    candidate_pool: list[int],
+    best_main: list[int],
+    best_attr: dict[str, int],
+    best_eval: EvaluationResult,
+    best_score: BuildScore,
+    best_obj: float,
+    asc_nodes: list[int],
+    eval_fn: Any,
+    protected: set[int] | None = None,
+) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
+    """Prune verified 0%-DPS / 0%-EHP dead leaf nodes and reinvest freed points into live-verified upgrades."""
+    if not best_eval.ok or not best_main:
+        return best_main, best_attr, best_eval, best_score, best_obj
+
+    prot = set(protected or ())
+    cur_set: set[int] = {root} | set(best_main)
+    cur_attr = dict(best_attr)
+    cur_ev, cur_sc, cur_obj = best_eval, best_score, best_obj
+    dropped_dead: set[int] = set()
+
+    def _shortfall(ev_r: EvaluationResult) -> float:
+        s = ev_r.stats
+        return max(0.0, s.req_str - s.str_val) + max(0.0, s.req_dex - s.dex_val) + max(0.0, s.req_int - s.int_val)
+
+    # Sweep up to 2 passes to prune dead leaves (and any dead travel stub they expose)
+    for _sweep in range(2):
+        leaves = [
+            n
+            for n in cur_set
+            if n != root
+            and n not in prot
+            and not game_data.nodes.get(n, {}).get("isKeystone")
+            and sum(1 for nb in g.neighbors(n) if nb in cur_set) <= 1
+        ]
+        if not leaves:
+            break
+        # Test lowest heuristic-relevance leaves first (notables with wrong weapon/tag rise to top)
+        leaves.sort(key=lambda n: score_node_relevance(game_data.nodes.get(n, {}), keywords, exclude_phrases))
+        removed_any = False
+        base_short = _shortfall(cur_ev)
+        base_st = cur_ev.stats
+
+        for nid in leaves[:14]:
+            if nid not in cur_set:
+                continue
+            # Ensure still a leaf after earlier removals in this sweep
+            if sum(1 for nb in g.neighbors(nid) if nb in cur_set) > 1:
+                continue
+            trial_main = [n for n in cur_set if n != root and n != nid]
+            ev_t, sc_t, obj_t = eval_fn(trial_main, asc_nodes, cur_attr)
+            if not ev_t.ok:
+                continue
+            st_t = ev_t.stats
+            dps_drop = (base_st.effective_dps - st_t.effective_dps) / max(1.0, base_st.effective_dps)
+            ehp_drop = (base_st.total_ehp - st_t.total_ehp) / max(1.0, base_st.total_ehp)
+            pmh_drop = (base_st.phys_max_hit - st_t.phys_max_hit) / max(1.0, base_st.phys_max_hit)
+            emh_drop = (base_st.min_ele_max_hit - st_t.min_ele_max_hit) / max(1.0, base_st.min_ele_max_hit)
+            sp_drop = base_st.spirit - st_t.spirit
+            short_inc = _shortfall(ev_t) - base_short
+            is_dead = (
+                dps_drop <= 0.001
+                and ehp_drop <= 0.001
+                and pmh_drop <= 0.001
+                and emh_drop <= 0.001
+                and sp_drop <= 0.5
+                and short_inc <= 0.5
+                and st_t.life >= base_st.life - 1.0
+                and st_t.energy_shield >= base_st.energy_shield - 1.0
+                and st_t.mana_regen >= base_st.mana_regen * 0.99
+                and st_t.move_speed_mod >= base_st.move_speed_mod - 0.005
+                and obj_t >= cur_obj - 0.05
+            )
+            if is_dead:
+                cur_set.remove(nid)
+                dropped_dead.add(nid)
+                cur_ev, cur_sc, cur_obj = ev_t, sc_t, obj_t
+                base_st = st_t
+                base_short = _shortfall(cur_ev)
+                removed_any = True
+        if not removed_any:
+            break
+
+    # Reinvest all freed / unspent passive points (up to max_passives) into live-verified connected upgrades
+    default_idx = _primary_attr_idx(main_gem)
+    reinvest_guard = 0
+    while len(cur_set) - 1 < max_passives and reinvest_guard < 8:
+        reinvest_guard += 1
+        rem = max_passives - (len(cur_set) - 1)
+        # 1. Gather 1-hop adjacent neighbors & 2-hop reachable high-relevance notables/jewel sockets
+        adj_cands: list[tuple[float, list[int]]] = []
+        seen_sets: set[frozenset[int]] = set()
+        for u in cur_set:
+            for v in g.neighbors(u):
+                if v in cur_set or v in dropped_dead:
+                    continue
+                meta = game_data.nodes.get(v, {})
+                if meta.get("isKeystone") or meta.get("isClassStart") or meta.get("ascendancyName"):
+                    continue
+                sc_v = score_node_relevance(meta, keywords, exclude_phrases)
+                key = frozenset((v,))
+                if key not in seen_sets:
+                    seen_sets.add(key)
+                    adj_cands.append((sc_v, [v]))
+                # Also look 2-3 hops ahead for high-value notables/jewel sockets if budget allows
+                if rem >= 2:
+                    for w in g.neighbors(v):
+                        if w in cur_set or w in dropped_dead or w == u:
+                            continue
+                        wmeta = game_data.nodes.get(w, {})
+                        if (wmeta.get("isNotable") or wmeta.get("isJewelSocket")) and not wmeta.get("ascendancyName"):
+                            sc_w = score_node_relevance(wmeta, keywords, exclude_phrases)
+                            if sc_w > 1.0:
+                                k2 = frozenset((v, w))
+                                if k2 not in seen_sets:
+                                    seen_sets.add(k2)
+                                    adj_cands.append(((sc_v + sc_w) / 2.0, [v, w]))
+
+        if not adj_cands:
+            break
+        adj_cands.sort(key=lambda x: x[0], reverse=True)
+        best_add: list[int] | None = None
+        best_add_gain = -1e9
+        best_add_res: tuple[EvaluationResult, BuildScore, float, dict[str, int]] | None = None
+
+        for _h, add_nodes in adj_cands[:8]:
+            if len(add_nodes) > rem:
+                continue
+            trial_main = [n for n in cur_set if n != root] + add_nodes
+            trial_attr = dict(cur_attr)
+            for nid in add_nodes:
+                if game_data.nodes.get(nid, {}).get("isAttribute"):
+                    trial_attr.setdefault(str(nid), default_idx)
+            ev_t, sc_t, obj_t = eval_fn(trial_main, asc_nodes, trial_attr)
+            if not ev_t.ok:
+                continue
+            gain_per_pt = (obj_t - cur_obj) / max(1, len(add_nodes))
+            if gain_per_pt > best_add_gain:
+                best_add_gain = gain_per_pt
+                best_add = add_nodes
+                best_add_res = (ev_t, sc_t, obj_t, trial_attr)
+
+        if best_add is None or best_add_res is None or best_add_gain <= 0.001:
+            break
+        for nid in best_add:
+            cur_set.add(nid)
+        cur_ev, cur_sc, cur_obj, cur_attr = best_add_res
+
+    final_main = [n for n in cur_set if n != root][:max_passives]
+    if cur_ev.ok and cur_obj >= best_obj - 0.05:
+        return final_main, cur_attr, cur_ev, cur_sc, cur_obj
+    return best_main, best_attr, best_eval, best_score, best_obj
 
 
 def build_initial_connected_tree(
@@ -756,6 +1364,7 @@ def optimize_passive_tree(
     offense_profile: str = "hit_crit",
     playstyle: str = "balanced",
     extra_keywords: list[tuple[str, float]] | None = None,
+    empty_offhand: bool = False,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -764,6 +1373,7 @@ def optimize_passive_tree(
     """
     rng = random.Random(rng_seed)
     keywords = _keywords_for_skill(main_gem, weapon_type, defense_profile, offense_profile=offense_profile)
+    exclude_phrases = _excluded_node_phrases(main_gem, weapon_type, offense_profile=offense_profile)
     if extra_keywords:
         keywords = keywords + list(extra_keywords)
     if playstyle == "softcore":
@@ -811,24 +1421,23 @@ def optimize_passive_tree(
     best_attr = dict(attr_choices)
     best_eval, best_score, best_obj = _eval_nodes(best_main, asc_nodes, best_attr)
 
-    # Auto-fix attribute node choices once we see exact PoB2 ReqStr/ReqDex/ReqInt
+    # Deterministic attribute repair once we see exact PoB2 ReqStr/ReqDex/ReqInt
     if best_eval.ok:
-        st = best_eval.stats
-        fixed_attr = auto_attribute_choices(
-            game_data,
-            best_main,
-            main_gem,
-            req_str=st.req_str,
-            req_dex=st.req_dex,
-            req_int=st.req_int,
-            have_str=st.str_val,
-            have_dex=st.dex_val,
-            have_int=st.int_val,
+        repaired_attr, ev_rep = repair_attribute_choices(
+            worker, game_data, cls, asc, main_gem, best_main, asc_nodes,
+            current_choices=best_attr, eval_result=best_eval,
         )
-        if fixed_attr != best_attr:
-            ev2, sc2, obj2 = _eval_nodes(best_main, asc_nodes, fixed_attr)
-            if obj2 >= best_obj:
-                best_attr, best_eval, best_score, best_obj = fixed_attr, ev2, sc2, obj2
+        if repaired_attr != best_attr and ev_rep.ok:
+            sc_rep = score_evaluation(
+                ev_rep, tier, main_gem, estimated_divines,
+                campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+                playstyle=playstyle,
+            )
+            obj_rep = sc_rep.overall
+            if seed_nodes and respec_penalty_per_node > 0:
+                obj_rep -= len(set(seed_nodes) - set(best_main)) * respec_penalty_per_node
+            if obj_rep >= best_obj - 0.5:
+                best_attr, best_eval, best_score, best_obj = repaired_attr, ev_rep, sc_rep, obj_rep
 
     if iterations <= 0 or max_passives <= 4:
         return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
@@ -844,6 +1453,9 @@ def optimize_passive_tree(
             init_asc=asc_nodes,
             eval_fn=_eval_nodes,
             required_node_id=req_asc_nid,
+            main_gem=main_gem,
+            keywords=keywords,
+            offense_profile=offense_profile,
         )
 
     # Build a rich cross-tree candidate notable/jewel pool (up to 48 hops for deep SA!)
@@ -856,7 +1468,7 @@ def optimize_passive_tree(
             continue
         meta = game_data.nodes[nid]
         if meta.get("isNotable") or meta.get("isJewelSocket"):
-            v = score_node_relevance(meta, keywords)
+            v = score_node_relevance(meta, keywords, exclude_phrases)
             if v > 0.2:
                 dist_decay = 0.09 if deep_mode else 0.14
                 pool_scored.append((v / (1.0 + dist_decay * d), nid))
@@ -895,6 +1507,7 @@ def optimize_passive_tree(
             have_str=st.str_val,
             have_dex=st.dex_val,
             have_int=st.int_val,
+            existing_choices=best_attr,
         )
         ev, sc, obj = _eval_nodes(cand_main, asc_nodes, cand_attr)
 
@@ -909,7 +1522,7 @@ def optimize_passive_tree(
                 best_score = sc
                 best_obj = obj
 
-    # PoB2-verified Keystone Exploration (CI, MoM, Glancing Blows, Iron Reflexes, Zealot's Oath, Wildsurge, etc.)
+    # PoB2-verified Keystone Exploration (CI, MoM, Glancing Blows, Iron Reflexes, Dance with Death, etc.)
     if not campaign_mode and best_eval.ok and max_passives >= 40:
         best_main, best_attr, best_eval, best_score, best_obj = _explore_beneficial_keystones(
             game_data=game_data,
@@ -928,9 +1541,58 @@ def optimize_passive_tree(
             eval_fn=_eval_nodes,
             max_hops=10 if deep_mode else 7,
             offense_profile=offense_profile,
+            weapon_type=weapon_type,
+            empty_offhand=empty_offhand,
         )
 
+    # PoB2-verified Dead Leaf Pruning & Reinvestment (eliminates 0%-DPS/0%-EHP dead leaf notables!)
+    if not campaign_mode and best_eval.ok and len(best_main) >= 12:
+        best_main, best_attr, best_eval, best_score, best_obj = prune_and_replace_dead_leaves(
+            game_data=game_data,
+            g=g,
+            root=root,
+            main_gem=main_gem,
+            max_passives=max_passives,
+            keywords=keywords,
+            exclude_phrases=exclude_phrases,
+            candidate_pool=candidate_pool,
+            best_main=best_main,
+            best_attr=best_attr,
+            best_eval=best_eval,
+            best_score=best_score,
+            best_obj=best_obj,
+            asc_nodes=asc_nodes,
+            eval_fn=_eval_nodes,
+            protected=protected_nodes,
+        )
+
+    # Final deterministic attribute repair so all travel nodes satisfy exact STR/DEX/INT requirements
+    if best_eval.ok:
+        rep_attr, rep_ev = repair_attribute_choices(
+            worker, game_data, cls, asc, main_gem, best_main, asc_nodes,
+            current_choices=best_attr, eval_result=best_eval,
+        )
+        if rep_attr != best_attr and rep_ev.ok:
+            rep_sc = score_evaluation(
+                rep_ev, tier, main_gem, estimated_divines,
+                campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+                playstyle=playstyle,
+            )
+            best_attr, best_eval, best_score = rep_attr, rep_ev, rep_sc
+
     return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
+
+
+_DANCE_WITH_DEATH_WEAPONS = {
+    "spear",
+    "bow",
+    "one hand sword",
+    "one hand axe",
+    "one hand mace",
+    "dagger",
+    "claw",
+    "flail",
+}
 
 
 def _eligible_keystones(
@@ -938,6 +1600,8 @@ def _eligible_keystones(
     defense_profile: str,
     eval_res: EvaluationResult,
     offense_profile: str = "",
+    weapon_type: str = "",
+    empty_offhand: bool = False,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
@@ -967,7 +1631,14 @@ def _eligible_keystones(
     if "attack" in tags:
         allowed.add("Resonance")
         allowed.add("Primal Hunger")
-        if "melee" in tags and ("mace" in " ".join(main_gem.weapon_types).lower() or "slam" in tags):
+        wt_low = weapon_type.strip().lower()
+        gem_wts = " ".join(main_gem.weapon_types).lower()
+        if empty_offhand and (
+            wt_low in _DANCE_WITH_DEATH_WEAPONS
+            or (not wt_low and any(w in gem_wts for w in ("spear", "bow", "sword", "axe", "mace", "dagger", "claw", "flail")))
+        ):
+            allowed.add("Dance with Death")
+        if "melee" in tags and ("mace" in gem_wts or "slam" in tags):
             allowed.add("Giant's Blood")
         if ("melee" in tags and "physical" in tags) or offense_profile == "bleed":
             allowed.add("Crimson Assault")
@@ -994,18 +1665,24 @@ def _explore_beneficial_keystones(
     eval_fn: Any,
     max_hops: int = 7,
     offense_profile: str = "",
+    weapon_type: str = "",
+    empty_offhand: bool = False,
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Test nearby compatible PoE2 Keystones directly in PoB2 and keep any that strictly raise score."""
-    eligible_names = _eligible_keystones(main_gem, defense_profile, best_eval, offense_profile=offense_profile)
+    eligible_names = _eligible_keystones(
+        main_gem, defense_profile, best_eval,
+        offense_profile=offense_profile, weapon_type=weapon_type, empty_offhand=empty_offhand,
+    )
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
 
+    eff_max_hops = max(max_hops, 16) if ("Dance with Death" in eligible_names and empty_offhand) else max_hops
     cur_set = {root} | set(best_main)
-    # Multi-source BFS up to max_hops from current allocated tree to find reachable compatible Keystones
+    # Multi-source BFS up to eff_max_hops from current allocated tree to find reachable compatible Keystones
     dists: dict[int, int] = {u: 0 for u in cur_set}
     parent: dict[int, int] = {}
     frontier = list(cur_set)
-    for depth in range(1, max_hops + 1):
+    for depth in range(1, eff_max_hops + 1):
         nxt: list[int] = []
         for u in frontier:
             for v in g.neighbors(u):
@@ -1020,11 +1697,13 @@ def _explore_beneficial_keystones(
         if d == 0:
             continue
         meta = game_data.nodes.get(nid, {})
-        if meta.get("isKeystone") and str(meta.get("name", "")) in eligible_names:
-            ks_targets.append((d, nid))
+        kname = str(meta.get("name", ""))
+        if meta.get("isKeystone") and kname in eligible_names:
+            if d <= max_hops or (kname == "Dance with Death" and empty_offhand and d <= eff_max_hops):
+                ks_targets.append((0 if (kname == "Dance with Death" and empty_offhand) else d, nid))
     ks_targets.sort()
 
-    for dist, ks_id in ks_targets[:5]:
+    for _pri, ks_id in ks_targets[:6]:
         # Reconstruct path from current allocated set to ks_id (guard against stale parent after a previous keystone adoption)
         if ks_id in cur_set:
             continue
@@ -1041,7 +1720,7 @@ def _explore_beneficial_keystones(
             continue
         path.reverse()
         need = len(path)
-        if need <= 0 or need > max_hops:
+        if need <= 0 or need > eff_max_hops:
             continue
 
         # Prune `need` lowest-relevance leaf nodes from cur_set (preserving connectivity, path root, & Hollow Palm)
@@ -1069,6 +1748,7 @@ def _explore_beneficial_keystones(
             game_data, cand_main, main_gem,
             req_str=st.req_str, req_dex=st.req_dex, req_int=st.req_int,
             have_str=st.str_val, have_dex=st.dex_val, have_int=st.int_val,
+            existing_choices=best_attr,
         )
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS

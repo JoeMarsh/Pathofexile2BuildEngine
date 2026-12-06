@@ -12,8 +12,13 @@ from typing import Any
 
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
-from poe2_engine.economy import EconomySnapshot
-from poe2_engine.gear import GearPlan, eligible_offense_profiles, synthesize_gear_plan
+from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier
+from poe2_engine.gear import (
+    GearPlan,
+    eligible_offense_profiles,
+    reselect_amulet_anoint,
+    synthesize_gear_plan,
+)
 from poe2_engine.optimizer import (
     OptimizedBuild,
     _build_spec_dict,
@@ -45,6 +50,7 @@ from poe2_engine.tree_optimizer import (
     crossover_passive_trees,
     optimize_passive_tree,
     optimize_weapon_set_split,
+    repair_attribute_choices,
 )
 from poe2_engine.uniques import (
     _replace_slot_item,
@@ -161,6 +167,7 @@ class ArchiveEntry:
     button_count: int = 2
     playstyle: str = "balanced"
     character_level: int = 0
+    empty_offhand: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -546,12 +553,15 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         return gear
     items = list(gear.items)
     unique_jewel_raw = gear.unique_jewel_raw
+    empty_oh = bool(getattr(gear, "empty_offhand", False))
     applied: list[dict[str, Any]] = []
     extra_div = 0.0
     slot_savings = gear.estimated_divines * 0.12
     for u in saved_uniques:
         uname = str(u.get("name", ""))
         slot = str(u.get("slot", ""))
+        if empty_oh and slot in ("Weapon 2", "Weapon 2 Swap"):
+            continue
         meta = game_data.uniques_by_name.get(uname)
         if not meta or not slot:
             continue
@@ -569,12 +579,168 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         estimated_divines=round(max(0.0, gear.estimated_divines + extra_div), 2),
         weapon_type=gear.weapon_type,
         defense_profile=gear.defense_profile,
+        offense_profile=gear.offense_profile,
         equipped_uniques=applied,
         jewel_raw=gear.jewel_raw,
+        jewel_pool=list(getattr(gear, "jewel_pool", []) or []),
         unique_jewel_raw=unique_jewel_raw,
         anoint_notable=gear.anoint_notable,
         character_runes=dict(gear.character_runes),
+        empty_offhand=empty_oh,
     )
+
+
+def _alloc_notable_names(game_data: GameData, nodes: list[int]) -> set[str]:
+    """Return all allocated passive tree notable names for amulet anoint anti-duplication."""
+    out: set[str] = set()
+    for nid in nodes:
+        meta = game_data.nodes.get(nid)
+        if meta and meta.get("isNotable") and not meta.get("ascendancyName"):
+            name = str(meta.get("name", "")).strip()
+            if name:
+                out.add(name)
+    return out
+
+
+def _ensure_non_duplicate_anoint(
+    gear: GearPlan,
+    game_data: GameData,
+    main_gem: GemInfo,
+    tier_name: str,
+    nodes: list[int],
+) -> GearPlan:
+    """Re-anoint the amulet whenever its notable is already allocated on the passive tree."""
+    alloc_names = _alloc_notable_names(game_data, nodes)
+    if not alloc_names:
+        return gear
+    cur_anoint = (gear.anoint_notable or "").strip().lower()
+    if cur_anoint and cur_anoint in {n.lower() for n in alloc_names}:
+        return reselect_amulet_anoint(
+            gear, game_data, main_gem, tier_name=tier_name, excluded_notables=alloc_names
+        )
+    return gear
+
+
+def fit_off_attribute_gem_levels(
+    worker: PoBWorker,
+    game_data: GameData,
+    spec: dict[str, Any],
+    eval_result: Any,
+) -> tuple[dict[str, Any], Any, set[str]]:
+    """Deterministically down-level (or drop if un-equippable even at min level) off-attribute secondary gems.
+
+    Never touches Group 0 (Main Skill + its supports). Returns `(updated_spec, updated_eval, dropped_gem_names)`
+    so builds with limited travel nodes never ship illegal off-attribute Lv20 curses/auras/spirit buffs.
+    """
+    if not eval_result.ok:
+        return spec, eval_result, set()
+
+    def _shortfall(ev_r: Any) -> tuple[float, float, float]:
+        s = ev_r.stats
+        return (
+            max(0.0, s.req_str - s.str_val),
+            max(0.0, s.req_dex - s.dex_val),
+            max(0.0, s.req_int - s.int_val),
+        )
+
+    s_str, s_dex, s_int = _shortfall(eval_result)
+    if s_str + s_dex + s_int <= 0.0:
+        return spec, eval_result, set()
+
+    skills = spec.get("skills") or []
+    if len(skills) <= 1:
+        return spec, eval_result, set()
+
+    import copy
+    work_spec = copy.deepcopy(spec)
+    cur_ev = eval_result
+    dropped_names: set[str] = set()
+
+    def _gem_hits_shortfall(gname: str, sh_s: float, sh_d: float, sh_i: float) -> bool:
+        gobj = game_data.gems_by_name.get(gname)
+        if gobj is None or gobj.is_support:
+            return False
+        return (
+            (sh_s > 0.0 and gobj.req_str > 0)
+            or (sh_d > 0.0 and gobj.req_dex > 0)
+            or (sh_i > 0.0 and gobj.req_int > 0)
+        )
+
+    # Pass 1: Down-level off-attribute secondary active/spirit gems to the highest legal level (fast skill-only eval!)
+    main_grp = int(work_spec.get("mainSocketGroup", 1))
+    for grp in work_spec["skills"][1:]:
+        s_str, s_dex, s_int = _shortfall(cur_ev)
+        if s_str + s_dex + s_int <= 0.0:
+            break
+        for g_entry in grp.get("gems", []):
+            gname = str(g_entry.get("name", ""))
+            cur_lvl = int(g_entry.get("level", 20))
+            if cur_lvl <= 1 or not _gem_hits_shortfall(gname, s_str, s_dex, s_int):
+                continue
+            gobj = game_data.gems_by_name.get(gname)
+            min_lvl = max(1, int(gobj.tier)) if gobj and gobj.tier > 0 else 1
+            if cur_lvl <= min_lvl:
+                continue
+            # Try descending levels down to min_lvl and keep highest level that reduces shortfall
+            best_lvl = cur_lvl
+            best_tot = s_str + s_dex + s_int
+            best_ev_try = cur_ev
+            step_lvls = [lv for lv in (14, 10, 7, 4, min_lvl, 1) if min_lvl <= lv < cur_lvl]
+            if min_lvl not in step_lvls and min_lvl < cur_lvl:
+                step_lvls.append(min_lvl)
+            for try_lvl in step_lvls:
+                g_entry["level"] = try_lvl
+                ev_try = worker.evaluate_skills_fast(work_spec["skills"], main_grp)
+                if not ev_try.ok:
+                    continue
+                t_s, t_d, t_i = _shortfall(ev_try)
+                t_tot = t_s + t_d + t_i
+                if t_tot < best_tot - 0.1:
+                    best_lvl = try_lvl
+                    best_tot = t_tot
+                    best_ev_try = ev_try
+                    if best_tot <= 0.0:
+                        break
+            g_entry["level"] = best_lvl
+            if best_ev_try is not cur_ev:
+                cur_ev = best_ev_try
+                s_str, s_dex, s_int = _shortfall(cur_ev)
+
+    # Pass 2: If a secondary utility/spirit group STILL exceeds attributes even at its minimum level
+    # (e.g. tier-14 Elemental Conflux on a 40-INT Monk), drop that un-equippable non-DPS group!
+    s_str, s_dex, s_int = _shortfall(cur_ev)
+    if s_str + s_dex + s_int > 0.0:
+        idx = len(work_spec["skills"]) - 1
+        while idx >= 1 and (s_str + s_dex + s_int) > 0.0:
+            grp = work_spec["skills"][idx]
+            lbl_low = str(grp.get("label", "")).lower()
+            is_protected_combo = (
+                bool(grp.get("includeInFullDPS"))
+                or lbl_low.startswith(("combo", "co-dps", "trigger activator", "mirage archer"))
+            )
+            if not is_protected_combo and any(
+                _gem_hits_shortfall(str(ge.get("name", "")), s_str, s_dex, s_int)
+                for ge in grp.get("gems", [])
+            ):
+                removed = work_spec["skills"].pop(idx)
+                ev_try = worker.evaluate_skills_fast(work_spec["skills"], main_grp)
+                if ev_try.ok and sum(_shortfall(ev_try)) < (s_str + s_dex + s_int) - 0.1:
+                    cur_ev = ev_try
+                    s_str, s_dex, s_int = _shortfall(cur_ev)
+                    for ge in removed.get("gems", []):
+                        gn = str(ge.get("name", ""))
+                        if gn:
+                            dropped_names.add(gn.lower())
+                else:
+                    work_spec["skills"].insert(idx, removed)
+            idx -= 1
+
+    # Re-evaluate final skills once cleanly so worker state matches work_spec
+    if work_spec != spec:
+        ev_final = worker.evaluate_skills_fast(work_spec["skills"], main_grp)
+        if ev_final.ok:
+            cur_ev = ev_final
+    return work_spec, cur_ev, dropped_names
 
 
 def _execute_episode_core(
@@ -635,7 +801,7 @@ def _execute_episode_core(
     elif playstyle == "hardcore" and rng.random() < 0.45:
         def_override = rng.choice(("es_hybrid", "life_armour"))
 
-    # Searchable offense scaling axis: discovers Hit/Crit vs Bleed (e.g. Blood Mage Blood Barbs) vs Ignite vs Poison vs Minion!
+    # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     elig_off = eligible_offense_profiles(gem, asc.name)
     off_override: str | None = None
     if len(elig_off) > 1:
@@ -646,15 +812,39 @@ def _execute_episode_core(
                 off_override = rng.choice(alts_op)
             elif saved_op in elig_off:
                 off_override = saved_op
+        elif "elemental_hit" in elig_off and rng.random() < 0.45:
+            # Actively explore Tri-Elemental attack scaling (Skysliver/Painter's Servant/Trinity/Yoke/Taming)
+            off_override = "elemental_hit"
         elif rng.random() < 0.35:
             off_override = rng.choice(elig_off)
     elif elig_off:
         off_override = elig_off[0]
 
+    # Searchable empty-offhand axis for 1H Martial Weapon attack skills (unlocks `Dance with Death` +25% more Skill Speed!)
+    gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
+    is_1h_martial_attack = (
+        "attack" in set(gem.tags)
+        and "shield" not in set(gem.tags)
+        and bool(
+            gem_wts_low
+            & {"spear", "one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}
+        )
+    )
+    use_empty_offhand = False
+    if is_1h_martial_attack:
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_eoh = bool(parent_dict.get("empty_offhand", False))
+            use_empty_offhand = (not saved_eoh) if rng.random() < 0.35 else saved_eoh
+        elif off_override == "elemental_hit":
+            use_empty_offhand = rng.random() < 0.55
+        else:
+            use_empty_offhand = rng.random() < 0.30
+
     gear = synthesize_gear_plan(
         game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
         defense_profile_override=def_override, offense_profile_override=off_override,
+        empty_offhand=use_empty_offhand,
     )
 
     # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
@@ -673,17 +863,22 @@ def _execute_episode_core(
                 gear = pick_pre_tree_unique_seed(
                     game_data, economy, gem, gear, tier, rng,
                     max_divines_override=eff_max_div, exclude_names=prev_names,
+                    ascendancy_name=asc.name, empty_offhand=gear.empty_offhand,
                 )
             # else 15%: test pure rares so rares can always reclaim the crown if strictly stronger
-        elif rng.random() < 0.25:
+        elif rng.random() < (0.45 if gear.offense_profile == "elemental_hit" else 0.25):
             gear = pick_pre_tree_unique_seed(
-                game_data, economy, gem, gear, tier, rng, max_divines_override=eff_max_div
+                game_data, economy, gem, gear, tier, rng,
+                max_divines_override=eff_max_div, ascendancy_name=asc.name,
+                empty_offhand=gear.empty_offhand,
             )
 
     combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
     spirit_gems = _pick_spirit_gems(
-        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile, playstyle=playstyle, weapon_type=gear.weapon_type
+        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile,
+        playstyle=playstyle, weapon_type=gear.weapon_type,
+        offense_profile=gear.offense_profile, gear=gear, one_button=one_button,
     )
     parent_p_sups = (
         list(parent_dict.get("partner_supports") or [])
@@ -694,6 +889,7 @@ def _execute_episode_core(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
         one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
         partner_supports_override=parent_p_sups or None, weapon_type=gear.weapon_type,
+        offense_profile=gear.offense_profile,
     )
     main_count = _compute_main_skill_count(
         gem, spirit_gems, estimated_spirit=spirit_cap + 60,
@@ -703,6 +899,7 @@ def _execute_episode_core(
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
         main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+        gear=gear,
     )
 
     seed_nodes = (
@@ -753,12 +950,17 @@ def _execute_episode_core(
             except Exception:
                 pass
 
-    # 1. Support gem selection / mutation
+    # 1. Support gem selection / mutation (strict Lineage budget gate & Minion Instability ban!)
+    allow_lin = is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level)
+    is_minion_main = "minion" in set(gem.tags)
     if mode == "from_zero" and parent_dict is None:
         from poe2_engine.data_extractor import support_family_keys
 
-        allow_lin = (getattr(tier, "name", "") != "ssf") and (tier.character_level >= 75)
-        pool = game_data.get_compatible_supports(gem, limit=30, allow_lineage=allow_lin)
+        pool = game_data.get_compatible_supports(
+            gem, limit=30, offense_profile=gear.offense_profile, allow_lineage=allow_lin
+        )
+        if is_minion_main:
+            pool = [s for s in pool if s.name.lower() != "minion instability"]
         rng.shuffle(pool)
         supports = []
         used_families: set[str] = set()
@@ -775,25 +977,30 @@ def _execute_episode_core(
             game_data.gems_by_name[n]
             for n in parent_dict["supports"]
             if n in game_data.gems_by_name
+            and (allow_lin or not game_data.gems_by_name[n].is_lineage)
+            and (not is_minion_main or n.lower() != "minion instability")
         ][: tier.support_slots]
         sup_recheck_p = 0.65 if task.get("is_finals_polish") else 0.35
-        if rng.random() < sup_recheck_p or len(supports) < tier.support_slots:
+        if rng.random() < sup_recheck_p or len(supports) < tier.support_slots or (
+            str(parent_dict.get("offense_profile") or "") != gear.offense_profile
+        ):
             supports, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
-                config=earned_cfg, utility_groups=utility_groups,
+                config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
             )
     else:
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
-            config=earned_cfg, utility_groups=utility_groups,
+            config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
         )
 
     base_spec = _build_spec_dict(
         cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
         seed_nodes or [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
         utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+        one_button=one_button,
     )
     ev_seed = worker.evaluate_spec(base_spec)
     if gear.equipped_uniques and ev_seed.ok:
@@ -803,7 +1010,7 @@ def _execute_episode_core(
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
         eval_stats=ev_seed.stats if ev_seed.ok else None, main_count=main_count,
-        one_button=one_button, combo_pair=combo_pair,
+        one_button=one_button, combo_pair=combo_pair, supports=supports, gear=gear,
     )
     base_spec["config"] = earned_cfg
     worker.evaluate_spec(base_spec)
@@ -836,13 +1043,33 @@ def _execute_episode_core(
         offense_profile=gear.offense_profile,
         playstyle=playstyle,
         extra_keywords=extract_unique_tree_keywords(gear),
+        empty_offhand=gear.empty_offhand,
     )
+
+    # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!
+    prev_anoint = gear.anoint_notable
+    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+    if gear.anoint_notable != prev_anoint:
+        an_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        ev_an = worker.evaluate_spec(an_spec)
+        if ev_an.ok:
+            tree_sol.evaluation = ev_an
+            tree_sol.score = score_evaluation(
+                ev_an, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
 
     # Refresh earned config with tree-level Crit/Rage/Wither/ArmourBreak flags
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
         eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
         main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+        supports=supports, gear=gear,
     )
 
     # Safeguard: if pre-tree support optimization left empty sockets (e.g. crit supports unlocked by full tree,
@@ -851,15 +1078,22 @@ def _execute_episode_core(
         re_sups, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=32,
-            config=earned_cfg, utility_groups=utility_groups,
+            config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
         )
         if len(re_sups) > len(supports):
             supports = re_sups
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+                eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
+                main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+                supports=supports, gear=gear,
+            )
             re_spec = _build_spec_dict(
                 cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices,
                 tier.gem_level, tier.gem_quality, earned_cfg,
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
             )
             ev_re = worker.evaluate_spec(re_spec)
             if ev_re.ok:
@@ -896,6 +1130,7 @@ def _execute_episode_core(
                 tree_sol.all_nodes, tree_sol.attribute_choices,
                 tier.gem_level, tier.gem_quality, earned_cfg,
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
             )
             ev_tot = worker.evaluate_spec(tot_spec)
             if ev_tot.ok:
@@ -909,12 +1144,13 @@ def _execute_episode_core(
             tree_sol.all_nodes, tree_sol.attribute_choices,
             tier.gem_level, tier.gem_quality, earned_cfg,
             utility_groups=utility_groups, game_data=game_data, main_count=1,
+            one_button=one_button,
         )
         main_count = _solve_exact_minion_count(worker, probe_spec)
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
             eval_stats=tree_sol.evaluation.stats, main_count=main_count,
-            one_button=one_button, combo_pair=combo_pair,
+            one_button=one_button, combo_pair=combo_pair, supports=supports, gear=gear,
         )
         probe_spec["skills"][0]["gems"][0]["count"] = main_count
         probe_spec["config"] = earned_cfg
@@ -941,6 +1177,7 @@ def _execute_episode_core(
                     tree_sol.all_nodes, tree_sol.attribute_choices,
                     tier.gem_level, tier.gem_quality, earned_cfg,
                     utility_groups=u_copy, game_data=game_data, main_count=main_count,
+                    one_button=one_button,
                 )
                 return worker.evaluate_spec(sp_try)
 
@@ -967,6 +1204,7 @@ def _execute_episode_core(
             tree_sol.all_nodes, tree_sol.attribute_choices,
             tier.gem_level, tier.gem_quality, earned_cfg,
             utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
         )
         ev_fix = worker.evaluate_spec(loaded_spec)
         sc_fix = score_evaluation(
@@ -987,6 +1225,47 @@ def _execute_episode_core(
             one_button=one_button, combo_pair=combo_pair,
             combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
         )
+
+    # Safeguard: never keep Ghost Dance on 0-ES / low-ES builds (< 300 ES)
+    if tree_sol.evaluation.ok and tree_sol.evaluation.stats.energy_shield < 300.0:
+        filtered_sp = [sg for sg in spirit_gems if sg.name.lower() != "ghost dance"]
+        if len(filtered_sp) != len(spirit_gems):
+            spirit_gems = filtered_sp
+            gd_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            ev_gd = worker.evaluate_spec(gd_spec)
+            if ev_gd.ok:
+                tree_sol.evaluation = ev_gd
+                tree_sol.score = score_evaluation(
+                    ev_gd, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                )
+
+    # Repair attribute travel nodes after spirit/utility updates
+    if tree_sol.evaluation.ok:
+        sp_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        ev_pre_rep = worker.evaluate_spec(sp_spec)
+        rep_attr, rep_ev = repair_attribute_choices(
+            worker, game_data, cls, asc, gem, tree_sol.main_nodes, tree_sol.ascendancy_nodes,
+            current_choices=tree_sol.attribute_choices,
+            eval_result=ev_pre_rep if ev_pre_rep.ok else tree_sol.evaluation,
+        )
+        if rep_ev.ok:
+            tree_sol.attribute_choices = rep_attr
+            tree_sol.evaluation = rep_ev
+            tree_sol.score = score_evaluation(
+                rep_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
 
     # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners (skipped during Stage-1 broad screen!)
     partner_supports_opt: list[str] = list(parent_p_sups)
@@ -1011,12 +1290,18 @@ def _execute_episode_core(
     # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (skipped on SSF & Stage-1 broad screen!)
     if not is_stage1_screen and enable_uniques and tier.allow_uniques and not tier.is_ssf:
         prev_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
+
+        def _spec_fn_u(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs.setdefault("one_button", one_button)
+            return _build_spec_dict(*args, **kwargs)
+
         gear, ev_u, sc_u = optimize_unique_synergies(
             worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier,
-            tree_sol.evaluation, tree_sol.score, _build_spec_dict,
+            tree_sol.evaluation, tree_sol.score, _spec_fn_u,
             max_divines_override=eff_max_div, candidate_limit=10,
             config=earned_cfg, utility_groups=utility_groups, playstyle=playstyle,
+            empty_offhand=gear.empty_offhand,
         )
         tree_sol.evaluation = ev_u
         tree_sol.score = sc_u
@@ -1024,11 +1309,18 @@ def _execute_episode_core(
         # 4b. Post-Unique Micro-Polish: if a NEW unique was equipped, run 8 fast SA steps (~0.15s) tailored to it!
         new_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
         if new_u_names - prev_u_names and tree_iterations >= 8:
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+                eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
+                main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+                supports=supports, gear=gear,
+            )
             polish_spec = _build_spec_dict(
                 cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices,
                 tier.gem_level, tier.gem_quality, earned_cfg,
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
             )
             worker.evaluate_spec(polish_spec)
             polished = optimize_passive_tree(
@@ -1043,9 +1335,36 @@ def _execute_episode_core(
                 offense_profile=gear.offense_profile,
                 playstyle=playstyle,
                 extra_keywords=extract_unique_tree_keywords(gear),
+                empty_offhand=gear.empty_offhand,
             )
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
+                gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+
+        # Re-check Ghost Dance if unique swap dropped ES below 300
+        if tree_sol.evaluation.ok and tree_sol.evaluation.stats.energy_shield < 300.0:
+            spirit_gems = [sg for sg in spirit_gems if sg.name.lower() != "ghost dance"]
+
+        # Re-run deterministic attribute repair after unique swaps
+        u_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        ev_u_pre = worker.evaluate_spec(u_spec)
+        rep_attr_u, rep_ev_u = repair_attribute_choices(
+            worker, game_data, cls, asc, gem, tree_sol.main_nodes, tree_sol.ascendancy_nodes,
+            current_choices=tree_sol.attribute_choices,
+            eval_result=ev_u_pre if ev_u_pre.ok else tree_sol.evaluation,
+        )
+        if rep_ev_u.ok:
+            tree_sol.attribute_choices = rep_attr_u
+            tree_sol.evaluation = rep_ev_u
+            tree_sol.score = score_evaluation(
+                rep_ev_u, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
 
     # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear; skipped during Stage-1 broad screen!)
     if not is_stage1_screen and enable_weapon_sets and tier.weapon_set_points >= 4:
@@ -1054,11 +1373,14 @@ def _execute_episode_core(
             tree_sol.all_nodes, tree_sol.attribute_choices,
             tier.gem_level, tier.gem_quality, earned_cfg,
             utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
         )
         ev_reload = worker.evaluate_spec(loaded_spec)
         if ev_reload.ok:
             tree_sol.evaluation = ev_reload
-            tree_sol.score = score_evaluation(ev_reload, tier, gem, gear.estimated_divines, playstyle=playstyle)
+            tree_sol.score = score_evaluation(
+                ev_reload, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
         tree_sol = optimize_weapon_set_split(
             worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
             tier, gear.estimated_divines, tree_sol,
@@ -1066,12 +1388,59 @@ def _execute_episode_core(
             playstyle=playstyle,
         )
 
+    # Final Legality Pass: non-duplicate anoint, deterministic attribute repair, off-attribute gem fitting & live config parity!
+    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+    ws_map_fin = tree_sol.weapon_sets_map or None
+    earned_cfg = infer_earned_config(
+        HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+        eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
+        main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+        supports=supports, gear=gear,
+    )
+    final_spec = _build_spec_dict(
+        cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+        tree_sol.all_nodes, tree_sol.attribute_choices,
+        tier.gem_level, tier.gem_quality, earned_cfg,
+        weapon_sets=ws_map_fin, active_weapon_set=1,
+        utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+        one_button=one_button,
+    )
+    ev_fin = worker.evaluate_spec(final_spec)
+    if ev_fin.ok:
+        rep_attr_f, rep_ev_f = repair_attribute_choices(
+            worker, game_data, cls, asc, gem, tree_sol.main_nodes, tree_sol.ascendancy_nodes,
+            current_choices=tree_sol.attribute_choices, eval_result=ev_fin,
+            weapon_sets=ws_map_fin, active_weapon_set=1,
+        )
+        if rep_ev_f.ok:
+            tree_sol.attribute_choices = rep_attr_f
+            final_spec["attributeChoices"] = rep_attr_f
+            ev_fin = rep_ev_f
+        # If secondary off-attribute gems still cause a shortfall after all travel nodes are repaired, down-level/fit them!
+        final_spec, ev_fin, dropped_gem_names = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_fin)
+        if dropped_gem_names:
+            spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_gem_names]
+        # Pass-2 config refresh on final legal spec so archive stats match final exported XML 1:1
+        earned_cfg = infer_earned_config(
+            HONEST_BOSS_CONFIG, gem, spirit_gems, final_spec.get("skills", [])[1:],
+            eval_stats=ev_fin.stats if ev_fin.ok else None,
+            main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+            supports=supports, gear=gear,
+        )
+        final_spec["config"] = earned_cfg
+        ev_fin2 = worker.evaluate_spec(final_spec)
+        if ev_fin2.ok:
+            tree_sol.evaluation = ev_fin2
+            tree_sol.score = score_evaluation(
+                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            )
+
     # 5b. Set-2 Dedicated Map Clear Skill for heavy channelling / boss-nuke skills (e.g. Plasma Blast -> Galvanic Shards)
     clear_gem = resolve_clear_skill(gem, game_data, one_button=one_button) if enable_weapon_sets else None
     map_eval_for_sim = tree_sol.ws2_evaluation
     active_clear_gem: GemInfo | None = None
     if clear_gem is not None:
-        clr_sups = game_data.get_compatible_supports(clear_gem, limit=12)[: min(4, tier.support_slots)]
+        clr_sups = game_data.get_compatible_supports(clear_gem, limit=12, allow_lineage=False)[: min(4, tier.support_slots)]
         clr_nodes = list(dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes]))
         ws_map_clr = {str(n): 1 for n in tree_sol.weapon_set1_nodes}
         ws_map_clr.update({str(n): 2 for n in tree_sol.weapon_set2_nodes})
@@ -1080,6 +1449,7 @@ def _execute_episode_core(
             clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
             earned_cfg, weapon_sets=ws_map_clr or None, active_weapon_set=2 if ws_map_clr else 1,
             utility_groups=[], game_data=game_data, main_count=1,
+            one_button=one_button,
         )
         ev_clr = worker.evaluate_spec(clr_spec)
         if ev_clr.ok and ev_clr.stats.effective_dps > 1000.0:
@@ -1152,6 +1522,7 @@ def _execute_episode_core(
         button_count=1 if one_button else (2 if combo_pair is not None else max(1, min(3, 1 + len(utility_groups)))),
         playstyle=playstyle,
         character_level=tier.character_level,
+        empty_offhand=bool(gear.empty_offhand),
     )
 
     return {
@@ -1986,11 +2357,20 @@ def _export_elites(
         eff_tier = _resolve_tier_with_level(tier, e.character_level or None)
         sup_gems = [game_data.gems_by_name[n] for n in e.supports if n in game_data.gems_by_name]
         sp_gems = [game_data.gems_by_name[n] for n in e.spirit_gems if n in game_data.gems_by_name]
+        all_nodes: list[int] = []
+        seen: set[int] = set()
+        for nid in (*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes):
+            if nid not in seen:
+                seen.add(nid)
+                all_nodes.append(nid)
+        alloc_notables = _alloc_notable_names(game_data, all_nodes)
         base_gear = synthesize_gear_plan(
             game_data, gem, tier_name=eff_tier.rare_tier, char_level=eff_tier.character_level,
             economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
             defense_profile_override=e.defense_profile or None,
             offense_profile_override=e.offense_profile or None,
+            excluded_notables=alloc_notables,
+            empty_offhand=bool(getattr(e, "empty_offhand", False)),
         )
         gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
 
@@ -1999,12 +2379,6 @@ def _export_elites(
             ws_map[str(nid)] = 1
         for nid in e.weapon_set2_nodes:
             ws_map[str(nid)] = 2
-        all_nodes: list[int] = []
-        seen: set[int] = set()
-        for nid in (*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes):
-            if nid not in seen:
-                seen.add(nid)
-                all_nodes.append(nid)
 
         is_1b = bool(one_button or e.one_button)
         combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=is_1b)
@@ -2015,6 +2389,7 @@ def _export_elites(
             game_data, gem, gem_level=eff_tier.gem_level, gem_quality=eff_tier.gem_quality,
             one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
             partner_supports_override=e.partner_supports or None, weapon_type=gear.weapon_type,
+            offense_profile=gear.offense_profile,
         )
         main_count = _compute_main_skill_count(
             gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
@@ -2024,31 +2399,40 @@ def _export_elites(
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, sp_gems, utility_groups,
             main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+            supports=sup_gems, gear=gear,
         )
         spec = _build_spec_dict(
             cls, asc, eff_tier.character_level, gem, sup_gems, sp_gems, gear,
             all_nodes, e.attribute_choices,
             eff_tier.gem_level, eff_tier.gem_quality, earned_cfg,
-            include_exports=True, export_name=title,
+            include_exports=False, export_name=title,
             weapon_sets=ws_map or None,
             active_weapon_set=1,
             utility_groups=utility_groups,
             game_data=game_data,
             main_count=main_count,
+            one_button=is_1b,
         )
         if "minion" in gem.tags and gem.spirit_cost > 0:
             main_count = _solve_exact_minion_count(worker, spec)
-            earned_cfg = infer_earned_config(
-                HONEST_BOSS_CONFIG, gem, sp_gems, utility_groups,
-                main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
-            )
             spec["skills"][0]["gems"][0]["count"] = main_count
-            spec["config"] = earned_cfg
-        ev = worker.evaluate_spec(spec)
-        if gear.equipped_uniques:
+        # Pass 1 live evaluation -> unique rebalance -> off-attribute gem fitting -> Pass 2 live config + XML export!
+        ev1 = worker.evaluate_spec(spec)
+        if gear.equipped_uniques and ev1.ok:
             u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
-            spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier.target_min_ele_res)
+            spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier.target_min_ele_res)
             gear.items = list(spec.get("items") or gear.items)
+        if ev1.ok:
+            spec, ev1, _ = fit_off_attribute_gem_levels(worker, game_data, spec, ev1)
+        earned_cfg = infer_earned_config(
+            HONEST_BOSS_CONFIG, gem, sp_gems, spec.get("skills", [])[1:],
+            eval_stats=ev1.stats if ev1.ok else None,
+            main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+            supports=sup_gems, gear=gear,
+        )
+        spec["config"] = earned_cfg
+        spec["includeExports"] = True
+        ev = worker.evaluate_spec(spec)
         ws2_ev = None
         if ws_map:
             ws2_ev = worker.evaluate_tree_fast(
