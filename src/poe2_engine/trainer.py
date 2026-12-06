@@ -20,9 +20,11 @@ from poe2_engine.gear import (
     synthesize_gear_plan,
 )
 from poe2_engine.optimizer import (
+    _MANA_SUSTAIN_SUPPORTS,
     OptimizedBuild,
     _build_spec_dict,
     _compute_main_skill_count,
+    _has_hollow_form_allocated,
     _pick_spirit_gems,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
@@ -1021,10 +1023,16 @@ def _execute_episode_core(
 
     # Searchable defense profile: includes pure-ES CI (`ci_es`) and EV/ES CI (`ci_evasion_es`) for top-right/CI-reachable classes!
     # - Witchhunter excludes `es_hybrid`/`ci_es` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` gets Armour/Evasion.
+    # - Mercenary Crossbow builds (`Gemling Legionnaire`, `Tactician`, `Witchhunter`) sit at the bottom STR/DEX corner
+    #   far from pure-ES clusters, so exclude pure `es_hybrid` / `ci_es` and focus on `life_evasion` / `evasion_es` / `life_armour`!
     # - Blood Mage excludes `ci_es`/`ci_evasion_es` because `Sanguimancy` spends Life (1 Life = unusable).
     # - Lich / Abyssal Lich excludes 0-ES `life_evasion`/`life_armour` because `Eternal Life` requires ES!
     # - 2H Mace Slams & Shield Wall exclude `es_hybrid`/`ci_*` so STR melee builds roll Armour/Block or EV/ES.
     is_witchhunter = asc_low == "witchhunter"
+    is_mercenary_xbow = (
+        asc_low in ("gemling legionnaire", "tactician", "witchhunter")
+        and ("ammunition" in gem_tags_set or "crossbow" in gem_wts_low)
+    )
     is_blood_mage = asc_low == "blood mage"
     is_lich = asc_low in ("lich", "abyssal lich")
     is_2h_slam_str = ("slam" in gem_tags_set) and ("two hand mace" in gem_wts_low)
@@ -1056,6 +1064,9 @@ def _execute_episode_core(
     elif is_witchhunter:
         all_profiles = ("life_evasion", "evasion_es", "life_armour")
         hc_profiles = ("life_evasion", "evasion_es", "life_armour", "life_armour")
+    elif is_mercenary_xbow:
+        all_profiles = ("evasion_es", "life_evasion", "life_armour", "ci_evasion_es") if can_ci else ("evasion_es", "life_evasion", "life_armour")
+        hc_profiles = ("life_armour", "life_evasion", "evasion_es", "life_armour")
     elif is_2h_slam_str or is_shield_wall_skill:
         all_profiles = ("life_armour", "life_armour", "evasion_es", "life_evasion")
         hc_profiles = ("life_armour", "life_armour", "life_armour", "evasion_es")
@@ -1093,6 +1104,8 @@ def _execute_episode_core(
         def_override = rng.choice(("ci_es", "es_hybrid", "es_hybrid", "ci_evasion_es", "evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "es_hybrid", "evasion_es"))
     elif is_witchhunter:
         def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
+    elif is_mercenary_xbow:
+        def_override = rng.choice(("life_evasion", "evasion_es", "life_armour"))
     elif is_2h_slam_str or is_shield_wall_skill:
         def_override = rng.choice(profile_bag)
     elif is_top_right_ci_archetype and (
@@ -1732,6 +1745,63 @@ def _execute_episode_core(
             tree_sol.score = score_evaluation(
                 rep_ev_u, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
+
+    # 4c. Post-Tree / Post-Spirit / Post-Unique Mana-Sustain Support Safeguard:
+    # Catches builds whose mana cost spiked after tree/Hollow Form/Archmage/Unique swaps (e.g. CI Hollow Form
+    # Whirling Assault truncated to 4 links, or Archmage Spark) and re-runs optimize_support_gems on the full build!
+    if not is_stage1_screen and tree_sol.evaluation.ok and not is_minion_main:
+        _ms = tree_sol.evaluation.stats
+        if not getattr(_ms, "blood_magic", False) and not getattr(_ms, "has_infernal_flame", False):
+            _m_cost = max(0.0, float(_ms.mana_cost or 0.0))
+            _m_spd = max(0.25, float(_ms.speed or 1.0))
+            _m_ref = ("totem" in gem_tags_set) or (
+                float(getattr(_ms, "total_dot_dps", 0.0) or 0.0) > float(_ms.effective_dps or 0.0) * 0.55
+                and "duration" in gem_tags_set
+            )
+            _m_drain = _m_cost * (min(0.45, _m_spd) if _m_ref else _m_spd)
+            _m_rec = (
+                max(0.0, float(_ms.mana_regen or 0.0))
+                + max(0.0, float(_ms.mana_leech_rate or 0.0))
+                + max(0.0, float(_ms.mana_on_hit_rate or 0.0))
+                + 18.0
+            )
+            _hf_wrapped = _has_hollow_form_allocated(game_data, tree_sol.all_nodes)
+            _eff_active_sups = supports[:4] if _hf_wrapped else supports
+            _has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in _eff_active_sups)
+            if _m_drain > _m_rec * 1.10 and not _has_mana_sup:
+                re_mana_sups, _ = optimize_support_gems(
+                    worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
+                    candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
+                    one_button=one_button, preferred_supports={s.name for s in supports},
+                )
+                if re_mana_sups and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in re_mana_sups):
+                    re_m_util = (
+                        strip_rakiata_conflicting_utilities(utility_groups)
+                        if any(s.name.lower() == "rakiata's flow" for s in re_mana_sups)
+                        else utility_groups
+                    )
+                    re_m_cfg = infer_earned_config(
+                        HONEST_BOSS_CONFIG, gem, spirit_gems, re_m_util,
+                        eval_stats=_ms, main_count=main_count, one_button=one_button,
+                        combo_pair=combo_pair, supports=re_mana_sups, gear=gear,
+                    )
+                    re_m_spec = _build_spec_dict(
+                        cls, asc, tier.character_level, gem, re_mana_sups, spirit_gems, gear,
+                        tree_sol.all_nodes, tree_sol.attribute_choices,
+                        tier.gem_level, tier.gem_quality, re_m_cfg,
+                        utility_groups=re_m_util, game_data=game_data, main_count=main_count,
+                        one_button=one_button,
+                    )
+                    ev_rm = worker.evaluate_spec(re_m_spec)
+                    if ev_rm.ok and ev_rm.stats.effective_dps > 0:
+                        supports = re_mana_sups
+                        utility_groups = re_m_util
+                        earned_cfg = re_m_cfg
+                        tree_sol.evaluation = ev_rm
+                        tree_sol.score = score_evaluation(
+                            ev_rm, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                        )
 
     # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear; skipped during Stage-1 broad screen!)
     if not is_stage1_screen and enable_weapon_sets and tier.weapon_set_points >= 4:

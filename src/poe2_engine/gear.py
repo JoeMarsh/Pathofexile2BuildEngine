@@ -713,17 +713,21 @@ def _pick_weapon_base(
 
 def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
     asc_low = ascendancy_name.strip().lower()
+    tags = set(gem.tags)
+    is_xbow_gem = "ammunition" in tags or any(w.lower() == "crossbow" for w in (gem.weapon_types or ()))
     if asc_low == "witchhunter":
         # Witchhunter's Sorcery Ward scales 100% off Armour + Evasion — never default to es_hybrid!
-        if _is_shield_attack_skill(gem) or (gem.req_str > gem.req_dex and gem.req_str > 0 and "ammunition" not in set(gem.tags)):
+        if _is_shield_attack_skill(gem) or (gem.req_str > gem.req_dex and gem.req_str > 0 and not is_xbow_gem):
             return "life_armour"
+        return "life_evasion"
+    if asc_low in ("gemling legionnaire", "tactician") and is_xbow_gem:
+        # Mercenary bottom STR/DEX tree corner scales Life/Evasion/Armour/EV-ES, never pure es_hybrid!
         return "life_evasion"
     if asc_low in ("lich", "abyssal lich"):
         # Lich Eternal Life / Soulless Form scale directly off Energy Shield!
         return "es_hybrid"
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
         return "es_hybrid"
-    tags = set(gem.tags)
     # Talisman / Shapeshift skills tie Str==Int (50/0/50) or 0/0/0 -> use form/tag tie-breaking!
     if "shapeshift" in tags or "bear" in tags or "wolf" in tags or "wyvern" in tags:
         if "bear" in tags or "slam" in tags:
@@ -888,17 +892,28 @@ def _pick_armour_runes(
     rune_tier: str,
     offense_profile: str = "hit_crit",
     tier_name: str = "endgame",
+    is_ele_spell: bool = False,
 ) -> list[str]:
     if rune_tier == "none":
         return []
     is_ci = def_profile in ("ci_es", "ci_evasion_es")
     is_endgame = (tier_name or "").strip().lower() == "endgame"
     iron_top = "Perfect Iron Rune" if (rune_tier == "soul_core" and is_endgame) else ("Greater Iron Rune" if rune_tier in ("greater", "soul_core") else "Iron Rune")
+    mana_regen_rune = (
+        "Perfect Inspiration Rune" if (rune_tier == "soul_core" and is_endgame)
+        else ("Greater Inspiration Rune" if rune_tier in ("greater", "soul_core") else "Inspiration Rune")
+    )
     if is_ci:
         # Chaos Inoculation: ZERO Life (no Soul Core of Jiquani) and ZERO Chaos Res (no Soul Core of Tacati)!
-        # Maximize local ES / EV+ES pool via Perfect/Greater Iron Runes across all armour slots.
+        # Maximize local ES / EV+ES pool via Perfect/Greater Iron Runes, plus Cost Efficiency / Mana Regen on high-mana elemental casters.
         if slot == "Body Armour":
             return [iron_top, iron_top]
+        if slot == "Helmet" and is_ele_spell and rune_tier == "soul_core":
+            # Idol of Eeshta (helmet, limit=1, levelReq=50): 15% increased Cost Efficiency!
+            return ["Idol of Eeshta"]
+        if slot == "Gloves" and is_ele_spell and rune_tier in ("greater", "soul_core"):
+            # Perfect/Greater Inspiration Rune (armour): +21%/+18% increased Mana Regeneration Rate!
+            return [mana_regen_rune]
         if slot == "Gloves" and offense_profile == "bleed" and rune_tier in ("greater", "soul_core"):
             return ["Wolf Idol"]
         return [iron_top]
@@ -906,13 +921,18 @@ def _pick_armour_runes(
         if rune_tier == "soul_core":
             # Respect PoE2 0_5 limit=1 on Soul Core of Jiquani (max 1 across character!)
             if def_profile == "es_hybrid":
-                return ["Soul Core of Jiquani", "Soul Core of Citaqualotl"]
+                return ["Soul Core of Jiquani", mana_regen_rune if is_ele_spell else "Soul Core of Citaqualotl"]
             return ["Soul Core of Jiquani", "Greater Iron Rune"]
         return ["Greater Iron Rune", "Greater Body Rune"] if rune_tier == "greater" else ["Iron Rune", "Body Rune"]
+    if slot == "Gloves" and is_ele_spell and rune_tier in ("greater", "soul_core"):
+        return [mana_regen_rune]
     if slot == "Gloves" and offense_profile == "bleed" and rune_tier in ("greater", "soul_core"):
         return ["Wolf Idol"]
     if rune_tier == "soul_core":
         if slot == "Helmet":
+            if is_ele_spell:
+                # Idol of Eeshta (15% Cost Efficiency) outperforms Soul Core of Zalatl (+5% Max Mana) on Archmage/high-mana casters!
+                return ["Idol of Eeshta"]
             return ["Soul Core of Zalatl" if def_profile == "es_hybrid" else "Soul Core of Citaqualotl"]
         if slot == "Boots":
             return ["Soul Core of Tacati"]
@@ -1800,6 +1820,13 @@ def synthesize_gear_plan(
         def_profile = defense_profile_override
     else:
         def_profile = _defense_profile_for_gem(main_gem, ascendancy_name=ascendancy_name)
+    # Mercenary Crossbow builds (Gemling / Tactician / Witchhunter) sit at bottom STR/DEX corner — never pure es_hybrid / ci_es!
+    if (
+        asc_low in ("gemling legionnaire", "tactician", "witchhunter")
+        and weapon_type == "Crossbow"
+        and def_profile in ("es_hybrid", "ci_es")
+    ):
+        def_profile = "ci_evasion_es" if (def_profile == "ci_es" and asc_low != "witchhunter") else "life_evasion"
     is_ci_profile = def_profile in ("ci_es", "ci_evasion_es")
     elig_off = eligible_offense_profiles(main_gem, ascendancy_name)
     if is_minion:
@@ -1810,6 +1837,7 @@ def synthesize_gear_plan(
         off_profile = elig_off[0]
     else:
         off_profile = "hit_crit"
+    is_ele_spell = is_spell and (element in ("Lightning", "Cold", "Fire")) and off_profile != "chaos_dot"
     allow_crit_mods = (not is_shield_skill) and (off_profile in ("hit_crit", "elemental_hit"))
     arm_pref = (
         "ev_es" if (is_hollow_palm or (is_invoker_grace and def_profile != "ci_es") or def_profile in ("evasion_es", "ci_evasion_es"))
@@ -2204,7 +2232,7 @@ def synthesize_gear_plan(
     )
     body_imps = _resolve_base_implicits(game_data, body_base, tier_name, base_type="Body Armour")
     body_runes = (
-        _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+        _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
         if is_ci_profile
         else (
             ["Greater Iron Rune", "Greater Iron Rune"]
@@ -2212,7 +2240,7 @@ def synthesize_gear_plan(
             else (
                 ["Iron Rune", "Iron Rune"]
                 if (def_profile == "evasion_es" and rune_tier == "basic")
-                else _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+                else _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
             )
         )
     )
@@ -2337,15 +2365,19 @@ def synthesize_gear_plan(
     else:
         helm_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Intelligence")
     helm_runes = (
-        _pick_armour_runes("Helmet", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+        _pick_armour_runes("Helmet", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
         if is_ci_profile
         else (
-            ["Greater Iron Rune"]
-            if ((is_hollow_palm or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
+            ["Idol of Eeshta"]
+            if (is_ele_spell and rune_tier == "soul_core")
             else (
-                ["Iron Rune"]
-                if (def_profile == "evasion_es" and rune_tier == "basic")
-                else _pick_armour_runes("Helmet", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+                ["Greater Iron Rune"]
+                if ((is_hollow_palm or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
+                else (
+                    ["Iron Rune"]
+                    if (def_profile == "evasion_es" and rune_tier == "basic")
+                    else _pick_armour_runes("Helmet", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
+                )
             )
         )
     )
@@ -2442,7 +2474,7 @@ def synthesize_gear_plan(
     gloves_runes = (
         ["Greater Iron Rune"]
         if (is_hollow_palm and not is_ci_profile and rune_tier in ("greater", "soul_core"))
-        else _pick_armour_runes("Gloves", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+        else _pick_armour_runes("Gloves", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
     )
     items.append({
         "slot": "Gloves",
@@ -2670,6 +2702,12 @@ def synthesize_gear_plan(
         r1_suf: list[str | tuple[str, ...]] = [
             f"+{int(t['res'])}% to Lightning Resistance",
             f"+{min(cap_single_attr_std, int(t['attr']))} to Strength",
+        ]
+    elif is_ele_spell and not tier_name.startswith("campaign"):
+        # High-mana elemental casters (Spark/Arc/Comet/etc.) convert surplus 5th Fire Res into legal T1 % Mana Regeneration Rate!
+        r1_suf = [
+            f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate",
+            f"+{int(t['res'])}% to Lightning Resistance",
         ]
     else:
         r1_suf = [

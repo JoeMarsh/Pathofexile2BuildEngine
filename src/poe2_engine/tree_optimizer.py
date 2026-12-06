@@ -248,15 +248,17 @@ def _keywords_for_skill(
     if "lightning" in tags:
         kws.extend([("lightning damage", 5.2), ("shock", 2.8), ("elemental damage", 3.6)])
     if g_name_low == "spark" or ("lightning" in tags and "spell" in tags and "projectile" in tags):
-        # Spark / Archmage mana + cast speed + projectile speed + pierce scaling
+        # Spark / Archmage mana regen + cost efficiency + arcane surge + cast speed + projectile scaling
         kws.extend([
-            ("maximum mana", 6.5),
-            ("mana regeneration", 5.5),
+            ("maximum mana", 5.2),
+            ("mana regeneration", 7.8),
+            ("mana regeneration rate", 8.2),
+            ("mana cost efficiency", 8.5),
             ("cast speed", 6.5),
             ("projectile speed", 5.8),
             ("additional projectile", 6.5),
             ("pierce", 4.5),
-            ("arcane surge", 5.5),
+            ("arcane surge", 7.5),
             ("archmage", 8.0),
         ])
     if "cold" in tags:
@@ -413,6 +415,9 @@ def _excluded_node_phrases(
     excl: list[str] = ["while dual wielding", "dual wielding"]
     if defense_profile in ("ci_es", "ci_evasion_es"):
         excl.append("mana costs converted to life costs")
+    if "spell" in tags and "attack" not in tags:
+        # Block Sanguimantic Rituals (diverts Arcane Surge off Mana Regen) & Overzealous/Raw Mana (+% Mana Cost) on spells!
+        excl.extend(["instead of mana regeneration", "increased mana cost of skills"])
     if "minion" not in tags and offense_profile != "minion_spirit":
         excl.extend(["minions deal", "minions have", "minion maximum life", "companion"])
     if "totem" not in tags:
@@ -1917,13 +1922,27 @@ def optimize_passive_tree(
         mana_burn = st_m.mana_cost * max(0.5, st_m.speed)
         mana_rec = st_m.mana_regen + st_m.mana_leech_rate
         if mana_burn > max(20.0, mana_rec * 1.15):
-            keywords = keywords + [
-                ("mana cost efficiency", 8.0),
-                ("cost efficiency of attacks", 9.0),
-                ("amount of mana leeched", 8.0),
-                ("mana regeneration rate", 6.5),
-                ("maximum mana", 4.0),
-            ]
+            is_spell_m = "spell" in set(main_gem.tags) and "attack" not in set(main_gem.tags)
+            has_archmage_m = any(
+                "archmage" in str(b).lower() for b in (getattr(st_m, "active_buffs", None) or ())
+            )
+            if is_spell_m or has_archmage_m:
+                s_mult = 1.25 if has_archmage_m else 1.0
+                keywords = keywords + [
+                    ("mana regeneration rate", 11.5 * s_mult),
+                    ("mana cost efficiency", 12.0 * s_mult),
+                    ("cost efficiency", 9.0 * s_mult),
+                    ("arcane surge", 10.0 * s_mult),
+                    ("maximum mana", 3.5),
+                ]
+            else:
+                keywords = keywords + [
+                    ("mana cost efficiency", 9.5),
+                    ("cost efficiency of attacks", 10.5),
+                    ("amount of mana leeched", 9.5),
+                    ("mana regeneration rate", 8.0),
+                    ("maximum mana", 4.0),
+                ]
             if defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es"):
                 keywords = keywords + [("mana costs converted to life costs", 6.5)]
         if st_m.req_str > st_m.str_val:

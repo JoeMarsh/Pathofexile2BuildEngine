@@ -139,7 +139,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "grim feast": [("Clarity II", 20), ("Vitality II", 40)],
     "combat frenzy": [("Charge Profusion II", 0), ("Precision II", 20)],
     "charge regulation": [("Prolonged Duration II", 0), ("Clarity II", 20)],
-    "archmage": [],
+    "archmage": [("Clarity II", 20)],
     "berserk": [("Vitality II", 40)],
     "attrition": [("Precision II", 20)],
 }
@@ -1052,7 +1052,9 @@ def _pick_spirit_gems(
         _try_add("Withering Presence")
     if (mlow == "spark" or ("spell" in tags and "lightning" in tags and "attack" not in tags and "chaos" not in tags)) and ps != "hardcore":
         if _spirit_buff_compatible("Archmage", main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear):
-            _try_add("Archmage")
+            if _try_add("Archmage"):
+                # Pair Mana Remnants right behind Archmage so tight Spirit pools never starve Archmage casters of Mana sustain!
+                _try_add("Mana Remnants")
     if eff_off_low == "bleed" and "attack" in tags and "minion" not in tags:
         _try_add("Eternal Rage")
 
@@ -1811,6 +1813,7 @@ def _build_spec_dict(
     non_lineage_main_sups = [s for s in supports if not s.is_lineage]
 
     is_ranged_proj_attack = "attack" in set(main_gem.tags) and "projectile" in set(main_gem.tags) and "melee" not in set(main_gem.tags)
+    used_spirit_aura_fams: set[str] = set()
     for sg in spirit_gems:
         sg_low = sg.name.lower()
         if wrapped_spirit_name and sg_low == wrapped_spirit_name:
@@ -1846,6 +1849,9 @@ def _build_spec_dict(
                 fams = _support_fams(game_data, sname)
                 if fams & local_sp_fams:
                     continue
+                is_aura_sup = any(sname.lower().startswith(p) for p in _PERSISTENT_BUFF_ONLY_SUPPORT_PREFIXES)
+                if is_aura_sup and (fams & used_spirit_aura_fams):
+                    continue
                 sup_obj = game_data.support_gems_by_name.get(sname) or game_data.gems_by_name.get(sname)
                 if sup_obj is None:
                     continue
@@ -1861,7 +1867,10 @@ def _build_spec_dict(
                             real_cost = t1_cost
                 if real_cost <= extra_spirit_budget:
                     sg_gems.append({"id": sup_obj.id, "name": sup_obj.name, "level": 1, "quality": 0})
-                    local_sp_fams.update(_support_fams(game_data, sup_obj))
+                    sup_fams_added = _support_fams(game_data, sup_obj)
+                    local_sp_fams.update(sup_fams_added)
+                    if is_aura_sup:
+                        used_spirit_aura_fams.update(sup_fams_added)
                     extra_spirit_budget -= real_cost
         skills.append(
             {
@@ -2674,7 +2683,7 @@ def optimize_support_gems(
     is_minion_main = "minion" in main_tags_eval
     is_attack_main = "attack" in main_tags_eval
     has_full_tree = len(nodes) >= 15
-    mana_flask_pad = 55.0 if not has_full_tree else 25.0
+    mana_flask_pad = 40.0 if not has_full_tree else 18.0
 
     def _mana_deficit_ratio(ev: EvaluationResult) -> float:
         s = ev.stats
@@ -2697,7 +2706,7 @@ def optimize_support_gems(
             + max(0.0, float(s.mana_on_hit_rate or 0.0))
             + mana_flask_pad
         )
-        return m_drain / max(1.0, m_rec * 1.20)
+        return m_drain / max(1.0, m_rec)
 
     def _eval_dps_metric(ev: EvaluationResult, *, enforce_mana: bool = False) -> float:
         s = ev.stats
@@ -2725,7 +2734,7 @@ def optimize_support_gems(
         if enforce_mana:
             ratio = _mana_deficit_ratio(ev)
             if ratio > 1.0:
-                dps *= max(0.08, min(1.0, 1.0 / ratio))
+                dps *= max(0.08, min(1.0, (1.0 / ratio) ** 1.15))
         return dps
 
     base_spec = _build_spec_dict(
@@ -2858,7 +2867,7 @@ def optimize_support_gems(
     # Phase 2: Post-stack single-slot mana-sustain safeguard (ZERO Lifetap+Efficiency double-tax; ZERO Lifetap on CI!).
     # Only trigger when mana is genuinely unsustainable AFTER gear/tree regen+leech (higher bar pre-tree so
     # healthy builds don't waste damage slots before tree mana nodes are allocated!).
-    mana_trigger_thresh = 1.20 if has_full_tree else 1.55
+    mana_trigger_thresh = 1.08 if has_full_tree else 1.45
     already_has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in chosen)
     if best_eval.ok and not already_has_mana_sup and _mana_deficit_ratio(best_eval) > mana_trigger_thresh:
         cur_sust_dps = _eval_dps_metric(best_eval, enforce_mana=True)
@@ -2879,14 +2888,13 @@ def optimize_support_gems(
             ms_fams = _support_fams(game_data, ms_gem)
             if ms_fams & used_names:
                 return None
-            # Test appending if an empty socket exists, else replacing the weakest support (last 1-2 slots)
+            # Test appending if an empty socket exists, else replacing each active support to find the highest sustained DPS
             candidate_trials: list[list[GemInfo]] = []
             if len(chosen) < eff_max_supports:
                 candidate_trials.append(chosen + [ms_gem])
             elif chosen:
-                candidate_trials.append(chosen[:-1] + [ms_gem])
-                if len(chosen) >= 2:
-                    candidate_trials.append(chosen[:-2] + [chosen[-1], ms_gem])
+                for drop_idx in range(len(chosen) - 1, -1, -1):
+                    candidate_trials.append(chosen[:drop_idx] + chosen[drop_idx + 1 :] + [ms_gem])
             best_sub: tuple[list[GemInfo], set[str], EvaluationResult, float] | None = None
             for trial_ms in candidate_trials:
                 spec_ms = _build_spec_dict(
@@ -2916,18 +2924,19 @@ def optimize_support_gems(
             sub = _try_mana_sub(ms_name)
             if sub is not None and (best_non_lt is None or sub[3] > best_non_lt[3]):
                 best_non_lt = sub
-                if _mana_deficit_ratio(sub[2]) <= 1.05 and sub[3] > cur_sust_dps * 1.03:
+                if _mana_deficit_ratio(sub[2]) <= 1.02 and sub[3] >= cur_sust_dps * 1.02:
                     break
 
         picked_sub: tuple[list[GemInfo], set[str], EvaluationResult, float] | None = None
-        if best_non_lt is not None and best_non_lt[3] > cur_sust_dps * 1.03:
+        accept_mult = 0.98 if cur_deficit > 1.25 else 1.02
+        if best_non_lt is not None and best_non_lt[3] >= cur_sust_dps * accept_mult and _mana_deficit_ratio(best_non_lt[2]) < cur_deficit * 0.92:
             picked_sub = best_non_lt
 
-        # Only consider Lifetap as an absolute last resort when NOT CI, mana is severely unsustainable (> 1.40),
+        # Only consider Lifetap as an absolute last resort when NOT CI, mana is severely unsustainable (> 1.45),
         # and Efficiency II / Defy II failed to bring mana deficit <= 1.25!
         lt_needed = (
             not is_ci_build
-            and cur_deficit > 1.40
+            and cur_deficit > 1.45
             and (picked_sub is None or _mana_deficit_ratio(picked_sub[2]) > 1.25)
         )
         if lt_needed:
@@ -3095,7 +3104,45 @@ def optimize_spirit_gems(
             combo_rotation_mult=combo_rotation_mult, playstyle=ps,
         )
 
-    def _try_spirit_set(trial_list: list[GemInfo]) -> tuple[EvaluationResult, BuildScore, dict[str, Any]] | None:
+    def _est_spirit_mana_uptime(ev: EvaluationResult, trial_list: list[GemInfo]) -> float:
+        s = ev.stats
+        if "minion" in tags or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
+            return 1.0
+        m_cost = max(0.0, float(s.mana_cost or 0.0))
+        if m_cost <= 0.0:
+            return 1.0
+        spd = max(0.25, float(s.speed or 1.0))
+        is_ref = ("totem" in tags) or (
+            float(getattr(s, "total_dot_dps", 0.0) or 0.0) > float(s.effective_dps or 0.0) * 0.55
+            and "duration" in tags
+        )
+        m_drain = m_cost * (min(0.45, spd) if is_ref else spd)
+        if m_drain <= 1.0:
+            return 1.0
+        has_mr = any(g.name.lower() == "mana remnants" for g in trial_list)
+        # Mana Remnants contributes ~110/s avg sustained mana on crit/ailment hit spells (281 / 2.0s CD * proc)
+        mr_bonus = 110.0 if (has_mr and is_spell) else 0.0
+        m_rec = (
+            max(0.0, float(s.mana_regen or 0.0))
+            + max(0.0, float(s.mana_leech_rate or 0.0))
+            + max(0.0, float(s.mana_on_hit_rate or 0.0))
+            + mr_bonus
+            + 20.0
+        )
+        return min(1.0, m_rec / m_drain)
+
+    def _spirit_mana_fitness(ev: EvaluationResult, sc: BuildScore, trial_list: list[GemInfo]) -> float:
+        up = _est_spirit_mana_uptime(ev, trial_list)
+        pen = 0.0
+        if up < 0.85:
+            pen += (0.85 - up) * 18.0
+        if up < 0.65:
+            pen += (0.65 - up) * 35.0
+        return sc.overall - pen
+
+    best_fit = _spirit_mana_fitness(best_eval, best_score, best_list)
+
+    def _try_spirit_set(trial_list: list[GemInfo]) -> tuple[EvaluationResult, BuildScore, dict[str, Any], float, float] | None:
         t_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, main_gem, trial_list, utility_groups,
             eval_stats=best_eval.stats, main_count=main_count, one_button=one_button, combo_pair=combo_pair,
@@ -3133,34 +3180,68 @@ def optimize_spirit_gems(
             ev, tier, main_gem, gear.estimated_divines,
             combo_rotation_mult=combo_rotation_mult, playstyle=ps,
         )
-        return ev, sc, t_cfg
+        up = _est_spirit_mana_uptime(ev, trial_list)
+        fit = _spirit_mana_fitness(ev, sc, trial_list)
+        return ev, sc, t_cfg, up, fit
+
+    # If Archmage is already active without Mana Remnants, test pairing Mana Remnants first!
+    if any(g.name.lower() == "archmage" for g in best_list) and not any(g.name.lower() == "mana remnants" for g in best_list):
+        mr_gem = game_data.gems_by_name.get("Mana Remnants")
+        if mr_gem is not None and is_spell:
+            mr_trials: list[list[GemInfo]] = []
+            if best_eval.stats.spirit_unreserved >= mr_gem.spirit_cost and len(best_list) < 5:
+                mr_trials.append(best_list + [mr_gem])
+            for idx_r in range(len(best_list) - 1, -1, -1):
+                if best_list[idx_r].name.lower() != "archmage":
+                    mr_trials.append(best_list[:idx_r] + [mr_gem] + best_list[idx_r + 1 :])
+            for tr_mr in mr_trials:
+                res_mr = _try_spirit_set(tr_mr)
+                if res_mr is not None and res_mr[4] >= best_fit + 0.3:
+                    best_list, best_eval, best_score, best_cfg, best_fit = tr_mr, res_mr[0], res_mr[1], res_mr[2], res_mr[4]
+                    break
 
     for cand in candidates:
+        is_arch_cand = cand.name.lower() == "archmage"
         # 1. Try adding directly if spare Spirit fits
         if best_eval.stats.spirit_unreserved >= cand.spirit_cost and len(best_list) < 5:
             trial = best_list + [cand]
             res = _try_spirit_set(trial)
             if res is not None:
-                ev, sc, t_cfg = res
-                if sc.overall >= best_score.overall + 0.4:
-                    best_list, best_eval, best_score, best_cfg = trial, ev, sc, t_cfg
+                ev, sc, t_cfg, up, fit = res
+                if not (is_arch_cand and up < 0.65) and fit >= best_fit + 0.4:
+                    best_list, best_eval, best_score, best_cfg, best_fit = trial, ev, sc, t_cfg, fit
                     continue
         # 2. Otherwise try swapping out the last (lowest-priority) Spirit gem (or 2 cheap gems if cand costs 60+)
         if best_list:
             swap_trial = best_list[:-1] + [cand]
             res = _try_spirit_set(swap_trial)
             if res is not None:
-                ev, sc, t_cfg = res
-                if sc.overall >= best_score.overall + 0.6:
-                    best_list, best_eval, best_score, best_cfg = swap_trial, ev, sc, t_cfg
+                ev, sc, t_cfg, up, fit = res
+                if not (is_arch_cand and up < 0.65) and fit >= best_fit + 0.6:
+                    best_list, best_eval, best_score, best_cfg, best_fit = swap_trial, ev, sc, t_cfg, fit
                     continue
             if cand.spirit_cost >= 60 and len(best_list) >= 2:
                 swap2 = best_list[:-2] + [cand]
                 res2 = _try_spirit_set(swap2)
                 if res2 is not None:
-                    ev2, sc2, t_cfg2 = res2
-                    if sc2.overall >= best_score.overall + 0.8:
-                        best_list, best_eval, best_score, best_cfg = swap2, ev2, sc2, t_cfg2
+                    ev2, sc2, t_cfg2, up2, fit2 = res2
+                    if not (is_arch_cand and up2 < 0.65) and fit2 >= best_fit + 0.8:
+                        best_list, best_eval, best_score, best_cfg, best_fit = swap2, ev2, sc2, t_cfg2, fit2
+
+    # Safeguard: never keep Archmage if it still crashes mana uptime below 0.65 and dropping it improves mana-sustainable fitness!
+    if any(g.name.lower() == "archmage" for g in best_list) and _est_spirit_mana_uptime(best_eval, best_list) < 0.65:
+        no_arch = [g for g in best_list if g.name.lower() != "archmage"]
+        drop_trials: list[list[GemInfo]] = [no_arch]
+        for repl_nm in ("Elemental Conflux", "Siphon Elements", "Convalescence", "Mana Remnants"):
+            if any(g.name.lower() == repl_nm.lower() for g in no_arch):
+                continue
+            rg = game_data.gems_by_name.get(repl_nm)
+            if rg is not None and (repl_nm.lower() in _def_utility_spirits or _spirit_buff_compatible(repl_nm, main_gem, gear.weapon_type, offense_profile=gear.offense_profile, gear=gear)):
+                drop_trials.append(no_arch + [rg])
+        for tr_drop in drop_trials:
+            res_d = _try_spirit_set(tr_drop)
+            if res_d is not None and res_d[4] > best_fit + 0.2:
+                best_list, best_eval, best_score, best_cfg, best_fit = tr_drop, res_d[0], res_d[1], res_d[2], res_d[4]
 
     return best_list, best_eval, best_score, best_cfg
 
