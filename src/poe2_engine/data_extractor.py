@@ -279,22 +279,44 @@ class GameData:
         self,
         active_gem: GemInfo,
         max_level: int = 100,
-        limit: int = 40,
+        limit: int = 55,
         offense_profile: str = "",
         allow_lineage: bool = True,
     ) -> list[GemInfo]:
         """Rank likely compatible support gems for an active skill by PoE2 0_5 tag, profile & multiplier synergy.
 
-        Excludes trigger sub-skill supports ('grants_active_skill'), deduplicates support tier families
-        (keeping highest unlocked tier per family) BEFORE slicing `limit`, and gates Lineage supports strictly on `is_lineage`.
+        Excludes trigger sub-skill supports ('grants_active_skill', except verified PoE2 0.5 Lineage supports),
+        deduplicates support tier families BEFORE slicing `limit`, and gates Lineage supports strictly on `is_lineage`.
         """
         active_tags = set(active_gem.tags)
+        active_name_low = active_gem.name.lower()
+        active_desc_low = (active_gem.description or "").lower()
         is_attack = "attack" in active_tags
         is_spell = "spell" in active_tags
         is_minion = "minion" in active_tags
         is_totem = "totem" in active_tags
+        is_meta_totem = is_totem and "meta" in active_tags
+        is_warcry = "warcry" in active_tags or active_gem.gem_type.lower() == "warcry"
         is_slam = "slam" in active_tags
         is_grenade = "grenade" in active_tags
+        # Minion gem tags omit projectile/area/spell even when the minion casts AoE projectile spells
+        # (e.g. Skeletal Frost Mage, Storm Mage, Arsonist, Sniper, Djinn).
+        is_caster_minion = is_minion and (
+            any(k in active_name_low for k in ("mage", "spectre", "wardbound", "navira", "kelari", "ruzhan", "unearth", "cleric"))
+            or any(k in active_desc_low for k in ("caster", "spell", "mage", "djinn"))
+        )
+        is_ranged_minion = is_minion and (
+            is_caster_minion
+            or any(k in active_name_low for k in ("arsonist", "sniper", "supporting fire"))
+            or any(k in active_desc_low for k in ("ranged", "bomb", "arrow", "projectile", "artillery"))
+        )
+        is_area_minion = is_minion and (
+            is_ranged_minion
+            or "area" in active_tags
+            or "detonator" in active_tags
+            or "command" in active_tags
+            or any(k in active_name_low for k in ("brute", "reaver", "hound", "protector", "wolf", "spirits"))
+        )
         prof = (offense_profile or "").lower()
         is_dot = ("chaos" in active_tags and "duration" in active_tags) or prof in ("chaos_dot", "bleed", "poison", "ignite")
 
@@ -310,24 +332,49 @@ class GameData:
             "elemental discharge",
             "spell echo",
         )
+        # Verified PoE2 0.5 non-Lineage tier-0 supports (keep other tier-0 internal/placeholder gems excluded)
+        allowed_tier0_non_lineage = frozenset({
+            "scouring flame",
+        })
+        # Signature PoE2 0.5 Lineage supports whose grants_active_skill is a core scaling mechanic
+        allowed_grants_active_lineage = frozenset({
+            "paquate's pact",
+            "trickster's shard",
+        })
+        # In PoE2 0.5, these Tier-II supports are unconditional DPS multipliers while their Tier-III counterparts
+        # are conditional/tradeoff sidegrades (e.g. Rapid Casting III needs multiple different spells; Rapid Attacks III
+        # lowers Damage; Elemental Armament III blocks ailments; Crescendo III changes Final Strike; Eternal Flame III needs Crit).
+        prefer_tier2_over_tier3 = frozenset({
+            "rapid casting ii",
+            "rapid attacks ii",
+            "elemental armament ii",
+            "crescendo ii",
+            "eternal flame ii",
+        })
 
         best_by_family: dict[str, tuple[float, GemInfo]] = {}
         for sup in self.support_gems:
-            # Exclude non-Lineage tier-0 special/internal supports (e.g. Stormchain, Freezefork)
-            if sup.tier == 0 and not sup.is_lineage:
+            name_low = sup.name.lower()
+            # Exclude non-Lineage tier-0 special/internal supports (e.g. Stormchain, Freezefork),
+            # while exempting verified PoE2 0.5 supports like Scouring Flame.
+            if sup.tier == 0 and not sup.is_lineage and name_low not in allowed_tier0_non_lineage:
                 continue
             # Gate Lineage / boss-drop supports strictly on `is_lineage` (not `tier == 0`)
             if sup.is_lineage and (not allow_lineage or max_level < 75):
                 continue
             if sup.unlock_level > max_level:
                 continue
-            name_low = sup.name.lower()
             if any(bad in name_low for bad in skip_substrings):
                 continue
 
             sup_tags = set(sup.tags)
-            # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers!
-            if "grants_active_skill" in sup_tags:
+            # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers,
+            # while allowing verified PoE2 0.5 Lineage supports (Paquate's Pact for Warcries, Trickster's Shard for Spells).
+            if "grants_active_skill" in sup_tags and not (
+                sup.is_lineage
+                and name_low in allowed_grants_active_lineage
+                and (name_low != "trickster's shard" or is_spell)
+            ):
                 continue
             # Filter obvious incompatibilities
             if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
@@ -338,9 +385,11 @@ class GameData:
                 continue
             if "melee" in sup_tags and "melee" not in active_tags:
                 continue
-            if "projectile" in sup_tags and "projectile" not in active_tags:
+            if "strike" in sup_tags and "strike" not in active_tags:
                 continue
-            if "area" in sup_tags and "area" not in active_tags and "nova" not in active_tags:
+            if "projectile" in sup_tags and "projectile" not in active_tags and not (is_ranged_minion or is_meta_totem):
+                continue
+            if "area" in sup_tags and "area" not in active_tags and "nova" not in active_tags and not (is_area_minion or is_meta_totem):
                 continue
             if "channelling" in sup_tags and "channelling" not in active_tags:
                 continue
@@ -350,18 +399,73 @@ class GameData:
                 continue
             if "totem" in sup_tags and not is_totem:
                 continue
+            if "warcry" in sup_tags and not is_warcry:
+                continue
+            if "curse" in sup_tags and "curse" not in active_tags:
+                continue
+            if "banner" in sup_tags and "banner" not in active_tags:
+                continue
+            if "ammunition" in sup_tags and "ammunition" not in active_tags:
+                continue
+            if "shapeshift" in sup_tags and "shapeshift" not in active_tags:
+                continue
+            if "buff" in sup_tags and "persistent" in sup_tags and "buff" not in active_tags:
+                continue
 
-            # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning)
+            # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning,
+            # or Physical Mastery on pure elemental spells, or Fire/Cold/Lightning Mastery on pure Physical attacks)
             ele_tags = active_tags & {"fire", "cold", "lightning", "chaos"}
             is_pure_phys = is_attack and not ele_tags
             sup_eles = {e for e in ("fire", "cold", "lightning", "chaos") if e in name_low}
             if sup_eles and ele_tags and not (sup_eles & ele_tags):
                 continue
+            if "physical" in name_low and ele_tags and "physical" not in active_tags:
+                continue
             if "brutality" in name_low and ele_tags and "physical" not in active_tags:
+                continue
+            if is_pure_phys and sup_eles and any(k in name_low for k in ("mastery", "penetration", "attunement")):
                 continue
 
             overlap = len(active_tags & sup_tags)
-            score = overlap * 1.8 + (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
+            tier_bonus = 1.6 if sup.is_lineage else (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
+            score = overlap * 1.8 + tier_bonus
+            if name_low in prefer_tier2_over_tier3:
+                score += 1.5
+
+            # Verified PoE2 0.5 Lineage support archetype scoring (still strictly gated by allow_lineage above!)
+            if sup.is_lineage:
+                if name_low == "dialla's desire":
+                    score += 3.3
+                elif name_low == "tul's stillness" and ("cold" in active_tags or "chaos" in active_tags):
+                    score += 3.8
+                elif name_low == "xoph's pyre" and ("fire" in active_tags or "chaos" in active_tags or prof == "ignite"):
+                    score += 3.8
+                elif name_low == "atalui's bloodletting" and ("physical" in active_tags or is_spell or is_totem or is_attack):
+                    score += 3.6 if "physical" in active_tags else 3.2
+                elif name_low == "rakiata's flow" and (bool(ele_tags & {"fire", "cold", "lightning"}) or prof == "elemental_hit" or is_attack or is_spell):
+                    score += 4.3 if (bool(ele_tags & {"fire", "cold", "lightning"}) or prof == "elemental_hit") else 3.5
+                elif name_low in ("garukhan's resolve", "rigwald's ferocity") and is_attack:
+                    score += 3.6
+                elif name_low == "uruk's smelting" and (is_attack or is_warcry):
+                    score += 3.6
+                elif name_low == "paquate's pact" and is_warcry:
+                    score += 4.5
+                elif name_low in ("uhtred's constellation", "atziri's impatience") and (prof == "ignite" or "channelling" in active_tags or is_warcry):
+                    score += 3.3
+                elif name_low == "trickster's shard" and is_spell:
+                    score += 2.0
+                elif name_low == "sione's temper" and is_spell and "projectile" in active_tags:
+                    score += 2.5
+                elif name_low == "uul-netol's embrace" and ("physical" in active_tags or is_minion):
+                    score += 3.2
+                elif name_low in ("esh's radiance", "esh's prowess") and "lightning" in active_tags:
+                    score += 3.2
+                elif name_low == "vorana's siege" and ("area" in active_tags or is_area_minion or is_totem):
+                    score += 2.5
+                elif name_low == "kurgal's leash" and is_minion:
+                    score += 3.2
+                elif name_low in ("breachlord's amalgam", "breachlord's rift") and bool(active_tags & {"cold", "lightning"}):
+                    score += 2.5
 
             # Strong PoE2 0_5 direct DPS / speed / penetration / crit multipliers
             is_crossbow = "ammunition" in active_tags or any("crossbow" in w.lower() for w in (active_gem.weapon_types or ()))
@@ -381,17 +485,30 @@ class GameData:
                     "deliberation",
                     "elemental focus",
                     "execute",
+                    "rageforged",
+                    "armour break",
+                    "branching fissures",
+                    "heightened charges",
+                    "perpetual charge",
                 ):
                     if kw in name_low:
                         score += 5.0
+                if "impale" in name_low:
+                    score += 3.2
+                if name_low.startswith("crescendo"):
+                    score += 5.0
                 if "elemental armament" in name_low and not is_pure_phys:
                     score += 5.0
                 if is_pure_phys and any(kw in name_low for kw in ("brutality", "heft", "heavy swing")):
                     score += 5.0
                 if is_crossbow and any(kw in name_low for kw in ("nimble reload", "ammo conservation", "fresh clip", "double barrel")):
                     score += 5.5
+            if is_warcry and not is_minion:
+                for kw in ("brutality", "rageforged", "swift affliction", "physical mastery", "concentrated area", "heft"):
+                    if kw in name_low:
+                        score += 5.5
             if is_slam:
-                for kw in ("aftershock", "heavy swing", "fist of war", "brutality", "heft", "concentrated area"):
+                for kw in ("aftershock", "heavy swing", "fist of war", "brutality", "heft", "concentrated area", "branching fissures"):
                     if kw in name_low:
                         score += 5.5
             if is_grenade:
@@ -402,6 +519,10 @@ class GameData:
                 for kw in ("urgent totems", "overabundance", "brutality", "concentrated area", "rapid attacks", "rapid casting"):
                     if kw in name_low:
                         score += 6.0
+                if is_meta_totem:
+                    for kw in ("multishot", "payload", "elemental armament"):
+                        if kw in name_low:
+                            score += 5.5
             if is_spell:
                 for kw in (
                     "rapid casting",
@@ -418,36 +539,49 @@ class GameData:
                     "elemental focus",
                     "rising tempest",
                     "zenith",
+                    "spell cascade",
+                    "wildshards",
+                    "burgeon",
                 ):
                     if kw in name_low:
                         score += 5.0
+            if "channelling" in active_tags and "burgeon" in name_low:
+                score += 5.5
             if is_dot or prof == "chaos_dot":
                 for kw in ("swift affliction", "chaos mastery", "chaos attunement", "considered casting", "zenith"):
                     if kw in name_low:
                         score += 6.5
-            if prof == "poison" or "poison" in active_tags or "poison" in (active_gem.description or "").lower():
-                for kw in ("deadly poison", "escalating poison", "bursting plague", "swift affliction"):
+            if prof == "poison" or "poison" in active_tags or "poison" in active_desc_low:
+                for kw in ("deadly poison", "escalating poison", "bursting plague", "swift affliction", "poison"):
                     if kw in name_low:
                         score += 6.5
             if prof == "bleed" or "bleed" in active_tags:
                 for kw in ("deep cuts", "bleed", "brutality", "heft", "swift affliction", "bloodlust"):
                     if kw in name_low:
                         score += 6.5
-            if prof == "ignite" or ("fire" in active_tags and "ignite" in (active_gem.description or "").lower()):
-                for kw in ("searing flame", "immolate", "fire attunement", "fire penetration", "eternal flame", "swift affliction"):
+            if prof == "ignite" or ("fire" in active_tags and "ignite" in active_desc_low):
+                for kw in ("scouring flame", "searing flame", "immolate", "fire attunement", "fire penetration", "eternal flame", "swift affliction", "wildfire"):
                     if kw in name_low:
                         score += 6.0
             if is_minion:
-                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "concentrated area"):
+                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "muster"):
                     if kw in name_low:
                         score += 5.0
+                if is_area_minion and "concentrated area" in name_low:
+                    score += 6.0
+                if is_caster_minion:
+                    for kw in ("wildshards", "rapid casting", "controlled destruction"):
+                        if kw in name_low:
+                            score += 5.5
+                if is_ranged_minion and "multishot" in name_low:
+                    score += 5.5
 
             # Bonus when element matches active skill
             for elem in ("lightning", "cold", "fire", "chaos"):
                 if elem in active_tags and elem in name_low:
                     score += 3.5
 
-            # Deduplicate support families (keep highest unlocked tier / highest score per family)
+            # Deduplicate support families (keep highest score / highest unlocked tier per family)
             fam = re.sub(r"\s+(?:i|ii|iii|iv|v)$", "", name_low).strip()
             prev = best_by_family.get(fam)
             if prev is None or (score, sup.tier) > (prev[0], prev[1].tier):

@@ -580,11 +580,35 @@ def _element_for_skill(gem: GemInfo) -> str:
 def _is_shield_attack_skill(gem: GemInfo) -> bool:
     low = gem.name.lower()
     tags = set(gem.tags)
+    desc_low = (gem.description or "").lower()
+    ss_low = " ".join(str(s.get("label", "")) for s in (gem.stat_sets or ())).lower()
     return (
         not gem.weapon_types
         and ("attack" in tags or "melee" in tags)
-        and ("shield" in low or "raised shield" in (gem.description or "").lower())
+        and (
+            "shield" in low
+            or "raised shield" in desc_low
+            or "shield attack" in desc_low
+            or "shield wave" in desc_low
+            or "shield wave" in ss_low
+            or low == "fortifying cry"
+        )
     )
+
+
+def _is_crit_caster_minion(gem: GemInfo) -> bool:
+    """Return True for PoE2 crit/caster projectile minions that scale strongly with Minion Crit & Cast Speed."""
+    low = gem.name.lower()
+    return "minion" in set(gem.tags) and any(
+        k in low for k in ("frost mage", "storm mage", "skeletal sniper")
+    )
+
+
+def _prefers_two_hand_spell_staff(gem: GemInfo, defense_profile: str) -> bool:
+    """Return True for pure high-level-scaling spells where a +7/+8 Two-Handed Staff beats Wand+Focus cleanly."""
+    if defense_profile in ("ci_es", "ci_evasion_es"):
+        return False
+    return gem.name.lower() in ("flameblast", "frostbolt", "bone cage")
 
 
 def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
@@ -661,6 +685,11 @@ def _pick_weapon_base(
         ]
         cands = [b for b in all_st if int(b.get("reqLevel", 1)) <= max_req_level] or all_st
         if cands:
+            # Prefer element-neutral standard Staves (avoiding no_*_spell_mods tag locks!)
+            for pname in ("Roaring Staff", "Permafrost Staff", "Reflecting Staff", "Sanctified Staff", "Chiming Staff", "Dark Staff"):
+                hit = next((b for b in cands if str(b.get("name", "")).strip().lower() == pname.lower()), None)
+                if hit is not None:
+                    return str(hit["name"])
             cands.sort(key=lambda b: ("runeforged" not in b["name"].lower(), int(b.get("reqLevel", 1))), reverse=True)
             return str(cands[0]["name"])
     elif weapon_type == "Wand":
@@ -893,6 +922,7 @@ def _pick_armour_runes(
     offense_profile: str = "hit_crit",
     tier_name: str = "endgame",
     is_ele_spell: bool = False,
+    use_armour_to_ele_rune: bool = False,
 ) -> list[str]:
     if rune_tier == "none":
         return []
@@ -922,8 +952,14 @@ def _pick_armour_runes(
             # Respect PoE2 0_5 limit=1 on Soul Core of Jiquani (max 1 across character!)
             if def_profile == "es_hybrid":
                 return ["Soul Core of Jiquani", mana_regen_rune if is_ele_spell else "Soul Core of Citaqualotl"]
+            if use_armour_to_ele_rune and is_endgame and def_profile == "life_armour":
+                # Legacy of Blackbraid (body armour, limit=1, levelReq=65): +50% of Armour also applies to Elemental Damage!
+                return ["Soul Core of Jiquani", "Legacy of Blackbraid"]
             return ["Soul Core of Jiquani", "Greater Iron Rune"]
         return ["Greater Iron Rune", "Greater Body Rune"] if rune_tier == "greater" else ["Iron Rune", "Body Rune"]
+    if slot == "Shield" and use_armour_to_ele_rune and is_endgame and rune_tier == "soul_core" and def_profile == "life_armour":
+        # Idol of Greust (shield, limit=1): +25% of Armour also applies to Elemental Damage!
+        return ["Idol of Greust"]
     if slot == "Gloves" and is_ele_spell and rune_tier in ("greater", "soul_core"):
         return [mana_regen_rune]
     if slot == "Gloves" and offense_profile == "bleed" and rune_tier in ("greater", "soul_core"):
@@ -1287,10 +1323,23 @@ def synthesize_rare_jewel(
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 f"Minions deal {_clamp_int(15 * scale, 5, 15)}% increased Damage",
             ]
-            suffixes = [
-                f"Minions have {_clamp_int(4 * scale, 2, 4)}% increased Attack and Cast Speed",
-                f"Minions have +{_clamp_int(10 * scale, 5, 10)}% to all Elemental Resistances",
-            ]
+            if _is_crit_caster_minion(main_gem):
+                # ModJewel.lua intjewel-legal Minion Crit Chance (10-20%), Crit Damage Bonus (15-25%), Attack & Cast Speed (2-4%)
+                if v_idx % 3 == 2:
+                    suffixes = [
+                        f"Minions have {_clamp_int(25 * scale, 15, 25)}% increased Critical Damage Bonus",
+                        f"Minions have {_clamp_int(4 * scale, 2, 4)}% increased Attack and Cast Speed",
+                    ]
+                else:
+                    suffixes = [
+                        f"Minions have {_clamp_int(20 * scale, 10, 20)}% increased Critical Hit Chance",
+                        f"Minions have {_clamp_int(25 * scale, 15, 25)}% increased Critical Damage Bonus",
+                    ]
+            else:
+                suffixes = [
+                    f"Minions have {_clamp_int(4 * scale, 2, 4)}% increased Attack and Cast Speed",
+                    f"Minions have +{_clamp_int(10 * scale, 5, 10)}% to all Elemental Resistances",
+                ]
         elif offense_profile == "chaos_dot":
             prefixes = [
                 f"{_clamp_int(13 * scale, 7, 13)}% increased Chaos Damage",
@@ -1755,6 +1804,7 @@ def synthesize_gear_plan(
     excluded_notables: set[str] | None = None,
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    weapon_type_override: str | None = None,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
@@ -1796,14 +1846,11 @@ def synthesize_gear_plan(
     is_shield_skill = _is_shield_attack_skill(main_gem)
     is_grenade = ("grenade" in main_gem.name.lower()) or ("grenade" in set(main_gem.tags))
     is_hollow_palm = bool(force_hollow_palm) and not tier_name.startswith("campaign")
-    weapon_type = "Unarmed" if is_hollow_palm else _weapon_type_for_skill(main_gem, game_data)
-    if is_shield_skill and giants_blood_shield and not is_hollow_palm:
-        # Giant's Blood on Shield Wall / shield skills pairs a +5 Melee / Extra-Phys 2H Mace with our 1,700+ Armour Tower Shield!
-        weapon_type = "Two Hand Mace"
-    is_unarmed_weapon = is_hollow_palm or weapon_type == "Unarmed"
+    base_weapon_type = "Unarmed" if is_hollow_palm else _weapon_type_for_skill(main_gem, game_data)
     element = _element_for_skill(main_gem)
     is_spell = is_meta_trigger or ("spell" in main_gem.tags and "attack" not in main_gem.tags)
     is_minion = "minion" in main_gem.tags and not is_manifest_weapon
+    is_crit_minion = _is_crit_caster_minion(main_gem)
     is_command_minion = is_minion and (
         "command" in main_gem.tags
         or main_gem.name.lower().startswith(("kelari", "navira", "ruzhan"))
@@ -1823,10 +1870,21 @@ def synthesize_gear_plan(
     # Mercenary Crossbow builds (Gemling / Tactician / Witchhunter) sit at bottom STR/DEX corner — never pure es_hybrid / ci_es!
     if (
         asc_low in ("gemling legionnaire", "tactician", "witchhunter")
-        and weapon_type == "Crossbow"
+        and base_weapon_type == "Crossbow"
         and def_profile in ("es_hybrid", "ci_es")
     ):
         def_profile = "ci_evasion_es" if (def_profile == "ci_es" and asc_low != "witchhunter") else "life_evasion"
+    weapon_type = base_weapon_type
+    if weapon_type_override and not is_hollow_palm:
+        weapon_type = weapon_type_override
+    elif is_shield_skill and giants_blood_shield and not is_hollow_palm:
+        # Giant's Blood on Shield Wall / Fortifying Cry pairs a +5/+6 Melee / Extra-Phys 2H Mace with our 1,700+ Armour Tower Shield!
+        weapon_type = "Two Hand Mace"
+    elif is_spell and not is_minion and not is_meta_trigger and weapon_type == "Wand" and _prefers_two_hand_spell_staff(main_gem, def_profile):
+        # Pure high-level-scaling spells (Flameblast, Frostbolt, Bone Cage) gain 2.0x-2.3x DPS from a +7/+8 Two-Handed Spell Staff!
+        weapon_type = "Staff"
+    is_unarmed_weapon = is_hollow_palm or weapon_type == "Unarmed"
+    is_bear_armour = (def_profile == "life_armour") and ("bear" in set(main_gem.tags) or main_gem.name.lower() == "rampage")
     is_ci_profile = def_profile in ("ci_es", "ci_evasion_es")
     elig_off = eligible_offense_profiles(main_gem, ascendancy_name)
     if is_minion:
@@ -1860,42 +1918,72 @@ def synthesize_gear_plan(
         w_suf: list[str | tuple[str, ...]] = []
         if is_spell or is_minion:
             if is_minion:
-                # Sceptre: LocalIncreasedSpiritPercent, Allies Dmg, +Mana = 3P; +Minion Lvl, Allies Atk Spd, +Int = 3S
+                # Sceptre: LocalIncreasedSpiritPercent, Allies Dmg, +Mana = 3P; +Minion Lvl + Allies Crit/Speed = 3S
                 w_pre = [
                     f"{_clamp_int(min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct), min(20, cap_sceptre_spirit_pct), cap_sceptre_spirit_pct)}% increased Spirit",
                     f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, cap_sceptre_allies_dmg)}% increased Damage",
                     f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
                 ]
-                w_suf = [
-                    f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
-                    f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
-                    f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
-                ]
+                if is_crit_minion and tier_name in ("mid", "endgame"):
+                    # ModItem.lua standard Sceptre suffixes for crit/caster minions (Cast Speed <=20%, Crit Chance <=38%, Crit Multi <=39%)
+                    if "mage" in main_gem.name.lower():
+                        w_suf = [
+                            f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
+                            f"Allies in your Presence have {_clamp_int(20 * sc, 5, 20)}% increased Cast Speed",
+                            f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                        ]
+                    else:
+                        w_suf = [
+                            f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
+                            f"Allies in your Presence have {_clamp_int(37 * sc, 10, 38)}% increased Critical Hit Chance",
+                            f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                        ]
+                else:
+                    w_suf = [
+                        f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
+                        f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
+                        f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                    ]
             else:
-                # Wand (1H) vs Staff (2H) legal ceilings — NO unrollable Critical Damage Bonus!
+                # Wand (1H) vs Staff (2H) legal ModItem.lua ceilings — NO unrollable Critical Damage Bonus!
                 is_staff_w = weapon_type == "Staff"
-                lvl_tag = element if element in ("Lightning", "Cold", "Fire", "Chaos") else "Spell"
+                is_true_phys_spell = (element == "Physical") and ("physical" in set(main_gem.tags))
+                lvl_tag = element if (element in ("Lightning", "Cold", "Fire", "Chaos") or is_true_phys_spell) else "Spell"
                 staff_spell_cap = int(round(cap_wand_spell_pct * 2.0))
                 staff_mreg_cap = int(round(cap_mana_regen * 1.5))
                 staff_scrit_cap = int(round(cap_wand_spell_crit * 1.493))
-                w_spell_pct = _clamp_int(t["spell_pct"] * (1.7 if is_staff_w else 1.0), 25, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
+                w_spell_pct = _clamp_int(t["spell_pct"] * (1.98 if is_staff_w else 1.0), 25, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
                 w_mana = _clamp_int((315 if is_staff_w else 162) * sc, 25, 328 if is_staff_w else 164)
-                w_cspd = _clamp_int(t["spd"] * (1.85 if is_staff_w else 1.34), 8, 49 if is_staff_w else 32)
+                w_cspd = _clamp_int(t["spd"] * (1.88 if is_staff_w else 1.34), 8, 49 if is_staff_w else 32)
                 w_mreg = _clamp_int(t["mana_regen_pct"] * (1.45 if is_staff_w else 1.0), 15, staff_mreg_cap if is_staff_w else cap_mana_regen)
-                w_scrit = _clamp_int(t["spell_crit"] * (1.45 if is_staff_w else 1.0), 0, staff_scrit_cap if is_staff_w else cap_wand_spell_crit)
+                w_scrit = _clamp_int(t["spell_crit"] * (1.48 if is_staff_w else 1.0), 0, staff_scrit_cap if is_staff_w else cap_wand_spell_crit)
                 max_spell_lvl = (6 if lvl_tag == "Spell" else 7) if is_staff_w else (4 if lvl_tag == "Spell" else 5)
-                w_lvl = min(max_spell_lvl, int(t["gem_lvl"]) + (1 if is_staff_w and tier_name == "endgame" else 0))
+                staff_lvl_bonus = 2 if (is_staff_w and tier_name == "endgame") else (1 if (is_staff_w and tier_name in ("mid", "ssf", "starter")) else 0)
+                w_lvl = min(max_spell_lvl, int(t["gem_lvl"]) + staff_lvl_bonus)
 
                 w_pre.append(f"{w_spell_pct}% increased Spell Damage")
                 if off_profile == "chaos_dot":
-                    w_chaos = _clamp_int(w_spell_pct * 0.85, 20, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
+                    w_chaos = _clamp_int(w_spell_pct * 0.95, 20, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
                     w_pre.append(f"{w_chaos}% increased Chaos Damage")
+                    w_pre.append(f"+{w_mana} to maximum Mana")
                 elif element in ("Lightning", "Cold", "Fire"):
                     extra_cap = 60 if is_staff_w else 30
                     extra_min = 25 if is_staff_w else 13
-                    extra_v = _clamp_int(extra_cap * 0.9 * sc, extra_min, extra_cap)
+                    extra_v = _clamp_int(extra_cap * 0.93 * sc, extra_min, extra_cap)
                     w_pre.append(f"Gain {extra_v}% of Damage as Extra {element} Damage")
-                w_pre.append(f"+{w_mana} to maximum Mana")
+                    if is_staff_w:
+                        # Legal distinct ModItem.lua Staff Prefix group: Fire/Cold/LightningDamageWeaponPrefix (<=238%)!
+                        w_ele_pct = _clamp_int(225 * sc, 50, staff_spell_cap)
+                        w_pre.append(f"{w_ele_pct}% increased {element} Damage")
+                    else:
+                        w_pre.append(f"+{w_mana} to maximum Mana")
+                elif is_staff_w and is_true_phys_spell:
+                    # Legal ModItem.lua Staff Prefix: PhysicalDamagePrefixOnTwoHandWeapon8 (<=238% Spell Physical Damage)!
+                    w_phys_sp = _clamp_int(225 * sc, 50, staff_spell_cap)
+                    w_pre.append(f"{w_phys_sp}% increased Spell Physical Damage")
+                    w_pre.append(f"+{w_mana} to maximum Mana")
+                else:
+                    w_pre.append(f"+{w_mana} to maximum Mana")
 
                 if lvl_tag == "Spell":
                     w_suf.append(f"+{w_lvl} to Level of all Spell Skills")
@@ -2074,7 +2162,10 @@ def synthesize_gear_plan(
             f"+{int(t['res'])}% to Cold Resistance",
             f"+{int(t['res'])}% to Lightning Resistance",
         ]
-        s_runes = _pick_armour_runes("Shield", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+        s_runes = _pick_armour_runes(
+            "Shield", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name,
+            use_armour_to_ele_rune=(def_profile == "life_armour"),
+        )
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
     elif weapon_type == "Bow":
         # Quiver: strict 3P/3S, NO +maximum Life (cannot roll on Quiver in PoE2 0.5!)
@@ -2214,16 +2305,20 @@ def synthesize_gear_plan(
             f"+{int(t['res'])}% to Cold Resistance",
             f"+{int(t['res'])}% to Lightning Resistance",
         ]
-        s_runes = _pick_armour_runes("Shield", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+        s_runes = _pick_armour_runes(
+            "Shield", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name,
+            use_armour_to_ele_rune=(def_profile == "life_armour"),
+        )
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
     if w2_raw is not None:
         items.append({"slot": "Weapon 2", "raw": w2_raw})
         items.append({"slot": "Weapon 2 Swap", "raw": w2_raw})
 
     # 3. Body Armour (strict <=3P / <=3S; Smith of Kitava uses Rarity: NORMAL Q20 2-socket chest!)
+    use_armour_ele_gear = (is_shield_skill or eff_gb_shield or is_bear_armour) and (def_profile == "life_armour")
     body_pref_names = (
         ("Vile Robe", "Feathered Raiment", "Flowing Raiment") if def_profile == "ci_es"
-        else (("Sleek Jacket", "Primal Markings", "Austere Garb", "Falconer's Jacket") if def_profile == "ci_evasion_es" else None)
+        else (("Sleek Jacket", "Primal Markings", "Austere Garb", "Falconer's Jacket") if def_profile in ("evasion_es", "ci_evasion_es") else None)
     )
     body_base = _pick_best_base(
         game_data, "Body Armour", max_lvl,
@@ -2231,16 +2326,20 @@ def synthesize_gear_plan(
         prefer_names=None if is_smith_masterwork else body_pref_names,
     )
     body_imps = _resolve_base_implicits(game_data, body_base, tier_name, base_type="Body Armour")
+    ev_es_iron = "Perfect Iron Rune" if (rune_tier == "soul_core" and tier_name == "endgame") else "Greater Iron Rune"
     body_runes = (
         _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
         if is_ci_profile
         else (
-            ["Greater Iron Rune", "Greater Iron Rune"]
+            [ev_es_iron, ev_es_iron]
             if ((is_hollow_palm or is_invoker_grace or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
             else (
                 ["Iron Rune", "Iron Rune"]
                 if (def_profile == "evasion_es" and rune_tier == "basic")
-                else _pick_armour_runes("Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name, is_ele_spell=is_ele_spell)
+                else _pick_armour_runes(
+                    "Body Armour", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name,
+                    is_ele_spell=is_ele_spell, use_armour_to_ele_rune=use_armour_ele_gear,
+                )
             )
         )
     )
@@ -2298,8 +2397,8 @@ def synthesize_gear_plan(
                 f"+{int(t['res'])}% to Lightning Resistance",
                 f"Gain Deflection Rating equal to {min(25, int(t['deflect_pct']))}% of Evasion Rating",
             ]
-        elif is_shield_skill and body_kind in ("str", "str_dex", "str_int"):
-            # Shield Wall Ele Max Hit unlock: ModItem.lua ArmourAppliesToElementalDamage6 (Body/Shield <=50%)!
+        elif use_armour_ele_gear and body_kind in ("str", "str_dex", "str_int"):
+            # Shield Wall / Fortifying Cry / Giant's Blood / Rampage Ele Max Hit unlock: ModItem.lua ArmourAppliesToElementalDamage6 (Body <=50%)!
             body_suf = [
                 f"+{int(t['res'])}% to Cold Resistance",
                 f"+{int(t['res'])}% to Lightning Resistance",
@@ -2318,12 +2417,12 @@ def synthesize_gear_plan(
 
     # 4. Helmet (strict 3P / 3S; evasion_es & CI use pure-ES Ancestral Tiara for max ES / Subterfuge Mask!)
     helm_pref = "es" if def_profile in ("evasion_es", "ci_es", "ci_evasion_es") else arm_pref
-    helm_pref_names = ("Ancestral Tiara", "Kamasan Tiara", "Sorcerous Tiara") if is_ci_profile else None
+    helm_pref_names = ("Ancestral Tiara", "Kamasan Tiara", "Sorcerous Tiara") if def_profile in ("evasion_es", "ci_es", "ci_evasion_es") else None
     helm_base = _pick_best_base(game_data, "Helmet", max_lvl, prefer_defense=helm_pref, prefer_names=helm_pref_names)
     helm_imps = _resolve_base_implicits(game_data, helm_base, tier_name, base_type="Helmet")
     helm_kind = _base_defense_kind(game_data, helm_base, "Helmet")
-    if is_ci_profile and helm_kind == "int":
-        # Pure-ES CI Ancestral Tiara (ZERO Life!): Flat ES + (% ES + Hybrid Angel's <=42%) + Hybrid Mana (<=39) = 3P!
+    if def_profile in ("evasion_es", "ci_es", "ci_evasion_es") and helm_kind == "int":
+        # Pure-ES Ancestral Tiara (feeds Subterfuge Mask -> +900 base Evasion & 450+ ES!): Flat ES + (% ES + Hybrid Angel's <=42%) + Hybrid Mana (<=39) = 3P!
         es_h_cap = int(mc.get("flat_es_helm", 73))
         h_es = _clamp_int(es_h_cap * 0.94 * sc, 10, es_h_cap)
         h_pct = _clamp_int(int(t["def_pct_small"]), 18, int(mc.get("armour_def_pct_slot", 100))) + _clamp_int(40 * sc, 12, 42)
@@ -2371,7 +2470,7 @@ def synthesize_gear_plan(
             ["Idol of Eeshta"]
             if (is_ele_spell and rune_tier == "soul_core")
             else (
-                ["Greater Iron Rune"]
+                [ev_es_iron]
                 if ((is_hollow_palm or def_profile == "evasion_es") and rune_tier in ("greater", "soul_core"))
                 else (
                     ["Iron Rune"]
@@ -2501,7 +2600,7 @@ def synthesize_gear_plan(
         boots_pre.extend(_armour_defence_prefixes("boots", boots_kind, sc, int(t["def_pct_small"]), include_flat=False, mod_caps=mc))
 
     if is_shield_skill and boots_kind in ("str", "str_dex", "str_int"):
-        # Shield Wall Boots: Lightning Res + Chaos Res + Armour applies to Elemental Damage (<=43%)
+        # Shield Wall / Fortifying Cry Boots: Lightning Res + Chaos Res + Armour applies to Elemental Damage (<=43%)
         boots_suf: list[str | tuple[str, ...]] = [
             f"+{int(t['res'])}% to Lightning Resistance",
             f"+{_clamp_int(42 * sc, 20, 43)}% of Armour also applies to Elemental Damage",
@@ -2510,6 +2609,13 @@ def synthesize_gear_plan(
                 if int(t["chaos_res"]) > 0
                 else f"+{int(t['res'])}% to Fire Resistance"
             ),
+        ]
+    elif use_armour_ele_gear and boots_kind in ("str", "str_dex", "str_int"):
+        # Giant's Blood / Rampage Titan Boots: Fire + Lightning Res + Armour applies to Elemental Damage (<=43%)!
+        boots_suf = [
+            f"+{int(t['res'])}% to Fire Resistance",
+            f"+{int(t['res'])}% to Lightning Resistance",
+            f"+{_clamp_int(42 * sc, 20, 43)}% of Armour also applies to Elemental Damage",
         ]
     else:
         boots_suf = [
@@ -2716,6 +2822,9 @@ def synthesize_gear_plan(
         ]
     if is_spell:
         r1_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
+    elif is_crit_minion and tier_name in ("mid", "endgame"):
+        # ModItem.lua MinionCriticalStrikeChanceRing (<=52%): crit scaling for Frost Mage / Storm Mage / Sniper
+        r1_suf.append(f"Minions have {_clamp_int(44 * sc, 23, 52)}% increased Critical Hit Chance")
     elif is_minion:
         r1_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
     elif off_profile == "elemental_hit" or is_ci_profile:
@@ -2757,25 +2866,33 @@ def synthesize_gear_plan(
                 r2_pre.append(f"+{_clamp_int(215 * sc, 35, 233)} to Evasion Rating")
             r2_pre.append(f"+{ring_mana} to maximum Mana")
 
-    r2_suf: list[str | tuple[str, ...]] = [
-        f"+{int(t['res'])}% to Cold Resistance",
-    ]
-    if is_spell or is_minion:
-        r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
-    elif float(t["mana_leech_pct"]) > 0:
-        # Legal PoE2 0.5 Mana Leech on Ring 2 (also works on elemental_hit attacks with Walker of the Wilds keystone!)
-        r2_suf.append(f"Leech {min(cap_ring_mana_leech, float(t['mana_leech_pct'])):g}% of Physical Attack Damage as Mana")
-    elif off_profile == "elemental_hit":
-        r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
+    if is_crit_minion and tier_name in ("mid", "endgame"):
+        # Ring 2 preserves BOTH Minion Crit Chance + Crit Multi + Lightning Res even when Evergrasping Ring equips into Ring 1 & Bones of Ullr into Boots!
+        r2_suf: list[str | tuple[str, ...]] = [
+            f"+{int(t['res'])}% to Lightning Resistance",
+            f"Minions have {_clamp_int(44 * sc, 23, 52)}% increased Critical Hit Chance",
+            f"Minions have {_clamp_int(30 * sc, 16, 35)}% increased Critical Damage Bonus",
+        ]
     else:
-        r2_suf.append(f"+{int(t['res'])}% to Lightning Resistance")
-    if int(t["chaos_res"]) > 0 and not is_ci_profile:
-        r2_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
-    elif is_ci_profile and is_spell:
-        # CI Casters (Spark/Comet/Essence Drain) convert freed Chaos Res suffix on Ring 2 into a 2nd Cast Speed roll!
-        r2_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
-    else:
-        r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
+        r2_suf = [
+            f"+{int(t['res'])}% to Cold Resistance",
+        ]
+        if is_spell or is_minion:
+            r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
+        elif float(t["mana_leech_pct"]) > 0:
+            # Legal PoE2 0.5 Mana Leech on Ring 2 (also works on elemental_hit attacks with Walker of the Wilds keystone!)
+            r2_suf.append(f"Leech {min(cap_ring_mana_leech, float(t['mana_leech_pct'])):g}% of Physical Attack Damage as Mana")
+        elif off_profile == "elemental_hit":
+            r2_suf.append(f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate")
+        else:
+            r2_suf.append(f"+{int(t['res'])}% to Lightning Resistance")
+        if int(t["chaos_res"]) > 0 and not is_ci_profile:
+            r2_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
+        elif is_ci_profile and is_spell:
+            # CI Casters (Spark/Comet/Essence Drain) convert freed Chaos Res suffix on Ring 2 into a 2nd Cast Speed roll!
+            r2_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
+        else:
+            r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
 
     # Ring 2 Catalyst strictly matches actual mod tags on Ring 2
     r2_cat = ("Neural" if (is_spell or is_minion or is_ci_profile) else ("Reaver" if off_profile == "elemental_hit" else "Flesh")) if cat_q > 0 else None

@@ -60,7 +60,16 @@ def _keywords_for_skill(
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     is_dot_only = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")
     is_ci = defense_profile in ("ci_es", "ci_evasion_es")
-    is_shield_skill = g_name_low in ("shield wall", "resonating shield", "shield charge") or "shield" in tags
+    is_warcry_skill = "warcry" in tags or g_name_low in ("fortifying cry", "seismic cry")
+    is_shield_warcry = g_name_low == "fortifying cry" or any(
+        "shield" in str(ss.get("label", "")).lower()
+        for ss in (getattr(gem, "stat_sets", None) or ())
+    )
+    is_shield_skill = (
+        g_name_low in ("shield wall", "resonating shield", "shield charge")
+        or "shield" in tags
+        or is_shield_warcry
+    )
 
     if is_ci:
         # Chaos Inoculation (1 Life, Immune to Chaos): ZERO Life / Chaos Resistance keyword weights!
@@ -75,7 +84,7 @@ def _keywords_for_skill(
             ("chaos resistance", 2.2),
             ("movement speed", 2.0),
         ]
-    if not is_minion and not is_dot_only and not is_shield_skill:
+    if not is_minion and not is_dot_only and (not is_shield_skill or is_shield_warcry):
         kws.extend([
             ("critical hit chance", 3.4),
             ("critical damage bonus", 3.4),
@@ -168,17 +177,38 @@ def _keywords_for_skill(
     if is_shield_skill:
         kws.extend([
             ("armour", 6.5),
+            ("from equipped shield", 11.0),
             ("defences from equipped shield", 10.0),
-            ("equipped shield", 8.0),
-            ("block chance", 6.0),
-            ("maximum block chance", 7.0),
+            ("equipped shield", 8.5),
+            ("per 75 item armour and evasion on equipped shield", 10.0),
+            ("block chance", 7.0),
+            ("maximum block chance", 8.0),
+            ("armour also applies to elemental damage", 6.8),
+            ("physical damage", 5.5),
+            ("area damage", 4.8),
+        ])
+        if g_name_low in ("shield wall", "resonating shield", "shield charge") or offense_profile in ("bleed", "poison"):
+            kws.extend([
+                ("bleeding", 6.0),
+                ("magnitude of bleeding", 6.5),
+                ("poison", 4.5),
+                ("magnitude of poison", 4.5),
+            ])
+
+    if is_warcry_skill:
+        kws.extend([
+            ("warcry", 6.8),
+            ("warcry speed", 8.0),
+            ("damage with warcries", 9.5),
+            ("warcry skills", 6.5),
+            ("warcry cooldown recovery", 5.5),
+            ("empowered attacks", 6.5),
+            ("warcries", 5.5),
+            ("armour", 5.5),
             ("armour also applies to elemental damage", 6.5),
             ("physical damage", 5.5),
-            ("area damage", 4.5),
-            ("bleeding", 6.0),
-            ("magnitude of bleeding", 6.5),
-            ("poison", 4.5),
-            ("magnitude of poison", 4.5),
+            ("area damage", 5.0),
+            ("area of effect", 3.8),
         ])
 
     if giants_blood_shield:
@@ -234,11 +264,37 @@ def _keywords_for_skill(
             ("maximum spirit", 8.5),
             ("increased spirit", 8.0),
             ("to spirit", 7.0),
-            ("reservation efficiency", 6.5),
+            ("increased reservation efficiency of minion skills", 11.5),
+            ("increased reservation efficiency", 6.5),
+            ("minions have 40% increased critical hit chance", 12.0),
+            ("minions have 20% increased critical hit chance", 10.0),
+            ("minions have 40% increased critical damage bonus", 12.0),
+            ("minions have 15% increased critical damage bonus", 8.5),
+            ("allies in your presence have 25% increased critical hit chance", 9.5),
+            ("minions have 8% increased attack and cast speed", 10.0),
+            ("minions have 5% increased attack and cast speed", 7.5),
+            ("minions have 3% increased attack and cast speed", 6.0),
+            ("minions gain 20% of elemental damage as extra chaos damage", 10.0),
+            ("necrotic touch", 8.0),
+            ("grip of evil", 8.0),
+            ("deadly swarm", 7.0),
+            ("bonded precision", 7.0),
+            ("relentless fallen", 7.5),
+            ("lord of horrors", 8.5),
+            ("self sacrificing", 9.5),
+            ("forbidden path", 7.5),
+            ("crystalline phylactery", 14.0),
             ("infernal hound", 7.0),
             ("hellhound", 7.0),
         ])
         g_low = gem.name.lower()
+        if any(k in g_low for k in ("frost mage", "storm mage", "arsonist", "sniper", "cleric")):
+            kws.extend([
+                ("minions have 20% increased area of effect", 6.5),
+                ("minions have 15% increased area of effect", 5.0),
+                ("growing swarm", 6.0),
+                ("right hand of darkness", 7.0),
+            ])
         if "kelari" in g_low:
             kws.extend([("kelari", 18.0), ("deception", 14.0), ("judgment", 14.0), ("command", 8.0)])
         elif "navira" in g_low:
@@ -265,6 +321,33 @@ def _keywords_for_skill(
         kws.extend([("cold damage", 5.2), ("freeze", 2.5), ("elemental damage", 3.6)])
     if "fire" in tags:
         kws.extend([("fire damage", 5.2), ("ignite", 2.8), ("elemental damage", 3.6)])
+    if "channelling" in tags or g_name_low == "flameblast":
+        kws.extend([
+            ("channelling", 7.5),
+            ("while channelling", 6.5),
+            ("area damage", 5.0),
+            ("area of effect", 4.2),
+        ])
+    if g_name_low == "flameblast":
+        kws.extend([
+            ("fire damage", 6.5),
+            ("ignite", 6.2),
+            ("magnitude of ignite", 7.2),
+            ("burning", 5.0),
+            ("spell damage", 5.5),
+            ("cast speed", 5.0),
+            ("penetrates", 4.8),
+        ])
+    if g_name_low == "spiral volley":
+        kws.extend([
+            ("frenzy charge", 6.0),
+            ("deflection", 6.5),
+            ("deflection rating", 6.2),
+            ("subterfuge mask", 14.0),
+            ("spectral ward", 11.0),
+            ("evasion", 5.5),
+            ("maximum energy shield", 5.5),
+        ])
     if "chaos" in tags:
         kws.extend([("chaos damage", 5.2), ("wither", 3.0), ("damage over time", 3.8)])
     if "duration" in tags and "chaos" in tags:
@@ -372,12 +455,15 @@ def _keywords_for_skill(
             kws.extend([("critical hit chance", 5.0), ("critical damage bonus", 5.0)])
     elif "quarterstaff" in wt or ("staff" in wt and "attack" in tags):
         kws.extend([
-            ("quarterstaff", 5.5), ("hollow form", 9.0), ("runic meridians", 8.0),
-            ("combo", 5.0), ("martial", 5.5), ("deflection", 4.8),
-            ("evasion", 4.2), ("maximum energy shield", 4.2),
+            ("quarterstaff", 6.0), ("with quarterstaves", 7.5), ("martial artistry", 8.5),
+            ("hollow form", 9.0), ("runic meridians", 8.0),
+            ("combo", 5.0), ("martial", 5.5), ("deflection", 5.2),
+            ("evasion", 4.5), ("maximum energy shield", 4.5),
+            ("attack speed", 5.5), ("skill speed", 5.5), ("power charge", 4.8),
         ])
         if not is_dot_only and not is_shield_skill:
-            kws.extend([("critical hit chance", 5.2), ("critical damage bonus", 5.2)])
+            q_crit = 6.8 if g_name_low == "tempest flurry" else 5.6
+            kws.extend([("critical hit chance", q_crit), ("critical damage bonus", q_crit + 0.4)])
     elif "mace" in wt:
         kws.extend([("mace", 5.0), ("two handed", 3.8), ("armour also applies to elemental damage", 4.5)])
     elif "spear" in wt:
@@ -420,6 +506,12 @@ def _excluded_node_phrases(
         excl.extend(["instead of mana regeneration", "increased mana cost of skills"])
     if "minion" not in tags and offense_profile != "minion_spirit":
         excl.extend(["minions deal", "minions have", "minion maximum life", "companion"])
+    else:
+        g_low_ex = gem.name.strip().lower()
+        if gem.spirit_cost > 0:
+            excl.append("reduced reservation efficiency of minion skills")
+        if not any(k in g_low_ex for k in ("kelari", "navira", "ruzhan")):
+            excl.append("minions have 15% reduced cast speed")
     if "totem" not in tags:
         excl.extend(["totem", "ballista"])
     if "attack" in tags and "spell" not in tags:
@@ -428,7 +520,7 @@ def _excluded_node_phrases(
         excl.extend(["with bows", "bow skills", "equipped quiver"])
     if "crossbow" not in wt:
         excl.append("with crossbows")
-    if "quarterstaff" not in wt and wt != "unarmed":
+    if "quarterstaff" not in wt and not ("staff" in wt and "attack" in tags) and wt != "unarmed":
         excl.append("with quarterstaves")
     if "dagger" not in wt:
         excl.append("with daggers")
@@ -472,7 +564,10 @@ def score_node_relevance(
             val += weight
     if node.get("isNotable"):
         val *= 2.2
-    elif node.get("isJewelSocket"):
+        if node.get("containJewelSocket"):
+            # Ascendancy Jewel Socket notables (e.g. Lich Crystalline Phylactery: 100% increased Jewel Effect!)
+            val += 14.0
+    elif node.get("isJewelSocket") or node.get("containJewelSocket"):
         # Jewel sockets auto-slot realistic 4-mod PoE2 Rare Jewels inside Headless PoB2!
         val += 11.5
     return val
@@ -629,6 +724,8 @@ def optimize_ascendancy_nodes_live(
     keywords: list[tuple[str, float]] | None = None,
     offense_profile: str = "",
     defense_profile: str = "",
+    has_shield: bool = False,
+    giants_blood_shield: bool = False,
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
 
@@ -805,8 +902,8 @@ def optimize_ascendancy_nodes_live(
                     if cur_ev.ok and ev_t.ok and ev_t.stats.effective_dps > cur_ev.stats.effective_dps * 1.05:
                         bonus += 2.5
 
-            # Blood Mage: strongly value Blood Barbs (Elemental Damage contributes to Bleeding + Aggravated Bleed
-            # on Cursed targets) for Elemental-Bleed builds & slow high-hit elemental attacks (e.g. Plasma Blast)!
+            # Blood Mage: value Blood Barbs for Bleed/slow Ele attacks, AND value Crimson Power + Grasping Wounds
+            # + Sunder the Flesh + Gore Spike cleanly for Blood Mage crit spells (Bone Cage, Spark, Comet)!
             if asc_low == "blood mage":
                 if "blood barbs" in nlow:
                     if offense_profile == "bleed":
@@ -818,6 +915,24 @@ def optimize_ascendancy_nodes_live(
                         and ("channelling" in main_tags or "slam" in main_tags or main_name_low in ("plasma blast", "snipe", "supercharged slam", "falling thunder"))
                     ):
                         bonus += 4.5
+                elif is_spell and not is_dot_only_asc:
+                    if "crimson power" in nlow:
+                        bonus += 8.5
+                    elif "grasping wounds" in nlow:
+                        bonus += 7.5
+                    elif "sunder the flesh" in nlow:
+                        bonus += 7.0
+                    elif "gore spike" in nlow:
+                        bonus += 6.0
+                    elif "vitality siphon" in nlow:
+                        bonus += 2.5
+                    elif "whispers of the flesh" in nlow:
+                        bonus -= 2.0
+                elif offense_profile != "bleed" and defense_profile in ("es_hybrid", "evasion_es"):
+                    if "crimson power" in nlow:
+                        bonus += 5.5
+                    elif "grasping wounds" in nlow:
+                        bonus += 5.0
 
             # Amazon: credit Open Weakness notables (Predatory Instinct 50% more damage + In for the Kill 40% Skill Speed)
             # whose config toggle (`conditionEnemyHasOpenWeakness`) is enabled post-tree by infer_earned_config!
@@ -829,11 +944,58 @@ def optimize_ascendancy_nodes_live(
                 elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
                     bonus += 3.0
 
-            # Lich / Abyssal Lich: value ES-core notables (Eternal Life, Soulless Form) on ES & CI shells
+            # Lich / Abyssal Lich: strongly value Crystalline Phylactery (100% Jewel Effect -> 2.34x Minion Crit / Caster Jewel synergy!)
+            # alongside Necromantic Conduit, Soulless Form, and Eternal Life on ES/CI shells.
             if asc_low in ("lich", "abyssal lich"):
-                if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
-                    bonus += 4.0
+                is_es_shell = defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es", "")
+                if "crystalline phylactery" in nlow:
+                    if is_es_shell and (is_minion or is_spell):
+                        bonus += 10.5
+                    elif is_es_shell:
+                        bonus += 6.5
+                    else:
+                        bonus += 2.0
+                elif "necromantic conduit" in nlow:
+                    bonus += 6.5 if is_minion else 3.0
+                elif "umbral well" in nlow and is_minion:
+                    bonus -= 18.0
+                elif "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
+                    bonus += 5.5
                 elif "soulless form" in nlow:
+                    bonus += 4.0 if is_es_shell else 2.5
+                elif "blackened heart" in nlow and is_minion:
+                    bonus += 2.5
+                elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
+                    bonus -= 6.0
+
+            # Warbringer: strongly value Warcaller's Bellow (Ignore Warcry Cooldowns!) + Turtle Charm + Renly's Training
+            # for Fortifying Cry / Shield Wall / Giant's Blood Shield AWT, and Answered Call for Totems.
+            if asc_low == "warbringer":
+                is_warcry_wb = "warcry" in main_tags or main_name_low in ("fortifying cry", "seismic cry")
+                is_shield_wb = (
+                    has_shield
+                    or giants_blood_shield
+                    or "shield" in main_tags
+                    or main_name_low in ("fortifying cry", "shield wall", "resonating shield", "shield charge")
+                )
+                if "warcaller's bellow" in nlow:
+                    if is_warcry_wb:
+                        bonus += 15.0
+                    elif main_name_low == "shield wall":
+                        bonus += 2.5
+                elif "turtle charm" in nlow:
+                    bonus += 10.5 if is_shield_wb else -10.0
+                elif "renly's training" in nlow:
+                    bonus += 7.0 if is_shield_wb else -8.0
+                elif "answered call" in nlow:
+                    bonus += 12.0 if is_totem else -12.0
+                elif "wooden wall" in nlow:
+                    bonus += 4.0 if is_totem else -12.0
+                elif "jade heritage" in nlow and (is_warcry_wb or is_shield_wb or defense_profile == "life_armour"):
+                    bonus += 4.5
+                elif "imploding impacts" in nlow and not is_dot_only_asc:
+                    bonus += 4.0
+                elif "anvil's weight" in nlow and not is_dot_only_asc:
                     bonus += 2.5
 
         if zero_live_impact:
@@ -1031,6 +1193,24 @@ def optimize_ascendancy_nodes_live(
                             and ("channelling" in main_tags or "slam" in main_tags or main_low_cmp in ("plasma blast", "snipe", "supercharged slam", "falling thunder"))
                         ):
                             adj_v += 4.5
+                    elif is_spell and not is_dot_only_asc:
+                        if "crimson power" in nlow:
+                            adj_v += 8.5
+                        elif "grasping wounds" in nlow:
+                            adj_v += 7.5
+                        elif "sunder the flesh" in nlow:
+                            adj_v += 7.0
+                        elif "gore spike" in nlow:
+                            adj_v += 6.0
+                        elif "vitality siphon" in nlow:
+                            adj_v += 2.5
+                        elif "whispers of the flesh" in nlow:
+                            adj_v -= 2.0
+                    elif offense_profile != "bleed" and defense_profile in ("es_hybrid", "evasion_es"):
+                        if "crimson power" in nlow:
+                            adj_v += 5.5
+                        elif "grasping wounds" in nlow:
+                            adj_v += 5.0
                 elif asc_low_cmp == "amazon" and "attack" in main_tags:
                     if "predatory instinct" in nlow:
                         adj_v += 7.5
@@ -1039,9 +1219,52 @@ def optimize_ascendancy_nodes_live(
                     elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
                         adj_v += 3.0
                 elif asc_low_cmp in ("lich", "abyssal lich"):
-                    if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
-                        adj_v += 4.0
+                    is_es_shell = defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es", "")
+                    if "crystalline phylactery" in nlow:
+                        if is_es_shell and (is_minion or is_spell):
+                            adj_v += 10.5
+                        elif is_es_shell:
+                            adj_v += 6.5
+                        else:
+                            adj_v += 2.0
+                    elif "necromantic conduit" in nlow:
+                        adj_v += 6.5 if is_minion else 3.0
+                    elif "umbral well" in nlow and is_minion:
+                        adj_v -= 18.0
+                    elif "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
+                        adj_v += 5.5
                     elif "soulless form" in nlow:
+                        adj_v += 4.0 if is_es_shell else 2.5
+                    elif "blackened heart" in nlow and is_minion:
+                        adj_v += 2.5
+                    elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
+                        adj_v -= 6.0
+                elif asc_low_cmp == "warbringer":
+                    is_warcry_wb = "warcry" in main_tags or main_low_cmp in ("fortifying cry", "seismic cry")
+                    is_shield_wb = (
+                        has_shield
+                        or giants_blood_shield
+                        or "shield" in main_tags
+                        or main_low_cmp in ("fortifying cry", "shield wall", "resonating shield", "shield charge")
+                    )
+                    if "warcaller's bellow" in nlow:
+                        if is_warcry_wb:
+                            adj_v += 15.0
+                        elif main_low_cmp == "shield wall":
+                            adj_v += 2.5
+                    elif "turtle charm" in nlow:
+                        adj_v += 10.5 if is_shield_wb else -10.0
+                    elif "renly's training" in nlow:
+                        adj_v += 7.0 if is_shield_wb else -8.0
+                    elif "answered call" in nlow:
+                        adj_v += 12.0 if is_totem else -12.0
+                    elif "wooden wall" in nlow:
+                        adj_v += 4.0 if is_totem else -12.0
+                    elif "jade heritage" in nlow and (is_warcry_wb or is_shield_wb or defense_profile == "life_armour"):
+                        adj_v += 4.5
+                    elif "imploding impacts" in nlow and not is_dot_only_asc:
+                        adj_v += 4.0
+                    elif "anvil's weight" in nlow and not is_dot_only_asc:
                         adj_v += 2.5
             return adj_v
 
@@ -1912,6 +2135,8 @@ def optimize_passive_tree(
             keywords=keywords,
             offense_profile=offense_profile,
             defense_profile=defense_profile,
+            has_shield=has_shield,
+            giants_blood_shield=giants_blood_shield,
         )
 
     # Dynamic live mana-deficit & attribute-deficit boost: if the build is burning more mana/sec than

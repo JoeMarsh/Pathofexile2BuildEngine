@@ -169,6 +169,7 @@ def compute_skill_ascendancy_affinity(
         ("quarterstaff" in wtypes or "staff" in wtypes or "quarterstaff" in tags or "combo" in desc_low, ("combo", "quarterstaff", "hollow form", "unarmed", "strike", "power charge", "elemental expression"), 7.5),
         ("spear" in wtypes or "spear" in tags, ("spear", "projectile", "frenzy", "bleed", "parry", "accuracy rating", "excess chance to hit", "elemental surge", "open weakness", "ring slot", "rings and amulets", "blood boils", "companion", "owl feather"), 5.5),
         ("slam" in tags or "two hand mace" in wtypes or "one hand mace" in wtypes, ("slam", "aftershock", "heavy stun", "armour", "warcry", "crushing", "ancestral"), 6.0),
+        ("warcry" in tags, ("warcry", "warcries", "shield", "block", "armour", "aftershock", "corpse"), 8.0),
         ("attack" in tags, ("attacks using your weapons", "accuracy rating", "excess chance to hit", "open weakness", "skill speed", "ring slot", "rings and amulets", "attack damage", "attack speed", "weapon's damage"), 3.0),
         ("shapeshift" in tags or "talisman" in wtypes, ("shapeshift", "bear", "wolf", "wyvern", "rage", "primal", "apocalypse"), 7.5),
         ("plant" in tags or "storm" in tags, ("plant", "storm", "totem", "elemental", "spell", "critical", "inevitable"), 6.5),
@@ -316,15 +317,22 @@ class ProducerConsumerGraph:
                 produces.add("fire_infusion")
         if "lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low):
             produces.add("shock")
-        if "cold" in tags and ("freeze" in desc_low or "chill" in desc_low or name_low in ("ice shot", "glacial bolt", "ice nova", "frostbolt", "freezing shards")):
+        if "cold" in tags and (
+            "freeze" in desc_low
+            or "freezing" in desc_low
+            or "chill" in desc_low
+            or name_low in ("permafrost bolts", "ice shot", "glacial bolt", "ice nova", "frostbolt", "freezing shards")
+        ):
             produces.add("freeze")
         if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low or name_low == "oil grenade"):
             produces.add("ignite")
 
         if any(p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
             consumes.add("shock")
-        if any(p in desc_low for p in ("consumes freeze", "consume freeze", "frozen enemies", "frozen enemy", "chilled or frozen")) or (
-            "shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill"))
+        if (
+            name_low == "fragmentation rounds"
+            or any(p in desc_low for p in ("consumes freeze", "consume freeze", "consume the freeze", "frozen enemies", "frozen enemy", "chilled or frozen"))
+            or ("shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill")))
         ):
             consumes.add("freeze")
         if any(p in desc_low for p in ("consumes ignite", "consume ignite", "ignited enemies", "ignited enemy", "burning enemies")) or name_low in ("cluster grenade",):
@@ -530,11 +538,13 @@ class ProducerConsumerGraph:
                 gtags = set(g.tags)
                 if main_gem.name.lower() == "shield wall" and nm == "fortifying cry":
                     return (3, 1, -float(g.cast_time or 0.75))
+                if mech == "freeze" and nm == "permafrost bolts" and ("crossbow" in wtypes_low or "ammunition" in main_tags):
+                    return (3, 1, -float(g.cast_time or 0.75))
                 preferred = 2 if nm in (
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
                     "sniper's mark", "seismic cry", "infernal cry", "fortifying cry", "rolling slam", "flash grenade", "rake",
-                    "ice shot", "oil grenade", "explosive shot",
+                    "permafrost bolts", "ice shot", "oil grenade", "explosive shot",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
                     "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
@@ -606,7 +616,13 @@ class ProducerConsumerGraph:
                 earned["conditionEnemyShocked"] = True
             elif mech == "freeze":
                 earned["conditionEnemyChilled"] = True
-                if main_gem.name.lower() == "snipe" or "consume freeze" in (main_gem.description or "").lower() or "consumes freeze" in (main_gem.description or "").lower():
+                desc_m = (main_gem.description or "").lower()
+                if (
+                    main_gem.name.lower() in ("snipe", "fragmentation rounds")
+                    or "consume freeze" in desc_m
+                    or "consumes freeze" in desc_m
+                    or "consume the freeze" in desc_m
+                ):
                     earned["conditionEnemyFrozen"] = True
                     rot_mult = 0.85
             elif mech == "ignite":

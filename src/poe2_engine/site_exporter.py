@@ -42,10 +42,12 @@ from poe2_engine.trainer import (
     _resolve_tier_with_level,
     archive_path_for_budget,
     fit_off_attribute_gem_levels,
+    resolve_main_gem_index,
     resolve_totem_limit,
     score_entry_for_playstyle,
     set_main_skill_count,
     solve_companion_minion_army_count,
+    sync_main_skill_stat_set,
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
@@ -1067,7 +1069,7 @@ def export_static_site(
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         sig = (
-            f"v5|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v6|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -1103,13 +1105,9 @@ def export_static_site(
                         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
                     )
                     init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
-                    ma_idx = (
-                        max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1)
-                        if spec.get("skills")
-                        else 0
-                    )
+                    ma_gem_idx = resolve_main_gem_index(spec, gd)
                     mc = (
-                        int(spec["skills"][0]["gems"][min(ma_idx, len(spec["skills"][0]["gems"]) - 1)].get("count", 1))
+                        int(spec["skills"][0]["gems"][ma_gem_idx].get("count", 1))
                         if spec.get("skills") and spec["skills"][0].get("gems")
                         else 1
                     )
@@ -1143,13 +1141,13 @@ def export_static_site(
                             )
                             if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
                                 mc = tot_lim
-                                set_main_skill_count(spec, mc)
+                                set_main_skill_count(spec, mc, game_data=gd)
                                 ev_tot = worker.evaluate_spec(spec)
                                 if ev_tot.ok:
                                     ev1 = ev_tot
                         if "minion" in gem.tags and gem.spirit_cost > 0:
                             mc = _solve_exact_minion_count(worker, spec)
-                            set_main_skill_count(spec, mc)
+                            set_main_skill_count(spec, mc, game_data=gd)
                             ev_min = worker.evaluate_spec(spec)
                             if ev_min.ok:
                                 ev1 = ev_min
@@ -1183,6 +1181,7 @@ def export_static_site(
                         supports=sup_gems,
                         gear=gear,
                     )
+                    sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
                     spec["includeExports"] = True
                     ev = worker.evaluate_spec(spec)
                     if ev.ok and ev.pob_xml:
@@ -1232,11 +1231,9 @@ def export_static_site(
                             "gear_slots": gear_from_build,
                             "anoint_notable": gear.anoint_notable,
                             "main_count": int(
-                                spec["skills"][0]["gems"][
-                                    min(max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1), len(spec["skills"][0]["gems"]) - 1)
-                                ].get("count", 1)
+                                spec["skills"][0]["gems"][resolve_main_gem_index(spec, gd)].get("count", 1)
                             ) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
-                            "main_active_idx": max(0, int(spec["skills"][0].get("mainActiveSkill", 1)) - 1) if spec.get("skills") else 0,
+                            "main_active_idx": resolve_main_gem_index(spec, gd) if spec.get("skills") else 0,
                             "group_counts": {
                                 str(grp.get("label", "")): int(grp["gems"][0].get("count", 1))
                                 for grp in spec.get("skills", [])[1:]
@@ -1280,10 +1277,14 @@ def export_static_site(
         ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
             c_main = int(cached_ev["main_count"])
-            ma_i = min(int(cached_ev.get("main_active_idx", 0) or 0), len(skill_groups[0]["gems"]) - 1)
-            skill_groups[0]["gems"][ma_i]["c"] = c_main
-            if ma_i == 0 or "totem" in str(skill_groups[0]["gems"][0].get("n", "")).lower():
-                skill_groups[0]["gems"][0]["c"] = c_main
+            if c_main > 1:
+                ma_i = min(int(cached_ev.get("main_active_idx", 0) or 0), len(skill_groups[0]["gems"]) - 1)
+                ma_gem_obj = gd.gems_by_name.get(str(skill_groups[0]["gems"][ma_i].get("n", "")))
+                if ma_gem_obj is not None and ma_gem_obj.is_support:
+                    ma_i = 0
+                skill_groups[0]["gems"][ma_i]["c"] = c_main
+                if ma_i == 0 or "totem" in str(skill_groups[0]["gems"][0].get("n", "")).lower():
+                    skill_groups[0]["gems"][0]["c"] = c_main
         if cached_ev and isinstance(cached_ev.get("group_counts"), dict):
             g_cnts = cached_ev["group_counts"]
             for grp in skill_groups[1:]:

@@ -102,6 +102,16 @@ CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "ryslatha's coil": 5.0,
     "pariah's embrace": 1.0,
     "the flesh poppet": 1.5,
+    # Wave 4 Verified 0.5 Meta Uniques
+    "bones of ullr": 1.5,
+    "evergrasping ring": 2.0,
+    "atziri's rule": 10.0,
+    "heatshiver": 2.5,
+    "seed of cataclysm": 3.0,
+    "amor mandragora": 4.0,
+    "atziri's step": 4.0,
+    "cadiro's gambit": 3.0,
+    "grip of kulemak": 8.0,
 }
 
 # Realistic PoE2 0.5 Endgame Pinnacle / Beast Rune & Soul Core floor prices (in Divines).
@@ -118,6 +128,8 @@ ENDGAME_RUNE_FLOOR_DIVINES: dict[str, float] = {
     "ancient rune of detonation": 3.0,
     "xipocado's soul core of dominion": 3.5,
     "atmohua's soul core of retreat": 3.5,
+    "legacy of blackbraid": 3.5,
+    "idol of greust": 2.5,
     "idol of thruldana": 3.0,
     "soul core of opiloti": 2.0,
     "soul core of tacati": 1.5,
@@ -134,17 +146,26 @@ def price_of_rune(name: str, default_divines: float = 0.0) -> float:
 LINEAGE_SUPPORT_FLOOR_DIVINES: dict[str, float] = {
     "rakiata's flow": 12.0,
     "rigwald's ferocity": 10.0,
+    "garukhan's resolve": 10.0,
     "vorana's siege": 8.0,
     "vilenta's propulsion": 8.0,
     "ixchel's torment": 8.0,
     "dialla's desire": 8.0,
     "atalui's bloodletting": 8.0,
     "uul-netol's embrace": 8.0,
+    "paquate's pact": 8.0,
+    "uhtred's constellation": 7.0,
+    "atziri's impatience": 7.0,
+    "trickster's shard": 7.0,
     "oisin's oath": 6.0,
     "uhtred's augury": 6.0,
     "xoph's pyre": 6.0,
     "esh's radiance": 6.0,
     "tul's stillness": 6.0,
+    "uruk's smelting": 6.0,
+    "sione's temper": 6.0,
+    "breachlord's amalgam": 6.0,
+    "scouring flame": 5.0,
     "kurgal's leash": 5.0,
 }
 

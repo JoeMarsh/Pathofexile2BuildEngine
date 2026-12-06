@@ -1000,14 +1000,16 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 			end
 		end
 		if #gemList > 0 then
+			local reqMainActive = tonumber(grp.mainActiveSkill)
 			local grpObj = {
 				label = grp.label or "",
 				enabled = grp.enabled ~= false,
 				set1 = grp.set1 ~= false,
 				set2 = grp.set2 ~= false,
 				includeInFullDPS = grp.includeInFullDPS == true,
-				mainActiveSkill = tonumber(grp.mainActiveSkill) or 1,
-				mainActiveSkillCalcs = tonumber(grp.mainActiveSkill) or 1,
+				mainActiveSkill = reqMainActive or 1,
+				mainActiveSkillCalcs = reqMainActive or 1,
+				_pinnedMainActiveSkill = (grp.pinMainActiveSkill == true) or (reqMainActive ~= nil and reqMainActive > 1),
 				_autoBestMinionSkill = grp.autoBestMinionSkill == true,
 				_oneButton = grp.oneButton == true,
 				gemList = gemList,
@@ -1239,6 +1241,69 @@ local function resolveAutoBestMinionSkill()
 	build.calcsTab:BuildOutput()
 end
 
+local function resolveAutoBestWarcrySkill()
+	local grpIdx = tonumber(build.mainSocketGroup) or 1
+	local grpObj = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
+	if not grpObj or grpObj._pinnedMainActiveSkill then
+		return
+	end
+	local g1 = grpObj.gemList and grpObj.gemList[1]
+	local g1Data = g1 and g1.gemData
+	if not g1Data then
+		return
+	end
+	local g1Tags = g1Data.tags
+	-- Minion warcry skills (e.g. Skeletal Brute) are handled by resolveAutoBestMinionSkill
+	if g1Tags and g1Tags.minion == true then
+		return
+	end
+	local g1Ge = g1Data.grantedEffect or (data.skills and g1Data.grantedEffectId and data.skills[g1Data.grantedEffectId])
+	local isWarcry = (g1Tags and g1Tags.warcry == true)
+		or (g1Data.gemType == "Warcry")
+		or (g1Ge and g1Ge.skillTypes and SkillType and g1Ge.skillTypes[SkillType.Warcry] == true)
+	if not isWarcry then
+		return
+	end
+	local dList = grpObj.displaySkillList
+	if not (dList and #dList > 1) then
+		return
+	end
+
+	-- Compare active-skill-specific DPS (exclude FullDPS which sums across sub-skills and hides which part deals damage)
+	local function currentMainSkillDps()
+		local out = build.calcsTab.mainOutput or {}
+		local td = safeNum(out.TotalDPS)
+		local dot = safeNum(out.TotalDotDPS)
+		local cd = safeNum(out.CombinedDPS)
+		return math.max(cd, td + dot)
+	end
+
+	local bestIdx = grpObj.mainActiveSkill or 1
+	local bestDps = currentMainSkillDps()
+	local lastProbedIdx = bestIdx
+	for idx = 1, #dList do
+		if idx ~= (grpObj.mainActiveSkill or 1) or lastProbedIdx ~= idx then
+			grpObj.mainActiveSkill = idx
+			grpObj.mainActiveSkillCalcs = idx
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+			lastProbedIdx = idx
+		end
+		local dps = currentMainSkillDps()
+		if dps > bestDps then
+			bestDps = dps
+			bestIdx = idx
+		end
+	end
+
+	if grpObj.mainActiveSkill ~= bestIdx or grpObj.mainActiveSkillCalcs ~= bestIdx then
+		grpObj.mainActiveSkill = bestIdx
+		grpObj.mainActiveSkillCalcs = bestIdx
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end
+end
+
 local function buildAttributeHashOverrides(attributeChoices)
 	build.spec.hashOverrides = {}
 	if attributeChoices then
@@ -1357,6 +1422,7 @@ local function applyBuildSpec(spec)
 	runCallback("OnFrame")
 	build.calcsTab:BuildOutput()
 	resolveAutoBestMinionSkill()
+	resolveAutoBestWarcrySkill()
 end
 
 function ENGINE_EVAL_SPEC(jsonSpec)
@@ -1443,6 +1509,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
 		resolveAutoBestMinionSkill()
+		resolveAutoBestWarcrySkill()
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast skills eval failed: " .. tostring(runErr) })

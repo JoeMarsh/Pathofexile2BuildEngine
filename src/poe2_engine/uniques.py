@@ -10,7 +10,7 @@ from typing import Any
 from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
-from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan, _is_shield_attack_skill
+from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan, _element_for_skill, _is_shield_attack_skill
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 
@@ -120,6 +120,9 @@ def format_unique_for_pob(
     main_gem_name: str = "",
     slot: str = "",
     tier_name: str = "endgame",
+    offense_profile: str = "",
+    defense_profile: str = "",
+    element: str = "",
 ) -> str:
     """Format PoB2 unique text with Rarity: UNIQUE, Current Version/Variant, and inherited Runes/Anoints/Catalysts."""
     text = raw.strip()
@@ -148,13 +151,17 @@ def format_unique_for_pob(
     first_low = lines[0].lower()
     is_darkness_enthroned = "darkness enthroned" in first_low
     is_morior_invictus = "morior invictus" in first_low
+    is_grip_of_kulemak = "grip of kulemak" in first_low
     body_armour_variant_idx = 0
+    variant_names: list[str] = []
     for ln in lines:
         if ln.startswith("Variant:"):
             variant_count += 1
-            if "current" in ln.lower():
+            vlabel = ln.split(":", 1)[1].strip().lower()
+            variant_names.append(vlabel)
+            if "current" in vlabel:
                 current_idx = variant_count
-            if "body armour" in ln.lower():
+            if "body armour" in vlabel:
                 body_armour_variant_idx = variant_count
         elif ln.startswith("Version:"):
             version_count += 1
@@ -170,7 +177,59 @@ def format_unique_for_pob(
     if version_count > 0:
         last_ver = max(i for i, ln in enumerate(out) if ln.startswith("Version:"))
         out.insert(last_ver + 1, f"Selected Version: {version_count}")
-    if variant_count > 0 and not has_alt_variant:
+    if variant_count > 0 and is_grip_of_kulemak:
+        # Replace default dummy variants (1, 2, 3, 4) with 4 archetype-matched Abyssal Signet variants on Grip of Kulemak
+        out = [ln for ln in out if not ln.startswith(("Selected Variant:", "Selected Alt Variant"))]
+        def _find_v(sub: str, fallback: int) -> int:
+            for idx, vnm in enumerate(variant_names, start=1):
+                if sub in vnm:
+                    return idx
+            return fallback
+
+        el = (element or "").strip().lower()
+        op = (offense_profile or "").strip().lower()
+        dp = (defense_profile or "").strip().lower()
+        if op == "ignite" or el == "fire":
+            picks = [
+                _find_v("amanamu damage as extra fire", 10),
+                _find_v("amanamu ignite magnitude", 16),
+                _find_v("amanamu spirit efficiency", 27),
+                _find_v("kurgal increased energy shield percent", 52),
+            ]
+        elif el == "cold":
+            picks = [
+                _find_v("kurgal damage as extra cold", 42),
+                _find_v("kurgal critical strike chance percent", 41),
+                _find_v("kurgal increased energy shield percent", 52),
+                _find_v("amanamu spirit efficiency", 27),
+            ]
+        elif el == "lightning":
+            picks = [
+                _find_v("ulaman damage as extra lightning", 71),
+                _find_v("ulaman critical damage bonus", 70),
+                _find_v("kurgal critical strike chance percent", 41),
+                _find_v("amanamu spirit efficiency", 27),
+            ]
+        elif dp == "life_armour":
+            picks = [
+                _find_v("amanamu armour applies to elemental damage", 9),
+                _find_v("amanamu increased armour percent", 17),
+                _find_v("amanamu damage as extra fire", 10),
+                _find_v("amanamu spirit efficiency", 27),
+            ]
+        else:
+            picks = [
+                _find_v("kurgal critical strike chance percent", 41),
+                _find_v("ulaman critical damage bonus", 70),
+                _find_v("kurgal increased energy shield percent", 52),
+                _find_v("amanamu spirit efficiency", 27),
+            ]
+        last_v = max(i for i, ln in enumerate(out) if ln.startswith("Variant:"))
+        out.insert(last_v + 1, f"Selected Variant: {picks[0]}")
+        out.insert(last_v + 2, f"Selected Alt Variant: {picks[1]}")
+        out.insert(last_v + 3, f"Selected Alt Variant Two: {picks[2]}")
+        out.insert(last_v + 4, f"Selected Alt Variant Three: {picks[3]}")
+    elif variant_count > 0 and not has_alt_variant:
         if is_darkness_enthroned and body_armour_variant_idx > 0:
             # Darkness Enthroned: pick Body Armour variant so it works cleanly even with empty offhand (Dance with Death)
             sel = body_armour_variant_idx
@@ -376,6 +435,10 @@ _UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
     (re.compile(r"no physical damage"), [("elemental damage", 7.5), ("lightning damage", 6.5), ("attack speed", 6.0)]),
     (re.compile(r"spell damage also apply to attacks"), [("spell damage", 8.0), ("attack damage", 5.0)]),
     (re.compile(r"gain an additional charge"), [("charge", 7.0), ("critical", 5.0)]),
+    (re.compile(r"reservation efficiency.*minion|undead minion"), [("minion", 8.0), ("spirit", 7.0)]),
+    (re.compile(r"allies in your presence gain"), [("minion", 7.0), ("allies in your presence", 6.0)]),
+    (re.compile(r"deflection rating equal to|prevented by deflection"), [("evasion", 7.0), ("deflection", 8.0)]),
+    (re.compile(r"druidic prowess|rage spent"), [("rage", 7.0), ("shapeshift", 7.0)]),
     (re.compile(r"ignore.*resistance|bifurcate|converted to|as extra|lucky|cooldown recovery|socketed"), [("critical", 6.0)]),
     (re.compile(r"critical hit chance|critical damage|on critical"), [("critical", 6.0)]),
 ]
@@ -473,7 +536,9 @@ def pick_pre_tree_unique_seed(
     else:
         rep_raw = next((str(it.get("raw", "")) for it in gear_plan.items if it.get("slot") == cand.slot), "")
         inh_raw = format_unique_for_pob(
-            cand.pob_raw, replaced_rare_raw=rep_raw, main_gem_name=main_gem.name, slot=cand.slot, tier_name=tier.name
+            cand.pob_raw, replaced_rare_raw=rep_raw, main_gem_name=main_gem.name, slot=cand.slot, tier_name=tier.name,
+            offense_profile=gear_plan.offense_profile, defense_profile=gear_plan.defense_profile,
+            element=_element_for_skill(main_gem),
         )
         new_items = _replace_slot_item(gear_plan.items, cand.slot, inh_raw)
 
@@ -547,7 +612,14 @@ def _synergy_keywords(
     elif offense_profile == "poison":
         kws.extend([("poison", 5.5), ("chaos damage", 4.0), ("ailment", 3.5)])
     elif offense_profile == "minion_spirit":
-        kws.extend([("minion", 6.5), ("allies in your presence", 5.0), ("spirit", 5.0)])
+        kws.extend([
+            ("minion", 6.5),
+            ("allies in your presence", 5.5),
+            ("spirit", 5.0),
+            ("reservation efficiency", 6.5),
+            ("undead minion", 6.5),
+            ("extra chaos", 4.5),
+        ])
     if defense_profile == "ci_es":
         kws.extend([("energy shield", 5.0), ("recharge", 3.5), ("intelligence", 2.8), ("mana", 2.0)])
     elif defense_profile == "ci_evasion_es":
@@ -648,7 +720,18 @@ def rank_candidate_uniques(
             continue
 
         # Score ONLY active Current variant lines (eliminates 69-line Morior Invictus keyword spam!)
-        low = _active_unique_text(raw)
+        # For Grip of Kulemak (Has Alt Variant 1..4), pre-resolve archetype-matched variants before scoring!
+        nlow = name.lower()
+        score_raw = (
+            format_unique_for_pob(
+                raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
+                offense_profile=offense_profile, defense_profile=defense_profile,
+                element=_element_for_skill(main_gem),
+            )
+            if nlow == "grip of kulemak"
+            else raw
+        )
+        low = _active_unique_text(score_raw)
         if "cannot deal" in low or "deal no damage" in low or "maximum life becomes 1" in low:
             continue
         if is_spell and "cannot cast spells" in low:
@@ -657,7 +740,6 @@ def rank_candidate_uniques(
         if "no physical damage" in low:
             if offense_profile in ("bleed", "poison") or (offense_profile != "elemental_hit" and "lightning" not in tags):
                 continue
-        nlow = name.lower()
         # Tangletongue (low flat phys, 0 ele, 0 +Proj) is a 3.5x DPS trap on elemental_hit builds!
         if nlow == "tangletongue" and offense_profile == "elemental_hit":
             continue
@@ -671,6 +753,21 @@ def rank_candidate_uniques(
         if nlow == "the flesh poppet":
             continue
         if nlow in ("pariah's embrace", "prism guardian") and (not is_minion or is_ci):
+            continue
+        # Wave 4 archetype-safety guards
+        if nlow in ("bones of ullr", "evergrasping ring") and not is_minion:
+            continue
+        if nlow == "atziri's rule" and (is_ci or not is_spell):
+            continue
+        if nlow == "atziri's step" and is_ci:
+            continue
+        if nlow == "heatshiver" and (is_minion or ("cold" not in tags and offense_profile != "elemental_hit")):
+            continue
+        if nlow == "snakepit" and (not is_spell or "projectile" not in tags):
+            continue
+        if nlow == "seed of cataclysm" and (not is_spell or offense_profile != "hit_crit"):
+            continue
+        if nlow == "sylvan's effigy" and "companion" not in tags:
             continue
         # Chaos Inoculation safety: NEVER equip ES-bypass (instant death!), Life-cost, Low-Life, Life-to-ES, or Chaos-Res-only uniques!
         if is_ci:
@@ -754,7 +851,7 @@ def rank_candidate_uniques(
             syn += 6.0
         # Wave 2 Verified 0.5.5 Meta Uniques
         elif nlow == "prism of belief":
-            syn += 3.5  # Total +9.5 (+3 skill levels on Diamond is top-tier BiS!)
+            syn += 16.0 if is_minion else 5.5  # +3 skill levels on Diamond is top-tier BiS (massive on Minions & Spells!)
         elif nlow == "crown of eyes" and is_attack and (defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") or weapon_type == "Talisman"):
             syn += 14.5 if weapon_type == "Talisman" else 9.5
         elif nlow == "leopold's applause" and (offense_profile in ("elemental_hit", "ignite", "bleed") or has_ele_tag or asc_low == "blood mage"):
@@ -767,6 +864,32 @@ def rank_candidate_uniques(
             syn += 8.5
         elif nlow in ("the surrender", "svalinn") and giants_blood_shield:
             syn += 10.0
+        # Wave 4 Verified 0.5 Meta Uniques
+        elif nlow == "bones of ullr" and is_minion:
+            syn += 18.0  # 30% Undead Reservation Efficiency (7 -> 11 Skeletal Frost Mages = 1.57x!)
+        elif nlow == "evergrasping ring" and is_minion:
+            syn += 16.0  # Allies in Presence gain 15-25% Extra Chaos Damage (1.18x!)
+        elif nlow == "atziri's rule" and is_spell and weapon_type == "Staff" and not is_ci:
+            syn += 15.0 if asc_low == "blood mage" else 11.5
+        elif nlow == "heatshiver" and "cold" in tags and not is_minion and not is_ci:
+            syn += 15.0 if "frostbolt" in mlow else 12.0
+        elif nlow == "snakepit" and is_spell and "projectile" in tags:
+            syn += 12.5
+        elif nlow == "seed of cataclysm" and is_spell and offense_profile == "hit_crit":
+            syn += 15.0 if (asc_low == "blood mage" or "bone cage" in mlow) else 13.0
+        elif nlow == "amor mandragora" and weapon_type == "Talisman" and ("bear" in tags or "rampage" in mlow or "shapeshift" in tags):
+            syn += 19.0
+        elif nlow == "atziri's step" and defense_profile in ("evasion_es", "life_evasion") and not is_ci:
+            syn += 16.0 if weapon_type in ("Bow", "Spear", "Crossbow", "Quarterstaff") else 13.0
+        elif nlow == "cadiro's gambit" and weapon_type == "Bow" and offense_profile in ("hit_crit", "elemental_hit"):
+            syn += 12.5
+        elif nlow == "grip of kulemak":
+            if offense_profile == "ignite" or "flameblast" in mlow:
+                syn += 12.5
+            elif is_spell or defense_profile == "life_armour":
+                syn += 10.0
+            else:
+                syn += 7.0
 
         if slot != "Weapon 1":
             syn += 1.0
@@ -774,7 +897,11 @@ def rank_candidate_uniques(
         if syn < min_syn:
             continue
 
-        pob_raw = format_unique_for_pob(raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name)
+        pob_raw = format_unique_for_pob(
+            raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
+            offense_profile=offense_profile, defense_profile=defense_profile,
+            element=_element_for_skill(main_gem),
+        )
         if not pob_raw:
             continue
 
@@ -1148,6 +1275,51 @@ def optimize_unique_synergies(
     best_eval = baseline_eval
     best_score = baseline_score
     used_slots: set[str] = {u["slot"] for u in cur_gear.equipped_uniques}
+    is_perm_spirit_minion = (
+        "minion" in set(main_gem.tags)
+        and "persistent" in set(main_gem.tags)
+        and main_gem.name.lower() != "manifest weapon"
+    )
+    main_elem = _element_for_skill(main_gem)
+
+    def _eval_unique_spec(spec_in: dict[str, Any]) -> EvaluationResult:
+        """Evaluate spec in PoB2, dynamically solving exact Spirit-legal count for permanent minions (e.g. Bones of Ullr)."""
+        if not is_perm_spirit_minion or not spec_in.get("skills"):
+            return worker.evaluate_spec(spec_in)
+        s1 = dict(spec_in)
+        s1["skills"] = [dict(g) for g in spec_in["skills"]]
+        s1["skills"][0] = dict(s1["skills"][0])
+        s1["skills"][0]["gems"] = [dict(g) for g in s1["skills"][0]["gems"]]
+        if not s1["skills"][0]["gems"]:
+            return worker.evaluate_spec(spec_in)
+        s1["skills"][0]["gems"][0]["count"] = 1
+        ev1 = worker.evaluate_spec(s1)
+        if not ev1.ok or ev1.stats.spirit_unreserved <= 0:
+            return ev1
+        u1 = ev1.stats.spirit_unreserved
+        s2 = dict(s1)
+        s2["skills"] = [dict(g) for g in s1["skills"]]
+        s2["skills"][0] = dict(s2["skills"][0])
+        s2["skills"][0]["gems"] = [dict(g) for g in s2["skills"][0]["gems"]]
+        s2["skills"][0]["gems"][0]["count"] = 2
+        ev2 = worker.evaluate_spec(s2)
+        if not ev2.ok:
+            return ev1
+        cost_each = u1 - ev2.stats.spirit_unreserved
+        if cost_each <= 1.0:
+            return ev1
+        mc = max(1, min(16, 1 + int(u1 // cost_each)))
+        if mc == 1:
+            return ev1
+        if mc == 2:
+            return ev2
+        sm = dict(s1)
+        sm["skills"] = [dict(g) for g in s1["skills"]]
+        sm["skills"][0] = dict(sm["skills"][0])
+        sm["skills"][0]["gems"] = [dict(g) for g in sm["skills"][0]["gems"]]
+        sm["skills"][0]["gems"][0]["count"] = mc
+        ev_m = worker.evaluate_spec(sm)
+        return ev_m if ev_m.ok else ev1
 
     def _slot_raw(items_list: list[dict[str, str]], slot_name: str) -> str:
         for it in items_list:
@@ -1177,7 +1349,8 @@ def optimize_unique_synergies(
         else:
             replaced_raw = _slot_raw(cur_gear.items, target_slot)
             inherited_raw = format_unique_for_pob(
-                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name
+                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
+                offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
             )
             trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
@@ -1203,7 +1376,7 @@ def optimize_unique_synergies(
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
             utility_groups=utility_groups,
         )
-        ev = worker.evaluate_spec(spec)
+        ev = _eval_unique_spec(spec)
         if not ev.ok:
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
@@ -1217,7 +1390,7 @@ def optimize_unique_synergies(
                     nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
                     utility_groups=utility_groups,
                 )
-                ev_rb = worker.evaluate_spec(spec_rb)
+                ev_rb = _eval_unique_spec(spec_rb)
                 if ev_rb.ok:
                     ev = ev_rb
         sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
@@ -1246,7 +1419,8 @@ def optimize_unique_synergies(
         else:
             replaced_raw = _slot_raw(cur_gear.items, target_slot)
             inherited_raw = format_unique_for_pob(
-                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name
+                cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
+                offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
             )
             trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_gear = GearPlan(
@@ -1270,7 +1444,7 @@ def optimize_unique_synergies(
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
             utility_groups=utility_groups,
         )
-        ev = worker.evaluate_spec(spec)
+        ev = _eval_unique_spec(spec)
         if not ev.ok:
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
@@ -1284,7 +1458,7 @@ def optimize_unique_synergies(
                     nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
                     utility_groups=utility_groups,
                 )
-                ev_rb = worker.evaluate_spec(spec_rb)
+                ev_rb = _eval_unique_spec(spec_rb)
                 if ev_rb.ok:
                     ev = ev_rb
         sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
@@ -1322,7 +1496,8 @@ def optimize_unique_synergies(
                     else:
                         replaced_raw = _slot_raw(p_items, tslot)
                         inherited_raw = format_unique_for_pob(
-                            cc.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=tslot, tier_name=tier.name
+                            cc.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=tslot, tier_name=tier.name,
+                            offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
                         )
                         p_items = _replace_slot_item(p_items, tslot, inherited_raw)
                 if not valid_pair:
@@ -1341,13 +1516,16 @@ def optimize_unique_synergies(
                     unique_jewel_raw=p_uj,
                     anoint_notable=cur_gear.anoint_notable,
                     character_runes=dict(cur_gear.character_runes),
+                    empty_offhand=eff_empty_offhand,
+                    jewel_pool=list(cur_gear.jewel_pool),
+                    giants_blood_shield=eff_gb_shield,
                 )
                 p_spec = build_spec_fn(
                     cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
                     nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
                     utility_groups=utility_groups,
                 )
-                p_ev = worker.evaluate_spec(p_spec)
+                p_ev = _eval_unique_spec(p_spec)
                 if p_ev.ok:
                     if _needs_suffix_rebalance(p_ev.stats, tier.target_min_ele_res):
                         rb_items, rb_changed = rebalance_rare_suffixes(
@@ -1360,7 +1538,7 @@ def optimize_unique_synergies(
                                 nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
                                 utility_groups=utility_groups,
                             )
-                            p_ev_rb = worker.evaluate_spec(p_spec_rb)
+                            p_ev_rb = _eval_unique_spec(p_spec_rb)
                             if p_ev_rb.ok:
                                 p_ev = p_ev_rb
                     p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines, playstyle=playstyle)

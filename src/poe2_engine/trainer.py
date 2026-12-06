@@ -24,6 +24,7 @@ from poe2_engine.optimizer import (
     OptimizedBuild,
     _build_spec_dict,
     _compute_main_skill_count,
+    _default_stat_set_for_gem,
     _has_hollow_form_allocated,
     _pick_spirit_gems,
     _pick_utility_skill_groups,
@@ -614,19 +615,94 @@ def _apply_saved_uniques(
     )
 
 
-def set_main_skill_count(spec: dict[str, Any], count: int) -> None:
-    """Set active count on the primary skill gem(s) in skills[0], respecting meta-wrapped mainActiveSkill."""
+def resolve_main_gem_index(spec: dict[str, Any], game_data: GameData | None = None) -> int:
+    """Return the index in `spec['skills'][0]['gems']` of the active primary gem (never a support gem).
+
+    Distinguishes meta-wrapped payload skills (e.g. Mortar Cannon -> gems[1]=Explosive Grenade,
+    mainActiveSkill=2) from single-gem multi-part skills (e.g. Fortifying Cry -> Shield Wave,
+    mainActiveSkill=3 where gems[1:] are supports and gems[0] is Fortifying Cry).
+    """
+    skills = spec.get("skills") or []
+    if not skills or not skills[0].get("gems"):
+        return 0
+    gems = skills[0]["gems"]
+    ma_idx = max(0, int(skills[0].get("mainActiveSkill", 1)) - 1)
+    if 0 < ma_idx < len(gems):
+        cand = gems[ma_idx]
+        cname = str(cand.get("name", ""))
+        if game_data is not None:
+            gobj = game_data.gems_by_name.get(cname)
+            if gobj is not None and not gobj.is_support:
+                return ma_idx
+            return 0
+        if "count" in cand or int(cand.get("level", 1)) > 1:
+            return ma_idx
+    return 0
+
+
+def set_main_skill_count(spec: dict[str, Any], count: int, game_data: GameData | None = None) -> None:
+    """Set active count on the primary active skill gem(s) in skills[0], respecting meta-wrapped payloads."""
     skills = spec.get("skills") or []
     if not skills or not skills[0].get("gems"):
         return
     gems = skills[0]["gems"]
     cnt = max(1, int(count))
-    ma_idx = max(0, int(skills[0].get("mainActiveSkill", 1)) - 1)
-    if ma_idx < len(gems):
-        gems[ma_idx]["count"] = cnt
+    gem_idx = resolve_main_gem_index(spec, game_data)
+    if gem_idx < len(gems):
+        gems[gem_idx]["count"] = cnt
     # Keep gems[0]["count"] in sync for non-wrapped skills and meta totems (mirrors _build_spec_dict)
-    if ma_idx == 0 or "totem" in str(gems[0].get("name", "")).lower():
+    if gem_idx == 0 or "totem" in str(gems[0].get("name", "")).lower():
         gems[0]["count"] = cnt
+
+
+def sync_main_skill_stat_set(
+    spec: dict[str, Any],
+    main_gem: GemInfo,
+    offense_profile: str = "",
+    game_data: GameData | None = None,
+) -> None:
+    """Ensure the active main gem's `statSet` stays synchronized with final Pass-2 config & utility skills."""
+    skills = spec.get("skills") or []
+    if not skills or not skills[0].get("gems"):
+        return
+    if len(main_gem.stat_sets or ()) < 2:
+        return
+    gem_idx = resolve_main_gem_index(spec, game_data)
+    target_entry = skills[0]["gems"][gem_idx]
+    if str(target_entry.get("name", "")).strip().lower() != main_gem.name.strip().lower():
+        return
+    cfg = spec.get("config") or {}
+    util_names = {
+        str(g.get("name", "")).strip().lower()
+        for grp in skills[1:]
+        for g in grp.get("gems", ())
+    }
+    has_freeze_src = bool(
+        cfg.get("conditionEnemyFrozen")
+        or (
+            util_names
+            & {
+                "permafrost bolts",
+                "ice shot",
+                "frost bomb",
+                "freezing mark",
+                "glacial bolt",
+                "ice nova",
+                "herald of ice",
+            }
+        )
+    )
+    has_power_chg = bool(cfg.get("usePowerCharges"))
+    ss_idx = _default_stat_set_for_gem(
+        main_gem,
+        offense_profile,
+        has_freeze_enabler=has_freeze_src,
+        has_power_charges=has_power_chg,
+    )
+    if ss_idx:
+        target_entry["statSet"] = ss_idx
+    elif main_gem.name.strip().lower() in ("fragmentation rounds", "snipe"):
+        target_entry.pop("statSet", None)
 
 
 def resolve_totem_limit(
@@ -942,7 +1018,14 @@ def _execute_episode_core(
         and (mlow in ("rake", "blood hunt") or "bleed" in gem_tags_set)
     )
     is_shield_wall_skill = mlow in ("shield wall", "resonating shield", "shield charge")
+    is_fortifying_cry = mlow == "fortifying cry" or any(
+        "shield" in str(ss.get("label", "")).lower()
+        for ss in (getattr(gem, "stat_sets", None) or ())
+    )
     is_ele_monk_strike = mlow in ("whirling assault", "ice strike") and "elemental_hit" in elig_off
+    is_tempest_flurry = mlow == "tempest flurry"
+    is_flameblast = mlow == "flameblast"
+    is_spiral_volley = mlow == "spiral volley"
 
     if is_native_chaos_dot:
         off_override = "chaos_dot"
@@ -993,6 +1076,28 @@ def _execute_episode_core(
                 off_override = rng.choice(alts_op)
         else:
             off_override = "elemental_hit" if rng.random() < 0.82 else elig_off[0]
+    elif is_tempest_flurry and "elemental_hit" in elig_off:
+        tf_opts = tuple(p for p in ("elemental_hit", "hit_crit") if p in elig_off) or elig_off
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op in tf_opts and rng.random() < 0.65:
+                off_override = saved_op
+            else:
+                alts_op = [p for p in tf_opts if p != saved_op] or list(tf_opts)
+                off_override = rng.choice(alts_op)
+        else:
+            off_override = "elemental_hit" if rng.random() < 0.58 else "hit_crit"
+    elif is_flameblast and "ignite" in elig_off:
+        fb_opts = tuple(p for p in ("ignite", "hit_crit") if p in elig_off) or elig_off
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op in fb_opts and rng.random() < 0.65:
+                off_override = saved_op
+            else:
+                alts_op = [p for p in fb_opts if p != saved_op] or list(fb_opts)
+                off_override = rng.choice(alts_op)
+        else:
+            off_override = "ignite" if rng.random() < 0.50 else "hit_crit"
     elif len(elig_off) > 1:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_op = str(parent_dict.get("offense_profile") or "")
@@ -1045,7 +1150,7 @@ def _execute_episode_core(
         56349,
     )
     ci_hops = 999
-    if max_passives >= 70 and not is_blood_mage and not is_witchhunter and not is_2h_slam_str and not is_shield_wall_skill:
+    if max_passives >= 70 and not is_blood_mage and not is_witchhunter and not is_2h_slam_str and not is_shield_wall_skill and not is_fortifying_cry:
         if ci_nid_lookup in game_data.main_graph and cls.start_node_id in game_data.main_graph:
             try:
                 import networkx as nx
@@ -1053,9 +1158,10 @@ def _execute_episode_core(
             except Exception:
                 ci_hops = 999
     can_ci = ci_hops <= 24
+    can_ci_extended = can_ci or (ci_hops <= 31 and max_passives >= 95)
     is_top_right_ci_archetype = can_ci and (
         cls.name.strip().lower() in ("witch", "sorceress", "monk", "druid", "shadow")
-        or mlow in ("ice strike", "whirling assault", "kelari, the tainted sands", "comet", "spark", "essence drain")
+        or mlow in ("ice strike", "whirling assault", "kelari, the tainted sands", "comet", "spark", "essence drain", "flameblast")
     )
 
     if is_lich:
@@ -1067,9 +1173,22 @@ def _execute_episode_core(
     elif is_mercenary_xbow:
         all_profiles = ("evasion_es", "life_evasion", "life_armour", "ci_evasion_es") if can_ci else ("evasion_es", "life_evasion", "life_armour")
         hc_profiles = ("life_armour", "life_evasion", "evasion_es", "life_armour")
-    elif is_2h_slam_str or is_shield_wall_skill:
+    elif is_2h_slam_str or is_shield_wall_skill or is_fortifying_cry:
         all_profiles = ("life_armour", "life_armour", "evasion_es", "life_evasion")
         hc_profiles = ("life_armour", "life_armour", "life_armour", "evasion_es")
+    elif is_spiral_volley and not is_blood_mage:
+        all_profiles = ("evasion_es", "evasion_es", "ci_evasion_es", "life_evasion") if can_ci_extended else ("evasion_es", "evasion_es", "life_evasion")
+        hc_profiles = ("ci_evasion_es", "evasion_es", "evasion_es", "life_evasion") if can_ci_extended else ("evasion_es", "evasion_es", "life_evasion")
+    elif is_tempest_flurry and not is_blood_mage:
+        all_profiles = ("evasion_es", "evasion_es", "ci_evasion_es", "ci_evasion_es", "life_evasion") if can_ci_extended else ("evasion_es", "evasion_es", "life_evasion")
+        hc_profiles = ("ci_evasion_es", "ci_evasion_es", "evasion_es") if can_ci_extended else ("evasion_es", "evasion_es", "life_evasion")
+    elif is_flameblast and not is_blood_mage:
+        all_profiles = (
+            ("ci_es", "es_hybrid", "ci_es", "es_hybrid", "ci_evasion_es")
+            if can_ci
+            else (("es_hybrid", "es_hybrid", "evasion_es", "ci_es") if can_ci_extended else ("es_hybrid", "es_hybrid", "evasion_es"))
+        )
+        hc_profiles = ("ci_es", "ci_es", "es_hybrid", "ci_evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "evasion_es")
     elif is_top_right_ci_archetype:
         if cls.name.strip().lower() == "monk" or mlow in ("ice strike", "whirling assault"):
             all_profiles = ("ci_evasion_es", "ci_evasion_es", "ci_evasion_es", "evasion_es", "ci_es")
@@ -1106,7 +1225,7 @@ def _execute_episode_core(
         def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
     elif is_mercenary_xbow:
         def_override = rng.choice(("life_evasion", "evasion_es", "life_armour"))
-    elif is_2h_slam_str or is_shield_wall_skill:
+    elif is_2h_slam_str or is_shield_wall_skill or is_fortifying_cry or is_spiral_volley or is_tempest_flurry or is_flameblast:
         def_override = rng.choice(profile_bag)
     elif is_top_right_ci_archetype and (
         mlow in ("ice strike", "whirling assault", "kelari, the tainted sands")
@@ -1148,7 +1267,8 @@ def _execute_episode_core(
         else:
             use_empty_offhand = rng.random() < 0.30
 
-    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds AND Shield Wall (+6 2H Mace + Shield)!
+    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds, Shield Wall,
+    # Fortifying Cry, and Ancestral Warrior Totem on Warrior/Mercenary/Druid (+6 2H Mace + Tower Shield)!
     use_giants_blood = False
     is_2h_gb_melee = (
         (
@@ -1159,6 +1279,8 @@ def _execute_episode_core(
                 and bool(gem_wts_low & {"two hand mace", "two hand sword", "two hand axe"})
             )
             or is_shield_wall_skill
+            or is_fortifying_cry
+            or mlow == "ancestral warrior totem"
         )
         and max_passives >= 70
         and 32349 in game_data.main_graph
@@ -1174,10 +1296,17 @@ def _execute_episode_core(
         if gb_hops <= 24:
             if parent_dict and parent_dict.get("budget_tier") == budget_name:
                 saved_gb = bool(parent_dict.get("giants_blood_shield", False))
-                mut_gb = 0.25 if (is_shield_wall_skill and saved_gb) else 0.35
+                mut_gb = 0.20 if ((is_shield_wall_skill or is_fortifying_cry) and saved_gb) else 0.35
                 use_giants_blood = (not saved_gb) if rng.random() < mut_gb else saved_gb
             else:
-                gb_p = 0.78 if is_shield_wall_skill else (0.55 if playstyle == "hardcore" else 0.45)
+                if is_fortifying_cry:
+                    gb_p = 0.85
+                elif is_shield_wall_skill:
+                    gb_p = 0.78
+                elif mlow == "ancestral warrior totem":
+                    gb_p = 0.70 if cls.name.strip().lower() == "warrior" else 0.45
+                else:
+                    gb_p = 0.55 if playstyle == "hardcore" else 0.45
                 use_giants_blood = rng.random() < gb_p
             if use_giants_blood:
                 use_empty_offhand = False
@@ -1679,8 +1808,35 @@ def _execute_episode_core(
         tree_sol.evaluation = ev_u
         tree_sol.score = sc_u
 
-        # 4b. Post-Unique Micro-Polish: if a NEW unique was equipped, run 8 fast SA steps (~0.15s) tailored to it!
+        # Re-solve exact Spirit-legal minion count after unique swaps (e.g. Bones of Ullr 7->11 mages, Alpha's Howl)!
         new_u_names = {str(u.get("name", "")) for u in gear.equipped_uniques}
+        if is_minion_main and gem.spirit_cost > 0 and new_u_names != prev_u_names:
+            min_u_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=1,
+                one_button=one_button,
+            )
+            new_mc = _solve_exact_minion_count(worker, min_u_spec)
+            if new_mc != main_count:
+                main_count = new_mc
+                earned_cfg = infer_earned_config(
+                    HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+                    eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
+                    main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+                    supports=supports, gear=gear,
+                )
+                set_main_skill_count(min_u_spec, main_count, game_data=game_data)
+                min_u_spec["config"] = earned_cfg
+                ev_mu = worker.evaluate_spec(min_u_spec)
+                if ev_mu.ok:
+                    tree_sol.evaluation = ev_mu
+                    tree_sol.score = score_evaluation(
+                        ev_mu, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                    )
+
+        # 4b. Post-Unique Micro-Polish: if a NEW unique was equipped, run 8 fast SA steps (~0.15s) tailored to it!
         if new_u_names - prev_u_names and tree_iterations >= 8:
             earned_cfg = infer_earned_config(
                 HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
@@ -1720,6 +1876,24 @@ def _execute_episode_core(
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
                 gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+                if is_minion_main and gem.spirit_cost > 0:
+                    pol_min_spec = _build_spec_dict(
+                        cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                        tree_sol.all_nodes, tree_sol.attribute_choices,
+                        tier.gem_level, tier.gem_quality, earned_cfg,
+                        utility_groups=utility_groups, game_data=game_data, main_count=1,
+                        one_button=one_button,
+                    )
+                    pol_mc = _solve_exact_minion_count(worker, pol_min_spec)
+                    if pol_mc != main_count:
+                        main_count = pol_mc
+                        set_main_skill_count(pol_min_spec, main_count, game_data=game_data)
+                        ev_pm = worker.evaluate_spec(pol_min_spec)
+                        if ev_pm.ok:
+                            tree_sol.evaluation = ev_pm
+                            tree_sol.score = score_evaluation(
+                                ev_pm, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                            )
 
         # Re-check Ghost Dance if unique swap dropped ES below 300
         if tree_sol.evaluation.ok and tree_sol.evaluation.stats.energy_shield < 300.0:
@@ -1857,7 +2031,7 @@ def _execute_episode_core(
         final_spec, ev_fin, dropped_gem_names = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_fin)
         if dropped_gem_names:
             spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_gem_names]
-        # Pass-2 config refresh on final legal spec so archive stats match final exported XML 1:1
+        # Pass-2 config & statSet refresh on final legal spec so archive stats match final exported XML 1:1
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, spirit_gems, final_spec.get("skills", [])[1:],
             eval_stats=ev_fin.stats if ev_fin.ok else None,
@@ -1865,6 +2039,7 @@ def _execute_episode_core(
             supports=supports, gear=gear,
         )
         final_spec["config"] = earned_cfg
+        sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
         ev_fin2 = worker.evaluate_spec(final_spec)
         if ev_fin2.ok:
             tree_sol.evaluation = ev_fin2
@@ -2857,9 +3032,6 @@ def _export_elites(
             main_count=main_count,
             one_button=is_1b,
         )
-        if "minion" in gem.tags and gem.spirit_cost > 0:
-            main_count = _solve_exact_minion_count(worker, spec)
-            spec["skills"][0]["gems"][0]["count"] = main_count
         # Pass 1 live evaluation -> unique rebalance -> totem/minion count parity -> off-attribute gem fitting -> Pass 2!
         ev1 = worker.evaluate_spec(spec)
         if gear.equipped_uniques and ev1.ok:
@@ -2871,10 +3043,16 @@ def _export_elites(
                 tot_lim = resolve_totem_limit(game_data, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
                 if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                     main_count = tot_lim
-                    set_main_skill_count(spec, main_count)
+                    set_main_skill_count(spec, main_count, game_data=game_data)
                     ev_tot = worker.evaluate_spec(spec)
                     if ev_tot.ok:
                         ev1 = ev_tot
+            if "minion" in gem.tags and gem.spirit_cost > 0:
+                main_count = _solve_exact_minion_count(worker, spec)
+                set_main_skill_count(spec, main_count, game_data=game_data)
+                ev_min = worker.evaluate_spec(spec)
+                if ev_min.ok:
+                    ev1 = ev_min
             elif "minion" in gem.tags and gem.spirit_cost == 0:
                 _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
                 if ev_army is not None and ev_army.ok:
@@ -2895,6 +3073,7 @@ def _export_elites(
             supports=sup_gems, gear=gear,
         )
         spec["config"] = earned_cfg
+        sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=game_data)
         spec["includeExports"] = True
         ev = worker.evaluate_spec(spec)
         ws2_ev = None
@@ -3320,7 +3499,10 @@ def save_multi_category_report(
                         game_data, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality,
                         one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
                         partner_supports_override=e.partner_supports or None, weapon_type=gear.weapon_type,
+                        offense_profile=gear.offense_profile, ascendancy_name=asc.name,
                     )
+                    if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
+                        u_groups = strip_rakiata_conflicting_utilities(u_groups)
                     main_count = _compute_main_skill_count(
                         gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
                         tree_version=game_data.tree_version, one_button=is_1b,
@@ -3328,37 +3510,49 @@ def save_multi_category_report(
                     earned_cfg = infer_earned_config(
                         HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
                         main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+                        supports=sup_gems, gear=gear,
                     )
                     spec = _build_spec_dict(
                         cls, asc, tier_cfg.character_level, gem, sup_gems, sp_gems, gear,
                         all_nodes, e.attribute_choices, tier_cfg.gem_level, tier_cfg.gem_quality,
-                        earned_cfg, include_exports=True, export_name=title,
+                        earned_cfg, include_exports=False, export_name=title,
                         weapon_sets=ws_map or None, active_weapon_set=1,
                         utility_groups=u_groups, game_data=game_data, main_count=main_count,
+                        one_button=is_1b,
                     )
-                    if "minion" in gem.tags and gem.spirit_cost > 0:
-                        main_count = _solve_exact_minion_count(worker, spec)
-                        earned_cfg = infer_earned_config(
-                            HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
-                            main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
-                        )
-                        spec["skills"][0]["gems"][0]["count"] = main_count
-                        spec["config"] = earned_cfg
                     ev = worker.evaluate_spec(spec)
                     if gear.equipped_uniques and ev.ok:
                         u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
                         spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier_cfg.target_min_ele_res)
+                        gear.items = list(spec.get("items") or gear.items)
                     if ev.ok:
                         if "totem" in gem.tags:
                             tot_lim = resolve_totem_limit(game_data, gem, ev.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
                             if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                                 main_count = tot_lim
-                                set_main_skill_count(spec, main_count)
-                                ev = worker.evaluate_spec(spec)
+                                set_main_skill_count(spec, main_count, game_data=game_data)
+                                ev_tot = worker.evaluate_spec(spec)
+                                if ev_tot.ok:
+                                    ev = ev_tot
+                        if "minion" in gem.tags and gem.spirit_cost > 0:
+                            main_count = _solve_exact_minion_count(worker, spec)
+                            set_main_skill_count(spec, main_count, game_data=game_data)
+                            ev_min = worker.evaluate_spec(spec)
+                            if ev_min.ok:
+                                ev = ev_min
                         elif "minion" in gem.tags and gem.spirit_cost == 0:
                             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
                             if ev_army is not None and ev_army.ok:
                                 ev = ev_army
+                    spec["config"] = infer_earned_config(
+                        HONEST_BOSS_CONFIG, gem, sp_gems, spec.get("skills", [])[1:],
+                        eval_stats=ev.stats if ev.ok else None,
+                        main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
+                        supports=sup_gems, gear=gear,
+                    )
+                    sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=game_data)
+                    spec["includeExports"] = True
+                    ev = worker.evaluate_spec(spec)
                     slug = f"rank{m.rank}_{bname}_{asc.name}_{gem.name}".replace(" ", "_").lower()
                     if ev.pob_xml:
                         (run_dir / f"{slug}.xml").write_text(ev.pob_xml, encoding="utf-8")
