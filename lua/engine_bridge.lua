@@ -1300,6 +1300,12 @@ local function applyBuildSpec(spec)
 	end
 	build.configTab:BuildModList()
 
+	-- Pre-build calcs modDB from passive tree + config so slot-unlocking keystones
+	-- (Giant's Blood, Instruments of Power, Lord of the Wilds, AdditionalRingSlot)
+	-- are live in mainEnv.modDB BEFORE ItemsTab:PopulateSlots() validates Weapon 2 / Ring 3!
+	build.buildFlag = true
+	build.calcsTab:BuildOutput()
+
 	-- 4. Items
 	if spec.items then
 		for _, itemSpec in ipairs(spec.items) do
@@ -1328,11 +1334,14 @@ local function applyBuildSpec(spec)
 		end
 		build.itemsTab:PopulateSlots()
 	end
-	-- Optional Martial Artist character Chakra Rune slots
-	if spec.characterRunes and build.itemsTab and build.itemsTab.activeItemSet then
+	-- Optional Martial Artist character Chakra Rune slots (must sync BOTH activeItemSet AND runeSlots dropdowns so CalcSetup:GetSelValue() matches XML!)
+	if spec.characterRunes and build.itemsTab then
 		for slotName, runeName in pairs(spec.characterRunes) do
-			if build.itemsTab.activeItemSet[slotName] then
+			if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[slotName] then
 				build.itemsTab.activeItemSet[slotName].runeName = runeName
+			end
+			if build.itemsTab.runeSlots and build.itemsTab.runeSlots[slotName] then
+				build.itemsTab.runeSlots[slotName]:SelByValue(runeName, "name")
 			end
 		end
 	end

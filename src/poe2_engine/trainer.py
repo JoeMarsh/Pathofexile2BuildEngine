@@ -169,6 +169,7 @@ class ArchiveEntry:
     playstyle: str = "balanced"
     character_level: int = 0
     empty_offhand: bool = False
+    giants_blood_shield: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -555,6 +556,7 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
     items = list(gear.items)
     unique_jewel_raw = gear.unique_jewel_raw
     empty_oh = bool(getattr(gear, "empty_offhand", False))
+    gb_shield = bool(getattr(gear, "giants_blood_shield", False))
     applied: list[dict[str, Any]] = []
     extra_div = 0.0
     slot_savings = gear.estimated_divines * 0.12
@@ -588,6 +590,7 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         anoint_notable=gear.anoint_notable,
         character_runes=dict(gear.character_runes),
         empty_offhand=empty_oh,
+        giants_blood_shield=gb_shield,
     )
 
 
@@ -785,16 +788,29 @@ def _execute_episode_core(
     rng = random.Random(seed)
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
+    asc_low = asc.name.strip().lower()
     elig_off = eligible_offense_profiles(gem, asc.name)
     off_override: str | None = None
     if len(elig_off) > 1:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_op = str(parent_dict.get("offense_profile") or "")
-            if rng.random() < 0.35:
+            mut_p = 0.42 if (asc_low == "blood mage" and "bleed" in elig_off) else 0.35
+            if rng.random() < mut_p:
                 alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
                 off_override = rng.choice(alts_op)
             elif saved_op in elig_off:
                 off_override = saved_op
+        elif asc_low == "blood mage" and "bleed" in elig_off:
+            # Blood Mage (`Blood Barbs` Elemental-Bleed) actively explores Bleed (& Ignite if eligible) alongside Hit/Crit
+            r_bm = rng.random()
+            if r_bm < 0.55:
+                off_override = "bleed"
+            elif "ignite" in elig_off and r_bm < 0.70:
+                off_override = "ignite"
+            elif "elemental_hit" in elig_off and r_bm < 0.85:
+                off_override = "elemental_hit"
+            else:
+                off_override = elig_off[0]
         elif "elemental_hit" in elig_off and rng.random() < 0.50:
             # Actively explore Tri-Elemental attack scaling (Skysliver/Painter's Servant/Trinity/Yoke/Taming)
             off_override = "elemental_hit"
@@ -803,19 +819,28 @@ def _execute_episode_core(
     elif elig_off:
         off_override = elig_off[0]
 
+    gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
+    gem_tags_set = set(gem.tags)
+
     # Searchable defense profile: includes 4th hybrid `evasion_es` (Ancestral Tiara + Subterfuge Mask + EV/ES Deflection)!
-    # Witchhunter excludes `es_hybrid` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` always gets Armour/Evasion.
-    is_witchhunter = asc.name.strip().lower() == "witchhunter"
-    all_profiles = (
-        ("life_evasion", "evasion_es", "life_armour")
-        if is_witchhunter
-        else ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
-    )
-    hc_profiles = (
-        ("life_evasion", "evasion_es", "life_armour", "life_armour")
-        if is_witchhunter
-        else ("es_hybrid", "evasion_es", "life_armour", "life_armour", "life_evasion")
-    )
+    # - Witchhunter excludes `es_hybrid` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` always gets Armour/Evasion.
+    # - Lich / Abyssal Lich excludes 0-ES `life_evasion` / `life_armour` because `Eternal Life` / `Crystalline Phylactery` require ES!
+    # - 2H Mace Slams exclude `es_hybrid` so STR melee slammers roll Armour/Block or EV/ES instead of glass ES!
+    is_witchhunter = asc_low == "witchhunter"
+    is_lich = asc_low in ("lich", "abyssal lich")
+    is_2h_slam_str = ("slam" in gem_tags_set) and ("two hand mace" in gem_wts_low)
+    if is_lich:
+        all_profiles = ("es_hybrid", "evasion_es")
+        hc_profiles = ("es_hybrid", "es_hybrid", "evasion_es")
+    elif is_witchhunter:
+        all_profiles = ("life_evasion", "evasion_es", "life_armour")
+        hc_profiles = ("life_evasion", "evasion_es", "life_armour", "life_armour")
+    elif is_2h_slam_str:
+        all_profiles = ("life_armour", "life_armour", "evasion_es", "life_evasion")
+        hc_profiles = ("life_armour", "life_armour", "life_armour", "evasion_es")
+    else:
+        all_profiles = ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
+        hc_profiles = ("es_hybrid", "evasion_es", "life_armour", "life_armour", "life_evasion")
     profile_bag = hc_profiles if playstyle == "hardcore" else all_profiles
     def_override: str | None = None
     if parent_dict and parent_dict.get("budget_tier") == budget_name:
@@ -827,8 +852,12 @@ def _execute_episode_core(
             def_override = rng.choice(alts)
         else:
             def_override = saved_dp
+    elif is_lich:
+        def_override = rng.choice(("es_hybrid", "es_hybrid", "es_hybrid", "evasion_es"))
     elif is_witchhunter:
         def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
+    elif is_2h_slam_str:
+        def_override = rng.choice(profile_bag)
     elif off_override == "elemental_hit" and rng.random() < 0.55:
         def_override = rng.choice(("evasion_es", "evasion_es", "life_evasion"))
     elif mode == "from_zero" and rng.random() < 0.45:
@@ -837,10 +866,9 @@ def _execute_episode_core(
         def_override = rng.choice(("es_hybrid", "evasion_es", "life_armour"))
 
     # Searchable empty-offhand axis for 1H Martial Weapon attack skills (unlocks `Dance with Death` +25% more Skill Speed!)
-    gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
     is_1h_martial_attack = (
-        "attack" in set(gem.tags)
-        and "shield" not in set(gem.tags)
+        "attack" in gem_tags_set
+        and "shield" not in gem_tags_set
         and bool(
             gem_wts_low
             & {"spear", "one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}
@@ -856,11 +884,39 @@ def _execute_episode_core(
         else:
             use_empty_offhand = rng.random() < 0.30
 
+    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds (e.g. Supercharged Slam)!
+    use_giants_blood = False
+    is_2h_gb_melee = (
+        "attack" in gem_tags_set
+        and "melee" in gem_tags_set
+        and "shield" not in gem_tags_set
+        and bool(gem_wts_low & {"two hand mace", "two hand sword", "two hand axe"})
+        and max_passives >= 70
+        and 32349 in game_data.main_graph
+        and cls.start_node_id in game_data.main_graph
+    )
+    if is_2h_gb_melee:
+        import networkx as nx
+
+        try:
+            gb_hops = nx.shortest_path_length(game_data.main_graph, cls.start_node_id, 32349)
+        except Exception:
+            gb_hops = 999
+        if gb_hops <= 24:
+            if parent_dict and parent_dict.get("budget_tier") == budget_name:
+                saved_gb = bool(parent_dict.get("giants_blood_shield", False))
+                use_giants_blood = (not saved_gb) if rng.random() < 0.35 else saved_gb
+            else:
+                use_giants_blood = rng.random() < (0.55 if playstyle == "hardcore" else 0.45)
+            if use_giants_blood:
+                use_empty_offhand = False
+                def_override = "life_armour"
+
     gear = synthesize_gear_plan(
         game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
         defense_profile_override=def_override, offense_profile_override=off_override,
-        empty_offhand=use_empty_offhand,
+        empty_offhand=use_empty_offhand, giants_blood_shield=use_giants_blood,
     )
 
     # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
@@ -882,7 +938,7 @@ def _execute_episode_core(
                     ascendancy_name=asc.name, empty_offhand=gear.empty_offhand,
                 )
             # else 15%: test pure rares so rares can always reclaim the crown if strictly stronger
-        elif rng.random() < (0.45 if gear.offense_profile == "elemental_hit" else 0.25):
+        elif (not getattr(gear, "giants_blood_shield", False)) and rng.random() < (0.45 if gear.offense_profile == "elemental_hit" else 0.25):
             gear = pick_pre_tree_unique_seed(
                 game_data, economy, gem, gear, tier, rng,
                 max_divines_override=eff_max_div, ascendancy_name=asc.name,
@@ -928,21 +984,43 @@ def _execute_episode_core(
     if enable_crossover and seed_nodes and donor_nodes and rng.random() < 0.40:
         g = game_data.main_graph
         root = cls.start_node_id
-        kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile, offense_profile=gear.offense_profile)
-        prot = {64601} if gear.weapon_type.lower() == "unarmed" else None
+        kws = _keywords_for_skill(
+            gem, gear.weapon_type, gear.defense_profile,
+            offense_profile=gear.offense_profile,
+            giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        )
+        prot_set: set[int] = set()
+        if gear.weapon_type.lower() == "unarmed":
+            prot_set.add(64601)
+        if getattr(gear, "giants_blood_shield", False):
+            prot_set.add(32349)
+        prot = prot_set or None
         crossed = crossover_passive_trees(
             g, root, seed_nodes, list(donor_nodes), max_passives, rng, kws, game_data.nodes, protected=prot
         )
         if len(crossed) >= 10:
             seed_nodes = crossed
 
-    # Ensure Unarmed Hollow Palm Technique builds AND Ascendancy-granted skills (e.g. Varashta Djinn Command
-    # notables like Navira's Fracturing / Kelari's Deception) have their required connected nodes seeded BEFORE
-    # pre-tree support optimization so PoB2 never evaluates 0 DPS and returns supports=[]!
+    # Ensure Unarmed Hollow Palm Technique builds, Giant's Blood + Shield builds, Blood Mage Elemental-Bleed
+    # (`Blood Barbs`), AND Ascendancy-granted skills (e.g. Varashta Djinn Command) have their required connected
+    # nodes seeded BEFORE pre-tree support optimization so PoB2 evaluates real enabled DPS when picking supports!
     sup_seed_nodes = list(seed_nodes) if seed_nodes else []
     req_asc_nid = required_ascendancy_node_for_skill(game_data, asc.name, gem.name)
+    if req_asc_nid is None and asc_low == "blood mage" and gear.offense_profile == "bleed":
+        req_asc_nid = next(
+            (
+                int(nid)
+                for nid, nd in game_data.nodes.items()
+                if str(nd.get("name", "")).strip().lower() == "blood barbs"
+                and str(nd.get("ascendancyName", "")).strip().lower() == "blood mage"
+            ),
+            26282,
+        )
     if req_asc_nid is not None and tier.ascendancy_points > 0:
-        asc_seed_kws = _keywords_for_skill(gem, gear.weapon_type, gear.defense_profile, gear.offense_profile)
+        asc_seed_kws = _keywords_for_skill(
+            gem, gear.weapon_type, gear.defense_profile, gear.offense_profile,
+            giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        )
         pre_asc_nodes = choose_ascendancy_nodes(
             game_data, asc, tier.ascendancy_points, asc_seed_kws, required_node_id=req_asc_nid
         )
@@ -963,6 +1041,16 @@ def _execute_episode_core(
             try:
                 hp_path = [n for n in nx.shortest_path(game_data.main_graph, cls.start_node_id, hp_nid) if n != cls.start_node_id]
                 sup_seed_nodes = hp_path + [n for n in sup_seed_nodes if n not in set(hp_path)]
+            except Exception:
+                pass
+    if getattr(gear, "giants_blood_shield", False):
+        import networkx as nx
+
+        gb_nid = 32349
+        if gb_nid in game_data.main_graph and cls.start_node_id in game_data.main_graph and gb_nid not in sup_seed_nodes:
+            try:
+                gb_path = [n for n in nx.shortest_path(game_data.main_graph, cls.start_node_id, gb_nid) if n != cls.start_node_id]
+                sup_seed_nodes = gb_path + [n for n in sup_seed_nodes if n not in set(gb_path)]
             except Exception:
                 pass
 
@@ -1063,6 +1151,7 @@ def _execute_episode_core(
         playstyle=playstyle,
         extra_keywords=extract_unique_tree_keywords(gear),
         empty_offhand=gear.empty_offhand,
+        giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
     )
 
     # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!
@@ -1357,6 +1446,7 @@ def _execute_episode_core(
                 playstyle=playstyle,
                 extra_keywords=extract_unique_tree_keywords(gear),
                 empty_offhand=gear.empty_offhand,
+                giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
             )
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
@@ -1544,6 +1634,7 @@ def _execute_episode_core(
         playstyle=playstyle,
         character_level=tier.character_level,
         empty_offhand=bool(gear.empty_offhand),
+        giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
     )
 
     return {
@@ -2392,6 +2483,7 @@ def _export_elites(
             offense_profile_override=e.offense_profile or None,
             excluded_notables=alloc_notables,
             empty_offhand=bool(getattr(e, "empty_offhand", False)),
+            giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
         )
         gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
 
@@ -2446,6 +2538,14 @@ def _export_elites(
             spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier.target_min_ele_res)
             gear.items = list(spec.get("items") or gear.items)
         if ev1.ok:
+            rep_attr_ex, rep_ev_ex = repair_attribute_choices(
+                worker, game_data, cls, asc, gem, e.main_nodes, e.ascendancy_nodes,
+                current_choices=e.attribute_choices, eval_result=ev1,
+                weapon_sets=ws_map or None, active_weapon_set=1,
+            )
+            if rep_ev_ex.ok and rep_attr_ex != e.attribute_choices:
+                spec["attributeChoices"] = rep_attr_ex
+                ev1 = rep_ev_ex
             spec, ev1, _ = fit_off_attribute_gem_levels(worker, game_data, spec, ev1)
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, sp_gems, spec.get("skills", [])[1:],
@@ -2859,6 +2959,8 @@ def save_multi_category_report(
                         economy=economy, max_divines=tier_cfg.max_divines, ascendancy_name=asc.name,
                         defense_profile_override=e.defense_profile or None,
                         offense_profile_override=e.offense_profile or None,
+                        empty_offhand=bool(getattr(e, "empty_offhand", False)),
+                        giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
                     )
                     gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
                     ws_map = {str(n): 1 for n in e.weapon_set1_nodes}

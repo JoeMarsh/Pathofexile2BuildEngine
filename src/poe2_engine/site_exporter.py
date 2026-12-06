@@ -489,6 +489,7 @@ def _reconstruct_spec_and_gear(
         offense_profile_override=entry.offense_profile or None,
         excluded_notables=alloc_notables,
         empty_offhand=bool(getattr(entry, "empty_offhand", False)),
+        giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
     )
     gear = _apply_saved_uniques(gd, base_gear, entry.equipped_uniques)
     combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
@@ -1040,7 +1041,12 @@ def export_static_site(
 
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
-        sig = f"v3|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}|{len(e.main_nodes)}|{len(e.supports)}"
+        sig = (
+            f"v4|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"|{len(e.main_nodes)}|{len(e.supports)}"
+            f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
+            f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
+        )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
             pending_evals.append((bid, sig, e, stier, sps, s1b))

@@ -266,6 +266,13 @@ def _is_empty_offhand_plan(gear_plan: GearPlan, empty_offhand: bool | None = Non
     return False
 
 
+def _is_giants_blood_shield_plan(gear_plan: GearPlan, giants_blood_shield: bool | None = None) -> bool:
+    """Return True if the build uses Giant's Blood to equip a Shield alongside a 2H Melee weapon."""
+    if giants_blood_shield is not None:
+        return bool(giants_blood_shield)
+    return bool(getattr(gear_plan, "giants_blood_shield", False))
+
+
 def _slot_compatible(
     category: str,
     weapon_type: str,
@@ -275,6 +282,7 @@ def _slot_compatible(
     two_hand_mace_bases: set[str] | None = None,
     one_hand_mace_bases: set[str] | None = None,
     empty_offhand: bool = False,
+    giants_blood_shield: bool = False,
 ) -> str | None:
     """Resolve PoB2 equipment slot for a unique category (including 'generated' and 'flask'/Charm) given weapon_type."""
     cat = category.lower()
@@ -339,6 +347,8 @@ def _slot_compatible(
                 return "Weapon 2"
             return None
         if cat == "shield":
+            if giants_blood_shield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe"):
+                return "Weapon 2"
             return "Weapon 2" if weapon_type not in TWO_HAND_WEAPON_TYPES and weapon_type != "Bow" else None
         return None
 
@@ -364,6 +374,8 @@ _UNIQUE_SCALING_HOOKS: list[tuple[re.Pattern[str], list[tuple[str, float]]]] = [
     (re.compile(r"per socket filled|socketed augment"), [("all attributes", 5.5), ("maximum life", 5.0), ("spirit", 5.0)]),
     (re.compile(r"fewer enemies to be surrounded|surrounded"), [("surrounded", 9.0), ("attack damage", 5.5)]),
     (re.compile(r"no physical damage"), [("elemental damage", 7.5), ("lightning damage", 6.5), ("attack speed", 6.0)]),
+    (re.compile(r"spell damage also apply to attacks"), [("spell damage", 8.0), ("attack damage", 5.0)]),
+    (re.compile(r"gain an additional charge"), [("charge", 7.0), ("critical", 5.0)]),
     (re.compile(r"ignore.*resistance|bifurcate|converted to|as extra|lucky|cooldown recovery|socketed"), [("critical", 6.0)]),
     (re.compile(r"critical hit chance|critical damage|on critical"), [("critical", 6.0)]),
 ]
@@ -402,6 +414,7 @@ def pick_pre_tree_unique_seed(
     exclude_names: set[str] | None = None,
     ascendancy_name: str = "",
     empty_offhand: bool | None = None,
+    giants_blood_shield: bool | None = None,
 ) -> GearPlan:
     """Equip 1 budget-legal high-synergy / build-defining Unique BEFORE passive tree SA so the tree builds around it."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -413,6 +426,7 @@ def pick_pre_tree_unique_seed(
         return gear_plan
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
+    eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
     cands = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -425,6 +439,7 @@ def pick_pre_tree_unique_seed(
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=ascendancy_name,
         empty_offhand=eff_empty_offhand,
+        giants_blood_shield=eff_gb_shield,
     )
     excl = {n.lower() for n in (exclude_names or ())}
     if gear_plan.offense_profile == "elemental_hit":
@@ -471,6 +486,7 @@ def pick_pre_tree_unique_seed(
         character_runes=dict(gear_plan.character_runes),
         empty_offhand=eff_empty_offhand,
         jewel_pool=list(gear_plan.jewel_pool),
+        giants_blood_shield=eff_gb_shield,
     )
 
 
@@ -560,6 +576,7 @@ def rank_candidate_uniques(
     offense_profile: str = "hit_crit",
     ascendancy_name: str = "",
     empty_offhand: bool = False,
+    giants_blood_shield: bool = False,
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or remaining_divines <= 0.0:
@@ -569,11 +586,13 @@ def rank_candidate_uniques(
     kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile)
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
+    desc_low = (main_gem.description or "").lower()
     asc_low = ascendancy_name.strip().lower()
     is_spell = "spell" in tags and "attack" not in tags
     is_attack = "attack" in tags
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     has_ele_tag = any(e in tags for e in ("lightning", "cold", "fire"))
+    uses_charges = any(k in mlow for k in ("falling thunder", "flicker strike", "oil barrage")) or "charge" in desc_low
     two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
     one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
 
@@ -595,6 +614,7 @@ def rank_candidate_uniques(
             two_hand_mace_bases=two_hand_mace_bases,
             one_hand_mace_bases=one_hand_mace_bases,
             empty_offhand=empty_offhand,
+            giants_blood_shield=giants_blood_shield,
         )
         if not slot:
             continue
@@ -675,6 +695,21 @@ def rank_candidate_uniques(
             syn += 7.0
         elif nlow == "essentia sanguis" and is_attack and defense_profile == "es_hybrid":
             syn += 6.0
+        # Wave 2 Verified 0.5.5 Meta Uniques
+        elif nlow == "prism of belief":
+            syn += 3.5  # Total +9.5 (+3 skill levels on Diamond is top-tier BiS!)
+        elif nlow == "crown of eyes" and is_attack and (defense_profile in ("es_hybrid", "evasion_es") or weapon_type == "Talisman"):
+            syn += 14.5 if weapon_type == "Talisman" else 9.5
+        elif nlow == "leopold's applause" and (offense_profile in ("elemental_hit", "ignite", "bleed") or has_ele_tag or asc_low == "blood mage"):
+            syn += 15.0 if (asc_low == "blood mage" or "plasma blast" in mlow) else 10.5
+        elif nlow == "duality" and weapon_type == "Quarterstaff":
+            syn += 14.5
+        elif nlow == "serpent's egg" and uses_charges:
+            syn += 15.0
+        elif nlow == "vestige of darkness" and is_attack and weapon_type in ("Quarterstaff", "Talisman", "Two Hand Mace", "One Hand Mace"):
+            syn += 8.5
+        elif nlow in ("the surrender", "svalinn") and giants_blood_shield:
+            syn += 10.0
 
         if slot != "Weapon 1":
             syn += 1.0
@@ -1018,6 +1053,7 @@ def optimize_unique_synergies(
     utility_groups: list[dict[str, Any]] | None = None,
     playstyle: str = "balanced",
     empty_offhand: bool | None = None,
+    giants_blood_shield: bool | None = None,
 ) -> tuple[GearPlan, EvaluationResult, BuildScore]:
     """Test budget-legal PoE2 unique item swaps directly in Headless PoB2 and keep strict upgrades."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -1032,6 +1068,7 @@ def optimize_unique_synergies(
         return gear_plan, baseline_eval, baseline_score
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
+    eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
     candidates = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -1044,6 +1081,7 @@ def optimize_unique_synergies(
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=asc.name,
         empty_offhand=eff_empty_offhand,
+        giants_blood_shield=eff_gb_shield,
     )
     if not candidates:
         return gear_plan, baseline_eval, baseline_score
@@ -1101,6 +1139,7 @@ def optimize_unique_synergies(
             character_runes=dict(cur_gear.character_runes),
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
+            giants_blood_shield=eff_gb_shield,
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
@@ -1167,6 +1206,7 @@ def optimize_unique_synergies(
             character_runes=dict(cur_gear.character_runes),
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
+            giants_blood_shield=eff_gb_shield,
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,

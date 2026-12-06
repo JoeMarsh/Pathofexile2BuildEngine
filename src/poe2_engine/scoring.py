@@ -274,18 +274,18 @@ def score_evaluation(
 
     if not campaign_mode:
         mh_mult = 1.40 if ps == "hardcore" else (0.65 if ps == "softcore" else 1.0)
-        phys_pen_w = 55.0 if ps == "hardcore" else (12.0 if ps == "softcore" else 30.0)
-        ele_pen_w = 45.0 if ps == "hardcore" else (10.0 if ps == "softcore" else 25.0)
+        phys_pen_w = 80.0 if ps == "hardcore" else (16.0 if ps == "softcore" else 50.0)
+        ele_pen_w = 65.0 if ps == "hardcore" else (14.0 if ps == "softcore" else 42.0)
         target_phys = tier.target_min_phys_max_hit * mh_mult
         target_ele = tier.target_min_ele_max_hit * mh_mult
         if eff_phys_max_hit < target_phys:
             ratio = (target_phys - eff_phys_max_hit) / max(1.0, target_phys)
             violations.append(f"Phys Max Hit {s.phys_max_hit:.0f} (eff {eff_phys_max_hit:.0f}) < {target_phys:.0f}")
-            penalty += ratio * phys_pen_w
+            penalty += (ratio + 0.6 * ratio * ratio) * phys_pen_w
         if eff_ele_max_hit < target_ele:
             ratio = (target_ele - eff_ele_max_hit) / max(1.0, target_ele)
             violations.append(f"Ele Max Hit {s.min_ele_max_hit:.0f} (eff {eff_ele_max_hit:.0f}) < {target_ele:.0f}")
-            penalty += ratio * ele_pen_w
+            penalty += (ratio + 0.6 * ratio * ratio) * ele_pen_w
 
     # --- Normalized Objective Scores (log-scaled so neither DPS nor EHP dominates blindly) ---
     ref_dps = max(100.0, 2000.0 if campaign_mode else tier.target_min_dps)
@@ -347,7 +347,13 @@ def score_evaluation(
         + min(3.0, math.log10(1.0 + on_kill_recovery) * 1.8)
     )
     if not campaign_mode and mana_burn > 10.0 and mana_ratio < 0.65:
-        penalty += (0.65 - mana_ratio) * 12.0
+        mild_short = 0.65 - mana_ratio
+        severe_short = max(0.0, 0.35 - mana_ratio)
+        penalty += mild_short * 16.0 + severe_short * 48.0
+        if mana_ratio < 0.35:
+            violations.append(
+                f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
+            )
 
     qol_score = clear_bonus + speed_bonus + sustain_bonus
 

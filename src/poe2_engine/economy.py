@@ -90,7 +90,32 @@ CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "from nothing": 15.0,
     "voices": 40.0,
     "the adorned": 35.0,
+    # Wave 2 Verified 0.5.5 Meta Uniques
+    "crown of eyes": 4.0,
+    "leopold's applause": 5.0,
+    "duality": 8.0,
+    "serpent's egg": 6.0,
+    "vestige of darkness": 5.0,
+    "forgotten warden": 3.0,
 }
+
+# Realistic PoE2 0.5 Endgame Pinnacle / Beast Rune & Soul Core floor prices (in Divines).
+ENDGAME_RUNE_FLOOR_DIVINES: dict[str, float] = {
+    "farrul's rune of the hunt": 5.0,
+    "saqawal's rune of the sky": 4.0,
+    "fenumus' rune of agony": 3.5,
+    "countess seske's rune of archery": 4.0,
+    "farrul's rune of the chase": 3.5,
+    "the greatwolf's rune of claws": 3.0,
+    "craiceann's rune of recovery": 2.5,
+    "soul core of ticaba": 2.0,
+    "soul core of citaqualotl": 1.0,
+}
+
+
+def price_of_rune(name: str, default_divines: float = 0.0) -> float:
+    """Return conservative Divine floor price for an Endgame PoE2 0.5 Rune or Soul Core."""
+    return ENDGAME_RUNE_FLOOR_DIVINES.get((name or "").strip().lower(), default_divines)
 
 # Realistic PoE2 0.5 Pinnacle / Breachlord Lineage support gem floor prices (in Divines).
 LINEAGE_SUPPORT_FLOOR_DIVINES: dict[str, float] = {
