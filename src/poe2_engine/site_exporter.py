@@ -39,6 +39,7 @@ from poe2_engine.trainer import (
     MAPElitesArchive,
     _alloc_notable_names,
     _apply_saved_uniques,
+    _infer_weapon_type_for_unique,
     _resolve_tier_with_level,
     archive_path_for_budget,
     fit_off_attribute_gem_levels,
@@ -484,6 +485,16 @@ def _reconstruct_spec_and_gear(
     all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
     alloc_notables = _alloc_notable_names(gd, all_nodes)
 
+    stat_axis = str(getattr(entry, "stat_axis", "") or "").strip().lower()
+    wtype_override: str | None = None
+    for u in entry.equipped_uniques:
+        if str(u.get("slot", "")) == "Weapon 1" and u.get("name"):
+            umeta = gd.uniques_by_name.get(str(u["name"]))
+            if umeta:
+                wtype_override = _infer_weapon_type_for_unique(umeta)
+                if wtype_override:
+                    break
+
     base_gear = synthesize_gear_plan(
         gd,
         gem,
@@ -497,6 +508,8 @@ def _reconstruct_spec_and_gear(
         excluded_notables=alloc_notables,
         empty_offhand=bool(getattr(entry, "empty_offhand", False)),
         giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
+        weapon_type_override=wtype_override,
+        stat_axis=stat_axis,
     )
     gear = _apply_saved_uniques(
         gd,
@@ -1033,6 +1046,10 @@ def export_static_site(
                 union_rows: dict[str, tuple[str, ArchiveEntry, str, str, bool, float]] = {}
                 for row in top_all + top_uniq + top_per_asc:
                     union_rows[row[0]] = row
+                # Also ensure promoted Engine-Discovered Combo winners are always included in the exported view pool
+                combo_rows = [row for row in scored if getattr(row[1], "discovered_combo", None)][:24]
+                for row in combo_rows:
+                    union_rows.setdefault(row[0], row)
 
                 niche_badges = _assign_niche_badges([(r[0], r[1], r[5]) for r in top_all])
 
@@ -1069,15 +1086,23 @@ def export_static_site(
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         sig = (
-            f"v6|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v7|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
+            f"|{str(getattr(e, 'stat_axis', '') or '')}"
         )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
-    pending_evals.sort(key=lambda row: (TIER_META.get(row[3], {}).get("order", 0), row[2].fitness), reverse=True)
+    pending_evals.sort(
+        key=lambda row: (
+            bool(getattr(row[2], "discovered_combo", None)),
+            TIER_META.get(row[3], {}).get("order", 0),
+            row[2].fitness,
+        ),
+        reverse=True,
+    )
 
     new_evals_done = 0
     if enrich_pob and pending_evals:
@@ -1162,6 +1187,7 @@ def export_static_site(
                             worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
                             current_choices=spec.get("attributeChoices"), eval_result=ev1,
                             weapon_sets=ws_map_p1, active_weapon_set=1,
+                            stat_axis=str(getattr(e, "stat_axis", "") or ""),
                         )
                         if rep_ev.ok:
                             spec["attributeChoices"] = rep_attr
@@ -1350,7 +1376,12 @@ def export_static_site(
             if aname == asc.name and nid in alloc_asc_set
         ]
 
-        builds_out[bid] = {
+        discovered_combo_obj = (
+            dict(e.discovered_combo)
+            if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
+            else None
+        )
+        build_record: dict[str, Any] = {
             "id": bid,
             "archetypeKey": e.archetype_key,
             "className": e.class_name,
@@ -1360,6 +1391,7 @@ def export_static_site(
             "charLevel": char_lvl,
             "defenseProfile": e.defense_profile or gear.defense_profile,
             "offenseProfile": e.offense_profile or "hit_crit",
+            "statAxis": str(getattr(e, "stat_axis", "") or ""),
             "weaponType": gear.weapon_type,
             "divines": round(e.estimated_divines, 1),
             "fitness": round(e.fitness, 2),
@@ -1417,14 +1449,19 @@ def export_static_site(
             "ws1Nodes": list(e.weapon_set1_nodes),
             "ws2Nodes": list(e.weapon_set2_nodes),
         }
+        if discovered_combo_obj is not None:
+            build_record["discovered_combo"] = discovered_combo_obj
+        builds_out[bid] = build_record
 
-        export_payload = {
+        export_payload: dict[str, Any] = {
             "id": bid,
             "pobCode": cached_ev.get("pob_code", "") if cached_ev else "",
             "poe2BuildJson": cached_ev.get("poe2_build_json") if cached_ev else None,
             "gearSlots": resolved_gear_slots,
             "levelingStages": leveling_stages,
         }
+        if discovered_combo_obj is not None:
+            export_payload["discovered_combo"] = discovered_combo_obj
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
         (exports_dir / exp_name).write_text(json.dumps(export_payload, separators=(",", ":")), encoding="utf-8")

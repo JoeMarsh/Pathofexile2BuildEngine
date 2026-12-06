@@ -19,6 +19,7 @@ const state = {
   tier: "endgame",
   playstyle: "balanced",
   oneButton: false,
+  onlyEngineCombos: false,
   dedupe: "unique", // "unique" | "all"
   classFilter: "",
   ascFilter: "",
@@ -241,6 +242,66 @@ function shortWeaponLabel(wt) {
   if (wt === "Two Hand Mace") return "2H Mace";
   if (wt === "Quarterstaff") return "Staff";
   return wt;
+}
+
+const STAT_AXIS_LABELS = {
+  str_stack: "STR Stack",
+  dex_stack: "DEX Stack",
+  int_stack: "INT Stack",
+  mana_stack: "Mana Stack",
+};
+
+function formatStatAxisLabel(axis) {
+  const key = String(axis || "").trim().toLowerCase();
+  return STAT_AXIS_LABELS[key] || "";
+}
+
+function engineComboTooltip(dc) {
+  if (!dc) return "";
+  const parts = [];
+  const label = dc.label || "Engine-Discovered Combo";
+  const syn = Number(dc.synergy_ratio || 0);
+  parts.push(syn > 1.01 ? `${label} (${syn.toFixed(2)}× synergy)` : label);
+  if (Array.isArray(dc.pieces) && dc.pieces.length) {
+    parts.push(`Pieces: ${dc.pieces.join(" + ")}`);
+  }
+  if (dc.summary) parts.push(String(dc.summary));
+  return parts.join(" · ");
+}
+
+function engineComboBadgeHtml(dc, compact = false) {
+  if (!dc) return "";
+  const syn = Number(dc.synergy_ratio || 0);
+  const synTxt = syn > 1.05 ? ` · ${syn.toFixed(2)}×` : "";
+  const tip = engineComboTooltip(dc);
+  const labelTxt = compact ? `⚡ Engine Combo${synTxt}` : `⚡ Engine-Discovered Combo${synTxt}`;
+  return `<span class="engine-combo-badge ${compact ? "compact" : ""}" title="${esc(tip)}">${esc(labelTxt)}</span>`;
+}
+
+function renderComboCalloutHtml(dc) {
+  if (!dc) return "";
+  const syn = Number(dc.synergy_ratio || 0);
+  const dpsLift = Number(dc.dps_lift || 0);
+  const ehpLift = Number(dc.ehp_lift || 0);
+  const axisLbl = formatStatAxisLabel(dc.stat_axis);
+  const pieces = Array.isArray(dc.pieces) ? dc.pieces.filter(Boolean) : [];
+  const liftPills = [];
+  if (syn > 1.01) liftPills.push(`<span class="combo-lift-pill syn">${syn.toFixed(2)}× Synergy</span>`);
+  if (dpsLift > 1.05) liftPills.push(`<span class="combo-lift-pill dps">${dpsLift.toFixed(2)}× DPS Lift</span>`);
+  if (ehpLift > 1.05) liftPills.push(`<span class="combo-lift-pill ehp">${ehpLift.toFixed(2)}× EHP Lift</span>`);
+  if (axisLbl) liftPills.push(`<span class="combo-lift-pill axis">${esc(axisLbl)}</span>`);
+
+  return `
+    <div class="combo-callout-head">
+      <div class="combo-callout-title-row">
+        <span class="engine-combo-badge">⚡ Engine-Discovered Combo</span>
+        <strong class="combo-callout-label">${esc(dc.label || "Emergent Synergy")}</strong>
+      </div>
+      ${liftPills.length ? `<div class="combo-callout-lifts">${liftPills.join("")}</div>` : ""}
+    </div>
+    ${pieces.length ? `<div class="combo-callout-pieces">${pieces.map((p) => `<span class="combo-piece-chip">${esc(p)}</span>`).join(`<span class="combo-piece-plus" aria-hidden="true">+</span>`)}</div>` : ""}
+    ${dc.summary ? `<p class="combo-callout-summary">${esc(dc.summary)}</p>` : ""}
+  `;
 }
 
 function buildTradeUrl(slug, league = state.tradeLeague) {
@@ -615,14 +676,15 @@ function getViewRows(ignoreClassAndSearch = false) {
   if (!view) return [];
 
   const hasSubFilter = !ignoreClassAndSearch && Boolean(
-    state.classFilter || state.ascFilter || state.search.trim()
+    state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos
   );
 
   let filtered;
   if (hasSubFilter) {
-    // Filter first from the full exported pool (global Top-20 + Top-5 per Ascendancy),
+    // Filter first from the full exported pool (global Top-20 + Top-10 per Ascendancy + Engine Combos),
     // THEN apply Unique Skills deduplication within the selected class/ascendancy/search!
     filtered = getAllPoolRows(view);
+    if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
     if (state.search.trim()) {
@@ -636,6 +698,13 @@ function getViewRows(ignoreClassAndSearch = false) {
         if ((r.keystones || []).some((k) => k.toLowerCase().includes(q))) return true;
         if ((r.uniques || []).some((u) => u.name.toLowerCase().includes(q))) return true;
         if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) return true;
+        if (r.discovered_combo) {
+          const dc = r.discovered_combo;
+          if ((dc.label || "").toLowerCase().includes(q)) return true;
+          if ((dc.summary || "").toLowerCase().includes(q)) return true;
+          if ((dc.stat_axis || "").toLowerCase().includes(q)) return true;
+          if ((dc.pieces || []).some((p) => String(p).toLowerCase().includes(q))) return true;
+        }
         return false;
       });
     }
@@ -718,6 +787,9 @@ function renderTopBarAndControls() {
 
   const obBtn = document.getElementById("btnOneButtonToggle");
   obBtn.setAttribute("aria-pressed", String(state.oneButton));
+
+  const ecBtn = document.getElementById("btnEngineCombosToggle");
+  if (ecBtn) ecBtn.setAttribute("aria-pressed", String(state.onlyEngineCombos));
 
   document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
@@ -802,16 +874,30 @@ function renderFiltersAndProvenance() {
     `;
   }
 
-  const hasFilter = Boolean(state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.dedupe !== "unique");
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim());
+  const hasFilter = Boolean(
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.dedupe !== "unique"
+  );
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
+
+  // Update Engine Combos filter pill count (gracefully hidden when 0 combos exist in current filtered scope)
+  const ecCountEl = document.getElementById("engineCombosCount");
+  if (ecCountEl) {
+    let comboScope = poolRows.filter((r) => Boolean(r.discovered_combo));
+    if (state.classFilter) comboScope = comboScope.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) comboScope = comboScope.filter((r) => r.ascendancy === state.ascFilter);
+    const comboCnt = state.dedupe === "unique" ? dedupeBySkill(comboScope).length : comboScope.length;
+    ecCountEl.textContent = String(comboCnt);
+    ecCountEl.hidden = comboCnt <= 0;
+  }
 
   // Count active drawer filters for the "More Filters" badge
   const drawerActiveItems = [];
   if (state.classFilter) drawerActiveItems.push({ key: "class", label: `Class: ${state.classFilter}` });
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
+  if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
   if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
 
   const badge = document.getElementById("activeFiltersBadge");
@@ -1217,7 +1303,7 @@ function renderBuildsList(rows) {
   const tMeta = state.manifest.tiers.find((t) => t.key === state.tier);
   const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
   document.getElementById("buildsSectionTitle").textContent =
-    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}`;
+    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}${state.onlyEngineCombos ? " · ⚡ Engine Combos" : ""}`;
   document.getElementById("buildsCountPill").textContent = `${rows.length}`;
 
   const grid = document.getElementById("buildsGrid");
@@ -1246,6 +1332,9 @@ function renderBuildsList(rows) {
         const bannerPos = ascendancyBannerFocus(b.ascendancy);
         const pinned = state.pinnedIds.includes(b.id);
         const nicheBadge = b.niches && b.niches[0] ? `<span class="niche-tag">${esc(b.niches[0])}</span>` : "";
+        const comboBadgeRow = b.discovered_combo
+          ? `<div class="bc-combo-row">${engineComboBadgeHtml(b.discovered_combo, false)}</div>`
+          : "";
         const tags = [];
         if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
         if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
@@ -1319,6 +1408,7 @@ function renderBuildsList(rows) {
               </div>
             </div>
 
+            ${comboBadgeRow}
             ${tags.length ? `<div class="bc-tags">${tags.slice(0, 3).join("")}</div>` : ""}
 
             <div class="bc-footer">
@@ -1358,6 +1448,7 @@ function renderBuildsList(rows) {
             <div class="tbl-skill-cell">
               <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
               <strong>${esc(b.mainSkill)}</strong>
+              ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
             </div>
           </td>
@@ -1539,6 +1630,7 @@ async function openInspector(buildId, opts = {}) {
     b.isImportedPob
       ? `<span class="saved-pill imported">PoB2 Import</span>`
       : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, false) : "",
     !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
     isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
     b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
@@ -1546,6 +1638,17 @@ async function openInspector(buildId, opts = {}) {
     b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
   ].filter(Boolean);
   document.getElementById("inspBadges").innerHTML = badges.join("");
+
+  const comboCalloutEl = document.getElementById("inspComboCallout");
+  if (comboCalloutEl) {
+    if (b.discovered_combo) {
+      comboCalloutEl.innerHTML = renderComboCalloutHtml(b.discovered_combo);
+      comboCalloutEl.hidden = false;
+    } else {
+      comboCalloutEl.innerHTML = "";
+      comboCalloutEl.hidden = true;
+    }
+  }
 
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Pin to Compare";
   updateSavedCountUi();
@@ -2382,6 +2485,11 @@ function bindEvents() {
     renderAll();
   });
 
+  document.getElementById("btnEngineCombosToggle")?.addEventListener("click", () => {
+    state.onlyEngineCombos = !state.onlyEngineCombos;
+    renderAll();
+  });
+
   document.getElementById("dedupeSwitcher").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-dedupe]");
     if (!btn) return;
@@ -2431,6 +2539,7 @@ function bindEvents() {
     state.classFilter = "";
     state.ascFilter = "";
     state.search = "";
+    state.onlyEngineCombos = false;
     document.getElementById("searchInput").value = "";
     renderAll();
   });
@@ -2447,6 +2556,7 @@ function bindEvents() {
     state.ascFilter = "";
     state.search = "";
     state.oneButton = false;
+    state.onlyEngineCombos = false;
     state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
     if (sInp) sInp.value = "";
@@ -2574,6 +2684,7 @@ function bindEvents() {
         state.ascFilter = "";
         state.search = "";
         state.oneButton = false;
+        state.onlyEngineCombos = false;
         state.dedupe = "unique";
         const sInp = document.getElementById("searchInput");
         if (sInp) sInp.value = "";
@@ -2584,6 +2695,8 @@ function bindEvents() {
         state.ascFilter = "";
       } else if (k === "1b") {
         state.oneButton = false;
+      } else if (k === "combos") {
+        state.onlyEngineCombos = false;
       } else if (k === "dedupe") {
         state.dedupe = "unique";
       }

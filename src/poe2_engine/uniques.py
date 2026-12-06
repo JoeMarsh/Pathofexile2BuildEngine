@@ -10,7 +10,14 @@ from typing import Any
 from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
-from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan, _element_for_skill, _is_shield_attack_skill
+from poe2_engine.gear import (
+    TWO_HAND_WEAPON_TYPES,
+    GearPlan,
+    _element_for_skill,
+    _is_shield_attack_skill,
+    _normalize_stat_axis,
+    _stat_rune_for_axis,
+)
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 
@@ -114,6 +121,53 @@ def _extract_rare_inheritance(rare_raw: str) -> tuple[list[str], list[str], list
     return cat_lines, rune_lines, enc_lines
 
 
+def _unique_item_name_from_raw(raw: str) -> str:
+    """Extract the unique item name line from a PoB2 `Rarity: UNIQUE` raw item block."""
+    if not raw or "Rarity: UNIQUE" not in raw:
+        return ""
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    for i, ln in enumerate(lines):
+        if ln.upper().startswith("RARITY:"):
+            return lines[i + 1] if i + 1 < len(lines) else ""
+    return lines[0] if lines else ""
+
+
+def _locked_unique_slots(
+    items: list[dict[str, str]],
+    equipped_uniques: list[dict[str, Any]] | None = None,
+    unique_jewel_raw: str = "",
+    locked_uniques: set[str] | None = None,
+) -> set[str]:
+    """Return every equipment slot currently occupied by a blueprint-locked unique (case-insensitive)."""
+    if not locked_uniques:
+        return set()
+    locked_low = {str(n).strip().lower() for n in locked_uniques if n and str(n).strip()}
+    if not locked_low:
+        return set()
+    slots: set[str] = set()
+    for u in equipped_uniques or ():
+        if str(u.get("name", "")).strip().lower() in locked_low:
+            sl = str(u.get("slot", "")).strip()
+            if sl:
+                slots.add(sl)
+    for it in items or ():
+        sl = str(it.get("slot", "")).strip()
+        if not sl:
+            continue
+        nm = _unique_item_name_from_raw(str(it.get("raw", "")))
+        if nm and nm.lower() in locked_low:
+            slots.add(sl)
+            if sl == "Weapon 1":
+                slots.add("Weapon 1 Swap")
+            elif sl == "Weapon 2":
+                slots.add("Weapon 2 Swap")
+    if unique_jewel_raw:
+        uj_nm = _unique_item_name_from_raw(unique_jewel_raw)
+        if uj_nm and uj_nm.lower() in locked_low:
+            slots.add("Unique Jewel")
+    return slots
+
+
 def format_unique_for_pob(
     raw: str,
     replaced_rare_raw: str = "",
@@ -123,12 +177,14 @@ def format_unique_for_pob(
     offense_profile: str = "",
     defense_profile: str = "",
     element: str = "",
+    stat_axis: str = "",
 ) -> str:
     """Format PoB2 unique text with Rarity: UNIQUE, Current Version/Variant, and inherited Runes/Anoints/Catalysts."""
     text = raw.strip()
     lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return ""
+    sa = _normalize_stat_axis(stat_axis)
 
     # Archetype-matched synthesis for Prism of Belief (matches Uniques/Special/Generated.lua: Limited to 1, no Radius!)
     if "prism of belief" in lines[0].lower() and main_gem_name:
@@ -229,6 +285,31 @@ def format_unique_for_pob(
         out.insert(last_v + 2, f"Selected Alt Variant: {picks[1]}")
         out.insert(last_v + 3, f"Selected Alt Variant Two: {picks[2]}")
         out.insert(last_v + 4, f"Selected Alt Variant Three: {picks[3]}")
+    elif variant_count > 0 and is_morior_invictus and sa:
+        # Select Current Morior Invictus stat-stacker variants (Attributes/Mana + All Resistances + Global Defences/Spirit)
+        out = [ln for ln in out if not ln.startswith(("Selected Variant:", "Selected Alt Variant"))]
+
+        def _find_exact_v(label: str, fallback: int) -> int:
+            low_lbl = label.lower()
+            for idx, vnm in enumerate(variant_names, start=1):
+                if vnm == low_lbl:
+                    return idx
+            for idx, vnm in enumerate(variant_names, start=1):
+                if low_lbl in vnm and "pre " not in vnm:
+                    return idx
+            return fallback
+
+        cur_v = _find_exact_v("current", current_idx or variant_count)
+        res_v = _find_exact_v("all resistances", 16)
+        if sa == "mana_stack":
+            picks = [cur_v, _find_exact_v("mana", 9), res_v, _find_exact_v("spirit", 3)]
+        else:
+            picks = [cur_v, _find_exact_v("attributes", 19), res_v, _find_exact_v("global defences", 12)]
+        last_v = max(i for i, ln in enumerate(out) if ln.startswith("Variant:"))
+        out.insert(last_v + 1, f"Selected Variant: {picks[0]}")
+        out.insert(last_v + 2, f"Selected Alt Variant: {picks[1]}")
+        out.insert(last_v + 3, f"Selected Alt Variant Two: {picks[2]}")
+        out.insert(last_v + 4, f"Selected Alt Variant Three: {picks[3]}")
     elif variant_count > 0 and not has_alt_variant:
         if is_darkness_enthroned and body_armour_variant_idx > 0:
             # Darkness Enthroned: pick Body Armour variant so it works cleanly even with empty offhand (Dance with Death)
@@ -258,7 +339,11 @@ def format_unique_for_pob(
         sock_tokens = [tok for tok in out[sock_idx].split(":", 1)[1].split() if tok]
         n_sock = len(sock_tokens)
         if n_sock > 0:
-            if tlow in ("mid", "mid_game", "endgame"):
+            if sa:
+                rt = "soul_core" if tlow in ("mid", "mid_game", "endgame") else ("greater" if tlow in ("starter", "league_start", "ssf") else "basic")
+                sr = _stat_rune_for_axis(sa, rt, tier_name=tlow)
+                fill_runes = [sr] * n_sock if sr else ["Iron Rune"] * n_sock
+            elif tlow in ("mid", "mid_game", "endgame"):
                 # Respect limit=1 on Soul Core of Jiquani (max 1 across character); fill remaining with Citaqualotl (+res)
                 fill_runes = ["Soul Core of Citaqualotl"] * n_sock
             elif tlow in ("starter", "league_start", "ssf"):
@@ -478,6 +563,7 @@ def pick_pre_tree_unique_seed(
     ascendancy_name: str = "",
     empty_offhand: bool | None = None,
     giants_blood_shield: bool | None = None,
+    stat_axis: str = "",
 ) -> GearPlan:
     """Equip 1 budget-legal high-synergy / build-defining Unique BEFORE passive tree SA so the tree builds around it."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -490,6 +576,7 @@ def pick_pre_tree_unique_seed(
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
+    eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
     cands = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -503,6 +590,7 @@ def pick_pre_tree_unique_seed(
         ascendancy_name=ascendancy_name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
+        stat_axis=eff_stat_axis,
     )
     excl = {n.lower() for n in (exclude_names or ())}
     # Guard blind pre-tree Max-Hit / unmodeled-mod traps
@@ -538,7 +626,7 @@ def pick_pre_tree_unique_seed(
         inh_raw = format_unique_for_pob(
             cand.pob_raw, replaced_rare_raw=rep_raw, main_gem_name=main_gem.name, slot=cand.slot, tier_name=tier.name,
             offense_profile=gear_plan.offense_profile, defense_profile=gear_plan.defense_profile,
-            element=_element_for_skill(main_gem),
+            element=_element_for_skill(main_gem), stat_axis=eff_stat_axis,
         )
         new_items = _replace_slot_item(gear_plan.items, cand.slot, inh_raw)
 
@@ -558,6 +646,7 @@ def pick_pre_tree_unique_seed(
         empty_offhand=eff_empty_offhand,
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=eff_gb_shield,
+        stat_axis=eff_stat_axis,
     )
 
 
@@ -565,10 +654,12 @@ def _synergy_keywords(
     main_gem: GemInfo,
     defense_profile: str,
     offense_profile: str = "hit_crit",
+    stat_axis: str = "",
 ) -> list[tuple[str, float]]:
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
     is_ci = defense_profile in ("ci_es", "ci_evasion_es")
+    sa = _normalize_stat_axis(stat_axis)
     kws: list[tuple[str, float]] = [
         ("all elemental resistances", 2.4),
         ("all attributes", 3.5),
@@ -647,6 +738,53 @@ def _synergy_keywords(
         if elem in tags:
             kws.append((f"{elem} damage", 4.0))
             kws.append((f"extra {elem}", 3.5))
+    if sa == "str_stack":
+        kws.extend([
+            ("strength", 6.5),
+            ("increased strength", 8.5),
+            ("per 10 strength", 9.0),
+            ("per 25 strength", 9.0),
+            ("per 5 strength", 9.0),
+            ("all attributes", 7.5),
+            ("increased attributes", 8.0),
+            ("equipped ring", 5.0),
+            ("reflects opposite ring", 5.5),
+        ])
+    elif sa == "dex_stack":
+        kws.extend([
+            ("dexterity", 6.5),
+            ("increased dexterity", 8.5),
+            ("per 10 dexterity", 9.0),
+            ("per 20 dexterity", 9.0),
+            ("all attributes", 7.5),
+            ("increased attributes", 8.0),
+            ("equipped ring", 5.0),
+            ("reflects opposite ring", 5.5),
+        ])
+    elif sa == "int_stack":
+        kws.extend([
+            ("intelligence", 6.5),
+            ("increased intelligence", 8.5),
+            ("per 10 intelligence", 9.0),
+            ("per 20 intelligence", 9.0),
+            ("all attributes", 7.5),
+            ("increased attributes", 8.0),
+            ("equipped ring", 5.0),
+            ("reflects opposite ring", 5.5),
+        ])
+    elif sa == "mana_stack":
+        kws.extend([
+            ("maximum mana", 7.5),
+            ("increased maximum mana", 9.0),
+            ("mana regeneration", 6.5),
+            ("damage is taken from mana", 8.0),
+            ("recouped as mana", 6.5),
+            ("of maximum mana", 8.5),
+            ("mana spent", 7.5),
+            ("intelligence", 4.5),
+            ("equipped ring", 5.0),
+            ("reflects opposite ring", 5.5),
+        ])
     return kws
 
 
@@ -663,13 +801,15 @@ def rank_candidate_uniques(
     ascendancy_name: str = "",
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    stat_axis: str = "",
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or remaining_divines <= 0.0:
         return []
 
+    sa = _normalize_stat_axis(stat_axis)
     max_single = min(remaining_divines, tier.max_unique_divines)
-    kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile)
+    kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile, stat_axis=sa)
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
     desc_low = (main_gem.description or "").lower()
@@ -726,9 +866,9 @@ def rank_candidate_uniques(
             format_unique_for_pob(
                 raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
                 offense_profile=offense_profile, defense_profile=defense_profile,
-                element=_element_for_skill(main_gem),
+                element=_element_for_skill(main_gem), stat_axis=sa,
             )
-            if nlow == "grip of kulemak"
+            if (nlow == "grip of kulemak" or (nlow == "morior invictus" and sa))
             else raw
         )
         low = _active_unique_text(score_raw)
@@ -891,6 +1031,47 @@ def rank_candidate_uniques(
             else:
                 syn += 7.0
 
+        # v0.8.0 PoE2 0.5 Stat-Stacker Unique Synergy Boosts (verified against Data/Uniques/)
+        if sa:
+            if nlow == "astramentis":
+                syn += 18.0 if sa in ("str_stack", "dex_stack", "int_stack") else 10.0
+            elif nlow == "pillar of the caged god" and weapon_type == "Quarterstaff" and sa in ("str_stack", "dex_stack", "int_stack"):
+                syn += 20.0
+            elif nlow == "hand of wisdom and action" and is_attack and sa in ("int_stack", "dex_stack"):
+                syn += 22.0 if sa == "int_stack" else 18.0
+            elif nlow == "black sun crest":
+                syn += 16.0 if sa in ("str_stack", "dex_stack", "int_stack") else 8.0
+            elif nlow == "morior invictus":
+                syn += 11.5  # stacks on top of baseline +6.5 -> +18.0 total
+            elif nlow in ("ingenuity", "kalandra's touch"):
+                syn += 14.0
+            elif nlow == "brutus' lead sprinkler" and sa == "str_stack" and weapon_type == "One Hand Mace":
+                syn += 20.0
+            elif nlow == "titanrot cataphract" and sa == "str_stack":
+                syn += 15.0
+            elif nlow == "facebreaker" and sa == "str_stack" and weapon_type == "Unarmed":
+                syn += 18.0
+            elif nlow == "the whispering ice" and sa == "int_stack" and is_spell and weapon_type == "Staff":
+                syn += 15.0
+            elif nlow == "dream fragments" and sa in ("mana_stack", "int_stack"):
+                syn += 20.0 if sa == "mana_stack" else 6.0
+            elif nlow == "melting maelstrom" and sa == "mana_stack":
+                syn += 15.0
+            elif nlow == "the everlasting gaze" and sa in ("mana_stack", "int_stack"):
+                syn += 16.0 if sa == "mana_stack" else 9.0
+            elif nlow == "cloak of defiance" and sa == "mana_stack" and not is_ci:
+                syn += 16.0
+            elif nlow == "midnight braid" and sa == "mana_stack":
+                syn += 11.0
+            elif nlow == "beacon of azis" and sa == "mana_stack":
+                syn += 12.0
+            elif nlow == "polcirkeln" and sa in ("mana_stack", "str_stack") and ("cold" in tags or offense_profile == "elemental_hit"):
+                syn += 9.0
+            elif nlow == "call of the brotherhood" and sa in ("int_stack", "mana_stack") and is_spell and ("lightning" in tags or "cold" in tags):
+                syn += 8.0
+            elif nlow == "twisted empyrean" and sa == "mana_stack" and weapon_type == "Two Hand Mace":
+                syn += 12.0
+
         if slot != "Weapon 1":
             syn += 1.0
         min_syn = 2.0 if slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1") else 3.5
@@ -900,7 +1081,7 @@ def rank_candidate_uniques(
         pob_raw = format_unique_for_pob(
             raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
             offense_profile=offense_profile, defense_profile=defense_profile,
-            element=_element_for_skill(main_gem),
+            element=_element_for_skill(main_gem), stat_axis=sa,
         )
         if not pob_raw:
             continue
@@ -1027,10 +1208,11 @@ def rebalance_rare_suffixes(
     stats: BuildStats,
     target_ele_res: float = 75.0,
     game_data: GameData | None = None,
+    locked_slots: set[str] | None = None,
 ) -> tuple[list[dict[str, str]], bool]:
     """Honestly rebalance resistance & attribute suffixes across remaining RARE slots after equipping uniques.
 
-    Strictly 1-for-1 swaps (never adds extra affixes, never raises roll values, never modifies Unique slots):
+    Strictly 1-for-1 swaps (never adds extra affixes, never raises roll values, never modifies Unique or locked slots):
     - If an elemental resistance is below `target_ele_res` while another resistance is capped with spare rare
       suffix lines, swaps one `+X% to <Donor> Resistance` suffix on a remaining rare to `+<X>% to <Deficit> Resistance`.
     - If a Strength/Dexterity/Intelligence gem or gear requirement isn't met while another attribute has surplus,
@@ -1038,12 +1220,13 @@ def rebalance_rare_suffixes(
     """
     out = [dict(it) for it in items]
     changed = False
+    protected_slots = set(unique_slots) | set(locked_slots or ())
 
     # Identify mutable rare slots (never Weapon Swap mirrors directly; sync swaps after)
     rare_indices = [
         idx
         for idx, it in enumerate(out)
-        if it.get("slot") not in unique_slots
+        if it.get("slot") not in protected_slots
         and "Swap" not in str(it.get("slot", ""))
         and "Rarity: UNIQUE" not in str(it.get("raw", ""))
     ]
@@ -1178,11 +1361,16 @@ def rebalance_spec_for_uniques(
     ev: EvaluationResult,
     unique_slots: set[str],
     target_ele_res: float = 75.0,
+    locked_uniques: set[str] | None = None,
 ) -> tuple[dict[str, Any], EvaluationResult]:
     """If an evaluated spec with uniques has a res/attr deficit, run 1 honest rare-suffix rebalance pass."""
-    if not ev.ok or not unique_slots or not _needs_suffix_rebalance(ev.stats, target_ele_res):
+    locked_slots = _locked_unique_slots(spec.get("items") or [], None, "", locked_uniques)
+    protected_slots = set(unique_slots) | locked_slots
+    if not ev.ok or not protected_slots or not _needs_suffix_rebalance(ev.stats, target_ele_res):
         return spec, ev
-    rebal_items, changed = rebalance_rare_suffixes(spec.get("items") or [], unique_slots, ev.stats, target_ele_res)
+    rebal_items, changed = rebalance_rare_suffixes(
+        spec.get("items") or [], protected_slots, ev.stats, target_ele_res, locked_slots=locked_slots
+    )
     if not changed:
         return spec, ev
     new_spec = dict(spec)
@@ -1238,6 +1426,8 @@ def optimize_unique_synergies(
     playstyle: str = "balanced",
     empty_offhand: bool | None = None,
     giants_blood_shield: bool | None = None,
+    locked_uniques: set[str] | None = None,
+    stat_axis: str = "",
 ) -> tuple[GearPlan, EvaluationResult, BuildScore]:
     """Test budget-legal PoE2 unique item swaps directly in Headless PoB2 and keep strict upgrades."""
     budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
@@ -1253,6 +1443,7 @@ def optimize_unique_synergies(
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
+    eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
     candidates = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
@@ -1266,6 +1457,7 @@ def optimize_unique_synergies(
         ascendancy_name=asc.name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
+        stat_axis=eff_stat_axis,
     )
     if not candidates:
         return gear_plan, baseline_eval, baseline_score
@@ -1274,7 +1466,8 @@ def optimize_unique_synergies(
     cur_gear = copy.deepcopy(gear_plan)
     best_eval = baseline_eval
     best_score = baseline_score
-    used_slots: set[str] = {u["slot"] for u in cur_gear.equipped_uniques}
+    locked_slots = _locked_unique_slots(cur_gear.items, cur_gear.equipped_uniques, cur_gear.unique_jewel_raw, locked_uniques)
+    used_slots: set[str] = {u["slot"] for u in cur_gear.equipped_uniques} | locked_slots
     is_perm_spirit_minion = (
         "minion" in set(main_gem.tags)
         and "persistent" in set(main_gem.tags)
@@ -1351,6 +1544,7 @@ def optimize_unique_synergies(
             inherited_raw = format_unique_for_pob(
                 cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
                 offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
+                stat_axis=eff_stat_axis,
             )
             trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
@@ -1370,6 +1564,7 @@ def optimize_unique_synergies(
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
+            stat_axis=eff_stat_axis,
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
@@ -1381,7 +1576,8 @@ def optimize_unique_synergies(
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
             rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res, game_data=game_data
+                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res,
+                game_data=game_data, locked_slots=locked_slots,
             )
             if rb_changed:
                 trial_gear.items = rb_items
@@ -1421,6 +1617,7 @@ def optimize_unique_synergies(
             inherited_raw = format_unique_for_pob(
                 cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
                 offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
+                stat_axis=eff_stat_axis,
             )
             trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_gear = GearPlan(
@@ -1438,6 +1635,7 @@ def optimize_unique_synergies(
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
+            stat_axis=eff_stat_axis,
         )
         spec = build_spec_fn(
             cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
@@ -1449,7 +1647,8 @@ def optimize_unique_synergies(
             continue
         if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
             rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res, game_data=game_data
+                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res,
+                game_data=game_data, locked_slots=locked_slots,
             )
             if rb_changed:
                 trial_gear.items = rb_items
@@ -1498,6 +1697,7 @@ def optimize_unique_synergies(
                         inherited_raw = format_unique_for_pob(
                             cc.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=tslot, tier_name=tier.name,
                             offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
+                            stat_axis=eff_stat_axis,
                         )
                         p_items = _replace_slot_item(p_items, tslot, inherited_raw)
                 if not valid_pair:
@@ -1519,6 +1719,7 @@ def optimize_unique_synergies(
                     empty_offhand=eff_empty_offhand,
                     jewel_pool=list(cur_gear.jewel_pool),
                     giants_blood_shield=eff_gb_shield,
+                    stat_axis=eff_stat_axis,
                 )
                 p_spec = build_spec_fn(
                     cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
@@ -1529,7 +1730,8 @@ def optimize_unique_synergies(
                 if p_ev.ok:
                     if _needs_suffix_rebalance(p_ev.stats, tier.target_min_ele_res):
                         rb_items, rb_changed = rebalance_rare_suffixes(
-                            p_gear.items, p_used, p_ev.stats, tier.target_min_ele_res, game_data=game_data
+                            p_gear.items, p_used, p_ev.stats, tier.target_min_ele_res,
+                            game_data=game_data, locked_slots=locked_slots,
                         )
                         if rb_changed:
                             p_gear.items = rb_items

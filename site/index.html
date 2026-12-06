@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=12" />
+  <link rel="stylesheet" href="./styles.css?v=13" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -148,6 +148,11 @@
             <option value="ttk">Sort: Fastest Boss TTK</option>
             <option value="value">Sort: Budget Efficiency</option>
           </select>
+          <button type="button" class="pill-toggle pill-toggle-combo" id="btnEngineCombosToggle" aria-pressed="false" title="Filter to builds powered by Engine-Discovered Combos">
+            <span class="toggle-indicator"></span>
+            <span>⚡ Engine Combos</span>
+            <span class="combo-filter-count" id="engineCombosCount" hidden>0</span>
+          </button>
           <button type="button" class="btn btn-filter-toggle" id="btnToggleMoreFilters" aria-expanded="false" aria-controls="moreFiltersDrawer">
             <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M2.628 1.601C5.028 1.206 7.49 1 10 1s4.973.206 7.372.601a.75.75 0 01.628.74v2.288a2.25 2.25 0 01-.659 1.59l-4.682 4.683a2.25 2.25 0 00-.659 1.59v3.037c0 .684-.31 1.33-.844 1.757l-1.937 1.55A.75.75 0 018 18.25v-5.757a2.25 2.25 0 00-.659-1.591L2.659 6.22A2.25 2.25 0 012 4.629V2.34a.75.75 0 01.628-.74z" clip-rule="evenodd"/></svg>
             <span>More Filters</span>
@@ -359,6 +364,9 @@
       </div>
 
       <div class="insp-body">
+        <!-- Optional Engine-Discovered Combo Callout (hidden when not a discovered combo build) -->
+        <div class="combo-callout" id="inspComboCallout" hidden></div>
+
         <!-- Row 1: Passive Tree Constellation + Radar & Stats -->
         <div class="insp-hero-grid">
           <div class="tree-card">
@@ -577,6 +585,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>

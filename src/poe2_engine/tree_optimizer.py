@@ -53,6 +53,7 @@ def _keywords_for_skill(
     defense_profile: str,
     offense_profile: str = "hit_crit",
     giants_blood_shield: bool = False,
+    stat_axis: str = "",
 ) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
     tags = set(gem.tags)
@@ -486,6 +487,43 @@ def _keywords_for_skill(
         kws.extend([("shapeshift", 6.0), ("while shapeshifted", 6.0), ("attack damage", 4.5), ("deflection", 4.5), ("armour also applies to elemental damage", 4.0)])
         if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 5.0), ("critical damage bonus", 5.0)])
+
+    sa = (stat_axis or "").strip().lower()
+    if sa == "str_stack":
+        kws.extend([
+            ("to strength", 12.0),
+            ("increased strength", 15.0),
+            ("to all attributes", 12.5),
+            ("increased attributes", 14.0),
+            ("strength", 6.5),
+            ("beef", 14.0),
+        ])
+    elif sa == "dex_stack":
+        kws.extend([
+            ("to dexterity", 12.0),
+            ("increased dexterity", 15.0),
+            ("to all attributes", 12.5),
+            ("increased attributes", 14.0),
+            ("dexterity", 6.5),
+        ])
+    elif sa == "int_stack":
+        kws.extend([
+            ("to intelligence", 12.0),
+            ("increased intelligence", 15.0),
+            ("to all attributes", 12.5),
+            ("increased attributes", 14.0),
+            ("intelligence", 6.5),
+        ])
+    elif sa == "mana_stack":
+        kws.extend([
+            ("maximum mana", 13.0),
+            ("increased maximum mana", 15.0),
+            ("to intelligence", 9.0),
+            ("increased intelligence", 11.0),
+            ("to all attributes", 8.5),
+            ("mana regeneration", 7.5),
+            ("mana cost efficiency", 6.5),
+        ])
     return kws
 
 
@@ -1349,6 +1387,22 @@ def _primary_attr_idx(gem: GemInfo) -> int:
     return 2
 
 
+def _stat_axis_attr_idx(stat_axis: str = "") -> int:
+    sa = (stat_axis or "").strip().lower()
+    if sa == "str_stack":
+        return 1
+    if sa == "dex_stack":
+        return 2
+    if sa in ("int_stack", "mana_stack"):
+        return 3
+    return 0
+
+
+def _preferred_attr_idx(gem: GemInfo, stat_axis: str = "") -> int:
+    axis_idx = _stat_axis_attr_idx(stat_axis)
+    return axis_idx if axis_idx in (1, 2, 3) else _primary_attr_idx(gem)
+
+
 def auto_attribute_choices(
     game_data: GameData,
     main_nodes: list[int],
@@ -1360,17 +1414,20 @@ def auto_attribute_choices(
     have_dex: float = 0.0,
     have_int: float = 0.0,
     existing_choices: dict[str, int] | None = None,
+    stat_axis: str = "",
 ) -> dict[str, int]:
     """Assign switchable PoE2 +5 Attribute nodes (1=Str, 2=Dex, 3=Int) to cover requirements.
 
     When `existing_choices` is provided alongside live PoB2 `have_*` values, subtracts the existing
     travel nodes' +5 contributions first so deficits are computed accurately without double-counting!
+    When `stat_axis` is set (`str_stack`/`dex_stack`/`int_stack`/`mana_stack`), all surplus travel
+    nodes after minimum requirements are met are routed into the stacked attribute!
     """
     attr_nodes = [nid for nid in main_nodes if game_data.nodes.get(nid, {}).get("isAttribute")]
     if not attr_nodes:
         return {}
 
-    default_idx = _primary_attr_idx(gem)
+    default_idx = _preferred_attr_idx(gem, stat_axis)
 
     # Subtract existing travel-node contributions when estimating baseline attributes before reassignment
     base_str, base_dex, base_int = have_str, have_dex, have_int
@@ -1428,12 +1485,14 @@ def repair_attribute_choices(
     weapon_sets: dict[str, int] | None = None,
     active_weapon_set: int = 1,
     max_passes: int = 4,
+    stat_axis: str = "",
 ) -> tuple[dict[str, int], EvaluationResult]:
     """Deterministically reassign switchable +5 Attribute travel nodes using live PoB2 STR/DEX/INT shortfalls.
 
     Guarantees that any reachable STR/DEX/INT deficit across equipped gear + active/support gems is
     repaired by shifting surplus travel nodes (preserving already-met requirements whenever possible),
-    verified directly in Headless PoB2.
+    verified directly in Headless PoB2. When `stat_axis` is set, also consolidates safe surplus
+    travel nodes into the stacked attribute after all minimum requirements are satisfied.
     """
     ws_map = weapon_sets or {}
     all_nodes = list(dict.fromkeys([*main_nodes, *ascendancy_nodes]))
@@ -1444,7 +1503,8 @@ def repair_attribute_choices(
         if game_data.nodes.get(nid, {}).get("isAttribute")
         and ws_map.get(str(nid), active_weapon_set) == active_weapon_set
     ]
-    default_idx = _primary_attr_idx(main_gem)
+    stack_target = _stat_axis_attr_idx(stat_axis)
+    default_idx = _preferred_attr_idx(main_gem, stat_axis)
     cur: dict[str, int] = dict(current_choices or {})
     for nid in main_nodes:
         if game_data.nodes.get(nid, {}).get("isAttribute"):
@@ -1483,93 +1543,130 @@ def repair_attribute_choices(
         )
 
     best_short = _total_shortfall(best_ev)
-    if best_short <= 0.0:
-        return best_cur, best_ev
 
-    for _ in range(max_passes):
-        st = best_ev.stats
-        shortfalls = {
-            1: max(0.0, st.req_str - st.str_val),
-            2: max(0.0, st.req_dex - st.dex_val),
-            3: max(0.0, st.req_int - st.int_val),
-        }
-        if sum(shortfalls.values()) <= 0.0:
-            break
-        surpluses = {
-            1: max(0.0, st.str_val - st.req_str),
-            2: max(0.0, st.dex_val - st.req_dex),
-            3: max(0.0, st.int_val - st.req_int),
-        }
-        nodes_by_attr: dict[int, list[int]] = {1: [], 2: [], 3: []}
-        for nid in active_attr_nodes:
-            a_idx = int(best_cur.get(str(nid), default_idx))
-            if a_idx not in (1, 2, 3):
-                a_idx = default_idx
-            nodes_by_attr[a_idx].append(nid)
+    if best_short > 0.0:
+        for _ in range(max_passes):
+            st = best_ev.stats
+            shortfalls = {
+                1: max(0.0, st.req_str - st.str_val),
+                2: max(0.0, st.req_dex - st.dex_val),
+                3: max(0.0, st.req_int - st.int_val),
+            }
+            if sum(shortfalls.values()) <= 0.0:
+                break
+            surpluses = {
+                1: max(0.0, st.str_val - st.req_str),
+                2: max(0.0, st.dex_val - st.req_dex),
+                3: max(0.0, st.int_val - st.req_int),
+            }
+            nodes_by_attr: dict[int, list[int]] = {1: [], 2: [], 3: []}
+            for nid in active_attr_nodes:
+                a_idx = int(best_cur.get(str(nid), default_idx))
+                if a_idx not in (1, 2, 3):
+                    a_idx = default_idx
+                nodes_by_attr[a_idx].append(nid)
 
-        trial = dict(best_cur)
-        moved = 0
-        # Prioritize main_gem's required attributes first, then smallest fillable shortfall first
-        target_order = sorted(
-            [a for a in (1, 2, 3) if shortfalls[a] > 0.0],
-            key=lambda a: (0 if a in gem_req_attrs else 1, shortfalls[a], a),
-        )
-        for dst in target_order:
-            while shortfalls[dst] > 0.0:
-                # Pick donor attribute with largest safe surplus (>= 5.0 so we never break a met attribute!)
-                donors = [
-                    src
-                    for src in (1, 2, 3)
-                    if src != dst and nodes_by_attr[src] and surpluses[src] >= 5.0
-                ]
-                if not donors:
-                    break
-                donors.sort(key=lambda s: surpluses[s], reverse=True)
-                src = donors[0]
-                nid = nodes_by_attr[src].pop()
-                nodes_by_attr[dst].append(nid)
-                trial[str(nid)] = dst
-                surpluses[src] = max(0.0, surpluses[src] - 5.0)
-                shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
-                moved += 1
-
-        # If main_gem's OWN required attribute is still short and a non-main-gem attribute has surplus > 0
-        # (even < 5) or non-zero nodes, allow stealing 1 extra node when it strictly reduces total shortfall
-        if moved == 0:
+            trial = dict(best_cur)
+            moved = 0
+            # Prioritize main_gem's required attributes first, then smallest fillable shortfall first
+            target_order = sorted(
+                [a for a in (1, 2, 3) if shortfalls[a] > 0.0],
+                key=lambda a: (0 if a in gem_req_attrs else 1, shortfalls[a], a),
+            )
             for dst in target_order:
-                if dst not in gem_req_attrs or shortfalls[dst] <= 0.0:
-                    continue
-                donors = [
-                    src
-                    for src in (1, 2, 3)
-                    if src != dst and src not in gem_req_attrs and nodes_by_attr[src]
-                ]
-                if not donors:
-                    continue
-                donors.sort(key=lambda s: surpluses[s], reverse=True)
-                src = donors[0]
-                nid = nodes_by_attr[src].pop()
-                nodes_by_attr[dst].append(nid)
-                trial[str(nid)] = dst
-                shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
-                moved += 1
+                while shortfalls[dst] > 0.0:
+                    # Pick donor attribute with largest safe surplus (>= 5.0 so we never break a met attribute!)
+                    # Preserve stacked attribute last when another donor has safe surplus.
+                    donors = [
+                        src
+                        for src in (1, 2, 3)
+                        if src != dst and nodes_by_attr[src] and surpluses[src] >= 5.0
+                    ]
+                    if not donors:
+                        break
+                    donors.sort(key=lambda s: (1 if s == stack_target else 0, -surpluses[s]))
+                    src = donors[0]
+                    nid = nodes_by_attr[src].pop()
+                    nodes_by_attr[dst].append(nid)
+                    trial[str(nid)] = dst
+                    surpluses[src] = max(0.0, surpluses[src] - 5.0)
+                    shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
+                    moved += 1
+
+            # If main_gem's OWN required attribute is still short and a non-main-gem attribute has surplus > 0
+            # (even < 5) or non-zero nodes, allow stealing 1 extra node when it strictly reduces total shortfall
+            if moved == 0:
+                for dst in target_order:
+                    if dst not in gem_req_attrs or shortfalls[dst] <= 0.0:
+                        continue
+                    donors = [
+                        src
+                        for src in (1, 2, 3)
+                        if src != dst and src not in gem_req_attrs and nodes_by_attr[src]
+                    ]
+                    if not donors:
+                        continue
+                    donors.sort(key=lambda s: (1 if s == stack_target else 0, -surpluses[s]))
+                    src = donors[0]
+                    nid = nodes_by_attr[src].pop()
+                    nodes_by_attr[dst].append(nid)
+                    trial[str(nid)] = dst
+                    shortfalls[dst] = max(0.0, shortfalls[dst] - 5.0)
+                    moved += 1
+                    break
+
+            if moved == 0 or trial == best_cur:
                 break
 
-        if moved == 0 or trial == best_cur:
-            break
-
-        ev_next = _eval(trial)
-        if not ev_next.ok:
-            break
-        next_short = _total_shortfall(ev_next)
-        if next_short < best_short - 0.1 or (next_short <= best_short and next_short == 0.0):
-            best_cur = trial
-            best_ev = ev_next
-            best_short = next_short
-            if best_short <= 0.0:
+            ev_next = _eval(trial)
+            if not ev_next.ok:
                 break
-        else:
-            break
+            next_short = _total_shortfall(ev_next)
+            if next_short < best_short - 0.1 or (next_short <= best_short and next_short == 0.0):
+                best_cur = trial
+                best_ev = ev_next
+                best_short = next_short
+                if best_short <= 0.0:
+                    break
+            else:
+                break
+
+    # Stat-stacker surplus consolidation: once ALL requirements are satisfied (0 shortfall),
+    # funnel any safe surplus travel nodes into the target stacked attribute!
+    if best_short <= 0.0 and stack_target in (1, 2, 3):
+        for _ in range(2):
+            st = best_ev.stats
+            surpluses = {
+                1: max(0.0, st.str_val - st.req_str),
+                2: max(0.0, st.dex_val - st.req_dex),
+                3: max(0.0, st.int_val - st.req_int),
+            }
+            nodes_by_attr = {1: [], 2: [], 3: []}
+            for nid in active_attr_nodes:
+                a_idx = int(best_cur.get(str(nid), default_idx))
+                if a_idx not in (1, 2, 3):
+                    a_idx = default_idx
+                nodes_by_attr[a_idx].append(nid)
+            trial = dict(best_cur)
+            shifted = 0
+            for src in (1, 2, 3):
+                if src == stack_target or not nodes_by_attr[src]:
+                    continue
+                # Conservative 5.0-point margin per shifted node (handles +% increased attribute cleanly via live check)
+                can_move = min(len(nodes_by_attr[src]), int(surpluses[src] // 5.0))
+                for _i in range(can_move):
+                    nid = nodes_by_attr[src].pop()
+                    nodes_by_attr[stack_target].append(nid)
+                    trial[str(nid)] = stack_target
+                    shifted += 1
+            if shifted == 0 or trial == best_cur:
+                break
+            ev_stack = _eval(trial)
+            if ev_stack.ok and _total_shortfall(ev_stack) <= 0.0:
+                best_cur = trial
+                best_ev = ev_stack
+            else:
+                break
 
     return best_cur, best_ev
 
@@ -1591,6 +1688,7 @@ def prune_and_replace_dead_leaves(
     asc_nodes: list[int],
     eval_fn: Any,
     protected: set[int] | None = None,
+    stat_axis: str = "",
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Prune verified 0%-DPS / 0%-EHP dead leaf nodes and reinvest freed points into live-verified upgrades."""
     if not best_eval.ok or not best_main:
@@ -1665,7 +1763,7 @@ def prune_and_replace_dead_leaves(
             break
 
     # Reinvest all freed / unspent passive points (up to max_passives) into live-verified connected upgrades
-    default_idx = _primary_attr_idx(main_gem)
+    default_idx = _preferred_attr_idx(main_gem, stat_axis)
     reinvest_guard = 0
     while len(cur_set) - 1 < max_passives and reinvest_guard < 8:
         reinvest_guard += 1
@@ -1991,6 +2089,8 @@ def optimize_passive_tree(
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
     has_shield: bool = False,
+    stat_axis: str = "",
+    locked_keystones: list[str] | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2001,6 +2101,7 @@ def optimize_passive_tree(
     keywords = _keywords_for_skill(
         main_gem, weapon_type, defense_profile,
         offense_profile=offense_profile, giants_blood_shield=giants_blood_shield,
+        stat_axis=stat_axis,
     )
     exclude_phrases = _excluded_node_phrases(
         main_gem, weapon_type, offense_profile=offense_profile, defense_profile=defense_profile
@@ -2077,9 +2178,33 @@ def optimize_passive_tree(
                         eff_seed = ci_path
             except Exception:
                 pass
+    if locked_keystones and root in g:
+        ks_name_to_id = {
+            str(nd.get("name", "")).strip().lower(): int(nid)
+            for nid, nd in game_data.nodes.items()
+            if nd.get("isKeystone") and nd.get("name")
+        }
+        for raw_ks in locked_keystones:
+            ks_low = str(raw_ks or "").strip().lower()
+            if not ks_low:
+                continue
+            ks_nid = ks_name_to_id.get(ks_low)
+            if ks_nid is None or ks_nid not in g or ks_nid in protected_nodes:
+                continue
+            try:
+                ks_path = [n for n in nx.shortest_path(g, root, ks_nid) if n != root]
+                new_prot = protected_nodes | set(ks_path)
+                if len(new_prot) <= max_passives - 10:
+                    protected_nodes.update(ks_path)
+                    if eff_seed:
+                        eff_seed = ks_path + [n for n in eff_seed if n not in set(ks_path)]
+                    else:
+                        eff_seed = ks_path
+            except Exception:
+                pass
 
     init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed)
-    attr_choices = auto_attribute_choices(game_data, init_main, main_gem)
+    attr_choices = auto_attribute_choices(game_data, init_main, main_gem, stat_axis=stat_axis)
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + a_nodes, a_choices)
@@ -2103,7 +2228,7 @@ def optimize_passive_tree(
     if best_eval.ok:
         repaired_attr, ev_rep = repair_attribute_choices(
             worker, game_data, cls, asc, main_gem, best_main, asc_nodes,
-            current_choices=best_attr, eval_result=best_eval,
+            current_choices=best_attr, eval_result=best_eval, stat_axis=stat_axis,
         )
         if repaired_attr != best_attr and ev_rep.ok:
             sc_rep = score_evaluation(
@@ -2240,6 +2365,7 @@ def optimize_passive_tree(
             have_dex=st.dex_val,
             have_int=st.int_val,
             existing_choices=best_attr,
+            stat_axis=stat_axis,
         )
         ev, sc, obj = _eval_nodes(cand_main, asc_nodes, cand_attr)
 
@@ -2278,6 +2404,7 @@ def optimize_passive_tree(
             giants_blood_shield=giants_blood_shield,
             protected=protected_nodes,
             has_shield=has_shield,
+            stat_axis=stat_axis,
         )
 
     # PoB2-verified Dead Leaf Pruning & Reinvestment (eliminates 0%-DPS/0%-EHP dead leaf notables!)
@@ -2299,13 +2426,14 @@ def optimize_passive_tree(
             asc_nodes=asc_nodes,
             eval_fn=_eval_nodes,
             protected=protected_nodes,
+            stat_axis=stat_axis,
         )
 
     # Final deterministic attribute repair so all travel nodes satisfy exact STR/DEX/INT requirements
     if best_eval.ok:
         rep_attr, rep_ev = repair_attribute_choices(
             worker, game_data, cls, asc, main_gem, best_main, asc_nodes,
-            current_choices=best_attr, eval_result=best_eval,
+            current_choices=best_attr, eval_result=best_eval, stat_axis=stat_axis,
         )
         if rep_attr != best_attr and rep_ev.ok:
             rep_sc = score_evaluation(
@@ -2447,6 +2575,7 @@ def _explore_beneficial_keystones(
     giants_blood_shield: bool = False,
     protected: set[int] | None = None,
     has_shield: bool = False,
+    stat_axis: str = "",
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Test nearby compatible PoE2 Keystones directly in PoB2 and keep any that strictly raise score."""
     eligible_names = _eligible_keystones(
@@ -2557,6 +2686,7 @@ def _explore_beneficial_keystones(
             req_str=st.req_str, req_dex=st.req_dex, req_int=st.req_int,
             have_str=st.str_val, have_dex=st.dex_val, have_int=st.int_val,
             existing_choices=best_attr,
+            stat_axis=stat_axis,
         )
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
