@@ -101,7 +101,8 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
         return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
 
     # 5. Patch-agnostic Glory / Combo / 3-Charge 'conditional' finishers
-    if "conditional" in tags:
+    #    (Exempt persistent totems like Spell Totem / Ancestral Warrior Totem which fire continuously once summoned.)
+    if "conditional" in tags and "totem" not in tags:
         return 0.35
 
     # 6. Patch-agnostic PoE2 'payoff' skills (require setup ailment/freeze/shock before payoff)

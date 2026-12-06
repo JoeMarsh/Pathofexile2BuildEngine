@@ -10,7 +10,7 @@ from typing import Any
 from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
-from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan
+from poe2_engine.gear import TWO_HAND_WEAPON_TYPES, GearPlan, _is_shield_attack_skill
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 
@@ -442,8 +442,12 @@ def pick_pre_tree_unique_seed(
         giants_blood_shield=eff_gb_shield,
     )
     excl = {n.lower() for n in (exclude_names or ())}
+    # Guard blind pre-tree Max-Hit / unmodeled-mod traps
+    excl.update({"pariah's embrace", "the flesh poppet"})
     if gear_plan.offense_profile == "elemental_hit":
         excl.add("tangletongue")
+    if gear_plan.offense_profile == "poison":
+        excl.add("widowhail")
     cands = [c for c in cands if c.name.lower() not in excl]
     if not cands:
         return gear_plan
@@ -497,8 +501,8 @@ def _synergy_keywords(
 ) -> list[tuple[str, float]]:
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
+    is_ci = defense_profile in ("ci_es", "ci_evasion_es")
     kws: list[tuple[str, float]] = [
-        ("maximum life", 2.0),
         ("all elemental resistances", 2.4),
         ("all attributes", 3.5),
         ("to spirit", 3.5),
@@ -506,11 +510,15 @@ def _synergy_keywords(
         ("critical", 2.2),
         ("movement speed", 1.8),
         ("mana regeneration", 2.2),
-        ("life regeneration", 1.8),
-        ("leech", 2.0),
         ("per socket filled", 2.8),
         ("socketed augment", 2.8),
     ]
+    if not is_ci:
+        kws.extend([
+            ("maximum life", 2.0),
+            ("life regeneration", 1.8),
+            ("leech", 2.0),
+        ])
     if "totem" in tags:
         kws.extend([("totem", 6.0), ("ballista", 5.5)])
     if offense_profile == "elemental_hit":
@@ -538,7 +546,11 @@ def _synergy_keywords(
         kws.extend([("poison", 5.5), ("chaos damage", 4.0), ("ailment", 3.5)])
     elif offense_profile == "minion_spirit":
         kws.extend([("minion", 6.5), ("allies in your presence", 5.0), ("spirit", 5.0)])
-    if defense_profile == "es_hybrid":
+    if defense_profile == "ci_es":
+        kws.extend([("energy shield", 5.0), ("recharge", 3.5), ("intelligence", 2.8), ("mana", 2.0)])
+    elif defense_profile == "ci_evasion_es":
+        kws.extend([("energy shield", 4.5), ("evasion", 4.0), ("deflection", 4.0), ("recharge", 2.8), ("dexterity", 2.0), ("intelligence", 2.0)])
+    elif defense_profile == "es_hybrid":
         kws.extend([("energy shield", 3.2), ("recharge", 2.4), ("intelligence", 1.8), ("mana", 1.6)])
     elif defense_profile == "evasion_es":
         kws.extend([("evasion", 3.0), ("energy shield", 3.2), ("deflection", 3.5), ("dexterity", 1.8), ("intelligence", 1.6)])
@@ -591,6 +603,8 @@ def rank_candidate_uniques(
     is_spell = "spell" in tags and "attack" not in tags
     is_attack = "attack" in tags
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
+    is_shield_atk = _is_shield_attack_skill(main_gem)
+    is_ci = defense_profile in ("ci_es", "ci_evasion_es")
     has_ele_tag = any(e in tags for e in ("lightning", "cold", "fire"))
     uses_charges = any(k in mlow for k in ("falling thunder", "flicker strike", "oil barrage")) or "charge" in desc_low
     two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
@@ -645,6 +659,43 @@ def rank_candidate_uniques(
         # Tangletongue (low flat phys, 0 ele, 0 +Proj) is a 3.5x DPS trap on elemental_hit builds!
         if nlow == "tangletongue" and offense_profile == "elemental_hit":
             continue
+        # Widowhail (0 base Phys Bow) is a massive DPS trap on poison builds that need high flat Bow damage!
+        if nlow == "widowhail" and offense_profile == "poison":
+            continue
+        # Plaguefinger Current variant disables Elemental Ailments -> strictly Poison builds only!
+        if nlow == "plaguefinger" and offense_profile != "poison":
+            continue
+        # Guard Max-Hit / unmodeled-mod traps (The Flesh Poppet, Pariah's Embrace on non-minions)
+        if nlow == "the flesh poppet":
+            continue
+        if nlow == "pariah's embrace" and (not is_minion or is_ci):
+            continue
+        # Chaos Inoculation safety: NEVER equip ES-bypass (instant death!), Life-cost, Low-Life, Life-to-ES, or Chaos-Res-only uniques!
+        if is_ci:
+            if nlow in (
+                "atziri's disdain", "ghostwrithe", "cloak of flame", "kaom's heart",
+                "ming's heart", "blood price", "pariah's embrace", "ryslatha's coil",
+            ):
+                continue
+            if any(
+                bad in low
+                for bad in (
+                    "bypass energy shield",
+                    "bypasses energy shield",
+                    "of maximum life as extra maximum energy shield",
+                    "blood magic",
+                    "costs life",
+                    "cost life",
+                    "spend life",
+                    "when on low life",
+                    "while on low life",
+                    "at low life",
+                    "sacrifice",
+                )
+            ):
+                continue
+            if "chaos resistance" in low and "energy shield" not in low and "to level of all" not in low and "spirit" not in low:
+                continue
 
         syn = 0.0
         for kw, w in kws:
@@ -657,12 +708,16 @@ def rank_candidate_uniques(
             "prism of belief", "against the darkness", "heart of the well", "megalomaniac",
             "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch",
             "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze",
-            "beacon of azis", "widowhail", "from nothing", "voices",
-        ) or (nlow == "tangletongue" and offense_profile != "elemental_hit"):
+            "beacon of azis", "from nothing", "voices",
+        ) or (nlow == "widowhail" and offense_profile != "poison") or (nlow == "tangletongue" and offense_profile != "elemental_hit"):
             syn += 6.0
         # Scoped PoE2 0.5 / 0.5.5 Meta Unique synergy boosts
         if nlow == "skysliver" and (offense_profile == "elemental_hit" or "lightning" in tags):
             syn += 11.0
+        elif nlow == "plaguefinger" and offense_profile == "poison":
+            syn += 14.0
+        elif nlow == "ryslatha's coil" and (offense_profile == "bleed" or is_shield_atk) and not is_ci:
+            syn += 13.0
         elif nlow == "painter's servant" and (offense_profile == "elemental_hit" or (is_attack and has_ele_tag)):
             syn += 9.5
         elif nlow == "the taming" and (offense_profile == "elemental_hit" or "twister" in mlow or (is_attack and has_ele_tag)):
@@ -671,16 +726,16 @@ def rank_candidate_uniques(
             syn += 9.5
         elif nlow == "morior invictus":
             syn += 6.5
-        elif nlow == "forgotten warden" and defense_profile in ("evasion_es", "life_evasion"):
-            syn += 15.0 if defense_profile == "evasion_es" else 9.0
+        elif nlow == "forgotten warden" and defense_profile in ("evasion_es", "ci_evasion_es", "life_evasion"):
+            syn += 15.0 if defense_profile in ("evasion_es", "ci_evasion_es") else 9.0
         elif nlow == "hyrri's ire" and (
-            defense_profile in ("life_evasion", "evasion_es")
-            or offense_profile == "elemental_hit"
+            defense_profile in ("life_evasion", "evasion_es", "ci_evasion_es")
+            or offense_profile in ("elemental_hit", "poison")
             or asc_low == "witchhunter"
         ):
             syn += 10.5 if asc_low == "witchhunter" else 7.5
         elif nlow == "alpha's howl" and (
-            defense_profile in ("life_evasion", "evasion_es")
+            defense_profile in ("life_evasion", "evasion_es", "ci_evasion_es")
             or offense_profile in ("elemental_hit", "minion_spirit")
             or is_minion
             or "stormblast" in mlow
@@ -690,15 +745,15 @@ def rank_candidate_uniques(
         elif nlow == "darkness enthroned":
             syn += 6.5
         elif nlow == "constricting command" and is_attack:
-            syn += 8.0
+            syn += 11.0 if (offense_profile == "bleed" or is_shield_atk) else 8.0
         elif nlow == "sacred flame" and (is_minion or offense_profile in ("elemental_hit", "ignite")):
             syn += 7.0
-        elif nlow == "essentia sanguis" and is_attack and defense_profile == "es_hybrid":
+        elif nlow == "essentia sanguis" and is_attack and defense_profile in ("es_hybrid", "ci_es", "ci_evasion_es"):
             syn += 6.0
         # Wave 2 Verified 0.5.5 Meta Uniques
         elif nlow == "prism of belief":
             syn += 3.5  # Total +9.5 (+3 skill levels on Diamond is top-tier BiS!)
-        elif nlow == "crown of eyes" and is_attack and (defense_profile in ("es_hybrid", "evasion_es") or weapon_type == "Talisman"):
+        elif nlow == "crown of eyes" and is_attack and (defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") or weapon_type == "Talisman"):
             syn += 14.5 if weapon_type == "Talisman" else 9.5
         elif nlow == "leopold's applause" and (offense_profile in ("elemental_hit", "ignite", "bleed") or has_ele_tag or asc_low == "blood mage"):
             syn += 15.0 if (asc_low == "blood mage" or "plasma blast" in mlow) else 10.5

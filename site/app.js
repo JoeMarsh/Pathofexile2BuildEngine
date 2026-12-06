@@ -683,16 +683,27 @@ function renderTopBarAndControls() {
     `PoE2 ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sims · ${m.exportedBuildsCount} Top Builds`;
   document.getElementById("footerTreeVer").textContent = m.treeVersion.replace("_", ".");
 
-  // Tier switcher
+  // Tier switcher: clean Trade progression ladder (League Start -> Mid-Game -> Endgame) + separated SSF mode
+  if (state.tier === "super_budget") state.tier = "league_start";
   const tierWrap = document.getElementById("tierSwitcher");
-  tierWrap.innerHTML = m.tiers
-    .map((t) => {
-      const divLbl = t.maxDivines === 0 ? "0d" : `${t.maxDivines}d`;
-      return `<button type="button" class="seg-btn ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(t.short)}">
-        <span>${esc(t.label)}</span><small>${esc(divLbl)}</small>
-      </button>`;
-    })
-    .join("");
+  const visibleTiers = (m.tiers || []).filter((t) => t.key !== "super_budget");
+  const tradeOrder = ["league_start", "mid_game", "endgame"];
+  const tradeTiers = tradeOrder
+    .map((k) => visibleTiers.find((t) => t.key === k))
+    .filter(Boolean);
+  const ssfTier = visibleTiers.find((t) => t.key === "ssf");
+  const renderTierBtn = (t, isSsf = false) => {
+    const label = t.key === "mid_game" ? "Mid-Game" : t.label;
+    const subLbl = isSsf ? "Self-Found" : `${t.maxDivines}D`;
+    const tip = isSsf ? "Self-Found · 0 Uniques · Craft-Only" : t.short;
+    return `<button type="button" class="seg-btn ${isSsf ? "seg-btn-ssf" : ""} ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(tip)}">
+      <span>${esc(label)}</span><small>${esc(subLbl)}</small>
+    </button>`;
+  };
+  tierWrap.innerHTML = [
+    ...tradeTiers.map((t) => renderTierBtn(t, false)),
+    ...(ssfTier ? [`<span class="seg-divider" aria-hidden="true"></span>`, renderTierBtn(ssfTier, true)] : []),
+  ].join("");
 
   // Playstyle switcher
   const psWrap = document.getElementById("playstyleSwitcher");
@@ -2055,12 +2066,12 @@ function renderMatcherModal() {
     ["hardcore", "Zero-Death Tank", "Strict HC Max-Hit & survival"],
     ["one_button", "Chill 1-Button / Lazy", "Zero manual curse/combo spam"],
   ];
+  if (m.tier === "super_budget") m.tier = "league_start";
   const tiers = [
-    ["ssf", "SSF", "0 Div · Craftable Rares"],
-    ["super_budget", "Super Budget", "0.5 Div Starter"],
-    ["league_start", "League Start", "2 Div Day 1–2"],
-    ["mid_game", "Midgame", "25 Div Atlas Push"],
-    ["endgame", "Endgame", "150 Div Pinnacle"],
+    ["league_start", "League Start", "2D · Day 1–2"],
+    ["mid_game", "Mid-Game", "25D · Atlas Push"],
+    ["endgame", "Endgame", "150D · Pinnacle"],
+    ["ssf", "SSF", "Self-Found · 0 Uniques"],
   ];
   const flavors = [
     ["any", "Any Archetype", "Top verified meta overall"],

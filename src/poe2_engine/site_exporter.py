@@ -42,7 +42,9 @@ from poe2_engine.trainer import (
     _resolve_tier_with_level,
     archive_path_for_budget,
     fit_off_attribute_gem_levels,
+    resolve_totem_limit,
     score_entry_for_playstyle,
+    solve_companion_minion_army_count,
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
@@ -60,12 +62,13 @@ CLASS_COLORS: dict[str, str] = {
     "Druid": "#a3e635",
 }
 
+SITE_EXPORT_TIERS: tuple[str, ...] = ("league_start", "mid_game", "endgame", "ssf")
+
 TIER_META: dict[str, dict[str, Any]] = {
-    "ssf": {"label": "SSF", "short": "0 Div • Craft-Only", "order": 1},
-    "super_budget": {"label": "Super Budget", "short": "0.5 Div • Starter", "order": 2},
-    "league_start": {"label": "League Start", "short": "2 Div • Day 1–2", "order": 3},
-    "mid_game": {"label": "Midgame", "short": "25 Div • Atlas Push", "order": 4},
-    "endgame": {"label": "Endgame", "short": "150 Div • Pinnacle", "order": 5},
+    "league_start": {"label": "League Start", "short": "2 Div • Day 1–2", "order": 1, "mode": "trade"},
+    "mid_game": {"label": "Mid-Game", "short": "25 Div • Atlas Push", "order": 2, "mode": "trade"},
+    "endgame": {"label": "Endgame", "short": "150 Div • Pinnacle", "order": 3, "mode": "trade"},
+    "ssf": {"label": "SSF", "short": "Self-Found • 0 Uniques", "order": 4, "mode": "ssf"},
 }
 
 
@@ -460,6 +463,7 @@ def _reconstruct_spec_and_gear(
     is_1b: bool,
     eval_stats: Any = None,
     include_exports: bool = True,
+    max_spirit: int | None = None,
 ) -> tuple[dict[str, Any], GearPlan, list[dict[str, Any]], list[dict[str, Any]]]:
     """Reconstruct exact PoB2 spec, GearPlan, resolved skill groups, and item summaries."""
     tier_cfg = _resolve_tier_with_level(
@@ -491,7 +495,23 @@ def _reconstruct_spec_and_gear(
         empty_offhand=bool(getattr(entry, "empty_offhand", False)),
         giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
     )
-    gear = _apply_saved_uniques(gd, base_gear, entry.equipped_uniques)
+    gear = _apply_saved_uniques(
+        gd,
+        base_gear,
+        entry.equipped_uniques,
+        main_skill=gem.name,
+        tier_name=tier_cfg.name,
+    )
+    live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
+    eff_spirit = (
+        live_sp
+        if live_sp > 0
+        else (
+            int(max_spirit)
+            if max_spirit is not None and int(max_spirit) > 0
+            else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
+        )
+    )
     combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
     u_groups = _pick_utility_skill_groups(
         gd,
@@ -501,7 +521,7 @@ def _reconstruct_spec_and_gear(
         one_button=is_1b,
         combo_pair=combo_pair,
         spirit_gems=sp_gems,
-        max_spirit=190,
+        max_spirit=eff_spirit,
         partner_supports_override=entry.partner_supports or None,
         weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile,
@@ -512,7 +532,7 @@ def _reconstruct_spec_and_gear(
     main_count = _compute_main_skill_count(
         gem,
         sp_gems,
-        estimated_spirit=240,
+        estimated_spirit=max(eff_spirit, 150) + 50,
         ascendancy_name=asc.name,
         tree_version=gd.tree_version,
         one_button=is_1b,
@@ -887,10 +907,12 @@ def export_static_site(
     tree_filename = f"tree_{gd.tree_version}.json"
     (data_dir / tree_filename).write_text(json.dumps(topo, separators=(",", ":")), encoding="utf-8")
 
-    # 2. Load all raw archives on disk resiliently
+    # 2. Load all raw archives on disk resiliently (clean progression ladder + SSF)
     raw_archives: dict[tuple[str, str, bool], MAPElitesArchive] = {}
     archive_stats: dict[str, dict[str, Any]] = {}
-    for tier_name in BUDGET_TIERS:
+    for tier_name in SITE_EXPORT_TIERS:
+        if tier_name not in BUDGET_TIERS:
+            continue
         for ps in ("balanced", "softcore", "hardcore"):
             for is_1b in (False, True):
                 ap = archive_path_for_budget(tier_name, cache_dir, one_button=is_1b, playstyle=ps)
@@ -915,7 +937,9 @@ def export_static_site(
         ob_tag = "1b" if src_1b else "std"
         return _slugify(f"{tier_name}_{src_ps}_{ob_tag}_{akey}")
 
-    for tier_name in BUDGET_TIERS:
+    for tier_name in SITE_EXPORT_TIERS:
+        if tier_name not in BUDGET_TIERS:
+            continue
         for ps in ("softcore", "balanced", "hardcore"):
             for is_1b in (False, True):
                 # Resolve source archive matching trainer.query_multi_category_elites semantics
@@ -1042,7 +1066,7 @@ def export_static_site(
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         sig = (
-            f"v4|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v5|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -1063,7 +1087,7 @@ def export_static_site(
                     progress_cb(idx, len(to_eval), f"{e.ascendancy_name} {e.main_skill} ({stier})")
                 try:
                     # 2-Pass Live Evaluation for 1:1 Index-vs-XML Parity:
-                    # Pass 1 evaluates the build to collect real live `eval_stats` (hit/crit/shock/ailment/notables)
+                    # Pass 1 evaluates the build to collect real live `eval_stats` (hit/crit/shock/spirit/totems/army)
                     spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
                         gd, econ, e, stier, s1b, eval_stats=None, include_exports=False
                     )
@@ -1073,16 +1097,58 @@ def export_static_site(
                     sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
                     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
                     combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+                    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
+                    tier_cfg = _resolve_tier_with_level(
+                        BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
+                    )
+                    init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
                     mc = int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1
-                    if "minion" in gem.tags and gem.spirit_cost > 0:
-                        mc = _solve_exact_minion_count(worker, spec)
-                        spec["skills"][0]["gems"][0]["count"] = mc
 
                     ev1 = worker.evaluate_spec(spec)
                     if gear.equipped_uniques and ev1.ok:
                         u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
-                        tier_cfg = _resolve_tier_with_level(BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None)
                         spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier_cfg.target_min_ele_res)
+                        gear.items = list(spec.get("items") or gear.items)
+
+                    # Refresh utility skill groups using real live Spirit from Pass 1 (`ev1.stats.spirit`)!
+                    if ev1.ok and ev1.stats.spirit > 0:
+                        live_spirit = int(round(ev1.stats.spirit))
+                        if live_spirit != init_spirit:
+                            spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
+                                gd, econ, e, stier, s1b, eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit
+                            )
+                            old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
+                            new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
+                            if new_lbls != old_lbls:
+                                spec["skills"] = spec_sp["skills"]
+                                ev_sp = worker.evaluate_spec(spec)
+                                if ev_sp.ok:
+                                    ev1 = ev_sp
+
+                    # Parity for Totem Limit (`tot_lim`), Spirit Minion count, and 0-Spirit Companion Minion Army count!
+                    if ev1.ok:
+                        if "totem" in gem.tags:
+                            tot_lim = resolve_totem_limit(
+                                gd, gem, ev1.stats, all_nodes_p1, sp_gems, spec.get("skills", [])[1:]
+                            )
+                            if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
+                                mc = tot_lim
+                                spec["skills"][0]["gems"][0]["count"] = mc
+                                ev_tot = worker.evaluate_spec(spec)
+                                if ev_tot.ok:
+                                    ev1 = ev_tot
+                        if "minion" in gem.tags and gem.spirit_cost > 0:
+                            mc = _solve_exact_minion_count(worker, spec)
+                            if spec.get("skills") and spec["skills"][0].get("gems"):
+                                spec["skills"][0]["gems"][0]["count"] = mc
+                            ev_min = worker.evaluate_spec(spec)
+                            if ev_min.ok:
+                                ev1 = ev_min
+                        elif "minion" in gem.tags and gem.spirit_cost == 0:
+                            _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
+                            if ev_army is not None and ev_army.ok:
+                                ev1 = ev_army
+
                     if ev1.ok:
                         ws_map_p1 = spec.get("weaponSets") or None
                         rep_attr, rep_ev = repair_attribute_choices(
@@ -1157,6 +1223,11 @@ def export_static_site(
                             "gear_slots": gear_from_build,
                             "anoint_notable": gear.anoint_notable,
                             "main_count": int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
+                            "group_counts": {
+                                str(grp.get("label", "")): int(grp["gems"][0].get("count", 1))
+                                for grp in spec.get("skills", [])[1:]
+                                if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
+                            },
                         }
                         new_evals_done += 1
                 except Exception:
@@ -1195,6 +1266,12 @@ def export_static_site(
         ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
             skill_groups[0]["gems"][0]["c"] = int(cached_ev["main_count"])
+        if cached_ev and isinstance(cached_ev.get("group_counts"), dict):
+            g_cnts = cached_ev["group_counts"]
+            for grp in skill_groups[1:]:
+                c_val = g_cnts.get(grp.get("label", ""))
+                if c_val and grp.get("gems"):
+                    grp["gems"][0]["c"] = int(c_val)
 
         tier_cfg = _resolve_tier_with_level(BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None)
         char_lvl = e.character_level or tier_cfg.character_level
@@ -1422,14 +1499,16 @@ def export_static_site(
                 "key": k,
                 "label": TIER_META[k]["label"],
                 "short": TIER_META[k]["short"],
-                "maxDivines": t.max_divines,
-                "level": t.character_level,
+                "mode": TIER_META[k].get("mode", "trade"),
+                "maxDivines": BUDGET_TIERS[k].max_divines,
+                "level": BUDGET_TIERS[k].character_level,
                 "hasDedicated": any(
                     v["tier"] == k and v["episodes"] > 0 and v["sourceKind"] == "dedicated"
                     for v in views_out.values()
                 ),
             }
-            for k, t in BUDGET_TIERS.items()
+            for k in SITE_EXPORT_TIERS
+            if k in BUDGET_TIERS
         ],
         "playstyles": PLAYSTYLE_INFO,
         "classColors": CLASS_COLORS,

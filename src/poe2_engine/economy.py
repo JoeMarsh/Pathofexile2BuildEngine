@@ -97,6 +97,11 @@ CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "serpent's egg": 6.0,
     "vestige of darkness": 5.0,
     "forgotten warden": 3.0,
+    # Wave 3 Verified 0.5.5 Meta Uniques
+    "plaguefinger": 2.5,
+    "ryslatha's coil": 5.0,
+    "pariah's embrace": 1.0,
+    "the flesh poppet": 1.5,
 }
 
 # Realistic PoE2 0.5 Endgame Pinnacle / Beast Rune & Soul Core floor prices (in Divines).
@@ -108,6 +113,14 @@ ENDGAME_RUNE_FLOOR_DIVINES: dict[str, float] = {
     "farrul's rune of the chase": 3.5,
     "the greatwolf's rune of claws": 3.0,
     "craiceann's rune of recovery": 2.5,
+    "hedgewitch assandra's rune of wisdom": 4.0,
+    "jiquani's soul core of munitions": 3.5,
+    "ancient rune of detonation": 3.0,
+    "xipocado's soul core of dominion": 3.5,
+    "atmohua's soul core of retreat": 3.5,
+    "idol of thruldana": 3.0,
+    "soul core of opiloti": 2.0,
+    "soul core of tacati": 1.5,
     "soul core of ticaba": 2.0,
     "soul core of citaqualotl": 1.0,
 }
@@ -121,9 +134,14 @@ def price_of_rune(name: str, default_divines: float = 0.0) -> float:
 LINEAGE_SUPPORT_FLOOR_DIVINES: dict[str, float] = {
     "rakiata's flow": 12.0,
     "rigwald's ferocity": 10.0,
+    "vorana's siege": 8.0,
+    "vilenta's propulsion": 8.0,
+    "ixchel's torment": 8.0,
     "dialla's desire": 8.0,
     "atalui's bloodletting": 8.0,
     "uul-netol's embrace": 8.0,
+    "oisin's oath": 6.0,
+    "uhtred's augury": 6.0,
     "xoph's pyre": 6.0,
     "esh's radiance": 6.0,
     "tul's stillness": 6.0,

@@ -689,6 +689,27 @@ code {
   box-shadow: 0 0 12px rgba(229, 185, 98, 0.12);
 }
 .seg-btn small { font-size: 10.5px; opacity: 0.75; font-weight: 600; }
+.seg-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 3px;
+  background: var(--border-strong);
+  opacity: 0.75;
+}
+.seg-btn-ssf {
+  border-color: rgba(45, 212, 191, 0.22);
+  color: #94d2c8;
+}
+.seg-btn-ssf:hover {
+  color: #5eead4;
+  border-color: rgba(45, 212, 191, 0.45);
+}
+.seg-btn-ssf.active {
+  background: linear-gradient(180deg, rgba(45, 212, 191, 0.20), rgba(45, 212, 191, 0.08));
+  border-color: rgba(45, 212, 191, 0.60);
+  color: #5eead4;
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.14);
+}
 .seg-mini .seg-btn { padding: 4px 10px; font-size: 11.5px; }
 
 .toggle-cluster { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

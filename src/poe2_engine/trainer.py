@@ -549,7 +549,13 @@ def _append_experience(entry: ArchiveEntry, sim_dict: dict[str, Any], path: Path
         fh.write(json.dumps(record) + "\n")
 
 
-def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: list[dict[str, Any]]) -> GearPlan:
+def _apply_saved_uniques(
+    game_data: GameData,
+    gear: GearPlan,
+    saved_uniques: list[dict[str, Any]],
+    main_skill: str = "",
+    tier_name: str = "endgame",
+) -> GearPlan:
     """Re-equip saved unique items onto a synthesized rare GearPlan for deterministic export."""
     if not saved_uniques:
         return gear
@@ -568,7 +574,19 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         meta = game_data.uniques_by_name.get(uname)
         if not meta or not slot:
             continue
-        pob_raw = format_unique_for_pob(str(meta.get("raw", "")))
+        replaced_rare_raw = (
+            next((str(it.get("raw", "")) for it in items if str(it.get("slot", "")) == slot), "")
+            if slot != "Unique Jewel"
+            else ""
+        )
+        u_skill = str(u.get("variant_skill") or main_skill or "")
+        pob_raw = format_unique_for_pob(
+            str(meta.get("raw", "")),
+            replaced_rare_raw=replaced_rare_raw,
+            main_gem_name=u_skill,
+            slot=slot,
+            tier_name=tier_name,
+        )
         if not pob_raw:
             continue
         if slot == "Unique Jewel":
@@ -592,6 +610,81 @@ def _apply_saved_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         empty_offhand=empty_oh,
         giants_blood_shield=gb_shield,
     )
+
+
+def resolve_totem_limit(
+    game_data: GameData,
+    gem: GemInfo,
+    eval_stats: Any,
+    all_nodes: list[int],
+    spirit_gems: list[GemInfo],
+    utility_groups: list[dict[str, Any]] | None = None,
+) -> int:
+    """Resolve honest active totem count from live PoB2 stats (shared by trainer & site exporter)."""
+    tot_lim = max(1, int(round(getattr(eval_stats, "active_totem_limit", 1.0) or 1.0)))
+    # Charge-gated meta totems (e.g. Ancestral Warrior Totem / Spell Totem) can report a high internal
+    # limit in PoB2 0_5 despite requiring Power/Endurance charges -> cap to honest sustained count.
+    if "conditional" in gem.tags:
+        has_ab = any(
+            str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
+            for nid in all_nodes
+        )
+        equipped_charge_gens = {sg.name.lower() for sg in spirit_gems} | {
+            str(g.get("name", "")).lower()
+            for grp in (utility_groups or ())
+            for g in grp.get("gems", ())
+        }
+        has_charge_gen = bool(
+            equipped_charge_gens & {"lingering illusion", "profane ritual", "siphoning strike", "combat frenzy"}
+        )
+        tot_lim = min(tot_lim, 3 if (has_ab or has_charge_gen) else 1)
+    else:
+        tot_lim = min(tot_lim, 6)
+    return tot_lim
+
+
+def solve_companion_minion_army_count(
+    worker: PoBWorker,
+    spec: dict[str, Any],
+) -> tuple[int | None, EvaluationResult | None]:
+    """Solve exact Spirit-legal count for a 0-Spirit Command Minion's companion Minion Army group.
+
+    Mutates `spec["skills"][army_idx]["gems"][0]["count"]` in place when a valid count is found
+    and returns `(exact_army_count, eval_result)` so trainer and site_exporter stay 100% in sync.
+    """
+    skills = spec.get("skills") or []
+    army_idx = next(
+        (
+            i
+            for i, grp in enumerate(skills)
+            if i >= 1 and str(grp.get("label", "")).startswith("Minion Army (") and grp.get("gems")
+        ),
+        None,
+    )
+    if army_idx is None:
+        return None, None
+
+    orig_cnt = int(skills[army_idx]["gems"][0].get("count", 1))
+    skills[army_idx]["gems"][0]["count"] = 1
+    ev1 = worker.evaluate_spec(spec)
+    if not ev1.ok or ev1.stats.spirit_unreserved <= 0:
+        skills[army_idx]["gems"][0]["count"] = orig_cnt
+        return None, None
+
+    skills[army_idx]["gems"][0]["count"] = 2
+    ev2 = worker.evaluate_spec(spec)
+    cost_each = (ev1.stats.spirit_unreserved - ev2.stats.spirit_unreserved) if ev2.ok else 0.0
+    if cost_each <= 1.0:
+        skills[army_idx]["gems"][0]["count"] = orig_cnt
+        return None, None
+
+    exact_army = max(1, min(14, 1 + int(ev1.stats.spirit_unreserved // cost_each)))
+    skills[army_idx]["gems"][0]["count"] = exact_army
+    ev_a = worker.evaluate_spec(spec)
+    if ev_a.ok:
+        return exact_army, ev_a
+    skills[army_idx]["gems"][0]["count"] = orig_cnt
+    return None, None
 
 
 def _alloc_notable_names(game_data: GameData, nodes: list[int]) -> set[str]:
@@ -789,9 +882,72 @@ def _execute_episode_core(
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     asc_low = asc.name.strip().lower()
+    mlow = gem.name.strip().lower()
+    gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
+    gem_tags_set = set(gem.tags)
     elig_off = eligible_offense_profiles(gem, asc.name)
     off_override: str | None = None
-    if len(elig_off) > 1:
+
+    # Enforce native DoT / ailment / shield-shatter offense priors so DoT archetypes don't waste episodes on hit_crit!
+    is_native_chaos_dot = (
+        "chaos_dot" in elig_off
+        and (
+            mlow in ("essence drain", "contagion", "dark effigy", "vine arrow")
+            or ("chaos" in gem_tags_set and "duration" in gem_tags_set and "spell" in gem_tags_set)
+        )
+    )
+    is_native_poison = (
+        "poison" in elig_off
+        and (
+            mlow in ("poisonburst arrow", "gas arrow", "toxic growth", "plague bearer")
+            or "poison" in gem_tags_set
+            or (asc_low == "pathfinder" and ("chaos" in gem_tags_set or "bow" in gem_wts_low))
+        )
+    )
+    is_native_bleed = (
+        "bleed" in elig_off
+        and (mlow in ("rake", "blood hunt") or "bleed" in gem_tags_set)
+    )
+    is_shield_wall_skill = mlow in ("shield wall", "resonating shield", "shield charge")
+
+    if is_native_chaos_dot:
+        off_override = "chaos_dot"
+    elif is_native_poison:
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op == "poison" and rng.random() < 0.80:
+                off_override = "poison"
+            elif rng.random() < 0.70:
+                off_override = "poison"
+            else:
+                alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
+                off_override = rng.choice(alts_op)
+        else:
+            p_prob = 0.85 if mlow in ("poisonburst arrow", "gas arrow", "toxic growth") else 0.70
+            off_override = "poison" if rng.random() < p_prob else rng.choice(elig_off)
+    elif is_native_bleed:
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op == "bleed" and rng.random() < 0.80:
+                off_override = "bleed"
+            elif rng.random() < 0.70:
+                off_override = "bleed"
+            else:
+                alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
+                off_override = rng.choice(alts_op)
+        else:
+            off_override = "bleed" if rng.random() < 0.85 else rng.choice(elig_off)
+    elif is_shield_wall_skill:
+        sw_opts = tuple(p for p in ("bleed", "hit_crit") if p in elig_off) or elig_off
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_op = str(parent_dict.get("offense_profile") or "")
+            if saved_op in sw_opts and rng.random() < 0.70:
+                off_override = saved_op
+            else:
+                off_override = "bleed" if ("bleed" in sw_opts and rng.random() < 0.70) else rng.choice(sw_opts)
+        else:
+            off_override = "bleed" if ("bleed" in sw_opts and rng.random() < 0.72) else sw_opts[0]
+    elif len(elig_off) > 1:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_op = str(parent_dict.get("offense_profile") or "")
             mut_p = 0.42 if (asc_low == "blood mage" and "bleed" in elig_off) else 0.35
@@ -819,25 +975,56 @@ def _execute_episode_core(
     elif elig_off:
         off_override = elig_off[0]
 
-    gem_wts_low = {w.lower() for w in (gem.weapon_types or ()) if w.lower() != "none"}
-    gem_tags_set = set(gem.tags)
-
-    # Searchable defense profile: includes 4th hybrid `evasion_es` (Ancestral Tiara + Subterfuge Mask + EV/ES Deflection)!
-    # - Witchhunter excludes `es_hybrid` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` always gets Armour/Evasion.
-    # - Lich / Abyssal Lich excludes 0-ES `life_evasion` / `life_armour` because `Eternal Life` / `Crystalline Phylactery` require ES!
-    # - 2H Mace Slams exclude `es_hybrid` so STR melee slammers roll Armour/Block or EV/ES instead of glass ES!
+    # Searchable defense profile: includes pure-ES CI (`ci_es`) and EV/ES CI (`ci_evasion_es`) for top-right/CI-reachable classes!
+    # - Witchhunter excludes `es_hybrid`/`ci_es` so `Obsessive Rituals` + `Ceremonial Ablution` `Sorcery Ward` gets Armour/Evasion.
+    # - Blood Mage excludes `ci_es`/`ci_evasion_es` because `Sanguimancy` spends Life (1 Life = unusable).
+    # - Lich / Abyssal Lich excludes 0-ES `life_evasion`/`life_armour` because `Eternal Life` requires ES!
+    # - 2H Mace Slams & Shield Wall exclude `es_hybrid`/`ci_*` so STR melee builds roll Armour/Block or EV/ES.
     is_witchhunter = asc_low == "witchhunter"
+    is_blood_mage = asc_low == "blood mage"
     is_lich = asc_low in ("lich", "abyssal lich")
     is_2h_slam_str = ("slam" in gem_tags_set) and ("two hand mace" in gem_wts_low)
+    ci_nid_lookup = next(
+        (
+            int(nid)
+            for nid, nd in game_data.nodes.items()
+            if str(nd.get("name", "")).strip().lower() == "chaos inoculation"
+        ),
+        56349,
+    )
+    ci_hops = 999
+    if max_passives >= 70 and not is_blood_mage and not is_witchhunter and not is_2h_slam_str and not is_shield_wall_skill:
+        if ci_nid_lookup in game_data.main_graph and cls.start_node_id in game_data.main_graph:
+            try:
+                import networkx as nx
+                ci_hops = nx.shortest_path_length(game_data.main_graph, cls.start_node_id, ci_nid_lookup)
+            except Exception:
+                ci_hops = 999
+    can_ci = ci_hops <= 24
+    is_top_right_ci_archetype = can_ci and (
+        cls.name.strip().lower() in ("witch", "sorceress", "monk", "druid", "shadow")
+        or mlow in ("ice strike", "whirling assault", "kelari, the tainted sands", "comet", "spark", "essence drain")
+    )
+
     if is_lich:
-        all_profiles = ("es_hybrid", "evasion_es")
-        hc_profiles = ("es_hybrid", "es_hybrid", "evasion_es")
+        all_profiles: tuple[str, ...] = ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") if can_ci else ("es_hybrid", "evasion_es")
+        hc_profiles: tuple[str, ...] = ("ci_es", "es_hybrid", "ci_evasion_es", "evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "evasion_es")
     elif is_witchhunter:
         all_profiles = ("life_evasion", "evasion_es", "life_armour")
         hc_profiles = ("life_evasion", "evasion_es", "life_armour", "life_armour")
-    elif is_2h_slam_str:
+    elif is_2h_slam_str or is_shield_wall_skill:
         all_profiles = ("life_armour", "life_armour", "evasion_es", "life_evasion")
         hc_profiles = ("life_armour", "life_armour", "life_armour", "evasion_es")
+    elif is_top_right_ci_archetype:
+        if cls.name.strip().lower() == "monk" or mlow in ("ice strike", "whirling assault"):
+            all_profiles = ("ci_evasion_es", "ci_es", "evasion_es", "es_hybrid", "life_evasion")
+            hc_profiles = ("ci_evasion_es", "ci_es", "ci_evasion_es", "evasion_es", "es_hybrid")
+        else:
+            all_profiles = ("ci_es", "ci_evasion_es", "es_hybrid", "evasion_es", "life_evasion", "life_armour")
+            hc_profiles = ("ci_es", "ci_evasion_es", "es_hybrid", "evasion_es", "life_armour")
+    elif can_ci:
+        all_profiles = ("es_hybrid", "evasion_es", "ci_evasion_es", "ci_es", "life_evasion", "life_armour")
+        hc_profiles = ("ci_evasion_es", "evasion_es", "es_hybrid", "ci_es", "life_armour", "life_evasion")
     else:
         all_profiles = ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
         hc_profiles = ("es_hybrid", "evasion_es", "life_armour", "life_armour", "life_evasion")
@@ -853,22 +1040,28 @@ def _execute_episode_core(
         else:
             def_override = saved_dp
     elif is_lich:
-        def_override = rng.choice(("es_hybrid", "es_hybrid", "es_hybrid", "evasion_es"))
+        def_override = rng.choice(("ci_es", "es_hybrid", "es_hybrid", "ci_evasion_es", "evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "es_hybrid", "evasion_es"))
     elif is_witchhunter:
         def_override = rng.choice(("life_evasion", "life_evasion", "evasion_es", "life_armour"))
-    elif is_2h_slam_str:
+    elif is_2h_slam_str or is_shield_wall_skill:
         def_override = rng.choice(profile_bag)
+    elif is_top_right_ci_archetype and rng.random() < (0.55 if playstyle == "hardcore" else 0.45):
+        if cls.name.strip().lower() == "monk" or mlow in ("ice strike", "whirling assault"):
+            def_override = rng.choice(("ci_evasion_es", "ci_evasion_es", "ci_es", "evasion_es"))
+        else:
+            def_override = rng.choice(("ci_es", "ci_es", "ci_evasion_es", "es_hybrid"))
     elif off_override == "elemental_hit" and rng.random() < 0.55:
-        def_override = rng.choice(("evasion_es", "evasion_es", "life_evasion"))
+        def_override = rng.choice(("evasion_es", "ci_evasion_es", "life_evasion") if can_ci else ("evasion_es", "evasion_es", "life_evasion"))
     elif mode == "from_zero" and rng.random() < 0.45:
         def_override = rng.choice(profile_bag)
     elif playstyle == "hardcore" and rng.random() < 0.45:
-        def_override = rng.choice(("es_hybrid", "evasion_es", "life_armour"))
+        def_override = rng.choice(("ci_es", "ci_evasion_es", "es_hybrid", "evasion_es", "life_armour") if can_ci else ("es_hybrid", "evasion_es", "life_armour"))
 
     # Searchable empty-offhand axis for 1H Martial Weapon attack skills (unlocks `Dance with Death` +25% more Skill Speed!)
     is_1h_martial_attack = (
         "attack" in gem_tags_set
         and "shield" not in gem_tags_set
+        and not is_shield_wall_skill
         and bool(
             gem_wts_low
             & {"spear", "one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}
@@ -884,13 +1077,18 @@ def _execute_episode_core(
         else:
             use_empty_offhand = rng.random() < 0.30
 
-    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds (e.g. Supercharged Slam)!
+    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds AND Shield Wall (+6 2H Mace + Shield)!
     use_giants_blood = False
     is_2h_gb_melee = (
-        "attack" in gem_tags_set
-        and "melee" in gem_tags_set
-        and "shield" not in gem_tags_set
-        and bool(gem_wts_low & {"two hand mace", "two hand sword", "two hand axe"})
+        (
+            (
+                "attack" in gem_tags_set
+                and "melee" in gem_tags_set
+                and "shield" not in gem_tags_set
+                and bool(gem_wts_low & {"two hand mace", "two hand sword", "two hand axe"})
+            )
+            or is_shield_wall_skill
+        )
         and max_passives >= 70
         and 32349 in game_data.main_graph
         and cls.start_node_id in game_data.main_graph
@@ -905,9 +1103,11 @@ def _execute_episode_core(
         if gb_hops <= 24:
             if parent_dict and parent_dict.get("budget_tier") == budget_name:
                 saved_gb = bool(parent_dict.get("giants_blood_shield", False))
-                use_giants_blood = (not saved_gb) if rng.random() < 0.35 else saved_gb
+                mut_gb = 0.25 if (is_shield_wall_skill and saved_gb) else 0.35
+                use_giants_blood = (not saved_gb) if rng.random() < mut_gb else saved_gb
             else:
-                use_giants_blood = rng.random() < (0.55 if playstyle == "hardcore" else 0.45)
+                gb_p = 0.78 if is_shield_wall_skill else (0.55 if playstyle == "hardcore" else 0.45)
+                use_giants_blood = rng.random() < gb_p
             if use_giants_blood:
                 use_empty_offhand = False
                 def_override = "life_armour"
@@ -929,7 +1129,10 @@ def _execute_episode_core(
         if parent_uniques:
             roll_u = rng.random()
             if roll_u < 0.65:
-                gear = _apply_saved_uniques(game_data, gear, parent_uniques[: tier.max_uniques])
+                gear = _apply_saved_uniques(
+                    game_data, gear, parent_uniques[: tier.max_uniques],
+                    main_skill=gem.name, tier_name=tier.name,
+                )
             elif roll_u < 0.85:
                 prev_names = {str(u.get("name", "")) for u in parent_uniques}
                 gear = pick_pre_tree_unique_seed(
@@ -994,6 +1197,8 @@ def _execute_episode_core(
             prot_set.add(64601)
         if getattr(gear, "giants_blood_shield", False):
             prot_set.add(32349)
+        if gear.defense_profile in ("ci_es", "ci_evasion_es"):
+            prot_set.add(ci_nid_lookup)
         prot = prot_set or None
         crossed = crossover_passive_trees(
             g, root, seed_nodes, list(donor_nodes), max_passives, rng, kws, game_data.nodes, protected=prot
@@ -1051,6 +1256,16 @@ def _execute_episode_core(
             try:
                 gb_path = [n for n in nx.shortest_path(game_data.main_graph, cls.start_node_id, gb_nid) if n != cls.start_node_id]
                 sup_seed_nodes = gb_path + [n for n in sup_seed_nodes if n not in set(gb_path)]
+            except Exception:
+                pass
+    if gear.defense_profile in ("ci_es", "ci_evasion_es"):
+        import networkx as nx
+
+        if ci_nid_lookup in game_data.main_graph and cls.start_node_id in game_data.main_graph and ci_nid_lookup not in sup_seed_nodes:
+            try:
+                ci_path = [n for n in nx.shortest_path(game_data.main_graph, cls.start_node_id, ci_nid_lookup) if n != cls.start_node_id]
+                if len(ci_path) <= max_passives - 15:
+                    sup_seed_nodes = ci_path + [n for n in sup_seed_nodes if n not in set(ci_path)]
             except Exception:
                 pass
 
@@ -1138,6 +1353,11 @@ def _execute_episode_core(
         seed_nodes = [n for n in walk if n != root]
 
     # 2. Mutate/optimize passive tree + keystones using fast PoB2 evaluation
+    has_shield_w2 = any(
+        str(it.get("slot", "")) == "Weapon 2"
+        and any(tok in str(it.get("raw", "")).lower() for tok in ("shield", "buckler", "targe"))
+        for it in gear.items
+    )
     tree_sol = optimize_passive_tree(
         worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
         tier, gear.estimated_divines,
@@ -1152,6 +1372,7 @@ def _execute_episode_core(
         extra_keywords=extract_unique_tree_keywords(gear),
         empty_offhand=gear.empty_offhand,
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        has_shield=has_shield_w2,
     )
 
     # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!
@@ -1214,25 +1435,9 @@ def _execute_episode_core(
 
     # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
     if "totem" in gem.tags and tree_sol.evaluation.ok:
-        tot_lim = max(1, int(round(tree_sol.evaluation.stats.active_totem_limit or 1.0)))
-        # Charge-gated meta totems (e.g. Ancestral Warrior Totem) have internal non_modifiable_totem_limit=10
-        # in PoB2 0_5 despite costing 3 Endurance/Power Charges per 8s summon -> cap to honest sustained count!
-        if "conditional" in gem.tags:
-            has_ab = any(
-                str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
-                for nid in tree_sol.all_nodes
-            )
-            equipped_charge_gens = {sg.name.lower() for sg in spirit_gems} | {
-                str(g.get("name", "")).lower()
-                for grp in (utility_groups or ())
-                for g in grp.get("gems", ())
-            }
-            has_charge_gen = bool(
-                equipped_charge_gens & {"lingering illusion", "profane ritual", "siphoning strike", "combat frenzy"}
-            )
-            tot_lim = min(tot_lim, 3 if (has_ab or has_charge_gen) else 1)
-        else:
-            tot_lim = min(tot_lim, 6)
+        tot_lim = resolve_totem_limit(
+            game_data, gem, tree_sol.evaluation.stats, tree_sol.all_nodes, spirit_gems, utility_groups
+        )
         if tot_lim != main_count:
             main_count = tot_lim
             tot_spec = _build_spec_dict(
@@ -1277,33 +1482,20 @@ def _execute_episode_core(
             None,
         )
         if army_idx is not None:
-            def _eval_with_army_count(cnt: int) -> EvaluationResult:
-                u_copy = [dict(g) for g in utility_groups]
-                u_copy[army_idx] = dict(u_copy[army_idx])
-                u_copy[army_idx]["gems"] = [dict(x) for x in u_copy[army_idx]["gems"]]
-                u_copy[army_idx]["gems"][0]["count"] = cnt
-                sp_try = _build_spec_dict(
-                    cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
-                    tree_sol.all_nodes, tree_sol.attribute_choices,
-                    tier.gem_level, tier.gem_quality, earned_cfg,
-                    utility_groups=u_copy, game_data=game_data, main_count=main_count,
-                    one_button=one_button,
+            army_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            exact_army, ev_a = solve_companion_minion_army_count(worker, army_spec)
+            if exact_army is not None and ev_a is not None and ev_a.ok:
+                utility_groups[army_idx]["gems"][0]["count"] = exact_army
+                tree_sol.evaluation = ev_a
+                tree_sol.score = score_evaluation(
+                    ev_a, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                 )
-                return worker.evaluate_spec(sp_try)
-
-            ev1 = _eval_with_army_count(1)
-            if ev1.ok and ev1.stats.spirit_unreserved > 0:
-                ev2 = _eval_with_army_count(2)
-                cost_each = (ev1.stats.spirit_unreserved - ev2.stats.spirit_unreserved) if ev2.ok else 0.0
-                if cost_each > 1.0:
-                    exact_army = max(1, min(14, 1 + int(ev1.stats.spirit_unreserved // cost_each)))
-                    utility_groups[army_idx]["gems"][0]["count"] = exact_army
-                    ev_a = _eval_with_army_count(exact_army)
-                    if ev_a.ok:
-                        tree_sol.evaluation = ev_a
-                        tree_sol.score = score_evaluation(
-                            ev_a, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
-                        )
     while tree_sol.evaluation.stats.spirit_unreserved < 0 and (len(spirit_gems) > 0 or (one_button and len(utility_groups) > 0)):
         if len(spirit_gems) > 0:
             spirit_gems.pop()
@@ -1433,6 +1625,11 @@ def _execute_episode_core(
                 one_button=one_button,
             )
             worker.evaluate_spec(polish_spec)
+            has_shield_u = any(
+                str(it.get("slot", "")) == "Weapon 2"
+                and any(tok in str(it.get("raw", "")).lower() for tok in ("shield", "buckler", "targe"))
+                for it in gear.items
+            )
             polished = optimize_passive_tree(
                 worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
                 tier, gear.estimated_divines,
@@ -1447,6 +1644,7 @@ def _execute_episode_core(
                 extra_keywords=extract_unique_tree_keywords(gear),
                 empty_offhand=gear.empty_offhand,
                 giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+                has_shield=has_shield_u,
             )
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
@@ -2485,7 +2683,10 @@ def _export_elites(
             empty_offhand=bool(getattr(e, "empty_offhand", False)),
             giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
         )
-        gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
+        gear = _apply_saved_uniques(
+            game_data, base_gear, e.equipped_uniques,
+            main_skill=gem.name, tier_name=eff_tier.name,
+        )
 
         ws_map: dict[str, int] = {}
         for nid in e.weapon_set1_nodes:
@@ -2531,13 +2732,25 @@ def _export_elites(
         if "minion" in gem.tags and gem.spirit_cost > 0:
             main_count = _solve_exact_minion_count(worker, spec)
             spec["skills"][0]["gems"][0]["count"] = main_count
-        # Pass 1 live evaluation -> unique rebalance -> off-attribute gem fitting -> Pass 2 live config + XML export!
+        # Pass 1 live evaluation -> unique rebalance -> totem/minion count parity -> off-attribute gem fitting -> Pass 2!
         ev1 = worker.evaluate_spec(spec)
         if gear.equipped_uniques and ev1.ok:
             u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
             spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier.target_min_ele_res)
             gear.items = list(spec.get("items") or gear.items)
         if ev1.ok:
+            if "totem" in gem.tags:
+                tot_lim = resolve_totem_limit(game_data, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+                if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
+                    main_count = tot_lim
+                    spec["skills"][0]["gems"][0]["count"] = main_count
+                    ev_tot = worker.evaluate_spec(spec)
+                    if ev_tot.ok:
+                        ev1 = ev_tot
+            elif "minion" in gem.tags and gem.spirit_cost == 0:
+                _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
+                if ev_army is not None and ev_army.ok:
+                    ev1 = ev_army
             rep_attr_ex, rep_ev_ex = repair_attribute_choices(
                 worker, game_data, cls, asc, gem, e.main_nodes, e.ascendancy_nodes,
                 current_choices=e.attribute_choices, eval_result=ev1,
@@ -2644,10 +2857,13 @@ GOAL_ALIASES: dict[str, str] = {
 }
 
 
+DEFAULT_SWEEP_TIERS: tuple[str, ...] = ("league_start", "mid_game", "endgame", "ssf")
+
+
 def resolve_budget_list(raw_budgets: list[str] | str) -> list[str]:
     tokens = [t.strip().lower() for t in (raw_budgets.split(",") if isinstance(raw_budgets, str) else raw_budgets) if t.strip()]
     if not tokens or "all" in tokens:
-        return list(BUDGET_TIERS.keys())
+        return list(DEFAULT_SWEEP_TIERS)
     out: list[str] = []
     for tok in tokens:
         mapped = BUDGET_ALIASES.get(tok)
@@ -2962,7 +3178,10 @@ def save_multi_category_report(
                         empty_offhand=bool(getattr(e, "empty_offhand", False)),
                         giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
                     )
-                    gear = _apply_saved_uniques(game_data, base_gear, e.equipped_uniques)
+                    gear = _apply_saved_uniques(
+                        game_data, base_gear, e.equipped_uniques,
+                        main_skill=gem.name, tier_name=tier_cfg.name,
+                    )
                     ws_map = {str(n): 1 for n in e.weapon_set1_nodes}
                     ws_map.update({str(n): 2 for n in e.weapon_set2_nodes})
                     all_nodes = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
@@ -2998,9 +3217,20 @@ def save_multi_category_report(
                         spec["skills"][0]["gems"][0]["count"] = main_count
                         spec["config"] = earned_cfg
                     ev = worker.evaluate_spec(spec)
-                    if gear.equipped_uniques:
+                    if gear.equipped_uniques and ev.ok:
                         u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
                         spec, ev = rebalance_spec_for_uniques(worker, spec, ev, u_slots, tier_cfg.target_min_ele_res)
+                    if ev.ok:
+                        if "totem" in gem.tags:
+                            tot_lim = resolve_totem_limit(game_data, gem, ev.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+                            if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
+                                main_count = tot_lim
+                                spec["skills"][0]["gems"][0]["count"] = main_count
+                                ev = worker.evaluate_spec(spec)
+                        elif "minion" in gem.tags and gem.spirit_cost == 0:
+                            _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
+                            if ev_army is not None and ev_army.ok:
+                                ev = ev_army
                     slug = f"rank{m.rank}_{bname}_{asc.name}_{gem.name}".replace(" ", "_").lower()
                     if ev.pob_xml:
                         (run_dir / f"{slug}.xml").write_text(ev.pob_xml, encoding="utf-8")

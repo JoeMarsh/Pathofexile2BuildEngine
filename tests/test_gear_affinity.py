@@ -603,10 +603,10 @@ def test_poe2_055_meta_mechanics_calibration() -> None:
     gp_hp = synthesize_gear_plan(gd, wa, "endgame", 95, ascendancy_name="Martial Artist", force_hollow_palm=True)
     assert gp_hp.weapon_type == "Unarmed"
 
-    # 2. Oracle Spell Totem: Comet payload, es_hybrid defense, Lingering Illusion charge gen, AoE coverage
+    # 2. Oracle Spell Totem: Grim Pillars payload, es_hybrid defense, Lingering Illusion charge gen, AoE coverage
     st_gem = gd.find_gem("Spell Totem")
     payload = _meta_totem_payload_gem(gd, st_gem)
-    assert payload is not None and payload.name == "Comet"
+    assert payload is not None and payload.name == "Grim Pillars"
     gp_st = synthesize_gear_plan(gd, st_gem, "endgame", 95, ascendancy_name="Oracle")
     assert gp_st.defense_profile == "es_hybrid"
     sp_st = [g.name for g in _pick_spirit_gems(gd, st_gem, 190, "es_hybrid", "balanced", "Wand")]
@@ -625,7 +625,7 @@ def test_poe2_055_meta_mechanics_calibration() -> None:
     cg = gd.find_gem("Cluster Grenade")
     eg = gd.find_gem("Explosive Grenade")
     assert _default_stat_set_for_gem(cg) == 2
-    assert _compute_main_skill_count(eg, [], tree_version="0_5") == 3
+    assert _compute_main_skill_count(eg, [], tree_version="0_5") == 1
     assert _compute_main_skill_count(cg, [], tree_version="0_5") == 4
     cp_cg = sg.resolve_combo_partner(cg, one_button=False)
     assert cp_cg is not None and cp_cg.partner_skill == "Oil Grenade"

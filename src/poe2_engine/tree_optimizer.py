@@ -56,21 +56,65 @@ def _keywords_for_skill(
 ) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
     tags = set(gem.tags)
+    g_name_low = gem.name.strip().lower()
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     is_dot_only = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")
-    kws: list[tuple[str, float]] = [
-        ("maximum life", 4.2),
-        ("all elemental resistances", 2.8),
-        ("chaos resistance", 2.2),
-        ("movement speed", 2.0),
-    ]
-    if not is_minion and not is_dot_only:
+    is_ci = defense_profile in ("ci_es", "ci_evasion_es")
+    is_shield_skill = g_name_low in ("shield wall", "resonating shield", "shield charge") or "shield" in tags
+
+    if is_ci:
+        # Chaos Inoculation (1 Life, Immune to Chaos): ZERO Life / Chaos Resistance keyword weights!
+        kws: list[tuple[str, float]] = [
+            ("all elemental resistances", 3.2),
+            ("movement speed", 2.2),
+        ]
+    else:
+        kws = [
+            ("maximum life", 4.2),
+            ("all elemental resistances", 2.8),
+            ("chaos resistance", 2.2),
+            ("movement speed", 2.0),
+        ]
+    if not is_minion and not is_dot_only and not is_shield_skill:
         kws.extend([
             ("critical hit chance", 3.4),
             ("critical damage bonus", 3.4),
         ])
 
-    if defense_profile == "es_hybrid":
+    if defense_profile == "ci_es":
+        kws.extend([
+            ("maximum energy shield", 8.5),
+            ("energy shield", 5.5),
+            ("energy shield recharge", 5.5),
+            ("faster start of energy shield", 5.8),
+            ("energy shield from equipped", 6.5),
+            ("subterfuge mask", 6.0),
+            ("spectral ward", 6.0),
+            ("eternal youth", 1.5),
+            ("mana regeneration", 3.5),
+            ("to intelligence", 3.5),
+        ])
+    elif defense_profile == "ci_evasion_es":
+        kws.extend([
+            ("maximum energy shield", 7.8),
+            ("energy shield", 5.2),
+            ("evasion", 5.8),
+            ("evasion rating", 5.5),
+            ("deflection", 6.2),
+            ("deflection rating", 6.0),
+            ("deflected hits", 5.2),
+            ("prevent +", 4.8),
+            ("subterfuge mask", 14.0),
+            ("spectral ward", 12.0),
+            ("per 1 item energy shield on equipped helmet", 14.0),
+            ("per 12 item evasion on equipped body armour", 12.0),
+            ("energy shield recharge", 5.0),
+            ("faster start of energy shield", 5.2),
+            ("eternal youth", 1.5),
+            ("mana leech", 3.0),
+            ("mana regeneration", 2.5),
+        ])
+    elif defense_profile == "es_hybrid":
         kws.extend([
             ("maximum energy shield", 5.8),
             ("energy shield", 3.8),
@@ -121,6 +165,22 @@ def _keywords_for_skill(
             ("life regeneration", 2.2),
         ])
 
+    if is_shield_skill:
+        kws.extend([
+            ("armour", 6.5),
+            ("defences from equipped shield", 10.0),
+            ("equipped shield", 8.0),
+            ("block chance", 6.0),
+            ("maximum block chance", 7.0),
+            ("armour also applies to elemental damage", 6.5),
+            ("physical damage", 5.5),
+            ("area damage", 4.5),
+            ("bleeding", 6.0),
+            ("magnitude of bleeding", 6.5),
+            ("poison", 4.5),
+            ("magnitude of poison", 4.5),
+        ])
+
     if giants_blood_shield:
         kws.extend([
             ("block chance", 6.5),
@@ -157,7 +217,7 @@ def _keywords_for_skill(
                 ("amount of mana leeched", 4.2 * m_mult),
                 ("mana regeneration rate", 3.2 * m_mult),
             ])
-            if defense_profile != "es_hybrid":
+            if defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es"):
                 kws.append(("mana costs converted to life costs", 3.5 * m_mult))
     if "projectile" in tags:
         kws.extend([("projectile damage", 4.8), ("projectile speed", 2.2), ("additional projectile", 5.5)])
@@ -209,9 +269,28 @@ def _keywords_for_skill(
     if "mine" in tags:
         kws.extend([("mine", 6.0), ("detonation", 3.5)])
     if "bleed" in tags or "bleeding" in tags or offense_profile == "bleed":
-        kws.extend([("bleeding", 7.2 if offense_profile == "bleed" else 5.2), ("aggravated", 6.5), ("blood barbs", 9.0), ("magnitude of bleeding", 7.5), ("ailment", 3.8)])
+        kws.extend([
+            ("bleeding", 8.5 if offense_profile == "bleed" else 5.5),
+            ("aggravated", 9.0 if offense_profile == "bleed" else 6.5),
+            ("magnitude of bleeding", 9.0 if offense_profile == "bleed" else 7.5),
+            ("bleed", 6.8 if offense_profile == "bleed" else 4.5),
+            ("blood barbs", 9.0),
+            ("physical damage", 5.0),
+            ("damage over time", 5.5),
+            ("ailment", 4.5),
+        ])
     if "poison" in tags or offense_profile == "poison":
-        kws.extend([("poison", 7.2 if offense_profile == "poison" else 5.2), ("poisons", 8.5), ("magnitude of poison", 7.5), ("chaos damage", 4.5), ("wither", 3.8)])
+        kws.extend([
+            ("poison", 8.5 if offense_profile == "poison" else 5.5),
+            ("poisons", 9.5),
+            ("magnitude of poison", 8.5 if offense_profile == "poison" else 7.5),
+            ("additional poison", 11.0),
+            ("chaos damage", 5.5),
+            ("wither", 5.0),
+            ("damage over time", 6.0),
+            ("ailment", 4.5),
+            ("overwhelming toxicity", 14.0),
+        ])
     if offense_profile == "chaos_dot":
         kws.extend([("chaos damage over time", 8.0), ("damage over time", 7.0), ("chaos damage", 6.0), ("spell damage", 4.8), ("wither", 4.5), ("skill effect duration", 3.5)])
     if offense_profile == "ignite":
@@ -270,11 +349,11 @@ def _keywords_for_skill(
     wt = weapon_type.lower()
     if "bow" in wt:
         kws.extend([("bow", 5.0), ("quiver", 4.5)])
-        if not is_dot_only:
+        if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 4.4), ("critical damage bonus", 4.4)])
     elif "crossbow" in wt:
         kws.extend([("crossbow", 5.5), ("reload speed", 3.5), ("grenade", 4.0 if "grenade" in tags else 0.5), ("deflection", 4.5)])
-        if not is_dot_only:
+        if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 5.0), ("critical damage bonus", 5.0)])
     elif "quarterstaff" in wt or ("staff" in wt and "attack" in tags):
         kws.extend([
@@ -282,27 +361,29 @@ def _keywords_for_skill(
             ("combo", 5.0), ("martial", 5.5), ("deflection", 4.8),
             ("evasion", 4.2), ("maximum energy shield", 4.2),
         ])
-        if not is_dot_only:
+        if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 5.2), ("critical damage bonus", 5.2)])
     elif "mace" in wt:
         kws.extend([("mace", 5.0), ("two handed", 3.8), ("armour also applies to elemental damage", 4.5)])
     elif "spear" in wt:
         kws.extend([("spear", 5.0)])
-        if not is_dot_only:
+        if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 4.4), ("critical damage bonus", 4.4)])
     elif "sword" in wt:
         kws.extend([("sword", 5.2), ("two handed" if "two" in wt else "one handed", 3.5)])
     elif "axe" in wt:
         kws.extend([("axe", 5.2), ("two handed" if "two" in wt else "one handed", 3.5)])
     elif "dagger" in wt:
-        kws.extend([("dagger", 5.2), ("critical hit chance", 4.5), ("critical damage bonus", 4.5)])
+        kws.extend([("dagger", 5.2)])
+        if not is_dot_only and not is_shield_skill:
+            kws.extend([("critical hit chance", 4.5), ("critical damage bonus", 4.5)])
     elif "claw" in wt:
         kws.extend([("claw", 5.2), ("life leech", 3.5)])
     elif "flail" in wt:
         kws.extend([("flail", 5.2)])
     elif "talisman" in wt:
         kws.extend([("shapeshift", 6.0), ("while shapeshifted", 6.0), ("attack damage", 4.5), ("deflection", 4.5), ("armour also applies to elemental damage", 4.0)])
-        if not is_dot_only:
+        if not is_dot_only and not is_shield_skill:
             kws.extend([("critical hit chance", 5.0), ("critical damage bonus", 5.0)])
     return kws
 
@@ -311,11 +392,14 @@ def _excluded_node_phrases(
     gem: GemInfo,
     weapon_type: str,
     offense_profile: str = "hit_crit",
+    defense_profile: str = "",
 ) -> tuple[str, ...]:
     """Return stat phrases for weapon/archetype-exclusive notables that cannot affect this build."""
     tags = set(gem.tags)
     wt = weapon_type.lower()
     excl: list[str] = ["while dual wielding", "dual wielding"]
+    if defense_profile in ("ci_es", "ci_evasion_es"):
+        excl.append("mana costs converted to life costs")
     if "minion" not in tags and offense_profile != "minion_spirit":
         excl.extend(["minions deal", "minions have", "minion maximum life", "companion"])
     if "totem" not in tags:
@@ -421,6 +505,7 @@ def choose_ascendancy_nodes(
     max_points: int,
     keywords: list[tuple[str, float]],
     required_node_id: int | None = None,
+    exclude_phrases: tuple[str, ...] = (),
 ) -> list[int]:
     """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree.
 
@@ -490,13 +575,15 @@ def choose_ascendancy_nodes(
                     for x in new_nodes
                 ):
                     continue
-                path_val = sum(
-                    (
-                        score_node_relevance(_asc_node_meta_for(game_data, x, asc.name), keywords)
-                        + (4.0 if _asc_node_meta_for(game_data, x, asc.name).get("isNotable") or _asc_node_meta_for(game_data, x, asc.name).get("isMultipleChoiceOption") else 0.5)
-                    )
-                    for x in new_nodes
-                )
+                path_val = 0.0
+                for x in new_nodes:
+                    xmeta = _asc_node_meta_for(game_data, x, asc.name)
+                    xstats = " ".join(xmeta.get("stats", [])).lower()
+                    if exclude_phrases and any(ph in xstats for ph in exclude_phrases):
+                        path_val -= 8.0
+                    else:
+                        path_val += score_node_relevance(xmeta, keywords, exclude_phrases)
+                        path_val += 4.0 if (xmeta.get("isNotable") or xmeta.get("isMultipleChoiceOption")) else 0.5
                 eff = path_val / max(1, add_cost)
                 if eff > best_val:
                     best_val = eff
@@ -549,6 +636,8 @@ def optimize_ascendancy_nodes_live(
     is_minion = ("minion" in main_tags) or (offense_profile == "minion_spirit")
     is_spirit_minion = is_minion and main_gem is not None and main_gem.spirit_cost > 0
     is_spell = ("spell" in main_tags) and ("attack" not in main_tags)
+    is_totem = "totem" in main_tags
+    is_dot_only_asc = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")
     kw_list = list(keywords or ())
 
     def _asc_branch_bonus(
@@ -581,6 +670,10 @@ def optimize_ascendancy_nodes_live(
         )
         asc_low = asc.name.strip().lower()
         main_name_low = main_gem.name.strip().lower() if main_gem is not None else ""
+        branch_names_low = {
+            str(_asc_node_meta_for(game_data, x, asc.name).get("name", "")).lower()
+            for x in new_nodes
+        }
         kw_score = 0.0
         for nid in new_nodes:
             meta = _asc_node_meta_for(game_data, nid, asc.name)
@@ -619,12 +712,12 @@ def optimize_ascendancy_nodes_live(
             # Witchhunter: value Obsessive Rituals + Ceremonial Ablution Sorcery Ward pair for Armour/Evasion builds;
             # penalize Obsessive Rituals on pure-ES shells where Armour+Evasion ~ 0.
             if asc_low == "witchhunter":
-                if "ceremonial ablution" in nlow and defense_profile != "es_hybrid":
+                if "ceremonial ablution" in nlow and defense_profile not in ("es_hybrid", "ci_es"):
                     if cur_ev.ok and ev_t.ok and ev_t.stats.phys_max_hit > cur_ev.stats.phys_max_hit * 1.15:
                         bonus += 3.5
                     else:
                         bonus += 2.0
-                elif "obsessive rituals" in nlow and defense_profile == "es_hybrid":
+                elif "obsessive rituals" in nlow and defense_profile in ("es_hybrid", "ci_es"):
                     bonus -= 4.0
 
             # Spirit Walker: penalize dead Companion/Idol/Tame Beast notables on non-companion builds,
@@ -640,6 +733,48 @@ def optimize_ascendancy_nodes_live(
                     good in nlow
                     for good in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")
                 ):
+                    bonus += 2.0
+
+            # Oracle: strongly penalize dead totem notable Unnamed Heartwood on non-totem builds (e.g. Oil Barrage),
+            # while crediting +1 totem on actual Totem builds (Spell Totem); weight Forced Outcome, Unseen Path,
+            # Entwined Realities, and Converging Paths (Moment of Vulnerability) over Fateful Vision / standalone Lesser Harm.
+            if asc_low == "oracle":
+                if "unnamed heartwood" in nlow:
+                    bonus += 18.0 if is_totem else -24.0
+                elif "forced outcome" in nlow and not is_dot_only_asc and not is_minion:
+                    bonus += 10.0
+                elif "the unseen path" in nlow:
+                    bonus += 6.0
+                elif "entwined realities" in nlow:
+                    bonus += 5.5
+                elif "converging paths" in nlow or "moment of vulnerability" in txt:
+                    bonus += 6.0
+                elif "fateful vision" in nlow:
+                    bonus -= 6.0
+                elif "the lesser harm" in nlow and "forced outcome" not in branch_names_low:
+                    bonus -= 2.0
+                elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or not is_spell):
+                    bonus -= 8.0
+
+            # Pathfinder: strongly value Overwhelming Toxicity (2x max Poison stacks!) & Contagious Contamination on
+            # Poison builds, value Sustainable Practices on Evasion shells, and penalize dead Concoction options.
+            if asc_low == "pathfinder":
+                is_poison_pf = (
+                    offense_profile == "poison"
+                    or "poison" in main_tags
+                    or main_name_low in ("poisonburst arrow", "gas arrow", "toxic growth")
+                )
+                if "overwhelming toxicity" in nlow and is_poison_pf:
+                    bonus += 14.0
+                elif "contagious contamination" in nlow and is_poison_pf:
+                    bonus += 8.0
+                elif "concoction" in nlow and "concoction" not in main_name_low:
+                    bonus -= 12.0
+                elif "sustainable practices" in nlow and defense_profile in ("evasion_es", "ci_evasion_es", "life_evasion"):
+                    bonus += 3.5
+                elif "traveller's wisdom" in nlow:
+                    bonus += 2.5
+                elif "relentless pursuit" in nlow or "running assault" in nlow:
                     bonus += 2.0
 
             # Gemling Legionnaire: credit Implanted Gems (+2 to Level of matching-attribute skills) cleanly
@@ -676,9 +811,9 @@ def optimize_ascendancy_nodes_live(
                 elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
                     bonus += 3.0
 
-            # Lich / Abyssal Lich: value ES-core notables (Eternal Life, Soulless Form) on ES shells
+            # Lich / Abyssal Lich: value ES-core notables (Eternal Life, Soulless Form) on ES & CI shells
             if asc_low in ("lich", "abyssal lich"):
-                if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es"):
+                if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
                     bonus += 4.0
                 elif "soulless form" in nlow:
                     bonus += 2.5
@@ -810,9 +945,14 @@ def optimize_ascendancy_nodes_live(
 
         def _static_set_adj(nids: list[int]) -> float:
             adj_v = 0.0
+            set_names_low = {
+                str(_asc_node_meta_for(game_data, x, asc.name).get("name", "")).lower()
+                for x in nids
+            }
             for nid in nids:
                 meta = _asc_node_meta_for(game_data, nid, asc.name)
                 nlow = str(meta.get("name", "")).lower()
+                txt = " ".join(meta.get("stats", [])).lower()
                 if asc_low_cmp == "spirit walker" and not is_minion:
                     if "idolatry" in nlow:
                         adj_v -= 18.0
@@ -822,10 +962,45 @@ def optimize_ascendancy_nodes_live(
                         adj_v -= 8.0
                     elif any(g_k in nlow for g_k in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")):
                         adj_v += 2.0
-                elif asc_low_cmp == "witchhunter":
-                    if "ceremonial ablution" in nlow and defense_profile != "es_hybrid":
+                elif asc_low_cmp == "oracle":
+                    if "unnamed heartwood" in nlow:
+                        adj_v += 18.0 if is_totem else -24.0
+                    elif "forced outcome" in nlow and not is_dot_only_asc and not is_minion:
+                        adj_v += 10.0
+                    elif "the unseen path" in nlow:
+                        adj_v += 6.0
+                    elif "entwined realities" in nlow:
+                        adj_v += 5.5
+                    elif "converging paths" in nlow or "moment of vulnerability" in txt:
+                        adj_v += 6.0
+                    elif "fateful vision" in nlow:
+                        adj_v -= 6.0
+                    elif "the lesser harm" in nlow and "forced outcome" not in set_names_low:
+                        adj_v -= 2.0
+                    elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or not is_spell):
+                        adj_v -= 8.0
+                elif asc_low_cmp == "pathfinder":
+                    is_poison_pf = (
+                        offense_profile == "poison"
+                        or "poison" in main_tags
+                        or main_low_cmp in ("poisonburst arrow", "gas arrow", "toxic growth")
+                    )
+                    if "overwhelming toxicity" in nlow and is_poison_pf:
+                        adj_v += 14.0
+                    elif "contagious contamination" in nlow and is_poison_pf:
+                        adj_v += 8.0
+                    elif "concoction" in nlow and "concoction" not in main_low_cmp:
+                        adj_v -= 12.0
+                    elif "sustainable practices" in nlow and defense_profile in ("evasion_es", "ci_evasion_es", "life_evasion"):
+                        adj_v += 3.5
+                    elif "traveller's wisdom" in nlow:
                         adj_v += 2.5
-                    elif "obsessive rituals" in nlow and defense_profile == "es_hybrid":
+                    elif "relentless pursuit" in nlow or "running assault" in nlow:
+                        adj_v += 2.0
+                elif asc_low_cmp == "witchhunter":
+                    if "ceremonial ablution" in nlow and defense_profile not in ("es_hybrid", "ci_es"):
+                        adj_v += 2.5
+                    elif "obsessive rituals" in nlow and defense_profile in ("es_hybrid", "ci_es"):
                         adj_v -= 4.0
                 elif asc_low_cmp == "blood mage":
                     if "blood barbs" in nlow:
@@ -846,7 +1021,7 @@ def optimize_ascendancy_nodes_live(
                     elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
                         adj_v += 3.0
                 elif asc_low_cmp in ("lich", "abyssal lich"):
-                    if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es"):
+                    if "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
                         adj_v += 4.0
                     elif "soulless form" in nlow:
                         adj_v += 2.5
@@ -1574,6 +1749,7 @@ def optimize_passive_tree(
     extra_keywords: list[tuple[str, float]] | None = None,
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    has_shield: bool = False,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -1585,13 +1761,18 @@ def optimize_passive_tree(
         main_gem, weapon_type, defense_profile,
         offense_profile=offense_profile, giants_blood_shield=giants_blood_shield,
     )
-    exclude_phrases = _excluded_node_phrases(main_gem, weapon_type, offense_profile=offense_profile)
+    exclude_phrases = _excluded_node_phrases(
+        main_gem, weapon_type, offense_profile=offense_profile, defense_profile=defense_profile
+    )
     if extra_keywords:
         keywords = keywords + list(extra_keywords)
     if playstyle == "softcore":
         keywords = keywords + [("critical", 4.5), ("attack speed", 4.0), ("cast speed", 4.0), ("movement speed", 5.0), ("additional projectile", 5.0)]
     elif playstyle == "hardcore":
-        keywords = keywords + [("maximum life", 6.5), ("maximum energy shield", 6.5), ("armour", 4.5), ("block", 5.0), ("chaos resistance", 5.0), ("recharge", 4.5)]
+        if defense_profile in ("ci_es", "ci_evasion_es"):
+            keywords = keywords + [("maximum energy shield", 8.0), ("recharge", 6.0), ("deflection", 5.5), ("evasion", 5.0)]
+        else:
+            keywords = keywords + [("maximum life", 6.5), ("maximum energy shield", 6.5), ("armour", 4.5), ("block", 5.0), ("chaos resistance", 5.0), ("recharge", 4.5)]
     g = game_data.main_graph
     root = cls.start_node_id
 
@@ -1607,9 +1788,11 @@ def optimize_passive_tree(
             ),
             26282,
         )
-    asc_nodes = choose_ascendancy_nodes(game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid)
+    asc_nodes = choose_ascendancy_nodes(
+        game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid, exclude_phrases=exclude_phrases
+    )
 
-    # Mandatory Keystone seeds: Unarmed Hollow Palm Technique (64601) and Giant's Blood + Shield (32349)
+    # Mandatory Keystone seeds: Unarmed Hollow Palm (64601), Giant's Blood + Shield (32349), and CI (56349)
     protected_nodes: set[int] = set()
     eff_seed = list(seed_nodes) if seed_nodes else None
     if weapon_type.lower() == "unarmed" and 64601 in g and root in g:
@@ -1633,6 +1816,26 @@ def optimize_passive_tree(
                     eff_seed = gb_path
         except Exception:
             pass
+    if not campaign_mode and defense_profile in ("ci_es", "ci_evasion_es") and root in g:
+        ci_nid = next(
+            (
+                int(nid)
+                for nid, nd in game_data.nodes.items()
+                if str(nd.get("name", "")).strip().lower() == "chaos inoculation"
+            ),
+            56349,
+        )
+        if ci_nid in g:
+            try:
+                ci_path = [n for n in nx.shortest_path(g, root, ci_nid) if n != root]
+                if len(ci_path) <= max_passives - 15:
+                    protected_nodes.update(ci_path)
+                    if eff_seed:
+                        eff_seed = ci_path + [n for n in eff_seed if n not in protected_nodes]
+                    else:
+                        eff_seed = ci_path
+            except Exception:
+                pass
 
     init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed)
     attr_choices = auto_attribute_choices(game_data, init_main, main_gem)
@@ -1708,7 +1911,7 @@ def optimize_passive_tree(
                 ("mana regeneration rate", 6.5),
                 ("maximum mana", 4.0),
             ]
-            if defense_profile != "es_hybrid":
+            if defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es"):
                 keywords = keywords + [("mana costs converted to life costs", 6.5)]
         if st_m.req_str > st_m.str_val:
             keywords = keywords + [
@@ -1817,6 +2020,7 @@ def optimize_passive_tree(
             empty_offhand=empty_offhand,
             giants_blood_shield=giants_blood_shield,
             protected=protected_nodes,
+            has_shield=has_shield,
         )
 
     # PoB2-verified Dead Leaf Pruning & Reinvestment (eliminates 0%-DPS/0%-EHP dead leaf notables!)
@@ -1877,12 +2081,35 @@ def _eligible_keystones(
     weapon_type: str = "",
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    has_shield: bool = False,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
     st = eval_res.stats
+    wt_low = weapon_type.strip().lower()
+    non_shield_wt = wt_low in ("bow", "crossbow", "quarterstaff", "staff", "talisman", "unarmed") or (
+        "two hand" in wt_low and not giants_blood_shield
+    )
+    can_glancing_blows = (
+        not empty_offhand
+        and not non_shield_wt
+        and (has_shield or giants_blood_shield or "shield" in tags or st.block_chance >= 15.0)
+    )
+
     allowed: set[str] = set()
-    if defense_profile == "es_hybrid":
+    if defense_profile == "ci_es":
+        allowed.add("Chaos Inoculation")
+        if st.mana >= 700:
+            allowed.add("Mind Over Matter")
+        if st.life_regen >= 35:
+            allowed.add("Zealot's Oath")
+    elif defense_profile == "ci_evasion_es":
+        allowed.add("Chaos Inoculation")
+        if can_glancing_blows:
+            allowed.add("Glancing Blows")
+        if st.mana >= 800:
+            allowed.add("Mind Over Matter")
+    elif defense_profile == "es_hybrid":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
         if st.mana >= 700:
@@ -1891,13 +2118,19 @@ def _eligible_keystones(
             allowed.add("Zealot's Oath")
         allowed.add("Eldritch Battery")
     elif defense_profile == "evasion_es":
-        allowed.add("Glancing Blows")
+        if st.energy_shield >= 1800:
+            allowed.add("Chaos Inoculation")
+        if can_glancing_blows:
+            allowed.add("Glancing Blows")
         if st.mana >= 800:
             allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
-        allowed.add("Glancing Blows")
+        if can_glancing_blows:
+            allowed.add("Glancing Blows")
         allowed.add("Iron Reflexes")
     else:
+        if can_glancing_blows:
+            allowed.add("Glancing Blows")
         allowed.add("Iron Reflexes")
         allowed.add("Eternal Youth")
 
@@ -1909,7 +2142,6 @@ def _eligible_keystones(
         allowed.add("Blackflame Covenant")
     if "attack" in tags:
         allowed.add("Resonance")
-        wt_low = weapon_type.strip().lower()
         gem_wts = " ".join(main_gem.weapon_types).lower()
         if empty_offhand and (
             wt_low in _DANCE_WITH_DEATH_WEAPONS
@@ -1924,7 +2156,7 @@ def _eligible_keystones(
         mana_burn = st.mana_cost * max(0.5, st.speed)
         mana_rec = st.mana_regen + st.mana_leech_rate
         if (
-            defense_profile != "es_hybrid"
+            defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es")
             and st.life >= 1400.0
             and mana_burn > max(25.0, mana_rec * 1.35)
             and (st.life_leech_rate + st.life_regen) >= mana_burn * 0.50
@@ -1957,12 +2189,14 @@ def _explore_beneficial_keystones(
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
     protected: set[int] | None = None,
+    has_shield: bool = False,
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Test nearby compatible PoE2 Keystones directly in PoB2 and keep any that strictly raise score."""
     eligible_names = _eligible_keystones(
         main_gem, defense_profile, best_eval,
         offense_profile=offense_profile, weapon_type=weapon_type,
         empty_offhand=empty_offhand, giants_blood_shield=giants_blood_shield,
+        has_shield=has_shield,
     )
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
@@ -1971,6 +2205,8 @@ def _explore_beneficial_keystones(
     prot.add(64601)
     if giants_blood_shield:
         prot.add(32349)
+    if defense_profile in ("ci_es", "ci_evasion_es"):
+        prot.add(56349)
 
     priority_ks = (
         ("Dance with Death" in eligible_names and empty_offhand)

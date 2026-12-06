@@ -528,10 +528,12 @@ class ProducerConsumerGraph:
             def _rank_producer(g: GemInfo) -> tuple[int, int, float]:
                 nm = g.name.lower()
                 gtags = set(g.tags)
+                if main_gem.name.lower() == "shield wall" and nm == "fortifying cry":
+                    return (3, 1, -float(g.cast_time or 0.75))
                 preferred = 2 if nm in (
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
-                    "sniper's mark", "seismic cry", "infernal cry", "rolling slam", "flash grenade", "rake",
+                    "sniper's mark", "seismic cry", "infernal cry", "fortifying cry", "rolling slam", "flash grenade", "rake",
                     "ice shot", "oil grenade", "explosive shot",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
