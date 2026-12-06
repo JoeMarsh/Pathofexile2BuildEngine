@@ -4,6 +4,27 @@
 arg = arg or {}
 io.read = function() return "" end
 
+-- PoB's LuaJIT build accepts a leading "#@ SimpleGraphic" directive line (Launch.lua,
+-- HeadlessWrapper.lua); stock LuaJIT (used on Linux/macOS) rejects it. Blank out a
+-- leading '#' line ourselves so the same sources load on every platform.
+do
+	local l_loadfile = loadfile
+	function loadfile(path, ...)
+		if path == nil then return l_loadfile(path, ...) end
+		local f = io.open(path, "rb")
+		if not f then return l_loadfile(path, ...) end
+		local src = f:read("*a")
+		f:close()
+		if src:sub(1, 1) ~= "#" then return l_loadfile(path, ...) end
+		return loadstring((src:gsub("^#[^\n]*", "", 1)), "@" .. path)
+	end
+	function dofile(path)
+		local chunk, err = loadfile(path)
+		if not chunk then error(err, 2) end
+		return chunk()
+	end
+end
+
 local dkjson = require("dkjson")
 local _initialized = false
 local _BuildExportPoE2 = nil
