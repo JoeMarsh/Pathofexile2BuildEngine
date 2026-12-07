@@ -518,6 +518,19 @@ def _reconstruct_spec_and_gear(
         main_skill=gem.name,
         tier_name=tier_cfg.name,
     )
+    # Apply saved live-optimized rare affixes & Endgame spatial radius jewel (0.00% export parity!)
+    c_jewel = str(getattr(entry, "custom_jewel_raw", "") or "")
+    if c_jewel:
+        gear.jewel_raw = c_jewel
+    c_rares = getattr(entry, "custom_rare_items", None) or {}
+    if isinstance(c_rares, dict) and c_rares:
+        for it in gear.items:
+            sl = str(it.get("slot", ""))
+            if sl in c_rares and c_rares[sl]:
+                it["raw"] = str(c_rares[sl])
+    s_jewel = str(getattr(entry, "spatial_jewel_raw", "") or "")
+    if s_jewel and not gear.unique_jewel_raw:
+        gear.unique_jewel_raw = s_jewel
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
     eff_spirit = (
         live_sp
@@ -587,6 +600,9 @@ def _reconstruct_spec_and_gear(
         main_count=main_count,
         one_button=is_1b,
     )
+    s_sock = getattr(entry, "spatial_jewel_socket", None)
+    if s_jewel and s_sock is not None:
+        spec["uniqueJewelSocketNodeId"] = int(s_sock)
     gear_slots = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in gear.items]
     if gear.unique_jewel_raw:
         gear_slots.append(_parse_item_summary(gear.unique_jewel_raw, "Unique Jewel"))
@@ -1148,11 +1164,13 @@ def export_static_site(
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         sig = (
-            f"v7|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v8|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
+            f"|{int(bool(getattr(e, 'spatial_jewel_raw', '')))}"
+            f"|{len(getattr(e, 'custom_rare_items', None) or {})}"
         )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:

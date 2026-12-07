@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -173,16 +174,22 @@ def _make_combo_id(ascendancy_name: str, main_skill: str, parts: list[str]) -> s
     return f"{base[:83]}_{digest}"
 
 
+SCREENER_VERSION = "0.9.0-mobius"
+
+
 def save_discovered_combos(
     blueprints: list[ComboBlueprint],
     cache_dir: Path = CACHE_DIR,
+    tree_version: str = "",
 ) -> Path:
-    """Atomically persist discovered `ComboBlueprint`s to `cache_dir/discovered_combos.json`."""
+    """Atomically persist discovered `ComboBlueprint`s with version stamps to `cache_dir/discovered_combos.json`."""
     target_dir = Path(cache_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     path = target_dir / DISCOVERED_COMBOS_FILENAME
     payload = {
-        "version": 1,
+        "version": 2,
+        "tree_version": str(tree_version or ""),
+        "screener_version": SCREENER_VERSION,
         "generated_at": time.time(),
         "count": len(blueprints),
         "combos": [bp.to_dict() for bp in blueprints],
@@ -191,6 +198,43 @@ def save_discovered_combos(
     tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp_path.replace(path)
     return path
+
+
+def load_discovered_combos_meta(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
+    """Return version metadata from `discovered_combos.json` without failing on missing/corrupt files."""
+    path = Path(cache_dir) / DISCOVERED_COMBOS_FILENAME
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def ensure_discovered_combos(
+    game_data: GameData,
+    economy: EconomySnapshot | None = None,
+    cache_dir: Path = CACHE_DIR,
+    auto_refresh: bool = False,
+    workers: int = 12,
+    max_probes: int = 1200,
+) -> list[ComboBlueprint]:
+    """Load cached combos in 0ms when `(tree_version, screener_version)` match; optionally auto-refresh on patch/version drift."""
+    meta = load_discovered_combos_meta(cache_dir)
+    cached_tree = str(meta.get("tree_version", "") or "")
+    cached_ver = str(meta.get("screener_version", "") or "")
+    is_fresh = bool(meta.get("combos")) and cached_tree == str(game_data.tree_version) and cached_ver == SCREENER_VERSION
+    if is_fresh or not auto_refresh:
+        return load_discovered_combos(cache_dir)
+    return discover_combos(
+        game_data=game_data,
+        economy=economy,
+        budget_name="endgame",
+        workers=workers,
+        max_probes=max_probes,
+        cache_dir=cache_dir,
+    )
 
 
 def load_discovered_combos(cache_dir: Path = CACHE_DIR) -> list[ComboBlueprint]:
@@ -1619,6 +1663,20 @@ def _run_probe_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
             if p.get("giants_blood_shield")
             else "+180 to all Attributes"
         )
+        # Context-aware enabling harness lines (shared identically across f(0), f(A), f(B), f(A+B)
+        # so conditional uniques like Crown of Eyes, Blood Barbs, Plaguefinger, and Painter's Servant
+        # reveal real superadditivity without ever inflating single-piece baselines!)
+        harness_lines: list[str] = [base_attr_line]
+        harness_cfg: dict[str, Any] = {}
+        if "spell_to_attack" in tags_set:
+            harness_lines.append("160% increased Spell Damage")
+        if "bleed" in tags_set:
+            harness_lines.append("50% chance to inflict Bleeding on Hit")
+        if "poison" in tags_set:
+            harness_lines.append("50% chance to Poison on Hit")
+        if "low_life" in tags_set and family in ("unique_unique", "unique_keystone"):
+            harness_cfg["conditionLowLife"] = True
+        base_attr_line = "\n".join(harness_lines)
 
         def _make_spec(
             items: list[dict[str, str]],
@@ -1627,6 +1685,8 @@ def _run_probe_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
             extra_cfg: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             cfg = dict(HONEST_BOSS_CONFIG)
+            if harness_cfg:
+                cfg.update(harness_cfg)
             if extra_cfg:
                 cfg.update(extra_cfg)
             return {
@@ -2276,10 +2336,322 @@ def discover_combos(
                     progress_cb(done_probes, total_probes, f"Probed {done_probes}/{total_probes} ({len(all_findings)} hits)")
 
     raw_blueprints = [_finding_to_blueprint(game_data, f) for f in all_findings]
+    top_pair_blueprints = _deduplicate_and_rank_blueprints(raw_blueprints, top_k=max(1, int(top_k)))
+
+    # Stage 3 (Paper #7 — Kang et al. NeurIPS 2024 Sparse Mobius Transform in log-space):
+    # Expand top surviving 2-piece pairs (A, B) against tag-bridging 3rd pieces C and compute
+    # exact 3rd-order Mobius log-interaction a_{A,B,C} + total triple superadditivity!
+    if top_pair_blueprints and max_probes >= 200:
+        if progress_cb:
+            progress_cb(total_probes, total_probes, "Stage 3: Running Sparse Mobius 3-piece triple expansion...")
+        triple_bps = _expand_mobius_triples(
+            game_data=game_data,
+            economy=econ,
+            tier=tier,
+            pair_blueprints=top_pair_blueprints[:12],
+            workers=eff_workers,
+            min_synergy=float(min_synergy),
+        )
+        if triple_bps:
+            raw_blueprints.extend(triple_bps)
+
     top_blueprints = _deduplicate_and_rank_blueprints(raw_blueprints, top_k=max(1, int(top_k)))
-    save_discovered_combos(top_blueprints, cache_dir=cache_dir)
+    save_discovered_combos(top_blueprints, cache_dir=cache_dir, tree_version=game_data.tree_version)
 
     if progress_cb:
         progress_cb(total_probes, total_probes, f"Discovered {len(top_blueprints)} verified combos")
 
     return top_blueprints
+
+
+def _run_mobius_triple_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Worker entrypoint: evaluate 3rd-order Sparse Mobius log-interactions for (A, B, C) triples."""
+    worker = _get_discovery_worker()
+    triples: list[dict[str, Any]] = payload["triples"]
+    tier_name: str = payload["tier_name"]
+    min_synergy: float = float(payload["min_synergy"])
+    eval_cache: dict[tuple[Any, ...], tuple[float, float]] = {}
+    hits: list[dict[str, Any]] = []
+
+    def _ev(key: tuple[Any, ...], spec: dict[str, Any]) -> tuple[float, float]:
+        got = eval_cache.get(key)
+        if got is not None:
+            return got
+        res = _eval_with_honest_ailments(worker, spec, check_ailments=True)
+        val = (float(res.stats.effective_dps) if res.ok else 0.0, float(res.stats.total_ehp) if res.ok else 0.0)
+        eval_cache[key] = val
+        return val
+
+    for tr in triples:
+        cls_id = int(tr["class_id"])
+        asc_id = int(tr["ascendancy_id"])
+        start_nid = int(tr["start_node_id"])
+        base_items = tr["base_items"]
+        main_group = tr["main_group"]
+        sk_key = (tr["ascendancy_name"], tr["skill_name"], tr["weapon_type"])
+        pieces = tr["pieces_spec"]  # list of 3 dicts: {"kind": "unique"|"keystone"|"axis", ...}
+
+        def _apply_subset(mask: int) -> dict[str, Any]:
+            items = _inject_screening_mod(base_items, "+200 to all Attributes")
+            nodes = [start_nid]
+            avoid: list[str] = []
+            for bit in range(3):
+                if not (mask & (1 << bit)):
+                    continue
+                pc = pieces[bit]
+                if pc["kind"] == "unique":
+                    slot = pc["slot"]
+                    raw_u = format_unique_for_pob(pc["raw"], slot=slot, tier_name=tier_name)
+                    items = _replace_item_slot(items, slot, raw_u)
+                    avoid.append(slot)
+            for bit in range(3):
+                if not (mask & (1 << bit)):
+                    continue
+                pc = pieces[bit]
+                if pc["kind"] == "axis":
+                    synth_mod, _ = _STAT_AXIS_SYNTHETIC_MODS[pc["axis"]]
+                    items = _inject_screening_mod(items, synth_mod, avoid_slots=tuple(avoid))
+                elif pc["kind"] == "keystone":
+                    nodes.append(int(pc["node_id"]))
+            return {
+                "level": 95,
+                "classId": cls_id,
+                "ascendancyId": asc_id,
+                "nodes": nodes,
+                "items": items,
+                "skills": [main_group],
+                "mainSocketGroup": 1,
+                "config": dict(HONEST_BOSS_CONFIG),
+                "includeExports": False,
+            }
+
+        def _subset_key(mask: int) -> tuple[Any, ...]:
+            tags = tuple(pieces[b]["name"] for b in range(3) if mask & (1 << b))
+            return ("m3", sk_key, tags)
+
+        vals = {}
+        for m in (0, 1, 2, 4, 3, 5, 6, 7):
+            vals[m] = _ev(_subset_key(m), _apply_subset(m))
+
+        d0 = max(1.0, vals[0][0])
+        da, db, dc = max(1.0, vals[1][0]), max(1.0, vals[2][0]), max(1.0, vals[4][0])
+        dab, dac, dbc = max(1.0, vals[3][0]), max(1.0, vals[5][0]), max(1.0, vals[6][0])
+        dabc = max(1.0, vals[7][0])
+        if dabc <= 10.0 or dabc < max(dab, dac, dbc) * 1.15:
+            continue
+
+        # Exact 3rd-order Mobius coefficient in log-space (Paper #7: Kang et al. NeurIPS 2024):
+        # a_{ABC} = log(d_ABC) - log(d_AB) - log(d_AC) - log(d_BC) + log(d_A) + log(d_B) + log(d_C) - log(d_0)
+        mobius_3_log = (
+            math.log(dabc) - math.log(dab) - math.log(dac) - math.log(dbc)
+            + math.log(da) + math.log(db) + math.log(dc) - math.log(d0)
+        )
+        mobius_3 = math.exp(max(-4.0, min(4.0, mobius_3_log)))
+        triple_superadd = (dabc * d0 * d0) / max(1.0, da * db * dc)
+        dps_lift = dabc / d0
+        ehp_lift = max(1.0, vals[7][1]) / max(1.0, vals[0][1])
+
+        if (mobius_3 >= 1.10 or triple_superadd >= max(1.38, min_synergy * 1.18)) and dps_lift >= 1.45:
+            locked_u = [pc["name"] for pc in pieces if pc["kind"] == "unique"]
+            locked_ks = [pc["name"] for pc in pieces if pc["kind"] == "keystone"]
+            axes = [pc["axis"] for pc in pieces if pc["kind"] == "axis"]
+            pnames = [pc["label"] for pc in pieces]
+            hits.append({
+                "ascendancy_name": tr["ascendancy_name"],
+                "main_skill": tr["skill_name"],
+                "locked_uniques": locked_u,
+                "locked_keystones": locked_ks,
+                "stat_axis": axes[0] if axes else "",
+                "synergy_ratio": round(max(triple_superadd, mobius_3), 3),
+                "mobius_3": round(mobius_3, 3),
+                "dps_lift": round(dps_lift, 3),
+                "ehp_lift": round(ehp_lift, 3),
+                "baseline_dps": round(d0, 1),
+                "combo_dps": round(dabc, 1),
+                "pieces": pnames,
+                "label": " + ".join(pnames),
+                "summary": (
+                    f"3-piece Mobius synergy ({triple_superadd:.2f}x total, {mobius_3:.2f}x 3rd-order Mobius, "
+                    f"{dps_lift:.2f}x DPS lift) on {tr['ascendancy_name']} {tr['skill_name']}"
+                ),
+            })
+    return hits
+
+
+def _expand_mobius_triples(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    tier: BudgetTier,
+    pair_blueprints: list[ComboBlueprint],
+    workers: int = 8,
+    min_synergy: float = 1.18,
+    max_triples: int = 96,
+) -> list[ComboBlueprint]:
+    """Generate and screen tag-bridging 3-piece (A, B, C) triples around Stage-2 winning pairs."""
+    uniques = _index_budget_uniques(game_data, economy, tier)
+    keystones = _index_keystones(game_data)
+    ks_by_name = {k["name"].lower(): k for k in keystones}
+    u_by_name = {u["name"].lower(): u for u in uniques}
+    asc_map: dict[str, tuple[int, int, int]] = {}
+    for cls in game_data.classes.values():
+        for asc in cls.ascendancies:
+            asc_map[asc.name.lower()] = (cls.id, asc.id, cls.start_node_id)
+
+    triples: list[dict[str, Any]] = []
+    seen_sig: set[tuple[str, str, tuple[str, ...]]] = set()
+
+    _CAT_TO_SLOT: dict[str, str] = {
+        "body": "Body Armour",
+        "helmet": "Helmet",
+        "gloves": "Gloves",
+        "boots": "Boots",
+        "belt": "Belt",
+        "amulet": "Amulet",
+        "ring": "Ring 1",
+        "shield": "Weapon 2",
+        "focus": "Weapon 2",
+        "quiver": "Weapon 2",
+    }
+
+    def _slot_of(um: dict[str, Any]) -> str:
+        cat = str(um.get("category", "")).strip().lower()
+        return _CAT_TO_SLOT.get(cat, "Weapon 1")
+
+    for bp in pair_blueprints:
+        if len(triples) >= max_triples:
+            break
+        asc_ids = asc_map.get(bp.ascendancy_name.lower())
+        gem = game_data.active_gems_by_name.get(bp.main_skill) or game_data.gems_by_name.get(bp.main_skill)
+        if not asc_ids or gem is None:
+            continue
+
+        # Reconstruct pieces A and B from the 2-piece blueprint
+        base_pieces: list[dict[str, Any]] = []
+        used_slots: set[str] = set()
+        used_names: set[str] = set()
+        bp_tags: set[str] = set()
+        for un in bp.locked_uniques:
+            um = u_by_name.get(un.lower())
+            if um:
+                uslot = _slot_of(um)
+                base_pieces.append({"kind": "unique", "name": um["name"], "label": um["name"], "slot": uslot, "raw": um["raw"]})
+                used_slots.add(uslot)
+                used_names.add(um["name"].lower())
+                bp_tags |= set(um.get("tags") or ())
+        for kn in bp.locked_keystones:
+            km = ks_by_name.get(kn.lower())
+            if km:
+                base_pieces.append({"kind": "keystone", "name": km["name"], "label": km["name"], "node_id": km["id"]})
+                used_names.add(km["name"].lower())
+                bp_tags |= set(km.get("tags") or ())
+        if bp.stat_axis and bp.stat_axis in _STAT_AXIS_SYNTHETIC_MODS:
+            _, axis_lbl = _STAT_AXIS_SYNTHETIC_MODS[bp.stat_axis]
+            base_pieces.append({"kind": "axis", "name": bp.stat_axis, "label": axis_lbl, "axis": bp.stat_axis})
+            bp_tags.add(bp.stat_axis)
+            bp_tags.add("attr_stack")
+
+        if len(base_pieces) != 2:
+            continue
+
+        # Find up to 6 complementary tag-bridging 3rd pieces C (different slot unique or keystone)
+        cands_c: list[tuple[int, dict[str, Any]]] = []
+        for um in uniques:
+            uslot = _slot_of(um)
+            if um["name"].lower() in used_names or uslot in used_slots:
+                continue
+            utags = set(um.get("tags") or ())
+            overlap = len(utags & bp_tags)
+            if overlap <= 0:
+                continue
+            cands_c.append((overlap, {"kind": "unique", "name": um["name"], "label": um["name"], "slot": uslot, "raw": um["raw"]}))
+        for km in keystones:
+            if km["name"].lower() in used_names:
+                continue
+            ktags = set(km.get("tags") or ())
+            overlap = len(ktags & bp_tags)
+            if overlap <= 0:
+                continue
+            cands_c.append((overlap, {"kind": "keystone", "name": km["name"], "label": km["name"], "node_id": km["id"]}))
+
+        cands_c.sort(key=lambda x: x[0], reverse=True)
+        if not cands_c:
+            continue
+
+        # Build screening skeleton once for this pair
+        gear = synthesize_gear_plan(
+            game_data=game_data, main_gem=gem, tier_name=tier.rare_tier, char_level=95,
+            ascendancy_name=bp.ascendancy_name, empty_offhand=bp.empty_offhand,
+            giants_blood_shield=bp.giants_blood_shield,
+        )
+        compat_sups = game_data.get_compatible_supports(gem, max_level=95, limit=5, allow_lineage=False)
+        main_group = {
+            "label": "Main Skill",
+            "enabled": True,
+            "includeInFullDPS": True,
+            "gems": [
+                {"id": gem.id, "name": gem.name, "level": tier.gem_level, "quality": tier.gem_quality, "count": 8 if "minion" in gem.tags else 1},
+                *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in compat_sups[:4]],
+            ],
+        }
+
+        for _ov, pc_c in cands_c[:6]:
+            sig = (bp.ascendancy_name, bp.main_skill, tuple(sorted(p["name"] for p in [*base_pieces, pc_c])))
+            if sig in seen_sig:
+                continue
+            seen_sig.add(sig)
+            triples.append({
+                "class_id": asc_ids[0],
+                "ascendancy_id": asc_ids[1],
+                "start_node_id": asc_ids[2],
+                "ascendancy_name": bp.ascendancy_name,
+                "skill_name": bp.main_skill,
+                "weapon_type": gear.weapon_type,
+                "base_items": list(gear.items),
+                "main_group": main_group,
+                "pieces_spec": [*base_pieces, pc_c],
+            })
+            if len(triples) >= max_triples:
+                break
+
+    if not triples:
+        return []
+
+    chunk_sz = max(4, (len(triples) + max(1, workers) - 1) // max(1, workers))
+    payloads = [
+        {"triples": triples[i : i + chunk_sz], "tier_name": tier.rare_tier, "min_synergy": min_synergy}
+        for i in range(0, len(triples), chunk_sz)
+    ]
+    raw_hits: list[dict[str, Any]] = []
+    if workers <= 1 or len(payloads) <= 1:
+        for pl in payloads:
+            raw_hits.extend(_run_mobius_triple_chunk(pl))
+    else:
+        with ProcessPoolExecutor(max_workers=min(workers, len(payloads))) as pool:
+            for fut in as_completed([pool.submit(_run_mobius_triple_chunk, pl) for pl in payloads]):
+                try:
+                    raw_hits.extend(fut.result())
+                except Exception:
+                    pass
+
+    out_bps: list[ComboBlueprint] = []
+    for h in raw_hits:
+        cid = _make_combo_id(h["ascendancy_name"], h["main_skill"], h["pieces"])
+        out_bps.append(
+            ComboBlueprint(
+                id=cid,
+                label=h["label"],
+                ascendancy_name=h["ascendancy_name"],
+                main_skill=h["main_skill"],
+                locked_uniques=h["locked_uniques"],
+                locked_keystones=h["locked_keystones"],
+                stat_axis=h["stat_axis"],
+                synergy_ratio=h["synergy_ratio"],
+                dps_lift=h["dps_lift"],
+                ehp_lift=h["ehp_lift"],
+                baseline_dps=h["baseline_dps"],
+                combo_dps=h["combo_dps"],
+                summary=h["summary"],
+                pieces=h["pieces"],
+            )
+        )
+    return out_bps

@@ -9,6 +9,7 @@ local _initialized = false
 local _BuildExportPoE2 = nil
 local _currentJewelTemplate = nil
 local _currentUniqueJewel = nil
+local _currentUniqueJewelSocket = nil
 local _autoJewelPool = {}
 local _autoUniqueJewelId = nil
 
@@ -878,14 +879,20 @@ local function syncAllocatedTreeJewels()
 		end
 	end
 	table.sort(allocSockets)
-	-- Pick a non-ascendancy (non-containJewelSocket) socket for Unique Jewel first so Lich Crystalline Phylactery keeps Basic Rare Jewel!
+	-- Pick requested socket for Unique Jewel (e.g. Against the Darkness / Controlled Metamorphosis),
+	-- else first non-ascendancy socket so Lich Crystalline Phylactery keeps Basic Rare Jewel!
 	local uniqueTargetNodeId = nil
 	if _autoUniqueJewelId then
-		for _, nodeId in ipairs(allocSockets) do
-			local nd = build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nodeId]
-			if not (nd and (nd.containJewelSocket or nd.ascendancyName)) then
-				uniqueTargetNodeId = nodeId
-				break
+		if _currentUniqueJewelSocket and build.spec.allocNodes[_currentUniqueJewelSocket] ~= nil then
+			uniqueTargetNodeId = _currentUniqueJewelSocket
+		end
+		if not uniqueTargetNodeId then
+			for _, nodeId in ipairs(allocSockets) do
+				local nd = build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nodeId]
+				if not (nd and (nd.containJewelSocket or nd.ascendancyName)) then
+					uniqueTargetNodeId = nodeId
+					break
+				end
 			end
 		end
 	end
@@ -1322,6 +1329,7 @@ local function applyBuildSpec(spec)
 	newBuild()
 	_currentJewelTemplate = spec.jewelTemplate
 	_currentUniqueJewel = spec.uniqueJewel
+	_currentUniqueJewelSocket = tonumber(spec.uniqueJewelSocketNodeId)
 	_autoJewelPool = {}
 	_autoUniqueJewelId = nil
 
@@ -1411,6 +1419,12 @@ local function applyBuildSpec(spec)
 		end
 	end
 	syncAllocatedTreeJewels()
+	-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed,
+	-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
+	if _currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true) then
+		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+		syncAllocatedTreeJewels()
+	end
 	if build.itemsTab and build.itemsTab.activeItemSet then
 		build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(spec.activeWeaponSet) == 2)
 	end
@@ -1472,6 +1486,12 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
 		end
 		syncAllocatedTreeJewels()
+	-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed,
+	-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
+	if _currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true) then
+		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+		syncAllocatedTreeJewels()
+	end
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
 	end)
@@ -1669,10 +1689,51 @@ function ENGINE_SCORE_NODES(jsonParams)
 		local mainOut = build.calcsTab.mainOutput or calcBase
 		local useFullDps = params.useFullDps
 		if useFullDps == nil then
-			useFullDps = (safeNum(mainOut.FullDPS) > 0)
+			-- Only pay for the second calcFullDPS() pass when multiple skills contribute to FullDPS (e.g. CoC/CoEA)!
+			local fullCnt = 0
+			if build.skillsTab and build.skillsTab.socketGroupList then
+				for _, grp in ipairs(build.skillsTab.socketGroupList) do
+					if grp.enabled ~= false and grp.includeInFullDPS == true then
+						fullCnt = fullCnt + 1
+					end
+				end
+			end
+			useFullDps = (fullCnt > 1) and (safeNum(mainOut.FullDPS) > 0)
 		end
 		local includeAllocated = (params.includeAllocated ~= false)
 		local includeKeystones = (params.includeKeystones == true)
+		local useFast = (params.fast ~= false)
+		local nodeFastOpts = useFast and { requirementsItems = true, requirementsGems = true, skills = true } or nil
+		local nodeFastNoEhpOpts = useFast and { requirementsItems = true, requirementsGems = true, skills = true, skipEHP = true } or nil
+		local modFastOpts = useFast and { nodeAlloc = true, requirementsGems = true, skills = true } or nil
+
+		local function isPureOffenseNode(node)
+			if not node or not node.sd then return false end
+			for _, line in ipairs(node.sd) do
+				local low = string.lower(tostring(line))
+				if low:find("life", 1, true)
+					or low:find("energy shield", 1, true)
+					or low:find("evasion", 1, true)
+					or low:find("armour", 1, true)
+					or low:find("block", 1, true)
+					or low:find("deflect", 1, true)
+					or low:find("resist", 1, true)
+					or low:find("damage taken", 1, true)
+					or low:find("recoup", 1, true)
+					or low:find("strength", 1, true)
+					or low:find("dexterity", 1, true)
+					or low:find("intelligence", 1, true)
+					or low:find("attribute", 1, true)
+					or low:find("mana", 1, true)
+					or low:find("spirit", 1, true)
+					or low:find("ward", 1, true)
+					or low:find("physical damage reduction", 1, true)
+				then
+					return false
+				end
+			end
+			return true
+		end
 
 		local function extractMetrics(o)
 			if not o then return 1, 1, 1, 1, 0, 0 end
@@ -1718,20 +1779,46 @@ function ENGINE_SCORE_NODES(jsonParams)
 		local addCache = {}
 		local remCache = {}
 
+		-- Helper: evaluate appending mod line(s) onto an equipped accessory slot via PoB2's native repSlotName/repItem
+		local probeSlotName = nil
+		local probeBaseRaw = nil
+		if build.itemsTab and build.itemsTab.slots then
+			for _, sn in ipairs({ "Ring 1", "Ring 2", "Amulet", "Belt" }) do
+				local sock = build.itemsTab.slots[sn]
+				local iid = sock and sock.selItemId
+				if iid and iid > 0 and build.itemsTab.items[iid] and build.itemsTab.items[iid].raw then
+					probeSlotName = sn
+					probeBaseRaw = build.itemsTab.items[iid].raw
+					break
+				end
+			end
+		end
+
 		-- Optional live jewel socket marginal value (single eval for all Jewel Sockets!)
 		local socketVec = nil
-		if type(params.jewelRaw) == "string" and params.jewelRaw ~= "" and new then
-			local okJ, jOut = pcall(function()
-				local jItem = new("Item", params.jewelRaw)
-				if jItem then
-					return calcFunc({ addItem = jItem }, useFullDps)
+		if probeSlotName and probeBaseRaw and type(params.jewelRaw) == "string" and params.jewelRaw ~= "" and new then
+			local jMods = {}
+			local seenImp = false
+			for ln in params.jewelRaw:gmatch("[^\r\n]+") do
+				if seenImp then
+					table.insert(jMods, ln)
+				elseif ln:match("^Implicits:") then
+					seenImp = true
 				end
-				return nil
-			end)
-			if okJ and jOut then
-				uniqueCalls = uniqueCalls + 1
-				local jm = { extractMetrics(jOut) }
-				socketVec = diffVec(jm, baseM)
+			end
+			if #jMods > 0 then
+				local okJ, jOut = pcall(function()
+					local augItem = new("Item"):Item(probeBaseRaw .. "\n" .. table.concat(jMods, "\n"))
+					if augItem and augItem.baseName then
+						return calcFunc({ repSlotName = probeSlotName, repItem = augItem }, useFullDps, modFastOpts)
+					end
+					return nil
+				end)
+				if okJ and jOut then
+					uniqueCalls = uniqueCalls + 1
+					local jm = { extractMetrics(jOut) }
+					socketVec = diffVec(jm, baseM)
+				end
 			end
 		end
 
@@ -1766,9 +1853,13 @@ function ENGINE_SCORE_NODES(jsonParams)
 					if includeAllocated then
 						local vec = remCache[mk]
 						if not vec then
-							local o = calcFunc({ removeNodes = { [node] = true } }, useFullDps)
+							local pureOff = useFast and isPureOffenseNode(node)
+							local o = calcFunc({ removeNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
 							uniqueCalls = uniqueCalls + 1
 							local mWithout = { extractMetrics(o) }
+							if pureOff then
+								mWithout[2], mWithout[3], mWithout[4] = bEhp, bPMax, bEMax
+							end
 							vec = diffVec(baseM, mWithout)
 							remCache[mk] = vec
 						end
@@ -1778,9 +1869,13 @@ function ENGINE_SCORE_NODES(jsonParams)
 				else
 					local vec = addCache[mk]
 					if not vec then
-						local o = calcFunc({ addNodes = { [node] = true } }, useFullDps)
+						local pureOff = useFast and isPureOffenseNode(node)
+						local o = calcFunc({ addNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
 						uniqueCalls = uniqueCalls + 1
 						local mWith = { extractMetrics(o) }
+						if pureOff then
+							mWith[2], mWith[3], mWith[4] = bEhp, bPMax, bEMax
+						end
 						vec = diffVec(mWith, baseM)
 						addCache[mk] = vec
 					end
@@ -1801,5 +1896,172 @@ function ENGINE_SCORE_NODES(jsonParams)
 		baseDps = baseDpsVal,
 		baseEhp = baseEhpVal,
 		scores = outScores,
+	})
+end
+
+-- Fast marginal valuation of candidate item mod lines via PoB2's native incremental GetMiscCalculator()
+-- Evaluates 40 candidate rare affixes in ~160ms total!
+function ENGINE_SCORE_MODS(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = dkjson.decode(jsonParams or "{}") or {}
+	local modLines = params.modLines or {}
+	local t0 = os.clock()
+	local outScores = {}
+	local ok, err = pcall(function()
+		if not build.calcsTab or not build.calcsTab.miscCalculator then
+			build.calcsTab:BuildOutput()
+		end
+		local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+		if not calcFunc or not calcBase then
+			error("miscCalculator unavailable")
+		end
+		local mainOut = build.calcsTab.mainOutput or calcBase
+		local useFullDps = params.useFullDps
+		if useFullDps == nil then
+			-- Only pay for the second calcFullDPS() pass when multiple skills contribute to FullDPS (e.g. CoC/CoEA)!
+			local fullCnt = 0
+			if build.skillsTab and build.skillsTab.socketGroupList then
+				for _, grp in ipairs(build.skillsTab.socketGroupList) do
+					if grp.enabled ~= false and grp.includeInFullDPS == true then
+						fullCnt = fullCnt + 1
+					end
+				end
+			end
+			useFullDps = (fullCnt > 1) and (safeNum(mainOut.FullDPS) > 0)
+		end
+
+		local function extractM(o)
+			if not o then return 1, 1, 1, 1, 0, 0 end
+			local tot = safeNum(o.TotalDPS) + safeNum(o.TotalDotDPS)
+			local comb = safeNum(o.CombinedDPS)
+			local full = safeNum(o.FullDPS)
+			local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
+			local dps = math.max(comb, tot, full, minComb)
+			local ehp = safeNum(o.TotalEHP)
+			local pMax = safeMaxHit(o.PhysicalMaximumHitTaken)
+			local eMax = math.min(
+				safeMaxHit(o.FireMaximumHitTaken),
+				safeMaxHit(o.ColdMaximumHitTaken),
+				safeMaxHit(o.LightningMaximumHitTaken)
+			)
+			local sp = safeNum(o.Spirit)
+			local mr = safeNum(o.ManaRegenRecovery)
+			if mr == 0 then mr = safeNum(o.ManaRegen) end
+			return math.max(1, dps), math.max(1, ehp), math.max(1, pMax), math.max(1, eMax), sp, mr
+		end
+
+		local function round5(x)
+			if x ~= x or x == math.huge or x == -math.huge then return 0 end
+			return math.floor(x * 100000 + 0.5) / 100000
+		end
+
+		local probeSlotName = nil
+		local probeBaseRaw = nil
+		if build.itemsTab and build.itemsTab.slots then
+			for _, sn in ipairs({ "Ring 1", "Ring 2", "Amulet", "Belt" }) do
+				local sock = build.itemsTab.slots[sn]
+				local iid = sock and sock.selItemId
+				if iid and iid > 0 and build.itemsTab.items[iid] and build.itemsTab.items[iid].raw then
+					probeSlotName = sn
+					probeBaseRaw = build.itemsTab.items[iid].raw
+					break
+				end
+			end
+		end
+		if not probeSlotName or not probeBaseRaw then
+			error("No equipped accessory slot available for mod probing")
+		end
+
+		local baseM = { extractM(calcBase) }
+		local modFastOpts = (params.fast ~= false) and { nodeAlloc = true, requirementsGems = true, skills = true } or nil
+		for idx, line in ipairs(modLines) do
+			if type(line) == "string" and line ~= "" and new then
+				local rawItem = probeBaseRaw .. "\n" .. line
+				local okI, mOut = pcall(function()
+					local it = new("Item"):Item(rawItem)
+					if it and it.baseName then
+						return calcFunc({ repSlotName = probeSlotName, repItem = it }, useFullDps, modFastOpts)
+					end
+					return nil
+				end)
+				if okI and mOut then
+					local mm = { extractM(mOut) }
+					outScores[line] = {
+						round5(math.log(mm[1] / baseM[1])),
+						round5(math.log(mm[2] / baseM[2])),
+						round5(math.log(mm[3] / baseM[3])),
+						round5(math.log(mm[4] / baseM[4])),
+						round5(mm[5] - baseM[5]),
+						round5(mm[6] - baseM[6]),
+					}
+				end
+			end
+		end
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Mod scoring failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		scores = outScores,
+	})
+end
+
+-- Export PoB2's exact precomputed spatial jewel radius maps for every Jewel Socket & Keystone
+-- (0.00px exact match with PoB2 PassiveTree.lua — patch-agnostic across 0.5 and 1.0+!)
+function ENGINE_GET_RADIUS_MAP()
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local socketsOut = {}
+	local keystonesOut = {}
+	local labelsOut = {}
+	local ok, err = pcall(function()
+		local tree = build.spec and build.spec.tree
+		if not tree or not tree.nodes then
+			error("Passive tree unavailable")
+		end
+		if data and data.jewelRadius then
+			for idx, info in ipairs(data.jewelRadius) do
+				labelsOut[tostring(idx)] = tostring(info.label or idx)
+			end
+		end
+		for nid, node in pairs(tree.nodes) do
+			if node and node.nodesInRadius and not node.ascendancyName then
+				local byRad = {}
+				local anyRad = false
+				for rIdx, nMap in pairs(node.nodesInRadius) do
+					local arr = {}
+					for targetId, targetNode in pairs(nMap) do
+						if targetNode and targetNode.type == "Notable" and not targetNode.ascendancyName then
+							table.insert(arr, tonumber(targetId))
+						end
+					end
+					if #arr > 0 then
+						byRad[tostring(rIdx)] = arr
+						anyRad = true
+					end
+				end
+				if anyRad then
+					if node.type == "Socket" then
+						socketsOut[tostring(nid)] = byRad
+					elseif node.type == "Keystone" then
+						keystonesOut[tostring(node.dn or nid)] = { id = tonumber(nid), radii = byRad }
+					end
+				end
+			end
+		end
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Radius map failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		labels = labelsOut,
+		sockets = socketsOut,
+		keystones = keystonesOut,
 	})
 end

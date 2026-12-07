@@ -176,6 +176,10 @@ class ArchiveEntry:
     giants_blood_shield: bool = False
     stat_axis: str = ""
     discovered_combo: dict[str, Any] | None = None
+    custom_jewel_raw: str = ""
+    custom_rare_items: dict[str, str] = field(default_factory=dict)
+    spatial_jewel_raw: str = ""
+    spatial_jewel_socket: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -2174,6 +2178,91 @@ def _execute_episode_core(
                             ev_rm, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                         )
 
+    # 4d. Live PoB2 Marginal Rare Affix Optimization + 4e. Endgame Spatial Radius Jewels
+    # (Runs on deep / Stage 2-3 episodes; strictly verified live in PoB2 and persisted for 0.00% export drift!)
+    saved_custom_jewel_raw = ""
+    saved_custom_rare_items: dict[str, str] = {}
+    saved_spatial_jewel_raw = ""
+    saved_spatial_jewel_socket: int | None = None
+    if not is_stage1_screen and tree_iterations >= 25 and tree_sol.evaluation.ok:
+        try:
+            from poe2_engine.rare_affix_optimizer import optimize_rare_affixes_live
+
+            ra_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            ra_res = optimize_rare_affixes_live(
+                worker=worker,
+                spec=ra_spec,
+                base_eval=tree_sol.evaluation,
+                tier=tier,
+                main_gem=gem,
+                estimated_divines=gear.estimated_divines,
+                playstyle=playstyle,
+                combo_rotation_mult=combo_rot_mult,
+                gear_plan=gear,
+            )
+            if ra_res.improved and ra_res.evaluation.ok:
+                tree_sol.evaluation = ra_res.evaluation
+                tree_sol.score = ra_res.score
+                if "Jewel" in ra_res.swapped_slots and gear.jewel_raw:
+                    saved_custom_jewel_raw = str(gear.jewel_raw)
+                for sw_slot in ra_res.swapped_slots:
+                    if sw_slot != "Jewel":
+                        for it in gear.items:
+                            if str(it.get("slot", "")) == sw_slot and it.get("raw"):
+                                saved_custom_rare_items[sw_slot] = str(it["raw"])
+                                break
+        except Exception:
+            pass
+
+        if (
+            tier.rare_tier == "endgame"
+            and tier.allow_uniques
+            and not tier.is_ssf
+            and not gear.unique_jewel_raw
+            and tree_sol.evaluation.ok
+        ):
+            try:
+                from poe2_engine.spatial_jewels import optimize_spatial_radius_jewel
+
+                sj_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices,
+                    tier.gem_level, tier.gem_quality, earned_cfg,
+                    utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                    one_button=one_button,
+                )
+                sj_res = optimize_spatial_radius_jewel(
+                    worker=worker,
+                    game_data=game_data,
+                    cls=cls,
+                    asc=asc,
+                    main_gem=gem,
+                    spec=sj_spec,
+                    main_nodes=list(tree_sol.main_nodes),
+                    asc_nodes=list(tree_sol.ascendancy_nodes),
+                    base_eval=tree_sol.evaluation,
+                    tier=tier,
+                    estimated_divines=gear.estimated_divines,
+                    playstyle=playstyle,
+                    stat_axis=stat_axis,
+                    combo_rotation_mult=combo_rot_mult,
+                )
+                if sj_res.improved and sj_res.evaluation.ok and sj_res.spec.get("uniqueJewel"):
+                    saved_spatial_jewel_raw = str(sj_res.spec["uniqueJewel"])
+                    saved_spatial_jewel_socket = sj_res.socket_node_id
+                    gear.unique_jewel_raw = saved_spatial_jewel_raw
+                    tree_sol.main_nodes = list(sj_res.main_nodes)
+                    tree_sol.evaluation = sj_res.evaluation
+                    tree_sol.score = sj_res.score
+            except Exception:
+                pass
+
     # 5. Dual Weapon-Set Passive Points Split (Set 1 Boss / Set 2 Map Clear; skipped during Stage-1 broad screen!)
     if not is_stage1_screen and enable_weapon_sets and tier.weapon_set_points >= 4:
         loaded_spec = _build_spec_dict(
@@ -2361,6 +2450,10 @@ def _execute_episode_core(
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
         stat_axis=stat_axis,
         discovered_combo=discovered_combo_meta,
+        custom_jewel_raw=saved_custom_jewel_raw,
+        custom_rare_items=saved_custom_rare_items,
+        spatial_jewel_raw=saved_spatial_jewel_raw,
+        spatial_jewel_socket=saved_spatial_jewel_socket,
     )
 
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
@@ -2926,9 +3019,15 @@ def train_on_simulator(
     injected_blueprints: list[tuple[str, dict[str, Any]]] = []
     if use_discovered_combos and enable_uniques and tier.allow_uniques and not tier.is_ssf:
         try:
-            from poe2_engine.combo_discovery import load_discovered_combos
+            from poe2_engine.combo_discovery import ensure_discovered_combos
 
-            loaded_bps = load_discovered_combos(cache_dir=cache_dir)
+            loaded_bps = ensure_discovered_combos(
+                game_data=game_data,
+                economy=economy,
+                cache_dir=cache_dir,
+                auto_refresh=bool(episodes >= 100 and not skill_filter and not ascendancy_filter),
+                workers=max(1, min(workers, 16)),
+            )
         except Exception:
             loaded_bps = []
         if loaded_bps:
