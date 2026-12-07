@@ -1764,6 +1764,7 @@ def _execute_episode_core(
         has_shield=has_shield_w2,
         stat_axis=stat_axis,
         locked_keystones=bp_locked_keystones or None,
+        jewel_raw=gear.jewel_raw,
     )
 
     # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!

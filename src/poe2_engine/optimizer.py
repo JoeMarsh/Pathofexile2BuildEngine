@@ -736,7 +736,12 @@ def _pick_utility_skill_groups(
         if rs_gems:
             groups.append({"label": "Trigger (Resonating Shield)", "enabled": True, "includeInFullDPS": False, "gems": rs_gems})
             added_gem_names.add("resonating shield")
-    if is_qstaff_skill and "charged staff" not in added_gem_names:
+    main_desc_low = (main_gem.description or "").lower()
+    main_consumes_power_charges = (
+        ("consume" in main_desc_low and "power charge" in main_desc_low)
+        or mlow in ("falling thunder", "flicker strike")
+    )
+    if is_qstaff_skill and not main_consumes_power_charges and "charged staff" not in added_gem_names:
         cs_gems = _attach_supports("Charged Staff", ("Elemental Armament II", "Lightning Attunement", "Prolonged Duration II"), max_sups=3)
         if cs_gems:
             groups.append({"label": "Buff (Charged Staff)", "enabled": True, "includeInFullDPS": False, "gems": cs_gems})
@@ -3801,6 +3806,7 @@ def run_endgame_optimization(
                 tier, gear.estimated_divines, max_passives=max_passives,
                 ascendancy_points=tier.ascendancy_points, iterations=tree_iterations,
                 rng_seed=100 + i,
+                jewel_raw=gear.jewel_raw,
             )
 
             # 3. Verify Spirit budget; trim lowest-priority spirit gem until unreserved >= 0 (supports 0-Spirit Acolyte!)

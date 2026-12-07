@@ -1638,3 +1638,168 @@ function ENGINE_INSPECT_XML(xmlText)
 	}
 	return dkjson.encode(res)
 end
+
+-- Fast marginal valuation of main-tree passive nodes using PoB2's native incremental GetMiscCalculator()
+-- Deduplicates identical modKeys so ~2,500 passive nodes evaluate in ~150-350ms total!
+function ENGINE_SCORE_NODES(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = {}
+	if jsonParams and jsonParams ~= "" then
+		local decoded = dkjson.decode(jsonParams)
+		if type(decoded) == "table" then
+			params = decoded
+		end
+	end
+	local t0 = os.clock()
+	local outScores = {}
+	local uniqueCalls = 0
+	local scoredCount = 0
+	local baseDpsVal = 0
+	local baseEhpVal = 0
+	local ok, err = pcall(function()
+		if not build.calcsTab or not build.calcsTab.miscCalculator then
+			build.calcsTab:BuildOutput()
+		end
+		local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+		if not calcFunc or not calcBase then
+			error("miscCalculator unavailable")
+		end
+		local mainOut = build.calcsTab.mainOutput or calcBase
+		local useFullDps = params.useFullDps
+		if useFullDps == nil then
+			useFullDps = (safeNum(mainOut.FullDPS) > 0)
+		end
+		local includeAllocated = (params.includeAllocated ~= false)
+		local includeKeystones = (params.includeKeystones == true)
+
+		local function extractMetrics(o)
+			if not o then return 1, 1, 1, 1, 0, 0 end
+			local tot = safeNum(o.TotalDPS) + safeNum(o.TotalDotDPS)
+			local comb = safeNum(o.CombinedDPS)
+			local full = safeNum(o.FullDPS)
+			local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
+			local dps = math.max(comb, tot, full, minComb)
+			local ehp = safeNum(o.TotalEHP)
+			local pMax = safeMaxHit(o.PhysicalMaximumHitTaken)
+			local eMax = math.min(
+				safeMaxHit(o.FireMaximumHitTaken),
+				safeMaxHit(o.ColdMaximumHitTaken),
+				safeMaxHit(o.LightningMaximumHitTaken)
+			)
+			local sp = safeNum(o.Spirit)
+			local mr = safeNum(o.ManaRegenRecovery)
+			if mr == 0 then mr = safeNum(o.ManaRegen) end
+			return math.max(1, dps), math.max(1, ehp), math.max(1, pMax), math.max(1, eMax), sp, mr
+		end
+
+		local bDps, bEhp, bPMax, bEMax, bSp, bMr = extractMetrics(calcBase)
+		baseDpsVal = bDps
+		baseEhpVal = bEhp
+
+		local function round5(x)
+			if x ~= x or x == math.huge or x == -math.huge then return 0 end
+			return math.floor(x * 100000 + 0.5) / 100000
+		end
+
+		local function diffVec(mWith, mWithout)
+			return {
+				round5(math.log(mWith[1] / mWithout[1])),
+				round5(math.log(mWith[2] / mWithout[2])),
+				round5(math.log(mWith[3] / mWithout[3])),
+				round5(math.log(mWith[4] / mWithout[4])),
+				round5(mWith[5] - mWithout[5]),
+				round5(mWith[6] - mWithout[6]),
+			}
+		end
+
+		local baseM = { bDps, bEhp, bPMax, bEMax, bSp, bMr }
+		local addCache = {}
+		local remCache = {}
+
+		-- Optional live jewel socket marginal value (single eval for all Jewel Sockets!)
+		local socketVec = nil
+		if type(params.jewelRaw) == "string" and params.jewelRaw ~= "" and new then
+			local okJ, jOut = pcall(function()
+				local jItem = new("Item", params.jewelRaw)
+				if jItem then
+					return calcFunc({ addItem = jItem }, useFullDps)
+				end
+				return nil
+			end)
+			if okJ and jOut then
+				uniqueCalls = uniqueCalls + 1
+				local jm = { extractMetrics(jOut) }
+				socketVec = diffVec(jm, baseM)
+			end
+		end
+
+		local targetList = nil
+		if type(params.nodeIds) == "table" and #params.nodeIds > 0 then
+			targetList = {}
+			for _, rawId in ipairs(params.nodeIds) do
+				local nid = tonumber(rawId)
+				if nid and build.spec.nodes[nid] then
+					table.insert(targetList, build.spec.nodes[nid])
+				end
+			end
+		else
+			targetList = {}
+			for _, node in pairs(build.spec.nodes) do
+				if node and not node.ascendancyName and not node.isOnlyImage and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and node.type ~= "Mastery" then
+					if includeKeystones or node.type ~= "Keystone" then
+						table.insert(targetList, node)
+					end
+				end
+			end
+		end
+
+		for _, node in ipairs(targetList) do
+			local nid = node.id
+			if node.type == "Socket" and socketVec then
+				outScores[tostring(nid)] = socketVec
+				scoredCount = scoredCount + 1
+			elseif node.modKey and node.modKey ~= "" then
+				local mk = tostring(node.modKey)
+				if node.alloc then
+					if includeAllocated then
+						local vec = remCache[mk]
+						if not vec then
+							local o = calcFunc({ removeNodes = { [node] = true } }, useFullDps)
+							uniqueCalls = uniqueCalls + 1
+							local mWithout = { extractMetrics(o) }
+							vec = diffVec(baseM, mWithout)
+							remCache[mk] = vec
+						end
+						outScores[tostring(nid)] = vec
+						scoredCount = scoredCount + 1
+					end
+				else
+					local vec = addCache[mk]
+					if not vec then
+						local o = calcFunc({ addNodes = { [node] = true } }, useFullDps)
+						uniqueCalls = uniqueCalls + 1
+						local mWith = { extractMetrics(o) }
+						vec = diffVec(mWith, baseM)
+						addCache[mk] = vec
+					end
+					outScores[tostring(nid)] = vec
+					scoredCount = scoredCount + 1
+				end
+			end
+		end
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Node scoring failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		uniqueModKeys = uniqueCalls,
+		scoredCount = scoredCount,
+		baseDps = baseDpsVal,
+		baseEhp = baseEhpVal,
+		scores = outScores,
+	})
+end

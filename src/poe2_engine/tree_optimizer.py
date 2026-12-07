@@ -1006,6 +1006,18 @@ def optimize_ascendancy_nodes_live(
                 elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
                     bonus -= 6.0
 
+            # Data-driven Power Charge consumer de-confliction (e.g. Lich / Abyssal Lich "Price of Power"):
+            # never stack a per-cast Power Charge consumer onto a main skill that already consumes Power Charges!
+            stats_txt_low = " ".join(str(s) for s in (meta.get("stats") or ())).lower()
+            if "consume a power charge" in stats_txt_low or "consumes a power charge" in stats_txt_low or "price of power" in nlow:
+                main_desc_low = (main_gem.description or "").lower()
+                if (
+                    is_minion
+                    or ("consume" in main_desc_low and "power charge" in main_desc_low)
+                    or main_name_low in ("falling thunder", "flicker strike")
+                ):
+                    bonus -= 22.0
+
             # Warbringer: strongly value Warcaller's Bellow (Ignore Warcry Cooldowns!) + Turtle Charm + Renly's Training
             # for Fortifying Cry / Shield Wall / Giant's Blood Shield AWT, and Answered Call for Totems.
             if asc_low == "warbringer":
@@ -1277,6 +1289,16 @@ def optimize_ascendancy_nodes_live(
                         adj_v += 2.5
                     elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
                         adj_v -= 6.0
+                # Data-driven Power Charge consumer de-confliction (Lich & Abyssal Lich "Price of Power", etc.)
+                stats_txt_cmp = " ".join(str(s) for s in (meta.get("stats") or ())).lower()
+                if "consume a power charge" in stats_txt_cmp or "consumes a power charge" in stats_txt_cmp or "price of power" in nlow:
+                    main_desc_cmp = (main_gem.description or "").lower()
+                    if (
+                        is_minion
+                        or ("consume" in main_desc_cmp and "power charge" in main_desc_cmp)
+                        or main_low_cmp in ("falling thunder", "flicker strike")
+                    ):
+                        adj_v -= 22.0
                 elif asc_low_cmp == "warbringer":
                     is_warcry_wb = "warcry" in main_tags or main_low_cmp in ("fortifying cry", "seismic cry")
                     is_shield_wb = (
@@ -2091,6 +2113,8 @@ def optimize_passive_tree(
     has_shield: bool = False,
     stat_axis: str = "",
     locked_keystones: list[str] | None = None,
+    jewel_raw: str | None = None,
+    use_node_power: bool = True,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2332,11 +2356,64 @@ def optimize_passive_tree(
     pool_scored.sort(reverse=True)
     candidate_pool = [nid for _, nid in pool_scored[: (220 if deep_mode else 150)]]
 
+    # PoB2-Grounded Live Node-Power Steiner-2Opt + Pareto Sweep (replaces cold keyword search!)
+    sa_iterations = iterations
+    np_candidate_pool: list[int] = []
+    if (
+        use_node_power
+        and not campaign_mode
+        and respec_penalty_per_node <= 0.0
+        and max_passives >= 40
+        and iterations >= 10
+        and best_eval.ok
+    ):
+        try:
+            from poe2_engine.milp_tree_solver import optimize_passive_tree_node_power
+
+            np_rounds = 2 if iterations >= 30 else 1
+            np_radius = 28 if iterations >= 30 else 24
+            np_res = optimize_passive_tree_node_power(
+                worker=worker,
+                game_data=game_data,
+                cls=cls,
+                asc=asc,
+                main_gem=main_gem,
+                asc_nodes=asc_nodes,
+                tier=tier,
+                max_passives=max_passives,
+                estimated_divines=estimated_divines,
+                init_main=best_main,
+                init_attr=best_attr,
+                jewel_raw=jewel_raw,
+                protected_nodes=protected_nodes,
+                playstyle=playstyle,
+                stat_axis=stat_axis,
+                combo_rotation_mult=combo_rotation_mult,
+                rounds=np_rounds,
+                bfs_radius=np_radius,
+                exclude_phrases=exclude_phrases,
+            )
+            if np_res.top_positive_notables:
+                np_candidate_pool = list(np_res.top_positive_notables)
+            if np_res.evaluation.ok and np_res.objective > best_obj:
+                best_main = list(np_res.main_nodes)
+                best_attr = dict(np_res.attribute_choices)
+                best_eval = np_res.evaluation
+                best_score = np_res.score
+                best_obj = np_res.objective
+            # With global Steiner-2Opt already converged, only a short live SA polish is needed!
+            sa_iterations = min(iterations, 12 if iterations >= 30 else 6)
+        except Exception:
+            pass
+
+    if np_candidate_pool:
+        candidate_pool = list(dict.fromkeys(np_candidate_pool + candidate_pool))[:220]
+
     cur_set = {root} | set(best_main)
     cur_obj = best_obj
 
-    for step in range(iterations):
-        temp = max(0.3, 4.5 * (1.0 - step / max(1, iterations)))
+    for step in range(sa_iterations):
+        temp = max(0.3, 4.5 * (1.0 - step / max(1, sa_iterations)))
         # Deeper SA performs periodic cross-tree branch jumps (larger prune + longer re-expansion hops)
         is_long_jump = deep_mode and (step % 4 == 0)
         if is_long_jump:
@@ -2351,6 +2428,14 @@ def optimize_passive_tree(
         mutated = _prune_leaves(g, root, cur_set, drop_n, rng, keywords, game_data.nodes, protected=protected_nodes)
         for _ in range(exp_branches):
             mutated = _expand_to_target(g, mutated, max_passives, candidate_pool, rng, max_hops=exp_hops)
+        # Top off leftover unspent points so SA proposals compete apples-to-apples at full point cap!
+        top_off_guard = 0
+        while len(mutated) - 1 < max_passives and top_off_guard < 3:
+            before_sz = len(mutated)
+            mutated = _expand_to_target(g, mutated, max_passives, candidate_pool, rng, max_hops=6)
+            if len(mutated) == before_sz:
+                break
+            top_off_guard += 1
 
         cand_main = [n for n in mutated if n != root][:max_passives]
         st = best_eval.stats

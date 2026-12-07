@@ -1122,6 +1122,17 @@ def simulate_map_run(
             pack_min_clear_s = 1.45  # Charge-and-release channelling nuke (excludes sustained/travel channels like Incinerate/Rampage!)
         elif mlow in ("lightning warp", "detonate dead", "living bomb"):
             pack_min_clear_s = 1.05  # Two-button setup + detonation per pack
+        # Data-driven cooldown bottleneck: non-minion/non-totem skills with long real PoB2 cooldowns
+        # (e.g. Flameblast 10s CD -> speed ~0.2/s) cannot clear packs faster than their real cast interval!
+        if (
+            clear_gem is None
+            and not (ptags & {"minion", "totem", "meta", "trigger"})
+            and 0.0 < stats.speed < 0.70
+        ):
+            cast_interval = 1.0 / max(0.08, stats.speed)
+            step_travel_est = eff_pack_dist / max(1.0, move_mps)
+            cd_pack_floor = max(cast_interval - step_travel_est, cast_interval * (0.72 if stats.speed < 0.35 else 0.50))
+            pack_min_clear_s = max(pack_min_clear_s, min(7.5, cd_pack_floor))
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))
 
     for run_idx in range(runs):
