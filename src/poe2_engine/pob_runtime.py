@@ -475,6 +475,52 @@ class PoBWorker:
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 
+    def score_passive_nodes(
+        self,
+        node_ids: list[int] | None = None,
+        jewel_raw: str | None = None,
+        include_allocated: bool = True,
+        include_keystones: bool = False,
+        use_full_dps: bool | None = None,
+        fast: bool = True,
+    ) -> dict[str, Any]:
+        """Compute exact marginal PoB2 delta vectors for passive nodes via native GetMiscCalculator().
+
+        Returns ``{"ok": True, "elapsedMs": int, "uniqueModKeys": int, "scoredCount": int,
+        "scores": {str(node_id): [dLogDps, dLogEhp, dLogPhysMax, dLogEleMax, dSpirit, dManaRegen]}}``.
+        """
+        payload: dict[str, Any] = {
+            "includeAllocated": include_allocated,
+            "includeKeystones": include_keystones,
+            "fast": bool(fast),
+        }
+        if node_ids:
+            payload["nodeIds"] = [int(n) for n in node_ids]
+        if jewel_raw:
+            payload["jewelRaw"] = jewel_raw
+        if use_full_dps is not None:
+            payload["useFullDps"] = bool(use_full_dps)
+        return self._call_json("ENGINE_SCORE_NODES", json.dumps(payload))
+
+    def score_candidate_mods(
+        self,
+        mod_lines: list[str],
+        use_full_dps: bool | None = None,
+        fast: bool = True,
+    ) -> dict[str, Any]:
+        """Compute exact marginal PoB2 delta vectors for candidate item mod lines via GetMiscCalculator()."""
+        payload: dict[str, Any] = {
+            "modLines": [str(m) for m in mod_lines if str(m).strip()],
+            "fast": bool(fast),
+        }
+        if use_full_dps is not None:
+            payload["useFullDps"] = bool(use_full_dps)
+        return self._call_json("ENGINE_SCORE_MODS", json.dumps(payload))
+
+    def get_radius_map(self) -> dict[str, Any]:
+        """Return PoB2's exact precomputed spatial jewel radius notable maps for sockets & keystones."""
+        return self._call_json("ENGINE_GET_RADIUS_MAP", "{}")
+
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)
         return EvaluationResult.from_raw(raw)

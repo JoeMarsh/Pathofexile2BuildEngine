@@ -28,14 +28,15 @@ UNIQUE_CATEGORIES = [
 ]
 
 # Realistic PoE2 chase/meta unique floor prices (in Divines) used when offline or when a league snapshot
-# lacks a listing, ensuring endgame chase uniques never leak into super_budget or league_start builds.
+# lacks a listing, ensuring endgame chase uniques never leak into super_budget or league_start builds,
+# while keeping affordable 0.5.5 workhorses (Skysliver, Painter's Servant) accessible in League Start/Mid-Game.
 CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "astramentis": 110.0,
     "temporalis": 140.0,
     "headhunter": 70.0,
     "ingenuity": 32.0,
     "dream fragments": 30.0,
-    "morior invictus": 28.0,
+    "morior invictus": 14.0,
     "kalandra's touch": 95.0,
     "hand of wisdom and action": 12.0,
     "choir of the storm": 10.0,
@@ -75,7 +76,116 @@ CHASE_UNIQUE_FLOOR_DIVINES: dict[str, float] = {
     "megalomaniac": 15.0,
     "beacon of azis": 8.0,
     "tangletongue": 6.0,
+    # PoE2 0.5 / 0.5.5 Meta Uniques
+    "constricting command": 12.0,
+    "yoke of suffering": 4.0,
+    "the taming": 8.0,
+    "hyrri's ire": 6.0,
+    "alpha's howl": 6.0,
+    "darkness enthroned": 5.0,
+    "skysliver": 1.0,
+    "painter's servant": 1.1,
+    "sacred flame": 14.0,
+    "essentia sanguis": 1.5,
+    "from nothing": 15.0,
+    "voices": 40.0,
+    "the adorned": 35.0,
+    # Wave 2 Verified 0.5.5 Meta Uniques
+    "crown of eyes": 4.0,
+    "leopold's applause": 5.0,
+    "duality": 8.0,
+    "serpent's egg": 6.0,
+    "vestige of darkness": 5.0,
+    "forgotten warden": 3.0,
+    # Wave 3 Verified 0.5.5 Meta Uniques
+    "plaguefinger": 2.5,
+    "ryslatha's coil": 5.0,
+    "pariah's embrace": 1.0,
+    "the flesh poppet": 1.5,
+    # Wave 4 Verified 0.5 Meta Uniques
+    "bones of ullr": 1.5,
+    "evergrasping ring": 2.0,
+    "atziri's rule": 10.0,
+    "heatshiver": 2.5,
+    "seed of cataclysm": 3.0,
+    "amor mandragora": 4.0,
+    "atziri's step": 4.0,
+    "cadiro's gambit": 3.0,
+    "grip of kulemak": 8.0,
 }
+
+# Realistic PoE2 0.5 Endgame Pinnacle / Beast Rune & Soul Core floor prices (in Divines).
+ENDGAME_RUNE_FLOOR_DIVINES: dict[str, float] = {
+    "farrul's rune of the hunt": 5.0,
+    "saqawal's rune of the sky": 4.0,
+    "fenumus' rune of agony": 3.5,
+    "countess seske's rune of archery": 4.0,
+    "farrul's rune of the chase": 3.5,
+    "the greatwolf's rune of claws": 3.0,
+    "craiceann's rune of recovery": 2.5,
+    "hedgewitch assandra's rune of wisdom": 4.0,
+    "jiquani's soul core of munitions": 3.5,
+    "ancient rune of detonation": 3.0,
+    "xipocado's soul core of dominion": 3.5,
+    "atmohua's soul core of retreat": 3.5,
+    "legacy of blackbraid": 3.5,
+    "idol of greust": 2.5,
+    "idol of thruldana": 3.0,
+    "soul core of opiloti": 2.0,
+    "soul core of tacati": 1.5,
+    "soul core of ticaba": 2.0,
+    "soul core of citaqualotl": 1.0,
+}
+
+
+def price_of_rune(name: str, default_divines: float = 0.0) -> float:
+    """Return conservative Divine floor price for an Endgame PoE2 0.5 Rune or Soul Core."""
+    return ENDGAME_RUNE_FLOOR_DIVINES.get((name or "").strip().lower(), default_divines)
+
+# Realistic PoE2 0.5 Pinnacle / Breachlord Lineage support gem floor prices (in Divines).
+LINEAGE_SUPPORT_FLOOR_DIVINES: dict[str, float] = {
+    "rakiata's flow": 12.0,
+    "rigwald's ferocity": 10.0,
+    "garukhan's resolve": 10.0,
+    "vorana's siege": 8.0,
+    "vilenta's propulsion": 8.0,
+    "ixchel's torment": 8.0,
+    "dialla's desire": 8.0,
+    "atalui's bloodletting": 8.0,
+    "uul-netol's embrace": 8.0,
+    "paquate's pact": 8.0,
+    "uhtred's constellation": 7.0,
+    "atziri's impatience": 7.0,
+    "trickster's shard": 7.0,
+    "oisin's oath": 6.0,
+    "uhtred's augury": 6.0,
+    "xoph's pyre": 6.0,
+    "esh's radiance": 6.0,
+    "tul's stillness": 6.0,
+    "uruk's smelting": 6.0,
+    "sione's temper": 6.0,
+    "breachlord's amalgam": 6.0,
+    "scouring flame": 5.0,
+    "kurgal's leash": 5.0,
+}
+
+
+def is_lineage_allowed_for_tier(tier_name: str, char_level: int = 90) -> bool:
+    """Return True only when Pinnacle/Breachlord Lineage supports are budget-legal for `tier_name`."""
+    tlow = (tier_name or "").strip().lower()
+    return tlow in ("mid_game", "mid", "endgame") and int(char_level) >= 90
+
+
+def price_of_lineage_support(
+    name: str,
+    economy: "EconomySnapshot | None" = None,
+    default_divines: float = 5.0,
+) -> float:
+    """Return conservative Divine floor price for a PoE2 0.5 Lineage support gem."""
+    if economy is not None:
+        return economy.price_of_lineage_support(name, default_divines=default_divines)
+    low = (name or "").strip().lower()
+    return LINEAGE_SUPPORT_FLOOR_DIVINES.get(low, default_divines)
 
 
 @dataclass
@@ -97,6 +207,16 @@ class EconomySnapshot:
         if low in CHASE_UNIQUE_FLOOR_DIVINES:
             return CHASE_UNIQUE_FLOOR_DIVINES[low]
         return default_divines
+
+    def price_of_lineage_support(self, name: str, default_divines: float = 5.0) -> float:
+        """Return live poe.ninja price (if present) or conservative Divine floor for a Lineage support gem."""
+        if name in self.unique_prices_divine:
+            return self.unique_prices_divine[name]
+        low = (name or "").strip().lower()
+        for k, v in self.unique_prices_divine.items():
+            if k.lower() == low:
+                return v
+        return LINEAGE_SUPPORT_FLOOR_DIVINES.get(low, default_divines)
 
     def to_dict(self) -> dict[str, Any]:
         return {

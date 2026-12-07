@@ -34,6 +34,7 @@ from poe2_engine.trainer import (
     query_multi_category_elites,
     resolve_budget_list,
     resolve_goal_list,
+    run_discovered_combo_promotion,
     save_multi_category_report,
     train_on_simulator,
 )
@@ -536,6 +537,11 @@ def train(
         help="Playstyle ruleset: 'softcore' (sc: max DPS/zoom/maps-hr, 1 portal revive, separate *_sc.json archive), 'balanced' (default all-rounder), or 'hardcore' (hc: strict Max-Hit & zero-death tank, separate *_hc.json archive).",
     ),
     reset: bool = typer.Option(False, help="Reset the target MAP-Elites archive(s) before training."),
+    use_combos: bool = typer.Option(
+        True,
+        "--use-combos/--no-use-combos",
+        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+    ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
     """Train persistent per-tier MAP-Elites archives in parallel (supports single tier, comma list, or --budget all)."""
@@ -582,6 +588,7 @@ def train(
                 one_button=one_button,
                 playstyle=eff_playstyle,
                 char_level_override=level,
+                use_discovered_combos=use_combos,
                 progress_cb=_cb,
             )
 
@@ -781,6 +788,148 @@ def combos(
         console.print(gtab)
 
 
+@app.command("discover-combos")
+def discover_combos_cmd(
+    budget: str = typer.Option(
+        "endgame",
+        "--budget",
+        help="Target budget tier for combo legality & optional MAP-Elites promotion (league_start, mid_game, endgame).",
+    ),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle ruleset for MAP-Elites promotion: 'softcore', 'balanced', or 'hardcore'.",
+    ),
+    workers: int = typer.Option(16, "--workers", help="Parallel Headless PoB2 worker processes."),
+    max_probes: int = typer.Option(1200, "--max-probes", help="Maximum black-box superadditivity candidate probes."),
+    top: int = typer.Option(40, "--top", help="Top discovered combo blueprints to keep & save."),
+    min_synergy: float = typer.Option(1.18, "--min-synergy", help="Minimum measured superadditivity ratio (e.g. 1.18 = +18% multiplicative)."),
+    promote: bool = typer.Option(
+        True,
+        "--promote/--no-promote",
+        help="Run full MAP-Elites optimization on discovered blueprints and merge genuine winners into the archive.",
+    ),
+    episodes_per_combo: int = typer.Option(3, "--episodes-per-combo", help="Full MAP-Elites episodes per blueprint during promotion."),
+    iterations: int = typer.Option(55, "--iterations", help="Passive tree SA iterations per promotion episode."),
+    league: str = typer.Option("Standard", "--league", help="League for cached economy pricing."),
+) -> None:
+    """Discover emergent PoE2 Unique/Keystone/Stat-Stacker combos via fast black-box PoB2 probing & auto-promote winners."""
+    from poe2_engine.combo_discovery import DISCOVERED_COMBOS_FILENAME, discover_combos
+
+    try:
+        eff_budget = resolve_budget_list(budget)[0]
+        eff_playstyle = normalize_playstyle(playstyle)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+        tid = prog.add_task(f"Probing up to {max_probes} PoE2 combo interactions across {workers} workers...")
+
+        def _disc_cb(cur: int, total: int, label: str) -> None:
+            prog.update(tid, description=f"[cyan]Combo Probe [{cur}/{total}][/cyan] {label}")
+
+        blueprints = discover_combos(
+            game_data=gd,
+            economy=econ,
+            budget_name=eff_budget,
+            workers=workers,
+            max_probes=max_probes,
+            top_k=top,
+            min_synergy=min_synergy,
+            cache_dir=CACHE_DIR,
+            progress_cb=_disc_cb,
+        )
+
+    if not blueprints:
+        console.print(
+            f"[yellow]No combos cleared min_synergy={min_synergy:.2f}x within {max_probes} probes ({eff_budget}).[/yellow]"
+        )
+        raise typer.Exit(code=0)
+
+    promo_res: dict[str, object] | None = None
+    promoted_ids: set[str] = set()
+    results_by_id: dict[str, dict[str, object]] = {}
+    if promote:
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
+            pid = prog.add_task(
+                f"Promoting {len(blueprints)} combo blueprints ({episodes_per_combo} eps × {iterations} SA) into '{eff_budget}' archive..."
+            )
+
+            def _promo_cb(cur: int, total: int, label: str) -> None:
+                prog.update(pid, description=f"[magenta]MAP-Elites Promote [{cur}/{total}][/magenta] {label}")
+
+            promo_res = run_discovered_combo_promotion(
+                blueprints=blueprints,
+                game_data=gd,
+                economy=econ,
+                budget_name=eff_budget,
+                playstyle=eff_playstyle,
+                workers=workers,
+                iterations=iterations,
+                episodes_per_combo=episodes_per_combo,
+                cache_dir=CACHE_DIR,
+                progress_cb=_promo_cb,
+            )
+            promoted_ids = set(promo_res.get("promoted_ids") or ())
+            results_by_id = dict(promo_res.get("results_by_id") or {})
+
+    table = Table(
+        title=f"Engine-Discovered PoE2 Combos ({eff_budget} / {eff_playstyle} — {len(blueprints)} found)"
+    )
+    table.add_column("Label", style="bold yellow")
+    table.add_column("Ascendancy", style="bold cyan")
+    table.add_column("Skill", style="bold")
+    table.add_column("Pieces")
+    table.add_column("Synergy", justify="right", style="magenta")
+    table.add_column("DPS Lift", justify="right", style="green")
+    table.add_column("Promoted?", justify="center")
+
+    for bp in blueprints:
+        pieces_txt = " + ".join(bp.pieces) if bp.pieces else " + ".join(
+            [*bp.locked_uniques, *bp.locked_keystones, *bp.locked_supports]
+            + ([bp.stat_axis] if bp.stat_axis else [])
+        )
+        if not promote:
+            prom_txt = "[dim]Skipped[/dim]"
+        elif bp.id in promoted_ids:
+            rec = results_by_id.get(bp.id) or {}
+            fit_v = rec.get("fitness")
+            prom_txt = f"[bold green]✓ YES[/bold green]" + (f" ({float(fit_v):.1f})" if fit_v is not None else "")
+        elif bp.id in results_by_id:
+            rec = results_by_id.get(bp.id) or {}
+            fit_v = rec.get("fitness")
+            prom_txt = f"[dim]No[/dim]" + (f" [dim]({float(fit_v):.1f})[/dim]" if fit_v is not None else "")
+        else:
+            prom_txt = "[dim]Budget/N/A[/dim]"
+
+        table.add_row(
+            bp.label,
+            bp.ascendancy_name,
+            bp.main_skill,
+            pieces_txt or "-",
+            f"{bp.synergy_ratio:.2f}×",
+            f"{bp.dps_lift:.2f}×",
+            prom_txt,
+        )
+    console.print(table)
+    console.print(
+        f"\n[bold green]Saved {len(blueprints)} combo blueprint(s) to:[/bold green] "
+        f"[cyan]{CACHE_DIR / DISCOVERED_COMBOS_FILENAME}[/cyan]"
+    )
+    if promo_res is not None:
+        console.print(
+            f"[bold magenta]MAP-Elites Promotion:[/bold magenta] "
+            f"[bold green]{promo_res.get('promoted_count', 0)}/{promo_res.get('tested_count', 0)}[/bold green] "
+            f"won their archive cell ({promo_res.get('episodes_run', 0)} eps in {promo_res.get('elapsed_seconds', 0)}s) → "
+            f"[cyan]{promo_res.get('archive_path')}[/cyan]"
+        )
+
+
 @app.command()
 def build(
     class_name: Optional[str] = typer.Option(
@@ -943,6 +1092,7 @@ def build(
                 one_button=one_button,
                 playstyle=eff_playstyle,
                 char_level_override=level,
+                use_discovered_combos=use_combos,
                 progress_cb=_cb,
             )
 

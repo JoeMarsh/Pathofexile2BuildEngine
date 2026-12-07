@@ -22,6 +22,7 @@ from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
+from poe2_engine.combo_discovery import discover_combos, load_discovered_combos
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
 from poe2_engine.data_extractor import GameData, load_game_data
 from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
@@ -31,9 +32,6 @@ from poe2_engine.leveling import (
     solve_leveling_progression,
 )
 from poe2_engine.optimizer import (
-    _build_spec_dict,
-    _compute_main_skill_count,
-    _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
     is_viable_main_skill,
@@ -43,19 +41,24 @@ from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
 from poe2_engine.sim import simulate_build_suite
+from poe2_engine.site_exporter import _reconstruct_spec_and_gear
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
     ArchiveEntry,
     MAPElitesArchive,
-    _apply_saved_uniques,
     _resolve_tier_with_level,
     archive_path_for_budget,
+    fit_off_attribute_gem_levels,
     query_multi_category_elites,
     resolve_budget_list,
     resolve_goal_list,
+    resolve_totem_limit,
+    set_main_skill_count,
+    solve_companion_minion_army_count,
+    sync_main_skill_stat_set,
     train_on_simulator,
 )
-from poe2_engine.gear import synthesize_gear_plan
+from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.uniques import rebalance_spec_for_uniques
 
 
@@ -139,6 +142,7 @@ class _LiveRunHub:
                 raw_lvl = params.get("char_level")
                 char_level_override = max(50, min(100, int(raw_lvl))) if raw_lvl not in (None, "", 0) else None
                 strict_single_hit = bool(params.get("strict_single_hit", False))
+                use_discovered_combos = bool(params.get("use_discovered_combos", True))
                 reset = bool(params.get("reset", False))
                 mode = "from_zero" if params.get("mode") == "from_zero" else "seeded"
                 all_skills = bool(params.get("all_skills", True))
@@ -156,6 +160,7 @@ class _LiveRunHub:
                     "class_name": class_filter,
                     "ascendancy": asc_filter,
                     "skill": skill_filter,
+                    "use_discovered_combos": use_discovered_combos,
                     "reset": reset,
                 })
 
@@ -185,6 +190,8 @@ class _LiveRunHub:
                         "deflect_pct": round(e.deflect_chance, 0),
                         "defense_profile": e.defense_profile,
                         "offense_profile": e.offense_profile,
+                        "stat_axis": str(getattr(e, "stat_axis", "") or ""),
+                        "discovered_combo": dict(e.discovered_combo) if getattr(e, "discovered_combo", None) else None,
                         "clear_skill": e.clear_skill,
                         "supports": list(e.supports),
                         "spirit_gems": list(e.spirit_gems),
@@ -327,6 +334,7 @@ class _LiveRunHub:
                     char_level_override=char_level_override,
                     episode_cb=_on_episode,
                     cancel_event=cancel_ev,
+                    use_discovered_combos=use_discovered_combos,
                 )
                 was_cancelled = cancel_ev.is_set()
                 done_payload = {
@@ -400,6 +408,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
     ]
     granted = extract_ascendancy_granted_skills(gd)
     viable_skills = sorted({g.name for g in gd.active_gems if is_viable_main_skill(g)} | {sn for _, sn in granted.keys()})
+    discovered = await asyncio.to_thread(load_discovered_combos, CACHE_DIR)
     cores = os.cpu_count() or 4
     with _HUB._lock:
         live_state = {
@@ -414,6 +423,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
         "status": status,
         "cpu_cores": cores,
         "default_workers": min(16, max(1, cores // 2)),
+        "discovered_combos_count": len(discovered),
         "budgets": [
             {
                 "key": k,
@@ -424,6 +434,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
                 "max_uniques": t.max_uniques,
             }
             for k, t in BUDGET_TIERS.items()
+            if k != "super_budget"
         ],
         "goals": ["all_rounder", "bossing", "mapping", "tank", "value", "dps"],
         "playstyles": PLAYSTYLE_INFO,
@@ -441,6 +452,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
     top_n = max(1, min(100, int(q.get("top", "20"))))
     unique_skills = q.get("unique_skills", "true").lower() in ("1", "true", "yes")
     one_button = q.get("one_button", "false").lower() in ("1", "true", "yes")
+    combos_only = q.get("combos_only", "false").lower() in ("1", "true", "yes")
     playstyle_raw = q.get("playstyle", "balanced")
     class_name = q.get("class_name") or None
     ascendancy = q.get("ascendancy") or None
@@ -462,7 +474,7 @@ async def api_leaderboard(request: Request) -> JSONResponse:
         query_multi_category_elites,
         b_list,
         g_list,
-        top_n,
+        max(top_n, 2000) if combos_only else top_n,
         match_mode if match_mode in ("all", "any") else "all",
         class_name,
         ascendancy,
@@ -473,11 +485,13 @@ async def api_leaderboard(request: Request) -> JSONResponse:
         playstyle,
         CACHE_DIR,
     )
+    if combos_only:
+        matches = [m for m in matches if getattr(m.primary_entry, "discovered_combo", None)][:top_n]
     rows: list[dict[str, Any]] = []
-    for m in matches:
+    for idx, m in enumerate(matches, start=1):
         e = m.primary_entry
         rows.append({
-            "rank": m.rank,
+            "rank": idx if combos_only else m.rank,
             "archetype_key": m.archetype_key,
             "class_name": m.class_name,
             "ascendancy_name": m.ascendancy_name,
@@ -495,6 +509,8 @@ async def api_leaderboard(request: Request) -> JSONResponse:
             "divines": round(e.estimated_divines, 1),
             "defense_profile": e.defense_profile,
             "offense_profile": e.offense_profile,
+            "stat_axis": str(getattr(e, "stat_axis", "") or ""),
+            "discovered_combo": dict(e.discovered_combo) if getattr(e, "discovered_combo", None) else None,
             "clear_skill": e.clear_skill,
             "supports": list(e.supports),
             "spirit_gems": list(e.spirit_gems),
@@ -639,52 +655,86 @@ async def api_build_pob(request: Request) -> JSONResponse:
         gem = gd.find_gem(entry.main_skill)
         sup_gems = [gd.gems_by_name[n] for n in entry.supports if n in gd.gems_by_name]
         sp_gems = [gd.gems_by_name[n] for n in entry.spirit_gems if n in gd.gems_by_name]
-        base_gear = synthesize_gear_plan(
-            gd, gem, tier_name=tier_cfg.rare_tier, char_level=tier_cfg.character_level,
-            economy=econ, max_divines=tier_cfg.max_divines, ascendancy_name=asc.name,
-            defense_profile_override=entry.defense_profile or None,
-            offense_profile_override=entry.offense_profile or None,
-        )
-        gear = _apply_saved_uniques(gd, base_gear, entry.equipped_uniques)
-        ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
-        ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
-        all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
         is_1b = bool(one_button or entry.one_button)
         combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
-        u_groups = _pick_utility_skill_groups(
-            gd, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality,
-            one_button=is_1b, combo_pair=combo_pair, spirit_gems=sp_gems, max_spirit=190,
-            partner_supports_override=entry.partner_supports or None, weapon_type=gear.weapon_type,
+        init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
+        spec, gear, _rs, _gs = _reconstruct_spec_and_gear(
+            gd, econ, entry, budget, is_1b,
+            eval_stats=None, include_exports=False, max_spirit=init_spirit,
         )
-        main_count = _compute_main_skill_count(
-            gem, sp_gems, estimated_spirit=240, ascendancy_name=asc.name,
-            tree_version=gd.tree_version, one_button=is_1b,
-        )
-        earned_cfg = infer_earned_config(
-            HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
-            main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
-        )
-        spec = _build_spec_dict(
-            cls, asc, tier_cfg.character_level, gem, sup_gems, sp_gems, gear,
-            all_nodes, entry.attribute_choices, tier_cfg.gem_level, tier_cfg.gem_quality,
-            earned_cfg, include_exports=True, export_name=f"{asc.name} {gem.name} ({budget})",
-            weapon_sets=ws_map or None, active_weapon_set=1,
-            utility_groups=u_groups, game_data=gd, main_count=main_count,
-        )
+        all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
+        mc = int(spec["skills"][0]["gems"][0].get("count", 1)) if spec.get("skills") and spec["skills"][0].get("gems") else 1
         w = PoBWorker()
         try:
-            if "minion" in gem.tags and gem.spirit_cost > 0:
-                main_count = _solve_exact_minion_count(w, spec)
-                earned_cfg = infer_earned_config(
-                    HONEST_BOSS_CONFIG, gem, sp_gems, u_groups,
-                    main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
-                )
-                spec["skills"][0]["gems"][0]["count"] = main_count
-                spec["config"] = earned_cfg
-            ev = w.evaluate_spec(spec)
-            if gear.equipped_uniques:
+            ev1 = w.evaluate_spec(spec)
+            if gear.equipped_uniques and ev1.ok:
                 u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
-                spec, ev = rebalance_spec_for_uniques(w, spec, ev, u_slots, tier_cfg.target_min_ele_res)
+                spec, ev1 = rebalance_spec_for_uniques(w, spec, ev1, u_slots, tier_cfg.target_min_ele_res)
+                gear.items = list(spec.get("items") or gear.items)
+
+            if ev1.ok and ev1.stats.spirit > 0:
+                live_spirit = int(round(ev1.stats.spirit))
+                if live_spirit != init_spirit:
+                    spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
+                        gd, econ, entry, budget, is_1b,
+                        eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit,
+                    )
+                    old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
+                    new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
+                    if new_lbls != old_lbls:
+                        spec["skills"] = spec_sp["skills"]
+                        ev_sp = w.evaluate_spec(spec)
+                        if ev_sp.ok:
+                            ev1 = ev_sp
+
+            if ev1.ok:
+                if "totem" in gem.tags:
+                    tot_lim = resolve_totem_limit(gd, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+                    if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
+                        mc = tot_lim
+                        set_main_skill_count(spec, mc, game_data=gd)
+                        ev_tot = w.evaluate_spec(spec)
+                        if ev_tot.ok:
+                            ev1 = ev_tot
+                if "minion" in gem.tags and gem.spirit_cost > 0:
+                    mc = _solve_exact_minion_count(w, spec)
+                    set_main_skill_count(spec, mc, game_data=gd)
+                    ev_min = w.evaluate_spec(spec)
+                    if ev_min.ok:
+                        ev1 = ev_min
+                elif "minion" in gem.tags and gem.spirit_cost == 0:
+                    _army_cnt, ev_army = solve_companion_minion_army_count(w, spec)
+                    if ev_army is not None and ev_army.ok:
+                        ev1 = ev_army
+
+            if ev1.ok:
+                ws_map_p1 = spec.get("weaponSets") or None
+                rep_attr, rep_ev = repair_attribute_choices(
+                    w, gd, cls, asc, gem, list(entry.main_nodes), list(entry.ascendancy_nodes),
+                    current_choices=spec.get("attributeChoices"), eval_result=ev1,
+                    weapon_sets=ws_map_p1, active_weapon_set=1,
+                    stat_axis=str(getattr(entry, "stat_axis", "") or ""),
+                )
+                if rep_ev.ok:
+                    spec["attributeChoices"] = rep_attr
+                    ev1 = rep_ev
+                spec, ev1, _ = fit_off_attribute_gem_levels(w, gd, spec, ev1)
+
+            spec["config"] = infer_earned_config(
+                HONEST_BOSS_CONFIG,
+                gem,
+                sp_gems,
+                spec.get("skills", [])[1:],
+                eval_stats=ev1.stats if ev1.ok else None,
+                main_count=mc,
+                one_button=is_1b,
+                combo_pair=combo_pair,
+                supports=sup_gems,
+                gear=gear,
+            )
+            sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+            spec["includeExports"] = True
+            ev = w.evaluate_spec(spec)
         finally:
             w.close()
         if not ev.ok or not ev.pob_xml:
@@ -926,6 +976,62 @@ async def api_archives_clear(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "deleted": deleted, "count": len(deleted)})
 
 
+async def api_discovered_combos(request: Request) -> JSONResponse:
+    bps = await asyncio.to_thread(load_discovered_combos, CACHE_DIR)
+    return JSONResponse({
+        "ok": True,
+        "count": len(bps),
+        "combos": [bp.to_dict() for bp in bps],
+    })
+
+
+async def api_discovered_combos_run(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse(
+            {"ok": False, "error": "Stop the active training run before running Combo Discovery."},
+            status_code=409,
+        )
+    budget = "endgame"
+    max_probes = 1200
+    top_k = 40
+    workers = min(16, max(1, (os.cpu_count() or 4) // 2))
+    try:
+        body = await request.json()
+        if body:
+            budget = str(body.get("budget", "endgame"))
+            max_probes = max(100, min(10000, int(body.get("max_probes", 1200))))
+            top_k = max(5, min(100, int(body.get("top_k", 40))))
+            workers = max(1, min(32, int(body.get("workers", workers))))
+    except Exception:
+        pass
+
+    def _run() -> dict[str, Any]:
+        t0 = time.perf_counter()
+        gd = _get_gd()
+        econ = load_economy_snapshot(allow_network=False)
+        bps = discover_combos(
+            game_data=gd,
+            economy=econ,
+            budget_name=budget,
+            workers=workers,
+            max_probes=max_probes,
+            top_k=top_k,
+            cache_dir=CACHE_DIR,
+        )
+        return {
+            "ok": True,
+            "count": len(bps),
+            "elapsed_seconds": round(time.perf_counter() - t0, 1),
+            "combos": [bp.to_dict() for bp in bps],
+        }
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
 def create_web_app() -> Starlette:
     """Create the local Starlette web GUI app."""
     routes = [
@@ -933,6 +1039,8 @@ def create_web_app() -> Starlette:
         Route("/api/bootstrap", api_bootstrap, methods=["GET"]),
         Route("/api/leaderboard", api_leaderboard, methods=["GET"]),
         Route("/api/combos", api_combos, methods=["GET"]),
+        Route("/api/discovered-combos", api_discovered_combos, methods=["GET"]),
+        Route("/api/discovered-combos/run", api_discovered_combos_run, methods=["POST"]),
         Route("/api/events", api_events, methods=["GET"]),
         Route("/api/train/start", api_train_start, methods=["POST"]),
         Route("/api/train/stop", api_train_stop, methods=["POST"]),

@@ -11,11 +11,11 @@
   <meta property="og:description" content="Explore Headless PoB2-verified Path of Exile 2 builds with interactive 0_5 passive trees, Act 1→Endgame leveling guides, and 1-click PoE2 Trade search links." />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M16 4L28 16L16 28L4 16Z' fill='%23e5b962'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%230b0d12'/%3E%3C/svg%3E" />
-  <meta name="description" content="Explore top Path of Exile 2 builds generated and verified by Headless Path of Building 2 across SSF, League Start, Midgame, and Endgame tiers." />
+  <meta name="description" content="Explore top Path of Exile 2 builds generated and verified by Headless Path of Building 2 across League Start, Mid-Game, Endgame, and SSF tiers." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=14" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -108,7 +108,7 @@
       <div class="hero-copy">
         <div class="hero-eyebrow">
           <span class="pulse-dot" aria-hidden="true"></span>
-          <span>PoB2 Verified · Zero Padded Checkboxes · 5 Budget Tiers</span>
+          <span>PoB2 Verified · Zero Padded Checkboxes · Trade &amp; SSF Tiers</span>
         </div>
         <h1>Wraeclast Meta Observatory</h1>
         <p>Builds discovered through <strong>Genetic Evolution</strong> across thousands of Path of Building 2 simulations. <button type="button" class="hero-how-link" id="btnHeroHowItWorks">How it works →</button></p>
@@ -148,6 +148,15 @@
             <option value="ttk">Sort: Fastest Boss TTK</option>
             <option value="value">Sort: Budget Efficiency</option>
           </select>
+          <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show standalone 1-button / lazy builds only">
+            <span class="toggle-indicator"></span>
+            <span>1-Button</span>
+          </button>
+          <button type="button" class="pill-toggle pill-toggle-combo" id="btnEngineCombosToggle" aria-pressed="false" title="Filter to builds powered by Engine-Discovered Combos">
+            <span class="toggle-indicator"></span>
+            <span>⚡ Engine Combos</span>
+            <span class="combo-filter-count" id="engineCombosCount" hidden>0</span>
+          </button>
           <button type="button" class="btn btn-filter-toggle" id="btnToggleMoreFilters" aria-expanded="false" aria-controls="moreFiltersDrawer">
             <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M2.628 1.601C5.028 1.206 7.49 1 10 1s4.973.206 7.372.601a.75.75 0 01.628.74v2.288a2.25 2.25 0 01-.659 1.59l-4.682 4.683a2.25 2.25 0 00-.659 1.59v3.037c0 .684-.31 1.33-.844 1.757l-1.937 1.55A.75.75 0 018 18.25v-5.757a2.25 2.25 0 00-.659-1.591L2.659 6.22A2.25 2.25 0 012 4.629V2.34a.75.75 0 01.628-.74z" clip-rule="evenodd"/></svg>
             <span>More Filters</span>
@@ -175,14 +184,6 @@
             <select id="ascFilterSelect" class="drawer-select" aria-label="Filter by ascendancy">
               <option value="">All Ascendancies</option>
             </select>
-          </div>
-
-          <div class="control-group">
-            <span class="ctrl-label">Input Style</span>
-            <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show standalone 1-button / lazy builds only">
-              <span class="toggle-indicator"></span>
-              <span>1-Button / Lazy Only</span>
-            </button>
           </div>
 
           <div class="control-group">
@@ -359,6 +360,9 @@
       </div>
 
       <div class="insp-body">
+        <!-- Optional Engine-Discovered Combo Callout (hidden when not a discovered combo build) -->
+        <div class="combo-callout" id="inspComboCallout" hidden></div>
+
         <!-- Row 1: Passive Tree Constellation + Radar & Stats -->
         <div class="insp-hero-grid">
           <div class="tree-card">
@@ -379,6 +383,7 @@
                 </div>
               </div>
             </div>
+            <div class="tree-stage-bar" id="treeStageBar" hidden></div>
             <div class="tree-canvas-wrap">
               <canvas id="inspectorTreeCanvas"></canvas>
               <div class="tree-node-tooltip" id="treeNodeTooltip" hidden></div>
@@ -386,6 +391,7 @@
             </div>
             <div class="tree-legend">
               <span><i class="dot-lg dot-gold"></i> Core Path</span>
+              <span><i class="dot-lg dot-newstage"></i> New This Stage</span>
               <span><i class="dot-lg dot-ws1"></i> Weapon Set 1 (Boss)</span>
               <span><i class="dot-lg dot-ws2"></i> Weapon Set 2 (Clear)</span>
               <span><i class="dot-lg dot-ks"></i> Keystone</span>
@@ -577,6 +583,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=10"></script>
+  <script type="module" src="./app.js?v=13"></script>
 </body>
 </html>

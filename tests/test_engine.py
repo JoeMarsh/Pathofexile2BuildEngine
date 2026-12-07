@@ -938,7 +938,7 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     )
     ent = summary.top_elites[0][1]
     assert ent.clear_skill == "Galvanic Shards"
-    assert ent.offense_profile in ("hit_crit", "bleed")
+    assert ent.offense_profile in ("hit_crit", "elemental_hit", "bleed")
 
 
 def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:

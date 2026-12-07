@@ -1,4 +1,4 @@
-import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=3";
+import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=4";
 import {
   listSavedBuilds,
   putSavedBuild,
@@ -19,6 +19,7 @@ const state = {
   tier: "endgame",
   playstyle: "balanced",
   oneButton: false,
+  onlyEngineCombos: false,
   dedupe: "unique", // "unique" | "all"
   classFilter: "",
   ascFilter: "",
@@ -38,6 +39,7 @@ const state = {
   activePreferSaved: false,
   activeBottomTab: "leveling",
   activeLevelingStageIdx: 0,
+  treeStageIdx: -1, // -1 = full endgame tree, 0..N-1 = leveling stage preview
   tradeLeague: "Standard",
   tradeLeagues: ["Standard", "Hardcore"],
 
@@ -241,6 +243,66 @@ function shortWeaponLabel(wt) {
   if (wt === "Two Hand Mace") return "2H Mace";
   if (wt === "Quarterstaff") return "Staff";
   return wt;
+}
+
+const STAT_AXIS_LABELS = {
+  str_stack: "STR Stack",
+  dex_stack: "DEX Stack",
+  int_stack: "INT Stack",
+  mana_stack: "Mana Stack",
+};
+
+function formatStatAxisLabel(axis) {
+  const key = String(axis || "").trim().toLowerCase();
+  return STAT_AXIS_LABELS[key] || "";
+}
+
+function engineComboTooltip(dc) {
+  if (!dc) return "";
+  const parts = [];
+  const label = dc.label || "Engine-Discovered Combo";
+  const syn = Number(dc.synergy_ratio || 0);
+  parts.push(syn > 1.01 ? `${label} (${syn.toFixed(2)}× synergy)` : label);
+  if (Array.isArray(dc.pieces) && dc.pieces.length) {
+    parts.push(`Pieces: ${dc.pieces.join(" + ")}`);
+  }
+  if (dc.summary) parts.push(String(dc.summary));
+  return parts.join(" · ");
+}
+
+function engineComboBadgeHtml(dc, compact = false) {
+  if (!dc) return "";
+  const syn = Number(dc.synergy_ratio || 0);
+  const synTxt = syn > 1.05 ? ` · ${syn.toFixed(2)}×` : "";
+  const tip = engineComboTooltip(dc);
+  const labelTxt = compact ? `⚡ Engine Combo${synTxt}` : `⚡ Engine-Discovered Combo${synTxt}`;
+  return `<span class="engine-combo-badge ${compact ? "compact" : ""}" title="${esc(tip)}">${esc(labelTxt)}</span>`;
+}
+
+function renderComboCalloutHtml(dc) {
+  if (!dc) return "";
+  const syn = Number(dc.synergy_ratio || 0);
+  const dpsLift = Number(dc.dps_lift || 0);
+  const ehpLift = Number(dc.ehp_lift || 0);
+  const axisLbl = formatStatAxisLabel(dc.stat_axis);
+  const pieces = Array.isArray(dc.pieces) ? dc.pieces.filter(Boolean) : [];
+  const liftPills = [];
+  if (syn > 1.01) liftPills.push(`<span class="combo-lift-pill syn">${syn.toFixed(2)}× Synergy</span>`);
+  if (dpsLift > 1.05) liftPills.push(`<span class="combo-lift-pill dps">${dpsLift.toFixed(2)}× DPS Lift</span>`);
+  if (ehpLift > 1.05) liftPills.push(`<span class="combo-lift-pill ehp">${ehpLift.toFixed(2)}× EHP Lift</span>`);
+  if (axisLbl) liftPills.push(`<span class="combo-lift-pill axis">${esc(axisLbl)}</span>`);
+
+  return `
+    <div class="combo-callout-head">
+      <div class="combo-callout-title-row">
+        <span class="engine-combo-badge">⚡ Engine-Discovered Combo</span>
+        <strong class="combo-callout-label">${esc(dc.label || "Emergent Synergy")}</strong>
+      </div>
+      ${liftPills.length ? `<div class="combo-callout-lifts">${liftPills.join("")}</div>` : ""}
+    </div>
+    ${pieces.length ? `<div class="combo-callout-pieces">${pieces.map((p) => `<span class="combo-piece-chip">${esc(p)}</span>`).join(`<span class="combo-piece-plus" aria-hidden="true">+</span>`)}</div>` : ""}
+    ${dc.summary ? `<p class="combo-callout-summary">${esc(dc.summary)}</p>` : ""}
+  `;
 }
 
 function buildTradeUrl(slug, league = state.tradeLeague) {
@@ -472,7 +534,7 @@ function buildStagePoe2Json(build, exp, stageIdx) {
     author: "PoE2 Build Engine",
     description: stripBraces(
       `Stage ${stg.stage}/${stages.length}: ${stg.label} (Lv ${stg.level})\n` +
-        `Active Skill: ${stg.skill} (Uncut Tier ${stg.uncutTier})\n` +
+        `Active Skill: ${stg.skill} (${stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill"})\n` +
         `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
         `Spirit: ${(stg.spiritGems || []).join(", ") || "None"}\n` +
         `Passives: ${stg.passiveCount} (0 respecs)`
@@ -615,14 +677,15 @@ function getViewRows(ignoreClassAndSearch = false) {
   if (!view) return [];
 
   const hasSubFilter = !ignoreClassAndSearch && Boolean(
-    state.classFilter || state.ascFilter || state.search.trim()
+    state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos
   );
 
   let filtered;
   if (hasSubFilter) {
-    // Filter first from the full exported pool (global Top-20 + Top-5 per Ascendancy),
+    // Filter first from the full exported pool (global Top-20 + Top-10 per Ascendancy + Engine Combos),
     // THEN apply Unique Skills deduplication within the selected class/ascendancy/search!
     filtered = getAllPoolRows(view);
+    if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
     if (state.search.trim()) {
@@ -636,6 +699,13 @@ function getViewRows(ignoreClassAndSearch = false) {
         if ((r.keystones || []).some((k) => k.toLowerCase().includes(q))) return true;
         if ((r.uniques || []).some((u) => u.name.toLowerCase().includes(q))) return true;
         if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) return true;
+        if (r.discovered_combo) {
+          const dc = r.discovered_combo;
+          if ((dc.label || "").toLowerCase().includes(q)) return true;
+          if ((dc.summary || "").toLowerCase().includes(q)) return true;
+          if ((dc.stat_axis || "").toLowerCase().includes(q)) return true;
+          if ((dc.pieces || []).some((p) => String(p).toLowerCase().includes(q))) return true;
+        }
         return false;
       });
     }
@@ -683,16 +753,27 @@ function renderTopBarAndControls() {
     `PoE2 ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sims · ${m.exportedBuildsCount} Top Builds`;
   document.getElementById("footerTreeVer").textContent = m.treeVersion.replace("_", ".");
 
-  // Tier switcher
+  // Tier switcher: clean Trade progression ladder (League Start -> Mid-Game -> Endgame) + separated SSF mode
+  if (state.tier === "super_budget") state.tier = "league_start";
   const tierWrap = document.getElementById("tierSwitcher");
-  tierWrap.innerHTML = m.tiers
-    .map((t) => {
-      const divLbl = t.maxDivines === 0 ? "0d" : `${t.maxDivines}d`;
-      return `<button type="button" class="seg-btn ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(t.short)}">
-        <span>${esc(t.label)}</span><small>${esc(divLbl)}</small>
-      </button>`;
-    })
-    .join("");
+  const visibleTiers = (m.tiers || []).filter((t) => t.key !== "super_budget");
+  const tradeOrder = ["league_start", "mid_game", "endgame"];
+  const tradeTiers = tradeOrder
+    .map((k) => visibleTiers.find((t) => t.key === k))
+    .filter(Boolean);
+  const ssfTier = visibleTiers.find((t) => t.key === "ssf");
+  const renderTierBtn = (t, isSsf = false) => {
+    const label = t.key === "mid_game" ? "Mid-Game" : t.label;
+    const subLbl = isSsf ? "Self-Found" : `${t.maxDivines}D`;
+    const tip = isSsf ? "Self-Found · 0 Uniques · Craft-Only" : t.short;
+    return `<button type="button" class="seg-btn ${isSsf ? "seg-btn-ssf" : ""} ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(tip)}">
+      <span>${esc(label)}</span><small>${esc(subLbl)}</small>
+    </button>`;
+  };
+  tierWrap.innerHTML = [
+    ...tradeTiers.map((t) => renderTierBtn(t, false)),
+    ...(ssfTier ? [`<span class="seg-divider" aria-hidden="true"></span>`, renderTierBtn(ssfTier, true)] : []),
+  ].join("");
 
   // Playstyle switcher
   const psWrap = document.getElementById("playstyleSwitcher");
@@ -707,6 +788,9 @@ function renderTopBarAndControls() {
 
   const obBtn = document.getElementById("btnOneButtonToggle");
   obBtn.setAttribute("aria-pressed", String(state.oneButton));
+
+  const ecBtn = document.getElementById("btnEngineCombosToggle");
+  if (ecBtn) ecBtn.setAttribute("aria-pressed", String(state.onlyEngineCombos));
 
   document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
@@ -791,16 +875,30 @@ function renderFiltersAndProvenance() {
     `;
   }
 
-  const hasFilter = Boolean(state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.dedupe !== "unique");
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim());
+  const hasFilter = Boolean(
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.dedupe !== "unique"
+  );
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
+
+  // Update Engine Combos filter pill count (gracefully hidden when 0 combos exist in current filtered scope)
+  const ecCountEl = document.getElementById("engineCombosCount");
+  if (ecCountEl) {
+    let comboScope = poolRows.filter((r) => Boolean(r.discovered_combo));
+    if (state.classFilter) comboScope = comboScope.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) comboScope = comboScope.filter((r) => r.ascendancy === state.ascFilter);
+    const comboCnt = state.dedupe === "unique" ? dedupeBySkill(comboScope).length : comboScope.length;
+    ecCountEl.textContent = String(comboCnt);
+    ecCountEl.hidden = comboCnt <= 0;
+  }
 
   // Count active drawer filters for the "More Filters" badge
   const drawerActiveItems = [];
   if (state.classFilter) drawerActiveItems.push({ key: "class", label: `Class: ${state.classFilter}` });
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
+  if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
   if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
 
   const badge = document.getElementById("activeFiltersBadge");
@@ -1206,7 +1304,7 @@ function renderBuildsList(rows) {
   const tMeta = state.manifest.tiers.find((t) => t.key === state.tier);
   const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
   document.getElementById("buildsSectionTitle").textContent =
-    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}`;
+    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}${state.onlyEngineCombos ? " · ⚡ Engine Combos" : ""}`;
   document.getElementById("buildsCountPill").textContent = `${rows.length}`;
 
   const grid = document.getElementById("buildsGrid");
@@ -1235,6 +1333,9 @@ function renderBuildsList(rows) {
         const bannerPos = ascendancyBannerFocus(b.ascendancy);
         const pinned = state.pinnedIds.includes(b.id);
         const nicheBadge = b.niches && b.niches[0] ? `<span class="niche-tag">${esc(b.niches[0])}</span>` : "";
+        const comboBadgeRow = b.discovered_combo
+          ? `<div class="bc-combo-row">${engineComboBadgeHtml(b.discovered_combo, false)}</div>`
+          : "";
         const tags = [];
         if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
         if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
@@ -1308,6 +1409,7 @@ function renderBuildsList(rows) {
               </div>
             </div>
 
+            ${comboBadgeRow}
             ${tags.length ? `<div class="bc-tags">${tags.slice(0, 3).join("")}</div>` : ""}
 
             <div class="bc-footer">
@@ -1347,6 +1449,7 @@ function renderBuildsList(rows) {
             <div class="tbl-skill-cell">
               <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
               <strong>${esc(b.mainSkill)}</strong>
+              ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
             </div>
           </td>
@@ -1528,6 +1631,7 @@ async function openInspector(buildId, opts = {}) {
     b.isImportedPob
       ? `<span class="saved-pill imported">PoB2 Import</span>`
       : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, false) : "",
     !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
     isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
     b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
@@ -1535,6 +1639,17 @@ async function openInspector(buildId, opts = {}) {
     b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
   ].filter(Boolean);
   document.getElementById("inspBadges").innerHTML = badges.join("");
+
+  const comboCalloutEl = document.getElementById("inspComboCallout");
+  if (comboCalloutEl) {
+    if (b.discovered_combo) {
+      comboCalloutEl.innerHTML = renderComboCalloutHtml(b.discovered_combo);
+      comboCalloutEl.hidden = false;
+    } else {
+      comboCalloutEl.innerHTML = "";
+      comboCalloutEl.hidden = true;
+    }
+  }
 
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Pin to Compare";
   updateSavedCountUi();
@@ -1652,6 +1767,13 @@ async function openInspector(buildId, opts = {}) {
   }
   document.getElementById("inspHighlights").innerHTML = hlCards.length ? hlCards.join("") : `<div class="hint-muted">Pure rare gear + core notables.</div>`;
 
+  state.treeStageIdx = -1;
+  const stageBarEl = document.getElementById("treeStageBar");
+  if (stageBarEl) {
+    stageBarEl.hidden = true;
+    stageBarEl.innerHTML = "";
+  }
+
   // Passive Tree HUD & Canvas
   document.getElementById("treeStatsHud").textContent =
     `${(b.mainNodes || []).length} Main · ${(b.ascNodes || []).length} Asc` +
@@ -1674,10 +1796,202 @@ async function openInspector(buildId, opts = {}) {
   document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--muted)">Loading leveling roadmap, gear blueprint &amp; PoB2 code...</div>`;
   try {
     const exp = await loadBuildExport(b.id, preferSaved);
-    if (state.activeBuildId === b.id) renderInspectorBottom(b, exp);
+    if (state.activeBuildId === b.id) {
+      renderTreeStageBar(b, exp);
+      renderInspectorBottom(b, exp);
+    }
   } catch (err) {
     document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--ember)">Failed to load export details: ${esc(err.message)}</div>`;
   }
+}
+
+function renderTreeStageBar(b, exp) {
+  const bar = document.getElementById("treeStageBar");
+  if (!bar) return;
+  const stages = (exp && exp.levelingStages) || [];
+  if (!stages.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  const activeTreeIdx = state.treeStageIdx;
+  bar.innerHTML = `
+    <span class="tree-stage-lbl">Passive Progression</span>
+    <button type="button" class="tree-stage-pill ${activeTreeIdx === -1 ? "active" : ""}" data-tree-stage="-1">Full Tree</button>
+    ${stages
+      .map(
+        (s, idx) => `<button type="button" class="tree-stage-pill ${activeTreeIdx === idx ? "active" : ""}" data-tree-stage="${idx}" title="${esc(s.label)} — ${s.passiveCount} passives (+${s.newNodesCount}), ${s.ascPoints} asc pts">S${s.stage} <small>Lv ${s.level}</small></button>`
+      )
+      .join("")}
+  `;
+}
+
+function applyInspectorTreeStage(b, exp, stageIdx) {
+  const stages = (exp && exp.levelingStages) || [];
+  state.treeStageIdx = stageIdx;
+  renderTreeStageBar(b, exp);
+  const camBtn = document.querySelector("#treeCamMode .seg-btn.active");
+  const camMode = (camBtn && camBtn.dataset.cam) || "fit";
+
+  if (stageIdx < 0 || stageIdx >= stages.length) {
+    document.getElementById("treeStatsHud").textContent =
+      `${(b.mainNodes || []).length} Main · ${(b.ascNodes || []).length} Asc` +
+      (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
+    if (inspectorTree) inspectorTree.setBuild(b, camMode);
+    return;
+  }
+
+  const stg = stages[stageIdx];
+  const prev = stageIdx > 0 ? stages[stageIdx - 1] : null;
+  const prevSet = new Set(prev ? prev.nodes || [] : []);
+  const isFinal = stageIdx === stages.length - 1;
+  const stgNodes = stg.nodes || [];
+  const mainNodes = [];
+  const ascNodes = [];
+  for (const nid of stgNodes) {
+    const nd = state.topo && state.topo.nodes ? state.topo.nodes[String(nid)] : null;
+    if (nd && nd.a) ascNodes.push(nid);
+    else mainNodes.push(nid);
+  }
+  const ws1Nodes = isFinal ? (b.ws1Nodes || stg.ws1 || []) : (stg.ws1 || []);
+  const ws2Nodes = isFinal ? (b.ws2Nodes || stg.ws2 || []) : (stg.ws2 || []);
+  const finalMain = isFinal && (b.mainNodes || []).length ? b.mainNodes : mainNodes;
+  const finalAsc = isFinal && (b.ascNodes || []).length ? b.ascNodes : ascNodes;
+  const newStageNodes = prev
+    ? [...finalMain, ...finalAsc, ...ws1Nodes, ...ws2Nodes].filter((nid) => !prevSet.has(nid))
+    : [];
+
+  const stageBuild = {
+    ...b,
+    mainNodes: finalMain,
+    ascNodes: finalAsc,
+    ws1Nodes,
+    ws2Nodes,
+    anointNodeId: isFinal ? b.anointNodeId : null,
+    newStageNodes,
+  };
+  document.getElementById("treeStatsHud").textContent =
+    `Stage ${stg.stage} (Lv ${stg.level}) · ${finalMain.length} Main${prev ? ` (+${stg.newNodesCount})` : ""} · ${stg.ascPoints} Asc` +
+    (ws2Nodes.length ? ` · WS1 ${ws1Nodes.length} / WS2 ${ws2Nodes.length}` : "");
+  if (inspectorTree) inspectorTree.setBuild(stageBuild, camMode);
+}
+
+function renderStageSkillsHtml(b, stages, activeIdx) {
+  const stg = stages[activeIdx];
+  if (!stg) return "";
+  const prev = activeIdx > 0 ? stages[activeIdx - 1] : null;
+  const isFinal = activeIdx === stages.length - 1;
+  const groups = stg.skillGroups || [];
+  const prevGroups = (prev && prev.skillGroups) || [];
+  const prevSkillNames = new Set(prevGroups.map((g) => g.name));
+  const prevSupBySkill = new Map(prevGroups.map((g) => [g.name, new Set(g.supports || [])]));
+  const prevMainSups = new Set((prev && prev.supports) || []);
+  const prevKeystones = new Set((prev && prev.keystones) || []);
+  const prevAscNotables = new Set((prev && prev.ascNotables) || []);
+
+  // Build ordered "What to upgrade in this stage" chips
+  const upgChips = [];
+  if (stg.pivotedFrom) {
+    upgChips.push(`<span class="stage-upg-chip upg-violet">Pivot Skill: ${esc(stg.pivotedFrom)} → ${esc(stg.skill)}</span>`);
+  }
+  const curGemLv = groups[0] && groups[0].level ? groups[0].level : null;
+  const prevGemLv = prevGroups[0] && prevGroups[0].level ? prevGroups[0].level : null;
+  const curGemQ = groups[0] && groups[0].quality ? groups[0].quality : 0;
+  const prevGemQ = prevGroups[0] && prevGroups[0].quality ? prevGroups[0].quality : 0;
+  if (curGemLv && prevGemLv && curGemLv > prevGemLv) {
+    upgChips.push(`<span class="stage-upg-chip upg-gold">Upgrade Gems: Lv ${prevGemLv} → Lv ${curGemLv}${curGemQ > prevGemQ ? ` (+${curGemQ}%Q)` : ""}</span>`);
+  } else if (curGemLv && !prev) {
+    upgChips.push(`<span class="stage-upg-chip upg-gold">Target Gem Lv ${curGemLv} · ${(stg.supports || []).length + 1}-Link</span>`);
+  } else if (curGemQ > prevGemQ) {
+    upgChips.push(`<span class="stage-upg-chip upg-gold">Quality Gems → ${curGemQ}%Q</span>`);
+  }
+
+  const curLinks = (stg.supports || []).length + 1;
+  const prevLinks = prev ? (prev.supports || []).length + 1 : 0;
+  if (prev && curLinks > prevLinks) {
+    upgChips.push(`<span class="stage-upg-chip">+1 Socket (${prevLinks}L → ${curLinks}L)</span>`);
+  }
+
+  // Added / upgraded supports on main skill
+  if (prev) {
+    const newMainSups = (stg.supports || []).filter((s) => !prevMainSups.has(s));
+    if (newMainSups.length) {
+      upgChips.push(`<span class="stage-upg-chip">+ Supports: ${newMainSups.map(esc).join(", ")}</span>`);
+    }
+  }
+
+  // Newly added Spirit / Utility skills
+  if (prev) {
+    const addedSkills = groups.slice(1).map((g) => g.name).filter((n) => !prevSkillNames.has(n));
+    if (addedSkills.length) {
+      upgChips.push(`<span class="stage-upg-chip">+ Skills: ${addedSkills.slice(0, 4).map(esc).join(", ")}${addedSkills.length > 4 ? ` +${addedSkills.length - 4}` : ""}</span>`);
+    }
+  }
+
+  // New Keystones & Ascendancy points
+  const newKs = (stg.keystones || []).filter((k) => !prevKeystones.has(k));
+  if (newKs.length) {
+    upgChips.push(`<span class="stage-upg-chip upg-gold">Keystone: ${newKs.map(esc).join(", ")}</span>`);
+  }
+  const ascDelta = stg.ascPoints - (prev ? prev.ascPoints : 0);
+  const newAscN = (stg.ascNotables || []).filter((n) => !prevAscNotables.has(n));
+  if (ascDelta > 0) {
+    upgChips.push(`<span class="stage-upg-chip upg-gold">+${ascDelta} Ascendancy${newAscN.length ? `: ${newAscN.map(esc).join(", ")}` : ` (${stg.ascPoints} total)`}</span>`);
+  }
+
+  // Weapon Set 2 unlock on final stage
+  const hasWs2 = isFinal && Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
+  if (hasWs2) {
+    const wsTxt = b.ws2Nodes && b.ws2Nodes.length ? `${b.ws1Nodes.length}/${b.ws2Nodes.length} pts` : "Swap";
+    upgChips.push(`<span class="stage-upg-chip upg-ws2">Weapon Set 2 (${wsTxt})${b.clearSkill ? ` · Clear: ${esc(b.clearSkill)}` : ""}</span>`);
+  }
+
+  // Render all skill groups for this stage
+  const skillCardsHtml = groups.length
+    ? `<div class="stage-skill-grid">${groups
+        .map((grp, gi) => {
+          const isMain = gi === 0;
+          const isWs2 = Boolean(b.clearSkill && grp.name === b.clearSkill && !isMain);
+          const isNewGrp = Boolean(prev && !prevSkillNames.has(grp.name));
+          const pSups = prevSupBySkill.get(grp.name) || new Set();
+          const roleBadge = isMain
+            ? `<span class="stg-badge stg-badge-main">Main</span>`
+            : isWs2
+              ? `<span class="stg-badge stg-badge-ws2">Set 2</span>`
+              : isNewGrp
+                ? `<span class="stg-badge stg-badge-new">New</span>`
+                : "";
+          const sups = grp.supports || [];
+          const supsHtml = sups.length
+            ? `<div class="stage-sk-sups">${sups
+                .map((sn) => {
+                  const supIsNew = Boolean(prev && !pSups.has(sn) && !isNewGrp);
+                  return `<span class="stage-sup-pill ${supIsNew ? "is-new" : ""}">${supIsNew ? "+ " : ""}${esc(sn)}</span>`;
+                })
+                .join("")}</div>`
+            : `<div style="font-size:11px;color:var(--muted)">Unlinked / standalone</div>`;
+          return `<div class="stage-skill-card ${isMain ? "is-main" : ""} ${isWs2 ? "is-ws2" : ""}">
+            <div class="stage-sk-top">
+              <span class="stage-sk-name">${esc(grp.name)}${roleBadge}</span>
+              <span class="stage-sk-lvl mono">Lv ${grp.level || 1}${grp.quality ? ` · ${grp.quality}%Q` : ""}</span>
+            </div>
+            ${supsHtml}
+          </div>`;
+        })
+        .join("")}</div>`
+    : `<div style="font-size:12px;color:var(--muted)">Main: <strong>${esc(stg.skill)}</strong> — ${(stg.supports || []).map(esc).join(" + ") || "No supports"}</div>`;
+
+  return `
+    <div class="stage-skills-box">
+      <div class="stage-skills-hdr">
+        <span>Stage ${stg.stage} Skills, Supports &amp; Upgrade Order (${groups.length || 1} Skill Group${(groups.length || 1) === 1 ? "" : "s"})</span>
+        <span style="font-size:11px;color:var(--muted)">Green = new vs Stage ${prev ? prev.stage : "start"}</span>
+      </div>
+      ${upgChips.length ? `<div class="stage-upgrade-list">${upgChips.join("")}</div>` : ""}
+      ${skillCardsHtml}
+    </div>
+  `;
 }
 
 function renderTreeTooltip(tooltipId, info, clientX, clientY) {
@@ -1717,8 +2031,12 @@ function renderInspectorBottom(b, exp) {
     const activeIdx = Math.min(Math.max(0, state.activeLevelingStageIdx || 0), Math.max(0, stages.length - 1));
     state.activeLevelingStageIdx = activeIdx;
     const activeStage = stages[activeIdx] || null;
-    const stageGear = (activeStage && activeStage.gearSlots) || [];
     const isFinalStage = activeIdx === stages.length - 1;
+    const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
+    const rawStageGear = (activeStage && activeStage.gearSlots) || [];
+    const stageGear = rawStageGear.filter(
+      (it) => hasWeaponSwap && isFinalStage ? true : (it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap")
+    );
     const stageCapNote = activeStage
       ? (isFinalStage ? `Full Endgame Gear + Uniques` : `Trade searches capped at Req Level ≤ ${activeStage.level}`)
       : "";
@@ -1750,7 +2068,8 @@ function renderInspectorBottom(b, exp) {
                   <td class="mono">Lv ${s.level}</td>
                   <td><strong>${esc(s.label)}</strong></td>
                   <td>
-                    <strong>${esc(s.skill)}</strong> <small class="mono text-gold">(Tier ${s.uncutTier})</small>
+                    <strong>${esc(s.skill)}</strong> <small class="mono text-gold" title="${s.uncutTier > 0 ? `Unlocked with a Level ${s.uncutTier} Uncut Skill Gem in PoE2` : "Innate / weapon-granted skill (no Uncut Gem required)"}">${s.uncutTier > 0 ? `(Uncut Lv ${s.uncutTier})` : "(Innate)"}</small>
+                    ${s.skillGroups && s.skillGroups[0] && s.skillGroups[0].level ? `<small class="mono" style="color:var(--muted);margin-left:4px">Gem Lv ${s.skillGroups[0].level} · ${(s.supports || []).length + 1}L</small>` : ""}
                     ${s.pivotedFrom ? `<span class="pivot-pill">Pivot from ${esc(s.pivotedFrom)}</span>` : ""}
                     <div style="color:var(--text-soft);font-size:11.5px;margin-top:2px">${(s.supports || []).map(esc).join(" + ") || "—"}</div>
                   </td>
@@ -1774,7 +2093,7 @@ function renderInspectorBottom(b, exp) {
           ? `<div class="stage-gear-drawer" id="stageGearDrawer">
               <div class="stage-gear-hdr">
                 <div class="stage-gear-title">
-                  <span>Stage ${activeStage.stage} Gear &amp; PoE2 Trade Links — ${esc(activeStage.label)}</span>
+                  <span>Stage ${activeStage.stage} Skills, Gear &amp; PoE2 Trade Links — ${esc(activeStage.label)}</span>
                   <span class="stage-lvl-badge">${esc(stageCapNote)}</span>
                   ${stageGear.length ? `<span class="stage-lvl-badge" style="color:var(--green);border-color:rgba(61,220,151,0.4);background:rgba(61,220,151,0.12)">${stageCheckedCnt}/${stageGear.length} Equipped</span>` : ""}
                 </div>
@@ -1789,6 +2108,7 @@ function renderInspectorBottom(b, exp) {
                   )
                   .join("")}
               </div>
+              ${renderStageSkillsHtml(b, stages, activeIdx)}
               ${
                 stageGear.length
                   ? `<div class="gear-grid">${stageGear
@@ -1803,13 +2123,23 @@ function renderInspectorBottom(b, exp) {
           : ""
       }`;
   } else if (state.activeBottomTab === "gear") {
-    const slots = (exp.gearSlots || []).filter((it) => it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap");
+    const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
+    const slots = (exp.gearSlots || []).filter((it) =>
+      hasWeaponSwap ? true : (it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap")
+    );
     const eqCnt = slots.filter((it) => Boolean(checkedGear[`endgame:${it.slot}`])).length;
+    const wsBanner = hasWeaponSwap
+      ? `<div class="ws-swap-banner">
+          <span><strong style="color:#fb7185">Weapon Set 1 (Boss):</strong> ${esc(b.skill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">Weapon Set 2 (Swap):</strong> ${esc(b.clearSkill || "Weapon Set 2")}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
+          <span style="font-size:11px;color:var(--muted)">Swap weapon slots included below with PoE2 Trade links</span>
+        </div>`
+      : "";
     wrap.innerHTML = `
       <div class="trade-banner">
         <span>Click any item's <strong>PoE2 Trade ↗</strong> button to search in <strong data-trade-league-label>${esc(state.tradeLeague)}</strong>, or tick <strong>○ Got</strong> to track your equipped gear (<strong>${eqCnt}/${slots.length}</strong>).</span>
         <span style="font-size:11px;color:var(--muted)">Thresholds are relaxed (~60–68%) &amp; use pseudo totals so real buyable upgrades appear.</span>
       </div>
+      ${wsBanner}
       <div class="gear-grid">
         ${slots
           .map((it) => {
@@ -2055,12 +2385,12 @@ function renderMatcherModal() {
     ["hardcore", "Zero-Death Tank", "Strict HC Max-Hit & survival"],
     ["one_button", "Chill 1-Button / Lazy", "Zero manual curse/combo spam"],
   ];
+  if (m.tier === "super_budget") m.tier = "league_start";
   const tiers = [
-    ["ssf", "SSF", "0 Div · Craftable Rares"],
-    ["super_budget", "Super Budget", "0.5 Div Starter"],
-    ["league_start", "League Start", "2 Div Day 1–2"],
-    ["mid_game", "Midgame", "25 Div Atlas Push"],
-    ["endgame", "Endgame", "150 Div Pinnacle"],
+    ["league_start", "League Start", "2D · Day 1–2"],
+    ["mid_game", "Mid-Game", "25D · Atlas Push"],
+    ["endgame", "Endgame", "150D · Pinnacle"],
+    ["ssf", "SSF", "Self-Found · 0 Uniques"],
   ];
   const flavors = [
     ["any", "Any Archetype", "Top verified meta overall"],
@@ -2371,6 +2701,11 @@ function bindEvents() {
     renderAll();
   });
 
+  document.getElementById("btnEngineCombosToggle")?.addEventListener("click", () => {
+    state.onlyEngineCombos = !state.onlyEngineCombos;
+    renderAll();
+  });
+
   document.getElementById("dedupeSwitcher").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-dedupe]");
     if (!btn) return;
@@ -2420,6 +2755,7 @@ function bindEvents() {
     state.classFilter = "";
     state.ascFilter = "";
     state.search = "";
+    state.onlyEngineCombos = false;
     document.getElementById("searchInput").value = "";
     renderAll();
   });
@@ -2436,6 +2772,7 @@ function bindEvents() {
     state.ascFilter = "";
     state.search = "";
     state.oneButton = false;
+    state.onlyEngineCombos = false;
     state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
     if (sInp) sInp.value = "";
@@ -2563,6 +2900,7 @@ function bindEvents() {
         state.ascFilter = "";
         state.search = "";
         state.oneButton = false;
+        state.onlyEngineCombos = false;
         state.dedupe = "unique";
         const sInp = document.getElementById("searchInput");
         if (sInp) sInp.value = "";
@@ -2573,6 +2911,8 @@ function bindEvents() {
         state.ascFilter = "";
       } else if (k === "1b") {
         state.oneButton = false;
+      } else if (k === "combos") {
+        state.onlyEngineCombos = false;
       } else if (k === "dedupe") {
         state.dedupe = "unique";
       }
@@ -2685,6 +3025,25 @@ function bindEvents() {
     if (b && exp) renderInspectorBottom(b, exp);
   });
 
+  document.getElementById("treeStageBar").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-tree-stage]");
+    if (!btn || !state.activeBuildId) return;
+    const idx = Number(btn.dataset.treeStage);
+    const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+    const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+    if (!b || !exp) return;
+    applyInspectorTreeStage(b, exp, idx);
+    if (idx >= 0) {
+      state.activeLevelingStageIdx = idx;
+      const savedRec = state.savedMap.get(state.activeBuildId);
+      if (savedRec) {
+        const updated = await putSavedBuild({ ...savedRec, activeStageIdx: idx });
+        state.savedMap.set(updated.savedId, updated);
+      }
+      if (state.activeBottomTab === "leveling") renderInspectorBottom(b, exp);
+    }
+  });
+
   document.getElementById("inspBottomContent").addEventListener("click", async (e) => {
     const checkBtn = e.target.closest("[data-gear-check]");
     if (checkBtn) {
@@ -2702,7 +3061,10 @@ function bindEvents() {
       }
       const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
       const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
-      if (b && exp) renderInspectorBottom(b, exp);
+      if (b && exp) {
+        applyInspectorTreeStage(b, exp, state.activeLevelingStageIdx);
+        renderInspectorBottom(b, exp);
+      }
       return;
     }
     const dlBtn = e.target.closest("[data-dl-stage]");

@@ -101,7 +101,8 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
         return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
 
     # 5. Patch-agnostic Glory / Combo / 3-Charge 'conditional' finishers
-    if "conditional" in tags:
+    #    (Exempt persistent totems like Spell Totem / Ancestral Warrior Totem which fire continuously once summoned.)
+    if "conditional" in tags and "totem" not in tags:
         return 0.35
 
     # 6. Patch-agnostic PoE2 'payoff' skills (require setup ailment/freeze/shock before payoff)
@@ -184,7 +185,11 @@ def score_evaluation(
         chaos_weight = 0.55
     elif ps == "softcore":
         chaos_weight = 0.10
-    if not campaign_mode and s.chaos_res < chaos_floor:
+    is_chaos_immune = (
+        bool(getattr(s, "chaos_immune", False))
+        or float(getattr(s, "chaos_max_hit", 0.0) or 0.0) >= 1e8
+    )
+    if not campaign_mode and not is_chaos_immune and s.chaos_res < chaos_floor:
         short = chaos_floor - s.chaos_res
         violations.append(f"Chaos Res {s.chaos_res:.0f}% < {chaos_floor:.0f}%")
         penalty += short * chaos_weight
@@ -193,6 +198,8 @@ def score_evaluation(
         violations.append(f"Spirit over-reserved ({s.spirit_unreserved:.0f})")
         penalty += abs(s.spirit_unreserved) * 1.5
 
+    attr_short_total = 0.0
+    attr_slope_pen = 0.0
     for aname, have, req in (
         ("Str", s.str_val, s.req_str),
         ("Dex", s.dex_val, s.req_dex),
@@ -201,7 +208,13 @@ def score_evaluation(
         if req > have:
             short = req - have
             violations.append(f"{aname} {have:.0f} < req {req:.0f}")
-            penalty += short * 0.8
+            attr_short_total += short
+            attr_slope_pen += short * 2.5 + max(0.0, short - 15.0) * 1.5
+    if attr_short_total > 0.0:
+        # Hard feasibility gate: an illegal build that cannot equip its gear or cast its skills
+        # must never outrank a legal build, while preserving a steep gradient for SA/repair.
+        attr_base_gate = 45.0 if campaign_mode else 110.0
+        penalty += attr_base_gate + attr_slope_pen
 
     cycle_mult = (
         realized_cycle_dps_multiplier(main_gem, s.speed)
@@ -233,6 +246,20 @@ def score_evaluation(
     max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
     base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
 
+    # Honest Stagger Defense (e.g. Chronomancer Phased Form 30% / 4s delayed hit):
+    # PoB2's raw phys_max_hit / min_ele_max_hit / total_ehp overstate survival by 1 / (1 - stagger_pct)
+    # before the delayed echo lands. Cap raw PoB stagger inflation to a modest honest credit here
+    # while letting sim.py reward genuine stagger + recovery survival in real time.
+    stagger_frac = min(0.75, max(0.0, float(getattr(s, "stagger_delay_pct", 0.0) or 0.0) / 100.0))
+    if stagger_frac > 0.0:
+        if bool(getattr(s, "stagger_is_dot", False)):
+            honest_stagger_red = min(0.12, stagger_frac * 0.40)
+        else:
+            honest_stagger_red = min(0.10, stagger_frac * 0.25)
+        stagger_adj = (1.0 - stagger_frac) / max(0.75, 1.0 - honest_stagger_red)
+    else:
+        stagger_adj = 1.0
+
     # PoE2 Deflection is ALREADY inside PoB2 TotalEHP; do NOT double-count Evade/Block RNG toward Max Hit!
     # In Hardcore, Max Hit floors are strictly un-deflected (no RNG bypass). In Balanced/Softcore, allow a
     # modest reliability-weighted Deflection factor using live PoB2 caps (`constants.json`).
@@ -242,23 +269,24 @@ def score_evaluation(
     )
     deflect_rel = 0.0 if ps == "hardcore" else (0.60 if ps == "softcore" else 0.45)
     deflect_mh_mult = 1.0 / max(0.65, 1.0 - deflect_frac * deflect_rel)
-    eff_phys_max_hit = s.phys_max_hit * deflect_mh_mult
-    eff_ele_max_hit = s.min_ele_max_hit * deflect_mh_mult
+    eff_phys_max_hit = s.phys_max_hit * stagger_adj * deflect_mh_mult
+    eff_ele_max_hit = s.min_ele_max_hit * stagger_adj * deflect_mh_mult
+    eff_total_ehp = s.total_ehp * stagger_adj
 
     if not campaign_mode:
         mh_mult = 1.40 if ps == "hardcore" else (0.65 if ps == "softcore" else 1.0)
-        phys_pen_w = 55.0 if ps == "hardcore" else (12.0 if ps == "softcore" else 30.0)
-        ele_pen_w = 45.0 if ps == "hardcore" else (10.0 if ps == "softcore" else 25.0)
+        phys_pen_w = 80.0 if ps == "hardcore" else (16.0 if ps == "softcore" else 50.0)
+        ele_pen_w = 65.0 if ps == "hardcore" else (14.0 if ps == "softcore" else 42.0)
         target_phys = tier.target_min_phys_max_hit * mh_mult
         target_ele = tier.target_min_ele_max_hit * mh_mult
         if eff_phys_max_hit < target_phys:
             ratio = (target_phys - eff_phys_max_hit) / max(1.0, target_phys)
             violations.append(f"Phys Max Hit {s.phys_max_hit:.0f} (eff {eff_phys_max_hit:.0f}) < {target_phys:.0f}")
-            penalty += ratio * phys_pen_w
+            penalty += (ratio + 0.6 * ratio * ratio) * phys_pen_w
         if eff_ele_max_hit < target_ele:
             ratio = (target_ele - eff_ele_max_hit) / max(1.0, target_ele)
             violations.append(f"Ele Max Hit {s.min_ele_max_hit:.0f} (eff {eff_ele_max_hit:.0f}) < {target_ele:.0f}")
-            penalty += ratio * ele_pen_w
+            penalty += (ratio + 0.6 * ratio * ratio) * ele_pen_w
 
     # --- Normalized Objective Scores (log-scaled so neither DPS nor EHP dominates blindly) ---
     ref_dps = max(100.0, 2000.0 if campaign_mode else tier.target_min_dps)
@@ -266,7 +294,7 @@ def score_evaluation(
 
     ref_ehp = max(200.0, 1500.0 if campaign_mode else tier.target_min_ehp)
     worst_max_hit = min(max(1.0, eff_phys_max_hit), max(1.0, eff_ele_max_hit))
-    ehp_term = 30.0 * math.log10(1.0 + max(0.0, s.total_ehp) / (ref_ehp * 0.1))
+    ehp_term = 30.0 * math.log10(1.0 + max(0.0, eff_total_ehp) / (ref_ehp * 0.1))
     max_hit_term = 25.0 * math.log10(1.0 + worst_max_hit / (ref_ehp * 0.05))
     defense_score = ehp_term + max_hit_term
 
@@ -320,7 +348,13 @@ def score_evaluation(
         + min(3.0, math.log10(1.0 + on_kill_recovery) * 1.8)
     )
     if not campaign_mode and mana_burn > 10.0 and mana_ratio < 0.65:
-        penalty += (0.65 - mana_ratio) * 12.0
+        mild_short = 0.65 - mana_ratio
+        severe_short = max(0.0, 0.35 - mana_ratio)
+        penalty += mild_short * 16.0 + severe_short * 48.0
+        if mana_ratio < 0.35:
+            violations.append(
+                f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
+            )
 
     qol_score = clear_bonus + speed_bonus + sustain_bonus
 

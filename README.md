@@ -1,5 +1,7 @@
 # Path of Exile 2 Build Engine
 
+**Browse 2,000+ pre-trained PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+
 An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
 ![PoE2 Build Engine Live Web GUI](docs/web-ui-foundry.jpg)
@@ -30,9 +32,10 @@ PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the 
 ## What It Does
 
 - **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, worker ticker, 1-click **Improve This Build**, **Copy PoB2 Share Code**, and **Install `.build` Guide to PoE2**.
-- **Day-0 Patch / 1.0 Ready (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches both **Defense Profiles** (`es_hybrid`, `life_evasion`, `life_armour`) and **Offense Axes** (`hit_crit`, `bleed`, `ignite`, `poison`, `minion_spirit`).
+- **Day-0 Patch / 1.0 Ready (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches **6 Defense Profiles** (`es_hybrid`, `evasion_es`, `ci_es`, `ci_evasion_es`, `life_evasion`, `life_armour`), **Offense Axes** (`hit_crit`, `elemental_hit`, `bleed`, `ignite`, `poison`, `chaos_dot`, `minion_spirit`), and **Stat-Stacker Axes** (`str_stack`, `dex_stack`, `int_stack`, `mana_stack`).
+- **Fast Black-Box Combo Discovery (`poe2-engine discover-combos`):** Screens unique, keystone, ascendancy, support, and stat-stacker interactions in parallel LuaJIT PoB2 workers for superadditive synergy spikes, then locks winning blueprints into full MAP-Elites + Pinnacle/T15 combat verification.
 - **Focused Modes:** Search all skills × all ascendancies, compare ascendancies for a **single Class**, find the best build for a **single Ascendancy or Skill**, toggle **One-Button / Lazy Build** mode (passive `Blasphemy` aura, zero manual curses/marks), or deep-polish one build from your Top 10.
-- **Zero PoB-Warrior Padding:** Lv 82 Pinnacle Boss + Juiced T15 Waystone Map combat simulator with strictly earned combat conditions (`infer_earned_config`), real skill cadence windows, Deflection-aware Max Hit, and 5 honest budget tiers (`ssf` 0 Div → `endgame` 150 Div).
+- **Zero PoB-Warrior Padding:** Lv 82 Pinnacle Boss + Juiced T15 Waystone Map combat simulator with strictly earned combat conditions (`infer_earned_config`), `0.00%` desktop PoB2 parity, real skill cadence windows, Deflection-aware Max Hit, and honest trade/SSF tiers (`League Start` 2 Div → `Mid-Game` 25 Div → `Endgame` 150 Div, plus `SSF` 0 trade uniques).
 - **In-Game Leveling Guides & PoB2 Auditor:** Generates Act 1 → Endgame roadmaps with 6 annotated PoE2 BuildPlanner `.build` files (`--install-poe2`) + 1 unified multi-stage PoB2 share code, and audits external streamer/poe.ninja share codes for config padding.
 
 ---
@@ -44,7 +47,7 @@ Paste this into **Claude Code, Cursor, Antigravity, Codex, or Windsurf** to inst
 ```text
 Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 1. Create a Python 3.11+ .venv and install editable (`pip install -e .`).
-2. Run `.venv/Scripts/poe2-engine setup` and `.venv/Scripts/poe2-engine audit` (verify 8/8 PASS).
+2. Run `.venv/Scripts/poe2-engine setup` and `.venv/Scripts/poe2-engine audit` (verify 9/9 PASS).
 3. Run `.venv/Scripts/poe2-engine mcp-config` and add the `poe2-build-engine` MCP server to my AI config.
 4. Tell me how to launch the Web GUI (`Launch_UI.bat` / `poe2-engine ui`) and ask what build or discovery run I want first.
 ```
@@ -136,3 +139,9 @@ python -m venv .venv
 ```
 
 </details>
+
+---
+
+## License & Attribution
+
+Licensed under the [Apache License 2.0](LICENSE) — free to use, modify, fork, and build on (including commercially), provided you keep the copyright and attribution in [NOTICE](NOTICE) (crediting **Joe Marsh** and linking back to [poeengine.com](https://poeengine.com) / this repository).
