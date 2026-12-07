@@ -72,8 +72,11 @@ def _is_meta_totem(gem: GemInfo) -> bool:
     return ("meta" in tags and "totem" in tags) or gem.name.lower() in ("mortar cannon", "ancestral warrior totem", "spell totem")
 
 
-def is_viable_main_skill(gem: GemInfo) -> bool:
-    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond)."""
+def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
+    """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond).
+
+    `granted=True` is for ascendancy-granted skills, which have no gem tier or gem type.
+    """
     if gem.is_support:
         return False
     low = gem.name.lower()
@@ -91,6 +94,8 @@ def is_viable_main_skill(gem: GemInfo) -> bool:
     desc_low = (gem.description or "").lower()
     if any(phrase in desc_low for phrase in _NON_MAIN_DESC_PHRASES):
         return False
+    if granted:
+        return True
     if gem.tier == 0:
         return "shapeshift" in tags and "attack" in tags
     return gem.gem_type in ("Attack", "Spell", "Minion", "Totem")
@@ -3641,7 +3646,7 @@ def enumerate_archetypes(
             # Append ascendancy-granted main skills exclusively to their granting ascendancy
             if include_ascendancy_skills and not skill_filter:
                 for granted_gem, _nid in ascendancy_granted_skills_for(game_data, asc.name):
-                    if granted_gem.name in seen_names:
+                    if granted_gem.name in seen_names or not is_viable_main_skill(granted_gem, granted=True):
                         continue
                     if one_button and not is_one_button_skill(granted_gem)[0]:
                         continue
