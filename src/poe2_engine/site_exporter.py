@@ -705,10 +705,11 @@ def _build_leveling_roadmap(
                 for grp in final_skills
                 if grp.get("gems")
             ]
+            has_ws_swap = bool(entry.weapon_set2_nodes or entry.clear_skill)
             stage_gear_slots = [
                 dict(it)
                 for it in (endgame_gear_slots or [])
-                if str(it.get("slot") or "") not in ("Weapon 1 Swap", "Weapon 2 Swap")
+                if has_ws_swap or str(it.get("slot") or "") not in ("Weapon 1 Swap", "Weapon 2 Swap")
             ]
         else:
             stage_lvl = cp.level
@@ -728,15 +729,20 @@ def _build_leveling_roadmap(
                 active_gem = cands[0] if cands else target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
 
-            # Legal supports: prefer endgame supports if compatible & unlocked, then fill from compatible pool
+            allow_lineage = is_lineage_allowed_for_tier(budget_name, cp.level)
+
+            def _is_lineage_gem(gobj: GemInfo) -> bool:
+                gtags = {t.lower() for t in gobj.tags}
+                return "lineage" in gtags or (gobj.is_support and gobj.tier == 0)
+
+            # Legal supports: prefer endgame supports if compatible, unlocked & non-Lineage for campaign/mid maps
             compat = gd.get_compatible_supports(
                 active_gem,
                 max_level=cp.level,
                 limit=16,
                 offense_profile=entry.offense_profile,
-                allow_lineage=is_lineage_allowed_for_tier(budget_name, cp.level),
+                allow_lineage=allow_lineage,
             )
-            compat_by_name = {s.name: s for s in compat}
             chosen_sups: list[str] = []
             seen_fam: set[str] = set()
 
@@ -748,7 +754,12 @@ def _build_leveling_roadmap(
                     if len(chosen_sups) >= cp.support_slots:
                         break
                     sobj = gd.gems_by_name.get(sname)
-                    if sobj and sobj.unlock_level <= cp.level and _fam(sname) not in seen_fam:
+                    if (
+                        sobj
+                        and sobj.unlock_level <= cp.level
+                        and (allow_lineage or not _is_lineage_gem(sobj))
+                        and _fam(sname) not in seen_fam
+                    ):
                         chosen_sups.append(sname)
                         seen_fam.add(_fam(sname))
             for s in compat:
@@ -759,25 +770,76 @@ def _build_leveling_roadmap(
                     seen_fam.add(_fam(s.name))
             supports = chosen_sups
 
-            spirit_gems = []
-            if cp.level >= 28:
-                for spn in entry.spirit_gems:
-                    spg = gd.gems_by_name.get(spn)
-                    if spg and spg.unlock_level <= cp.level:
-                        spirit_gems.append(spn)
+            # Progressively unlock Spirit, Combo, Empower, Utility & Trigger skill groups from final_skills
+            stage_max_spirit = 0 if cp.level < 28 else (100 if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
+            used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
+            sec_sup_cap = 0 if cp.level < 28 else (1 if cp.level < 45 else (2 if cp.level < 65 else (3 if cp.level < 80 else 4)))
 
-            skill_groups = [
+            skill_groups: list[dict[str, Any]] = [
                 {
                     "name": active_gem.name,
                     "supports": supports,
                     "level": cp.gem_level,
                     "quality": 0,
-                },
-                *[
-                    {"name": spn, "supports": [], "level": cp.gem_level, "quality": 0}
-                    for spn in spirit_gems
-                ],
+                }
             ]
+            spirit_gems: list[str] = []
+            seen_group_names: set[str] = {active_gem.name.lower()}
+
+            for grp in final_skills[1:]:
+                glist = grp.get("gems") or []
+                if not glist:
+                    continue
+                role = str(grp.get("role") or "utility")
+                # Weapon Set 2 clear skill activates at Stage 6 (when WS1/WS2 split unlocks)
+                if role == "clear":
+                    continue
+                pname = str(glist[0].get("n") or "")
+                if not pname or pname.lower() in seen_group_names:
+                    continue
+                pg = gd.gems_by_name.get(pname)
+                # Respect unlock level & stage pacing (Act 1 stays focused; Act 2+ progressively adds utility/spirit)
+                req_lvl = pg.unlock_level if pg is not None else 1
+                if req_lvl > cp.max_gem_req_level or req_lvl > cp.level:
+                    continue
+                is_spirit_grp = role == "spirit" or (pg is not None and pg.spirit_cost > 0)
+                if is_spirit_grp:
+                    if cp.level < 28:
+                        continue
+                    sp_cost = pg.spirit_cost if pg is not None else 30
+                    if used_spirit + sp_cost > stage_max_spirit and spirit_gems:
+                        continue
+                    used_spirit += sp_cost
+                    spirit_gems.append(pname)
+                elif role == "combo":
+                    # Only add endgame combo partner once the main skill has pivoted to target_gem
+                    if active_gem.name != target_gem.name:
+                        continue
+                elif role == "trigger":
+                    if cp.level < 45:
+                        continue
+                else:
+                    # Utility / empower / curses / offerings / helper minions unlock from Stage 2 (Act 2+)
+                    if cp.level < 28:
+                        continue
+
+                sec_sups: list[str] = []
+                if sec_sup_cap > 0:
+                    for sg_item in glist[1:]:
+                        if len(sec_sups) >= sec_sup_cap:
+                            break
+                        sn = str(sg_item.get("n") or "")
+                        sobj = gd.gems_by_name.get(sn)
+                        if sobj and sobj.unlock_level <= cp.level and (allow_lineage or not _is_lineage_gem(sobj)):
+                            sec_sups.append(sn)
+
+                skill_groups.append({
+                    "name": pname,
+                    "supports": sec_sups,
+                    "level": cp.gem_level,
+                    "quality": 0,
+                })
+                seen_group_names.add(pname.lower())
 
             # Synthesize level-appropriate stage gear & PoE2 Trade search links (pure Python, <1ms)
             stage_gear_plan = synthesize_gear_plan(
