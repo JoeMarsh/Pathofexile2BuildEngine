@@ -3,14 +3,18 @@
 -- of the API Path of Building uses; pattern functions operate on bytes, which is
 -- fine for the ASCII digits/separators PoB feeds them headlessly.
 local M = {}
-M.find, M.gsub, M.match, M.gmatch, M.len, M.byte, M.char, M.format, M.rep, M.lower, M.upper =
-	string.find, string.gsub, string.match, string.gmatch, string.len, string.byte, string.char,
+M.find, M.gsub, M.match, M.gmatch, M.byte, M.char, M.format, M.rep, M.lower, M.upper =
+	string.find, string.gsub, string.match, string.gmatch, string.byte, string.char,
 	string.format, string.rep, string.lower, string.upper
 
 local function chars(s)
 	local t = {}
 	for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do t[#t + 1] = c end
 	return t
+end
+
+function M.len(s)
+	return #chars(s)
 end
 
 function M.reverse(s)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-cd "$(dirname "$(readlink -f "$0")")" || exit 1
+cd "$(cd "$(dirname "$0")" && pwd -P)" || exit 1
 
 echo "========================================================"
 echo "  Path of Exile 2 Build Engine - Local Web GUI Launcher"

@@ -362,7 +362,10 @@ class PoBWorker:
             )
             os.environ["LUA_CPATH"] = ";;"
 
-        dll = ctypes.CDLL(str(dll_path))
+        if sys.platform == "win32":
+            dll = ctypes.CDLL(str(dll_path))
+        else:
+            dll = ctypes.CDLL(str(dll_path), mode=ctypes.RTLD_GLOBAL)
         dll.luaL_newstate.restype = ctypes.c_void_p
         dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
         dll.lua_close.argtypes = [ctypes.c_void_p]
