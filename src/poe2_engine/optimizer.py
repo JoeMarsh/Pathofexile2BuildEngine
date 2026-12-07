@@ -904,11 +904,15 @@ def _pick_utility_skill_groups(
         # Attack builds: strictly 1 Mark max (skip if combo partner already added any Mark!)
         has_any_mark = any(" mark" in nm or nm.endswith("mark") for nm in added_gem_names)
         is_bleed_build = offense_profile.strip().lower() == "bleed" or mlow in ("rake", "blood hunt")
+        wants_snipers_mark = "dexterity" in tags and offense_profile.strip().lower() in ("", "hit_crit")
         mark_name = (
-            "Bloodhound's Mark" if is_bleed_build else
-            ("Voltaic Mark" if "lightning" in tags else ("Freezing Mark" if ("cold" in tags or mlow == "fragmentation rounds") else "Sniper's Mark"))
+            "Bloodhound's Mark" if is_bleed_build
+            else "Voltaic Mark" if "lightning" in tags
+            else "Freezing Mark" if ("cold" in tags or mlow == "fragmentation rounds")
+            else "Sniper's Mark" if wants_snipers_mark
+            else ""
         )
-        if not has_any_mark and mark_name.lower() not in added_gem_names:
+        if mark_name and not has_any_mark and mark_name.lower() not in added_gem_names:
             mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
             if mk_gems:
                 groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": mk_gems})
@@ -1447,6 +1451,8 @@ def infer_earned_config(
         for k, v in combo_pair.earned_config.items():
             if partner_blocked_ele and k in ("conditionEnemyShocked", "conditionEnemyChilled", "conditionEnemyFrozen", "conditionEnemyIgnited"):
                 continue
+            if k == "useFrenzyCharges" and partner_low == "sniper's mark":
+                continue
             cfg[k] = v
 
     # 1c. Trinity Resonance & Elemental Twister ground/buff enablers
@@ -1626,7 +1632,10 @@ def infer_earned_config(
         or bool(eval_stats and float(getattr(eval_stats, "pin_buildup_avg", 0.0) or 0.0) >= 5.0)
     )
     can_proc_combat_frenzy = "combat frenzy" in equipped_names and (can_freeze or can_electrocute or can_pin)
-    gen_frenzy = ("sniper's mark" in equipped_names) or can_proc_combat_frenzy
+    can_proc_snipers_mark = "sniper's mark" in equipped_names and bool(
+        eval_stats and _probabilistic_uptime(getattr(eval_stats, "crit_chance", 0.0), hit_speed, 4.0) >= 0.75
+    )
+    gen_frenzy = can_proc_snipers_mark or can_proc_combat_frenzy
     gen_power = any(k in equipped_names for k in ("lingering illusion", "profane ritual", "siphoning strike"))
     if has_resonance:
         if gen_frenzy:
