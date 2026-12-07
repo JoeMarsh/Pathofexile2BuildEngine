@@ -164,21 +164,33 @@ def _candidate_leveling_skills(
     if checkpoint.level < 80:
         target_weapons = set(target_gem.weapon_types)
         target_tags = set(target_gem.tags)
-        is_target_spell = "spell" in target_tags and "attack" not in target_tags
+        is_target_minion = "minion" in target_tags
+        is_target_shapeshift = "shapeshift" in target_tags
+        is_target_spell = "spell" in target_tags and "attack" not in target_tags and not is_target_minion
         early_scored: list[tuple[int, int, GemInfo]] = []
         for g in game_data.active_gems:
-            if not is_viable_main_skill(g) or g.spirit_cost > 0 or g.name in seen:
+            if not is_viable_main_skill(g) or g.name in seen:
+                continue
+            g_tags = set(g.tags)
+            # Only allow spirit-reserving starters (e.g. Skeletal Sniper/Arsonist) for minion builds
+            if g.spirit_cost > 0 and not (is_target_minion and "minion" in g_tags and g.spirit_cost <= 100):
+                continue
+            # Never pick innate/weapon-granted tier-0 or shapeshift skills as campaign starters for unrelated archetypes
+            if g.tier <= 0 and not is_target_shapeshift:
+                continue
+            if "shapeshift" in g_tags and not is_target_shapeshift:
                 continue
             if g.unlock_level > checkpoint.max_gem_req_level:
                 continue
-            g_tags = set(g.tags)
             g_weapons = set(g.weapon_types)
             compat = 0
-            if target_weapons and (g_weapons & target_weapons):
+            if is_target_minion and "minion" in g_tags:
+                compat += 5
+            elif target_weapons and (g_weapons & target_weapons):
                 compat += 4
             elif is_target_spell and ("spell" in g_tags and "attack" not in g_tags):
                 compat += 3
-            elif (not is_target_spell) and ("attack" in g_tags):
+            elif (not is_target_spell) and (not is_target_minion) and ("attack" in g_tags):
                 compat += 2
             compat += len((target_tags & g_tags) & {"fire", "cold", "lightning", "chaos", "physical", "projectile", "area", "melee", "minion", "totem"})
             if compat >= 2:

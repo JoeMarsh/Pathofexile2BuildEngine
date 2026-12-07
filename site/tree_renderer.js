@@ -308,6 +308,7 @@ export class PassiveTreeCanvas {
     this.ascSet = new Set(bA ? bA.ascNodes || [] : []);
     this.ws1Set = new Set(bA ? bA.ws1Nodes || [] : []);
     this.ws2Set = new Set(bA ? bA.ws2Nodes || [] : []);
+    this.newStageSet = new Set(bA ? bA.newStageNodes || [] : []);
     this.allocA = new Set([...this.mainSet, ...this.ascSet, ...this.ws1Set, ...this.ws2Set]);
 
     if (bB) {
@@ -457,6 +458,7 @@ export class PassiveTreeCanvas {
         if (this.build.anointNodeId === bestId) status = "Amulet Anoint";
         else if (inWs1 && !inWs2) status = "Weapon Set 1 (Boss)";
         else if (inWs2 && !inWs1) status = "Weapon Set 2 (Clear)";
+        else if (this.newStageSet && this.newStageSet.has(bestId)) status = this.ascSet.has(bestId) ? `New Ascendancy (${this.build.ascendancy})` : "New in This Stage";
         else if (this.ascSet.has(bestId)) status = `Ascendancy (${this.build.ascendancy})`;
         else if (this.mainSet.has(bestId)) status = "Allocated Core";
       }
@@ -493,6 +495,7 @@ export class PassiveTreeCanvas {
       if (w1 && !w2) return "#fb7185";
       if (w2 && !w1) return "#38bdf8";
     }
+    if (this.newStageSet && this.newStageSet.has(nid)) return "#3ddc97";
     if (nd.t === "j") return "#3ddc97";
     if (nd.a) return "#f5cd79";
     return "#f7da92";
@@ -567,6 +570,8 @@ export class PassiveTreeCanvas {
           color = "#fb7185";
         } else if (this.showWsSplit && (this.ws2Set.has(a) || this.ws2Set.has(b)) && !(this.ws1Set.has(a) || this.ws1Set.has(b))) {
           color = "#38bdf8";
+        } else if (this.newStageSet && (this.newStageSet.has(a) || this.newStageSet.has(b))) {
+          color = "#3ddc97";
         } else {
           color = "#f7da92";
         }

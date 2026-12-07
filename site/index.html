@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=13" />
+  <link rel="stylesheet" href="./styles.css?v=14" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -383,6 +383,7 @@
                 </div>
               </div>
             </div>
+            <div class="tree-stage-bar" id="treeStageBar" hidden></div>
             <div class="tree-canvas-wrap">
               <canvas id="inspectorTreeCanvas"></canvas>
               <div class="tree-node-tooltip" id="treeNodeTooltip" hidden></div>
@@ -390,6 +391,7 @@
             </div>
             <div class="tree-legend">
               <span><i class="dot-lg dot-gold"></i> Core Path</span>
+              <span><i class="dot-lg dot-newstage"></i> New This Stage</span>
               <span><i class="dot-lg dot-ws1"></i> Weapon Set 1 (Boss)</span>
               <span><i class="dot-lg dot-ws2"></i> Weapon Set 2 (Clear)</span>
               <span><i class="dot-lg dot-ks"></i> Keystone</span>
@@ -581,6 +583,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=12"></script>
+  <script type="module" src="./app.js?v=13"></script>
 </body>
 </html>
