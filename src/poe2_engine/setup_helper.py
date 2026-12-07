@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from poe2_engine.pob_runtime import PoBRuntimeError, find_luajit_library
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, POB_ROOT, POB_RUNTIME, POB_SRC, PROJECT_ROOT
 from poe2_engine.data_extractor import extract_all_data, load_game_data
 from poe2_engine.leveling import default_poe2_build_planner_dir
@@ -39,7 +40,7 @@ def bootstrap_pob2(
     extract_cache: bool = True,
     cache_dir: Path = CACHE_DIR,
 ) -> dict[str, Any]:
-    """Clone or update PathOfBuilding-PoE2 (which includes runtime/lua51.dll) and extract game data."""
+    """Clone or update PathOfBuilding-PoE2 (Windows uses its bundled runtime/lua51.dll; Linux/macOS use system LuaJIT) and extract game data."""
     pob_root.parent.mkdir(parents=True, exist_ok=True)
     action = "already_present"
     git_log = ""
@@ -61,13 +62,10 @@ def bootstrap_pob2(
             if not ok:
                 return {"ok": False, "action": action, "error": f"Failed to update PathOfBuilding-PoE2:\n{git_log}"}
 
-    lua_dll = pob_root / "runtime" / "lua51.dll"
-    if not lua_dll.exists():
-        return {
-            "ok": False,
-            "action": action,
-            "error": f"Missing {lua_dll}. Ensure PathOfBuilding-PoE2 cloned cleanly (Windows bundles runtime/lua51.dll).",
-        }
+    try:
+        find_luajit_library(pob_root / "runtime")
+    except PoBRuntimeError as exc:
+        return {"ok": False, "action": action, "error": str(exc)}
 
     extract_res: dict[str, Any] = {}
     if extract_cache:
@@ -87,7 +85,12 @@ def bootstrap_pob2(
 
 def get_engine_status(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
     """Inspect PoB2 installation, extracted tree/gem cache, and all trained MAP-Elites archives."""
-    pob_ok = POB_SRC.exists() and (POB_RUNTIME / "lua51.dll").exists()
+    try:
+        find_luajit_library(POB_RUNTIME)
+        luajit_ok = True
+    except PoBRuntimeError:
+        luajit_ok = False
+    pob_ok = POB_SRC.exists() and luajit_ok
     cache_ok = (cache_dir / "tree.json").exists() and (cache_dir / "gems.json").exists()
 
     tree_version = ""

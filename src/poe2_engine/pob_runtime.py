@@ -1,10 +1,12 @@
-"""Embedded Headless Path of Building 2 runtime via PoB2's bundled lua51.dll."""
+"""Embedded Headless Path of Building 2 runtime via LuaJIT (PoB2's bundled lua51.dll on Windows, system libluajit elsewhere)."""
 
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import json
 import os
+import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -282,6 +284,44 @@ class EvaluationResult:
         )
 
 
+def find_luajit_library(pob_runtime: Path = POB_RUNTIME) -> Path:
+    """Locate the LuaJIT 2.1 shared library for the current platform.
+
+    Windows uses PoB2's bundled ``lua51.dll``. Elsewhere that DLL can't be loaded, so the
+    system LuaJIT (``libluajit-5.1.so`` / ``.dylib``) is used; override with ``POE2_LUAJIT``.
+    """
+    override = os.environ.get("POE2_LUAJIT")
+    if override:
+        path = Path(override)
+        if not path.exists():
+            raise PoBRuntimeError(f"POE2_LUAJIT points to a missing file: {path}")
+        return path
+    if sys.platform == "win32":
+        path = pob_runtime / "lua51.dll"
+        if not path.exists():
+            raise PoBRuntimeError(f"PoB2 runtime lua51.dll not found: {path}")
+        return path
+    found = ctypes.util.find_library("luajit-5.1")
+    if found:
+        return Path(found)
+    for cand in (
+        "/usr/lib/libluajit-5.1.so.2",
+        "/usr/lib/x86_64-linux-gnu/libluajit-5.1.so.2",
+        "/usr/lib/aarch64-linux-gnu/libluajit-5.1.so.2",
+        "/usr/lib64/libluajit-5.1.so.2",
+        "/usr/local/lib/libluajit-5.1.so.2",
+        "/opt/homebrew/lib/libluajit-5.1.dylib",
+        "/usr/local/lib/libluajit-5.1.dylib",
+    ):
+        if Path(cand).exists():
+            return Path(cand)
+    raise PoBRuntimeError(
+        "LuaJIT 2.1 shared library not found. Install it "
+        "(Arch: pacman -S luajit, Debian/Ubuntu: apt install libluajit-5.1-2, macOS: brew install luajit) "
+        "or set POE2_LUAJIT to the library path."
+    )
+
+
 LUA_GLOBALSINDEX = -10002
 
 
@@ -305,17 +345,27 @@ class PoBWorker:
     def _boot(self) -> None:
         if not self.pob_src.exists():
             raise PoBRuntimeError(f"PathOfBuilding-PoE2 src directory not found: {self.pob_src}")
-        dll_path = self.pob_runtime / "lua51.dll"
-        if not dll_path.exists():
-            raise PoBRuntimeError(f"PoB2 runtime lua51.dll not found: {dll_path}")
+        dll_path = find_luajit_library(self.pob_runtime)
 
         os.chdir(str(self.pob_src))
         if hasattr(os, "add_dll_directory"):
             self._dll_dir_handle = os.add_dll_directory(str(self.pob_runtime))
-        os.environ["LUA_PATH"] = "./?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;;"
-        os.environ["LUA_CPATH"] = "../runtime/?.dll;;"
+        if sys.platform == "win32":
+            os.environ["LUA_PATH"] = "./?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;;"
+            os.environ["LUA_CPATH"] = "../runtime/?.dll;;"
+        else:
+            # PoB2 ships only Windows C modules; use system ones where present and fall
+            # back to the pure-Lua shims in lua/compat (e.g. lua-utf8).
+            compat = (LUA_BRIDGE_PATH.parent / "compat").as_posix()
+            os.environ["LUA_PATH"] = (
+                f"./?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;;{compat}/?.lua"
+            )
+            os.environ["LUA_CPATH"] = ";;"
 
-        dll = ctypes.CDLL(str(dll_path))
+        if sys.platform == "win32":
+            dll = ctypes.CDLL(str(dll_path))
+        else:
+            dll = ctypes.CDLL(str(dll_path), mode=ctypes.RTLD_GLOBAL)
         dll.luaL_newstate.restype = ctypes.c_void_p
         dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
         dll.lua_close.argtypes = [ctypes.c_void_p]

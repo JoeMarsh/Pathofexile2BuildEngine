@@ -908,7 +908,7 @@ async def api_engine_audit(request: Request) -> JSONResponse:
 
 async def api_engine_update(request: Request) -> JSONResponse:
     def _upd() -> dict[str, Any]:
-        res = bootstrap_pob2(update=True, extract=True)
+        res = bootstrap_pob2(update=True, extract_cache=True)
         gd = _get_gd(force_reload=True)
         if res.get("ok"):
             res["patch_special_cases"] = scan_patch_special_cases(gd)
