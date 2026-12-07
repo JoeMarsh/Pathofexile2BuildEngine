@@ -3,6 +3,8 @@ name = "poe2-build-engine"
 version = "0.8.0"
 description = "Path of Exile 2 Build Generator & Multi-Stage Optimizer powered by Headless Path of Building 2"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Joe Marsh" }]
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27.0",

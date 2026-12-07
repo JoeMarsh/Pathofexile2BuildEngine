@@ -132,3 +132,9 @@ python -m venv .venv
 ```
 
 </details>
+
+---
+
+## License & Attribution
+
+Licensed under the [Apache License 2.0](LICENSE) — free to use, modify, fork, and build on (including commercially), provided you keep the copyright and attribution in [NOTICE](NOTICE) (crediting **Joe Marsh** and linking back to [poeengine.com](https://poeengine.com) / this repository).
