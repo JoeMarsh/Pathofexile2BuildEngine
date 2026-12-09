@@ -1,0 +1,31 @@
+{
+  "version": 4,
+  "model": "gemini-nano-banana-3",
+  "width": 560,
+  "height": 380,
+  "slugs": [
+    "abyssal_lich",
+    "acolyte_of_chayula",
+    "amazon",
+    "blood_mage",
+    "chronomancer",
+    "deadeye",
+    "disciple_of_varashta",
+    "gemling_legionnaire",
+    "infernalist",
+    "invoker",
+    "lich",
+    "martial_artist",
+    "oracle",
+    "pathfinder",
+    "ritualist",
+    "shaman",
+    "smith_of_kitava",
+    "spirit_walker",
+    "stormweaver",
+    "tactician",
+    "titan",
+    "warbringer",
+    "witchhunter"
+  ]
+}

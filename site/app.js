@@ -7,6 +7,7 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=2";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=2";
+import { initBuildCardTilt } from "./card_tilt_pbr.js?v=5";
 
 const state = {
   manifest: null,
@@ -53,6 +54,7 @@ const state = {
 let inspectorTree = null;
 let compareTree = null;
 let toastTimer = null;
+let cardTiltCtrl = null;
 
 // ---------------------------------------------------------------------------
 // Formatting & Utilities
@@ -236,6 +238,33 @@ function getBuildElementMeta(build) {
   if (tags.has("chaos") || off === "chaos_dot" || off === "poison" || sk.includes("essence drain") || sk.includes("hexblast")) return ELEMENT_META.chaos;
   if (off === "bleed") return ELEMENT_META.bleed;
   return ELEMENT_META.physical;
+}
+
+function getCardShimmerColor(elem, build) {
+  const label = (elem && elem.label) || "Physical";
+  if (label === "Lightning") return "#7cc4ff";
+  if (label === "Cold") return "#a5e4ff";
+  if (label === "Fire") return "#fb923c";
+  if (label === "Minion") return "#5eead4";
+  if (label === "Primal") return "#a3d977";
+  if (label === "Chaos") return "#d8b4fe";
+  if (label === "Bleed") return "#f47280";
+  if (label === "Totem") return "#f5b041";
+  // Physical / Top All-Rounder -> warm antique gold
+  if (build && (build.viewRank <= 3 || build.viewScore >= 90)) return "#f2cb72";
+  return "#e5b962";
+}
+
+function getCardTierSpec(build) {
+  const rank = Number(build && build.viewRank) || 999;
+  const score = Number(build && build.viewScore) || 0;
+  if (rank <= 3 || score >= 90) {
+    return { tier: "elite", boost: "1.18" };
+  }
+  if (rank <= 10 || score >= 82) {
+    return { tier: "high", boost: "1.02" };
+  }
+  return { tier: "standard", boost: "0.86" };
 }
 
 function shortWeaponLabel(wt) {
@@ -1309,6 +1338,7 @@ function renderBuildsList(rows) {
 
   const grid = document.getElementById("buildsGrid");
   const tblWrap = document.getElementById("buildsTableWrap");
+  if (cardTiltCtrl) cardTiltCtrl.resetAll();
 
   if (!rows.length) {
     grid.hidden = false;
@@ -1329,6 +1359,9 @@ function renderBuildsList(rows) {
       .map((b) => {
         const col = classColor(b.className);
         const elem = getBuildElementMeta(b);
+        const shimmerCol = getCardShimmerColor(elem, b);
+        const tierSpec = getCardTierSpec(b);
+        const pbrSlug = slugifyAsset(b.ascendancy || b.className || "ranger");
         const bannerSrc = ascendancyBannerUrl(b.ascendancy, b.className);
         const bannerPos = ascendancyBannerFocus(b.ascendancy);
         const pinned = state.pinnedIds.includes(b.id);
@@ -1346,9 +1379,10 @@ function renderBuildsList(rows) {
         const rClear = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.clear) || 0)));
         const rTank = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.tank) || 0)));
 
-        return `<article class="build-card" style="--cls-color:${col};--el-color:${elem.color}" data-open-build="${esc(b.id)}" tabindex="0">
+        return `<div class="build-card-slot"><article class="build-card" style="--cls-color:${col};--el-color:${elem.color};--shimmer-color:${shimmerCol}" data-open-build="${esc(b.id)}" data-pbr-slug="${esc(pbrSlug)}" data-shimmer-color="${shimmerCol}" data-tier-boost="${tierSpec.boost}" data-card-tier="${tierSpec.tier}" tabindex="0">
           <div class="bc-banner">
             <img class="bc-banner-img" src="${esc(bannerSrc)}" alt="${esc(b.ascendancy)} artwork" width="560" height="380" style="object-position:${bannerPos}" loading="lazy" />
+            <div class="bc-banner-css-sheen" aria-hidden="true"></div>
             <div class="bc-banner-scrim" aria-hidden="true"></div>
 
             <div class="bc-banner-top">
@@ -1421,7 +1455,8 @@ function renderBuildsList(rows) {
               <span class="bc-inspect-cue">Inspect <span class="bc-inspect-arrow" aria-hidden="true">→</span></span>
             </div>
           </div>
-        </article>`;
+          <div class="bc-rim-glint" aria-hidden="true"></div>
+        </article></div>`;
       })
       .join("");
   } else {
@@ -3340,6 +3375,7 @@ async function boot() {
 
     initTradeLeagues();
     initPatchBanner();
+    cardTiltCtrl = initBuildCardTilt(document.getElementById("buildsGrid"));
     await loadSavedSnapshotsIntoState();
     bindEvents();
     renderAll();

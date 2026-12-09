@@ -1045,8 +1045,19 @@ code {
 .empty-builds-state strong { display: block; font-size: 15px; color: var(--text); margin-bottom: 4px; }
 .empty-builds-state p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
 
+.build-card-slot {
+  display: flex;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+}
+.build-card-slot:has(.build-card.is-tilting) {
+  z-index: 4;
+}
+
 .build-card {
   position: relative;
+  width: 100%;
   background: linear-gradient(180deg, #111723, #0c1019);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1055,9 +1066,29 @@ code {
   flex-direction: column;
   gap: 0;
   cursor: pointer;
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: border-color 0.2s ease, box-shadow 0.22s ease;
   overflow: hidden;
   min-width: 0;
+  --tx: 0;
+  --ty: 0;
+  --tilt-active: 0;
+  --glint-x: 50%;
+  --glint-y: 0%;
+  --glint-angle: 0deg;
+  --rim-strength: 0.72;
+}
+.build-card[data-card-tier="elite"] {
+  --rim-strength: 1.0;
+}
+.build-card[data-card-tier="high"] {
+  --rim-strength: 0.84;
+}
+.build-card[data-card-tier="standard"] {
+  --rim-strength: 0.62;
+}
+.build-card.is-tilting {
+  transition: border-color 0.16s ease;
+  border-color: color-mix(in srgb, var(--shimmer-color, var(--gold)) 24%, rgba(148, 163, 184, 0.2));
 }
 .build-card::before {
   content: "";
@@ -1069,11 +1100,43 @@ code {
   background: linear-gradient(90deg, var(--cls-color, var(--gold)), color-mix(in srgb, var(--el-color, var(--gold)) 75%, transparent));
   opacity: 0.95;
   z-index: 4;
+  pointer-events: none;
 }
-.build-card:hover {
-  transform: translateY(-3px);
-  border-color: color-mix(in srgb, var(--cls-color, var(--gold)) 56%, rgba(229, 185, 98, 0.55));
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52), 0 0 0 1px color-mix(in srgb, var(--cls-color, var(--gold)) 22%, transparent);
+/* Static hover fallback when tilt is disabled (touch or reduced motion) */
+html.card-tilt-disabled .build-card:hover {
+  border-color: color-mix(in srgb, var(--cls-color, var(--gold)) 52%, rgba(229, 185, 98, 0.48));
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48), 0 0 0 1px color-mix(in srgb, var(--cls-color, var(--gold)) 18%, transparent);
+}
+
+/* 1px Element-Tinted Metallic Rim Glint synced to (tx, ty) */
+.bc-rim-glint {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  z-index: 6;
+  opacity: calc(var(--tilt-active, 0) * var(--rim-strength, 0.78));
+  background:
+    radial-gradient(
+      230px circle at var(--glint-x, 50%) var(--glint-y, 0%),
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 65%, #fff5dc) 0%,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 42%, transparent) 38%,
+      transparent 72%
+    ),
+    conic-gradient(
+      from var(--glint-angle, 0deg) at 50% 50%,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 58%, #fff5dc) 0deg,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 18%, transparent) 52deg,
+      transparent 120deg,
+      transparent 245deg,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 22%, transparent) 315deg,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 58%, #fff5dc) 360deg
+    );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
 }
 
 /* Cinematic Card Banner */
@@ -1096,17 +1159,57 @@ code {
   object-fit: cover;
   object-position: center 22%;
   filter: brightness(0.86) contrast(1.06) saturate(1.05);
-  transition: transform 0.35s ease, filter 0.25s ease;
+  transition: transform 0.28s ease, filter 0.22s ease;
   z-index: 0;
+  pointer-events: none;
 }
-.build-card:hover .bc-banner-img {
-  transform: scale(1.05);
-  filter: brightness(0.95) contrast(1.08) saturate(1.12);
+/* Pooled WebGL PBR + Parallax canvas (at most 1 active on page) */
+.bc-pbr-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  display: block;
+  opacity: 0;
+}
+/* CSS-only fallback shimmer + +/-4px banner parallax if WebGL is unavailable */
+.bc-banner-css-sheen {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+}
+html.no-webgl-pbr .build-card.is-tilting .bc-banner-img {
+  transition: none;
+  transform: scale(1.045) translate3d(calc(var(--tx, 0) * -4px), calc(var(--ty, 0) * -4px), 0);
+  filter: brightness(0.94) contrast(1.08) saturate(1.1);
+}
+html.no-webgl-pbr .build-card.is-tilting .bc-banner-css-sheen {
+  display: block;
+  opacity: calc(var(--tilt-active, 0) * 0.42);
+  background:
+    radial-gradient(
+      175px circle at var(--glint-x, 50%) var(--glint-y, 35%),
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 52%, #fff5dc) 0%,
+      color-mix(in srgb, var(--shimmer-color, var(--gold)) 18%, transparent) 44%,
+      transparent 76%
+    );
+  mix-blend-mode: soft-light;
+}
+/* When not using WebGL and tilt is disabled, keep gentle hover brightness only */
+html.card-tilt-disabled .build-card:hover .bc-banner-img {
+  filter: brightness(0.94) contrast(1.08) saturate(1.09);
 }
 .bc-banner-scrim {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 2;
+  pointer-events: none;
   background:
     linear-gradient(180deg, rgba(7, 9, 14, 0.62) 0%, rgba(7, 9, 14, 0.14) 36%, rgba(11, 15, 24, 0.78) 76%, #111723 100%),
     radial-gradient(ellipse 75% 70% at 0% 100%, color-mix(in srgb, var(--cls-color, #e5b962) 26%, transparent), transparent 68%);
@@ -1114,7 +1217,7 @@ code {
 
 .bc-banner-top {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1175,7 +1278,7 @@ code {
 
 .bc-banner-title {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   min-width: 0;
 }
 .bc-title-row {
@@ -1255,6 +1358,9 @@ code {
 .bc-el-pip-sm { width: 20px; height: 20px; right: -2px; bottom: -2px; }
 
 .bc-body {
+  position: relative;
+  z-index: 3;
+  background: linear-gradient(180deg, #111723, #0c1019);
   padding: 11px 14px 13px;
   display: flex;
   flex-direction: column;
@@ -2588,6 +2694,17 @@ code {
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--text-soft);
+}
+
+@media (prefers-reduced-motion: reduce), (pointer: coarse) {
+  .bc-rim-glint,
+  .bc-banner-css-sheen,
+  .bc-pbr-canvas {
+    display: none !important;
+  }
+  .build-card {
+    transform: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
