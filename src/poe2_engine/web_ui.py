@@ -409,7 +409,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
     granted = extract_ascendancy_granted_skills(gd)
     viable_skills = sorted(
         {g.name for g in gd.active_gems if is_viable_main_skill(g)}
-        | {sn for _, sn in granted.keys() if is_viable_main_skill(gd.gems_by_name[sn], granted=True)}
+        | {sn for _, sn in granted.keys() if sn in gd.gems_by_name and is_viable_main_skill(gd.gems_by_name[sn], granted=True)}
     )
     discovered = await asyncio.to_thread(load_discovered_combos, CACHE_DIR)
     cores = os.cpu_count() or 4
