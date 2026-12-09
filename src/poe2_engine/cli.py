@@ -11,7 +11,12 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
+from poe2_engine.audit import (
+    audit_reference_pob,
+    audit_site_exports,
+    run_engine_mechanical_audit,
+    scan_patch_special_cases,
+)
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, OUTPUT_DIR
 from poe2_engine.data_extractor import extract_all_data, load_game_data
 from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
@@ -1375,6 +1380,31 @@ def audit(
         st_color = "green" if chk.status == "PASS" else ("yellow" if chk.status == "PARTIAL" else "red")
         t.add_row(chk.subsystem, f"[bold {st_color}]{chk.status}[/bold {st_color}]", chk.details)
     console.print(t)
+
+
+@app.command("audit-exports")
+def audit_exports(
+    exports_dir: Path = typer.Option(Path("site/data/exports"), help="Directory containing exported build JSON files."),
+    strict: bool = typer.Option(False, help="Exit with code 1 if any mechanical invariant violations are found."),
+) -> None:
+    """Scan all exported PoB2 build JSONs for mechanical, weapon, keystone, and earned-config invariants."""
+    gd = load_game_data()
+    with console.status(f"Auditing exported PoB2 XMLs in {exports_dir}..."):
+        rep = audit_site_exports(exports_dir, gd)
+
+    t = Table(title=f"PoE2 Exported Builds Mechanical Audit ({rep.scanned_files:,} builds scanned)")
+    t.add_column("Invariant Category", style="bold")
+    t.add_column("Count", justify="right")
+    t.add_column("Sample Violations")
+    if rep.ok:
+        t.add_row("All 10 Mechanical Invariants", "[bold green]0[/bold green]", "[green]PASS — zero violations[/green]")
+    else:
+        for cat, items in sorted(rep.violations.items(), key=lambda kv: -len(kv[1])):
+            sample = " | ".join(items[:3])
+            t.add_row(cat, f"[bold red]{len(items)}[/bold red]", sample)
+    console.print(t)
+    if strict and not rep.ok:
+        raise typer.Exit(code=1)
 
 
 @app.command("audit-pob")

@@ -1662,6 +1662,128 @@ def test_poe2_trade_links_and_leveling_stage_gear() -> None:
             assert j_q["type"] in ("Ruby", "Emerald", "Sapphire")
 
 
+def test_mechanical_audit_trigger_weapon_and_brutality_guards() -> None:
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import (
+        HONEST_BOSS_CONFIG,
+        _build_spec_dict,
+        _pick_utility_skill_groups,
+        _spirit_buff_compatible,
+        is_viable_main_skill,
+    )
+    from poe2_engine.synergy import is_one_button_skill
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    # 1. Trigger-only ascendancy-granted skills must be rejected as standalone main skills
+    for blocked in ("Ancestral Spirits", "Elemental Surge", "Vivid Stampede", "Elemental Storm"):
+        g = gd.gems_by_name.get(blocked)
+        if g is not None:
+            assert is_viable_main_skill(g, granted=True) is False, f"{blocked} should not be a standalone main skill"
+    for allowed in ("Acidic Concoction", "Summon Infernal Hound", "Manifest Weapon"):
+        g = gd.gems_by_name.get(allowed)
+        if g is not None:
+            assert is_viable_main_skill(g, granted=True) is True, f"{allowed} should remain a viable granted main skill"
+
+    # 2. Fortifying Cry requires a Shield Attack trigger -> never 1-button
+    fc = gd.find_gem("Fortifying Cry")
+    ok_1b, _ = is_one_button_skill(fc)
+    assert ok_1b is False
+
+    # 3. Equipped weapon_type strictly gates weapon-specific utilities (no Crossbow/Quarterstaff skills on a Bow!)
+    vs = gd.gems_by_name.get("Vivid Stampede")
+    if vs is not None:
+        util_bow = _pick_utility_skill_groups(gd, vs, weapon_type="Bow", offense_profile="hit_crit")
+        util_names = {g["name"].lower() for grp in util_bow for g in grp.get("gems", [])}
+        assert "emergency reload" not in util_names
+        assert "charged staff" not in util_names
+        assert _spirit_buff_compatible("Shard Scavenger", vs, weapon_type="Bow") is False
+        assert _spirit_buff_compatible("Shard Scavenger", vs, weapon_type="Crossbow") is True
+
+    # 4. Brutality III on main skill strips Elemental Weakness & Elemental Heralds cleanly
+    war = gd.find_class("Warrior")
+    wb = gd.find_ascendancy(war, "Warbringer")
+    brut = gd.support_gems_by_name.get("Brutality III") or gd.gems_by_name.get("Brutality III")
+    assert brut is not None
+    gear = synthesize_gear_plan(gd, fc, tier_name="mid_game", char_level=85, ascendancy_name="Warbringer")
+    util_ele = _pick_utility_skill_groups(gd, fc, weapon_type="One Hand Mace", offense_profile="elemental_hit")
+    sp_ele = [gd.gems_by_name[n] for n in ("Herald of Ice", "Herald of Thunder", "Time of Need") if n in gd.gems_by_name]
+    spec = _build_spec_dict(
+        war, wb, 85, fc, [brut], sp_ele, gear, [], {}, 20, 20, HONEST_BOSS_CONFIG,
+        utility_groups=util_ele, game_data=gd,
+    )
+    all_spec_gems = {g["name"].lower() for sk in spec["skills"] for g in sk.get("gems", [])}
+    assert "elemental weakness" not in all_spec_gems
+    assert "herald of ice" not in all_spec_gems
+    assert "herald of thunder" not in all_spec_gems
+    assert "time of need" in all_spec_gems
+
+
+def test_audit_site_exports_scanner_detects_and_clears_violations(tmp_path: Path) -> None:
+    import base64
+    import zlib
+    from poe2_engine.audit import audit_site_exports
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    def _pack(xml: str) -> str:
+        return base64.urlsafe_b64encode(zlib.compress(xml.encode("utf-8"))).decode("ascii")
+
+    # Clean build -> 0 violations
+    clean_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding2>
+  <Build ascendClassName="Deadeye"/>
+  <Tree><Spec nodes=""/></Tree>
+  <Items>
+    <Item id="1">Rarity: RARE\nTest Bow\nFanatic Bow</Item>
+    <ItemSet><Slot name="Weapon 1" itemId="1"/></ItemSet>
+  </Items>
+  <Skills><SkillSet>
+    <Skill label="Main Skill" enabled="true"><Gem nameSpec="Twister" enabled="true"/></Skill>
+    <Skill label="Empower (Barrage)" enabled="true"><Gem nameSpec="Barrage" enabled="true"/></Skill>
+  </SkillSet></Skills>
+  <Config><ConfigSet><Input name="multiplierTailwind" number="6"/></ConfigSet></Config>
+</PathOfBuilding2>"""
+    (tmp_path / "endgame_balanced_std_deadeye_twister.json").write_text(
+        json.dumps({"id": "endgame_balanced_std_deadeye_twister", "pobCode": _pack(clean_xml)}),
+        encoding="utf-8",
+    )
+    rep_clean = audit_site_exports(tmp_path, gd)
+    assert rep_clean.scanned_files == 1 and rep_clean.ok, rep_clean.violations
+
+    # Broken build -> catches cross-weapon utility, 1b Fortifying Cry, Brutality + Ele Weakness, wrong asc Tailwind
+    bad_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding2>
+  <Build ascendClassName="Warbringer"/>
+  <Tree><Spec nodes=""/></Tree>
+  <Items>
+    <Item id="1">Rarity: RARE\nTest Bow\nFanatic Bow</Item>
+    <ItemSet><Slot name="Weapon 1" itemId="1"/></ItemSet>
+  </Items>
+  <Skills><SkillSet>
+    <Skill label="Main Skill" enabled="true">
+      <Gem nameSpec="Fortifying Cry" enabled="true"/>
+      <Gem nameSpec="Brutality III" enabled="true"/>
+    </Skill>
+    <Skill label="Empower (Emergency Reload)" enabled="true"><Gem nameSpec="Emergency Reload" enabled="true"/></Skill>
+    <Skill label="Curse (Elemental Weakness)" enabled="true"><Gem nameSpec="Elemental Weakness" enabled="true"/></Skill>
+  </SkillSet></Skills>
+  <Config><ConfigSet><Input name="multiplierTailwind" number="6"/></ConfigSet></Config>
+</PathOfBuilding2>"""
+    (tmp_path / "endgame_balanced_1b_warbringer_fortifying_cry.json").write_text(
+        json.dumps({"id": "endgame_balanced_1b_warbringer_fortifying_cry", "pobCode": _pack(bad_xml)}),
+        encoding="utf-8",
+    )
+    rep_bad = audit_site_exports(tmp_path, gd)
+    assert rep_bad.scanned_files == 2 and not rep_bad.ok
+    assert "one_button_requires_setup" in rep_bad.violations
+    assert "cross_weapon_utility" in rep_bad.violations
+    assert "brutality_dead_ele_utility" in rep_bad.violations
+    assert "wrong_ascendancy_config" in rep_bad.violations
+
+
+
+
 
 
 

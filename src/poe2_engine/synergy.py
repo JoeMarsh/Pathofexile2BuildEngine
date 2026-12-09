@@ -694,6 +694,7 @@ _MANDATORY_TWO_BUTTON_NAMES = {
     "shockburst rounds",
     "snipe",
     "flameblast",
+    "fortifying cry",  # Triggers Shield Wave only when subsequent Shield Attacks deal damage
 }
 
 

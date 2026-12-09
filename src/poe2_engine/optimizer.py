@@ -95,7 +95,9 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
     if any(phrase in desc_low for phrase in _NON_MAIN_DESC_PHRASES):
         return False
     if granted:
-        return True
+        # Exclude trigger-only ascendancy skills (e.g. Vivid Stampede, Elemental Storm,
+        # Ancestral Spirits, Elemental Surge) that cannot be cast directly as standalone skills.
+        return "trigger" not in tags
     if gem.tier == 0:
         return "shapeshift" in tags and "attack" in tags
     return gem.gem_type in ("Attack", "Spell", "Minion", "Totem")
@@ -692,11 +694,12 @@ def _pick_utility_skill_groups(
 
     # 3. Class Empower / Repeat / Warcry Force-Multipliers & Boss Payoffs (with real PoE2 supports!)
     mlow = main_gem.name.lower()
-    wtypes_low = {w.lower() for w in (main_gem.weapon_types or ())}
-    if weapon_type:
-        wtypes_low.add(weapon_type.lower())
-    is_bow_skill = "bow" in wtypes_low or "bow" in tags
-    is_crossbow_skill = "crossbow" in wtypes_low or "crossbow" in tags
+    wt_low = weapon_type.strip().lower()
+    # When the equipped weapon type is known, match ONLY that weapon (never union all allowed
+    # weapon_types on multi-weapon skills, which would attach Crossbow/Quarterstaff utilities to Bows).
+    wtypes_low = {wt_low} if wt_low else {w.lower() for w in (main_gem.weapon_types or ())}
+    is_bow_skill = "bow" in wtypes_low or (not wt_low and "bow" in tags)
+    is_crossbow_skill = "crossbow" in wtypes_low or (not wt_low and "crossbow" in tags)
     is_qstaff_skill = "quarterstaff" in wtypes_low or ("staff" in wtypes_low and "attack" in tags)
     is_spear_proj = ("spear" in wtypes_low and "projectile" in tags)
     is_melee_or_slam = ("melee" in tags or "slam" in tags) and "attack" in tags
@@ -939,7 +942,7 @@ def _spirit_buff_compatible(
     is_spell_totem = mlow == "spell totem"
     is_spell = ("spell" in tags or is_spell_totem) and not is_attack
     is_minion = "minion" in tags
-    is_crossbow = wt_low == "crossbow" or "crossbow" in wtypes or "ammunition" in tags
+    is_crossbow = (wt_low == "crossbow") if wt_low else ("crossbow" in wtypes or "ammunition" in tags)
     is_ele_profile = (offense_profile or (getattr(gear, "offense_profile", "") if gear is not None else "")).strip().lower() == "elemental_hit"
     is_ele_twister = _is_elemental_twister(main_gem, offense_profile=offense_profile, gear=gear)
     has_ele = bool(tags & {"lightning", "cold", "fire"}) or is_ele_profile or is_ele_twister or is_spell_totem
@@ -1879,6 +1882,16 @@ def _build_spec_dict(
         skills = [main_grp_dict]
     if one_button and skills:
         skills[0]["oneButton"] = True
+    has_brutality = any("brutality" in s.name.lower() for s in supports)
+    _brutality_blocked_spirit = frozenset({
+        "herald of thunder", "herald of ice", "herald of ash",
+        "trinity", "elemental conflux", "archmage", "siphon elements",
+    })
+    eff_spirit_gems = [
+        sg for sg in spirit_gems
+        if not (has_brutality and sg.name.lower() in _brutality_blocked_spirit)
+    ]
+
     # Compute honest spare Spirit budget for Tier-I/II Spirit supports (Vitality II=40, Clarity II=20, etc.)
     # without ever over-reserving Spirit in PoB2!
     is_spirit_minion = "minion" in set(main_gem.tags) and main_gem.spirit_cost > 0
@@ -1890,7 +1903,7 @@ def _build_spec_dict(
                 est_total_spirit += int(m_sp.group(1))
             if "Sceptre" in raw_txt and it.get("slot") in ("Weapon 1", "Weapon 2"):
                 est_total_spirit += 100
-        reserved_spirit = sum(max(0, sg.spirit_cost) for sg in spirit_gems)
+        reserved_spirit = sum(max(0, sg.spirit_cost) for sg in eff_spirit_gems)
         if _is_meta_trigger(main_gem):
             reserved_spirit += max(100, main_gem.spirit_cost)
         # Keep a 10 Spirit safety cushion so PoB2 never goes negative while allowing 30-40 Spirit T2 supports when affordable
@@ -1899,7 +1912,11 @@ def _build_spec_dict(
         extra_spirit_budget = 0
 
     has_rakiata = any(s.name.lower() == "rakiata's flow" for s in supports)
-    eff_utility_groups = strip_rakiata_conflicting_utilities(utility_groups) if has_rakiata else utility_groups
+    eff_utility_groups = (
+        strip_rakiata_conflicting_utilities(utility_groups)
+        if (has_rakiata or has_brutality)
+        else utility_groups
+    )
     used_active_names: set[str] = {main_gem.name.lower()}
     for grp in (eff_utility_groups or ()):
         if grp.get("gems"):
@@ -1912,7 +1929,7 @@ def _build_spec_dict(
 
     is_ranged_proj_attack = "attack" in set(main_gem.tags) and "projectile" in set(main_gem.tags) and "melee" not in set(main_gem.tags)
     used_spirit_aura_fams: set[str] = set()
-    for sg in spirit_gems:
+    for sg in eff_spirit_gems:
         sg_low = sg.name.lower()
         if wrapped_spirit_name and sg_low == wrapped_spirit_name:
             continue

@@ -502,3 +502,222 @@ def audit_reference_pob(
         engine_stats=engine_stats,
         gaps_detected=gaps,
     )
+
+
+@dataclass
+class ExportAuditReport:
+    scanned_files: int
+    violations: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def total_violations(self) -> int:
+        return sum(len(v) for v in self.violations.values())
+
+    @property
+    def ok(self) -> bool:
+        return self.total_violations == 0
+
+
+def audit_site_exports(
+    exports_dir: Path,
+    game_data: GameData,
+) -> ExportAuditReport:
+    """Scan exported PoB2 build JSONs for mechanical, weapon, keystone, and config invariants."""
+    import base64
+    import json
+    import xml.etree.ElementTree as ET
+    import zlib
+    from collections import defaultdict
+
+    from poe2_engine.optimizer import (
+        _ELE_RES_LOWERING_CURSES,
+        _NO_ELE_AILMENT_SUPPORTS,
+        _SECONDARY_CHILL_ENABLERS,
+        _SECONDARY_IGNITE_ENABLERS,
+        _SECONDARY_SHOCK_ENABLERS,
+        is_viable_main_skill,
+    )
+    from poe2_engine.synergy import is_one_button_skill
+
+    _ALL_CURSES = frozenset({
+        "despair", "conductivity", "flammability", "hypothermia",
+        "vulnerability", "enfeeble", "temporal chains", "elemental weakness",
+    })
+    _BRUTALITY_BLOCKED_SPIRIT = frozenset({
+        "herald of thunder", "herald of ice", "herald of ash",
+        "trinity", "elemental conflux", "archmage", "siphon elements",
+    })
+
+    violations: dict[str, list[str]] = defaultdict(list)
+    scanned = 0
+    if not exports_dir.exists():
+        return ExportAuditReport(scanned_files=0, violations={})
+
+    for fp in sorted(exports_dir.glob("*.json")):
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            violations["corrupt_json"].append(fp.name)
+            continue
+        pob_code = str(data.get("pobCode") or "").strip()
+        if not pob_code:
+            continue
+        scanned += 1
+        bid = str(data.get("id") or fp.stem)
+        is_1b_export = "_1b_" in bid.lower()
+        try:
+            xml_str = zlib.decompress(base64.urlsafe_b64decode(pob_code + "===")).decode("utf-8", errors="replace")
+            root = ET.fromstring(xml_str)
+        except Exception:
+            violations["corrupt_pob_xml"].append(bid)
+            continue
+
+        cfg: dict[str, Any] = {}
+        for inp in root.findall(".//Config//Input"):
+            nm = inp.attrib.get("name", "")
+            if not nm:
+                continue
+            if "boolean" in inp.attrib:
+                cfg[nm] = inp.attrib["boolean"].lower() == "true"
+            elif "number" in inp.attrib:
+                cfg[nm] = float(inp.attrib["number"])
+            elif "string" in inp.attrib:
+                cfg[nm] = inp.attrib["string"]
+
+        build_el = root.find(".//Build")
+        asc = build_el.attrib.get("ascendClassName", "") if build_el is not None else ""
+
+        groups: list[tuple[str, list[str]]] = []
+        all_gems: set[str] = set()
+        main_name = ""
+        main_gems: set[str] = set()
+        for sk in root.findall(".//Skills//Skill"):
+            if sk.attrib.get("enabled", "true").lower() == "false":
+                continue
+            gs = [
+                g.attrib.get("nameSpec", "")
+                for g in sk.findall("Gem")
+                if g.attrib.get("enabled", "true").lower() != "false" and g.attrib.get("nameSpec")
+            ]
+            if not gs:
+                continue
+            lbl = sk.attrib.get("label", "")
+            groups.append((lbl, gs))
+            for g in gs:
+                all_gems.add(g.lower())
+            if lbl == "Main Skill" or (not main_name and sk.attrib.get("includeInFullDPS", "false").lower() == "true"):
+                main_name = gs[0]
+                main_gems = {x.lower() for x in gs}
+        if not main_name and groups:
+            main_name = groups[0][1][0]
+            main_gems = {x.lower() for x in groups[0][1]}
+
+        # Equipped Weapon 1 raw text
+        items_by_id = {it.attrib.get("id", ""): (it.text or "") for it in root.findall(".//Items/Item")}
+        w1_id = ""
+        for sl in root.findall(".//Items//Slot"):
+            if sl.attrib.get("name") == "Weapon 1":
+                w1_id = sl.attrib.get("itemId", "")
+                break
+        w1_low = items_by_id.get(w1_id, "").lower()
+
+        # Allocated keystones
+        ks_names: set[str] = set()
+        spec_el = root.find(".//Tree/Spec")
+        if spec_el is not None:
+            for tok in spec_el.attrib.get("nodes", "").split(","):
+                tok = tok.strip()
+                if tok.isdigit():
+                    nd = game_data.nodes.get(int(tok))
+                    if isinstance(nd, dict) and nd.get("isKeystone") and nd.get("name"):
+                        ks_names.add(str(nd["name"]).lower())
+
+        mg = game_data.gems_by_name.get(main_name)
+        mtags = set(mg.tags) if mg else set()
+        mlow = main_name.lower()
+
+        # 1. Trigger-only / non-viable standalone main skill
+        if mg is not None:
+            is_granted = mg.tier == 0 and not ("shapeshift" in mtags and "attack" in mtags)
+            if not is_viable_main_skill(mg, granted=is_granted):
+                violations["non_viable_main_skill"].append(f"{bid}: {asc} {main_name}")
+
+        # 2. One-button export using a mandatory 2-button skill
+        if is_1b_export and mg is not None:
+            ok_1b, reason_1b = is_one_button_skill(mg)
+            if not ok_1b:
+                violations["one_button_requires_setup"].append(f"{bid}: {main_name} ({reason_1b})")
+
+        # 3. Cross-weapon utility mismatch (Crossbow / Quarterstaff gems on wrong weapon)
+        if w1_low:
+            if "emergency reload" in all_gems and "crossbow" not in w1_low:
+                violations["cross_weapon_utility"].append(f"{bid}: Emergency Reload without Crossbow")
+            if "shard scavenger" in all_gems and "crossbow" not in w1_low:
+                violations["cross_weapon_utility"].append(f"{bid}: Shard Scavenger without Crossbow")
+            if "charged staff" in all_gems and "quarterstaff" not in w1_low and "staff" not in w1_low:
+                violations["cross_weapon_utility"].append(f"{bid}: Charged Staff without Quarterstaff")
+
+        # 4. Brutality on main skill paired with dead elemental curses/heralds
+        if any("brutality" in g for g in main_gems):
+            bad_brut = sorted((all_gems & (_ELE_RES_LOWERING_CURSES | _BRUTALITY_BLOCKED_SPIRIT)))
+            if bad_brut:
+                violations["brutality_dead_ele_utility"].append(f"{bid}: {main_name} -> {bad_brut}")
+
+        # 5. Rakiata's Flow paired with resistance-lowering curses
+        if "rakiata's flow" in main_gems:
+            bad_rak = sorted(all_gems & _ELE_RES_LOWERING_CURSES)
+            if bad_rak:
+                violations["rakiata_dead_ele_curse"].append(f"{bid}: {main_name} -> {bad_rak}")
+
+        # 6. Elemental Focus on main skill with unearned elemental ailment config
+        if any(g.startswith("elemental focus") for g in main_gems):
+            sec_groups = [gs for lbl, gs in groups if lbl != "Main Skill"]
+            def _has_sec(enablers: frozenset[str]) -> bool:
+                return any(
+                    ({x.lower() for x in gs} & enablers) and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
+                    for gs in sec_groups
+                )
+            bad_ef = []
+            if cfg.get("conditionEnemyShocked") is True and not _has_sec(_SECONDARY_SHOCK_ENABLERS):
+                bad_ef.append("Shocked")
+            if cfg.get("conditionEnemyIgnited") is True and not _has_sec(_SECONDARY_IGNITE_ENABLERS):
+                bad_ef.append("Ignited")
+            if cfg.get("conditionEnemyChilled") is True and not (
+                _has_sec(_SECONDARY_CHILL_ENABLERS)
+                or any("arctic armour" in {x.lower() for x in gs} for gs in sec_groups)
+            ):
+                bad_ef.append("Chilled")
+            if bad_ef:
+                violations["ele_focus_unearned_ailment"].append(f"{bid}: {main_name} -> {bad_ef}")
+
+        # 7. Power-charge spender conflict with Charged Staff
+        if mlow in ("falling thunder", "flicker strike") and "charged staff" in all_gems:
+            violations["power_charge_conflict"].append(f"{bid}: {main_name} + Charged Staff")
+
+        # 8. Keystone conflicts
+        if "resolute technique" in ks_names and (cfg.get("conditionCritRecently") or "cast on critical" in all_gems):
+            violations["keystone_conflict"].append(f"{bid}: Resolute Technique + Crit")
+        if "chaos inoculation" in ks_names and ("blood magic" in ks_names or cfg.get("conditionLowLife")):
+            violations["keystone_conflict"].append(f"{bid}: Chaos Inoculation + Blood Magic/LowLife")
+        if "blood magic" in ks_names and ("mind over matter" in ks_names or "eldritch battery" in ks_names or cfg.get("conditionFullMana")):
+            violations["keystone_conflict"].append(f"{bid}: Blood Magic + Mana keystone/FullMana")
+
+        # 9. Wrong-ascendancy config flags
+        if cfg.get("Unbound") and asc != "Invoker":
+            violations["wrong_ascendancy_config"].append(f"{bid}: Unbound on {asc}")
+        if cfg.get("buffQuicksandHourglass") and asc != "Chronomancer":
+            violations["wrong_ascendancy_config"].append(f"{bid}: QuicksandHourglass on {asc}")
+        if cfg.get("multiplierTailwind") and asc != "Deadeye":
+            violations["wrong_ascendancy_config"].append(f"{bid}: Tailwind on {asc}")
+        if cfg.get("conditionEnemyHasOpenWeakness") and asc != "Amazon":
+            violations["wrong_ascendancy_config"].append(f"{bid}: OpenWeakness on {asc}")
+        if float(cfg.get("ShockStacks") or 0) >= 2 and asc != "Stormweaver":
+            violations["wrong_ascendancy_config"].append(f"{bid}: 2x Shock on {asc}")
+
+        # 10. Duplicate curses without Whispers of Doom
+        eq_curses = sorted(all_gems & _ALL_CURSES)
+        if len(eq_curses) > 1 and "whispers of doom" not in ks_names:
+            violations["duplicate_curses"].append(f"{bid}: {eq_curses}")
+
+    return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
+
