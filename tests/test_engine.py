@@ -1899,3 +1899,82 @@ def test_tamed_companion_and_summon_spectre_live_pob2_parity() -> None:
     finally:
         w.close()
 
+
+def test_secondary_group_support_compatibility_stripped_in_pob2() -> None:
+    import xml.etree.ElementTree as ET
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import (
+        HONEST_BOSS_CONFIG,
+        SPIRIT_SUPPORT_MAP,
+        _build_spec_dict,
+        _pick_utility_skill_groups,
+    )
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    # 1. Contagion utility attaches the real Unleash SUPPORT gem (never the active Unleash skill!)
+    ed = gd.find_gem("Essence Drain")
+    u_ed = _pick_utility_skill_groups(gd, ed)
+    ct_grp = next((g for g in u_ed if "contagion" in g.get("label", "").lower()), None)
+    assert ct_grp is not None
+    unleash_entries = [g for g in ct_grp["gems"] if g["name"] == "Unleash"]
+    assert len(unleash_entries) == 1
+    assert unleash_entries[0]["id"] == gd.support_gems_by_name["Unleash"].id
+
+    # 2. Dead entries cleaned from SPIRIT_SUPPORT_MAP
+    assert all(n != "Innervate" for n, _ in SPIRIT_SUPPORT_MAP["herald of thunder"])
+    assert SPIRIT_SUPPORT_MAP["herald of plague"] == []
+    assert SPIRIT_SUPPORT_MAP["overwhelming presence"] == []
+
+    # 3. Live PoB2 engine_bridge.lua strips incompatible supports automatically on export!
+    ranger = gd.find_class("Ranger")
+    de = gd.find_ascendancy(ranger, "Deadeye")
+    la = gd.find_gem("Lightning Arrow")
+    gear = synthesize_gear_plan(gd, la, tier_name="endgame", char_level=95, ascendancy_name="Deadeye")
+    hot = gd.gems_by_name["Herald of Thunder"]
+    inn = gd.support_gems_by_name["Innervate"]
+    mag = gd.support_gems_by_name["Magnified Area II"]
+    unearth = gd.gems_by_name["Unearth"]
+    multi = gd.support_gems_by_name["Multishot II"]
+    pdur = gd.support_gems_by_name["Prolonged Duration II"]
+    fake_utils = [
+        {
+            "label": "Probe HoT",
+            "enabled": True,
+            "includeInFullDPS": False,
+            "gems": [
+                {"id": hot.id, "name": hot.name, "level": 20, "quality": 0},
+                {"id": inn.id, "name": inn.name, "level": 1, "quality": 0},   # Incompatible!
+                {"id": mag.id, "name": mag.name, "level": 1, "quality": 0},   # Compatible!
+            ],
+        },
+        {
+            "label": "Probe Unearth",
+            "enabled": True,
+            "includeInFullDPS": False,
+            "gems": [
+                {"id": unearth.id, "name": unearth.name, "level": 20, "quality": 0},
+                {"id": multi.id, "name": multi.name, "level": 1, "quality": 0},  # Incompatible!
+                {"id": pdur.id, "name": pdur.name, "level": 1, "quality": 0},    # Compatible!
+            ],
+        },
+    ]
+    spec = _build_spec_dict(
+        ranger, de, 95, la, [], [], gear, [], {}, 20, 20, HONEST_BOSS_CONFIG,
+        include_exports=True, utility_groups=fake_utils, game_data=gd,
+    )
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_spec(spec)
+        assert ev.ok and ev.pob_xml
+        root = ET.fromstring(ev.pob_xml)
+        by_lbl = {
+            sk.attrib.get("label", ""): [g.attrib.get("nameSpec", "") for g in sk.findall("Gem")]
+            for sk in root.findall(".//Skills//Skill")
+        }
+        assert "Innervate" not in by_lbl["Probe HoT"] and "Magnified Area II" in by_lbl["Probe HoT"]
+        assert "Multishot II" not in by_lbl["Probe Unearth"] and "Prolonged Duration II" in by_lbl["Probe Unearth"]
+    finally:
+        w.close()
+
+

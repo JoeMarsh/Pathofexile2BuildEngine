@@ -1101,6 +1101,48 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 				table.insert(gemList, gemEntry)
 			end
 		end
+		-- Patch-agnostic PoB2 support-legality filter: strip any support gem in a socket group that
+		-- cannot legally support ANY active skill (including additionalGrantedEffects & minionSkillTypes) in that group!
+		if #gemList > 1 and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
+			local activeEffects = {}
+			for _, geItem in ipairs(gemList) do
+				local gd = geItem.gemData
+				if gd and gd.grantedEffect and not gd.grantedEffect.support then
+					table.insert(activeEffects, gd.grantedEffect)
+					if gd.additionalGrantedEffectId1 and data.skills and data.skills[gd.additionalGrantedEffectId1] then
+						table.insert(activeEffects, data.skills[gd.additionalGrantedEffectId1])
+					end
+					if gd.additionalGrantedEffectId2 and data.skills and data.skills[gd.additionalGrantedEffectId2] then
+						table.insert(activeEffects, data.skills[gd.additionalGrantedEffectId2])
+					end
+				end
+			end
+			if #activeEffects > 0 then
+				local filtered = {}
+				for _, geItem in ipairs(gemList) do
+					local gd = geItem.gemData
+					if gd and gd.grantedEffect and gd.grantedEffect.support then
+						local canSup = false
+						for _, ae in ipairs(activeEffects) do
+							local st = {}
+							for k, v in pairs(ae.skillTypes or {}) do st[k] = v end
+							for k, v in pairs(ae.minionSkillTypes or {}) do st[k] = v end
+							local ask = { activeEffect = { grantedEffect = ae }, skillTypes = st, skillFlags = {} }
+							if calcLib.canGrantedEffectSupportActiveSkill(gd.grantedEffect, ask) then
+								canSup = true
+								break
+							end
+						end
+						if canSup then
+							table.insert(filtered, geItem)
+						end
+					else
+						table.insert(filtered, geItem)
+					end
+				end
+				gemList = filtered
+			end
+		end
 		if #gemList > 0 then
 			local reqMainActive = tonumber(grp.mainActiveSkill)
 			local grpObj = {

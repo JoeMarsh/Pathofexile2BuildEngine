@@ -238,11 +238,11 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "ghost dance": [("Cannibalism II", 30), ("Precision II", 20)],
     "wind dancer": [("Blind II", 0), ("Maim", 0), ("Precision II", 20)],
     "time of need": [("Vitality II", 40), ("Herbalism II", 30)],
-    "herald of thunder": [("Innervate", 0), ("Magnified Area II", 0), ("Elemental Armament II", 0)],
+    "herald of thunder": [("Magnified Area II", 0), ("Elemental Armament II", 0)],
     "herald of ice": [("Magnified Area II", 0), ("Culling Strike II", 0)],
     "herald of ash": [("Magnified Area II", 0)],
     "herald of blood": [("Magnified Area II", 0), ("Brutality II", 0)],
-    "herald of plague": [("Magnified Area II", 0), ("Prolonged Duration II", 0)],
+    "herald of plague": [],
     "plague bearer": [("Magnified Area II", 0)],
     "savage fury": [("Prolonged Duration II", 0)],
     "raging spirits": [("Feeding Frenzy II", 0), ("Elemental Army", 0)],
@@ -250,7 +250,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "elemental conflux": [("Prolonged Duration II", 0)],
     "siphon elements": [("Clarity II", 20)],
     "shard scavenger": [("Prolonged Duration II", 0)],
-    "overwhelming presence": [("Magnified Area II", 0)],
+    "overwhelming presence": [],
     "magma barrier": [("Vitality II", 40)],
     "iron ward": [("Magnified Area II", 0)],
     "war banner": [("Prolonged Duration II", 0)],
@@ -261,7 +261,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "withering presence": [("Prolonged Duration II", 0), ("Clarity II", 20)],
     "grim feast": [("Clarity II", 20), ("Vitality II", 40)],
     "combat frenzy": [("Charge Profusion II", 0), ("Precision II", 20)],
-    "charge regulation": [("Prolonged Duration II", 0), ("Clarity II", 20)],
+    "charge regulation": [("Clarity II", 20)],
     "archmage": [("Clarity II", 20)],
     "berserk": [("Vitality II", 40)],
     "attrition": [("Precision II", 20)],
@@ -679,8 +679,17 @@ def _pick_utility_skill_groups(
     is_minion = "minion" in tags
     is_ele = is_meta or bool(eff_tags & {"fire", "cold", "lightning"}) or offense_profile.strip().lower() == "elemental_hit"
 
-    def _gem_entry(name: str, lvl: int = gem_level, qual: int = gem_quality) -> dict[str, Any] | None:
-        g = game_data.gems_by_name.get(name)
+    def _gem_entry(
+        name: str,
+        lvl: int = gem_level,
+        qual: int = gem_quality,
+        prefer_support: bool = False,
+    ) -> dict[str, Any] | None:
+        g = (
+            (game_data.support_gems_by_name.get(name) or game_data.gems_by_name.get(name))
+            if prefer_support
+            else (game_data.active_gems_by_name.get(name) or game_data.gems_by_name.get(name))
+        )
         if not g:
             return None
         return {"id": g.id, "name": g.name, "level": 1 if g.is_support else lvl, "quality": 0 if g.is_support else qual}
@@ -727,12 +736,12 @@ def _pick_utility_skill_groups(
             fams = _support_fams(game_data, sname)
             if fams & local_sup_families:
                 continue
-            sg = _gem_entry(sname)
+            sg = _gem_entry(sname, prefer_support=True)
             if sg:
                 gems_list.append(sg)
                 local_sup_families.update(fams)
         if fallback_from_pob and len(gems_list) - 1 < min(2, max_sups):
-            g_obj = game_data.gems_by_name.get(skill_name)
+            g_obj = game_data.active_gems_by_name.get(skill_name) or game_data.gems_by_name.get(skill_name)
             if g_obj is not None:
                 g_tags = set(g_obj.tags)
                 is_spear = any("spear" in w.lower() for w in (g_obj.weapon_types or ()))
@@ -751,7 +760,7 @@ def _pick_utility_skill_groups(
                     fams = _support_fams(game_data, cand)
                     if fams & local_sup_families:
                         continue
-                    sg = _gem_entry(cand.name)
+                    sg = _gem_entry(cand.name, prefer_support=True)
                     if sg:
                         gems_list.append(sg)
                         local_sup_families.update(fams)
@@ -776,7 +785,7 @@ def _pick_utility_skill_groups(
         "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Cold Exposure"),
         "whirling slash": ("Magnified Area II", "Rapid Attacks II", "Rage III"),
         "explosive shot": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
-        "unearth": ("Multishot II", "Prolonged Duration II"),
+        "unearth": ("Prolonged Duration II",),
         "ball lightning": ("Multishot II", "Magnified Area II"),
         "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
         "ice shot": ("Multishot II", "Freeze", "Cold Exposure"),
@@ -846,9 +855,9 @@ def _pick_utility_skill_groups(
         )
         if cry_name.lower() not in added_gem_names:
             cry_sups = (
-                ("Raging Cry", "Echoing Cry", "Prolonged Duration II")
+                ("Raging Cry", "Echoing Cry")
                 if mlow == "fortifying cry"
-                else ("Magnified Area II", "Prolonged Duration II")
+                else (("Magnified Area II",) if cry_name == "Seismic Cry" else ("Magnified Area II", "Prolonged Duration II"))
             )
             cry_gems = _attach_supports(cry_name, cry_sups, max_sups=len(cry_sups))
             if cry_gems:
@@ -883,7 +892,7 @@ def _pick_utility_skill_groups(
                 added_gem_names.add("profane ritual")
     if is_spell and not is_minion:
         if ("lightning" in eff_tags or "storm" in eff_tags or _is_meta_totem(main_gem)) and "mana tempest" not in added_gem_names:
-            mt_gems = _attach_supports("Mana Tempest", ("Magnified Area II", "Prolonged Duration II"), max_sups=2)
+            mt_gems = _attach_supports("Mana Tempest", (), max_sups=0)
             if mt_gems:
                 groups.append({"label": "Empower (Mana Tempest)", "enabled": True, "includeInFullDPS": False, "gems": mt_gems})
                 added_gem_names.add("mana tempest")
@@ -1021,7 +1030,8 @@ def _pick_utility_skill_groups(
             None
         )
         if exp_pair and exp_pair[0].lower() not in added_gem_names:
-            e_gems = _attach_supports(exp_pair[0], (exp_pair[1], "Magnified Area II"), max_sups=2)
+            exp_sups = (exp_pair[1],) if exp_pair[0] == "Eye of Winter" else (exp_pair[1], "Magnified Area II")
+            e_gems = _attach_supports(exp_pair[0], exp_sups, max_sups=len(exp_sups))
             if len(e_gems) >= 2:
                 groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
     else:
@@ -2269,9 +2279,6 @@ def _build_spec_dict(
                         {"id": sec_melee.id, "name": sec_melee.name, "level": gem_level, "quality": gem_quality},
                         *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in non_lineage_main_sups[:3]],
                     ]
-                    cdr = game_data.gems_by_name.get("Cooldown Recovery II")
-                    if cdr:
-                        hf_gems.append({"id": cdr.id, "name": cdr.name, "level": 1, "quality": 0})
                     asc_grp = {
                         "label": f"{g_obj.name} ({sec_melee.name})",
                         "enabled": True,
