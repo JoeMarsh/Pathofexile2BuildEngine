@@ -1822,3 +1822,80 @@ def test_snipers_mark_only_for_crit_dex_attacks() -> None:
     assert snipers_mark_procs(30.0, 2.0)
     assert not snipers_mark_procs(5.0, 1.3)
     assert not snipers_mark_procs(0.0, 5.0)
+
+
+def test_tamed_companion_and_summon_spectre_live_pob2_parity() -> None:
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import (
+        HONEST_BOSS_CONFIG,
+        _build_spec_dict,
+        _solve_exact_minion_count,
+        candidate_captured_minions,
+        is_viable_main_skill,
+        select_best_captured_minion,
+    )
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    assert len(gd.beasts) >= 20
+    assert len(gd.spectres) >= 20
+
+    tc = gd.gems_by_name["Tamed Companion"]
+    ss = gd.gems_by_name["Summon Spectre"]
+    tb = gd.gems_by_name["Tame Beast"]
+    assert is_viable_main_skill(tc) is True
+    assert is_viable_main_skill(ss) is True
+    assert is_viable_main_skill(tb) is False
+
+    # Unique Boss Beasts (e.g. Zekoa, the Headcrusher) strictly gated to Spirit Walker!
+    sw_cands = candidate_captured_minions(gd, tc, ascendancy_name="Spirit Walker", max_candidates=10)
+    assert any(b.name == "Zekoa, the Headcrusher" and b.is_unique_boss for b in sw_cands)
+    non_sw_cands = candidate_captured_minions(gd, tc, ascendancy_name="Lich", max_candidates=15)
+    assert len(non_sw_cands) >= 5
+    assert all(not b.is_unique_boss for b in non_sw_cands)
+
+    w = PoBWorker()
+    try:
+        # 1. Spirit Walker + Tamed Companion (live beast screening + Zekoa 0.00% XML parity)
+        huntress = gd.find_class("Huntress")
+        sw = gd.find_ascendancy(huntress, "Spirit Walker")
+        gear_sw = synthesize_gear_plan(gd, tc, tier_name="endgame", char_level=95, ascendancy_name="Spirit Walker")
+        sups_sw = [gd.support_gems_by_name[n] for n in ("Feeding Frenzy II", "Brutality III", "Minion Mastery", "Concentrated Area") if n in gd.support_gems_by_name]
+        zekoa_id = "Metadata/Monsters/Quadrilla/QuadrillaBossMinion2"
+        gear_sw.skill_minion_id = zekoa_id
+        spec_sw = _build_spec_dict(huntress, sw, 95, tc, sups_sw, [], gear_sw, [], {}, 20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd)
+        ev_sw = w.evaluate_spec(spec_sw)
+        assert ev_sw.ok and ev_sw.stats.effective_dps > 50_000
+        assert ev_sw.stats.spirit_unreserved >= 0
+        assert "<BeastCompanion " in ev_sw.pob_xml and zekoa_id in ev_sw.pob_xml
+        ev_sw_xml = w.evaluate_xml(ev_sw.pob_xml)
+        assert ev_sw_xml.ok
+        assert abs(ev_sw_xml.stats.effective_dps - ev_sw.stats.effective_dps) / ev_sw.stats.effective_dps < 0.001
+
+        best_b = select_best_captured_minion(w, spec_sw, gd, tc, ascendancy_name="Spirit Walker", max_candidates=6)
+        assert best_b is not None and best_b.is_unique_boss
+
+        # 2. Lich + Summon Spectre (live spectre screening + exact multi-spectre Spirit count + 0.00% XML parity)
+        witch = gd.find_class("Witch")
+        lich = gd.find_ascendancy(witch, "Lich")
+        gear_ss = synthesize_gear_plan(gd, ss, tier_name="endgame", char_level=95, ascendancy_name="Lich")
+        sups_ss = [gd.support_gems_by_name[n] for n in ("Feeding Frenzy II", "Minion Mastery", "Concentrated Area") if n in gd.support_gems_by_name]
+        spec_ss0 = _build_spec_dict(witch, lich, 95, ss, sups_ss, [], gear_ss, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd, main_count=1)
+        ev_ss0 = w.evaluate_spec(spec_ss0)
+        assert ev_ss0.ok
+        best_s = select_best_captured_minion(w, spec_ss0, gd, ss, ascendancy_name="Lich", max_candidates=6)
+        assert best_s is not None
+        gear_ss.skill_minion_id = best_s.id
+        spec_ss1 = _build_spec_dict(witch, lich, 95, ss, sups_ss, [], gear_ss, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd, main_count=1)
+        cnt = _solve_exact_minion_count(w, spec_ss1, max_cap=12)
+        assert cnt >= 2
+        spec_ss_f = _build_spec_dict(witch, lich, 95, ss, sups_ss, [], gear_ss, [], {}, 20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd, main_count=cnt)
+        ev_ss_f = w.evaluate_spec(spec_ss_f)
+        assert ev_ss_f.ok and ev_ss_f.stats.effective_dps > 5_000
+        assert ev_ss_f.stats.spirit_unreserved >= 0
+        assert "<Spectre " in ev_ss_f.pob_xml and best_s.id in ev_ss_f.pob_xml
+        ev_ss_xml = w.evaluate_xml(ev_ss_f.pob_xml)
+        assert ev_ss_xml.ok
+        assert abs(ev_ss_xml.stats.effective_dps - ev_ss_f.stats.effective_dps) / ev_ss_f.stats.effective_dps < 0.001
+    finally:
+        w.close()
+

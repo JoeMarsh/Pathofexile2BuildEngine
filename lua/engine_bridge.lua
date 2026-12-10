@@ -521,6 +521,58 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	local ok5, err5 = writeJsonFile(cacheDir .. "/constants.json", constantsOut)
 	if not ok5 then return dkjson.encode({ ok = false, error = err5 }) end
 
+	-- 6. Curated Tamed Companion Beasts & Bindable Spectres from PoB2 Spectres.lua (100% patch-agnostic)
+	local beastsOut = {}
+	local spectresOut = {}
+	for id in pairs(data.spectres or {}) do
+		local m = data.minions and data.minions[id]
+		if m then
+			local ef = m.extraFlags or {}
+			local isRecBeast = ef.recommendedBeast == true
+			local isRecSpec = ef.recommendedSpectre == true
+			if isRecBeast or isRecSpec then
+				local isUniqueBoss = false
+				if tostring(id):find("BossMinion", 1, true) or tostring(id):match("Minion%d?_?$") then
+					isUniqueBoss = true
+				else
+					for _, skName in ipairs(m.skillList or {}) do
+						if tostring(skName):find("Unique", 1, true) then
+							isUniqueBoss = true
+							break
+						end
+					end
+				end
+				local entry = {
+					id = id,
+					name = m.name or id,
+					monsterCategory = m.monsterCategory or "",
+					isUniqueBoss = isUniqueBoss,
+					damage = safeNum(m.damage),
+					critChance = safeNum(m.critChance),
+					attackTime = safeNum(m.attackTime),
+					life = safeNum(m.life),
+					companionReservation = safeNum(m.companionReservation),
+					spectreReservation = safeNum(m.spectreReservation),
+					skillCount = #(m.skillList or {}),
+				}
+				if isRecBeast then
+					table.insert(beastsOut, entry)
+				end
+				if isRecSpec then
+					table.insert(spectresOut, entry)
+				end
+			end
+		end
+	end
+	table.sort(beastsOut, function(a, b) return a.id < b.id end)
+	table.sort(spectresOut, function(a, b) return a.id < b.id end)
+	local ok6, err6 = writeJsonFile(cacheDir .. "/beasts_spectres.json", {
+		treeVersion = build.spec.treeVersion or "0_5",
+		beasts = beastsOut,
+		spectres = spectresOut,
+	})
+	if not ok6 then return dkjson.encode({ ok = false, error = err6 }) end
+
 	return dkjson.encode({
 		ok = true,
 		treeVersion = build.spec.treeVersion,
@@ -530,6 +582,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			supportGems = #supportGems,
 			bases = #basesOut,
 			uniques = #uniquesOut,
+			beasts = #beastsOut,
+			spectres = #spectresOut,
 			modItemCaps = 31,
 		},
 	})
@@ -1014,6 +1068,26 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 					gemEntry.skillStageCount = stg
 					gemEntry.skillStageCountCalcs = stg
 				end
+				local smId = g.skillMinion or grp.skillMinion
+				if smId and type(smId) == "string" and #smId > 0 and data.minions and data.minions[smId] then
+					gemEntry.skillMinion = smId
+					gemEntry.skillMinionCalcs = smId
+					if gemData.grantedEffectId == "SummonBeastPlayer" or gemId == "Metadata/Items/Gems/SkillGemSummonBeast" then
+						build.beastList = build.beastList or {}
+						local found = false
+						for _, bid in ipairs(build.beastList) do
+							if bid == smId then found = true; break end
+						end
+						if not found then table.insert(build.beastList, smId) end
+					elseif gemData.grantedEffectId == "SummonSpectrePlayer" or gemId == "Metadata/Items/Gems/SkillGemSummonSpectre" then
+						build.spectreList = build.spectreList or {}
+						local found = false
+						for _, sid in ipairs(build.spectreList) do
+							if sid == smId then found = true; break end
+						end
+						if not found then table.insert(build.spectreList, smId) end
+					end
+				end
 				local mSkIdx = tonumber(g.skillMinionSkill or grp.skillMinionSkill)
 				if mSkIdx and mSkIdx >= 1 then
 					gemEntry.skillMinionSkill = mSkIdx
@@ -1450,7 +1524,19 @@ local function applyBuildSpec(spec)
 		build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(spec.activeWeaponSet) == 2)
 	end
 
-	-- 5. Skills (socket groups using exact PoB2 gem IDs or names, with enableGlobal1/2 active for buffs/curses/marks!)
+	-- 5. Beast Companion / Spectre lists + Skills (socket groups using exact PoB2 gem IDs or names!)
+	build.beastList = {}
+	build.spectreList = {}
+	for _, bid in ipairs(spec.beastList or {}) do
+		if type(bid) == "string" and data.minions and data.minions[bid] then
+			table.insert(build.beastList, bid)
+		end
+	end
+	for _, sid in ipairs(spec.spectreList or {}) do
+		if type(sid) == "string" and data.minions and data.minions[sid] then
+			table.insert(build.spectreList, sid)
+		end
+	end
 	applySkillGroups(spec.skills, spec.mainSocketGroup)
 
 	build.buildFlag = true
@@ -1545,6 +1631,22 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			end
 			build.configTab.input = cfgInput
 			build.configTab:BuildModList()
+		end
+		if patch.beastList ~= nil then
+			build.beastList = {}
+			for _, bid in ipairs(patch.beastList) do
+				if type(bid) == "string" and data.minions and data.minions[bid] then
+					table.insert(build.beastList, bid)
+				end
+			end
+		end
+		if patch.spectreList ~= nil then
+			build.spectreList = {}
+			for _, sid in ipairs(patch.spectreList) do
+				if type(sid) == "string" and data.minions and data.minions[sid] then
+					table.insert(build.spectreList, sid)
+				end
+			end
 		end
 		applySkillGroups(patch.skills, patch.mainSocketGroup)
 		build.buildFlag = true

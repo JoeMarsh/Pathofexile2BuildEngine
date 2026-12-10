@@ -29,6 +29,7 @@ class GearPlan:
     jewel_pool: list[str] = field(default_factory=list)
     giants_blood_shield: bool = False
     stat_axis: str = ""
+    skill_minion_id: str = ""
 
 
 DEFENSE_PROFILES = ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es", "life_evasion", "life_armour")

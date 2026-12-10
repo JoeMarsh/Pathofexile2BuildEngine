@@ -531,6 +531,9 @@ def _reconstruct_spec_and_gear(
     s_jewel = str(getattr(entry, "spatial_jewel_raw", "") or "")
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
+    sm_id = str(getattr(entry, "skill_minion_id", "") or "")
+    if sm_id:
+        gear.skill_minion_id = sm_id
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
     eff_spirit = (
         live_sp
@@ -1171,6 +1174,7 @@ def export_static_site(
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
             f"|{int(bool(getattr(e, 'spatial_jewel_raw', '')))}"
             f"|{len(getattr(e, 'custom_rare_items', None) or {})}"
+            f"|{str(getattr(e, 'skill_minion_id', '') or '')}"
         )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
@@ -1506,6 +1510,7 @@ def export_static_site(
             "radar": _radar_scores(e, ev_stats),
             "comboPartner": e.combo_partner or "",
             "comboMechanic": e.combo_mechanic or "",
+            "skillMinionName": str(getattr(e, "skill_minion_name", "") or ""),
             "clearSkill": e.clear_skill or "",
             "oneButton": bool(e.one_button),
             "skillGroups": skill_groups,

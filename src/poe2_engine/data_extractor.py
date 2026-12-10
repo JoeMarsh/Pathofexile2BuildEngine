@@ -231,6 +231,23 @@ def support_family_keys(gem: GemInfo | None, fallback_name: str = "") -> frozens
 
 
 @dataclass
+class CapturedMinionInfo:
+    """PoB2-extracted curated Tamed Companion Beast or Bindable Spectre entry."""
+    id: str
+    name: str
+    kind: str  # "beast" or "spectre"
+    monster_category: str = ""
+    is_unique_boss: bool = False
+    damage: float = 1.0
+    crit_chance: float = 5.0
+    attack_time: float = 1.5
+    life: float = 1.0
+    companion_reservation: float = 0.0  # % of Max Spirit
+    spectre_reservation: float = 50.0   # flat Spirit
+    skill_count: int = 1
+
+
+@dataclass
 class GameData:
     tree_version: str
     classes: dict[int, ClassInfo]
@@ -249,6 +266,9 @@ class GameData:
     active_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
     support_gems_by_name: dict[str, GemInfo] = field(default_factory=dict)
     constants: dict[str, Any] = field(default_factory=lambda: load_game_constants())
+    beasts: list[CapturedMinionInfo] = field(default_factory=list)
+    spectres: list[CapturedMinionInfo] = field(default_factory=list)
+    captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
 
     def find_class(self, name_or_id: str | int) -> ClassInfo:
         if isinstance(name_or_id, int):
@@ -410,6 +430,10 @@ class GameData:
             if "shapeshift" in sup_tags and "shapeshift" not in active_tags:
                 continue
             if "buff" in sup_tags and "persistent" in sup_tags and "buff" not in active_tags:
+                continue
+            # Never socket zero-damage meat-shield supports (e.g. Brutus' Brain: "unable to deal or take Damage") on main DPS skills
+            sup_desc_low = (sup.description or "").lower()
+            if "unable to deal or take damage" in sup_desc_low or "cannot deal damage" in sup_desc_low:
                 continue
 
             # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning,
@@ -609,12 +633,15 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     gems_path = cache_dir / "gems.json"
     bases_path = cache_dir / "bases.json"
     uniques_path = cache_dir / "uniques.json"
+    bs_path = cache_dir / "beasts_spectres.json"
 
     if not (tree_path.exists() and gems_path.exists() and bases_path.exists() and uniques_path.exists()):
         if not auto_extract:
             raise FileNotFoundError(
                 f"Missing extracted PoB2 caches in {cache_dir}. Run `poe2-engine extract` first."
             )
+        extract_all_data(cache_dir)
+    elif auto_extract and not bs_path.exists():
         extract_all_data(cache_dir)
 
     tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
@@ -730,6 +757,40 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     uniques = uniques_raw.get("uniques", [])
     uniques_by_name = {u["name"]: u for u in uniques if u.get("name")}
 
+    beasts_list: list[CapturedMinionInfo] = []
+    spectres_list: list[CapturedMinionInfo] = []
+    captured_by_id: dict[str, CapturedMinionInfo] = {}
+    bs_path = cache_dir / "beasts_spectres.json"
+    if bs_path.exists():
+        try:
+            bs_raw = json.loads(bs_path.read_text(encoding="utf-8"))
+            for kind_key, kind_lbl, target_list in (
+                ("beasts", "beast", beasts_list),
+                ("spectres", "spectre", spectres_list),
+            ):
+                for row in bs_raw.get(kind_key, []) or []:
+                    mid = str(row.get("id") or "")
+                    if not mid:
+                        continue
+                    info = CapturedMinionInfo(
+                        id=mid,
+                        name=str(row.get("name") or mid),
+                        kind=kind_lbl,
+                        monster_category=str(row.get("monsterCategory") or ""),
+                        is_unique_boss=bool(row.get("isUniqueBoss", False)),
+                        damage=float(row.get("damage", 1.0) or 1.0),
+                        crit_chance=float(row.get("critChance", 5.0) or 5.0),
+                        attack_time=float(row.get("attackTime", 1.5) or 1.5),
+                        life=float(row.get("life", 1.0) or 1.0),
+                        companion_reservation=float(row.get("companionReservation", 0.0) or 0.0),
+                        spectre_reservation=float(row.get("spectreReservation", 50.0) or 50.0),
+                        skill_count=int(row.get("skillCount", 1) or 1),
+                    )
+                    target_list.append(info)
+                    captured_by_id.setdefault(mid, info)
+        except Exception:
+            pass
+
     return GameData(
         tree_version=str(tree_raw.get("treeVersion", "0_5")),
         classes=classes,
@@ -748,4 +809,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         active_gems_by_name=active_gems_by_name,
         support_gems_by_name=support_gems_by_name,
         constants=load_game_constants(cache_dir),
+        beasts=beasts_list,
+        spectres=spectres_list,
+        captured_minions_by_id=captured_by_id,
     )

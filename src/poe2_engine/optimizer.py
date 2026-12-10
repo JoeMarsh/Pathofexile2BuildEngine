@@ -99,8 +99,123 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
         # Ancestral Spirits, Elemental Surge) that cannot be cast directly as standalone skills.
         return "trigger" not in tags
     if gem.tier == 0:
-        return "shapeshift" in tags and "attack" in tags
+        return ("shapeshift" in tags and "attack" in tags) or low in ("tamed companion", "summon spectre")
     return gem.gem_type in ("Attack", "Spell", "Minion", "Totem")
+
+
+def candidate_captured_minions(
+    game_data: GameData,
+    main_gem: GemInfo,
+    ascendancy_name: str = "",
+    max_candidates: int = 6,
+) -> list[Any]:
+    """Return PoB2-curated Beast Companions or Spectres legally usable by `(main_gem, ascendancy_name)`.
+
+    Strictly gates Unique Boss Beasts (e.g. Zekoa, the Headcrusher; Mighty Silverfist; The Crowbell)
+    to Spirit Walker (`The Natural Order`), while allowing all normal Rare Beasts on any class.
+    """
+    mlow = main_gem.name.lower()
+    if mlow == "tamed companion":
+        allow_unique = ascendancy_name.strip().lower() == "spirit walker"
+        pool = [b for b in (game_data.beasts or ()) if allow_unique or not b.is_unique_boss]
+        pool.sort(
+            key=lambda b: (
+                1 if (allow_unique and b.is_unique_boss) else 0,
+                b.damage * (1.0 + b.crit_chance / 100.0) / max(0.4, b.attack_time),
+                b.crit_chance,
+                b.name,
+            ),
+            reverse=True,
+        )
+        # Deduplicate by display name (e.g. duplicate Quill Crab variants) while keeping top diversity
+        out = []
+        seen_names: set[str] = set()
+        for b in pool:
+            if b.name in seen_names:
+                continue
+            seen_names.add(b.name)
+            out.append(b)
+            if len(out) >= max_candidates:
+                break
+        return out
+    if mlow == "summon spectre":
+        pool = list(game_data.spectres or ())
+        pool.sort(
+            key=lambda s: (
+                (s.damage * (1.0 + s.crit_chance / 100.0) / max(0.35, s.attack_time)) / max(20.0, s.spectre_reservation),
+                s.damage,
+                s.name,
+            ),
+            reverse=True,
+        )
+        out = []
+        seen_names = set()
+        for s in pool:
+            if s.name in seen_names:
+                continue
+            seen_names.add(s.name)
+            out.append(s)
+            if len(out) >= max_candidates:
+                break
+        return out
+    return []
+
+
+def default_captured_minion(
+    game_data: GameData | None,
+    main_gem: GemInfo,
+    ascendancy_name: str = "",
+) -> Any | None:
+    if game_data is None:
+        return None
+    cands = candidate_captured_minions(game_data, main_gem, ascendancy_name=ascendancy_name, max_candidates=1)
+    return cands[0] if cands else None
+
+
+def select_best_captured_minion(
+    worker: PoBWorker,
+    base_spec: dict[str, Any],
+    game_data: GameData,
+    main_gem: GemInfo,
+    ascendancy_name: str = "",
+    max_candidates: int = 6,
+) -> Any | None:
+    """Live-screen top PoB2-curated Beasts or Spectres via fast skill evaluation and return the DPS winner."""
+    cands = candidate_captured_minions(game_data, main_gem, ascendancy_name=ascendancy_name, max_candidates=max_candidates)
+    if not cands:
+        return None
+    if len(cands) == 1:
+        return cands[0]
+    mlow = main_gem.name.lower()
+    list_key = "beastList" if mlow == "tamed companion" else "spectreList"
+    best_cand = cands[0]
+    best_dps = -1.0
+    base_skills = base_spec.get("skills") or []
+    if not base_skills or not base_skills[0].get("gems"):
+        return best_cand
+    for cand in cands:
+        patched_skills = [dict(g) for g in base_skills]
+        g0 = dict(patched_skills[0])
+        gems0 = [dict(gm) for gm in g0.get("gems", [])]
+        g0["skillMinion"] = cand.id
+        gems0[0]["skillMinion"] = cand.id
+        if mlow == "summon spectre":
+            # Normalize per-Spirit comparison: estimate legal count for this spectre's flat reservation
+            est_cnt = max(1, min(10, int(250 // max(20.0, cand.spectre_reservation))))
+            gems0[0]["count"] = est_cnt
+        else:
+            gems0[0]["count"] = 1
+        g0["gems"] = gems0
+        patched_skills[0] = g0
+        ev = worker.evaluate_skills_fast({
+            "skills": patched_skills,
+            "mainSocketGroup": 1,
+            list_key: [cand.id],
+        })
+        if ev.ok and ev.stats.effective_dps > best_dps:
+            best_dps = ev.stats.effective_dps
+            best_cand = cand
+    return best_cand
 
 
 # Conservative realistic multi-hit overlap counts for proven PoE2 multi-hit / shotgunning skills
@@ -797,7 +912,8 @@ def _pick_utility_skill_groups(
     if is_minion:
         # 0-Spirit Command/Summon Minions (e.g. Disciple of Varashta Djinn: Kelari, Navira, Ruzhan) leave
         # the full 200-400 Spirit pool free -> deploy a matching-element Skeletal Army alongside the Djinn!
-        if main_gem.spirit_cost == 0:
+        # (Exclude Tamed Companion, which reserves 25-47.4% of Max Spirit dynamically!)
+        if main_gem.spirit_cost == 0 and mlow != "tamed companion":
             used_sp = sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
             avail_sp = max(0, max_spirit - used_sp)
             if avail_sp >= 45:
@@ -1189,6 +1305,10 @@ def _compute_main_skill_count(
     or when running on a new PoE2 tree version (e.g. PoE2 1.0) so stale patch assumptions never leak.
     """
     tags = set(main_gem.tags)
+    mlow_cnt = main_gem.name.lower()
+    if mlow_cnt == "tamed companion":
+        # PoE2 default companion limit is 1 (and The Natural Order caps Unique Tamed Beasts at 1)
+        return 1
     if "minion" in tags and main_gem.spirit_cost > 0:
         reserved = sum(max(0, g.spirit_cost) for g in spirit_gems)
         avail = max(main_gem.spirit_cost, estimated_spirit - reserved)
@@ -1724,6 +1844,7 @@ def _build_spec_dict(
     game_data: GameData | None = None,
     main_count: int = 1,
     one_button: bool = False,
+    skill_minion_id: str = "",
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
     spec_cfg.setdefault("purpleFlameStacks", 0)
@@ -1834,7 +1955,7 @@ def _build_spec_dict(
                 }
             ]
     else:
-        eff_main_count = max(1, int(main_count))
+        eff_main_count = 1 if main_gem.name.lower() == "tamed companion" else max(1, int(main_count))
         main_entry: dict[str, Any] = {
             "id": main_gem.id,
             "name": main_gem.name,
@@ -1842,6 +1963,13 @@ def _build_spec_dict(
             "quality": gem_quality,
             "count": eff_main_count,
         }
+        resolved_skill_minion = str(skill_minion_id or getattr(gear, "skill_minion_id", "") or "").strip()
+        if not resolved_skill_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
+            def_cm = default_captured_minion(game_data, main_gem, asc.name)
+            if def_cm is not None:
+                resolved_skill_minion = def_cm.id
+        if resolved_skill_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
+            main_entry["skillMinion"] = resolved_skill_minion
         has_freeze_src = bool(
             (config or {}).get("conditionEnemyFrozen")
             or any(
@@ -1904,6 +2032,8 @@ def _build_spec_dict(
             }
             if "minion" in set(main_gem.tags):
                 main_grp_dict["autoBestMinionSkill"] = True
+            if resolved_skill_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
+                main_grp_dict["skillMinion"] = resolved_skill_minion
         skills = [main_grp_dict]
     if one_button and skills:
         skills[0]["oneButton"] = True
@@ -2342,6 +2472,16 @@ def _build_spec_dict(
         spec_dict["uniqueJewel"] = gear.unique_jewel_raw
     if gear.character_runes:
         spec_dict["characterRunes"] = gear.character_runes
+    eff_spec_minion = str(skill_minion_id or getattr(gear, "skill_minion_id", "") or "").strip()
+    if not eff_spec_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
+        def_cm_end = default_captured_minion(game_data, main_gem, asc.name)
+        if def_cm_end is not None:
+            eff_spec_minion = def_cm_end.id
+    if eff_spec_minion:
+        if main_gem.name.lower() == "tamed companion":
+            spec_dict["beastList"] = [eff_spec_minion]
+        elif main_gem.name.lower() == "summon spectre":
+            spec_dict["spectreList"] = [eff_spec_minion]
     if weapon_sets:
         spec_dict["weaponSets"] = weapon_sets
     return spec_dict

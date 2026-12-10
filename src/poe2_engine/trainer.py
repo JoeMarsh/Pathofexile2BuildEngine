@@ -180,6 +180,8 @@ class ArchiveEntry:
     custom_rare_items: dict[str, str] = field(default_factory=dict)
     spatial_jewel_raw: str = ""
     spatial_jewel_socket: int | None = None
+    skill_minion_id: str = ""
+    skill_minion_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -1574,6 +1576,30 @@ def _execute_episode_core(
     # nodes seeded BEFORE pre-tree support optimization so PoB2 evaluates real enabled DPS when picking supports!
     sup_seed_nodes = list(seed_nodes) if seed_nodes else []
     req_asc_nid = required_ascendancy_node_for_skill(game_data, asc.name, gem.name)
+    # Tamed Companion / Summon Spectre: initialize captured monster/beast ID on GearPlan (propagates to all specs!)
+    selected_minion_obj = None
+    if gem.name.lower() in ("tamed companion", "summon spectre"):
+        from poe2_engine.optimizer import default_captured_minion
+        parent_sm_id = str((parent_dict or {}).get("skill_minion_id") or "").strip()
+        if parent_sm_id and parent_sm_id in game_data.captured_minions_by_id:
+            cand_cm = game_data.captured_minions_by_id[parent_sm_id]
+            if not (cand_cm.is_unique_boss and asc_low != "spirit walker"):
+                selected_minion_obj = cand_cm
+        if selected_minion_obj is None:
+            selected_minion_obj = default_captured_minion(game_data, gem, asc.name)
+        if selected_minion_obj is not None:
+            gear.skill_minion_id = selected_minion_obj.id
+            # Spirit Walker Unique Tamed Beasts (e.g. Zekoa, the Headcrusher) legally require The Natural Order!
+            if req_asc_nid is None and asc_low == "spirit walker" and selected_minion_obj.is_unique_boss:
+                req_asc_nid = next(
+                    (
+                        int(nid)
+                        for nid, nd in game_data.nodes.items()
+                        if str(nd.get("name", "")).strip().lower() == "the natural order"
+                        and str(nd.get("ascendancyName", "")).strip().lower() == "spirit walker"
+                    ),
+                    39887,
+                )
     if req_asc_nid is None and asc_low == "blood mage" and gear.offense_profile == "bleed":
         req_asc_nid = next(
             (
@@ -1715,6 +1741,32 @@ def _execute_episode_core(
         one_button=one_button,
     )
     ev_seed = worker.evaluate_spec(base_spec)
+    # Live-screen top PoB2 Beasts / Spectres on fresh or mutating episodes to discover the true DPS winner!
+    if gem.name.lower() in ("tamed companion", "summon spectre") and ev_seed.ok and (
+        parent_dict is None or not str(parent_dict.get("skill_minion_id") or "") or rng.random() < 0.35
+    ):
+        from poe2_engine.optimizer import select_best_captured_minion
+        best_cm = select_best_captured_minion(worker, base_spec, game_data, gem, asc.name, max_candidates=6)
+        if best_cm is not None and best_cm.id != gear.skill_minion_id:
+            selected_minion_obj = best_cm
+            gear.skill_minion_id = best_cm.id
+            if req_asc_nid is None and asc_low == "spirit walker" and best_cm.is_unique_boss:
+                req_asc_nid = next(
+                    (
+                        int(nid)
+                        for nid, nd in game_data.nodes.items()
+                        if str(nd.get("name", "")).strip().lower() == "the natural order"
+                        and str(nd.get("ascendancyName", "")).strip().lower() == "spirit walker"
+                    ),
+                    39887,
+                )
+            base_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                seed_nodes or [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            ev_seed = worker.evaluate_spec(base_spec)
     if gear.equipped_uniques and ev_seed.ok:
         u_slots_pre = {str(u.get("slot", "")) for u in gear.equipped_uniques}
         base_spec, ev_seed = rebalance_spec_for_uniques(
@@ -2454,6 +2506,12 @@ def _execute_episode_core(
         custom_rare_items=saved_custom_rare_items,
         spatial_jewel_raw=saved_spatial_jewel_raw,
         spatial_jewel_socket=saved_spatial_jewel_socket,
+        skill_minion_id=str(getattr(gear, "skill_minion_id", "") or ""),
+        skill_minion_name=(
+            game_data.captured_minions_by_id[gear.skill_minion_id].name
+            if getattr(gear, "skill_minion_id", "") in game_data.captured_minions_by_id
+            else ""
+        ),
     )
 
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
@@ -3646,6 +3704,7 @@ def _export_elites(
             main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
             supports=sup_gems, gear=gear,
         )
+        gear.skill_minion_id = str(getattr(e, "skill_minion_id", "") or "")
         spec = _build_spec_dict(
             cls, asc, eff_tier.character_level, gem, sup_gems, sp_gems, gear,
             all_nodes, e.attribute_choices,
@@ -4149,6 +4208,7 @@ def save_multi_category_report(
                         main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
                         supports=sup_gems, gear=gear,
                     )
+                    gear.skill_minion_id = str(getattr(e, "skill_minion_id", "") or "")
                     spec = _build_spec_dict(
                         cls, asc, tier_cfg.character_level, gem, sup_gems, sp_gems, gear,
                         all_nodes, e.attribute_choices, tier_cfg.gem_level, tier_cfg.gem_quality,
