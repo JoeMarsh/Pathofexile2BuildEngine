@@ -335,14 +335,28 @@ def run_engine_mechanical_audit(
             sorc, sw, 95, coc, coc_sups, sp_coc, gear_coc,
             [], {}, 20, 20, cfg_coc, utility_groups=ut_coc, game_data=game_data,
         ))
+        coc_trig_rate = ev_coc.stats.skill_trigger_rate
         samples["Stormweaver::Cast on Critical"] = {
             "dps": ev_coc.stats.effective_dps,
             "spirit_unreserved": ev_coc.stats.spirit_unreserved,
+            "skill_trigger_rate": coc_trig_rate,
         }
+        # PoB2 #2589+ natively computes PoE2 Meta Energy / SkillTriggerRate (0-passive CoC Comet + Spark
+        # produces ~4.6k FullDPS with TrigRate > 0); older PoB2 reported unthrottled self-cast Comet (~48k).
+        coc_ok = (
+            ev_coc.ok
+            and ev_coc.stats.spirit_unreserved >= 0
+            and (
+                (ev_coc.stats.effective_dps > 2_000 and ev_coc.stats.total_dps > 0)
+                if coc_trig_rate > 0.0
+                else (ev_coc.stats.effective_dps > 30_000)
+            )
+        )
+        trig_suffix = f" | TrigRate={coc_trig_rate:.4f}/s" if coc_trig_rate > 0.0 else ""
         checks.append(AuditCheck(
             "Meta-Trigger Loops (Cast on Critical / Cast on Elemental Ailment + Comet)",
-            "PASS" if (ev_coc.ok and ev_coc.stats.effective_dps > 30_000 and ev_coc.stats.spirit_unreserved >= 0) else "PARTIAL",
-            f"CoC Comet + Spark Base FullDPS (0 passives)={ev_coc.stats.effective_dps:,.0f} | Spirit={ev_coc.stats.spirit_unreserved:.0f}/{ev_coc.stats.spirit:.0f}",
+            "PASS" if coc_ok else "PARTIAL",
+            f"CoC Comet + Spark Base FullDPS (0 passives)={ev_coc.stats.effective_dps:,.0f}{trig_suffix} | Spirit={ev_coc.stats.spirit_unreserved:.0f}/{ev_coc.stats.spirit:.0f}",
         ))
 
         # Probe 5: Patch Special-Case & Unmodeled Mechanic Scanner (stagger hits, dodge/flask restrictions, watchlist)

@@ -126,6 +126,7 @@ class BuildStats:
     ignite_dps: float = 0.0
     poison_dps: float = 0.0
     poison_stacks_max: float = 0.0
+    skill_trigger_rate: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
@@ -233,6 +234,7 @@ class BuildStats:
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
+            skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
         )
 
 

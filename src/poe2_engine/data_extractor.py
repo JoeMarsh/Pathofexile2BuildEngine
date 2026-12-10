@@ -741,11 +741,32 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             is_lineage=is_lineage,
         )
 
+    def _gem_canonical_key(g: GemInfo) -> tuple[int, int, int, int, str]:
+        """Rank duplicate gem names so the real player gem beats unique-granted/triggered variants.
+
+        E.g. `SkillGemSpark` (tier=1, non-trigger) always beats `SkillGemUniqueEarthboundTriggeredSpark`
+        (tier=0, tag='trigger', 'Unique' in id), regardless of PoB2 Lua table iteration order.
+        """
+        tags_low = {str(t).lower() for t in g.tags}
+        id_low = g.id.lower()
+        is_trigger_variant = 1 if ("trigger" in tags_low and "meta" not in tags_low) else 0
+        is_unique_variant = 1 if ("unique" in id_low or "corpsewade" in id_low) else 0
+        is_tier0 = 1 if g.tier <= 0 else 0
+        return (is_trigger_variant, is_unique_variant, is_tier0, len(g.id), g.id)
+
+    def _index_gems_by_name(gems: list[GemInfo]) -> dict[str, GemInfo]:
+        out: dict[str, GemInfo] = {}
+        for g in gems:
+            prev = out.get(g.name)
+            if prev is None or _gem_canonical_key(g) < _gem_canonical_key(prev):
+                out[g.name] = g
+        return out
+
     active_gems = [_to_gem(g) for g in gems_raw["active"]]
     support_gems = [_to_gem(g) for g in gems_raw["support"]]
     spirit_gems = [g for g in active_gems if g.spirit_cost > 0]
-    active_gems_by_name = {g.name: g for g in active_gems}
-    support_gems_by_name = {g.name: g for g in support_gems}
+    active_gems_by_name = _index_gems_by_name(active_gems)
+    support_gems_by_name = _index_gems_by_name(support_gems)
     # Active gems take precedence on name collisions (e.g. Unleash active vs Unleash support)
     gems_by_name = {**support_gems_by_name, **active_gems_by_name}
 

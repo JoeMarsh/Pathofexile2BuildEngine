@@ -296,8 +296,14 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			end
 		end
 	end
-	table.sort(activeGems, function(a, b) return a.name < b.name end)
-	table.sort(supportGems, function(a, b) return a.name < b.name end)
+	table.sort(activeGems, function(a, b)
+		if a.name ~= b.name then return a.name < b.name end
+		return (a.id or "") < (b.id or "")
+	end)
+	table.sort(supportGems, function(a, b)
+		if a.name ~= b.name then return a.name < b.name end
+		return (a.id or "") < (b.id or "")
+	end)
 
 	local ok2, err2 = writeJsonFile(cacheDir .. "/gems.json", {
 		active = activeGems,
@@ -372,6 +378,12 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			end
 		end
 	end
+	table.sort(uniquesOut, function(a, b)
+		if a.category ~= b.category then return (a.category or "") < (b.category or "") end
+		if a.name ~= b.name then return (a.name or "") < (b.name or "") end
+		if a.base ~= b.base then return (a.base or "") < (b.base or "") end
+		return (a.raw or "") < (b.raw or "")
+	end)
 	local ok4, err4 = writeJsonFile(cacheDir .. "/uniques.json", { uniques = uniquesOut })
 	if not ok4 then return dkjson.encode({ ok = false, error = err4 }) end
 
@@ -816,6 +828,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			totalDotDPS = safeNum(out.TotalDotDPS),
 			averageDamage = safeNum(out.AverageDamage),
 			speed = safeNum(out.Speed),
+			skillTriggerRate = safeNum(out.SkillTriggerRate),
 			critChance = safeNum(out.CritChance),
 			critMultiplier = safeNum(out.CritMultiplier),
 			hitChance = safeNum(out.HitChance),
@@ -846,9 +859,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			lifeRegen = lifeRegenVal,
 			manaRegen = manaRegenVal,
 			esRegen = esRegenVal,
-			lifeLeechRate = safeNum(out.LifeLeechRate),
-			manaLeechRate = safeNum(out.ManaLeechRate),
-			esLeechRate = safeNum(out.EnergyShieldLeechRate),
+			lifeLeechRate = safeNum(out.LifeLeechRateTotal or out.LifeLeechRate),
+			manaLeechRate = safeNum(out.ManaLeechRateTotal or out.ManaLeechRate),
+			esLeechRate = safeNum(out.EnergyShieldLeechRateTotal or out.EnergyShieldLeechRate),
 			lifeOnHitRate = safeNum(out.LifeOnHitRate),
 			manaOnHitRate = safeNum(out.ManaOnHitRate),
 			lifeOnKill = safeNum(out.LifeOnKill),

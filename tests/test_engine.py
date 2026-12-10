@@ -398,7 +398,11 @@ def test_mechanical_audit_minion_counts_earned_config_and_pob_diff() -> None:
     assert all(c.status == "PASS" for c in rep.checks)
     assert rep.sample_builds["Infernalist::Skeletal Arsonist"]["count"] >= 6
     assert rep.sample_builds["Infernalist::Skeletal Arsonist"]["dps"] > 15_000
-    assert rep.sample_builds["Stormweaver::Cast on Critical"]["dps"] > 30_000
+    coc_sample = rep.sample_builds["Stormweaver::Cast on Critical"]
+    if coc_sample.get("skill_trigger_rate", 0.0) > 0.0:
+        assert coc_sample["dps"] > 2_000
+    else:
+        assert coc_sample["dps"] > 30_000
 
     # Verify audit_reference_pob works cleanly on a real exported XML build
     from poe2_engine.config import HONEST_BOSS_CONFIG
@@ -1989,6 +1993,34 @@ def test_extracted_item_bases_have_display_names_not_metadata_ids() -> None:
     assert not any(str(b.get("name", "")).startswith("Metadata/") for b in gd.bases)
     for required_type in ("Bow", "Wand", "Amulet", "Ring", "Body Armour", "Sceptre"):
         assert len(gd.bases_by_type.get(required_type, [])) >= 3, f"Missing extracted bases for {required_type}"
+
+
+def test_duplicate_gem_names_resolve_to_canonical_player_gem() -> None:
+    """Duplicate gem display names (e.g. Spark vs UniqueEarthboundTriggeredSpark) must always resolve to the real player gem."""
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    for name, expected_id_substr in (
+        ("Spark", "SkillGemSpark"),
+        ("Ember Fusillade", "SkillGemEmberFusillade"),
+        ("Lightning Bolt", "SkillGemLightningBolt"),
+    ):
+        g = gd.gems_by_name.get(name)
+        if g is not None:
+            assert g.id.endswith(expected_id_substr), f"{name} resolved to wrong variant: {g.id}"
+            assert "trigger" not in {t.lower() for t in g.tags}, f"{name} resolved to triggered variant: {g.id}"
+
+
+def test_honest_meta_dps_multiplier_skips_double_throttle_when_pob2_computes_trigger_rate() -> None:
+    """PoB2 #2589+ natively computes Meta Energy trigger rates; scoring must not double-throttle when skill_trigger_rate > 0."""
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.scoring import honest_meta_dps_multiplier
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    coc = gd.find_gem("Cast on Critical")
+    stats_legacy = BuildStats.from_dict({"critChance": 10.0, "skillTriggerRate": 0.0})
+    stats_native = BuildStats.from_dict({"critChance": 10.0, "skillTriggerRate": 0.25})
+    assert honest_meta_dps_multiplier(coc, stats_legacy) < 0.35
+    assert honest_meta_dps_multiplier(coc, stats_native) == 1.0
+
 
 
 

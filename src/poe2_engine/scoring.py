@@ -121,7 +121,10 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
       crit / ailment readiness so low-crit or low-ailment builds cannot cheat CoC/CoEA Comet DPS.
     """
     mult = 1.0
-    if main_gem is not None:
+    # PoB2 #2589+ natively computes PoE2 Meta Energy / SkillTriggerRate throttling; skip legacy
+    # manual crit/ailment throttling when PoB2 already reported a real trigger rate.
+    native_trig_rate = float(getattr(stats, "skill_trigger_rate", 0.0) or 0.0)
+    if main_gem is not None and native_trig_rate <= 0.0:
         mlow = main_gem.name.lower()
         if mlow == "cast on critical":
             crit_c = max(0.0, float(getattr(stats, "crit_chance", 0.0) or 0.0))
