@@ -1571,6 +1571,11 @@ def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
         assert isinstance(nd["x"], (int, float)) and isinstance(nd["y"], (int, float))
         assert nd["sid"], f"Node {nid} missing stringId"
 
+    if not list(CACHE_DIR.glob("map_elites_*.json")):
+        import pytest
+
+        pytest.skip("No trained map_elites_*.json archives in data/cache/ (topology verified above)")
+
     res = export_static_site(
         out_dir=tmp_path,
         cache_dir=CACHE_DIR,
@@ -1976,5 +1981,14 @@ def test_secondary_group_support_compatibility_stripped_in_pob2() -> None:
         assert "Multishot II" not in by_lbl["Probe Unearth"] and "Prolonged Duration II" in by_lbl["Probe Unearth"]
     finally:
         w.close()
+
+
+def test_extracted_item_bases_have_display_names_not_metadata_ids() -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    assert len(gd.bases) > 500
+    assert not any(str(b.get("name", "")).startswith("Metadata/") for b in gd.bases)
+    for required_type in ("Bow", "Wand", "Amulet", "Ring", "Body Armour", "Sceptre"):
+        assert len(gd.bases_by_type.get(required_type, [])) >= 3, f"Missing extracted bases for {required_type}"
+
 
 

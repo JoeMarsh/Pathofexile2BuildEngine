@@ -305,9 +305,10 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	})
 	if not ok2 then return dkjson.encode({ ok = false, error = err2 }) end
 
-	-- Item Bases
+	-- Item Bases (compatible with both pre-#2652 name-keyed and post-#2652 Metadata-id-keyed data.itemBases)
 	local basesOut = {}
-	for bname, base in pairs(data.itemBases or {}) do
+	for bkey, base in pairs(data.itemBases or {}) do
+		local displayName = (type(base.name) == "string" and #base.name > 0) and base.name or bkey
 		local req = base.req or {}
 		local baseTags = {}
 		if type(base.tags) == "table" then
@@ -317,9 +318,11 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			table.sort(baseTags)
 		end
 		table.insert(basesOut, {
-			name = bname,
+			id = base.id or bkey,
+			name = displayName,
 			type = base.type or "",
 			subType = base.subType or "",
+			hidden = base.hidden == true,
 			reqLevel = req.level or 1,
 			reqStr = req.str or 0,
 			reqDex = req.dex or 0,
@@ -330,7 +333,10 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			armour = base.armour,
 		})
 	end
-	table.sort(basesOut, function(a, b) return a.name < b.name end)
+	table.sort(basesOut, function(a, b)
+		if a.name ~= b.name then return a.name < b.name end
+		return (a.id or "") < (b.id or "")
+	end)
 	local ok3, err3 = writeJsonFile(cacheDir .. "/bases.json", { bases = basesOut })
 	if not ok3 then return dkjson.encode({ ok = false, error = err3 }) end
 

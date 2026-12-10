@@ -750,9 +750,27 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     gems_by_name = {**support_gems_by_name, **active_gems_by_name}
 
     bases = bases_raw.get("bases", [])
+    bad_base_names = [b.get("name", "") for b in bases if str(b.get("name", "")).startswith("Metadata/")]
+    if bad_base_names:
+        if auto_extract:
+            extract_all_data(cache_dir)
+            bases_raw = json.loads(bases_path.read_text(encoding="utf-8"))
+            bases = bases_raw.get("bases", [])
+            bad_base_names = [b.get("name", "") for b in bases if str(b.get("name", "")).startswith("Metadata/")]
+        if bad_base_names:
+            raise ValueError(
+                f"Extracted bases.json contains {len(bad_base_names)} raw Metadata/ base IDs instead of display names "
+                f"(e.g. {bad_base_names[0]!r}). Re-run `poe2-engine extract` with updated lua/engine_bridge.lua."
+            )
     bases_by_type: dict[str, list[dict[str, Any]]] = {}
     for b in bases:
+        if b.get("hidden"):
+            continue
         bases_by_type.setdefault(b.get("type", ""), []).append(b)
+    for b in bases:
+        btype = b.get("type", "")
+        if btype and btype not in bases_by_type:
+            bases_by_type.setdefault(btype, []).append(b)
 
     uniques = uniques_raw.get("uniques", [])
     uniques_by_name = {u["name"]: u for u in uniques if u.get("name")}
