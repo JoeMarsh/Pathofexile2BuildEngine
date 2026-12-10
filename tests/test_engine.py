@@ -1682,3 +1682,21 @@ def test_poe2_trade_links_and_leveling_stage_gear() -> None:
 
 
 
+
+
+def test_snipers_mark_only_for_crit_dex_attacks() -> None:
+    from poe2_engine.optimizer import _pick_mark_name, snipers_mark_procs
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    rain = gd.gems_by_name["Rain of Arrows"]
+    for op in ("", "hit_crit", "elemental_hit"):
+        assert _pick_mark_name(rain, op) == "Sniper's Mark"
+    assert _pick_mark_name(rain, "ignite") == ""
+    assert _pick_mark_name(rain, "bleed") == "Bloodhound's Mark"
+    for op in ("", "hit_crit", "elemental_hit"):
+        assert _pick_mark_name(gd.gems_by_name["Rampage"], op) == ""
+    assert _pick_mark_name(gd.gems_by_name["Lightning Arrow"], "hit_crit") == "Voltaic Mark"
+
+    assert snipers_mark_procs(30.0, 2.0)
+    assert not snipers_mark_procs(5.0, 1.3)
+    assert not snipers_mark_procs(0.0, 5.0)

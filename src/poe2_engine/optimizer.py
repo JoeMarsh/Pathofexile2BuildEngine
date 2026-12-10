@@ -903,15 +903,7 @@ def _pick_utility_skill_groups(
     else:
         # Attack builds: strictly 1 Mark max (skip if combo partner already added any Mark!)
         has_any_mark = any(" mark" in nm or nm.endswith("mark") for nm in added_gem_names)
-        is_bleed_build = offense_profile.strip().lower() == "bleed" or mlow in ("rake", "blood hunt")
-        wants_snipers_mark = "dexterity" in tags and offense_profile.strip().lower() in ("", "hit_crit")
-        mark_name = (
-            "Bloodhound's Mark" if is_bleed_build
-            else "Voltaic Mark" if "lightning" in tags
-            else "Freezing Mark" if ("cold" in tags or mlow == "fragmentation rounds")
-            else "Sniper's Mark" if wants_snipers_mark
-            else ""
-        )
+        mark_name = _pick_mark_name(main_gem, offense_profile)
         if mark_name and not has_any_mark and mark_name.lower() not in added_gem_names:
             mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
             if mk_gems:
@@ -1346,6 +1338,30 @@ def _solve_exact_minion_count(
     return max(1, min(max_cap, 1 + int(u1 // cost_each)))
 
 
+SNIPERS_MARK_CRIT_OFFENSE = ("", "hit_crit", "elemental_hit")
+SNIPERS_MARK_MIN_UPTIME = 0.75
+
+
+def _pick_mark_name(main_gem: GemInfo, offense_profile: str) -> str:
+    """Mark for an attack skill; Sniper's Mark only for Dex skills with a crit-scaling offense profile, else ""."""
+    tags = set(main_gem.tags)
+    op = offense_profile.strip().lower()
+    if op == "bleed" or main_gem.name.lower() in ("rake", "blood hunt"):
+        return "Bloodhound's Mark"
+    if "lightning" in tags:
+        return "Voltaic Mark"
+    if "cold" in tags or main_gem.name.lower() == "fragmentation rounds":
+        return "Freezing Mark"
+    if "dexterity" in tags and op in SNIPERS_MARK_CRIT_OFFENSE:
+        return "Sniper's Mark"
+    return ""
+
+
+def snipers_mark_procs(crit_chance_pct: float, hits_per_sec: float) -> bool:
+    """True if crits consume Sniper's Mark (4s) often enough to count as a steady Frenzy Charge source."""
+    return _probabilistic_uptime(crit_chance_pct, hits_per_sec, 4.0) >= SNIPERS_MARK_MIN_UPTIME
+
+
 def _probabilistic_uptime(chance_pct: float, hits_per_sec: float, duration_s: float) -> float:
     """Exact steady-state proc uptime `1 - (1 - p)^(hits_per_sec * duration_s)`."""
     p = max(0.0, min(1.0, float(chance_pct) / 100.0))
@@ -1633,7 +1649,7 @@ def infer_earned_config(
     )
     can_proc_combat_frenzy = "combat frenzy" in equipped_names and (can_freeze or can_electrocute or can_pin)
     can_proc_snipers_mark = "sniper's mark" in equipped_names and bool(
-        eval_stats and _probabilistic_uptime(getattr(eval_stats, "crit_chance", 0.0), hit_speed, 4.0) >= 0.75
+        eval_stats and snipers_mark_procs(getattr(eval_stats, "crit_chance", 0.0), hit_speed)
     )
     gen_frenzy = can_proc_snipers_mark or can_proc_combat_frenzy
     gen_power = any(k in equipped_names for k in ("lingering illusion", "profane ritual", "siphoning strike"))
@@ -2035,8 +2051,8 @@ def _build_spec_dict(
                     existing_first_gems.add(glow)
             # 2. Mark Auto-Applier container (e.g. Deadeye Called Shots)
             elif "socketed mark skill" in dlow:
-                mk_name = "Voltaic Mark" if "lightning" in set(main_gem.tags) else ("Freezing Mark" if "cold" in set(main_gem.tags) else "Sniper's Mark")
-                mk_obj = game_data.gems_by_name.get(mk_name)
+                mk_name = _pick_mark_name(main_gem, gear.offense_profile)
+                mk_obj = game_data.gems_by_name.get(mk_name) if mk_name else None
                 if mk_obj:
                     # Remove standalone manual Mark group so there's no duplicate active Mark gem
                     skills = [s for s in skills if not (s.get("gems") and str(s["gems"][0].get("name", "")).lower() == mk_name.lower())]

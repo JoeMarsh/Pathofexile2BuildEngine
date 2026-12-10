@@ -18,6 +18,7 @@ from poe2_engine.optimizer import (
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
+    snipers_mark_procs,
 )
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
@@ -265,6 +266,7 @@ def run_engine_mechanical_audit(
             monk, ma, 95, wa, game_data.get_compatible_supports(wa, limit=5)[:5], sp_ma, gear_ma,
             hp_path + asc_ma, {}, 20, 20, cfg_ma, utility_groups=ut_ma, game_data=game_data, main_count=mc_ma,
         ))
+        cfg_ma = infer_earned_config(HONEST_BOSS_CONFIG, wa, sp_ma, ut_ma, main_count=mc_ma, eval_stats=ev_ma.stats)
         unarmed_ok = (gear_ma.weapon_type == "Unarmed") and not any(it["slot"].startswith("Weapon") for it in gear_ma.items)
         samples["Martial Artist::Whirling Assault"] = {
             "dps": ev_ma.stats.effective_dps,
@@ -275,8 +277,12 @@ def run_engine_mechanical_audit(
         }
         checks.append(AuditCheck(
             "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
-            "PASS" if (cfg_ma.get("useFrenzyCharges") and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")) else "PARTIAL",
-            f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))}",
+            "PASS" if (
+                bool(cfg_ma.get("useFrenzyCharges")) == snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
+                and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
+            ) else "PARTIAL",
+            f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))} | "
+            f"Sniper's Mark crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",
         ))
         checks.append(AuditCheck(
             "Ascendancy-Specific & Unarmed Hollow Palm (Ring 3, Chakra Runes, Hollow Palm + Form)",
@@ -385,7 +391,10 @@ def audit_reference_pob(
     }
     equipped_gems_low.add(skill_name.lower())
     has_resonance = bool(stats.get("resonanceKeystone", False))
-    gen_frenzy = any(k in equipped_gems_low for k in ("combat frenzy", "sniper's mark"))
+    gen_frenzy = "combat frenzy" in equipped_gems_low or (
+        "sniper's mark" in equipped_gems_low
+        and snipers_mark_procs(float(stats.get("critChance", 0.0) or 0.0), float(stats.get("speed", 0.0) or 0.0))
+    )
     gen_power = any(k in equipped_gems_low for k in ("lingering illusion", "profane ritual", "siphoning strike"))
     backed_earned: set[str] = set()
     if (
