@@ -65,7 +65,7 @@ _NON_MAIN_SKILL_NAMES = {
     "gladiator's prowess", "shroud", "weaver's trap", "duplicity", "refutation", "dead ringer",
     "keeper of the flame", "demon magus", "summon squire",
     "covenant of beidat", "covenant of ghorr", "covenant of k'tash",
-    "hammer of the gods",
+    "hammer of the gods", "lightning warp",
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
     "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
@@ -1176,7 +1176,10 @@ def _spirit_buff_compatible(
         return is_spell and has_ele and not is_minion and "chaos" not in tags
     if b == "siphon elements":
         return is_spell and has_ele and not is_minion
-    if b in ("elemental conflux", "trinity"):
+    if b == "trinity":
+        # Trinity requires multi-elemental Hit damage (tri-ele attacks / Painter's Servant / Elemental Twister) to build >100 Resonance!
+        return (is_ele_profile or is_ele_twister) and not is_minion and mlow not in ("falling thunder",)
+    if b == "elemental conflux":
         return has_ele and not is_minion
     if b == "savage fury":
         return bool(tags & {"shapeshift", "bear", "wolf", "wyvern"})
@@ -1308,10 +1311,13 @@ def _pick_spirit_gems(
         or "freeze" in desc_low
         or "electrocute" in desc_low
     )
-    if mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder", "oil barrage"):
+    if mlow in ("whirling assault", "tempest flurry", "oil barrage"):
         if can_proc_cf:
             _try_add("Combat Frenzy")
         _try_add("Lingering Illusion")
+    elif mlow in ("falling thunder", "flicker strike"):
+        if can_proc_cf:
+            _try_add("Combat Frenzy")
     elif "totem" in tags and "conditional" in tags:
         # Charge-gated meta totems (Spell Totem / Ancestral Warrior Totem) earn Power Charges via Lingering Illusion
         _try_add("Lingering Illusion")
@@ -1335,7 +1341,7 @@ def _pick_spirit_gems(
     # Tri-Elemental Twister & elemental_hit attacks (incl. Whirling Assault, Tempest Flurry & Ice Strike): prioritize Trinity + Charge Regulation!
     if (
         is_ele_twister
-        or (eff_off_low == "elemental_hit" and mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "galvanic shards", "shockburst shards"))
+        or (eff_off_low == "elemental_hit" and mlow in ("whirling assault", "tempest flurry", "ice strike", "oil barrage", "galvanic shards", "shockburst shards"))
         or mlow == "tempest flurry"
     ) and ps != "hardcore" and max_spirit >= 130:
         _try_add("Trinity")
@@ -1679,7 +1685,7 @@ def infer_earned_config(
         cfg["whirlwindStages"] = 3
         cfg["conditionHitMeleeRecently"] = True
     has_culmination = any("culmination" in n for n in (support_names | equipped_names))
-    if not one_button and (mname in ("whirling assault", "tempest flurry", "tempest bell", "falling thunder", "flicker strike") or has_culmination):
+    if not one_button and (mname in ("whirling assault", "tempest flurry", "tempest bell") or has_culmination):
         cfg["multiplierCombo"] = 6
     has_burgeon = any("burgeon" in n for n in (support_names | equipped_names))
     if "channelling" in tags and (
@@ -1723,7 +1729,13 @@ def infer_earned_config(
         )
     )
     if "trinity" in equipped_names and is_ele_build and not main_has_brutality:
-        cfg["configResonanceCount"] = 300
+        is_multi_ele = (
+            is_ele_twister
+            or (gear is not None and getattr(gear, "offense_profile", "").lower() == "elemental_hit")
+            or len(tags & {"fire", "cold", "lightning"}) >= 2
+            or (gear is not None and "painter's servant" in " ".join(str(it.get("raw", "")) for it in (gear.items or ())).lower())
+        )
+        cfg["configResonanceCount"] = 300 if is_multi_ele else 100
 
     if mname == "twister" and not one_button and "whirling slash" in equipped_names and not main_has_brutality:
         weapon_text = ""
@@ -1888,17 +1900,31 @@ def infer_earned_config(
         eval_stats and snipers_mark_procs(getattr(eval_stats, "crit_chance", 0.0), hit_speed)
     )
     gen_frenzy = can_proc_snipers_mark or can_proc_combat_frenzy
-    gen_power = any(k in equipped_names for k in ("lingering illusion", "profane ritual", "siphoning strike"))
+    # Profane Ritual requires corpses (unavailable in single-target Pinnacle boss arenas unless Sacrifice is equipped)
+    gen_power = (
+        "lingering illusion" in equipped_names
+        or "siphoning strike" in equipped_names
+        or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
+    )
+    # Per-swing / per-volley charge-draining attacks (Falling Thunder, Flicker Strike, Bonestorm, Spiral Volley)
+    # consume all charges on EVERY attack (1.5-2.5/s = 6-12 charges/s) — low-rate procs like Lingering Illusion
+    # (~0.3/s on dodge roll) or Sniper's Mark (~0.4/s cooldown) cannot sustain max-charge PoB2 DPS on bosses!
+    consumes_power_every_use = mname in ("falling thunder", "flicker strike", "bonestorm")
+    consumes_frenzy_every_use = mname in ("spiral volley",)
     if has_resonance:
-        if gen_frenzy:
+        if gen_frenzy and not consumes_power_every_use:
             cfg["usePowerCharges"] = True
         if gen_power:
             cfg["useEnduranceCharges"] = True
     else:
-        if gen_frenzy:
+        if gen_frenzy and not consumes_frenzy_every_use:
             cfg["useFrenzyCharges"] = True
-        if gen_power:
+        if gen_power and not consumes_power_every_use:
             cfg["usePowerCharges"] = True
+    if consumes_power_every_use:
+        cfg.pop("usePowerCharges", None)
+    if consumes_frenzy_every_use:
+        cfg.pop("useFrenzyCharges", None)
     if (
         any(k in equipped_names for k in ("berserk", "eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
         or (eval_stats and getattr(eval_stats, "can_gain_rage", False))

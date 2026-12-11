@@ -742,5 +742,11 @@ def audit_site_exports(
         if len(eq_curses) > 1 and "whispers of doom" not in ks_names:
             violations["duplicate_curses"].append(f"{bid}: {eq_curses}")
 
+        # 11. Per-swing / per-volley charge-draining skills must never assume 100% max-charge boss uptime
+        if mlow in ("falling thunder", "flicker strike", "bonestorm") and cfg.get("usePowerCharges") is True:
+            violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with usePowerCharges=True")
+        if mlow in ("spiral volley",) and cfg.get("useFrenzyCharges") is True:
+            violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with useFrenzyCharges=True")
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 
