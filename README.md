@@ -1,6 +1,6 @@
 # Path of Exile 2 Build Engine
 
-**Browse 1,400+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+**Browse 1,780+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 

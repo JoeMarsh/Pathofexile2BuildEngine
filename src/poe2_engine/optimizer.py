@@ -1167,7 +1167,8 @@ def _spirit_buff_compatible(
     if b == "herald of plague":
         return is_attack and not is_minion and ("chaos" in tags or "poison" in tags or "poison" in desc_low)
     if b == "plague bearer":
-        return not is_minion and ("chaos" in tags or "poison" in tags or "poison" in desc_low)
+        off_low = (offense_profile or (getattr(gear, "offense_profile", "") if gear is not None else "")).strip().lower()
+        return not is_minion and off_low != "chaos_dot" and (off_low == "poison" or "poison" in tags or "poison" in desc_low)
     if b == "raging spirits":
         return is_spell and "fire" in tags
     if b == "archmage":

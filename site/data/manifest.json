@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11T21:01:12Z",
+  "generatedAt": "2026-12-11T22:06:01Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,10 +8,10 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 3588,
-  "totalArchiveEntries": 2065,
-  "exportedBuildsCount": 1417,
-  "pobEnrichedCount": 1417,
+  "totalArchiveEpisodes": 5268,
+  "totalArchiveEntries": 2991,
+  "exportedBuildsCount": 1788,
+  "pobEnrichedCount": 1788,
   "tiers": [
     {
       "key": "league_start",
@@ -236,57 +236,57 @@
       "tier": "league_start",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 688,
-      "archetypes": 404,
-      "cells": 10
+      "episodes": 976,
+      "archetypes": 608,
+      "cells": 13
     },
     "map_elites_mid_game.json": {
       "tier": "mid_game",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 334,
-      "archetypes": 174,
-      "cells": 15
+      "episodes": 478,
+      "archetypes": 269,
+      "cells": 18
     },
     "map_elites_endgame.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 880,
-      "archetypes": 471,
+      "episodes": 1312,
+      "archetypes": 616,
       "cells": 21
     },
     "map_elites_endgame_one_button.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": true,
-      "episodes": 404,
-      "archetypes": 250,
-      "cells": 18
+      "episodes": 596,
+      "archetypes": 361,
+      "cells": 19
     },
     "map_elites_endgame_sc.json": {
       "tier": "endgame",
       "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 464,
-      "archetypes": 282,
-      "cells": 19
+      "episodes": 704,
+      "archetypes": 419,
+      "cells": 22
     },
     "map_elites_endgame_hc.json": {
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 464,
-      "archetypes": 276,
-      "cells": 20
+      "episodes": 704,
+      "archetypes": 414,
+      "cells": 21
     },
     "map_elites_ssf.json": {
       "tier": "ssf",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 354,
-      "archetypes": 208,
-      "cells": 11
+      "episodes": 498,
+      "archetypes": 304,
+      "cells": 15
     }
   }
 }
