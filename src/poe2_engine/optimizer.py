@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG, OUTPUT_DIR, BudgetTier
-from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, support_family_keys
+from poe2_engine.data_extractor import (
+    RENAMED_GEMS_1_0,
+    AscendancyInfo,
+    ClassInfo,
+    GameData,
+    GemInfo,
+    support_family_keys,
+)
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
@@ -33,10 +40,18 @@ DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
     "Ranger": ["Lightning Arrow", "Ice Shot", "Gas Arrow", "Spiral Volley", "Poisonburst Arrow"],
     "Huntress": ["Twister", "Lightning Spear", "Glacial Lance", "Rake"],
     "Mercenary": ["Shockburst Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Galvanic Rounds"],
-    "Duelist": ["Cyclone", "Worldcutter", "Blade Plunge", "Skewer", "Charged Slash", "Perforate", "Engage"],
-    "Warrior": ["Earthquake", "Rolling Slam", "Sunder", "Stampede", "Hammer of the Gods"],
+    "Duelist": [
+        "Shield Wall", "Lightning Spear", "Rake", "Glacial Lance", "Stormblast Bolts",
+        "Shockburst Shards", "Sunder", "Rolling Slam", "Earthquake", "Tamed Companion",
+        "Cyclone", "Worldcutter", "Charged Slash", "Perforate",
+    ],
+    "Warrior": ["Earthquake", "Rolling Slam", "Sunder", "Stampede", "Shield Wall"],
     "Monk": ["Whirling Assault", "Tempest Flurry", "Ice Strike", "Storm Wave", "Falling Thunder", "Flicker Strike"],
-    "Shadow": ["Viper Strike", "Cobra Lash", "Shadow Assault", "Blade of Night", "Viper's Bite", "Whirling Blades", "Ethereal Knives", "Blade Vortex"],
+    "Shadow": [
+        "Essence Drain", "Soul Extraction", "Ice Strike", "Tempest Flurry", "Flicker Strike",
+        "Skeletal Brute", "Cast on Critical", "Hexblast",
+        "Viper Strike", "Cobra Lash", "Ethereal Knives", "Blade Vortex",
+    ],
     "Sorceress": ["Spark", "Arc", "Fireball", "Comet", "Cast on Critical", "Cast on Elemental Ailment"],
     "Witch": ["Hexblast", "Detonate Dead", "Spark", "Skeletal Arsonist", "Skeletal Frost Mage", "Cast on Critical"],
     "Druid": ["Tornado", "Volcano", "Entangle", "Maul", "Shred"],
@@ -50,6 +65,7 @@ _NON_MAIN_SKILL_NAMES = {
     "gladiator's prowess", "shroud", "weaver's trap", "duplicity", "refutation", "dead ringer",
     "keeper of the flame", "demon magus", "summon squire",
     "covenant of beidat", "covenant of ghorr", "covenant of k'tash",
+    "hammer of the gods",
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
     "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
@@ -448,6 +464,65 @@ def strip_rakiata_conflicting_utilities(
         new_grp = dict(grp)
         new_grp["gems"] = kept_gems
         cleaned.append(new_grp)
+    return cleaned
+
+
+def strip_unique_conflicting_curses(
+    utility_groups: list[dict[str, Any]] | None,
+    gear: GearPlan | None,
+    all_nodes: list[int] | None = None,
+    game_data: GameData | None = None,
+) -> list[dict[str, Any]]:
+    """Strip utility Curses when an equipped unique item already inflicts a different Curse on Hit without +1 Curse limit."""
+    if not utility_groups or gear is None:
+        return list(utility_groups or [])
+    known_curses = (
+        "enfeeble",
+        "temporal chains",
+        "despair",
+        "vulnerability",
+        "elemental weakness",
+        "flammability",
+        "frostbite",
+        "conductivity",
+    )
+    item_curses: set[str] = set()
+    has_extra_curse_limit = False
+    for it in (getattr(gear, "items", None) or ()):
+        raw_low = str(it.get("raw", "")).lower()
+        if "additional curse" in raw_low:
+            has_extra_curse_limit = True
+        for cname in known_curses:
+            if (
+                f"with {cname}" in raw_low
+                or f"inflict {cname}" in raw_low
+                or f"grants skill: {cname}" in raw_low
+                or f") {cname}" in raw_low
+            ):
+                item_curses.add(cname)
+    if not item_curses:
+        return list(utility_groups)
+    if not has_extra_curse_limit and game_data is not None and all_nodes:
+        for nid in all_nodes:
+            nd = game_data.nodes.get(nid) or {}
+            nm_low = str(nd.get("name", "")).lower()
+            st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+            if nm_low == "whispers of doom" or "additional curse" in st_low:
+                has_extra_curse_limit = True
+                break
+    if has_extra_curse_limit:
+        return list(utility_groups)
+
+    cleaned: list[dict[str, Any]] = []
+    for grp in utility_groups:
+        gems = list(grp.get("gems") or ())
+        if not gems:
+            continue
+        g0_low = str(gems[0].get("name", "")).strip().lower()
+        g1_low = str(gems[1].get("name", "")).strip().lower() if len(gems) > 1 else ""
+        if g0_low in known_curses or (g0_low == "blasphemy" and g1_low in known_curses):
+            continue
+        cleaned.append(grp)
     return cleaned
 
 
@@ -2104,6 +2179,7 @@ def _build_spec_dict(
         if (has_rakiata or has_brutality)
         else utility_groups
     )
+    eff_utility_groups = strip_unique_conflicting_curses(eff_utility_groups, gear, nodes, game_data)
     used_active_names: set[str] = {main_gem.name.lower()}
     for grp in (eff_utility_groups or ()):
         if grp.get("gems"):
@@ -2569,9 +2645,28 @@ def optimize_support_gems(
         "uhtred's augury": 3,   # Requires exactly 2 other supports (locks 5-link greedy stack to 3 supports!)
     }
 
+    _validation_target_gem = (
+        game_data.gems_by_name["Comet"]
+        if (_is_meta_trigger(main_gem) and "Comet" in game_data.gems_by_name)
+        else ((_meta_totem_payload_gem(game_data, main_gem) or main_gem) if _is_meta_totem(main_gem) else main_gem)
+    )
+    _valid_main_support_names = {
+        s.name
+        for s in game_data.get_compatible_supports(
+            _validation_target_gem,
+            max_level=max_gem_level,
+            limit=999,
+            offense_profile=off_prof,
+            allow_lineage=allow_lin,
+        )
+    }
+
     def _seed_into(target_list: list[GemInfo], sname: str, *, allow_minion_buff: bool = True) -> None:
-        sg = game_data.support_gems_by_name.get(sname) or game_data.gems_by_name.get(sname)
+        resolved_sname = RENAMED_GEMS_1_0.get(sname, sname) if game_data.tree_version != "0_5" else sname
+        sg = game_data.support_gems_by_name.get(resolved_sname) or game_data.gems_by_name.get(resolved_sname)
         if sg is None or not sg.is_support or sg in target_list:
+            return
+        if sg.name not in _valid_main_support_names:
             return
         if sg.is_lineage and not allow_lin:
             return

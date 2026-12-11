@@ -111,6 +111,15 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
     if gem_cd > 0.0 and ("trap" in tags or spd > (1.5 / gem_cd)):
         return min(1.0, (1.0 / gem_cd) / spd)
 
+    # 4d. Channel-release stage skills (Flameblast 0.6s end anim after ChannelTime, Snipe timed bow release, Worldcutter):
+    #     engine_bridge.lua already divides TotalDPS by PoB2 ChannelTime; here account for the 0.60s release animation lock.
+    if mlow == "flameblast":
+        chan_s = 10.0 / spd
+        return min(1.0, chan_s / (chan_s + 0.60))
+    if mlow in ("snipe", "worldcutter") or ("channelling" in tags and "stages" in tags and "sustained" not in tags):
+        min_cycle_s = (3.0 / spd) + 0.60
+        return min(1.0, (1.0 / max(0.6, min_cycle_s)) / spd)
+
     # 5. Patch-agnostic Glory / Combo / 3-Charge 'conditional' finishers
     #    (Exempt persistent totems like Spell Totem / Ancestral Warrior Totem which fire continuously once summoned.)
     if "conditional" in tags and "totem" not in tags:

@@ -20,22 +20,26 @@ const ACTIVE_IN_RATE = 11.0;
 const ACTIVE_OUT_RATE = 7.2;
 
 const PBR_BASE_URL = "./assets/banners_pbr";
-const PBR_ASSET_VERSION = 4;
+const PBR_ASSET_VERSION = 5;
 
-// All 23 active PoE2 ascendancies pre-registered so hover never misses PBR/parallax due to cache/race
+// All 27 active PoE2 1.0 ascendancies pre-registered so hover never misses PBR/parallax due to cache/race
 const BUILTIN_PBR_SLUGS = [
   "abyssal_lich",
   "acolyte_of_chayula",
   "amazon",
+  "assassin",
   "blood_mage",
   "chronomancer",
   "deadeye",
   "disciple_of_varashta",
   "gemling_legionnaire",
   "infernalist",
+  "infiltrator",
   "invoker",
+  "knight",
   "lich",
   "martial_artist",
+  "master_at_arms",
   "oracle",
   "pathfinder",
   "ritualist",

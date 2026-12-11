@@ -54,6 +54,30 @@ local function safeMaxHit(v)
 	return 0
 end
 
+local function resolveChannelAdjustedDps(o)
+	local totalDps = safeNum(o.TotalDPS)
+	local totalDotDps = safeNum(o.TotalDotDPS)
+	local combinedDps = safeNum(o.CombinedDPS)
+	local fullDps = safeNum(o.FullDPS)
+	local chanTime = safeNum(o.ChannelTime)
+	local spd = safeNum(o.Speed)
+	-- PoB2 CalcOffence sets ChannelTime = stages / Speed on channel-release skills (e.g. Flameblast)
+	-- and hides TotalDPS in the UI (showAverage=true), while leaving internal TotalDPS = AverageHit * Speed.
+	if chanTime > 0 and spd > 0 and (chanTime * spd) > 1.25 then
+		local ratio = 1.0 / (chanTime * spd)
+		local oldHit = totalDps
+		totalDps = totalDps * ratio
+		local delta = oldHit - totalDps
+		if combinedDps >= oldHit then
+			combinedDps = math.max(totalDps + totalDotDps, combinedDps - delta)
+		end
+		if fullDps >= oldHit then
+			fullDps = math.max(totalDps + totalDotDps, fullDps - delta)
+		end
+	end
+	return totalDps, totalDotDps, combinedDps, fullDps
+end
+
 function ENGINE_INIT()
 	if _initialized then
 		return dkjson.encode({ ok = true, cached = true })
@@ -695,10 +719,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	ws3Used = ws3Used or 0
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
-	local totalDps = safeNum(out.TotalDPS)
-	local totalDotDps = safeNum(out.TotalDotDPS)
-	local combinedDps = safeNum(out.CombinedDPS)
-	local fullDps = safeNum(out.FullDPS)
+	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
 	local effectiveDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
 
 	local physMax = safeMaxHit(out.PhysicalMaximumHitTaken)
@@ -2041,9 +2062,8 @@ function ENGINE_SCORE_NODES(jsonParams)
 
 		local function extractMetrics(o)
 			if not o then return 1, 1, 1, 1, 0, 0 end
-			local tot = safeNum(o.TotalDPS) + safeNum(o.TotalDotDPS)
-			local comb = safeNum(o.CombinedDPS)
-			local full = safeNum(o.FullDPS)
+			local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
+			local tot = tD + tDot
 			local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
 			local dps = math.max(comb, tot, full, minComb)
 			local ehp = safeNum(o.TotalEHP)
@@ -2238,9 +2258,8 @@ function ENGINE_SCORE_MODS(jsonParams)
 
 		local function extractM(o)
 			if not o then return 1, 1, 1, 1, 0, 0 end
-			local tot = safeNum(o.TotalDPS) + safeNum(o.TotalDotDPS)
-			local comb = safeNum(o.CombinedDPS)
-			local full = safeNum(o.FullDPS)
+			local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
+			local tot = tD + tDot
 			local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
 			local dps = math.max(comb, tot, full, minComb)
 			local ehp = safeNum(o.TotalEHP)

@@ -1,6 +1,6 @@
 [project]
 name = "poe2-build-engine"
-version = "0.9.5"
+version = "1.0.0"
 description = "Path of Exile 2 Build Generator & Multi-Stage Optimizer powered by Headless Path of Building 2"
 readme = "README.md"
 license = { file = "LICENSE" }

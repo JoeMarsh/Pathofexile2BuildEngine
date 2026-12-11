@@ -7,7 +7,7 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=2";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=2";
-import { initBuildCardTilt } from "./card_tilt_pbr.js?v=5";
+import { initBuildCardTilt } from "./card_tilt_pbr.js?v=6";
 
 const state = {
   manifest: null,
@@ -22,7 +22,7 @@ const state = {
   oneButton: false,
   onlyEngineCombos: false,
   onlyNew10: false,
-  dedupe: "unique", // "unique" | "all"
+  dedupe: "all", // "all" | "unique"
   classFilter: "",
   ascFilter: "",
   search: "",
@@ -944,7 +944,7 @@ function renderFiltersAndProvenance() {
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "unique"
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "all"
   );
   document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
@@ -978,7 +978,7 @@ function renderFiltersAndProvenance() {
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
   if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "✦ New in 1.0" });
-  if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
+  if (state.dedupe === "unique") drawerActiveItems.push({ key: "dedupe", label: "Unique Skills Only" });
 
   const badge = document.getElementById("activeFiltersBadge");
   if (badge) {
@@ -2889,7 +2889,7 @@ function bindEvents() {
     state.oneButton = false;
     state.onlyEngineCombos = false;
     state.onlyNew10 = false;
-    state.dedupe = "unique";
+    state.dedupe = "all";
     const sInp = document.getElementById("searchInput");
     if (sInp) sInp.value = "";
     renderAll();
@@ -3018,7 +3018,7 @@ function bindEvents() {
         state.oneButton = false;
         state.onlyEngineCombos = false;
         state.onlyNew10 = false;
-        state.dedupe = "unique";
+        state.dedupe = "all";
         const sInp = document.getElementById("searchInput");
         if (sInp) sInp.value = "";
       } else if (k === "new10") {
@@ -3033,7 +3033,7 @@ function bindEvents() {
       } else if (k === "combos") {
         state.onlyEngineCombos = false;
       } else if (k === "dedupe") {
-        state.dedupe = "unique";
+        state.dedupe = "all";
       }
       renderAll();
       return;
@@ -3411,29 +3411,28 @@ function bindEvents() {
 }
 
 // ---------------------------------------------------------------------------
-// Pre-Patch 1.0.0 Notice Banner
+// Patch 1.0.0 Live Notice Banner
 // ---------------------------------------------------------------------------
 
 function initPatchBanner() {
   const banner = document.getElementById("patchNoticeBanner");
   const btn = document.getElementById("btnDismissPatchBanner");
   if (!banner) return;
-  const tv = String((state.manifest && state.manifest.treeVersion) || "");
+  const storageKey = "poe2_patch_notice_1_0_live_dismissed";
   let dismissed = false;
   try {
-    dismissed = localStorage.getItem("poe2_patch_notice_1_0_dismissed") === "1";
+    dismissed = localStorage.getItem(storageKey) === "1";
   } catch {
     dismissed = false;
   }
-  // Auto-hide once 1.0+ builds are published or if user dismissed it
-  if (dismissed || /^[1-9][._]/.test(tv)) {
+  if (dismissed) {
     banner.hidden = true;
     return;
   }
   btn?.addEventListener("click", () => {
     banner.hidden = true;
     try {
-      localStorage.setItem("poe2_patch_notice_1_0_dismissed", "1");
+      localStorage.setItem(storageKey, "1");
     } catch {
       // ignore storage errors
     }

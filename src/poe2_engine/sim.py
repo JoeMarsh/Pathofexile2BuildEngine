@@ -94,7 +94,7 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         enemy_level=79,
     ),
     "pinnacle_boss": BossProfile(
-        name="Pinnacle Boss (Arbiter)",
+        name="Pinnacle Boss",
         hp=5_040_000.0,
         hit_interval=2.13,
         base_phys_hit=2_600.0,

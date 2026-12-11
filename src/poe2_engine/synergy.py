@@ -514,6 +514,20 @@ class ProducerConsumerGraph:
                     earned_config={"multiplierWitheredStackCount": 8},
                 )
 
+        # 1.0 Chaos Decay Payoff -> Inflictor: Soulrend / Soul Extraction <- Essence Drain (PoB2 #2727 Decay uptime!)
+        if main_gem.name.lower() in ("soulrend", "soul extraction"):
+            ed = self.game_data.gems_by_name.get("Essence Drain")
+            if ed:
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=ed.name,
+                    mechanic="decay",
+                    role="setup",
+                    include_partner_in_full_dps=True,
+                    rotation_dps_mult=0.88,
+                    earned_config={"multiplierWitheredStackCount": 8},
+                )
+
         # Producer -> Detonator: Gas Arrow / Gas Grenade -> Flame Wall / Explosive Shot
         if "poison_gas" in sm.produces and main_gem.name.lower() in ("gas arrow", "gas grenade"):
             det = self.game_data.gems_by_name.get("Flame Wall") or self.game_data.gems_by_name.get("Explosive Shot")

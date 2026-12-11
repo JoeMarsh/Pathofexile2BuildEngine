@@ -440,7 +440,7 @@ def write_manifest() -> None:
         and (OUT_DIR / f"{p.name[:-len('_pbr.webp')]}_fg.webp").exists()
     )
     manifest = {
-        "version": 4,
+        "version": 5,
         "model": MODEL_ID,
         "width": TARGET_W,
         "height": TARGET_H,

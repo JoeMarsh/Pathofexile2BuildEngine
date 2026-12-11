@@ -873,8 +873,13 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                 out[g.name] = g
         return out
 
+    tree_ver_str = str(tree_raw.get("treeVersion", "0_5"))
     active_gems = [_to_gem(g) for g in gems_raw["active"]]
-    support_gems = [_to_gem(g) for g in gems_raw["support"]]
+    support_gems = [
+        sg
+        for sg in (_to_gem(g) for g in gems_raw["support"])
+        if not (tree_ver_str != "0_5" and sg.name.lower() in _UNOBTAINABLE_1_0_SUPPORTS)
+    ]
     spirit_gems = [g for g in active_gems if g.spirit_cost > 0]
     active_gems_by_name = _index_gems_by_name(active_gems)
     support_gems_by_name = _index_gems_by_name(support_gems)

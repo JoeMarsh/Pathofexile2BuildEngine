@@ -43,6 +43,11 @@ CATEGORY_TO_SLOT: dict[str, str] = {
     "mace": "Weapon 1",
     "spear": "Weapon 1",
     "talisman": "Weapon 1",
+    "sword": "Weapon 1",
+    "dagger": "Weapon 1",
+    "axe": "Weapon 1",
+    "flail": "Weapon 1",
+    "traptool": "Weapon 1",
 }
 
 
@@ -67,16 +72,22 @@ def _active_unique_text(raw: str) -> str:
     if not lines:
         return ""
     variant_count = 0
+    version_count = 0
     current_idx = 0
     has_alt_variant = False
+    has_variant_group = False
     selected_variants: set[str] = set()
     for ln in lines:
         if ln.startswith("Variant:"):
             variant_count += 1
             if "current" in ln.lower():
                 current_idx = variant_count
+        elif ln.startswith("Version:"):
+            version_count += 1
         elif ln.startswith("Has Alt Variant"):
             has_alt_variant = True
+        elif ln.startswith("Selected Variant Group:") or "{group:" in ln:
+            has_variant_group = True
         elif ln.startswith(("Selected Variant:", "Selected Alt Variant")):
             m_sel = re.search(r":\s*(\d+)", ln)
             if m_sel:
@@ -85,21 +96,31 @@ def _active_unique_text(raw: str) -> str:
         active_set = set(selected_variants)
         if not active_set and variant_count > 0:
             active_set = {str(current_idx)} if current_idx > 0 else {"1", str(min(2, variant_count))}
+    elif has_variant_group:
+        active_set = set()
     else:
         sel = current_idx if current_idx > 0 else (int(next(iter(selected_variants))) if len(selected_variants) == 1 else variant_count)
         active_set = {str(sel)} if sel > 0 else set()
     kept: list[str] = []
     for ln in lines:
-        if ln.startswith(("Variant:", "Version:", "League:", "Source:", "Has Alt", "Selected ", "Allow Duplicate", "Implicits:", "Rarity:")):
+        if ln.startswith(("Variant:", "Version:", "Base Variant:", "League:", "Source:", "Has Alt", "Selected ", "Allow Duplicate", "Implicits:", "Rarity:")):
             continue
-        m_var = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
-        if m_var:
-            v_parts = {p.strip() for p in m_var.group(1).split(",")}
-            if active_set and not (v_parts & active_set):
-                continue
-            kept.append(m_var.group(2).strip())
-        else:
-            kept.append(ln)
+        rem = ln
+        skip_line = False
+        while rem.startswith("{"):
+            m_tag = re.match(r"^\{(version|variant|group|base):([^}]+)\}(.*)$", rem)
+            if not m_tag:
+                break
+            t_kind, t_val, rem = m_tag.group(1), m_tag.group(2), m_tag.group(3).strip()
+            t_parts = {p.strip() for p in t_val.split(",")}
+            if t_kind == "version" and version_count > 0 and str(version_count) not in t_parts:
+                skip_line = True
+                break
+            if t_kind == "variant" and active_set and not (t_parts & active_set):
+                skip_line = True
+                break
+        if not skip_line and rem:
+            kept.append(rem)
     return "\n".join(kept[:18]).lower()
 
 
@@ -222,6 +243,8 @@ def format_unique_for_pob(
         elif ln.startswith("Version:"):
             version_count += 1
         elif ln.startswith("Has Alt Variant:"):
+            has_alt_variant = True
+        elif ln.startswith("Selected Variant Group:") or "{group:" in ln:
             has_alt_variant = True
 
     out: list[str] = []

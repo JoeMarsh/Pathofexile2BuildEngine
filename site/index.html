@@ -8,14 +8,14 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://poeengine.com/" />
   <meta property="og:title" content="PoE Engine — Path of Exile 2 Meta Showcase &amp; Build Explorer" />
-  <meta property="og:description" content="Explore Headless PoB2-verified Path of Exile 2 builds with interactive 0_5 passive trees, Act 1→Endgame leveling guides, and 1-click PoE2 Trade search links." />
+  <meta property="og:description" content="Explore Headless PoB2-verified Path of Exile 2 1.0 builds with interactive passive trees, Act 1→Endgame leveling guides, and 1-click PoE2 Trade search links." />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M16 4L28 16L16 28L4 16Z' fill='%23e5b962'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%230b0d12'/%3E%3C/svg%3E" />
   <meta name="description" content="Explore top Path of Exile 2 builds generated and verified by Headless Path of Building 2 across League Start, Mid-Game, Endgame, and SSF tiers." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=18" />
+  <link rel="stylesheet" href="./styles.css?v=19" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -62,7 +62,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">PoE2 Build Engine</div>
-          <div class="brand-sub" id="corpusSummary">Loading PoB2 0_5 archive...</div>
+          <div class="brand-sub" id="corpusSummary">Loading PoB2 1.0 archive...</div>
         </div>
       </div>
 
@@ -90,13 +90,12 @@
     </div>
   </header>
 
-  <!-- PoE2 1.0.0 Patch Notice Banner -->
+  <!-- PoE2 1.0.0 Live Notice Banner -->
   <div class="patch-banner" id="patchNoticeBanner" role="region" aria-label="PoE2 1.0.0 update notice">
     <div class="patch-banner-inner">
       <div class="patch-banner-copy">
-        <span class="patch-pill">PoE2 1.0.0</span>
-        <span>Currently showing verified <strong>0.5</strong> builds. <strong>1.0.0</strong> builds will be published as soon as Path of Building 2 updates for the new patch.</span>
-        <a class="patch-banner-link" href="https://seasondex.com/poe2" target="_blank" rel="noopener noreferrer">1.0.0 Countdown on SeasonDex ↗</a>
+        <span class="patch-pill">PoE2 1.0.0 Live</span>
+        <span><strong>Conquerors of Wraeclast (1.0)</strong> builds are live across all 27 ascendancies (including Duelist &amp; Shadow). Brand-new 1.0 Sword/Dagger/Trap skills and unparsed Duelist/Shadow nodes calculate conservatively until upstream PoB2 updates.</span>
       </div>
       <button type="button" class="patch-banner-close" id="btnDismissPatchBanner" aria-label="Dismiss 1.0.0 notice">✕</button>
     </div>
@@ -157,7 +156,7 @@
             <span>⚡ Engine Combos</span>
             <span class="combo-filter-count" id="engineCombosCount" hidden>0</span>
           </button>
-          <button type="button" class="pill-toggle pill-toggle-new10" id="btnNew10Toggle" aria-pressed="false" title="Filter to builds featuring new PoE2 1.0.0 Classes (Duelist &amp; Shadow), Skills, Supports, or Weapons/Items" hidden>
+          <button type="button" class="pill-toggle pill-toggle-new10" id="btnNew10Toggle" aria-pressed="false" title="Filter to builds featuring new PoE2 1.0.0 Classes (Duelist &amp; Shadow) or Main Skills" hidden>
             <span class="toggle-indicator"></span>
             <span>✦ New in 1.0</span>
             <span class="new10-filter-count" id="new10Count" hidden>0</span>
@@ -194,8 +193,8 @@
           <div class="control-group">
             <span class="ctrl-label">Skill Deduplication</span>
             <div class="seg-tabs seg-mini" id="dedupeSwitcher">
-              <button type="button" class="seg-btn active" data-dedupe="unique">Unique Skills</button>
-              <button type="button" class="seg-btn" data-dedupe="all">All Ascendancies</button>
+              <button type="button" class="seg-btn active" data-dedupe="all">All Ascendancies</button>
+              <button type="button" class="seg-btn" data-dedupe="unique">Unique Skills</button>
             </div>
           </div>
 
@@ -323,7 +322,7 @@
   <footer class="site-footer">
     <div class="footer-inner">
       <div>
-        <strong>Path of Exile 2 Build Engine</strong> · Evaluated honestly via Headless Path of Building 2 (<span id="footerTreeVer">0_5</span>) · Built by <a href="https://digitalmarsh.com" target="_blank" rel="noopener noreferrer">DigitalMarsh</a>
+        <strong>Path of Exile 2 Build Engine</strong> · Evaluated honestly via Headless Path of Building 2 (<span id="footerTreeVer">1_0</span>) · Built by <a href="https://digitalmarsh.com" target="_blank" rel="noopener noreferrer">DigitalMarsh</a>
       </div>
       <div class="footer-links">
         <a href="https://buy.stripe.com/9B68wRa4Z4ZC3iR53SdfG01" target="_blank" rel="noopener noreferrer" class="footer-support-link">Support the site</a>
@@ -506,7 +505,7 @@
         <div class="pob-import-box">
           <div class="sub-hdr" style="margin-bottom:6px">
             <span>Import Your Own Build from Path of Building 2</span>
-            <span class="hint-muted">100% client-side · Renders on 0_5 tree · Generates PoE2 Trade links · Compare vs Meta</span>
+            <span class="hint-muted">100% client-side · Renders on 1.0 tree · Generates PoE2 Trade links · Compare vs Meta</span>
           </div>
           <div class="pob-import-row">
             <textarea id="pobImportInput" class="pob-import-textarea" rows="2" placeholder="Paste your Path of Building 2 share code (e.g. eNq...) or raw PoB2 XML here..."></textarea>
@@ -572,7 +571,7 @@
         </div>
         <div class="method-item">
           <h4>4. Lv 82 Pinnacle Boss &amp; Juiced T15 Stress Test</h4>
-          <p>Sheet DPS alone doesn't win. Survivors are run tick-by-tick through a multi-phase Lv 82 Pinnacle Arbiter fight and Juiced T15 Waystone maps to measure real mana uptime, one-shot protection, boss kill time, and clear speed.</p>
+          <p>Sheet DPS alone doesn't win. Survivors are run tick-by-tick through a multi-phase Lv 82 Pinnacle Boss fight and Juiced T15 Waystone maps to measure real mana uptime, one-shot protection, boss kill time, and clear speed.</p>
         </div>
         <div class="method-item method-item-note">
           <h4>5. Known Limitations &amp; PoB2 Scope</h4>
@@ -588,6 +587,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=19"></script>
+  <script type="module" src="./app.js?v=20"></script>
 </body>
 </html>

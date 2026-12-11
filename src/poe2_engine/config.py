@@ -249,7 +249,7 @@ class LevelingCheckpoint:
 LEVELING_CHECKPOINTS: list[LevelingCheckpoint] = [
     LevelingCheckpoint(14, "Act 1 Boss", 10, 5, 2, 17, 0, "campaign_early", 14),
     LevelingCheckpoint(28, "Act 2 Boss", 22, 8, 3, 33, 2, "campaign_early", 28),
-    LevelingCheckpoint(45, "Act 4 / Interludes", 41, 11, 3, 56, 4, "campaign_mid", 45),
+    LevelingCheckpoint(45, "Act 4–6 Campaign", 41, 11, 3, 56, 4, "campaign_mid", 45),
     LevelingCheckpoint(65, "Early Maps (T1)", 58, 15, 4, 88, 6, "starter", 65),
     LevelingCheckpoint(80, "Mid Maps (T10)", 72, 18, 4, 103, 6, "starter", 74),
     LevelingCheckpoint(92, "Endgame Pinnacle", 90, 20, 5, 115, 8, "mid", 82),

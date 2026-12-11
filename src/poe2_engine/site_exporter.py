@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import math
 import os
@@ -30,7 +31,7 @@ from poe2_engine.optimizer import (
     infer_earned_config,
     strip_rakiata_conflicting_utilities,
 )
-from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.pob_runtime import PoBWorker, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph, is_one_button_skill
@@ -39,6 +40,7 @@ from poe2_engine.trainer import (
     MAPElitesArchive,
     _alloc_notable_names,
     _apply_saved_uniques,
+    _get_worker_game_data,
     _infer_weapon_type_for_unique,
     _resolve_tier_with_level,
     archive_path_for_budget,
@@ -76,6 +78,26 @@ TIER_META: dict[str, dict[str, Any]] = {
     "endgame": {"label": "Endgame", "short": "150 Div • Pinnacle", "order": 3, "mode": "trade"},
     "ssf": {"label": "SSF", "short": "Self-Found • 0 Uniques", "order": 4, "mode": "ssf"},
 }
+
+
+def _write_text_resilient(path: Path, content: str, retries: int = 5) -> None:
+    """Write text resiliently on Windows / Google Drive mounts (unlinks on Errno 22 truncate locks)."""
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        try:
+            if attempt > 0 and path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            path.write_text(content, encoding="utf-8")
+            return
+        except OSError as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(0.08 * (attempt + 1))
+    if last_err is not None:
+        raise last_err
 
 
 def _safe_read_json(path: Path, retries: int = 3) -> dict[str, Any]:
@@ -295,8 +317,8 @@ def _compute_new_in_1_0(gd: GameData) -> dict[str, list[str]]:
     new_gems = sorted(
         {
             g.name
-            for g in (*gd.active_gems, *gd.support_gems)
-            if g.name not in gems_05 and (g.tier > 0 or g.is_spirit or g.is_lineage)
+            for g in gd.active_gems
+            if not g.is_support and not g.is_spirit and g.tier > 0 and g.name not in gems_05
         }
     )
     new_bases: set[str] = set()
@@ -1053,6 +1075,181 @@ def _assign_niche_badges(entries: list[tuple[str, ArchiveEntry, float]]) -> dict
     return badges
 
 
+def _enrich_single_build_entry(
+    worker: PoBWorker,
+    gd: GameData,
+    econ: EconomySnapshot,
+    sig: str,
+    e: ArchiveEntry,
+    stier: str,
+    s1b: bool,
+) -> dict[str, Any] | None:
+    """Run 2-pass live PoB2 enrichment for a single exported site build entry."""
+    spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
+        gd, econ, e, stier, s1b, eval_stats=None, include_exports=False
+    )
+    cls = gd.find_class(e.class_id)
+    asc = gd.find_ascendancy(cls, e.ascendancy_name)
+    gem = gd.find_gem(e.main_skill)
+    sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
+    sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
+    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
+    tier_cfg = _resolve_tier_with_level(
+        BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
+    )
+    init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
+    ma_gem_idx = resolve_main_gem_index(spec, gd)
+    mc = (
+        int(spec["skills"][0]["gems"][ma_gem_idx].get("count", 1))
+        if spec.get("skills") and spec["skills"][0].get("gems")
+        else 1
+    )
+
+    ev1 = worker.evaluate_spec(spec)
+    if gear.equipped_uniques and ev1.ok:
+        u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
+        spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier_cfg.target_min_ele_res)
+        gear.items = list(spec.get("items") or gear.items)
+
+    if ev1.ok and ev1.stats.spirit > 0:
+        live_spirit = int(round(ev1.stats.spirit))
+        if live_spirit != init_spirit:
+            spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
+                gd, econ, e, stier, s1b, eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit
+            )
+            old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
+            new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
+            if new_lbls != old_lbls:
+                spec["skills"] = spec_sp["skills"]
+                ev_sp = worker.evaluate_spec(spec)
+                if ev_sp.ok:
+                    ev1 = ev_sp
+
+    if ev1.ok:
+        if "totem" in gem.tags:
+            tot_lim = resolve_totem_limit(
+                gd, gem, ev1.stats, all_nodes_p1, sp_gems, spec.get("skills", [])[1:]
+            )
+            if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
+                mc = tot_lim
+                set_main_skill_count(spec, mc, game_data=gd)
+                ev_tot = worker.evaluate_spec(spec)
+                if ev_tot.ok:
+                    ev1 = ev_tot
+        if "minion" in gem.tags and gem.spirit_cost > 0:
+            mc = _solve_exact_minion_count(worker, spec)
+            set_main_skill_count(spec, mc, game_data=gd)
+            ev_min = worker.evaluate_spec(spec)
+            if ev_min.ok:
+                ev1 = ev_min
+        elif "minion" in gem.tags and gem.spirit_cost == 0:
+            _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
+            if ev_army is not None and ev_army.ok:
+                ev1 = ev_army
+
+    if ev1.ok:
+        ws_map_p1 = spec.get("weaponSets") or None
+        rep_attr, rep_ev = repair_attribute_choices(
+            worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
+            current_choices=spec.get("attributeChoices"), eval_result=ev1,
+            weapon_sets=ws_map_p1, active_weapon_set=1,
+            stat_axis=str(getattr(e, "stat_axis", "") or ""),
+        )
+        if rep_ev.ok:
+            spec["attributeChoices"] = rep_attr
+            ev1 = rep_ev
+        spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
+
+    spec["config"] = infer_earned_config(
+        HONEST_BOSS_CONFIG,
+        gem,
+        sp_gems,
+        spec.get("skills", [])[1:],
+        eval_stats=ev1.stats if ev1.ok else None,
+        main_count=mc,
+        one_button=s1b,
+        combo_pair=combo_pair,
+        supports=sup_gems,
+        gear=gear,
+    )
+    sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+    spec["includeExports"] = True
+    ev = worker.evaluate_spec(spec)
+    if not (ev.ok and ev.pob_xml):
+        return None
+    st = ev.stats
+    pob_code = encode_pob_code(ev.pob_xml)
+    build_json_obj = json.loads(ev.poe2_build_json) if ev.poe2_build_json else None
+    gear_from_build = None
+    if build_json_obj and build_json_obj.get("inventory_slots"):
+        spec_items = spec.get("items") or gear.items
+        gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in spec_items]
+    return {
+        "sig": sig,
+        "pob_verified": True,
+        "stats": {
+            "effective_dps": round(st.effective_dps, 1),
+            "total_ehp": round(st.total_ehp, 1),
+            "phys_max_hit": round(st.phys_max_hit, 0),
+            "ele_max_hit": round(st.min_ele_max_hit, 0),
+            "chaos_max_hit": round(st.chaos_max_hit, 0),
+            "life": round(st.life, 0),
+            "es": round(st.energy_shield, 0),
+            "mana": round(st.mana, 0),
+            "spirit": round(st.spirit, 0),
+            "spirit_unreserved": round(st.spirit_unreserved, 0),
+            "evade_pct": round(st.evade_chance, 1),
+            "block_pct": round(st.block_chance, 1),
+            "deflect_pct": round(st.deflect_chance, 1),
+            "deflect_eff": round(st.deflect_effect, 1),
+            "fire_res": round(st.fire_res, 0),
+            "cold_res": round(st.cold_res, 0),
+            "lightning_res": round(st.lightning_res, 0),
+            "chaos_res": round(st.chaos_res, 0),
+            "crit_chance": round(st.crit_chance, 1),
+            "crit_mult": round(st.crit_multiplier, 2),
+            "speed": round(st.speed, 2),
+            "move_speed_pct": round((st.move_speed_mod - 1.0) * 100.0, 0),
+            "life_regen": round(st.life_regen, 0),
+            "mana_regen": round(st.mana_regen, 0),
+            "es_regen": round(st.es_regen, 0),
+            "life_leech": round(st.life_leech_rate, 0),
+            "mana_leech": round(st.mana_leech_rate, 0),
+            "es_recharge": round(st.es_recharge_rate, 0),
+        },
+        "pob_code": pob_code,
+        "poe2_build_json": build_json_obj,
+        "gear_slots": gear_from_build,
+        "anoint_notable": gear.anoint_notable,
+        "main_count": int(
+            spec["skills"][0]["gems"][resolve_main_gem_index(spec, gd)].get("count", 1)
+        ) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
+        "main_active_idx": resolve_main_gem_index(spec, gd) if spec.get("skills") else 0,
+        "group_counts": {
+            str(grp.get("label", "")): int(grp["gems"][0].get("count", 1))
+            for grp in spec.get("skills", [])[1:]
+            if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
+        },
+    }
+
+
+def _enrich_site_build_worker_task(
+    task: tuple[str, str, dict[str, Any], str, bool, str, dict[str, Any]],
+) -> tuple[str, dict[str, Any] | None]:
+    """Subprocess worker entrypoint for parallel static-site PoB2 enrichment."""
+    bid, sig, entry_dict, stier, s1b, cache_dir_str, econ_dict = task
+    try:
+        gd = _get_worker_game_data(cache_dir_str)
+        econ = EconomySnapshot.from_dict(econ_dict)
+        e = ArchiveEntry.from_dict(entry_dict)
+        worker = _get_process_worker()
+        res = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b)
+        return bid, res
+    except Exception:
+        return bid, None
+
+
 def export_static_site(
     out_dir: Path = PROJECT_ROOT / "site",
     cache_dir: Path = CACHE_DIR,
@@ -1060,6 +1257,7 @@ def export_static_site(
     enrich_pob: bool = True,
     max_new_evals: int = 400,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    workers: int = 0,
 ) -> dict[str, Any]:
     """Export all trained MAP-Elites archives & PoE2 0_5 tree topology to `site/data/`."""
     t0 = time.perf_counter()
@@ -1248,7 +1446,7 @@ def export_static_site(
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         sig = (
-            f"v8|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v9|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -1272,173 +1470,45 @@ def export_static_site(
     new_evals_done = 0
     if enrich_pob and pending_evals:
         to_eval = pending_evals[:max_new_evals]
-        orig_cwd = os.getcwd()
-        worker = PoBWorker()
-        try:
-            for idx, (bid, sig, e, stier, sps, s1b) in enumerate(to_eval, start=1):
-                if progress_cb:
-                    progress_cb(idx, len(to_eval), f"{e.ascendancy_name} {e.main_skill} ({stier})")
-                try:
-                    # 2-Pass Live Evaluation for 1:1 Index-vs-XML Parity:
-                    # Pass 1 evaluates the build to collect real live `eval_stats` (hit/crit/shock/spirit/totems/army)
-                    spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
-                        gd, econ, e, stier, s1b, eval_stats=None, include_exports=False
-                    )
-                    cls = gd.find_class(e.class_id)
-                    asc = gd.find_ascendancy(cls, e.ascendancy_name)
-                    gem = gd.find_gem(e.main_skill)
-                    sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
-                    sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
-                    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
-                    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
-                    tier_cfg = _resolve_tier_with_level(
-                        BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
-                    )
-                    init_spirit = 150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190
-                    ma_gem_idx = resolve_main_gem_index(spec, gd)
-                    mc = (
-                        int(spec["skills"][0]["gems"][ma_gem_idx].get("count", 1))
-                        if spec.get("skills") and spec["skills"][0].get("gems")
-                        else 1
-                    )
-
-                    ev1 = worker.evaluate_spec(spec)
-                    if gear.equipped_uniques and ev1.ok:
-                        u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
-                        spec, ev1 = rebalance_spec_for_uniques(worker, spec, ev1, u_slots, tier_cfg.target_min_ele_res)
-                        gear.items = list(spec.get("items") or gear.items)
-
-                    # Refresh utility skill groups using real live Spirit from Pass 1 (`ev1.stats.spirit`)!
-                    if ev1.ok and ev1.stats.spirit > 0:
-                        live_spirit = int(round(ev1.stats.spirit))
-                        if live_spirit != init_spirit:
-                            spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
-                                gd, econ, e, stier, s1b, eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit
-                            )
-                            old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
-                            new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
-                            if new_lbls != old_lbls:
-                                spec["skills"] = spec_sp["skills"]
-                                ev_sp = worker.evaluate_spec(spec)
-                                if ev_sp.ok:
-                                    ev1 = ev_sp
-
-                    # Parity for Totem Limit (`tot_lim`), Spirit Minion count, and 0-Spirit Companion Minion Army count!
-                    if ev1.ok:
-                        if "totem" in gem.tags:
-                            tot_lim = resolve_totem_limit(
-                                gd, gem, ev1.stats, all_nodes_p1, sp_gems, spec.get("skills", [])[1:]
-                            )
-                            if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
-                                mc = tot_lim
-                                set_main_skill_count(spec, mc, game_data=gd)
-                                ev_tot = worker.evaluate_spec(spec)
-                                if ev_tot.ok:
-                                    ev1 = ev_tot
-                        if "minion" in gem.tags and gem.spirit_cost > 0:
-                            mc = _solve_exact_minion_count(worker, spec)
-                            set_main_skill_count(spec, mc, game_data=gd)
-                            ev_min = worker.evaluate_spec(spec)
-                            if ev_min.ok:
-                                ev1 = ev_min
-                        elif "minion" in gem.tags and gem.spirit_cost == 0:
-                            _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
-                            if ev_army is not None and ev_army.ok:
-                                ev1 = ev_army
-
-                    if ev1.ok:
-                        ws_map_p1 = spec.get("weaponSets") or None
-                        rep_attr, rep_ev = repair_attribute_choices(
-                            worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
-                            current_choices=spec.get("attributeChoices"), eval_result=ev1,
-                            weapon_sets=ws_map_p1, active_weapon_set=1,
-                            stat_axis=str(getattr(e, "stat_axis", "") or ""),
-                        )
-                        if rep_ev.ok:
-                            spec["attributeChoices"] = rep_attr
-                            ev1 = rep_ev
-                        spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
-
-                    # Pass 2 regenerates final PoB2 XML with REAL live `eval_stats` and re-evaluates so Index == XML 1:1!
-                    spec["config"] = infer_earned_config(
-                        HONEST_BOSS_CONFIG,
-                        gem,
-                        sp_gems,
-                        spec.get("skills", [])[1:],
-                        eval_stats=ev1.stats if ev1.ok else None,
-                        main_count=mc,
-                        one_button=s1b,
-                        combo_pair=combo_pair,
-                        supports=sup_gems,
-                        gear=gear,
-                    )
-                    sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
-                    spec["includeExports"] = True
-                    ev = worker.evaluate_spec(spec)
-                    if ev.ok and ev.pob_xml:
-                        st = ev.stats
-                        pob_code = encode_pob_code(ev.pob_xml)
-                        build_json_obj = json.loads(ev.poe2_build_json) if ev.poe2_build_json else None
-                        gear_from_build = None
-                        if build_json_obj and build_json_obj.get("inventory_slots"):
-                            # Keep clean item summaries alongside exact PoB2-evaluated stats
-                            spec_items = spec.get("items") or gear.items
-                            gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in spec_items]
-                        eval_cache[bid] = {
-                            "sig": sig,
-                            "pob_verified": True,
-                            "stats": {
-                                "effective_dps": round(st.effective_dps, 1),
-                                "total_ehp": round(st.total_ehp, 1),
-                                "phys_max_hit": round(st.phys_max_hit, 0),
-                                "ele_max_hit": round(st.min_ele_max_hit, 0),
-                                "chaos_max_hit": round(st.chaos_max_hit, 0),
-                                "life": round(st.life, 0),
-                                "es": round(st.energy_shield, 0),
-                                "mana": round(st.mana, 0),
-                                "spirit": round(st.spirit, 0),
-                                "spirit_unreserved": round(st.spirit_unreserved, 0),
-                                "evade_pct": round(st.evade_chance, 1),
-                                "block_pct": round(st.block_chance, 1),
-                                "deflect_pct": round(st.deflect_chance, 1),
-                                "deflect_eff": round(st.deflect_effect, 1),
-                                "fire_res": round(st.fire_res, 0),
-                                "cold_res": round(st.cold_res, 0),
-                                "lightning_res": round(st.lightning_res, 0),
-                                "chaos_res": round(st.chaos_res, 0),
-                                "crit_chance": round(st.crit_chance, 1),
-                                "crit_mult": round(st.crit_multiplier, 2),
-                                "speed": round(st.speed, 2),
-                                "move_speed_pct": round((st.move_speed_mod - 1.0) * 100.0, 0),
-                                "life_regen": round(st.life_regen, 0),
-                                "mana_regen": round(st.mana_regen, 0),
-                                "es_regen": round(st.es_regen, 0),
-                                "life_leech": round(st.life_leech_rate, 0),
-                                "mana_leech": round(st.mana_leech_rate, 0),
-                                "es_recharge": round(st.es_recharge_rate, 0),
-                            },
-                            "pob_code": pob_code,
-                            "poe2_build_json": build_json_obj,
-                            "gear_slots": gear_from_build,
-                            "anoint_notable": gear.anoint_notable,
-                            "main_count": int(
-                                spec["skills"][0]["gems"][resolve_main_gem_index(spec, gd)].get("count", 1)
-                            ) if spec.get("skills") and spec["skills"][0].get("gems") else 1,
-                            "main_active_idx": resolve_main_gem_index(spec, gd) if spec.get("skills") else 0,
-                            "group_counts": {
-                                str(grp.get("label", "")): int(grp["gems"][0].get("count", 1))
-                                for grp in spec.get("skills", [])[1:]
-                                if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
-                            },
-                        }
+        eff_workers = workers if workers > 0 else min(24, max(1, (os.cpu_count() or 8) - 4))
+        if len(to_eval) <= 2 or eff_workers <= 1:
+            orig_cwd = os.getcwd()
+            worker = PoBWorker()
+            try:
+                for idx, (bid, sig, e, stier, _sps, s1b) in enumerate(to_eval, start=1):
+                    if progress_cb:
+                        progress_cb(idx, len(to_eval), f"{e.ascendancy_name} {e.main_skill} ({stier})")
+                    try:
+                        res_obj = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b)
+                        if res_obj is not None:
+                            eval_cache[bid] = res_obj
+                            new_evals_done += 1
+                    except Exception:
+                        pass
+                    if new_evals_done > 0 and new_evals_done % 25 == 0:
+                        eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
+            finally:
+                worker.close()
+                os.chdir(orig_cwd)
+        else:
+            econ_dict = econ.to_dict()
+            cache_dir_str = str(cache_dir)
+            pool_workers = min(eff_workers, len(to_eval))
+            tasks = [
+                (bid, sig, e.to_dict(), stier, s1b, cache_dir_str, econ_dict)
+                for (bid, sig, e, stier, _sps, s1b) in to_eval
+            ]
+            with concurrent.futures.ProcessPoolExecutor(max_workers=pool_workers) as pool:
+                futs = {pool.submit(_enrich_site_build_worker_task, t): t[0] for t in tasks}
+                for done_idx, fut in enumerate(concurrent.futures.as_completed(futs), start=1):
+                    bid_out, res_obj = fut.result()
+                    if progress_cb:
+                        progress_cb(done_idx, len(to_eval), bid_out)
+                    if res_obj is not None:
+                        eval_cache[bid_out] = res_obj
                         new_evals_done += 1
-                except Exception:
-                    pass
-                if new_evals_done > 0 and new_evals_done % 25 == 0:
-                    eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
-        finally:
-            worker.close()
-            os.chdir(orig_cwd)
+                        if new_evals_done % 50 == 0:
+                            eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
         eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
 
     # 5. Build serialized build records + per-build lazy export files + collect referenced catalog
@@ -1618,14 +1688,6 @@ def export_static_site(
         is_new10_cls = (cls.name in new10_cls_set) or (e.ascendancy_name in new10_asc_set)
         is_new10_sk = e.main_skill in new10_gem_set
         build_new10_gems: list[str] = []
-        seen_n10_g: set[str] = set()
-        for sg in skill_groups:
-            for gm_row in sg.get("gems") or ():
-                gnm = str(gm_row.get("n") or "")
-                if gnm and gnm in new10_gem_set and gnm not in seen_n10_g:
-                    seen_n10_g.add(gnm)
-                    if gnm != e.main_skill:
-                        build_new10_gems.append(gnm)
         build_new10_items: list[str] = []
         seen_n10_i: set[str] = set()
         for gs_it in resolved_gear_slots:
@@ -1642,9 +1704,9 @@ def export_static_site(
 
         build_record["isNew10Class"] = is_new10_cls
         build_record["isNew10Skill"] = is_new10_sk
-        build_record["new10Gems"] = build_new10_gems[:8]
+        build_record["new10Gems"] = build_new10_gems
         build_record["new10Items"] = build_new10_items[:6]
-        build_record["hasNew10"] = bool(is_new10_cls or is_new10_sk or build_new10_gems or build_new10_items)
+        build_record["hasNew10"] = bool(is_new10_cls or is_new10_sk)
         if discovered_combo_obj is not None:
             build_record["discovered_combo"] = discovered_combo_obj
         builds_out[bid] = build_record
@@ -1660,7 +1722,7 @@ def export_static_site(
             export_payload["discovered_combo"] = discovered_combo_obj
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
-        (exports_dir / exp_name).write_text(json.dumps(export_payload, separators=(",", ":")), encoding="utf-8")
+        _write_text_resilient(exports_dir / exp_name, json.dumps(export_payload, separators=(",", ":")))
 
     # Remove stale export files from deleted/replaced builds
     for old_f in exports_dir.glob("*.json"):
@@ -1724,14 +1786,14 @@ def export_static_site(
         "uniques": uniques_catalog,
         "combos": combos_catalog,
     }
-    (data_dir / "catalog.json").write_text(json.dumps(catalog_out, separators=(",", ":")), encoding="utf-8")
+    _write_text_resilient(data_dir / "catalog.json", json.dumps(catalog_out, separators=(",", ":")))
 
     # 7. Write builds_index.json
     builds_index = {
         "builds": builds_out,
         "views": views_out,
     }
-    (data_dir / "builds_index.json").write_text(json.dumps(builds_index, separators=(",", ":")), encoding="utf-8")
+    _write_text_resilient(data_dir / "builds_index.json", json.dumps(builds_index, separators=(",", ":")))
 
     # 8. Write manifest.json
     total_episodes = sum(v["episodes"] for v in archive_stats.values())
@@ -1767,7 +1829,7 @@ def export_static_site(
         "newIn10": new_in_1_0,
         "archives": archive_stats,
     }
-    (data_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _write_text_resilient(data_dir / "manifest.json", json.dumps(manifest, indent=2))
 
     elapsed = round(time.perf_counter() - t0, 2)
     return {
