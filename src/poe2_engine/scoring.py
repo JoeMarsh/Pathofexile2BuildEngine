@@ -100,6 +100,17 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
         min_cycle_s = (base_ct / cast_spd_mult) + 1.5
         return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
 
+    # 4b. Plasma Blast: mandatory ~2.0s unscalable full-charge window + shot/reload cycle in PoE2
+    #     (PoB2 1.0 currently divides AverageDamage by raw Crossbow attack rate without the charge period.)
+    if mlow == "plasma blast" or "lengthy charging period to fire" in desc_low:
+        min_cycle_s = 2.0 + (1.0 / spd)
+        return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
+
+    # 4c. Cooldown-gated Trap / Hazard skills whose secondary detonation sub-skill omits the parent throw cooldown in PoB2
+    gem_cd = float(getattr(main_gem, "cooldown", 0.0) or (6.0 if "trap" in tags else 0.0))
+    if gem_cd > 0.0 and ("trap" in tags or spd > (1.5 / gem_cd)):
+        return min(1.0, (1.0 / gem_cd) / spd)
+
     # 5. Patch-agnostic Glory / Combo / 3-Charge 'conditional' finishers
     #    (Exempt persistent totems like Spell Totem / Ancestral Warrior Totem which fire continuously once summoned.)
     if "conditional" in tags and "totem" not in tags:
@@ -138,7 +149,7 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
             mult *= min(1.0, max(0.25, ail_c / 40.0))
 
     buffs_low = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or [])}
-    if "mirage archer" in buffs_low:
+    if "mirage archer" in buffs_low or "projected mirage" in buffs_low:
         mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
     if "mirage deadeye" in buffs_low:
         mult *= 1.25  # PoE2 0.5 Lv20 Mirage Deadeye: 5s dur / 10s CD * 50% dmg = 1.25x theoretical cap
@@ -200,6 +211,14 @@ def score_evaluation(
     if s.spirit_unreserved < 0:
         violations.append(f"Spirit over-reserved ({s.spirit_unreserved:.0f})")
         penalty += abs(s.spirit_unreserved) * 1.5
+
+    # Standing out-of-combat sustain: never promote builds that passively bleed out in town/between packs (e.g. Eternal Rage + Berserk degen)
+    if s.life > 1.0 and s.life_regen < -1.0:
+        violations.append(f"Net standing Life degen ({s.life_regen:.0f}/s)")
+        penalty += min(95.0, 25.0 + abs(s.life_regen) * 0.5)
+    if s.energy_shield > 10.0 and s.es_regen < -1.0:
+        violations.append(f"Net standing ES degen ({s.es_regen:.0f}/s)")
+        penalty += min(95.0, 25.0 + abs(s.es_regen) * 0.5)
 
     attr_short_total = 0.0
     attr_slope_pen = 0.0

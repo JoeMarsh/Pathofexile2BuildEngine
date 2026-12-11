@@ -18,7 +18,7 @@ from poe2_engine.config import (
     POB_SRC,
     PROJECT_ROOT,
 )
-from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
+from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, RENAMED_GEMS_1_0, load_game_data
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
@@ -271,6 +271,54 @@ def _attach_trade_links(
     return out
 
 
+def _compute_new_in_1_0(gd: GameData) -> dict[str, list[str]]:
+    """Compute exact 1.0 new classes, ascendancies, gems, bases, and uniques against baseline_0_5.json."""
+    empty = {"classes": [], "ascendancies": [], "gems": [], "bases": [], "uniques": []}
+    if str(gd.tree_version) == "0_5":
+        return empty
+    b_path = Path(__file__).resolve().parent / "baseline_0_5.json"
+    if not b_path.exists():
+        return empty
+    try:
+        b05 = json.loads(b_path.read_text(encoding="utf-8"))
+    except Exception:
+        return empty
+
+    cls_05 = set(b05.get("classes") or [])
+    asc_05 = set(b05.get("ascendancies") or [])
+    gems_05 = set(b05.get("gems") or []) | set(RENAMED_GEMS_1_0.values())
+    bases_05 = set(b05.get("bases") or [])
+    uniques_05 = set(b05.get("uniques") or [])
+
+    new_classes = sorted({c.name for c in gd.classes.values() if c.name not in cls_05})
+    new_ascs = sorted({a.name for c in gd.classes.values() for a in c.ascendancies if a.name not in asc_05})
+    new_gems = sorted(
+        {
+            g.name
+            for g in (*gd.active_gems, *gd.support_gems)
+            if g.name not in gems_05 and (g.tier > 0 or g.is_spirit or g.is_lineage)
+        }
+    )
+    new_bases: set[str] = set()
+    for btype, blist in gd.bases_by_type.items():
+        if btype in ("Claw", "Flail", "One Hand Axe", "Two Hand Axe", "TrapTool", "Fishing Rod"):
+            continue
+        for b in blist:
+            nm = str(b.get("name", "")).strip()
+            if not nm:
+                continue
+            if btype in ("One Hand Sword", "Two Hand Sword", "Dagger") or nm not in bases_05:
+                new_bases.add(nm)
+    new_uniques = sorted({str(u.get("name", "")).strip() for u in gd.uniques if str(u.get("name", "")).strip() and str(u.get("name", "")).strip() not in uniques_05})
+    return {
+        "classes": new_classes,
+        "ascendancies": new_ascs,
+        "gems": new_gems,
+        "bases": sorted(new_bases),
+        "uniques": new_uniques,
+    }
+
+
 def build_tree_topology(
     cache_dir: Path = CACHE_DIR,
     raw_tree_path: Path | None = None,
@@ -373,6 +421,8 @@ def build_tree_topology(
         }
         if asc_name:
             entry["a"] = asc_name
+            if cnode.get("isMultipleChoiceOption") or cnode.get("isFreeAllocate") or cnode.get("isAscendancyStart"):
+                entry["free"] = 1
             asc_pts.setdefault(asc_name, []).append((x, y, int(nid_str)))
         else:
             main_xs.append(x)
@@ -1024,10 +1074,16 @@ def export_static_site(
     exports_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
-    # 1. Tree topology
+    # 1. Tree topology + 1.0 new-content manifest
     topo = build_tree_topology(cache_dir=cache_dir)
     tree_filename = f"tree_{gd.tree_version}.json"
     (data_dir / tree_filename).write_text(json.dumps(topo, separators=(",", ":")), encoding="utf-8")
+    new_in_1_0 = _compute_new_in_1_0(gd)
+    new10_cls_set = set(new_in_1_0["classes"])
+    new10_asc_set = set(new_in_1_0["ascendancies"])
+    new10_gem_set = set(new_in_1_0["gems"])
+    new10_base_set = set(new_in_1_0["bases"])
+    new10_uniq_set = set(new_in_1_0["uniques"])
 
     # 2. Load all raw archives on disk resiliently (clean progression ladder + SSF)
     raw_archives: dict[tuple[str, str, bool], MAPElitesArchive] = {}
@@ -1559,6 +1615,36 @@ def export_static_site(
             "ws1Nodes": list(e.weapon_set1_nodes),
             "ws2Nodes": list(e.weapon_set2_nodes),
         }
+        is_new10_cls = (cls.name in new10_cls_set) or (e.ascendancy_name in new10_asc_set)
+        is_new10_sk = e.main_skill in new10_gem_set
+        build_new10_gems: list[str] = []
+        seen_n10_g: set[str] = set()
+        for sg in skill_groups:
+            for gm_row in sg.get("gems") or ():
+                gnm = str(gm_row.get("n") or "")
+                if gnm and gnm in new10_gem_set and gnm not in seen_n10_g:
+                    seen_n10_g.add(gnm)
+                    if gnm != e.main_skill:
+                        build_new10_gems.append(gnm)
+        build_new10_items: list[str] = []
+        seen_n10_i: set[str] = set()
+        for gs_it in resolved_gear_slots:
+            if str(gs_it.get("slot") or "") in ("Weapon 1 Swap", "Weapon 2 Swap"):
+                continue
+            inm = str(gs_it.get("name") or "")
+            ibs = str(gs_it.get("base") or "")
+            if inm in new10_uniq_set and inm not in seen_n10_i:
+                seen_n10_i.add(inm)
+                build_new10_items.append(inm)
+            elif ibs in new10_base_set and ibs not in seen_n10_i:
+                seen_n10_i.add(ibs)
+                build_new10_items.append(ibs)
+
+        build_record["isNew10Class"] = is_new10_cls
+        build_record["isNew10Skill"] = is_new10_sk
+        build_record["new10Gems"] = build_new10_gems[:8]
+        build_record["new10Items"] = build_new10_items[:6]
+        build_record["hasNew10"] = bool(is_new10_cls or is_new10_sk or build_new10_gems or build_new10_items)
         if discovered_combo_obj is not None:
             build_record["discovered_combo"] = discovered_combo_obj
         builds_out[bid] = build_record
@@ -1678,6 +1764,7 @@ def export_static_site(
         ],
         "playstyles": PLAYSTYLE_INFO,
         "classColors": CLASS_COLORS,
+        "newIn10": new_in_1_0,
         "archives": archive_stats,
     }
     (data_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

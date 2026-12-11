@@ -291,12 +291,15 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			end
 			local isLineage = (ge.isLineage == true) or (gem.tags and gem.tags.lineage == true) or false
 			local spCost = 0
+			local gemCooldown = 0
 			if ge.levels then
 				for lv = 1, 20 do
 					local lrow = ge.levels[lv]
-					if lrow and lrow.spiritReservationFlat and lrow.spiritReservationFlat > 0 then
+					if lrow and lrow.spiritReservationFlat and lrow.spiritReservationFlat > 0 and spCost == 0 then
 						spCost = lrow.spiritReservationFlat
-						break
+					end
+					if lrow and lrow.cooldown and tonumber(lrow.cooldown) and tonumber(lrow.cooldown) > 0 and gemCooldown == 0 then
+						gemCooldown = tonumber(lrow.cooldown) or 0
 					end
 				end
 			end
@@ -350,6 +353,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				isSupport = ge.support == true,
 				isSpirit = (gem.tags and (gem.tags.buff or gem.tags.persistent or gem.tags.meta)) == true,
 				spiritCost = spCost,
+				cooldown = gemCooldown,
 				gemFamily = gemFamily,
 				isLineage = isLineage,
 			}

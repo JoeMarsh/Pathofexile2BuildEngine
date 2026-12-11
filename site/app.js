@@ -21,6 +21,7 @@ const state = {
   playstyle: "balanced",
   oneButton: false,
   onlyEngineCombos: false,
+  onlyNew10: false,
   dedupe: "unique", // "unique" | "all"
   classFilter: "",
   ascFilter: "",
@@ -87,6 +88,31 @@ function classColor(clsName) {
   return (state.manifest && state.manifest.classColors && state.manifest.classColors[clsName]) || "#e5b962";
 }
 
+let _new10Cache = null;
+function getNew10Sets() {
+  const n = state.manifest && state.manifest.newIn10;
+  if (!n) return { cls: new Set(), asc: new Set(), gems: new Set(), bases: new Set(), uniques: new Set() };
+  if (!_new10Cache || _new10Cache.src !== n) {
+    _new10Cache = {
+      src: n,
+      cls: new Set(n.classes || []),
+      asc: new Set(n.ascendancies || []),
+      gems: new Set(n.gems || []),
+      bases: new Set(n.bases || []),
+      uniques: new Set(n.uniques || []),
+    };
+  }
+  return _new10Cache;
+}
+function isNew10Class(name) { return getNew10Sets().cls.has(name); }
+function isNew10Asc(name) { return getNew10Sets().asc.has(name); }
+function isNew10Gem(name) { return getNew10Sets().gems.has(name); }
+function isNew10Item(it) {
+  if (!it) return false;
+  const s = getNew10Sets();
+  return s.uniques.has(it.name) || s.bases.has(it.base);
+}
+
 function slugifyAsset(name) {
   return String(name || "")
     .toLowerCase()
@@ -105,15 +131,19 @@ const ASCENDANCY_BANNER_FOCUS = {
   "Abyssal Lich": "50% 10%",
   "Acolyte of Chayula": "50% 48%",
   "Amazon": "50% 34%",
+  "Assassin": "50% 20%",
   "Blood Mage": "50% 14%",
   "Chronomancer": "50% 2%",
   "Deadeye": "50% 4%",
   "Disciple of Varashta": "50% 88%",
   "Gemling Legionnaire": "50% 0%",
   "Infernalist": "50% 10%",
+  "Infiltrator": "50% 20%",
   "Invoker": "50% 0%",
+  "Knight": "50% 20%",
   "Lich": "50% 14%",
   "Martial Artist": "50% 4%",
+  "Master at Arms": "50% 20%",
   "Pathfinder": "50% 24%",
   "Ritualist": "50% 6%",
   "Shaman": "50% 6%",
@@ -407,7 +437,7 @@ function gearCardHtml(it, checkKey = "", isChecked = false) {
         ${tradeBtn}
       </div>
     </div>
-    <div class="gs-name">${esc(it.name)}</div>
+    <div class="gs-name">${esc(it.name)}${isNew10Item(it) ? ` <span class="badge-new10" title="New Item / Weapon Base in PoE2 1.0.0">NEW 1.0</span>` : ""}</div>
     <div class="gs-base">${esc(it.base)}</div>
     <ul class="gs-mods">${(it.mods || []).slice(0, 8).map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
     ${it.tradeSummary ? `<div class="gs-trade-foot" title="${esc(it.tradeSummary)}">Filter: ${esc(it.tradeSummary)}</div>` : ""}
@@ -706,7 +736,7 @@ function getViewRows(ignoreClassAndSearch = false) {
   if (!view) return [];
 
   const hasSubFilter = !ignoreClassAndSearch && Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos
+    state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10
   );
 
   let filtered;
@@ -715,6 +745,7 @@ function getViewRows(ignoreClassAndSearch = false) {
     // THEN apply Unique Skills deduplication within the selected class/ascendancy/search!
     filtered = getAllPoolRows(view);
     if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
+    if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
     if (state.search.trim()) {
@@ -821,6 +852,13 @@ function renderTopBarAndControls() {
   const ecBtn = document.getElementById("btnEngineCombosToggle");
   if (ecBtn) ecBtn.setAttribute("aria-pressed", String(state.onlyEngineCombos));
 
+  const n10Btn = document.getElementById("btnNew10Toggle");
+  if (n10Btn) {
+    const has10Manifest = Boolean(state.manifest && state.manifest.treeVersion !== "0_5");
+    n10Btn.hidden = !has10Manifest;
+    n10Btn.setAttribute("aria-pressed", String(state.onlyNew10));
+  }
+
   document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
   });
@@ -872,8 +910,9 @@ function renderFiltersAndProvenance() {
     ...classes.map((cname) => {
       const cnt = classCounts.get(cname) || 0;
       const col = classColor(cname);
+      const n10 = isNew10Class(cname) ? `<span class="gem-10-tag" title="New Class in PoE2 1.0.0">1.0</span>` : "";
       return `<button type="button" class="class-pill ${state.classFilter === cname ? "active" : ""}" style="--cls-color:${col}" data-cls="${esc(cname)}">
-        <span class="class-dot"></span><span>${esc(cname)}</span><span class="class-cnt">${cnt}</span>
+        <span class="class-dot"></span><span>${esc(cname)}</span>${n10}<span class="class-cnt">${cnt}</span>
       </button>`;
     }),
   ].join("");
@@ -882,7 +921,7 @@ function renderFiltersAndProvenance() {
   const ascSel = document.getElementById("ascFilterSelect");
   const curAsc = state.ascFilter;
   ascSel.innerHTML = `<option value="">All Ascendancies</option>` +
-    Array.from(ascSet).sort().map((a) => `<option value="${esc(a)}" ${a === curAsc ? "selected" : ""}>${esc(a)}</option>`).join("");
+    Array.from(ascSet).sort().map((a) => `<option value="${esc(a)}" ${a === curAsc ? "selected" : ""}>${esc(a)}${isNew10Asc(a) ? " (New 1.0)" : ""}</option>`).join("");
 
   // Provenance bar
   const view = getCurrentViewMeta();
@@ -905,9 +944,9 @@ function renderFiltersAndProvenance() {
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.dedupe !== "unique"
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "unique"
   );
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos);
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
 
@@ -922,12 +961,23 @@ function renderFiltersAndProvenance() {
     ecCountEl.hidden = comboCnt <= 0;
   }
 
+  const n10CountEl = document.getElementById("new10Count");
+  if (n10CountEl) {
+    let n10Scope = poolRows.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
+    if (state.classFilter) n10Scope = n10Scope.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) n10Scope = n10Scope.filter((r) => r.ascendancy === state.ascFilter);
+    const n10Cnt = state.dedupe === "unique" ? dedupeBySkill(n10Scope).length : n10Scope.length;
+    n10CountEl.textContent = String(n10Cnt);
+    n10CountEl.hidden = n10Cnt <= 0;
+  }
+
   // Count active drawer filters for the "More Filters" badge
   const drawerActiveItems = [];
   if (state.classFilter) drawerActiveItems.push({ key: "class", label: `Class: ${state.classFilter}` });
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
+  if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "✦ New in 1.0" });
   if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
 
   const badge = document.getElementById("activeFiltersBadge");
@@ -1326,14 +1376,15 @@ function gemChipHtml(g, isMain = false) {
   const gm = state.catalog.gems[g.n] || {};
   const col = gm.color || "white";
   const countPrefix = g.c && g.c > 1 ? `${g.c}× ` : "";
-  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n)}</span>`;
+  const n10Tag = isNew10Gem(g.n) ? `<em class="gem-10-tag" title="New Gem in PoE2 1.0.0">1.0</em>` : "";
+  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n)}${n10Tag}</span>`;
 }
 
 function renderBuildsList(rows) {
   const tMeta = state.manifest.tiers.find((t) => t.key === state.tier);
   const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
   document.getElementById("buildsSectionTitle").textContent =
-    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}${state.onlyEngineCombos ? " · ⚡ Engine Combos" : ""}`;
+    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}${state.onlyEngineCombos ? " · ⚡ Engine Combos" : ""}${state.onlyNew10 ? " · ✦ New in 1.0" : ""}`;
   document.getElementById("buildsCountPill").textContent = `${rows.length}`;
 
   const grid = document.getElementById("buildsGrid");
@@ -1369,7 +1420,14 @@ function renderBuildsList(rows) {
         const comboBadgeRow = b.discovered_combo
           ? `<div class="bc-combo-row">${engineComboBadgeHtml(b.discovered_combo, false)}</div>`
           : "";
+        const isN10Cls = Boolean(b.isNew10Class || isNew10Class(b.className) || isNew10Asc(b.ascendancy));
+        const isN10Sk = Boolean(b.isNew10Skill || isNew10Gem(b.mainSkill));
         const tags = [];
+        if (b.new10Items && b.new10Items.length) {
+          tags.push(`<span class="micro-tag new10" title="New 1.0 Weapon / Item Bases: ${esc(b.new10Items.join(", "))}">1.0 Gear: ${esc(b.new10Items[0])}</span>`);
+        } else if (!isN10Sk && b.new10Gems && b.new10Gems.length) {
+          tags.push(`<span class="micro-tag new10" title="New 1.0 Gems: ${esc(b.new10Gems.join(", "))}">1.0 Gem: ${esc(b.new10Gems[0])}</span>`);
+        }
         if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
         if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
         if (b.keystones && b.keystones.length) tags.push(`<span class="micro-tag ks">${esc(b.keystones[0])}</span>`);
@@ -1401,8 +1459,9 @@ function renderBuildsList(rows) {
               <div class="bc-title-row">
                 <span class="bc-title-el" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
                 <h3 class="bc-skill" title="${esc(b.mainSkill)}">${esc(b.mainSkill)}</h3>
+                ${isN10Sk ? `<span class="badge-new10" title="New Skill in PoE2 1.0.0">1.0 SKILL</span>` : ""}
               </div>
-              <div class="bc-asc">${esc(b.ascendancy)} <span class="bc-asc-sep">·</span> <span class="bc-class-sub">${esc(b.className)} Lv ${b.charLevel}</span></div>
+              <div class="bc-asc">${esc(b.ascendancy)} ${isN10Cls ? `<span class="badge-new10 badge-new10-cls" title="New Class &amp; Ascendancy in PoE2 1.0.0">1.0 CLASS</span>` : ""} <span class="bc-asc-sep">·</span> <span class="bc-class-sub">${esc(b.className)} Lv ${b.charLevel}</span></div>
             </div>
           </div>
 
@@ -1475,7 +1534,7 @@ function renderBuildsList(rows) {
             <div class="tbl-asc-cell">
               <img class="tbl-portrait" src="${esc(portraitSrc)}" alt="${esc(b.ascendancy)}" width="30" height="30" loading="lazy" style="border-color:${col}" />
               <div>
-                <span style="color:${col};font-weight:700">${esc(b.ascendancy)}</span><br>
+                <span style="color:${col};font-weight:700">${esc(b.ascendancy)}</span> ${(b.isNew10Class || isNew10Class(b.className) || isNew10Asc(b.ascendancy)) ? `<span class="badge-new10 badge-new10-cls">1.0</span>` : ""}<br>
                 <small style="color:var(--muted)">${esc(b.className)} · Lv ${b.charLevel}</small>
               </div>
             </div>
@@ -1484,6 +1543,7 @@ function renderBuildsList(rows) {
             <div class="tbl-skill-cell">
               <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
               <strong>${esc(b.mainSkill)}</strong>
+              ${(b.isNew10Skill || isNew10Gem(b.mainSkill)) ? `<span class="badge-new10">1.0 SKILL</span>` : ""}
               ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
             </div>
@@ -1811,7 +1871,7 @@ async function openInspector(buildId, opts = {}) {
 
   // Passive Tree HUD & Canvas
   document.getElementById("treeStatsHud").textContent =
-    `${(b.mainNodes || []).length} Main · ${(b.ascNodes || []).length} Asc` +
+    `${(b.mainNodes || []).length} Main · ${ascPointCount(b)} Asc` +
     (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
 
   openModal("inspectorModal");
@@ -1838,6 +1898,20 @@ async function openInspector(buildId, opts = {}) {
   } catch (err) {
     document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--ember)">Failed to load export details: ${esc(err.message)}</div>`;
   }
+}
+
+function ascPointCount(btnBuild) {
+  const nodes = (btnBuild && btnBuild.ascNodes) || [];
+  const topoNodes = state.topo && state.topo.nodes;
+  let pts = 0;
+  for (const nid of nodes) {
+    const nd = topoNodes && topoNodes[String(nid)];
+    if (nd && (nd.free || nd.t === "a")) continue;
+    pts += 1;
+  }
+  const lvl = Number((btnBuild && btnBuild.level) || 95);
+  const cap = lvl >= 90 ? 8 : lvl >= 75 ? 6 : 4;
+  return Math.min(cap, pts);
 }
 
 function renderTreeStageBar(b, exp) {
@@ -1871,7 +1945,7 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
 
   if (stageIdx < 0 || stageIdx >= stages.length) {
     document.getElementById("treeStatsHud").textContent =
-      `${(b.mainNodes || []).length} Main · ${(b.ascNodes || []).length} Asc` +
+      `${(b.mainNodes || []).length} Main · ${ascPointCount(b)} Asc` +
       (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
     if (inspectorTree) inspectorTree.setBuild(b, camMode);
     return;
@@ -2741,6 +2815,11 @@ function bindEvents() {
     renderAll();
   });
 
+  document.getElementById("btnNew10Toggle")?.addEventListener("click", () => {
+    state.onlyNew10 = !state.onlyNew10;
+    renderAll();
+  });
+
   document.getElementById("dedupeSwitcher").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-dedupe]");
     if (!btn) return;
@@ -2791,6 +2870,7 @@ function bindEvents() {
     state.ascFilter = "";
     state.search = "";
     state.onlyEngineCombos = false;
+    state.onlyNew10 = false;
     document.getElementById("searchInput").value = "";
     renderAll();
   });
@@ -2808,6 +2888,7 @@ function bindEvents() {
     state.search = "";
     state.oneButton = false;
     state.onlyEngineCombos = false;
+    state.onlyNew10 = false;
     state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
     if (sInp) sInp.value = "";
@@ -2936,9 +3017,12 @@ function bindEvents() {
         state.search = "";
         state.oneButton = false;
         state.onlyEngineCombos = false;
+        state.onlyNew10 = false;
         state.dedupe = "unique";
         const sInp = document.getElementById("searchInput");
         if (sInp) sInp.value = "";
+      } else if (k === "new10") {
+        state.onlyNew10 = false;
       } else if (k === "class") {
         state.classFilter = "";
         state.ascFilter = "";

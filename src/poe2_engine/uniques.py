@@ -823,6 +823,7 @@ def rank_candidate_uniques(
     uses_charges = any(k in mlow for k in ("falling thunder", "flicker strike", "oil barrage")) or "charge" in desc_low
     two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
     one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
+    valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
 
     scored: list[UniqueCandidate] = []
     for u in game_data.uniques:
@@ -831,6 +832,8 @@ def rank_candidate_uniques(
         base = str(u.get("base", ""))
         raw = str(u.get("raw", ""))
         if not name or not raw:
+            continue
+        if base and valid_base_names and base.strip().lower() not in valid_base_names and "prism of belief" not in name.lower():
             continue
 
         slot = _slot_compatible(

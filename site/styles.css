@@ -1499,6 +1499,79 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .micro-tag.uniq { border-color: rgba(249, 115, 22, 0.45); color: #fdba74; background: rgba(249, 115, 22, 0.09); }
 .micro-tag.combo { border-color: rgba(192, 132, 252, 0.4); color: #d8b4fe; }
 .micro-tag.ws { border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc; }
+.micro-tag.new10 { border-color: rgba(52, 211, 153, 0.48); color: #6ee7b7; background: rgba(16, 185, 129, 0.11); }
+
+/* PoE2 1.0.0 New Class / Skill / Item Badges & Filter Toggle */
+.pill-toggle-new10 {
+  padding: 6px 11px;
+  border-color: rgba(52, 211, 153, 0.34);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.10), rgba(34, 211, 238, 0.10));
+  color: #a7f3d0;
+}
+.pill-toggle-new10:hover {
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #ecfdf5;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.20);
+}
+.pill-toggle-new10[aria-pressed="true"] {
+  border-color: rgba(52, 211, 153, 0.85);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(34, 211, 238, 0.22));
+  color: #ecfdf5;
+  box-shadow: 0 0 16px rgba(16, 185, 129, 0.25);
+}
+.pill-toggle-new10[aria-pressed="true"] .toggle-indicator {
+  border-color: #34d399;
+  background: linear-gradient(135deg, #34d399, #22d3ee);
+  box-shadow: 0 0 9px rgba(52, 211, 153, 0.85);
+}
+.new10-filter-count {
+  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.26);
+  border: 1px solid rgba(52, 211, 153, 0.48);
+  color: #ecfdf5;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.badge-new10 {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+  text-transform: uppercase;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.20);
+  border: 1px solid rgba(52, 211, 153, 0.52);
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+.badge-new10-cls {
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.20);
+  border-color: rgba(56, 189, 248, 0.52);
+}
+.gem-10-tag {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 3px;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
 
 /* Engine-Discovered Combo Glowing Badge & Modal Callout */
 .bc-combo-row {

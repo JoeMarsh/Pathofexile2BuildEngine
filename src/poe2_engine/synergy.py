@@ -718,6 +718,7 @@ _MANDATORY_TWO_BUTTON_NAMES = {
     "snap",
     "tempest bell",
     "shockburst rounds",
+    "galvanic rounds",
     "snipe",
     "flameblast",
     "fortifying cry",  # Triggers Shield Wave only when subsequent Shield Attacks deal damage
@@ -803,7 +804,11 @@ def resolve_clear_skill(
 
     # Preferred fast clear skills by weapon class (all checked live against game_data so patch-agnostic)
     if "crossbow" in mw or "ammunition" in tags:
-        preferred = ("Galvanic Shards", "Explosive Shot", "Permafrost Bolts", "Fragmentation Rounds")
+        preferred = ("Shockburst Shards", "Galvanic Shards", "Explosive Shot", "Permafrost Bolts", "Fragmentation Rounds")
+    elif "two hand sword" in mw or "one hand sword" in mw or "sword" in tags:
+        preferred = ("Cyclone", "Charged Slash", "Earthrend")
+    elif "dagger" in mw:
+        preferred = ("Cobra Lash", "Whirling Blades", "Blade of Night")
     elif "bow" in mw:
         preferred = ("Ice Shot", "Lightning Arrow", "Spiral Volley", "Gas Arrow")
     elif "spear" in mw:

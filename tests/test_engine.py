@@ -649,7 +649,11 @@ def test_mcp_server_tools_and_setup_status(tmp_path: Path) -> None:
     assert res_best["ok"] is True
 
     # 4. Verify isolated stdio-safe PoB2 worker evaluates a real XML cleanly without corrupting stdout
-    xml_candidates = list((Path(st["project_root"]) / "data" / "output").rglob("*.xml"))
+    xml_candidates = sorted(
+        (Path(st["project_root"]) / "data" / "output").rglob("*.xml"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     if xml_candidates:
         ev = poe2_evaluate_pob(str(xml_candidates[0]))
         assert ev["ok"] is True
@@ -921,7 +925,7 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     assert is_slow_boss_nuke(gd.find_gem("Rampage")) is False
     assert is_slow_boss_nuke(gd.find_gem("Flame Breath")) is False
     clr = resolve_clear_skill(pb, gd, one_button=False)
-    assert clr is not None and clr.name == "Galvanic Shards"
+    assert clr is not None and clr.name in ("Galvanic Shards", "Shockburst Shards")
     assert resolve_clear_skill(pb, gd, one_button=True) is None
 
     st = BuildStats.from_dict({
@@ -941,7 +945,7 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
         skill_filter="Plasma Blast", workers=1, cache_dir=tmp_path, out_dir=tmp_path / "out",
     )
     ent = summary.top_elites[0][1]
-    assert ent.clear_skill == "Galvanic Shards"
+    assert ent.clear_skill in ("Galvanic Shards", "Shockburst Shards")
     assert ent.offense_profile in ("hit_crit", "elemental_hit", "bleed")
 
 
@@ -1232,7 +1236,12 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     asc_nodes = choose_ascendancy_nodes(gd, deadeye, max_points=8, keywords=[], required_node_id=mirage_nid)
     gear = synthesize_gear_plan(gd, la, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
     sups = [gd.gems_by_name[n] for n in ("Elemental Armament II", "Rapid Attacks II") if n in gd.gems_by_name]
-    sp_ma = [gd.gems_by_name[n] for n in ("Ghost Dance", "Wind Dancer", "Mirage Archer") if n in gd.gems_by_name]
+    sp_ma = []
+    for n in ("Ghost Dance", "Wind Dancer", "Mirage Archer"):
+        try:
+            sp_ma.append(gd.find_gem(n))
+        except KeyError:
+            pass
 
     spec_with_mir = _build_spec_dict(ranger, deadeye, 95, la, sups, sp_ma, gear, asc_nodes, {}, 20, 20, HONEST_BOSS_CONFIG, utility_groups=u_bow, game_data=gd)
     labels = [g["label"] for g in spec_with_mir["skills"]]
@@ -1720,7 +1729,7 @@ def test_mechanical_audit_trigger_weapon_and_brutality_guards() -> None:
     # 4. Brutality III on main skill strips Elemental Weakness & Elemental Heralds cleanly
     war = gd.find_class("Warrior")
     wb = gd.find_ascendancy(war, "Warbringer")
-    brut = gd.support_gems_by_name.get("Brutality III") or gd.gems_by_name.get("Brutality III")
+    brut = gd.find_gem("Brutality III")
     assert brut is not None
     gear = synthesize_gear_plan(gd, fc, tier_name="mid_game", char_level=85, ascendancy_name="Warbringer")
     util_ele = _pick_utility_skill_groups(gd, fc, weapon_type="One Hand Mace", offense_profile="elemental_hit")

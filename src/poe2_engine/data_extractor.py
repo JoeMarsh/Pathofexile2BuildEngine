@@ -49,6 +49,69 @@ SUPPORT_TIER_MIN_LEVEL: dict[int, int] = {
 
 _ROMAN_SUFFIX_RE = re.compile(r"\s+(?:i|ii|iii|iv|v)$", re.IGNORECASE)
 
+# PoE2 1.0 gem renames (0.5 name -> 1.0 canonical name)
+RENAMED_GEMS_1_0: dict[str, str] = {
+    "galvanic shards": "Shockburst Shards",
+    "shockburst rounds": "Galvanic Rounds",
+    "mirage archer": "Projected Mirage",
+    "brutality iii": "Pure Brutality",
+    "elemental armament iii": "Elemental Conflux",
+    "ambush": "Find Weakness",
+    "inhibitor": "Charge Inhibitor",
+}
+
+# PoE2 1.0 Patch Notes Section F: supports removed or no longer obtainable in 1.0
+_UNOBTAINABLE_1_0_SUPPORTS: frozenset[str] = frozenset({
+    "volatility",
+    "catharsis",
+    "admixture",
+    "alignment i",
+    "alignment ii",
+    "alignment iii",
+    "armour break i",
+    "armour break ii",
+    "armour break iii",
+    "barbs iii",
+    "bleed i",
+    "bleed ii",
+    "bleed iii",
+    "bleed iv",
+    "blindside",
+    "bounty ii",
+    "branching fissures",
+    "brutus' brain",
+    "catha's brilliance",
+    "cold penetration",
+    "fire penetration",
+    "fire penetration ii",
+    "lightning penetration",
+    "commiserate",
+    "crackling barrier",
+    "excise",
+    "execrate",
+    "incision",
+    "inexorable critical i",
+    "inexorable critical ii",
+    "overreach",
+    "persistent ground iii",
+    "pin ii",
+    "pin iii",
+    "pinpoint critical",
+    "poison i",
+    "poison ii",
+    "poison iii",
+    "practical magic ii",
+    "projectile acceleration iii",
+    "reinforced totems i",
+    "reinforced totems ii",
+    "remnant potency iii",
+    "rending apex",
+    "syzygy",
+    "upwelling i",
+    "upwelling ii",
+    "urgent totems iii",
+})
+
 # PoE2 0.5 verified fallback game constants & ModItem.lua T1 affix ceilings.
 # Automatically overridden at runtime by `data/cache/constants.json` produced by `poe2-engine extract`.
 DEFAULT_GAME_CONSTANTS: dict[str, Any] = {
@@ -205,6 +268,7 @@ class GemInfo:
     max_stages: int = 0
     gem_families: tuple[str, ...] = ()
     is_lineage: bool = False
+    cooldown: float = 0.0
 
     @property
     def unlock_level(self) -> int:
@@ -293,6 +357,14 @@ class GameData:
         for gname, g in self.gems_by_name.items():
             if gname.lower() == key:
                 return g
+        alias = RENAMED_GEMS_1_0.get(key)
+        if alias:
+            if alias in self.gems_by_name:
+                return self.gems_by_name[alias]
+            alias_low = alias.lower()
+            for gname, g in self.gems_by_name.items():
+                if gname.lower() == alias_low:
+                    return g
         raise KeyError(f"Unknown gem: {name}")
 
     def get_compatible_supports(
@@ -386,6 +458,8 @@ class GameData:
                 continue
             if any(bad in name_low for bad in skip_substrings):
                 continue
+            if self.tree_version != "0_5" and name_low in _UNOBTAINABLE_1_0_SUPPORTS:
+                continue
 
             sup_tags = set(sup.tags)
             # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers,
@@ -395,6 +469,12 @@ class GameData:
                 and name_low in allowed_grants_active_lineage
                 and (name_low != "trickster's shard" or is_spell)
             ):
+                continue
+            # Never socket Combo-finisher / movement-locked 'conditional' supports (e.g. Garukhan's Resolve,
+            # Culmination, Combo Finisher, Vruun's Inevitability, Hit and Run) onto a spammed main skill!
+            if "conditional" in sup_tags:
+                continue
+            if name_low in ("uhtred's exodus", "uhtred's omen", "uhtred's augury", "varashta's blessing"):
                 continue
             # Filter obvious incompatibilities
             if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
@@ -431,9 +511,39 @@ class GameData:
                 continue
             if "buff" in sup_tags and "persistent" in sup_tags and "buff" not in active_tags:
                 continue
-            # Never socket zero-damage meat-shield supports (e.g. Brutus' Brain: "unable to deal or take Damage") on main DPS skills
+            # Never socket zero-damage meat-shield supports (e.g. Brutus' Brain: "unable to deal or take Damage")
+            # or unmodeled flask-charge / cooldown-adding / Glory-locking / Low-Life-only / self-harm traps on main DPS skills
             sup_desc_low = (sup.description or "").lower()
-            if "unable to deal or take damage" in sup_desc_low or "cannot deal damage" in sup_desc_low:
+            if (
+                sup_desc_low.startswith("dnt")
+                or any(
+                    bad_desc in sup_desc_low
+                    for bad_desc in (
+                        "unable to deal or take damage",
+                        "cannot deal damage",
+                        "not on low life",
+                        "cannot be used",
+                        "glory requirement",
+                        "flask charge",
+                        "during the effect of your life flask",
+                        "gain a cooldown",
+                        "gain a long cooldown",
+                        "gain a moderate cooldown",
+                        "gaining a cooldown",
+                        "adding a cooldown",
+                        "cost runic ward",
+                        "cannot reload normally",
+                        "remove all rage",
+                        "corrupted blood on you",
+                        "sacrifice a portion of your life",
+                        "lose life, mana, and energy shield",
+                        "lose life based on your rage",
+                    )
+                )
+            ):
+                continue
+            # Rageforged spends 10 Rage per attack; only sustainable on Melee / Shapeshift attacks with on-hit Rage generation
+            if "spend rage" in sup_desc_low and not ("melee" in active_tags or "shapeshift" in active_tags or is_warcry):
                 continue
 
             # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning,
@@ -468,13 +578,13 @@ class GameData:
                     score += 3.6 if "physical" in active_tags else 3.2
                 elif name_low == "rakiata's flow" and (bool(ele_tags & {"fire", "cold", "lightning"}) or prof == "elemental_hit" or is_attack or is_spell):
                     score += 4.3 if (bool(ele_tags & {"fire", "cold", "lightning"}) or prof == "elemental_hit") else 3.5
-                elif name_low in ("garukhan's resolve", "rigwald's ferocity") and is_attack:
+                elif name_low == "rigwald's ferocity" and is_attack:
                     score += 3.6
                 elif name_low == "uruk's smelting" and (is_attack or is_warcry):
                     score += 3.6
                 elif name_low == "paquate's pact" and is_warcry:
                     score += 4.5
-                elif name_low in ("uhtred's constellation", "atziri's impatience") and (prof == "ignite" or "channelling" in active_tags or is_warcry):
+                elif name_low == "uhtred's constellation" and is_warcry:
                     score += 3.3
                 elif name_low == "trickster's shard" and is_spell:
                     score += 2.0
@@ -739,6 +849,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             max_stages=int(raw.get("maxStages", 0) or 0),
             gem_families=gem_families,
             is_lineage=is_lineage,
+            cooldown=float(raw.get("cooldown", 0.0) or 0.0),
         )
 
     def _gem_canonical_key(g: GemInfo) -> tuple[int, int, int, int, str]:

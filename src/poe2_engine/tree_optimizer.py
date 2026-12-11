@@ -1055,6 +1055,35 @@ def optimize_ascendancy_nodes_live(
                     elif "grasping wounds" in nlow:
                         bonus += 5.0
 
+            # PoE2 1.0 Shadow & Duelist archetype guidance for unparsed notables (ensures human-sensible 8/8 choices)
+            if asc_low == "assassin" and zero_live_impact:
+                if "marked for death" in nlow and not is_dot_only_asc and not is_minion:
+                    bonus += 4.5
+                elif "into the shadows" in nlow or "veil of night" in nlow or "elusive shade" in nlow:
+                    bonus += 3.5
+                elif "dark fortune" in nlow:
+                    bonus += 2.5
+                elif "first blood" in nlow and "attack" in main_tags:
+                    bonus += 3.0
+                elif "prospero's blade" in nlow:
+                    bonus -= 3.5
+            elif asc_low == "infiltrator" and zero_live_impact:
+                if "leave no trace" in nlow:
+                    bonus += 4.0 if ("fire" in main_tags or "detonator" in main_tags or "trap" in main_tags) else -6.0
+                elif "the lord's labyrinth" in nlow:
+                    bonus += 4.0 if ("trap" in main_tags or "hazard" in main_tags) else -5.0
+                elif "maligaro's workshop" in nlow:
+                    bonus += 3.5 if ("attack" in main_tags and not is_minion) else -3.0
+                elif "perfect crime" in nlow or "stolen sight" in nlow:
+                    bonus += 3.0
+            elif asc_low == "knight" and zero_live_impact:
+                if "righteous bastion" in nlow:
+                    bonus += 4.5 if (has_shield or giants_blood_shield) else -2.0
+                elif "honourbound" in nlow or "oathsworn" in nlow:
+                    bonus += 3.0 if ("attack" in main_tags or "melee" in main_tags) else 1.0
+                elif "esteemed mentor" in nlow:
+                    bonus += 3.5 if (is_minion or "melee" in main_tags) else 0.5
+
             # Amazon: credit Open Weakness notables (Predatory Instinct 50% more damage + In for the Kill 40% Skill Speed)
             # whose config toggle (`conditionEnemyHasOpenWeakness`) is enabled post-tree by infer_earned_config!
             if asc_low == "amazon" and "attack" in main_tags:

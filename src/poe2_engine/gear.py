@@ -9,7 +9,7 @@ import re
 from typing import Any
 
 from poe2_engine.config import CACHE_DIR, POB_SRC
-from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo
+from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo, load_game_constants
 from poe2_engine.economy import ENDGAME_RUNE_FLOOR_DIVINES, EconomySnapshot
 
 
@@ -647,6 +647,11 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
             or low in ("manifest weapon", "sunder", "hammer of the gods", "earthquake", "rolling slam", "stampede", "volcanic fissure", "boneshatter", "earthshatter", "forge hammer", "leap slam", "molten blast", "perfect strike", "armour breaker")
         ):
             return "Two Hand Mace"
+        if "Two Hand Sword" in gem.weapon_types and (
+            low in ("cyclone", "earthrend", "charged slash", "bloodied blade", "sand scour")
+            or ("slam" in tags and "Two Hand Sword" in game_data.bases_by_type)
+        ):
+            return "Two Hand Sword"
         # Prefer weapon types that actually have bases in PoB2
         for wt in gem.weapon_types:
             if wt.lower() == "none":
@@ -662,6 +667,13 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
         return gem.weapon_types[0]
     if "minion" in tags:
         return "Sceptre"
+    # PoE2 1.0 Attack Traps & Hazards (weapon_types=[] with 'attack' tag) scale with Martial Weapon base damage -> Dagger!
+    if "attack" in tags:
+        if "Dagger" in game_data.bases_by_type and ("dexterity" in tags or "intelligence" in tags or "trap" in tags or "hazard" in tags):
+            return "Dagger"
+        if "One Hand Sword" in game_data.bases_by_type:
+            return "One Hand Sword"
+        return "One Hand Mace"
     return "Wand"
 
 
@@ -1389,6 +1401,7 @@ def synthesize_rare_jewel(
     base_scale = 1.0 if tier_name == "endgame" else (0.85 if tier_name == "mid" else 0.70)
     # Subtle deterministic roll variation across distinct jewel sockets (never exceeds T1 ceiling)
     scale = max(0.55, base_scale - 0.04 * (v_idx % 4))
+    is_1_0_j = str(load_game_constants().get("treeVersion", "0_5")) != "0_5"
 
     # Select jewel base whose ModJewel.lua tag pool (strjewel / dexjewel / intjewel) legally supports the archetype.
     # Offense-specific ailment/minion pools take priority before generic defense_profile fallbacks!
@@ -1428,8 +1441,12 @@ def synthesize_rare_jewel(
                 f"Minions deal {_clamp_int(15 * scale, 5, 15)}% increased Damage",
             ]
             if _is_crit_caster_minion(main_gem):
-                # ModJewel.lua intjewel-legal Minion Crit Chance (10-20%), Crit Damage Bonus (15-25%), Attack & Cast Speed (2-4%)
-                if v_idx % 3 == 2:
+                if is_1_0_j:
+                    suffixes = [
+                        f"Minions have {_clamp_int(24 * scale, 16, 24)}% increased Critical Damage Bonus",
+                        f"Minions have {_clamp_int(4 * scale, 2, 4)}% increased Attack and Cast Speed",
+                    ]
+                elif v_idx % 3 == 2:
                     suffixes = [
                         f"Minions have {_clamp_int(25 * scale, 15, 25)}% increased Critical Damage Bonus",
                         f"Minions have {_clamp_int(4 * scale, 2, 4)}% increased Attack and Cast Speed",
@@ -1465,79 +1482,125 @@ def synthesize_rare_jewel(
         elif offense_profile == "elemental_hit":
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
             ]
-            suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
-                f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance",
-            ]
+            suffixes = (
+                [
+                    f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(4 * scale, 2, 4)}% increased Attack Speed",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance",
+                ]
+            )
         elif sa == "mana_stack":
             # ModJewel.lua intjewel-legal Mana Regeneration Rate (5-15%) + Spell/ES scaling
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Spell Damage" if is_spell else f"{_clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
+                (f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage" if is_spell else f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Elemental Damage"),
             ]
             suffixes = [
                 f"{_clamp_int(15 * scale, 5, 15)}% increased Mana Regeneration Rate",
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Spell Damage Bonus" if is_spell else f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
+                (
+                    f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus"
+                    if is_1_0_j
+                    else (f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Spell Damage Bonus" if is_spell else f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus")
+                ),
             ]
         elif is_spell:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
             ]
-            suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Spell Damage Bonus",
-                f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance for Spells",
-            ]
+            suffixes = (
+                [
+                    f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(4 * scale, 2, 4)}% increased Cast Speed",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Spell Damage Bonus",
+                    f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance for Spells",
+                ]
+            )
         else:
             # es_hybrid attack (e.g. Hollow Palm / Invoker)
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 f"{_clamp_int(14 * scale, 10, 15)}% faster start of Energy Shield Recharge",
             ]
-            suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
-                f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance",
-            ]
+            suffixes = (
+                [
+                    f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(4 * scale, 2, 4)}% increased Attack Speed",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(14 * scale, 5, 15)}% increased Critical Hit Chance",
+                ]
+            )
     elif base == "Emerald":
         # dexjewel-legal 2P + 2S
         if offense_profile == "poison":
             prefixes = [
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Magnitude of Poison you inflict",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Magnitude of Poison you inflict",
                 f"{_clamp_int(18 * scale, 10, 20)}% increased Evasion Rating",
             ]
-            suffixes = [
-                f"{_clamp_int(10 * scale, 5, 10)}% chance to Poison on Hit",
-                f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
-            ]
+            suffixes = (
+                [
+                    f"{_clamp_int(9 * scale, 6, 9)}% increased Poison Duration",
+                    f"Damaging Ailments deal damage {_clamp_int(6 * scale, 3, 6)}% faster",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(10 * scale, 5, 10)}% chance to Poison on Hit",
+                    f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
+                ]
+            )
         elif offense_profile == "elemental_hit" and v_idx % 2 == 1:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased Evasion Rating",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
             ]
             suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus for Attack Damage",
+                f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus" if is_1_0_j else f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus for Attack Damage",
                 f"{_clamp_int(4 * scale, 2, 4)}% increased Attack Speed",
             ]
         else:
             prefixes = [
                 f"{_clamp_int(18 * scale, 10, 20)}% increased Evasion Rating",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Attack Damage",
             ]
-            suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus for Attack Damage",
-                f"{_clamp_int(15 * scale, 6, 16)}% increased Critical Hit Chance for Attacks",
-            ]
+            suffixes = (
+                [
+                    f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus",
+                    f"{_clamp_int(4 * scale, 2, 4)}% increased Attack Speed",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(19 * scale, 10, 20)}% increased Critical Damage Bonus for Attack Damage",
+                    f"{_clamp_int(15 * scale, 6, 16)}% increased Critical Hit Chance for Attacks",
+                ]
+            )
     else:
         # Ruby (strjewel-legal 2P + 2S)
         if offense_profile == "bleed":
-            prefixes = [
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Magnitude of Bleeding you inflict",
-                f"{_clamp_int(7 * scale, 3, 7)}% chance to inflict Bleeding on Hit",
-            ]
+            prefixes = (
+                [
+                    f"{_clamp_int(12 * scale, 8, 12)}% increased Magnitude of Bleeding you inflict",
+                    f"{_clamp_int(18 * scale, 10, 20)}% increased Armour",
+                ]
+                if is_1_0_j
+                else [
+                    f"{_clamp_int(15 * scale, 5, 15)}% increased Magnitude of Bleeding you inflict",
+                    f"{_clamp_int(7 * scale, 3, 7)}% chance to inflict Bleeding on Hit",
+                ]
+            )
             suffixes = [
-                f"{_clamp_int(10 * scale, 5, 10)}% increased Bleeding Duration",
+                f"{_clamp_int(9 * scale, 6, 9) if is_1_0_j else _clamp_int(10 * scale, 5, 10)}% increased Bleeding Duration",
                 f"{_clamp_int(10 * scale, 5, 10)}% increased Life Regeneration rate",
             ]
         elif offense_profile == "ignite":
@@ -1957,6 +2020,7 @@ def synthesize_gear_plan(
     cap_ring_mana_leech = float(mc.get("ring_mana_leech", 6.9))
 
     max_lvl = min(char_level, int(t["max_req_level"]))
+    is_1_0 = str(game_data.tree_version) != "0_5"
     asc_low = ascendancy_name.strip().lower()
     is_meta_trigger = main_gem.name.lower() in ("cast on critical", "cast on elemental ailment")
     is_manifest_weapon = main_gem.name.lower() == "manifest weapon"
@@ -2061,32 +2125,60 @@ def synthesize_gear_plan(
         w_suf: list[str | tuple[str, ...]] = []
         if is_spell or is_minion:
             if is_minion:
-                # Sceptre: LocalIncreasedSpiritPercent, Allies Dmg, +Mana = 3P; +Minion Lvl + Allies Crit/Speed = 3S
-                w_pre = [
-                    f"{_clamp_int(min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct), min(20, cap_sceptre_spirit_pct), cap_sceptre_spirit_pct)}% increased Spirit",
-                    f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, cap_sceptre_allies_dmg)}% increased Damage",
-                    f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
-                ]
-                if is_crit_minion and tier_name in ("mid", "endgame"):
-                    # ModItem.lua standard Sceptre suffixes for crit/caster minions (Cast Speed <=20%, Crit Chance <=38%, Crit Multi <=39%)
-                    if "mage" in main_gem.name.lower():
-                        w_suf = [
-                            f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
-                            f"Allies in your Presence have {_clamp_int(20 * sc, 5, 20)}% increased Cast Speed",
-                            f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
-                        ]
+                m_lvl = min(cap_sceptre_minion_lvl, int(t["gem_lvl"]))
+                if is_1_0:
+                    # PoE2 1.0 Sceptre: +Level of all Minion Skills moved to Prefix! (3P + 3S)
+                    w_pre = [
+                        f"{_clamp_int(min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct), min(20, cap_sceptre_spirit_pct), cap_sceptre_spirit_pct)}% increased Spirit",
+                        f"+{m_lvl} to Level of all Minion Skills",
+                        f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, cap_sceptre_allies_dmg)}% increased Damage",
+                    ]
+                    if is_crit_minion and tier_name in ("mid", "endgame"):
+                        if "mage" in main_gem.name.lower():
+                            w_suf = [
+                                f"Allies in your Presence have {_clamp_int(20 * sc, 5, 20)}% increased Cast Speed",
+                                f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                                f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                            ]
+                        else:
+                            w_suf = [
+                                f"Allies in your Presence have {_clamp_int(37 * sc, 10, 38)}% increased Critical Hit Chance",
+                                f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                                f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                            ]
                     else:
                         w_suf = [
-                            f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
-                            f"Allies in your Presence have {_clamp_int(37 * sc, 10, 38)}% increased Critical Hit Chance",
-                            f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                            f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
+                            f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                            f"{_clamp_int(t['mana_regen_pct'], 15, cap_mana_regen)}% increased Mana Regeneration Rate",
                         ]
                 else:
-                    w_suf = [
-                        f"+{min(cap_sceptre_minion_lvl, int(t['gem_lvl']))} to Level of all Minion Skills",
-                        f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
-                        f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                    # Sceptre: LocalIncreasedSpiritPercent, Allies Dmg, +Mana = 3P; +Minion Lvl + Allies Crit/Speed = 3S
+                    w_pre = [
+                        f"{_clamp_int(min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct), min(20, cap_sceptre_spirit_pct), cap_sceptre_spirit_pct)}% increased Spirit",
+                        f"Allies in your Presence deal {_clamp_int(t['spell_pct'], 25, cap_sceptre_allies_dmg)}% increased Damage",
+                        f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
                     ]
+                    if is_crit_minion and tier_name in ("mid", "endgame"):
+                        # ModItem.lua standard Sceptre suffixes for crit/caster minions (Cast Speed <=20%, Crit Chance <=38%, Crit Multi <=39%)
+                        if "mage" in main_gem.name.lower():
+                            w_suf = [
+                                f"+{m_lvl} to Level of all Minion Skills",
+                                f"Allies in your Presence have {_clamp_int(20 * sc, 5, 20)}% increased Cast Speed",
+                                f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                            ]
+                        else:
+                            w_suf = [
+                                f"+{m_lvl} to Level of all Minion Skills",
+                                f"Allies in your Presence have {_clamp_int(37 * sc, 10, 38)}% increased Critical Hit Chance",
+                                f"Allies in your Presence have {_clamp_int(38 * sc, 10, 39)}% increased Critical Damage Bonus",
+                            ]
+                    else:
+                        w_suf = [
+                            f"+{m_lvl} to Level of all Minion Skills",
+                            f"Allies in your Presence have {_clamp_int(t['spd'] * 0.68, 5, cap_sceptre_allies_spd)}% increased Attack Speed",
+                            f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence",
+                        ]
             else:
                 # Wand (1H) vs Staff (2H) legal ModItem.lua ceilings — NO unrollable Critical Damage Bonus!
                 is_staff_w = weapon_type == "Staff"
@@ -2097,50 +2189,82 @@ def synthesize_gear_plan(
                 staff_scrit_cap = int(round(cap_wand_spell_crit * 1.493))
                 w_spell_pct = _clamp_int(t["spell_pct"] * (1.98 if is_staff_w else 1.0), 25, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
                 w_mana = _clamp_int((315 if is_staff_w else 162) * sc, 25, 328 if is_staff_w else 164)
-                w_cspd = _clamp_int(t["spd"] * (1.88 if is_staff_w else 1.34), 8, 49 if is_staff_w else 32)
+                w_cspd = _clamp_int(t["spd"] * (1.88 if is_staff_w else 1.34), 8, (48 if is_1_0 else 49) if is_staff_w else (30 if is_1_0 else 32))
                 w_mreg = _clamp_int(t["mana_regen_pct"] * (1.45 if is_staff_w else 1.0), 15, staff_mreg_cap if is_staff_w else cap_mana_regen)
                 w_scrit = _clamp_int(t["spell_crit"] * (1.48 if is_staff_w else 1.0), 0, staff_scrit_cap if is_staff_w else cap_wand_spell_crit)
-                max_spell_lvl = (6 if lvl_tag == "Spell" else 7) if is_staff_w else (4 if lvl_tag == "Spell" else 5)
-                staff_lvl_bonus = 2 if (is_staff_w and tier_name == "endgame") else (1 if (is_staff_w and tier_name in ("mid", "ssf", "starter")) else 0)
-                w_lvl = min(max_spell_lvl, int(t["gem_lvl"]) + staff_lvl_bonus)
-
-                w_pre.append(f"{w_spell_pct}% increased Spell Damage")
-                if off_profile == "chaos_dot":
-                    w_chaos = _clamp_int(w_spell_pct * 0.95, 20, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
-                    w_pre.append(f"{w_chaos}% increased Chaos Damage")
-                    w_pre.append(f"+{w_mana} to maximum Mana")
-                elif element in ("Lightning", "Cold", "Fire"):
-                    extra_cap = 60 if is_staff_w else 30
-                    extra_min = 25 if is_staff_w else 13
-                    extra_v = _clamp_int(extra_cap * 0.93 * sc, extra_min, extra_cap)
-                    w_pre.append(f"Gain {extra_v}% of Damage as Extra {element} Damage")
-                    if is_staff_w and sa != "mana_stack":
-                        # Legal distinct ModItem.lua Staff Prefix group: Fire/Cold/LightningDamageWeaponPrefix (<=238%)!
-                        w_ele_pct = _clamp_int(225 * sc, 50, staff_spell_cap)
-                        w_pre.append(f"{w_ele_pct}% increased {element} Damage")
+                if is_1_0:
+                    # PoE2 1.0 Patch Notes Section G:
+                    # - Wand/Staff Spell Damage prefixes are now `% more Spell Damage` (Wand <=57%, Staff <=99%)
+                    # - Gem Level modifiers moved to Prefixes & lowered (Wand +3 all / +4 tag, Staff +4 all / +5 tag)
+                    max_spell_lvl = (4 if lvl_tag == "Spell" else 5) if is_staff_w else (3 if lvl_tag == "Spell" else 4)
+                    staff_lvl_bonus = 1 if (is_staff_w and tier_name in ("endgame", "mid")) else 0
+                    w_lvl = max(1, min(max_spell_lvl, int(t["gem_lvl"]) - 1 + staff_lvl_bonus))
+                    more_cap = 99 if is_staff_w else 57
+                    more_min = 32 if is_staff_w else 20
+                    w_more_sp = _clamp_int(more_cap * 0.96 * sc, more_min, more_cap)
+                    lvl_line = f"+{w_lvl} to Level of all Spell Skills" if lvl_tag == "Spell" else f"+{w_lvl} to Level of all {lvl_tag} Spell Skills"
+                    w_pre.append(f"{w_more_sp}% more Spell Damage")
+                    w_pre.append(lvl_line)
+                    if element in ("Lightning", "Cold", "Fire") and sa != "mana_stack" and off_profile != "chaos_dot":
+                        extra_cap = 60 if is_staff_w else 30
+                        extra_min = 25 if is_staff_w else 13
+                        extra_v = _clamp_int(extra_cap * 0.93 * sc, extra_min, extra_cap)
+                        w_pre.append(f"Gain {extra_v}% of Damage as Extra {element} Damage")
                     else:
                         w_pre.append(f"+{w_mana} to maximum Mana")
-                elif is_staff_w and is_true_phys_spell:
-                    # Legal ModItem.lua Staff Prefix: PhysicalDamagePrefixOnTwoHandWeapon8 (<=238% Spell Physical Damage)!
-                    w_phys_sp = _clamp_int(225 * sc, 50, staff_spell_cap)
-                    w_pre.append(f"{w_phys_sp}% increased Spell Physical Damage")
-                    w_pre.append(f"+{w_mana} to maximum Mana")
-                else:
-                    w_pre.append(f"+{w_mana} to maximum Mana")
 
-                if lvl_tag == "Spell":
-                    w_suf.append(f"+{w_lvl} to Level of all Spell Skills")
+                    w_suf.append(f"{w_cspd}% increased Cast Speed")
+                    if off_profile == "ignite" and element == "Fire":
+                        w_suf.append(f"{_clamp_int(95 * sc, 51, 100)}% increased Flammability Magnitude")
+                        w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+                    elif off_profile != "chaos_dot" and w_scrit > 0:
+                        w_suf.append(f"{w_scrit}% increased Critical Hit Chance for Spells")
+                        w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+                    else:
+                        w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+                        w_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
                 else:
-                    w_suf.append(f"+{w_lvl} to Level of all {lvl_tag} Spell Skills")
-                w_suf.append(f"{w_cspd}% increased Cast Speed")
-                if sa == "mana_stack" and off_profile != "ignite":
-                    w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
-                elif off_profile == "ignite" and element == "Fire":
-                    w_suf.append(f"{_clamp_int(95 * sc, 51, 100)}% increased Flammability Magnitude")
-                elif off_profile != "chaos_dot" and w_scrit > 0:
-                    w_suf.append(f"{w_scrit}% increased Critical Hit Chance for Spells")
-                else:
-                    w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+                    max_spell_lvl = (6 if lvl_tag == "Spell" else 7) if is_staff_w else (4 if lvl_tag == "Spell" else 5)
+                    staff_lvl_bonus = 2 if (is_staff_w and tier_name == "endgame") else (1 if (is_staff_w and tier_name in ("mid", "ssf", "starter")) else 0)
+                    w_lvl = min(max_spell_lvl, int(t["gem_lvl"]) + staff_lvl_bonus)
+
+                    w_pre.append(f"{w_spell_pct}% increased Spell Damage")
+                    if off_profile == "chaos_dot":
+                        w_chaos = _clamp_int(w_spell_pct * 0.95, 20, staff_spell_cap if is_staff_w else cap_wand_spell_pct)
+                        w_pre.append(f"{w_chaos}% increased Chaos Damage")
+                        w_pre.append(f"+{w_mana} to maximum Mana")
+                    elif element in ("Lightning", "Cold", "Fire"):
+                        extra_cap = 60 if is_staff_w else 30
+                        extra_min = 25 if is_staff_w else 13
+                        extra_v = _clamp_int(extra_cap * 0.93 * sc, extra_min, extra_cap)
+                        w_pre.append(f"Gain {extra_v}% of Damage as Extra {element} Damage")
+                        if is_staff_w and sa != "mana_stack":
+                            # Legal distinct ModItem.lua Staff Prefix group: Fire/Cold/LightningDamageWeaponPrefix (<=238%)!
+                            w_ele_pct = _clamp_int(225 * sc, 50, staff_spell_cap)
+                            w_pre.append(f"{w_ele_pct}% increased {element} Damage")
+                        else:
+                            w_pre.append(f"+{w_mana} to maximum Mana")
+                    elif is_staff_w and is_true_phys_spell:
+                        # Legal ModItem.lua Staff Prefix: PhysicalDamagePrefixOnTwoHandWeapon8 (<=238% Spell Physical Damage)!
+                        w_phys_sp = _clamp_int(225 * sc, 50, staff_spell_cap)
+                        w_pre.append(f"{w_phys_sp}% increased Spell Physical Damage")
+                        w_pre.append(f"+{w_mana} to maximum Mana")
+                    else:
+                        w_pre.append(f"+{w_mana} to maximum Mana")
+
+                    if lvl_tag == "Spell":
+                        w_suf.append(f"+{w_lvl} to Level of all Spell Skills")
+                    else:
+                        w_suf.append(f"+{w_lvl} to Level of all {lvl_tag} Spell Skills")
+                    w_suf.append(f"{w_cspd}% increased Cast Speed")
+                    if sa == "mana_stack" and off_profile != "ignite":
+                        w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
+                    elif off_profile == "ignite" and element == "Fire":
+                        w_suf.append(f"{_clamp_int(95 * sc, 51, 100)}% increased Flammability Magnitude")
+                    elif off_profile != "chaos_dot" and w_scrit > 0:
+                        w_suf.append(f"{w_scrit}% increased Critical Hit Chance for Spells")
+                    else:
+                        w_suf.append(f"{w_mreg}% increased Mana Regeneration Rate")
         elif is_grenade and weapon_type == "Crossbow":
             # Grenade Crossbow / Trarthan Cannon: scale huge Phys/Fire + Grenade CDR (up to 40% on cannon) + +Proj Skills + Atk Spd!
             is_cannon_base = "cannon" in w_base.lower()
@@ -2165,7 +2289,11 @@ def synthesize_gear_plan(
             if is_cannon_base:
                 w_suf.append(f"{_clamp_int(38 * sc, 15, 40)}% increased Cooldown Recovery Rate for Grenade Skills")
             elif float(t["local_crit"]) > 0 and allow_crit_mods:
-                w_suf.append(f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance")
+                w_suf.append(
+                    f"{_clamp_int(64 * sc, 15, 66)}% increased Critical Hit Chance"
+                    if is_1_0
+                    else f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance"
+                )
             elif float(t["life_leech_pct"]) > 0 and not is_ci_profile:
                 w_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
         elif is_shield_skill:
@@ -2205,7 +2333,11 @@ def synthesize_gear_plan(
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
             if float(t["local_crit"]) > 0:
-                w_suf.append(f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance")
+                w_suf.append(
+                    f"{_clamp_int(64 * sc, 15, 66)}% increased Critical Hit Chance"
+                    if is_1_0
+                    else f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance"
+                )
             elif int(t["local_crit_dmg"]) > 0:
                 w_suf.append(f"{min(28, int(t['local_crit_dmg']))}% increased Critical Damage Bonus")
         else:
@@ -2240,7 +2372,11 @@ def synthesize_gear_plan(
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
             if float(t["local_crit"]) > 0 and off_profile == "hit_crit" and allow_crit_mods:
-                w_suf.append(f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance")
+                w_suf.append(
+                    f"{_clamp_int(64 * sc, 15, 66)}% increased Critical Hit Chance"
+                    if is_1_0
+                    else f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance"
+                )
             elif float(t["life_leech_pct"]) > 0 and not is_ci_profile:
                 w_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
 
@@ -2318,19 +2454,29 @@ def synthesize_gear_plan(
         # Quiver: strict 3P/3S, NO +maximum Life (cannot roll on Quiver in PoE2 0.5!)
         q_base = _pick_best_base(game_data, "Quiver", max_lvl)
         q_imps = _resolve_base_implicits(game_data, q_base, tier_name, base_type="Quiver")
-        if off_profile == "elemental_hit":
+        q_bow_cap = 45 if is_1_0 else 59
+        q_pspd_cap = 40 if is_1_0 else 46
+        if is_1_0:
+            # PoE2 1.0 Patch Notes Section G: Added Fire/Cold/Lightning to Attacks removed from Quivers; Bow Skill <=45%, Proj Speed <=40%
+            q_lo, q_hi = _attack_flat_phys_range(t)
+            q_pre: list[str | tuple[str, ...]] = [
+                f"Adds {q_lo} to {q_hi} Physical Damage to Attacks",
+                f"{_clamp_int(44 * sc, 15, q_bow_cap)}% increased Damage with Bow Skills",
+                f"+{_clamp_int(500 * sc, 100, 550)} to Accuracy Rating" if asc_low == "amazon" else f"{_clamp_int(38 * sc, 15, q_pspd_cap)}% increased Projectile Speed",
+            ]
+        elif off_profile == "elemental_hit":
             ql_lo, ql_hi = _attack_flat_ele_range("Lightning", t)
             qc_lo, qc_hi = _attack_flat_ele_range("Cold", t)
-            q_pre: list[str | tuple[str, ...]] = [
+            q_pre = [
                 f"Adds {ql_lo} to {ql_hi} Lightning Damage to Attacks",
                 f"Adds {qc_lo} to {qc_hi} Cold Damage to Attacks",
-                f"{_clamp_int(56 * sc, 15, 59)}% increased Damage with Bow Skills",
+                f"{_clamp_int(56 * sc, 15, q_bow_cap)}% increased Damage with Bow Skills",
             ]
         else:
             q_lo, q_hi = _attack_flat_phys_range(t)
             q_pre = [
                 f"Adds {q_lo} to {q_hi} Physical Damage to Attacks",
-                f"{_clamp_int(56 * sc, 15, 59)}% increased Damage with Bow Skills",
+                f"{_clamp_int(56 * sc, 15, q_bow_cap)}% increased Damage with Bow Skills",
             ]
             if asc_low == "amazon":
                 q_pre.append(f"+{_clamp_int(500 * sc, 100, 550)} to Accuracy Rating")
@@ -2338,7 +2484,7 @@ def synthesize_gear_plan(
                 q_elo, q_ehi = _attack_flat_ele_range(element, t)
                 q_pre.append(f"Adds {q_elo} to {q_ehi} {element} Damage to Attacks")
             else:
-                q_pre.append(f"{_clamp_int(42 * sc, 15, 46)}% increased Projectile Speed")
+                q_pre.append(f"{_clamp_int(42 * sc, 15, q_pspd_cap)}% increased Projectile Speed")
 
         q_suf: list[str | tuple[str, ...]] = [
             f"{_clamp_int(15 * sc, 5, 16)}% increased Attack Speed",
@@ -2370,22 +2516,70 @@ def synthesize_gear_plan(
         f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es")
         f_imps = _resolve_base_implicits(game_data, f_base, tier_name, base_type="Focus")
         if is_minion:
-            # Minion Focus: pure ES + Mana + Desecrated +2 Minion Skills (ModVeiled.lua) + Ele Res!
-            f_pre: list[str | tuple[str, ...]] = [
-                f"+{_clamp_int(cap_flat_es_focus * 0.955 * sc, min(18, cap_flat_es_focus), cap_flat_es_focus)} to maximum Energy Shield",
-                f"{_clamp_int(t['def_pct_small'], min(20, cap_armour_def_slot), cap_armour_def_slot)}% increased Energy Shield",
-                f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
-            ]
-            f_suf: list[str | tuple[str, ...]] = [
-                f"+{int(t['res'])}% to Fire Resistance",
-                f"+{int(t['res'])}% to Cold Resistance",
-            ]
-            if tier_name in ("mid", "endgame"):
-                f_suf.append("+2 to Level of all Minion Skills")
-            elif tier_name in ("ssf", "starter", "super_budget"):
-                f_suf.append("+1 to Level of all Minion Skills")
+            if is_1_0:
+                # PoE2 1.0 Focus: Desecrated Amanamu's +1 Minion Skills moved to Prefix (cap +1)
+                f_pre: list[str | tuple[str, ...]] = [
+                    f"+{_clamp_int(cap_flat_es_focus * 0.955 * sc, min(18, cap_flat_es_focus), cap_flat_es_focus)} to maximum Energy Shield",
+                    f"{_clamp_int(t['def_pct_small'], min(20, cap_armour_def_slot), cap_armour_def_slot)}% increased Energy Shield",
+                    "+1 to Level of all Minion Skills" if tier_name in ("mid", "endgame", "ssf", "starter", "super_budget") else f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
+                ]
+                f_suf: list[str | tuple[str, ...]] = [
+                    f"+{int(t['res'])}% to Fire Resistance",
+                    f"+{int(t['res'])}% to Cold Resistance",
+                    f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate",
+                ]
             else:
-                f_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+                # Minion Focus: pure ES + Mana + Desecrated +2 Minion Skills (ModVeiled.lua) + Ele Res!
+                f_pre = [
+                    f"+{_clamp_int(cap_flat_es_focus * 0.955 * sc, min(18, cap_flat_es_focus), cap_flat_es_focus)} to maximum Energy Shield",
+                    f"{_clamp_int(t['def_pct_small'], min(20, cap_armour_def_slot), cap_armour_def_slot)}% increased Energy Shield",
+                    f"+{_clamp_int(155 * sc, 25, 164)} to maximum Mana",
+                ]
+                f_suf = [
+                    f"+{int(t['res'])}% to Fire Resistance",
+                    f"+{int(t['res'])}% to Cold Resistance",
+                ]
+                if tier_name in ("mid", "endgame"):
+                    f_suf.append("+2 to Level of all Minion Skills")
+                elif tier_name in ("ssf", "starter", "super_budget"):
+                    f_suf.append("+1 to Level of all Minion Skills")
+                else:
+                    f_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+        elif is_1_0:
+            # PoE2 1.0 Caster Focus: `(20-21)% more Spell Damage` (Prefix) + `+1 to Level of all Spell Skills` (Prefix) + Flat ES/Mana (3P / 3S)
+            f_more_v = _clamp_int(21 * sc, 11, 21)
+            f_es_v = _clamp_int(cap_flat_es_focus * 0.955 * sc, min(18, cap_flat_es_focus), cap_flat_es_focus)
+            f_pre = [
+                f"{f_more_v}% more Spell Damage",
+                "+1 to Level of all Spell Skills",
+                f"+{_clamp_int(158 * sc, 28, 164)} to maximum Mana" if sa == "mana_stack" else f"+{f_es_v} to maximum Energy Shield",
+            ]
+            f_crit_v = _clamp_int(cap_focus_spell_crit * 0.95 * sc, min(18, cap_focus_spell_crit), cap_focus_spell_crit)
+            f_cspd_v = _clamp_int(29 * sc, 10, 30)
+            if off_profile == "chaos_dot":
+                f_suf = [
+                    f"{f_cspd_v}% increased Cast Speed",
+                    f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate" if is_ci_profile else f"+{int(t['res'])}% to Fire Resistance",
+                    f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate",
+                ]
+            elif sa == "mana_stack":
+                f_suf = [
+                    f"{f_cspd_v}% increased Cast Speed",
+                    f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate",
+                    f"{f_crit_v}% increased Critical Hit Chance for Spells" if int(t["spell_crit"]) > 0 else f"+{int(t['res'])}% to Fire Resistance",
+                ]
+            elif int(t["spell_crit"]) > 0 and off_profile == "hit_crit":
+                f_suf = [
+                    f"{f_cspd_v}% increased Cast Speed",
+                    f"{f_crit_v}% increased Critical Hit Chance for Spells",
+                    f"{_clamp_int(33 * sc, 12, 34)}% increased Critical Spell Damage Bonus",
+                ]
+            else:
+                f_suf = [
+                    f"{f_cspd_v}% increased Cast Speed",
+                    f"+{int(t['res'])}% to Fire Resistance",
+                    f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate",
+                ]
         elif off_profile == "chaos_dot":
             # Chaos DoT Focus: Chaos Damage + Spell Damage + Flat ES / +2 Spell Skills + Cast Speed + Fire Res or ES Recharge (ZERO dead Spell Crit!)
             f_pre = [
@@ -2803,7 +2997,11 @@ def synthesize_gear_plan(
                 f"{_clamp_int(16 * sc, 5, 16)}% increased Attack Speed"
                 if (not is_spell and not is_minion)
                 else (
-                    f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus"
+                    (
+                        f"{min(34, max(12, int(t['global_crit']) or int(t['crit_dmg'])))}% increased Critical Hit Chance"
+                        if is_1_0
+                        else f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus"
+                    )
                     if (is_spell and off_profile == "hit_crit" and int(t["crit_dmg"]) > 0)
                     else f"+{int(t['res'])}% to Cold Resistance"
                 )
@@ -2832,11 +3030,19 @@ def synthesize_gear_plan(
             ]
         if not is_spell and not is_minion:
             if allow_crit_mods and int(t["crit_dmg"]) > 0 and is_hollow_palm:
-                gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
+                gloves_suf.append(
+                    f"{min(34, max(12, int(t['global_crit']) or int(t['crit_dmg'])))}% increased Critical Hit Chance"
+                    if is_1_0
+                    else f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus"
+                )
             else:
                 gloves_suf.append(f"{_clamp_int(16 * sc, 5, 16)}% increased Attack Speed")
         elif is_spell and off_profile == "hit_crit" and int(t["crit_dmg"]) > 0:
-            gloves_suf.append(f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus")
+            gloves_suf.append(
+                f"{min(34, max(12, int(t['global_crit']) or int(t['crit_dmg'])))}% increased Critical Hit Chance"
+                if is_1_0
+                else f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus"
+            )
         elif int(t["chaos_res"]) > 0 and not is_ci_profile:
             gloves_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
         elif is_ci_profile:

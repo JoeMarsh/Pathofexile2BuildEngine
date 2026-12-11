@@ -32,11 +32,11 @@ from poe2_engine.uniques import optimize_unique_synergies
 DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
     "Ranger": ["Lightning Arrow", "Ice Shot", "Gas Arrow", "Spiral Volley", "Poisonburst Arrow"],
     "Huntress": ["Twister", "Lightning Spear", "Glacial Lance", "Rake"],
-    "Mercenary": ["Galvanic Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Shockburst Rounds"],
-    "Duelist": ["Lightning Spear", "Twister", "Sunder", "Galvanic Shards", "Rake"],
+    "Mercenary": ["Shockburst Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Galvanic Rounds"],
+    "Duelist": ["Cyclone", "Worldcutter", "Blade Plunge", "Skewer", "Charged Slash", "Perforate", "Engage"],
     "Warrior": ["Earthquake", "Rolling Slam", "Sunder", "Stampede", "Hammer of the Gods"],
     "Monk": ["Whirling Assault", "Tempest Flurry", "Ice Strike", "Storm Wave", "Falling Thunder", "Flicker Strike"],
-    "Shadow": ["Flicker Strike", "Poisonburst Arrow", "Whirling Assault", "Ice Strike", "Hexblast"],
+    "Shadow": ["Viper Strike", "Cobra Lash", "Shadow Assault", "Blade of Night", "Viper's Bite", "Whirling Blades", "Ethereal Knives", "Blade Vortex"],
     "Sorceress": ["Spark", "Arc", "Fireball", "Comet", "Cast on Critical", "Cast on Elemental Ailment"],
     "Witch": ["Hexblast", "Detonate Dead", "Spark", "Skeletal Arsonist", "Skeletal Frost Mage", "Cast on Critical"],
     "Druid": ["Tornado", "Volcano", "Entangle", "Maul", "Shred"],
@@ -47,6 +47,9 @@ EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry",
 _NON_MAIN_SKILL_NAMES = {
     "skeletal cleric", "tame beast", "disengage", "escape shot", "frost wall",
     "flame wall", "contagion", "elemental surge", "ancestral spirits",
+    "gladiator's prowess", "shroud", "weaver's trap", "duplicity", "refutation", "dead ringer",
+    "keeper of the flame", "demon magus", "summon squire",
+    "covenant of beidat", "covenant of ghorr", "covenant of k'tash",
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
     "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
@@ -228,6 +231,7 @@ MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
     "twister": 5,           # conservative 5 overlapping twisters with Whirling Slash combo
     "stormblast bolts": 3,  # multi-bolt ground detonation overlap
     "galvanic shards": 2,   # conservative 2 chaining beam hits per burst (statSet=2 Beam)
+    "shockburst shards": 2, # 1.0 renamed Galvanic Shards
     "permafrost bolts": 5,  # conservative 5 of 10 merging shotgun fragments per burst on bosses
     "cluster grenade": 4,   # conservative 4 of 18 mini-grenade blasts overlapping on boss (statSet=2)
     "tornado": 2,
@@ -532,6 +536,7 @@ def _pick_mirage_secondary_ranged_gem(
 
     if "crossbow" in main_wtypes or "crossbow" in main_tags:
         preferred = (
+            "Shockburst Shards",
             "Galvanic Shards",
             "Permafrost Bolts",
             "Explosive Shot",
@@ -909,11 +914,12 @@ def _pick_utility_skill_groups(
         if ct_gems:
             groups.append({"label": "Clear Spread (Contagion)", "enabled": True, "includeInFullDPS": False, "gems": ct_gems})
             added_gem_names.add("contagion")
-    if mlow in ("galvanic shards", "stormblast bolts") and "shockburst rounds" not in added_gem_names:
-        sb_gems = _attach_supports("Shockburst Rounds", ("Concentrated Area", "Elemental Armament II", "Execute II"), max_sups=3)
+    if mlow in ("galvanic shards", "shockburst shards", "stormblast bolts") and not ({"shockburst rounds", "galvanic rounds"} & added_gem_names):
+        payoff_nm = "Galvanic Rounds" if "Galvanic Rounds" in game_data.gems_by_name else "Shockburst Rounds"
+        sb_gems = _attach_supports(payoff_nm, ("Concentrated Area", "Elemental Armament II", "Execute II"), max_sups=3)
         if sb_gems:
-            groups.append({"label": "Boss Payoff (Shockburst Rounds)", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
-            added_gem_names.add("shockburst rounds")
+            groups.append({"label": f"Boss Payoff ({payoff_nm})", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
+            added_gem_names.add(payoff_nm.lower())
     if mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
         sn_gems = _attach_supports("Snipe", ("Window of Opportunity II", "Ambush", "Execute II"), max_sups=3)
         if sn_gems:
@@ -1108,8 +1114,8 @@ def _spirit_buff_compatible(
         return "chaos" in tags
     if b in ("overwhelming presence", "attrition"):
         return (is_attack or is_spell) and not is_minion
-    if b == "mirage archer":
-        # Stormblast Bolts auto-sockets Explosive Shot inside Mirage Archer as its Detonator!
+    if b in ("mirage archer", "projected mirage"):
+        # Stormblast Bolts auto-sockets Explosive Shot inside Mirage Archer / Projected Mirage as its Detonator!
         return mlow == "stormblast bolts"
     if b == "lingering illusion":
         return mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder", "oil barrage") or ("totem" in tags and "conditional" in tags)
@@ -1192,7 +1198,7 @@ def _pick_spirit_gems(
             return False
         if dname == "Ghost Dance" and defense_profile not in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
             return False
-        if dname == "Grim Feast" and defense_profile not in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") and "minion" not in tags:
+        if dname == "Grim Feast" and "minion" not in tags:
             return False
         return True
 
@@ -1216,7 +1222,8 @@ def _pick_spirit_gems(
 
     # Stormblast Bolts real 0.5 meta: prefer socketing Mirage Archer (Explosive Shot) as auto-Detonator when Spirit allows!
     if mlow == "stormblast bolts" and not one_button:
-        _try_add("Mirage Archer")
+        if not _try_add("Projected Mirage"):
+            _try_add("Mirage Archer")
 
     # Charge-driven 0.5 S-tier skills: Combat Frenzy ONLY triggers on Freeze, Electrocute, or Pin!
     can_proc_cf = bool(
@@ -1252,7 +1259,7 @@ def _pick_spirit_gems(
     # Tri-Elemental Twister & elemental_hit attacks (incl. Whirling Assault, Tempest Flurry & Ice Strike): prioritize Trinity + Charge Regulation!
     if (
         is_ele_twister
-        or (eff_off_low == "elemental_hit" and mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "galvanic shards"))
+        or (eff_off_low == "elemental_hit" and mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "galvanic shards", "shockburst shards"))
         or mlow == "tempest flurry"
     ) and ps != "hardcore" and max_spirit >= 130:
         _try_add("Trinity")
@@ -1368,13 +1375,25 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "damage over time" in lbl or "vines" in lbl or "dot" in lbl:
                 return idx
-    if low in ("gas arrow", "gas grenade", "toxic growth"):
+    if low in ("gas arrow", "gas grenade", "toxic growth", "poison trap"):
         want = "poison cloud" if offense_profile == "poison" else "explosion"
         for idx, lbl in labels:
-            if want in lbl:
+            if want in lbl or (offense_profile == "poison" and "gas cloud" in lbl):
                 return idx
         for idx, lbl in labels:
             if "cloud" in lbl or "explosion" in lbl:
+                return idx
+    if low == "cluster trap":
+        for idx, lbl in labels:
+            if "projectile" in lbl:
+                return idx
+    if low == "blade vortex":
+        for idx, lbl in labels:
+            if lbl == "blades" or "blades" in lbl:
+                return idx
+    if low == "conductive runes":
+        for idx, lbl in labels:
+            if "explosion" in lbl:
                 return idx
     if low == "poisonburst arrow":
         for idx, lbl in labels:
@@ -1412,9 +1431,9 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "explosion" in lbl or "eruption" in lbl:
                 return idx
-    if low == "galvanic shards":
+    if low in ("galvanic shards", "shockburst shards"):
         for idx, lbl in labels:
-            if "beam" in lbl:
+            if "beam" in lbl or "pulse" in lbl:
                 return idx
     return None
 
@@ -1569,6 +1588,7 @@ def infer_earned_config(
         )
         main_has_brutality = (
             "brutality iii" in equipped_names
+            or "pure brutality" in equipped_names
             or ("brutality" in equipped_names and "herald of blood" not in equipped_names)
         )
 
@@ -2101,7 +2121,7 @@ def _build_spec_dict(
         if wrapped_spirit_name and sg_low == wrapped_spirit_name:
             continue
         # Data-driven Spirit Meta-Container auto-socketing: Mirage Archer sockets a DISTINCT secondary ranged attack!
-        if sg_low == "mirage archer" and is_ranged_proj_attack and not _is_meta_trigger(main_gem):
+        if sg_low in ("mirage archer", "projected mirage") and is_ranged_proj_attack and not _is_meta_trigger(main_gem):
             sec_gem = _pick_mirage_secondary_ranged_gem(game_data, main_gem, used_active_names)
             if sec_gem is not None:
                 used_active_names.add(sec_gem.name.lower())
@@ -2192,7 +2212,7 @@ def _build_spec_dict(
             glow = gname.lower()
             dlow = (g_obj.description or "").lower()
             # 1. Ranged Attack Mirage container (e.g. Deadeye Mirage Deadeye): socket a DISTINCT secondary ranged attack!
-            if "socketed ranged attacks" in dlow and is_ranged_proj_attack and not _is_meta_trigger(main_gem):
+            if ("socketed ranged attacks" in dlow or "socketed projectile attacks" in dlow) and is_ranged_proj_attack and not _is_meta_trigger(main_gem):
                 sec_gem = _pick_mirage_secondary_ranged_gem(game_data, main_gem, used_active_names | existing_first_gems)
                 if sec_gem is not None:
                     used_active_names.add(sec_gem.name.lower())
@@ -2245,7 +2265,7 @@ def _build_spec_dict(
                         {"id": g_obj.id, "name": g_obj.name, "level": gem_level, "quality": gem_quality},
                         {"id": fb.id, "name": fb.name, "level": gem_level, "quality": gem_quality},
                     ]
-                    for sn in ("Concentrated Area", "Fire Penetration II", "Fire Attunement"):
+                    for sn in ("Concentrated Area", "Elemental Penetration", "Fire Attunement"):
                         so = game_data.support_gems_by_name.get(sn) or game_data.gems_by_name.get(sn)
                         if so:
                             fs_gems.append({"id": so.id, "name": so.name, "level": 1, "quality": 0})
@@ -3394,9 +3414,15 @@ def optimize_spirit_gems(
         gear.defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es")
         or (baseline_eval.ok and float(getattr(baseline_eval.stats, "energy_shield", 0.0) or 0.0) >= 300.0)
     )
+    has_neg_life_regen = (
+        baseline_eval.ok
+        and float(getattr(baseline_eval.stats, "life", 0.0) or 0.0) > 1.0
+        and float(getattr(baseline_eval.stats, "life_regen", 0.0) or 0.0) < -1.0
+    )
     clean_cur_spirit = [
         sg for sg in cur_spirit_gems
         if not (sg.name.lower() == "ghost dance" and not has_es_for_ghost_dance)
+        and not (sg.name.lower() == "berserk" and has_neg_life_regen)
     ]
     cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, main_gem, clean_cur_spirit, utility_groups,
@@ -3426,9 +3452,9 @@ def optimize_spirit_gems(
         cand_names.extend(["Cast on Critical", "Cast on Elemental Ailment", "Archmage"])
     if mlow == "stormblast bolts":
         if not one_button:
-            cand_names.append("Mirage Archer")
+            cand_names.extend(["Projected Mirage", "Mirage Archer"])
         cand_names.extend(["Trinity", "Eternal Rage", "Wind Dancer", "Herald of Thunder", "Berserk", "Charge Regulation"])
-    if mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "shred", "galvanic shards"):
+    if mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "shred", "galvanic shards", "shockburst shards"):
         cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Eternal Rage", "Berserk", "Lingering Illusion", "Combat Frenzy", "Savage Fury"])
     if mlow == "fragmentation rounds":
         cand_names.extend(["Herald of Ice", "Eternal Rage", "Berserk", "Shard Scavenger", "Wind Dancer", "Trinity"])
@@ -3478,9 +3504,11 @@ def optimize_spirit_gems(
             continue
         if low == "magma barrier" and not has_shield:
             continue
-        if low in ("ghost dance", "grim feast") and not has_es_for_ghost_dance and "minion" not in tags:
+        if low == "grim feast" and "minion" not in tags:
             continue
-        if low == "mirage archer" and one_button:
+        if low == "ghost dance" and not has_es_for_ghost_dance and "minion" not in tags:
+            continue
+        if low in ("mirage archer", "projected mirage") and one_button:
             continue
         if low not in _def_utility_spirits and not _spirit_buff_compatible(
             nm, main_gem, gear.weapon_type, offense_profile=gear.offense_profile, gear=gear
@@ -3588,6 +3616,9 @@ def optimize_spirit_gems(
                 t_cfg = t_spec2["config"]
         else:
             t_cfg = t_spec["config"]
+        # Never allow Berserk when standing Life Regen goes negative (prevents Eternal Rage + Berserk passive bleed-out)
+        if any(g.name.lower() == "berserk" for g in trial_list) and ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
+            return None
         sc = score_evaluation(
             ev, tier, main_gem, gear.estimated_divines,
             combo_rotation_mult=combo_rotation_mult, playstyle=ps,

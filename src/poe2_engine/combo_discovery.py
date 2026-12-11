@@ -174,7 +174,7 @@ def _make_combo_id(ascendancy_name: str, main_skill: str, parts: list[str]) -> s
     return f"{base[:83]}_{digest}"
 
 
-SCREENER_VERSION = "0.9.0-mobius"
+SCREENER_VERSION = "1.0.0-honest"
 
 
 def save_discovered_combos(
@@ -472,6 +472,8 @@ def _skill_weapon_families(gem: GemInfo) -> list[str]:
         return ["Talisman"]
     if "slam" in tags or "strike" in tags or "melee" in tags:
         return ["Two Hand Mace", "One Hand Mace"]
+    if "attack" in tags and "spell" not in tags:
+        return ["Dagger"]
     return ["Wand"]
 
 
@@ -666,6 +668,7 @@ def _index_budget_uniques(
     if tier.is_ssf or not tier.allow_uniques or tier.max_divines <= 0.0:
         return []
     max_u_price = min(tier.max_divines, tier.max_unique_divines)
+    valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
     out: list[dict[str, Any]] = []
     for u in game_data.uniques:
         cat = str(u.get("category", "")).strip().lower()
@@ -675,6 +678,8 @@ def _index_budget_uniques(
         base = str(u.get("base", "")).strip()
         raw = str(u.get("raw", ""))
         if not name or not raw:
+            continue
+        if base and valid_base_names and base.lower() not in valid_base_names and "prism of belief" not in name.lower():
             continue
         if cat == "generated" and ("jewel" in base.lower() or "diamond" in base.lower()):
             continue
@@ -707,7 +712,54 @@ def _index_candidate_supports(
     """Index budget-legal Lineage supports + mechanic-defining core supports/spirit gems."""
     allow_lineage = is_lineage_allowed_for_tier(tier.name, tier.character_level)
     out: list[dict[str, Any]] = []
+    skip_substrings = (
+        "fiery death",
+        "mana flare",
+        "decaying hex",
+        "impending doom",
+        "corrupting cry",
+        "empowered sparks",
+        "living lightning",
+        "elemental discharge",
+        "spell echo",
+    )
     for g in game_data.support_gems:
+        name_low = g.name.lower()
+        g_tags = set(g.tags)
+        desc = (g.description or "").lower()
+        if g.tier == 0 and not g.is_lineage and name_low != "scouring flame":
+            continue
+        if any(bad in name_low for bad in skip_substrings):
+            continue
+        if "grants_active_skill" in g_tags and name_low not in ("paquate's pact", "trickster's shard"):
+            continue
+        if "conditional" in g_tags or name_low in ("uhtred's exodus", "uhtred's omen", "uhtred's augury", "varashta's blessing"):
+            continue
+        if desc.startswith("dnt") or any(
+            bad_desc in desc
+            for bad_desc in (
+                "unable to deal or take damage",
+                "cannot deal damage",
+                "not on low life",
+                "cannot be used",
+                "glory requirement",
+                "flask charge",
+                "during the effect of your life flask",
+                "gain a cooldown",
+                "gain a long cooldown",
+                "gain a moderate cooldown",
+                "gaining a cooldown",
+                "adding a cooldown",
+                "cost runic ward",
+                "cannot reload normally",
+                "remove all rage",
+                "corrupted blood on you",
+                "sacrifice a portion of your life",
+                "lose life, mana, and energy shield",
+                "lose life based on your rage",
+            )
+        ):
+            continue
         if g.is_lineage:
             if not allow_lineage:
                 continue
@@ -715,7 +767,6 @@ def _index_candidate_supports(
             if price > tier.max_divines:
                 continue
         else:
-            desc = (g.description or "").lower()
             if not any(k in desc for k in ("cost life", "life instead of mana", "converted to", "per ailment", "damage as extra")):
                 continue
         blob = f"{g.name}\n{g.description or ''}\n{' '.join(g.tags)}"
