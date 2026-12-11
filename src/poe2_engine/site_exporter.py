@@ -59,9 +59,11 @@ CLASS_COLORS: dict[str, str] = {
     "Ranger": "#3ddc97",
     "Huntress": "#2dd4bf",
     "Monk": "#38bdf8",
+    "Shadow": "#22d3ee",
     "Sorceress": "#818cf8",
     "Witch": "#c084fc",
     "Warrior": "#f97316",
+    "Duelist": "#ef4444",
     "Mercenary": "#facc15",
     "Druid": "#a3e635",
 }
@@ -276,30 +278,45 @@ def build_tree_topology(
     """Extract compact PoE2 passive tree geometry (x, y, edges, orbital arcs, clusters, stats)."""
     cache_tree = _safe_read_json(cache_dir / "tree.json")
     tree_ver = str(cache_tree.get("treeVersion", "0_5"))
-    if raw_tree_path is None:
+    raw_tree: dict[str, Any] | None = None
+    if raw_tree_path is not None and raw_tree_path.exists():
+        raw_tree = _safe_read_json(raw_tree_path)
+    else:
         cand = POB_SRC / "TreeData" / tree_ver / "tree.json"
-        if not cand.exists():
-            cand = POB_SRC / "TreeData" / "0_5" / "tree.json"
-        raw_tree_path = cand
-    raw_tree = _safe_read_json(raw_tree_path)
+        if cand.exists():
+            raw_tree = _safe_read_json(cand)
 
-    groups = raw_tree["groups"]
-    orbit_radii = [float(r) for r in raw_tree["constants"]["orbitRadii"]]
-    angles_by_orbit = raw_tree["constants"]["orbitAnglesByOrbit"]
-    raw_nodes = raw_tree["nodes"]
     cache_nodes = cache_tree["nodes"]
+    groups = raw_tree["groups"] if raw_tree and "groups" in raw_tree else None
+    if raw_tree and "constants" in raw_tree:
+        orbit_radii = [float(r) for r in raw_tree["constants"]["orbitRadii"]]
+        angles_by_orbit = raw_tree["constants"]["orbitAnglesByOrbit"]
+    else:
+        orbit_radii = [float(r) for r in (cache_tree.get("orbitRadii") or [0, 82, 162, 335, 493, 662, 846, 251, 1080, 1322])]
+        angles_by_orbit = []
+    raw_nodes = raw_tree["nodes"] if raw_tree and "nodes" in raw_tree else cache_nodes
 
-    # Map ascendancy internalId & background coords from raw_tree["classes"]
+    # Map ascendancy internalId & background coords from raw_tree["classes"] or self-contained cache_tree["classes"]
     asc_meta_by_name: dict[str, dict[str, Any]] = {}
-    for rc in raw_tree.get("classes", []):
-        for ra in rc.get("ascendancies", []):
-            aname = str(ra.get("name", ""))
-            bg = ra.get("background") or {}
-            asc_meta_by_name[aname] = {
-                "internalId": str(ra.get("internalId") or ""),
-                "bgX": round(float(bg.get("x", 0.0)), 1) if bg else None,
-                "bgY": round(float(bg.get("y", 0.0)), 1) if bg else None,
-            }
+    if raw_tree:
+        for rc in raw_tree.get("classes", []):
+            for ra in rc.get("ascendancies", []):
+                aname = str(ra.get("name", ""))
+                bg = ra.get("background") or {}
+                asc_meta_by_name[aname] = {
+                    "internalId": str(ra.get("internalId") or ""),
+                    "bgX": round(float(bg.get("x", 0.0)), 1) if bg else None,
+                    "bgY": round(float(bg.get("y", 0.0)), 1) if bg else None,
+                }
+    for cc in cache_tree.get("classes", []):
+        for ca in cc.get("ascendancies", []):
+            aname = str(ca.get("name", ""))
+            if aname and aname not in asc_meta_by_name:
+                asc_meta_by_name[aname] = {
+                    "internalId": str(ca.get("internalId") or ""),
+                    "bgX": round(float(ca["bgX"]), 1) if ca.get("bgX") is not None else None,
+                    "bgY": round(float(ca["bgY"]), 1) if ca.get("bgY") is not None else None,
+                }
 
     nodes_out: dict[str, dict[str, Any]] = {}
     asc_pts: dict[str, list[tuple[float, float, int]]] = {}
@@ -310,20 +327,28 @@ def build_tree_topology(
     notables_by_name: dict[str, int] = {}
 
     for nid_str, cnode in cache_nodes.items():
-        rnode = raw_nodes.get(nid_str)
+        if cnode.get("type") == "OnlyImage":
+            continue
+        rnode = raw_nodes.get(nid_str) if raw_tree else cnode
         if not rnode:
             continue
-        gidx = rnode.get("group")
-        if gidx is None or gidx < 1 or gidx > len(groups) or groups[gidx - 1] is None:
+        if cnode.get("x") is not None and cnode.get("y") is not None and not raw_tree:
+            x = round(float(cnode["x"]), 1)
+            y = round(float(cnode["y"]), 1)
+        elif groups is not None:
+            gidx = rnode.get("group")
+            if gidx is None or gidx < 1 or gidx > len(groups) or groups[gidx - 1] is None:
+                continue
+            g = groups[gidx - 1]
+            orb = int(rnode.get("orbit", 0) or 0)
+            oidx = int(rnode.get("orbitIndex", 0) or 0)
+            r = orbit_radii[orb] if orb < len(orbit_radii) else 0.0
+            angs = angles_by_orbit[orb] if orb < len(angles_by_orbit) else [0.0]
+            ang = float(angs[oidx]) if oidx < len(angs) else 0.0
+            x = round(float(g["x"]) + math.sin(ang) * r, 1)
+            y = round(float(g["y"]) - math.cos(ang) * r, 1)
+        else:
             continue
-        g = groups[gidx - 1]
-        orb = int(rnode.get("orbit", 0) or 0)
-        oidx = int(rnode.get("orbitIndex", 0) or 0)
-        r = orbit_radii[orb] if orb < len(orbit_radii) else 0.0
-        angs = angles_by_orbit[orb] if orb < len(angles_by_orbit) else [0.0]
-        ang = float(angs[oidx]) if oidx < len(angs) else 0.0
-        x = round(float(g["x"]) + math.sin(ang) * r, 1)
-        y = round(float(g["y"]) - math.cos(ang) * r, 1)
 
         if cnode.get("isKeystone"):
             t_code = "k"
@@ -344,7 +369,7 @@ def build_tree_topology(
             "y": y,
             "t": t_code,
             "n": str(cnode.get("name") or ""),
-            "sid": str(rnode.get("stringId") or ""),
+            "sid": str(rnode.get("stringId") or cnode.get("stringId") or ""),
         }
         if asc_name:
             entry["a"] = asc_name

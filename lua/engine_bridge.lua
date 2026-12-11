@@ -92,14 +92,35 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	newBuild()
 
 	local tree = build.spec.tree
+	-- Patch upstream PoB2 1.0 replacement ascendancies (e.g. Abyssal Lich replace='Lich') when startNodeId was omitted on non-switchable start nodes
+	for _, cls in pairs(tree.classes or {}) do
+		for _, asc in pairs(cls.classes or {}) do
+			if type(asc) == "table" and not asc.startNodeId and asc.replace then
+				for _, baseAsc in pairs(cls.classes or {}) do
+					if type(baseAsc) == "table" and (baseAsc.id == asc.replace or baseAsc.name == asc.replace) and baseAsc.startNodeId then
+						asc.startNodeId = baseAsc.startNodeId
+						break
+					end
+				end
+			end
+		end
+	end
+	local orbitRadiiOut = {}
+	for _, r in ipairs(tree.orbitRadii or (tree.constants and tree.constants.orbitRadii) or {}) do
+		table.insert(orbitRadiiOut, tonumber(r) or 0)
+	end
 	local classesOut = {}
 	for cid, cls in pairs(tree.classes) do
 		local ascs = {}
 		for aid, asc in pairs(cls.classes or {}) do
 			if aid ~= 0 then
+				local bg = type(asc.background) == "table" and asc.background or nil
 				table.insert(ascs, {
 					id = aid,
 					name = asc.name,
+					internalId = asc.internalId or "",
+					bgX = bg and tonumber(bg.x) or nil,
+					bgY = bg and tonumber(bg.y) or nil,
 					startNodeId = asc.startNodeId,
 					replace = asc.replace,
 				})
@@ -120,7 +141,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 
 	local nodesOut = {}
 	for nid, node in pairs(tree.nodes) do
-		if type(nid) == "number" then
+		if type(nid) == "number" and node.type ~= "OnlyImage" then
 			local linked = {}
 			for _, lid in ipairs(node.linkedId or {}) do
 				table.insert(linked, lid)
@@ -134,6 +155,24 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				options = {}
 				for idx, opt in ipairs(node.options) do
 					table.insert(options, { index = idx, name = opt.name or "", sd = opt.sd or {} })
+				end
+			end
+			local variantOptions = nil
+			if node.isMultipleChoiceVariant and type(node.options) == "table" then
+				variantOptions = {}
+				for idx, opt in ipairs(node.options) do
+					if type(opt) == "table" then
+						local optSd = {}
+						for _, s in ipairs(opt.sd or opt.stats or {}) do
+							table.insert(optSd, tostring(s))
+						end
+						table.insert(variantOptions, {
+							index = idx,
+							effectId = tonumber(opt.effectId) or idx,
+							name = opt.dn or opt.name or "",
+							stats = optSd,
+						})
+					end
 				end
 			end
 			local switchOptions = nil
@@ -156,9 +195,28 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					table.insert(recipe, tostring(oil))
 				end
 			end
+			local connsOut = nil
+			if type(node.connections) == "table" and #node.connections > 0 then
+				connsOut = {}
+				for _, c in ipairs(node.connections) do
+					if type(c) == "table" and c.id then
+						table.insert(connsOut, { id = tonumber(c.id), orbit = tonumber(c.orbit) or 0 })
+					end
+				end
+			end
+			local csOut = nil
+			if type(node.classesStart) == "table" and #node.classesStart > 0 then
+				csOut = {}
+				for _, cname in ipairs(node.classesStart) do
+					table.insert(csOut, tostring(cname))
+				end
+			end
 			nodesOut[tostring(nid)] = {
 				id = nid,
 				name = node.dn or "",
+				stringId = node.stringId or "",
+				x = (type(node.x) == "number") and (math.floor(node.x * 10 + 0.5) / 10) or nil,
+				y = (type(node.y) == "number") and (math.floor(node.y * 10 + 0.5) / 10) or nil,
 				type = node.type or "Normal",
 				ascendancyName = node.ascendancyName,
 				isNotable = node.type == "Notable",
@@ -169,11 +227,16 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				isAscendancyStart = node.isAscendancyStart == true,
 				isMultipleChoice = node.isMultipleChoice == true,
 				isMultipleChoiceOption = node.isMultipleChoiceOption == true,
+				isMultipleChoiceVariant = node.isMultipleChoiceVariant == true,
+				isFreeAllocate = node.isFreeAllocate == true,
 				isSwitchable = node.isSwitchable == true,
 				containJewelSocket = node.containJewelSocket == true,
 				stats = stats,
 				linked = linked,
+				connections = connsOut,
+				classesStart = csOut,
 				options = options,
+				variantOptions = variantOptions,
 				switchOptions = switchOptions,
 				recipe = recipe,
 			}
@@ -182,6 +245,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 
 	local ok1, err1 = writeJsonFile(cacheDir .. "/tree.json", {
 		treeVersion = build.spec.treeVersion,
+		orbitRadii = orbitRadiiOut,
 		classes = classesOut,
 		nodes = nodesOut,
 	})
@@ -621,10 +685,12 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	manaCost = safeNum(out.ManaCost)
 
-	local rawPassives, usedAsc, _, _, ws1Used, ws2Used = build.spec:CountAllocNodes()
+	local rawPassives, usedAsc, _, _, ws1Used, ws2Used, ws3Used = build.spec:CountAllocNodes()
 	ws1Used = ws1Used or 0
 	ws2Used = ws2Used or 0
-	local usedPassives = math.max(0, (rawPassives or 0) - math.min(ws1Used, ws2Used))
+	ws3Used = ws3Used or 0
+	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
+	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps = safeNum(out.TotalDPS)
 	local totalDotDps = safeNum(out.TotalDotDPS)
 	local combinedDps = safeNum(out.CombinedDPS)
@@ -1467,14 +1533,62 @@ local function resolveAutoBestWarcrySkill()
 	end
 end
 
-local function buildAttributeHashOverrides(attributeChoices)
+local function ensureReplacementAscStartNode(classId, ascendId, nodeList)
+	local tree = build.spec and build.spec.tree
+	local cls = tree and tree.classes and tree.classes[classId]
+	local asc = cls and cls.classes and cls.classes[ascendId]
+	if type(asc) == "table" and asc.replace then
+		if not asc.startNodeId then
+			for _, baseAsc in pairs(cls.classes or {}) do
+				if type(baseAsc) == "table" and (baseAsc.id == asc.replace or baseAsc.name == asc.replace) and baseAsc.startNodeId then
+					asc.startNodeId = baseAsc.startNodeId
+					break
+				end
+			end
+		end
+		-- Also include AscendClassStart in nodeList so unpatched desktop PoB2 0.25.0 retains replacement ascendancy nodes on XML import!
+		if asc.startNodeId and nodeList then
+			local found = false
+			for _, id in ipairs(nodeList) do
+				if id == asc.startNodeId then found = true; break end
+			end
+			if not found then
+				table.insert(nodeList, 1, asc.startNodeId)
+			end
+		end
+	end
+end
+
+local function buildAttributeHashOverrides(attributeChoices, nodeList)
 	build.spec.hashOverrides = {}
+	local treeNodes = build.spec and build.spec.tree and build.spec.tree.nodes or {}
 	if attributeChoices then
 		for nidStr, attrIdx in pairs(attributeChoices) do
 			local nid = tonumber(nidStr)
 			local idx = tonumber(attrIdx)
 			if nid and idx then
-				pcall(function() build.spec:SwitchAttributeNode(nid, idx) end)
+				local tNode = treeNodes[nid]
+				if tNode and tNode.isMultipleChoiceVariant and build.spec.SwitchVariantNode then
+					local effId = idx
+					if tNode.options and idx >= 1 and idx <= #tNode.options and tNode.options[idx] and tNode.options[idx].effectId then
+						effId = tNode.options[idx].effectId
+					end
+					pcall(function() build.spec:SwitchVariantNode(nid, effId) end)
+				else
+					pcall(function() build.spec:SwitchAttributeNode(nid, idx) end)
+				end
+			end
+		end
+	end
+	-- Auto-initialize any allocated PoE2 1.0+ isMultipleChoiceVariant node without an explicit override
+	-- to options[1].effectId (matching desktop PoB2 AllocNode behavior and emitting <VariantOverride> in XML).
+	if nodeList and build.spec.SwitchVariantNode then
+		for _, nid in ipairs(nodeList) do
+			if nid and not build.spec.hashOverrides[nid] then
+				local tNode = treeNodes[nid]
+				if tNode and tNode.isMultipleChoiceVariant and tNode.options and tNode.options[1] and tNode.options[1].effectId then
+					pcall(function() build.spec:SwitchVariantNode(nid, tNode.options[1].effectId) end)
+				end
 			end
 		end
 	end
@@ -1515,7 +1629,8 @@ local function applyBuildSpec(spec)
 		end
 	end
 	-- Optional attribute node choices: { ["12345"] = 1|2|3 } must be built into hashOverrides BEFORE ImportFromNodeList!
-	local hashOverrides = buildAttributeHashOverrides(spec.attributeChoices)
+	ensureReplacementAscStartNode(classId, ascendId, nodeList)
+	local hashOverrides = buildAttributeHashOverrides(spec.attributeChoices, nodeList)
 	build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 
 	-- 3. Config (Honest standardized boss / mapping preset)
@@ -1648,7 +1763,8 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 				end
 			end
 		end
-		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices)
+		ensureReplacementAscStartNode(classId, ascendId, nodeList)
+		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices, nodeList)
 		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 		if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
 			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)

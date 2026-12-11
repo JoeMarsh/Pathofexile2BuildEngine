@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+import math
 from typing import Any
 
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
@@ -62,7 +63,11 @@ def extract_ascendancy_granted_skills(game_data: GameData) -> dict[tuple[str, st
         asc_name = str(node.get("ascendancyName") or "").strip()
         if not asc_name:
             continue
-        for stat in node.get("stats", []) or []:
+        stat_lines: list[str] = list(node.get("stats", []) or [])
+        for vopt in node.get("variantOptions") or []:
+            if isinstance(vopt, dict):
+                stat_lines.extend(str(s) for s in (vopt.get("stats") or []))
+        for stat in stat_lines:
             if "Grants Skill:" not in stat:
                 continue
             skill_name = stat.split("Grants Skill:", 1)[1].strip()
@@ -121,11 +126,27 @@ def _ascendancy_text(game_data: GameData, asc_name: str) -> str:
             aname = str(node.get("ascendancyName") or "").strip()
             if not aname:
                 continue
-            txt = " ".join(node.get("stats", []) or [])
-            name_txt = str(node.get("name") or "")
-            cache[aname] = (cache.get(aname, "") + " " + name_txt + " " + txt).lower()
+            parts = [str(node.get("name") or ""), *(str(s) for s in (node.get("stats") or []))]
+            for vopt in node.get("variantOptions") or []:
+                if isinstance(vopt, dict):
+                    parts.append(str(vopt.get("name") or ""))
+                    parts.extend(str(s) for s in (vopt.get("stats") or []))
+            cache[aname] = (cache.get(aname, "") + " " + " ".join(parts)).lower()
         setattr(game_data, cache_attr, cache)
     return cache.get(asc_name, "")
+
+
+def _ascendancy_notable_count(game_data: GameData, asc_name: str) -> int:
+    cache_attr = "_ascendancy_notable_count_cache"
+    cache = getattr(game_data, cache_attr, None)
+    if cache is None:
+        cache = {}
+        for node in game_data.nodes.values():
+            aname = str(node.get("ascendancyName") or "").strip()
+            if aname and (node.get("isNotable") or node.get("isMultipleChoiceOption")):
+                cache[aname] = cache.get(aname, 0) + 1
+        setattr(game_data, cache_attr, cache)
+    return cache.get(asc_name, 8)
 
 
 def compute_skill_ascendancy_affinity(
@@ -168,6 +189,8 @@ def compute_skill_ascendancy_affinity(
         ("crossbow" in wtypes or "crossbow" in tags or "grenade" in tags, ("crossbow", "grenade", "reload", "bolt", "ammo", "projectile"), 6.0),
         ("quarterstaff" in wtypes or "staff" in wtypes or "quarterstaff" in tags or "combo" in desc_low, ("combo", "quarterstaff", "hollow form", "unarmed", "strike", "power charge", "elemental expression"), 7.5),
         ("spear" in wtypes or "spear" in tags, ("spear", "projectile", "frenzy", "bleed", "parry", "accuracy rating", "excess chance to hit", "elemental surge", "open weakness", "ring slot", "rings and amulets", "blood boils", "companion", "owl feather"), 5.5),
+        ("one hand sword" in wtypes or "two hand sword" in wtypes or "sword" in tags, ("sword", "martial weapon", "weapon mastery", "valour", "glory", "banner", "strike"), 6.5),
+        ("dagger" in wtypes or "claw" in wtypes or "trap" in tags or "hazard" in tags, ("stealth", "ambush", "darkness", "poison", "hazard", "detonator", "blind", "impale"), 6.5),
         ("slam" in tags or "two hand mace" in wtypes or "one hand mace" in wtypes, ("slam", "aftershock", "heavy stun", "armour", "warcry", "crushing", "ancestral"), 6.0),
         ("warcry" in tags, ("warcry", "warcries", "shield", "block", "armour", "aftershock", "corpse"), 8.0),
         ("attack" in tags, ("attacks using your weapons", "accuracy rating", "excess chance to hit", "open weakness", "skill speed", "ring slot", "rings and amulets", "attack damage", "attack speed", "weapon's damage"), 3.0),
@@ -182,11 +205,14 @@ def compute_skill_ascendancy_affinity(
         ("bleed" in desc_low or "physical" in tags, ("bleed", "physical", "impale", "armour", "critical"), 3.0),
         ("meta" in tags and "trigger" in tags, ("trigger", "critical", "energy", "cast speed", "mana", "elemental", "cooldown"), 6.0),
     ]
+    # Normalize keyword-hit density for omnibus multi-choice trees (e.g. 28-notable Master at Arms vs 8-notable focused trees)
+    notable_cnt = _ascendancy_notable_count(game_data, asc.name)
+    kw_scale = min(1.0, math.sqrt(9.0 / max(9, notable_cnt)))
     for cond, kws, w in keyword_checks:
         if cond:
             hits = sum(1 for kw in kws if kw in asc_txt)
             if hits > 0:
-                score += w * min(2.2, 0.7 + 0.45 * hits)
+                score += kw_scale * w * min(2.2, 0.7 + 0.45 * hits)
 
     # 3. Avoid pairing 0-Spirit ascendancies (e.g. Embrace the Darkness) with Spirit-reserving main skills
     if ("embrace the darkness" in asc_txt or "cannot have spirit" in asc_txt) and (

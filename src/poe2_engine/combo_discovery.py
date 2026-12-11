@@ -893,7 +893,7 @@ def _infer_profiles_for_blueprint(
         off_p = ""
 
     if "chaos inoculation" in ks_low:
-        def_p = "ci_evasion_es" if class_name in ("Ranger", "Huntress", "Monk") else "ci_es"
+        def_p = "ci_evasion_es" if class_name in ("Ranger", "Huntress", "Monk", "Shadow") else "ci_es"
     elif giants_blood_shield or stat_axis == "str_stack" or ("shield_scale" in tags and "block_scale" in tags):
         def_p = "life_armour"
     elif (
@@ -961,17 +961,21 @@ def _generate_candidate_probes(
             cname = entry["class_name"]
             if is_min and cname == "Witch":
                 score += 2.5
-            elif is_sp and cname in ("Sorceress", "Witch", "Druid"):
+            elif is_sp and cname in ("Sorceress", "Witch", "Druid", "Shadow"):
                 score += 1.5
-            elif wt0 == "Bow" and cname in ("Ranger", "Huntress", "Mercenary"):
+            elif wt0 == "Bow" and cname in ("Ranger", "Huntress", "Mercenary", "Duelist", "Shadow"):
                 score += 1.8
-            elif wt0 == "Crossbow" and cname in ("Mercenary", "Ranger"):
+            elif wt0 == "Crossbow" and cname in ("Mercenary", "Ranger", "Duelist"):
                 score += 1.8
-            elif wt0 == "Spear" and cname in ("Huntress", "Ranger", "Monk"):
+            elif wt0 == "Spear" and cname in ("Huntress", "Ranger", "Monk", "Duelist"):
                 score += 1.8
-            elif wt0 == "Quarterstaff" and cname in ("Monk", "Mercenary"):
+            elif wt0 == "Quarterstaff" and cname in ("Monk", "Mercenary", "Shadow"):
                 score += 1.8
-            elif "Mace" in wt0 and cname in ("Warrior", "Mercenary"):
+            elif "Sword" in wt0 and cname in ("Duelist", "Ranger", "Huntress", "Warrior", "Shadow"):
+                score += 2.2
+            elif ("Dagger" in wt0 or "Claw" in wt0) and cname in ("Shadow", "Ranger", "Monk", "Duelist"):
+                score += 2.2
+            elif ("Mace" in wt0 or "Axe" in wt0 or "Flail" in wt0) and cname in ("Warrior", "Duelist", "Mercenary"):
                 score += 1.8
             elif wt0 == "Talisman" and cname == "Druid":
                 score += 1.8

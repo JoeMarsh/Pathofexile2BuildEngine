@@ -1081,9 +1081,12 @@ def test_stagger_delayed_damage_and_patch_special_case_scanner() -> None:
     scan = scan_patch_special_cases(gd)
     assert "Chronomancer: Phased Form" in scan["auto_modeled_stagger"]
     assert "Blood Mage: Grasping Wounds" in scan["auto_modeled_stagger"]
-    assert "Keystone: Unwavering Stance" in scan["auto_modeled_restrictions"]
+    assert any(
+        k in scan["auto_modeled_restrictions"]
+        for k in ("Keystone: Bulwark", "Keystone: Unwavering Stance")
+    )
     assert "Keystone: Vaal Pact" in scan["auto_modeled_restrictions"]
-    assert "Infernalist: Pyromantic Pact" in scan["patch_watchlist"]
+    assert "Keystone: Eternal Youth" in scan["patch_watchlist"]
 
     # 2. Live PoB2 bridge parses Phased Form's 30% / 4s delayed hit directly from allocated node text
     from poe2_engine.tree_optimizer import choose_ascendancy_nodes
@@ -1564,12 +1567,17 @@ def test_wave4_synergies_non_linear_armour_and_cc_window() -> None:
 def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
     from poe2_engine.site_exporter import build_tree_topology, export_static_site
 
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
     topo = build_tree_topology(CACHE_DIR)
-    assert topo["treeVersion"] == "0_5"
-    assert len(topo["nodes"]) == 4914
+    assert topo["treeVersion"] == gd.tree_version
+    assert len(topo["nodes"]) >= 4900
     assert len(topo["edges"]) > 5000
-    assert len(topo["classes"]) == 8
+    assert len(topo["classes"]) == len(gd.classes)
     assert "Abyssal Lich" in topo["ascendancyClusters"]
+    if gd.tree_version != "0_5":
+        cls_names = {c["name"] for c in topo["classes"]}
+        assert {"Duelist", "Shadow"} <= cls_names
+        assert {"Master at Arms", "Knight", "Assassin", "Infiltrator"} <= set(topo["ascendancyClusters"])
     # Verify every node has valid coordinates & stringId for .build export
     for nid, nd in topo["nodes"].items():
         assert isinstance(nd["x"], (int, float)) and isinstance(nd["y"], (int, float))
@@ -1592,7 +1600,7 @@ def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
     manifest = json.loads((tmp_path / "data" / "manifest.json").read_text(encoding="utf-8"))
     index = json.loads((tmp_path / "data" / "builds_index.json").read_text(encoding="utf-8"))
     catalog = json.loads((tmp_path / "data" / "catalog.json").read_text(encoding="utf-8"))
-    assert manifest["treeVersion"] == "0_5"
+    assert manifest["treeVersion"] == gd.tree_version
     assert isinstance(manifest.get("tradeLeagues"), list) and "Standard" in manifest["tradeLeagues"]
     assert len(index["views"]) >= 6
     assert len(catalog["gems"]) >= 5
@@ -2020,6 +2028,77 @@ def test_honest_meta_dps_multiplier_skips_double_throttle_when_pob2_computes_tri
     stats_native = BuildStats.from_dict({"critChance": 10.0, "skillTriggerRate": 0.25})
     assert honest_meta_dps_multiplier(coc, stats_legacy) < 0.35
     assert honest_meta_dps_multiplier(coc, stats_native) == 1.0
+
+
+def test_tree_1_0_duelist_shadow_variants_and_exclusivity() -> None:
+    """Verify PoE2 1.0 Duelist & Shadow optimization, Master at Arms single-Mastery legality, and <VariantOverride> round-trip."""
+    import pytest
+    import xml.etree.ElementTree as ET
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.economy import load_economy_snapshot
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_spirit_gems
+    from poe2_engine.tree_optimizer import optimize_passive_tree
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    if gd.tree_version == "0_5":
+        pytest.skip("Tree 1_0+ test skipped on 0_5 passive tree")
+
+    econ = load_economy_snapshot(allow_network=False)
+    tier = BUDGET_TIERS["endgame"]
+    ls = gd.find_gem("Lightning Spear")
+    pb = gd.find_gem("Poisonburst Arrow")
+
+    w = PoBWorker()
+    try:
+        for cls_name, asc_name, gem in (
+            ("Duelist", "Master at Arms", ls),
+            ("Duelist", "Knight", ls),
+            ("Shadow", "Assassin", pb),
+            ("Shadow", "Infiltrator", ls),
+        ):
+            cls = gd.find_class(cls_name)
+            asc = gd.find_ascendancy(cls, asc_name)
+            gear = synthesize_gear_plan(gd, gem, tier_name="endgame", char_level=95, economy=econ, ascendancy_name=asc_name)
+            spirits = _pick_spirit_gems(gd, gem, max_spirit=180, defense_profile=gear.defense_profile)
+            spec0 = _build_spec_dict(cls, asc, 95, gem, [], spirits, gear, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+            ev0 = w.evaluate_spec(spec0)
+            assert ev0.ok
+
+            sol = optimize_passive_tree(
+                w, gd, cls, asc, gem, gear.weapon_type, gear.defense_profile,
+                tier, gear.estimated_divines, max_passives=60, ascendancy_points=8, iterations=3,
+            )
+            assert sol.evaluation.ok
+            assert sol.evaluation.used_ascendancy <= 8
+            assert sol.evaluation.stats.effective_dps > ev0.stats.effective_dps
+
+            if asc_name == "Master at Arms":
+                wm_nodes = [
+                    nid for nid in sol.ascendancy_nodes
+                    if str(gd.nodes.get(nid, {}).get("name", "")).lower().startswith("weapon mastery:")
+                ]
+                assert len(wm_nodes) <= 1, f"Illegal multiple Weapon Masteries on Set 1: {wm_nodes}"
+
+            # Verify PoB2 XML round-trip & <VariantOverride> emission when any variant notable is allocated
+            exp_spec = _build_spec_dict(
+                cls, asc, 95, gem, [], spirits, gear, sol.all_nodes, sol.attribute_choices,
+                20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd,
+            )
+            ev_exp = w.evaluate_spec(exp_spec)
+            assert ev_exp.ok and ev_exp.pob_xml
+            alloc_variants = [nid for nid in sol.all_nodes if gd.nodes.get(nid, {}).get("isMultipleChoiceVariant")]
+            if alloc_variants:
+                root = ET.fromstring(ev_exp.pob_xml)
+                vo_ids = {int(el.attrib["nodeId"]) for el in root.findall(".//Spec//Overrides//VariantOverride")}
+                assert set(alloc_variants) <= vo_ids
+            rt = w.inspect_xml(ev_exp.pob_xml)
+            assert rt.get("ok")
+            rt_dps = float(rt["stats"]["effectiveDPS"])
+            assert abs(rt_dps - ev_exp.stats.effective_dps) / max(1.0, ev_exp.stats.effective_dps) < 1e-4
+    finally:
+        w.close()
+
 
 
 

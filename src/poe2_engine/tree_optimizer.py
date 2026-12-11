@@ -590,6 +590,25 @@ def score_node_relevance(
     if node.get("isKeystone"):
         # Keystones have major downsides; let PoB2 evaluate them selectively rather than blindly grabbing
         return 0.5
+    v_opts = node.get("variantOptions")
+    if isinstance(v_opts, list) and v_opts:
+        best_opt_val = 0.0
+        for opt in v_opts:
+            opt_stats = " ".join(str(s) for s in (opt.get("stats") or [])).lower()
+            if not opt_stats:
+                continue
+            if exclude_phrases and any(ph in opt_stats for ph in exclude_phrases):
+                continue
+            opt_text = f"{str(node.get('name', '')).lower()} {str(opt.get('name', '')).lower()} {opt_stats}"
+            ov = sum(weight for kw, weight in keywords if kw in opt_text)
+            if "+2 to level of all skills" in opt_stats:
+                ov += 12.0
+            elif "more " in opt_stats and "damage" in opt_stats:
+                ov += 8.0
+            if ov > best_opt_val:
+                best_opt_val = ov
+        if best_opt_val > 0.0 or not node.get("stats"):
+            return best_opt_val * (2.2 if node.get("isNotable") else 1.0)
     stats_text = " ".join(node.get("stats", [])).lower()
     if not stats_text:
         return 0.0
@@ -628,9 +647,77 @@ def _asc_node_meta_for(game_data: GameData, nid: int, asc_name: str) -> dict[str
     return node
 
 
+# Master at Arms Warband notables behind Lessons in War (635): prevent illegally mixing Warbands
+_MAA_WARBAND_BY_NODE: dict[int, tuple[str, int]] = {
+    15234: ("redblade", 19007),
+    52449: ("redblade", 19007),
+    15479: ("redblade", 19007),
+    29066: ("redblade", 19007),
+    38214: ("mutewind", 19993),
+    26959: ("mutewind", 19993),
+    40578: ("mutewind", 19993),
+    54987: ("mutewind", 19993),
+    62321: ("brinerot", 20051),
+    2349: ("brinerot", 20051),
+    5252: ("brinerot", 20051),
+    9029: ("brinerot", 20051),
+}
+
+
 def _asc_point_cost(game_data: GameData, nids: list[int] | set[int]) -> int:
-    """PoE2 isMultipleChoiceOption nodes cost 0 ascendancy points (their parent choice node costs 1)."""
-    return sum(0 if game_data.nodes.get(x, {}).get("isMultipleChoiceOption") else 1 for x in nids)
+    """PoE2 isMultipleChoiceOption and isFreeAllocate nodes cost 0 ascendancy points (matching PoB2 CountAllocNodes)."""
+    total = 0
+    for x in nids:
+        nd = game_data.nodes.get(x, {})
+        if nd.get("isMultipleChoiceOption") or nd.get("isFreeAllocate"):
+            continue
+        total += 1
+    return total
+
+
+def _single_choice_asc_parent(game_data: GameData, g: nx.Graph, nid: int) -> int | None:
+    """Return the mutually-exclusive parent node ID if `nid` is a 1-pick child (MultipleChoiceOption or Master at Arms Weapon Mastery)."""
+    nd = game_data.nodes.get(nid, {})
+    if nd.get("isMultipleChoiceOption"):
+        for nb in g.neighbors(nid):
+            if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
+                return int(nb)
+    if nd.get("isFreeAllocate") and str(nd.get("name", "")).lower().startswith("weapon mastery:"):
+        for nb in g.neighbors(nid):
+            if "manifold master" in str(game_data.nodes.get(nb, {}).get("name", "")).lower():
+                return int(nb)
+    return None
+
+
+def _violates_asc_exclusivity(
+    game_data: GameData,
+    g: nx.Graph,
+    existing_nodes: set[int] | list[int],
+    new_nodes: list[int],
+) -> bool:
+    """Block >1 MultipleChoiceOption per parent, >1 Master at Arms Weapon Mastery on Set 1, or mixed Lessons in War Warbands."""
+    used_parents: set[int] = set()
+    used_warbands: set[str] = set()
+    for nid in existing_nodes:
+        p = _single_choice_asc_parent(game_data, g, nid)
+        if p is not None:
+            used_parents.add(p)
+        wb = _MAA_WARBAND_BY_NODE.get(nid)
+        if wb is not None:
+            used_warbands.add(wb[0])
+    batch_parents: set[int] = set()
+    for nid in new_nodes:
+        p = _single_choice_asc_parent(game_data, g, nid)
+        if p is not None:
+            if p in used_parents or p in batch_parents:
+                return True
+            batch_parents.add(p)
+        wb = _MAA_WARBAND_BY_NODE.get(nid)
+        if wb is not None:
+            if used_warbands and wb[0] not in used_warbands:
+                return True
+            used_warbands.add(wb[0])
+    return False
 
 
 def _asc_candidate_targets(game_data: GameData, asc: AscendancyInfo) -> list[int]:
@@ -644,6 +731,9 @@ def _asc_candidate_targets(game_data: GameData, asc: AscendancyInfo) -> list[int
             continue
         meta = _asc_node_meta_for(game_data, nid, asc.name)
         if meta.get("isMultipleChoice"):
+            continue
+        stats_low = " ".join(str(s) for s in (meta.get("stats") or [])).lower()
+        if "select a warband to reveal new passive skills" in stats_low:
             continue
         if meta.get("isNotable") or meta.get("isMultipleChoiceOption"):
             targets.append(nid)
@@ -672,17 +762,12 @@ def choose_ascendancy_nodes(
 
     allocated: set[int] = {root}
     chosen: list[int] = []
-    used_mc_parents: set[int] = set()
 
     def _add_path(nodes_to_add: list[int]) -> None:
         for nid in nodes_to_add:
             if nid not in allocated and nid != root:
                 allocated.add(nid)
                 chosen.append(nid)
-                if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
-                    for nb in g.neighbors(nid):
-                        if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
-                            used_mc_parents.add(nb)
 
     if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
         req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
@@ -690,7 +775,7 @@ def choose_ascendancy_nodes(
             _add_path(req_path)
 
     notable_targets = _asc_candidate_targets(game_data, asc)
-    while _asc_point_cost(game_data, chosen) < max_points:
+    for _guard in range(max_points + 4):
         cur_pts = _asc_point_cost(game_data, chosen)
         best_path: list[int] | None = None
         best_val = -1.0
@@ -704,9 +789,9 @@ def choose_ascendancy_nodes(
                 meta = _asc_node_meta_for(game_data, nid, asc.name)
                 if meta.get("isMultipleChoice"):
                     continue
-                if meta.get("isMultipleChoiceOption"):
-                    if any(nb in used_mc_parents for nb in g.neighbors(nid)):
-                        continue
+                stats_low = " ".join(str(s) for s in (meta.get("stats") or [])).lower()
+                if "select a warband to reveal new passive skills" in stats_low:
+                    continue
                 try:
                     paths = [nx.shortest_path(g, src, nid) for src in allocated if nx.has_path(g, src, nid)]
                 except Exception:
@@ -718,13 +803,11 @@ def choose_ascendancy_nodes(
                 if not new_nodes:
                     continue
                 add_cost = _asc_point_cost(game_data, new_nodes)
-                if add_cost <= 0 or cur_pts + add_cost > max_points:
+                if cur_pts + add_cost > max_points:
                     continue
-                if any(
-                    game_data.nodes.get(x, {}).get("isMultipleChoiceOption")
-                    and any(nb in used_mc_parents for nb in g.neighbors(x))
-                    for x in new_nodes
-                ):
+                if cur_pts >= max_points and add_cost > 0:
+                    continue
+                if _violates_asc_exclusivity(game_data, g, allocated, new_nodes):
                     continue
                 path_val = 0.0
                 for x in new_nodes:
@@ -1057,35 +1140,25 @@ def optimize_ascendancy_nodes_live(
 
     allocated: set[int] = {root}
     chosen: list[int] = []
-    used_mc_parents: set[int] = set()
 
     def _add(nodes_to_add: list[int]) -> None:
         for nid in nodes_to_add:
             if nid not in allocated and nid != root:
                 allocated.add(nid)
                 chosen.append(nid)
-                if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
-                    for nb in g.neighbors(nid):
-                        if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
-                            used_mc_parents.add(nb)
 
     if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
         req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
         if _asc_point_cost(game_data, req_path) <= max_points:
             _add(req_path)
 
-    for _step in range(max_points):
+    for _step in range(max_points + 4):
         cur_pts = _asc_point_cost(game_data, chosen)
-        if cur_pts >= max_points:
-            break
         cand_branches: list[tuple[int, list[int]]] = []
         seen_branch_sets: set[frozenset[int]] = set()
         for tid in targets:
             if tid in allocated:
                 continue
-            if game_data.nodes.get(tid, {}).get("isMultipleChoiceOption"):
-                if any(nb in used_mc_parents for nb in g.neighbors(tid)):
-                    continue
             try:
                 paths = [nx.shortest_path(g, src, tid) for src in allocated if nx.has_path(g, src, tid)]
             except Exception:
@@ -1097,13 +1170,11 @@ def optimize_ascendancy_nodes_live(
             if not new_nodes:
                 continue
             add_cost = _asc_point_cost(game_data, new_nodes)
-            if add_cost <= 0 or cur_pts + add_cost > max_points:
+            if cur_pts + add_cost > max_points:
                 continue
-            if any(
-                game_data.nodes.get(x, {}).get("isMultipleChoiceOption")
-                and any(nb in used_mc_parents for nb in g.neighbors(x))
-                for x in new_nodes
-            ):
+            if cur_pts >= max_points and add_cost > 0:
+                continue
+            if _violates_asc_exclusivity(game_data, g, allocated, new_nodes):
                 continue
             key = frozenset(new_nodes)
             if key not in seen_branch_sets:
@@ -1345,26 +1416,18 @@ def optimize_ascendancy_nodes_live(
     if _asc_point_cost(game_data, best_asc) < max_points:
         ext_alloc = {root} | set(best_asc)
         ext_list = list(best_asc)
-        ext_mc: set[int] = set()
-        for nid in ext_list:
-            if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
-                for nb in g.neighbors(nid):
-                    if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
-                        ext_mc.add(nb)
         while _asc_point_cost(game_data, ext_list) < max_points:
             rem = max_points - _asc_point_cost(game_data, ext_list)
             cands: list[tuple[float, list[int]]] = []
             for tid in targets:
                 if tid in ext_alloc:
                     continue
-                if game_data.nodes.get(tid, {}).get("isMultipleChoiceOption") and any(nb in ext_mc for nb in g.neighbors(tid)):
-                    continue
                 paths = [nx.shortest_path(g, src, tid) for src in ext_alloc if nx.has_path(g, src, tid)]
                 if not paths:
                     continue
                 new_n = [x for x in min(paths, key=len) if x not in ext_alloc]
                 c = _asc_point_cost(game_data, new_n)
-                if 0 < c <= rem:
+                if 0 <= c <= rem and not _violates_asc_exclusivity(game_data, g, ext_alloc, new_n):
                     ev_t, _, obj_t = eval_fn(main_nodes, ext_list + new_n, attr_choices)
                     if ev_t.ok:
                         cands.append((obj_t + _asc_branch_bonus(new_n, best_ev, ev_t), new_n))
@@ -1375,6 +1438,8 @@ def optimize_ascendancy_nodes_live(
                         continue
                     meta = _asc_node_meta_for(game_data, nid, asc.name)
                     if meta.get("isMultipleChoice") or meta.get("isMultipleChoiceOption"):
+                        continue
+                    if _violates_asc_exclusivity(game_data, g, ext_alloc, [nid]):
                         continue
                     if any(nb in ext_alloc for nb in g.neighbors(nid)):
                         if _asc_point_cost(game_data, [nid]) <= rem:
@@ -1389,16 +1454,103 @@ def optimize_ascendancy_nodes_live(
                 if nid not in ext_alloc:
                     ext_alloc.add(nid)
                     ext_list.append(nid)
-                    if game_data.nodes.get(nid, {}).get("isMultipleChoiceOption"):
-                        for nb in g.neighbors(nid):
-                            if game_data.nodes.get(nb, {}).get("isMultipleChoice"):
-                                ext_mc.add(nb)
         if _asc_point_cost(game_data, ext_list) > _asc_point_cost(game_data, best_asc):
             ev_e, sc_e, obj_e = eval_fn(main_nodes, ext_list, attr_choices)
             if ev_e.ok and (obj_e >= best_obj - 12.0 or ev_e.stats.effective_dps >= best_ev.stats.effective_dps * 0.85):
                 best_asc, best_ev, best_sc, best_obj = ext_list, ev_e, sc_e, obj_e
 
     return best_asc, best_ev, best_sc, best_obj
+
+
+def optimize_variant_choices_live(
+    game_data: GameData,
+    main_nodes: list[int],
+    asc_nodes: list[int],
+    attr_choices: dict[str, int],
+    eval_fn: Any,
+    main_gem: GemInfo | None = None,
+    keywords: list[tuple[str, float]] | None = None,
+) -> tuple[dict[str, int], EvaluationResult, BuildScore, float]:
+    """Select the optimal PoE2 1.0+ `isMultipleChoiceVariant` effectId for every allocated variant node via live PoB2."""
+    cur_choices = dict(attr_choices or {})
+    all_alloc = list(dict.fromkeys([*asc_nodes, *main_nodes]))
+    variant_nids = [
+        nid
+        for nid in all_alloc
+        if game_data.nodes.get(nid, {}).get("isMultipleChoiceVariant")
+        and game_data.nodes.get(nid, {}).get("variantOptions")
+    ]
+    if not variant_nids:
+        ev0, sc0, obj0 = eval_fn(main_nodes, asc_nodes, cur_choices)
+        return cur_choices, ev0, sc0, obj0
+
+    kw_list = list(keywords or ())
+    asc_set = set(asc_nodes)
+    # Lock Master at Arms Lessons in War (635) to whichever Warband child notable was allocated, if any
+    locked_warband_eff: int | None = None
+    for nid in asc_set:
+        wb = _MAA_WARBAND_BY_NODE.get(nid)
+        if wb is not None:
+            locked_warband_eff = wb[1]
+            break
+
+    cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, asc_nodes, cur_choices)
+    for nid in variant_nids:
+        v_opts = game_data.nodes[nid].get("variantOptions") or []
+        if not v_opts:
+            continue
+        if nid == 635 and locked_warband_eff is not None:
+            cur_choices[str(nid)] = locked_warband_eff
+            cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, asc_nodes, cur_choices)
+            continue
+        if main_gem is not None:
+            grant_target = f"grants skill: {main_gem.name.strip().lower()}"
+            grant_opt = next(
+                (
+                    opt
+                    for opt in v_opts
+                    if any(grant_target == str(s).strip().lower() for s in (opt.get("stats") or []))
+                ),
+                None,
+            )
+            if grant_opt is not None:
+                cur_choices[str(nid)] = int(grant_opt.get("effectId", 1))
+                cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, asc_nodes, cur_choices)
+                continue
+
+        best_eff = int(v_opts[0].get("effectId", 1))
+        best_rank = -1e12
+        best_res: tuple[EvaluationResult, BuildScore, float] | None = None
+        for opt in v_opts:
+            eff_id = int(opt.get("effectId", 1))
+            trial_choices = dict(cur_choices)
+            trial_choices[str(nid)] = eff_id
+            ev_t, sc_t, obj_t = eval_fn(main_nodes, asc_nodes, trial_choices)
+            if not ev_t.ok:
+                continue
+            tie_break = 0.0
+            opt_stats_low = " ".join(str(s) for s in (opt.get("stats") or [])).lower()
+            if kw_list:
+                tie_break += 0.005 * score_node_relevance(
+                    {"name": opt.get("name", ""), "stats": opt.get("stats", []), "isNotable": True},
+                    kw_list,
+                )
+            if main_gem is not None:
+                if "strength requirement" in opt_stats_low and main_gem.req_str > 0:
+                    tie_break += 0.05
+                if "dexterity requirement" in opt_stats_low and main_gem.req_dex > 0:
+                    tie_break += 0.05
+                if "intelligence requirement" in opt_stats_low and main_gem.req_int > 0:
+                    tie_break += 0.05
+            rank = obj_t + tie_break
+            if rank > best_rank:
+                best_rank = rank
+                best_eff = eff_id
+                best_res = (ev_t, sc_t, obj_t)
+        cur_choices[str(nid)] = best_eff
+        if best_res is not None:
+            cur_ev, cur_sc, cur_obj = best_res
+    return cur_choices, cur_ev, cur_sc, cur_obj
 
 
 def _primary_attr_idx(gem: GemInfo) -> int:
@@ -1445,18 +1597,26 @@ def auto_attribute_choices(
     When `stat_axis` is set (`str_stack`/`dex_stack`/`int_stack`/`mana_stack`), all surplus travel
     nodes after minimum requirements are met are routed into the stacked attribute!
     """
+    preserved_variants: dict[str, int] = {}
+    if existing_choices:
+        for k, v in existing_choices.items():
+            try:
+                if game_data.nodes.get(int(k), {}).get("isMultipleChoiceVariant"):
+                    preserved_variants[str(k)] = int(v)
+            except (TypeError, ValueError):
+                pass
     attr_nodes = [nid for nid in main_nodes if game_data.nodes.get(nid, {}).get("isAttribute")]
     if not attr_nodes:
-        return {}
+        return preserved_variants
 
     default_idx = _preferred_attr_idx(gem, stat_axis)
 
     # Subtract existing travel-node contributions when estimating baseline attributes before reassignment
     base_str, base_dex, base_int = have_str, have_dex, have_int
     if existing_choices and (have_str > 0.0 or have_dex > 0.0 or have_int > 0.0):
-        c1 = sum(1 for v in existing_choices.values() if int(v) == 1)
-        c2 = sum(1 for v in existing_choices.values() if int(v) == 2)
-        c3 = sum(1 for v in existing_choices.values() if int(v) == 3)
+        c1 = sum(1 for k, v in existing_choices.items() if str(k) not in preserved_variants and int(v) == 1)
+        c2 = sum(1 for k, v in existing_choices.items() if str(k) not in preserved_variants and int(v) == 2)
+        c3 = sum(1 for k, v in existing_choices.items() if str(k) not in preserved_variants and int(v) == 3)
         base_str = max(0.0, have_str - 5.0 * c1)
         base_dex = max(0.0, have_dex - 5.0 * c2)
         base_int = max(0.0, have_int - 5.0 * c3)
@@ -1482,7 +1642,7 @@ def auto_attribute_choices(
         key=lambda idx: (0 if idx in gem_req_attrs else 1, deficits[idx] if deficits[idx] > 0 else 1e9, idx),
     )
 
-    choices: dict[str, int] = {}
+    choices: dict[str, int] = dict(preserved_variants)
     for nid in attr_nodes:
         pick = default_idx
         for idx in ordered_attrs:
@@ -2286,6 +2446,15 @@ def optimize_passive_tree(
             defense_profile=defense_profile,
             has_shield=has_shield,
             giants_blood_shield=giants_blood_shield,
+        )
+        best_attr, best_eval, best_score, best_obj = optimize_variant_choices_live(
+            game_data=game_data,
+            main_nodes=best_main,
+            asc_nodes=asc_nodes,
+            attr_choices=best_attr,
+            eval_fn=_eval_nodes,
+            main_gem=main_gem,
+            keywords=keywords,
         )
 
     # Dynamic live mana-deficit & attribute-deficit boost: if the build is burning more mana/sec than

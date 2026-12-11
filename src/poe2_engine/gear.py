@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from poe2_engine.config import POB_SRC
+from poe2_engine.config import CACHE_DIR, POB_SRC
 from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo
 from poe2_engine.economy import ENDGAME_RUNE_FLOOR_DIVINES, EconomySnapshot
 
@@ -1081,23 +1081,36 @@ _ANOINT_RECIPES_CACHE: dict[str, dict[str, tuple[str, ...]]] = {}
 
 
 def _get_anoint_recipes(tree_version: str) -> dict[str, tuple[str, ...]]:
-    """Load exact notable -> Liquid Emotion recipe tuple mapping from PoB2 TreeData."""
+    """Load exact notable -> Liquid Emotion recipe tuple mapping from extracted cache or PoB2 TreeData."""
     ver = tree_version or "0_5"
     if ver in _ANOINT_RECIPES_CACHE:
         return _ANOINT_RECIPES_CACHE[ver]
     recipes: dict[str, tuple[str, ...]] = {}
-    cand = POB_SRC / "TreeData" / ver / "tree.json"
-    if not cand.exists():
-        cand = POB_SRC / "TreeData" / "0_5" / "tree.json"
-    if cand.exists():
+    candidates: list[Path] = []
+    cache_tree_path = CACHE_DIR / "tree.json"
+    if cache_tree_path.exists():
+        candidates.append(cache_tree_path)
+    pob_tree_json = POB_SRC / "TreeData" / ver / "tree.json"
+    if pob_tree_json.exists():
+        candidates.append(pob_tree_json)
+    # When a newly released tree version (e.g. 1_0) has not populated Liquid Emotion recipes in tree.lua yet,
+    # fall back to 0_5 recipe tiers (matched strictly against notables that still exist in `game_data.nodes`).
+    fallback_05 = POB_SRC / "TreeData" / "0_5" / "tree.json"
+    if fallback_05.exists() and fallback_05 not in candidates:
+        candidates.append(fallback_05)
+    for cand in candidates:
         try:
             raw_tree = json.loads(cand.read_text(encoding="utf-8"))
+            if cand == cache_tree_path and str(raw_tree.get("treeVersion", "")) not in ("", ver):
+                continue
             for n in (raw_tree.get("nodes") or {}).values():
                 if n.get("isNotable") and not n.get("ascendancyName") and n.get("recipe"):
                     nm = str(n.get("name", "")).strip()
                     rec = tuple(str(e).strip() for e in (n.get("recipe") or []) if str(e).strip())
                     if nm and rec:
                         recipes[nm] = rec
+            if recipes:
+                break
         except Exception:
             pass
     _ANOINT_RECIPES_CACHE[ver] = recipes
@@ -1236,10 +1249,11 @@ def _pick_anoint_notable(
         recipe = node.get("recipe") if has_node_recipes else recipe_map.get(name)
         if not recipe:
             recipe = recipe_map.get(name)
-        if not recipe:
-            continue
-        if _anoint_recipe_max_tier(recipe) > max_emotion_tier:
-            continue
+        if recipe_map or has_node_recipes:
+            if not recipe:
+                continue
+            if _anoint_recipe_max_tier(recipe) > max_emotion_tier:
+                continue
         text = " ".join(node.get("stats", [])).lower()
         if not text or "cannot " in text or "less " in text:
             continue
