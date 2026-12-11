@@ -1,6 +1,6 @@
 # Path of Exile 2 Build Engine
 
-**Browse 2,000+ pre-trained PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+**Browse 1,400+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
@@ -93,7 +93,7 @@ Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 <details>
 <summary><b>Static Build Showcase Website (GitHub Pages / Vercel)</b></summary>
 
-The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, real PoE2 `0_5` passive tree constellation renderer, side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
+The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, real PoE2 `1.0` passive tree constellation renderer (all 10 classes & 27 ascendancies including Duelist & Shadow), side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
 
 1. **Refresh `site/data/` after any training sweep or PoE2 patch:**
    ```powershell
