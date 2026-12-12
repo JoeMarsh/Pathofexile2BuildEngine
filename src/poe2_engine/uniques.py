@@ -1037,8 +1037,10 @@ def rank_candidate_uniques(
             syn += 16.0  # Allies in Presence gain 15-25% Extra Chaos Damage (1.18x!)
         elif nlow == "atziri's rule" and is_spell and weapon_type == "Staff" and not is_ci:
             syn += 15.0 if asc_low == "blood mage" else 11.5
-        elif nlow == "heatshiver" and "cold" in tags and not is_minion and not is_ci:
-            syn += 15.0 if "frostbolt" in mlow else 12.0
+        elif nlow == "heatshiver" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion and not is_ci:
+            syn += 15.0 if ("frostbolt" in mlow or "fragmentation rounds" in mlow) else 12.0
+        elif nlow == "the pandemonius" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion:
+            syn += 18.5 if "fragmentation rounds" in mlow else 16.0  # 1.0: Inverts Frozen Enemy Ele Res + 75% Cold Pen!
         elif nlow == "snakepit" and is_spell and "projectile" in tags:
             syn += 12.5
         elif nlow == "seed of cataclysm" and is_spell and offense_profile == "hit_crit":

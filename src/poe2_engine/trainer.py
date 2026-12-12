@@ -1524,6 +1524,8 @@ def _execute_episode_core(
         if (parent_dict and parent_dict.get("budget_tier") == budget_name)
         else []
     )
+    if combo_pair and combo_pair.partner_skill.lower() == "permafrost bolts" and "Projectile Acceleration III" in parent_p_sups:
+        parent_p_sups = []
     utility_groups = _pick_utility_skill_groups(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
         one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
@@ -2018,8 +2020,14 @@ def _execute_episode_core(
                 rep_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
 
-    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners (skipped during Stage-1 broad screen!)
+    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners & Permafrost Bolts Breachlord's Rift (skipped during Stage-1 broad screen!)
     partner_supports_opt: list[str] = list(parent_p_sups)
+    main_has_lin = any(s.is_lineage for s in supports)
+    if main_has_lin and partner_supports_opt:
+        partner_supports_opt = [
+            sn for sn in partner_supports_opt
+            if not (game_data.support_gems_by_name.get(sn) and game_data.support_gems_by_name[sn].is_lineage)
+        ]
     if (
         not is_stage1_screen
         and not one_button
@@ -2037,6 +2045,65 @@ def _execute_episode_core(
             tree_sol.score = score_evaluation(
                 ev_p, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
+    elif (
+        not is_stage1_screen
+        and not one_button
+        and combo_pair is not None
+        and not combo_pair.include_partner_in_full_dps
+        and combo_pair.partner_skill.lower() == "permafrost bolts"
+        and allow_lin
+        and not main_has_lin
+        and tier.support_slots >= 4
+        and "Breachlord's Rift" in game_data.support_gems_by_name
+    ):
+        pb_idx = next(
+            (
+                i
+                for i, grp in enumerate(utility_groups)
+                if grp.get("gems") and str(grp["gems"][0].get("name", "")).lower() == "permafrost bolts"
+            ),
+            None,
+        )
+        pb_gem_obj = game_data.active_gems_by_name.get("Permafrost Bolts") or game_data.gems_by_name.get("Permafrost Bolts")
+        if pb_idx is not None and pb_gem_obj is not None:
+            cand_pb_sups = ["Freeze", "Ice Bite II", "Cold Exposure", "Breachlord's Rift"][: tier.support_slots]
+            trial_ug = [dict(g) for g in utility_groups]
+            trial_ug[pb_idx] = dict(trial_ug[pb_idx])
+            trial_ug[pb_idx]["gems"] = [
+                {"id": pb_gem_obj.id, "name": pb_gem_obj.name, "level": tier.gem_level, "quality": tier.gem_quality}
+            ] + [
+                {"id": game_data.support_gems_by_name[sn].id, "name": sn, "level": 1, "quality": 0}
+                for sn in cand_pb_sups
+                if sn in game_data.support_gems_by_name
+            ]
+            br_spec1 = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=trial_ug, game_data=game_data, main_count=main_count, one_button=one_button,
+            )
+            ev_br1 = worker.evaluate_spec(br_spec1)
+            if ev_br1.ok:
+                cfg_br = infer_earned_config(
+                    HONEST_BOSS_CONFIG, gem, spirit_gems, trial_ug,
+                    eval_stats=ev_br1.stats, main_count=main_count, one_button=one_button,
+                    combo_pair=combo_pair, supports=supports, gear=gear,
+                )
+                br_spec2 = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality, cfg_br,
+                    utility_groups=trial_ug, game_data=game_data, main_count=main_count, one_button=one_button,
+                )
+                ev_br2 = worker.evaluate_spec(br_spec2)
+                if ev_br2.ok:
+                    sc_br2 = score_evaluation(
+                        ev_br2, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                    )
+                    if sc_br2.overall >= tree_sol.score.overall:
+                        partner_supports_opt = cand_pb_sups
+                        utility_groups = trial_ug
+                        earned_cfg = cfg_br
+                        tree_sol.evaluation = ev_br2
+                        tree_sol.score = sc_br2
 
     # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (skipped on SSF & Stage-1 broad screen!)
     if not is_stage1_screen and enable_uniques and tier.allow_uniques and not tier.is_ssf:

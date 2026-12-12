@@ -1513,14 +1513,31 @@ def mcp_config() -> None:
     console.print(_json.dumps(snippet, indent=2))
 
 
+@app.command("promote-tiers")
+def promote_tiers(
+    workers: int = typer.Option(24, "--workers", help="Parallel Headless PoB2 workers (0 = auto)."),
+) -> None:
+    """Cascade monotonic upward budget-tier promotions (SSF -> League Start -> Mid-Game -> Endgame)."""
+    from poe2_engine.tier_promotion import promote_archives_upward
+
+    res = promote_archives_upward(cache_dir=CACHE_DIR, workers=workers, progress_cb=lambda m: console.print(f"[cyan]{m}[/cyan]"))
+    console.print(f"[bold green]Upward tier promotion complete in {res['elapsed_seconds']}s![/bold green]")
+
+
 @app.command("export-site")
 def export_site(
     out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
     top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
     no_pob: bool = typer.Option(False, "--no-pob", help="Skip single-worker PoB2 enrichment for uncached builds (instant pure-JSON refresh)."),
-    max_new_evals: int = typer.Option(400, "--max-new-evals", help="Cap on uncached single-worker PoB2 evaluations per export."),
+    promote: bool = typer.Option(True, "--promote/--no-promote", help="Run monotonic upward tier promotion before exporting."),
+    max_new_evals: int = typer.Option(800, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
 ) -> None:
     """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
+    if promote:
+        from poe2_engine.tier_promotion import promote_archives_upward
+
+        promote_archives_upward(cache_dir=CACHE_DIR, progress_cb=lambda m: console.print(f"[cyan]{m}[/cyan]"))
+
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
         tid = prog.add_task("Exporting passive tree topology and trained archives...")
 

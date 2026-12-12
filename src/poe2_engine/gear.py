@@ -578,8 +578,8 @@ def _pick_best_base(
 
 
 def _element_for_skill(gem: GemInfo) -> str:
-    if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
-        return "Cold"  # Comet payload
+    if gem.name.lower() in ("cast on critical", "cast on elemental ailment", "fragmentation rounds"):
+        return "Cold"  # Comet payload / Fragmentation Rounds Vs Frozen 100% Phys->Cold explosion
     tags = set(gem.tags)
     if "lightning" in tags:
         return "Lightning"
@@ -763,8 +763,26 @@ def _pick_weapon_base(
             pref_grenade = ("Trarthan Cannon", "Siege Crossbow", "Cannonade Crossbow", "Bombard Crossbow")
             return _pick_best_base(game_data, "Crossbow", max_req_level, prefer_names=pref_grenade)
         else:
-            # Prefer Gemini Crossbow ('Loads an additional bolt') first for all non-grenade bolt skills
-            pref_xbows = ("Gemini Crossbow", "Elegant Crossbow", "Desolate Crossbow", "Flexed Crossbow")
+            # PoE2 1.0: Gemini Crossbow implicit is now 'Rain Skills fire an additional Projectile' (5% crit),
+            # whereas Elegant Crossbow (Lv 78) & Piercing Crossbow (Lv 50) have 8.5% base Crit for bolt skills!
+            mlow_xb = main_gem.name.lower() if main_gem else ""
+            if mlow_xb in ("siege cascade", "hailstorm rounds"):
+                pref_xbows: tuple[str, ...] = ("Gemini Crossbow", "Elegant Crossbow", "Desolate Crossbow", "Flexed Crossbow")
+            elif offense_profile in ("bleed", "poison"):
+                pref_xbows = ("Trarthan Cannon", "Gemini Crossbow", "Desolate Crossbow", "Stout Crossbow", "Runeforged Dyad Crossbow")
+            else:
+                pref_xbows = (
+                    "Elegant Crossbow",
+                    "Engraved Crossbow",
+                    "Gemini Crossbow",
+                    "Desolate Crossbow",
+                    "Intricate Crossbow",
+                    "Bleak Crossbow",
+                    "Piercing Crossbow",
+                    "Runeforged Dyad Crossbow",
+                    "Alloy Crossbow",
+                    "Varnished Crossbow",
+                )
             return _pick_best_base(game_data, "Crossbow", max_req_level, prefer_names=pref_xbows)
     elif weapon_type == "TrapTool":
         # Heavy Trap (59-88 Phys + 100% Surpassing Chance to Rearm!) & Lead Trap (Lv 51, 100% Rearm!)
@@ -1226,8 +1244,10 @@ def _pick_anoint_notable(
     if "minion" in tags:
         kws.extend([("minions deal", 7.0), ("minion", 5.0)])
     for elem in ("lightning", "cold", "fire", "chaos"):
-        if elem in tags:
+        if elem in tags or (elem == "cold" and main_gem.name.lower() == "fragmentation rounds"):
             kws.append((f"{elem} damage", 5.5))
+    if main_gem.name.lower() == "fragmentation rounds":
+        kws.extend([("frozen", 5.5), ("freeze", 3.5), ("reload", 6.0)])
     if defense_profile == "ci_es":
         kws.extend([("maximum energy shield", 5.0), ("energy shield recharge", 3.5), ("faster start of energy shield recharge", 3.5)])
     elif defense_profile == "ci_evasion_es":

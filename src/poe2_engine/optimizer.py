@@ -39,7 +39,7 @@ from poe2_engine.uniques import optimize_unique_synergies
 DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
     "Ranger": ["Lightning Arrow", "Ice Shot", "Gas Arrow", "Spiral Volley", "Poisonburst Arrow"],
     "Huntress": ["Twister", "Lightning Spear", "Glacial Lance", "Rake"],
-    "Mercenary": ["Shockburst Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Galvanic Rounds"],
+    "Mercenary": ["Shockburst Shards", "Stormblast Bolts", "Explosive Shot", "Gas Grenade", "Galvanic Rounds", "Fragmentation Rounds"],
     "Duelist": [
         "Shield Wall", "Lightning Spear", "Rake", "Glacial Lance", "Stormblast Bolts",
         "Shockburst Shards", "Sunder", "Rolling Slam", "Earthquake", "Tamed Companion",
@@ -768,7 +768,12 @@ def _pick_utility_skill_groups(
     eff_tags = set(tags) | (set(totem_payload.tags) if totem_payload is not None else set())
     is_spell = is_meta or ("spell" in eff_tags and "attack" not in eff_tags)
     is_minion = "minion" in tags
-    is_ele = is_meta or bool(eff_tags & {"fire", "cold", "lightning"}) or offense_profile.strip().lower() == "elemental_hit"
+    is_ele = (
+        is_meta
+        or bool(eff_tags & {"fire", "cold", "lightning"})
+        or offense_profile.strip().lower() == "elemental_hit"
+        or main_gem.name.lower() == "fragmentation rounds"
+    )
 
     def _gem_entry(
         name: str,
@@ -880,7 +885,7 @@ def _pick_utility_skill_groups(
         "ball lightning": ("Multishot II", "Magnified Area II"),
         "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
         "ice shot": ("Multishot II", "Freeze", "Cold Exposure"),
-        "permafrost bolts": ("Freeze", "Ice Bite II", "Projectile Acceleration III"),
+        "permafrost bolts": ("Freeze", "Ice Bite II", "Cold Exposure"),
         "oil grenade": ("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
     }
     resolved_combo = combo_pair if combo_pair is not None else get_synergy_graph(game_data).resolve_combo_partner(
@@ -1205,7 +1210,7 @@ def _spirit_buff_compatible(
     if b == "herald of thunder":
         return is_attack and not is_minion and ("lightning" in tags or is_ele_profile or is_ele_twister)
     if b == "herald of ice":
-        return is_attack and not is_minion and ("cold" in tags or is_ele_profile or is_ele_twister)
+        return is_attack and not is_minion and ("cold" in tags or is_ele_profile or is_ele_twister or mlow == "fragmentation rounds")
     if b == "herald of ash":
         return is_attack and not is_minion and ("fire" in tags or is_ele_profile or is_ele_twister)
     if b == "herald of blood":
@@ -1226,12 +1231,16 @@ def _spirit_buff_compatible(
         # Trinity requires multi-elemental Hit damage (tri-ele attacks / Painter's Servant / Elemental Twister) to build >100 Resonance!
         return (is_ele_profile or is_ele_twister) and not is_minion and mlow not in ("falling thunder",)
     if b == "elemental conflux":
-        return has_ele and not is_minion
+        return (has_ele or mlow == "fragmentation rounds") and not is_minion
     if b == "savage fury":
         return bool(tags & {"shapeshift", "bear", "wolf", "wyvern"})
     if b == "shard scavenger":
         return is_crossbow
-    if b in ("eternal rage", "berserk", "charge regulation"):
+    if b == "eternal rage":
+        return is_attack and not is_minion
+    if b == "berserk":
+        return is_attack and not is_minion and ("melee" in tags or "rage" in desc_low)
+    if b == "charge regulation":
         return is_attack and not is_minion
     if b == "war banner":
         return is_attack and not is_minion
@@ -1367,7 +1376,7 @@ def _pick_spirit_gems(
     elif "totem" in tags and "conditional" in tags:
         # Charge-gated meta totems (Spell Totem / Ancestral Warrior Totem) earn Power Charges via Lingering Illusion
         _try_add("Lingering Illusion")
-    elif mlow in ("lightning spear", "storm lance", "glacial lance", "spiral volley", "shred"):
+    elif mlow in ("lightning spear", "storm lance", "glacial lance", "spiral volley", "shred", "fragmentation rounds"):
         if can_proc_cf:
             _try_add("Combat Frenzy")
 
@@ -1722,7 +1731,7 @@ def infer_earned_config(
 
     # 1. Skill-specific earned stages / combo / minion presence / realistic ranged distance
     if "projectile" in tags and "melee" not in tags:
-        cfg.setdefault("enemyDistance", 25)
+        cfg.setdefault("enemyDistance", 12 if "merging" in tags else 25)
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
@@ -1866,6 +1875,7 @@ def infer_earned_config(
     elif main_has_ele_focus:
         cfg.pop("conditionEnemyChilled", None)
         cfg.pop("conditionEnemyFrozen", None)
+        cfg.pop("conditionFrozenEnemyRecently", None)
 
     if mname == "fragmentation rounds":
         _fr_enablers = frozenset({"permafrost bolts", "freezing mark", "ice shot", "frost bomb", "glacial bolt", "ice nova"})
@@ -1884,8 +1894,12 @@ def infer_earned_config(
         if has_fr_freeze:
             cfg["conditionEnemyChilled"] = True
             cfg["conditionEnemyFrozen"] = True
+            cfg["conditionFrozenEnemyRecently"] = True
         else:
             cfg.pop("conditionEnemyFrozen", None)
+            cfg.pop("conditionFrozenEnemyRecently", None)
+    elif cfg.get("conditionEnemyFrozen"):
+        cfg["conditionFrozenEnemyRecently"] = True
 
     if non_main_ignite or (not main_has_ele_focus and (ignite_up >= 0.70 or ("fire" in tags and not eval_stats))):
         cfg["conditionEnemyIgnited"] = True
@@ -1972,7 +1986,7 @@ def infer_earned_config(
     if consumes_frenzy_every_use:
         cfg.pop("useFrenzyCharges", None)
     if (
-        any(k in equipped_names for k in ("berserk", "eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
+        any(k in equipped_names for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
         or (eval_stats and getattr(eval_stats, "can_gain_rage", False))
     ):
         cfg["multiplierRage"] = 30
@@ -2246,7 +2260,11 @@ def _build_spec_dict(
     else:
         extra_spirit_budget = 0
 
-    has_rakiata = any(s.name.lower() == "rakiata's flow" for s in supports)
+    has_pandemonius_inv = bool(
+        (config or {}).get("conditionEnemyFrozen")
+        and any("the pandemonius" in str(it.get("raw", "")).lower() for it in (getattr(gear, "items", None) or ()))
+    )
+    has_rakiata = any(s.name.lower() == "rakiata's flow" for s in supports) or has_pandemonius_inv
     eff_utility_groups = (
         strip_rakiata_conflicting_utilities(utility_groups)
         if (has_rakiata or has_brutality)
@@ -3199,13 +3217,30 @@ def optimize_support_gems(
             if is_talisman_skill:
                 for tal_sup in ("Impale", "Heavy Swing", "Heft", "Uul-Netol's Embrace", "Garukhan's Resolve", "Embitter"):
                     _seed_support(tal_sup)
-            if off_low == "elemental_hit" or bool(main_tags & {"fire", "cold", "lightning"}) or has_plaguefinger:
+            if off_low == "elemental_hit" or bool(main_tags & {"fire", "cold", "lightning"}) or has_plaguefinger or mlow == "fragmentation rounds":
                 for ele_sup in ("Rakiata's Flow", "Elemental Armament II", "Elemental Armament III"):
                     _seed_support(ele_sup)
-                if "cold" in main_tags or off_low == "elemental_hit":
+                if "cold" in main_tags or off_low == "elemental_hit" or mlow == "fragmentation rounds":
                     _seed_support("Verglas")
             if is_xbow_skill:
-                for xb_sup in ("Fresh Clip II", "Ratha's Assault", "Garukhan's Resolve", "Elemental Focus", "Elemental Armament II", "Elemental Armament III", "Rakiata's Flow"):
+                for xb_sup in (
+                    "Double Barrel III",
+                    "Double Barrel II",
+                    "Nimble Reload",
+                    "Close Combat II",
+                    "Concentrated Area",
+                    "Supercritical",
+                    "Exploit Weakness",
+                    "Cold Penetration",
+                    "Rakiata's Flow",
+                    "Elemental Armament II",
+                    "Elemental Armament III",
+                    "Elemental Focus",
+                    "Rapid Clip",
+                    "Fresh Clip",
+                    "Ratha's Assault",
+                    "Garukhan's Resolve",
+                ):
                     _seed_support(xb_sup)
             if is_bow_skill or mlow == "spiral volley":
                 for bw_sup in ("Armour Break III", "Uruk's Smelting", "Heightened Charges", "Perpetual Charge"):
@@ -3964,7 +3999,7 @@ def optimize_partner_supports(
         if len(chosen) >= tier.support_slots:
             break
         # Enforce global MaxLineageCount = 1 across Main + Partner skills
-        if sup.is_lineage and sup.name.lower() in main_lineage_names:
+        if sup.is_lineage and (bool(main_lineage_names) or any(c.is_lineage for c in chosen)):
             continue
         fams = _support_fams(game_data, sup)
         if fams & used_fams:

@@ -319,6 +319,23 @@ def _keywords_for_skill(
         ])
     if "cold" in tags:
         kws.extend([("cold damage", 5.2), ("freeze", 2.5), ("elemental damage", 3.6)])
+    elif g_name_low == "fragmentation rounds":
+        # Vs Frozen statSet[2] converts 100% Physical -> Cold AoE explosion against Frozen targets
+        kws.extend([
+            ("cold damage", 5.5),
+            ("elemental damage", 4.2),
+            ("elemental damage with attacks", 5.5),
+            ("penetrates", 4.8),
+            ("frozen", 5.8),
+            ("freeze", 3.2),
+            ("area damage", 4.5),
+        ])
+    if "ammunition" in tags or "crossbow" in weapon_type.lower():
+        kws.extend([
+            ("crossbow", 6.2),
+            ("reload", 7.2),
+            ("bolt", 5.2),
+        ])
     if "fire" in tags:
         kws.extend([("fire damage", 5.2), ("ignite", 2.8), ("elemental damage", 3.6)])
     if "channelling" in tags or g_name_low == "flameblast":

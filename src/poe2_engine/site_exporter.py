@@ -1626,11 +1626,16 @@ def export_static_site(
         ob_tag = "1b" if src_1b else "std"
         return _slugify(f"{tier_name}_{src_ps}_{ob_tag}_{akey}")
 
-    for tier_name in SITE_EXPORT_TIERS:
-        if tier_name not in BUDGET_TIERS:
-            continue
-        for ps in ("softcore", "balanced", "hardcore"):
-            for is_1b in (False, True):
+    # Walk tiers in strictly ascending budget order (SSF -> League Start -> Mid-Game -> Endgame)
+    # for each (playstyle, one_button) track so any archetype showcased in a cheaper tier is
+    # guaranteed to retain its upgraded counterpart in all higher tiers (monotonic ladder continuity)!
+    monotonic_tier_order: tuple[str, ...] = ("ssf", "league_start", "mid_game", "endgame")
+    for ps in ("softcore", "balanced", "hardcore"):
+        for is_1b in (False, True):
+            ladder_archetypes: set[str] = set()
+            for tier_name in monotonic_tier_order:
+                if tier_name not in BUDGET_TIERS:
+                    continue
                 # Resolve source archive matching trainer.query_multi_category_elites semantics
                 src_ps = ps
                 src_1b = is_1b
@@ -1639,22 +1644,24 @@ def export_static_site(
 
                 dedicated = raw_archives.get((tier_name, ps, is_1b))
                 if is_1b:
-                    if dedicated is not None and len(dedicated.archetypes) >= 10:
-                        pool_entries = [(e, tier_name, ps, True) for e in dedicated.archetypes.values()]
-                    else:
-                        # Combine any dedicated 1-button builds with 1-button-eligible builds from the standard archive
-                        fallback_ps = ps if (tier_name, ps, False) in raw_archives else "balanced"
-                        base_arch = raw_archives.get((tier_name, fallback_ps, False))
-                        by_key: dict[str, tuple[ArchiveEntry, str, str, bool]] = {}
-                        if base_arch is not None:
-                            for e in base_arch.archetypes.values():
-                                gem_obj = gd.gems_by_name.get(e.main_skill)
-                                if gem_obj and is_one_button_skill(gem_obj)[0] and e.main_skill.lower() != "twister":
-                                    by_key[e.archetype_key] = (e, tier_name, fallback_ps, False)
-                        if dedicated is not None:
-                            for e in dedicated.archetypes.values():
+                    # Combine 1-button-eligible builds from the standard archive with any dedicated 1-button builds
+                    # (dedicated 1-button entries override standard entries for the same archetypeKey, preserving full ladder continuity!)
+                    fallback_ps = ps if (tier_name, ps, False) in raw_archives else "balanced"
+                    base_arch = raw_archives.get((tier_name, fallback_ps, False))
+                    by_key: dict[str, tuple[ArchiveEntry, str, str, bool]] = {}
+                    if base_arch is not None:
+                        for e in base_arch.archetypes.values():
+                            gem_obj = gd.gems_by_name.get(e.main_skill)
+                            if gem_obj and is_one_button_skill(gem_obj)[0] and e.main_skill.lower() != "twister":
+                                by_key[e.archetype_key] = (e, tier_name, fallback_ps, False)
+                    if dedicated is not None:
+                        for e in dedicated.archetypes.values():
+                            if e.effective_dps > 1.0:
                                 by_key[e.archetype_key] = (e, tier_name, ps, True)
-                        pool_entries = list(by_key.values())
+                    pool_entries = list(by_key.values())
+                    if dedicated is not None and len(dedicated.archetypes) >= 10:
+                        source_kind = "dedicated"
+                    else:
                         source_kind = (
                             "hybrid_1b_preview"
                             if dedicated is not None
@@ -1723,6 +1730,12 @@ def export_static_site(
                 combo_rows = [row for row in scored if getattr(row[1], "discovered_combo", None)][:24]
                 for row in combo_rows:
                     union_rows.setdefault(row[0], row)
+                # Upward Showcase Ladder Continuity: retain any archetype showcased in a cheaper tier!
+                if ladder_archetypes:
+                    for row in scored:
+                        if row[1].archetype_key in ladder_archetypes:
+                            union_rows.setdefault(row[0], row)
+                ladder_archetypes.update(r[1].archetype_key for r in union_rows.values())
 
                 niche_badges = _assign_niche_badges([(r[0], r[1], r[5]) for r in top_all])
 
