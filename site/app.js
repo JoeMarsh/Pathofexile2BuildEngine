@@ -22,7 +22,7 @@ const state = {
   oneButton: false,
   onlyEngineCombos: false,
   onlyNew10: false,
-  dedupe: "all", // "all" | "unique"
+  dedupe: "unique", // "unique" | "all"
   classFilter: "",
   ascFilter: "",
   search: "",
@@ -969,7 +969,7 @@ function renderFiltersAndProvenance() {
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "all"
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "unique"
   );
   document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
@@ -1003,7 +1003,7 @@ function renderFiltersAndProvenance() {
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
   if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "✦ New in 1.0" });
-  if (state.dedupe === "unique") drawerActiveItems.push({ key: "dedupe", label: "Unique Skills Only" });
+  if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
 
   const badge = document.getElementById("activeFiltersBadge");
   if (badge) {
@@ -2936,7 +2936,7 @@ function bindEvents() {
     state.oneButton = false;
     state.onlyEngineCombos = false;
     state.onlyNew10 = false;
-    state.dedupe = "all";
+    state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
     if (sInp) sInp.value = "";
     renderAll();
@@ -3065,7 +3065,7 @@ function bindEvents() {
         state.oneButton = false;
         state.onlyEngineCombos = false;
         state.onlyNew10 = false;
-        state.dedupe = "all";
+        state.dedupe = "unique";
         const sInp = document.getElementById("searchInput");
         if (sInp) sInp.value = "";
       } else if (k === "new10") {
@@ -3080,7 +3080,7 @@ function bindEvents() {
       } else if (k === "combos") {
         state.onlyEngineCombos = false;
       } else if (k === "dedupe") {
-        state.dedupe = "all";
+        state.dedupe = "unique";
       }
       renderAll();
       return;
