@@ -536,6 +536,20 @@ class ProducerConsumerGraph:
                     earned_config={"multiplierWitheredStackCount": 8},
                 )
 
+        # Producer -> Detonator: Poison Trap -> Fire Trap (both use TrapTool + unlocks Leave No Trace & Dread Engineer's Concoction!)
+        if main_gem.name.lower() == "poison trap":
+            ft = self.game_data.gems_by_name.get("Fire Trap") or self.game_data.gems_by_name.get("Flame Wall")
+            if ft:
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=ft.name,
+                    mechanic="poison_gas",
+                    role="co_dps_payoff" if ft.name == "Fire Trap" else "producer",
+                    include_partner_in_full_dps=(ft.name == "Fire Trap"),
+                    rotation_dps_mult=0.88,
+                    earned_config={"conditionEnemyIgnited": True, "conditionEnemyPoisoned": True},
+                )
+
         # Producer -> Detonator: Gas Arrow / Gas Grenade -> Flame Wall / Explosive Shot
         if "poison_gas" in sm.produces and main_gem.name.lower() in ("gas arrow", "gas grenade"):
             det = self.game_data.gems_by_name.get("Flame Wall") or self.game_data.gems_by_name.get("Explosive Shot")
