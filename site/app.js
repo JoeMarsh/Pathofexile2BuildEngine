@@ -1762,8 +1762,19 @@ async function openInspector(buildId, opts = {}) {
 
   const comboCalloutEl = document.getElementById("inspComboCallout");
   if (comboCalloutEl) {
+    const callouts = [];
     if (b.discovered_combo) {
-      comboCalloutEl.innerHTML = renderComboCalloutHtml(b.discovered_combo);
+      callouts.push(renderComboCalloutHtml(b.discovered_combo));
+    }
+    if (b.weaponType === "TrapTool") {
+      callouts.push(
+        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12.5px;line-height:1.45">
+          <strong style="color:#fbbf24">1.0 TrapTool Early Preview:</strong> Simulated with PoB2 1.0 TrapTool PRs + cooldown/rearm math. In-game <strong>.build</strong> planner downloads &amp; <strong>PoE2 Trade</strong> links work right now; desktop PoB2 share codes require PoB2's upcoming 1.0 Trap release.
+        </div>`
+      );
+    }
+    if (callouts.length) {
+      comboCalloutEl.innerHTML = callouts.join("");
       comboCalloutEl.hidden = false;
     } else {
       comboCalloutEl.innerHTML = "";
