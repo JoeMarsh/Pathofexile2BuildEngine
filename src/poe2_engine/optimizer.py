@@ -85,11 +85,17 @@ def _is_meta_trigger(gem: GemInfo) -> bool:
     if low in META_TRIGGER_SKILLS:
         return True
     tags = set(gem.tags)
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+        return False
     return "meta" in tags and "trigger" in tags and low.startswith("cast on ") and "dodge" not in low
 
 
 def _is_meta_totem(gem: GemInfo) -> bool:
     tags = set(gem.tags)
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+        return False
     return ("meta" in tags and "totem" in tags) or gem.name.lower() in ("mortar cannon", "ancestral warrior totem", "spell totem")
 
 
@@ -108,6 +114,9 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
     if low in _ALLOWED_CONDITIONAL_OR_META_CARRIERS:
         return gem.tier > 0
     tags = set(gem.tags)
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+        return False
     # Exempt permanent Minions from 'warcry' tag exclusion (e.g. Skeletal Brute!)
     eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set())
     if tags & eff_excl:

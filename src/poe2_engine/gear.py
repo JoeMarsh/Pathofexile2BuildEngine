@@ -3597,6 +3597,45 @@ def synthesize_gear_plan(
             "raw": _make_raw_item("Engine Ring III", ring_base, _flatten_affixes(r3_pre, r3_suf), quality=0, implicits=ring_imps, catalyst=r3_cat, catalyst_quality=cat_q),
         })
 
+    # Shadow Assassin's Prospero's Blade unlocks Prospero's Coin 1 & 2 (PoB2 PR #2732 auto-gates behind EnableProsperosCoins!)
+    if asc_low == "assassin" and "Prospero's Coin" in game_data.bases_by_type and not tier_name.startswith("campaign"):
+        g_tags_low = {tg.lower() for tg in main_gem.tags}
+        is_cd_or_trap = "trap" in g_tags_low or getattr(main_gem, "cooldown", 0.0) > 0
+        if is_cd_or_trap:
+            c1_pre = f"{_clamp_int(14 * sc, 10, 15)}% increased Cooldown Recovery Rate"
+        elif off_profile in ("poison", "ignite", "bleed"):
+            c1_pre = f"{_clamp_int(23 * sc, 12, 25)}% increased Magnitude of Ailments you inflict"
+        elif off_profile == "chaos_dot":
+            c1_pre = f"{_clamp_int(29 * sc, 15, 31)}% increased Chaos Damage"
+        else:
+            c1_pre = f"{_clamp_int(26 * sc, 14, 28)}% increased Critical Damage Bonus"
+
+        used_dex_lvl = False
+        if "dexterity" in g_tags_low:
+            c1_suf = "+1 to Level of all Skills with a Dexterity requirement"
+            used_dex_lvl = True
+        elif "intelligence" in g_tags_low:
+            c1_suf = "+1 to Level of all Skills with an Intelligence requirement"
+        else:
+            c1_suf = "+1 to Level of all Skills with a Strength requirement"
+
+        c2_pre = f"{_clamp_int(23 * sc, 12, 25)}% increased Global Armour, Evasion and Energy Shield"
+        if used_dex_lvl and "intelligence" in g_tags_low:
+            c2_suf = "+1 to Level of all Skills with an Intelligence requirement"
+        elif is_cd_or_trap:
+            c2_suf = f"{_clamp_int(19 * sc, 15, 20)}% increased Cooldown Recovery Rate"
+        else:
+            c2_suf = f"{_clamp_int(19 * sc, 15, 20)}% of Evasion Rating also grants Elemental Damage reduction"
+
+        items.append({
+            "slot": "Prospero's Coin 1",
+            "raw": f"Rarity: MAGIC\nProspero's Coin\nProspero's Coin\nImplicits: 0\n{c1_pre}\n{c1_suf}",
+        })
+        items.append({
+            "slot": "Prospero's Coin 2",
+            "raw": f"Rarity: MAGIC\nProspero's Coin\nProspero's Coin\nImplicits: 0\n{c2_pre}\n{c2_suf}",
+        })
+
     # 10. Flasks & Charms (PoE2 0.5 Saturated T1 Life/Mana Flasks + Experimenter's Charms with real Implicits!)
     if not tier_name.startswith("campaign"):
         items.append({

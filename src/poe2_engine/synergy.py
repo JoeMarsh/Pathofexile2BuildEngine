@@ -449,6 +449,14 @@ class ProducerConsumerGraph:
     @staticmethod
     def _weapons_compatible(main_gem: GemInfo, partner_gem: GemInfo) -> bool:
         """Return True if both skills can be cast with the same equipped weapon (or partner is weapon-agnostic)."""
+        m_tags = {t.lower() for t in (main_gem.tags or ())}
+        p_tags = {t.lower() for t in (partner_gem.tags or ())}
+        m_trap = "trap" in m_tags
+        p_trap = "trap" in p_tags
+        if m_trap != p_trap:
+            return False  # PoE2 1.0 Traps strictly require a TrapTool weapon (never pair onto Sceptre/Talisman/Spear!)
+        if p_trap and "TrapTool" not in (partner_gem.weapon_types or ()):
+            return False  # Do not pair unshimmed Trap skills when upstream PoB2 lacks TrapTool
         pw = set(partner_gem.weapon_types or [])
         if not pw:
             return True  # Spells / curses / marks / spirit skills work with any weapon

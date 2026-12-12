@@ -1036,12 +1036,13 @@ def _build_leveling_roadmap(
                 gtags = {t.lower() for t in gobj.tags}
                 return "lineage" in gtags or (gobj.is_support and gobj.tier == 0)
 
+            stage_offense = entry.offense_profile if active_gem.name == target_gem.name else ""
             # Legal supports: prefer endgame supports if compatible, unlocked & non-Lineage for campaign/mid maps
             compat = gd.get_compatible_supports(
                 active_gem,
                 max_level=cp.level,
                 limit=16,
-                offense_profile=entry.offense_profile,
+                offense_profile=stage_offense,
                 allow_lineage=allow_lineage,
             )
             chosen_sups: list[str] = []
@@ -1086,11 +1087,12 @@ def _build_leveling_roadmap(
             def _pick_sec_supports(sec_gem: GemInfo | None, cap: int, preferred: list[str] | None = None) -> list[str]:
                 if cap <= 0 or sec_gem is None:
                     return []
+                sec_off = entry.offense_profile if sec_gem.name == target_gem.name else ""
                 sec_compat = gd.get_compatible_supports(
                     sec_gem,
                     max_level=cp.level,
                     limit=16,
-                    offense_profile=entry.offense_profile,
+                    offense_profile=sec_off,
                     allow_lineage=allow_lineage,
                 )
                 compat_names = {s.name for s in sec_compat}
@@ -1147,7 +1149,8 @@ def _build_leveling_roadmap(
             if keep_innate:
                 innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
                 if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
-                    innate_sups = _pick_sec_supports(innate_gem, 1 if cp.level < 28 else min(2, sec_sup_cap))
+                    pref_in = ["Rearm I"] if "trap" in {t.lower() for t in innate_gem.tags} else None
+                    innate_sups = _pick_sec_supports(innate_gem, 1 if cp.level < 28 else min(2, sec_sup_cap), preferred=pref_in)
                     skill_groups.append({
                         "name": innate_gem.name,
                         "supports": innate_sups,

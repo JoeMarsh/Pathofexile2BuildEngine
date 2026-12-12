@@ -749,23 +749,42 @@ function getViewRows(ignoreClassAndSearch = false) {
     if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
+    let searchRankMap = null;
     if (state.search.trim()) {
       const q = state.search.trim().toLowerCase();
+      searchRankMap = new Map();
       filtered = filtered.filter((r) => {
-        if (r.mainSkill.toLowerCase().includes(q)) return true;
-        if (r.ascendancy.toLowerCase().includes(q)) return true;
-        if (r.className.toLowerCase().includes(q)) return true;
-        if ((r.comboPartner || "").toLowerCase().includes(q)) return true;
-        if ((r.anoint || "").toLowerCase().includes(q)) return true;
-        if ((r.keystones || []).some((k) => k.toLowerCase().includes(q))) return true;
-        if ((r.uniques || []).some((u) => u.name.toLowerCase().includes(q))) return true;
-        if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) return true;
+        const ms = r.mainSkill.toLowerCase();
+        if (ms === q) { searchRankMap.set(r.id, 0); return true; }
+        if (ms.startsWith(q) || ms.includes(q)) { searchRankMap.set(r.id, 1); return true; }
+        if (r.ascendancy.toLowerCase().includes(q) || r.className.toLowerCase().includes(q)) {
+          searchRankMap.set(r.id, 2);
+          return true;
+        }
+        if (
+          (r.anoint || "").toLowerCase().includes(q) ||
+          (r.keystones || []).some((k) => k.toLowerCase().includes(q)) ||
+          (r.uniques || []).some((u) => u.name.toLowerCase().includes(q))
+        ) {
+          searchRankMap.set(r.id, 3);
+          return true;
+        }
+        if ((r.comboPartner || "").toLowerCase().includes(q)) { searchRankMap.set(r.id, 4); return true; }
+        if ((r.skillGroups || []).some((g) => g.gems.some((gm) => gm.n.toLowerCase().includes(q)))) {
+          searchRankMap.set(r.id, 4);
+          return true;
+        }
         if (r.discovered_combo) {
           const dc = r.discovered_combo;
-          if ((dc.label || "").toLowerCase().includes(q)) return true;
-          if ((dc.summary || "").toLowerCase().includes(q)) return true;
-          if ((dc.stat_axis || "").toLowerCase().includes(q)) return true;
-          if ((dc.pieces || []).some((p) => String(p).toLowerCase().includes(q))) return true;
+          if (
+            (dc.label || "").toLowerCase().includes(q) ||
+            (dc.summary || "").toLowerCase().includes(q) ||
+            (dc.stat_axis || "").toLowerCase().includes(q) ||
+            (dc.pieces || []).some((p) => String(p).toLowerCase().includes(q))
+          ) {
+            searchRankMap.set(r.id, 4);
+            return true;
+          }
         }
         return false;
       });
@@ -773,7 +792,11 @@ function getViewRows(ignoreClassAndSearch = false) {
     if (state.dedupe === "unique") {
       filtered = dedupeBySkill(filtered);
     }
-    filtered = filtered.map((r, i) => ({ ...r, viewRank: i + 1 }));
+    filtered = filtered.map((r, i) => ({
+      ...r,
+      viewRank: i + 1,
+      _searchTier: searchRankMap ? (searchRankMap.get(r.id) ?? 9) : 0,
+    }));
   } else {
     // Unfiltered global Top-20 leaderboard (keeps landing page focused & uncluttered)
     filtered = [];
@@ -800,7 +823,8 @@ function getViewRows(ignoreClassAndSearch = false) {
     ttk: (a, b) => a.bossTtk - b.bossTtk || b.bossKillPct - a.bossKillPct,
     value: (a, b) => (b.radar.value || 0) - (a.radar.value || 0),
   };
-  filtered.sort(sorters[state.sortBy] || sorters.score);
+  const baseSort = sorters[state.sortBy] || sorters.score;
+  filtered.sort((a, b) => ((a._searchTier || 0) - (b._searchTier || 0)) || baseSort(a, b));
   return filtered;
 }
 
