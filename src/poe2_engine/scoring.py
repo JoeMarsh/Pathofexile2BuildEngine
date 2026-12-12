@@ -108,7 +108,7 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
 
     # 4c. Cooldown-gated Trap / Hazard skills whose secondary detonation sub-skill omits the parent throw cooldown in PoB2
     gem_cd = float(getattr(main_gem, "cooldown", 0.0) or (6.0 if "trap" in tags else 0.0))
-    if gem_cd > 0.0 and ("trap" in tags or spd > (1.5 / gem_cd)):
+    if gem_cd > 0.0 and "TrapTool" not in (getattr(main_gem, "weapon_types", None) or ()) and ("trap" in tags or spd > (1.5 / gem_cd)):
         return min(1.0, (1.0 / gem_cd) / spd)
 
     # 4d. Channel-release stage skills (Flameblast 0.6s end anim after ChannelTime, Snipe timed bow release, Worldcutter):
