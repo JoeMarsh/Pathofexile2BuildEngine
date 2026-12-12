@@ -1,9 +1,24 @@
 /**
- * Interactive Path of Exile 2 (0_5) Passive Tree & Ascendancy Constellation Renderer.
+ * Interactive Path of Exile 2 (1.0) Passive Tree & Ascendancy Constellation Renderer.
  * Supports HiDPI Canvas pan/zoom, orbital curved edges, Weapon Set 1/2 split,
  * Ascendancy spotlight, Keystone/Jewel/Anoint highlights, Compare overlay diff,
+ * unlockConstraint / variantRequirement gating (e.g. Oracle's The Unseen Path),
  * and pre-baked ultra-fast mini card thumbnails.
  */
+
+export function isNodeVisibleForBuild(nid, nd, build, allocSet) {
+  if (!nd) return false;
+  if (nd.uca && (!build || build.ascendancy !== nd.uca)) return false;
+  if (nd.uc && (!allocSet || !nd.uc.every((reqId) => allocSet.has(reqId)))) return false;
+  if (nd.vr) {
+    if (!allocSet || !allocSet.has(nd.vr[0])) return false;
+    if (nd.vr[1] && !allocSet.has(Number(nid))) {
+      const chosen = build && build.attrChoices && Number(build.attrChoices[String(nd.vr[0])]);
+      if (chosen && chosen !== nd.vr[1]) return false;
+    }
+  }
+  return true;
+}
 
 export function resolveNodeForBuild(node, build) {
   if (!node) return null;
@@ -100,7 +115,7 @@ function getMiniBackground(topo, widthPx, heightPx) {
   for (const edge of topo.edges) {
     const n1 = topo.nodes[String(edge[0])];
     const n2 = topo.nodes[String(edge[1])];
-    if (!n1 || !n2 || n1.a || n2.a) continue;
+    if (!n1 || !n2 || n1.a || n2.a || n1.uc || n2.uc || n1.vr || n2.vr) continue;
     drawEdgePath(ctx, n1, n2, edge[2] || 0, topo.orbitRadii);
   }
   ctx.strokeStyle = "rgba(124, 138, 163, 0.22)";
@@ -110,7 +125,7 @@ function getMiniBackground(topo, widthPx, heightPx) {
   ctx.fillStyle = "rgba(148, 163, 184, 0.24)";
   for (const nid in topo.nodes) {
     const nd = topo.nodes[nid];
-    if (nd.a) continue;
+    if (nd.a || nd.uc || nd.vr) continue;
     const r = nd.t === "k" ? 170 : nd.t === "n" ? 95 : 42;
     ctx.beginPath();
     ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
@@ -140,9 +155,11 @@ export function renderMiniTreeCanvas(canvas, topo, build) {
   ctx.drawImage(bg.canvas, 0, 0);
 
   const mainSet = new Set(build.mainNodes || []);
+  const ascSet = new Set(build.ascNodes || []);
   const ws1Set = new Set(build.ws1Nodes || []);
   const ws2Set = new Set(build.ws2Nodes || []);
   const allocSet = new Set([...mainSet, ...ws1Set, ...ws2Set]);
+  const fullAllocSet = new Set([...allocSet, ...ascSet]);
 
   ctx.save();
   ctx.translate(w / 2, h / 2);
@@ -159,6 +176,7 @@ export function renderMiniTreeCanvas(canvas, topo, build) {
     const n1 = topo.nodes[String(a)];
     const n2 = topo.nodes[String(b)];
     if (!n1 || !n2 || n1.a || n2.a) continue;
+    if (!isNodeVisibleForBuild(a, n1, build, fullAllocSet) || !isNodeVisibleForBuild(b, n2, build, fullAllocSet)) continue;
     drawEdgePath(ctx, n1, n2, edge[2] || 0, topo.orbitRadii);
   }
   ctx.strokeStyle = "rgba(247, 218, 146, 0.85)";
@@ -168,7 +186,7 @@ export function renderMiniTreeCanvas(canvas, topo, build) {
   // Allocated nodes
   for (const nid of allocSet) {
     const nd = topo.nodes[String(nid)];
-    if (!nd || nd.a) continue;
+    if (!nd || nd.a || !isNodeVisibleForBuild(nid, nd, build, fullAllocSet)) continue;
     let color = "#f7da92";
     if (ws1Set.has(nid) && !ws2Set.has(nid)) color = "#fb7185";
     else if (ws2Set.has(nid) && !ws1Set.has(nid)) color = "#38bdf8";
@@ -423,6 +441,8 @@ export class PassiveTreeCanvas {
 
     for (const nidStr of this._nodeIds) {
       const nd = this.topo.nodes[nidStr];
+      const nidNum = Number(nidStr);
+      if (!this._isVisible(nidNum, nd)) continue;
       const dx = nd.x - world.x;
       const dy = nd.y - world.y;
       const d = Math.hypot(dx, dy);
@@ -474,6 +494,14 @@ export class PassiveTreeCanvas {
       this._raf = null;
       this.draw();
     });
+  }
+
+  _isVisible(nid, nd) {
+    if (!nd) return false;
+    if (!nd.uc && !nd.uca && !nd.vr) return true;
+    if (isNodeVisibleForBuild(nid, nd, this.build, this.allocA)) return true;
+    if (this.compareBuildB && isNodeVisibleForBuild(nid, nd, this.compareBuildB, this.allocB)) return true;
+    return false;
   }
 
   _nodeColor(nid, nd) {
@@ -546,7 +574,7 @@ export class PassiveTreeCanvas {
       if (activeA || activeB) continue;
       const n1 = this.topo.nodes[String(a)];
       const n2 = this.topo.nodes[String(b)];
-      if (!n1 || !n2) continue;
+      if (!n1 || !n2 || !this._isVisible(a, n1) || !this._isVisible(b, n2)) continue;
       drawEdgePath(ctx, n1, n2, edge[2] || 0, this.topo.orbitRadii);
     }
     ctx.strokeStyle = "rgba(124, 138, 163, 0.19)";
@@ -558,6 +586,9 @@ export class PassiveTreeCanvas {
     for (const edge of this.topo.edges) {
       const a = edge[0];
       const b = edge[1];
+      const n1 = this.topo.nodes[String(a)];
+      const n2 = this.topo.nodes[String(b)];
+      if (!n1 || !n2 || !this._isVisible(a, n1) || !this._isVisible(b, n2)) continue;
       let color = null;
       if (isCompare) {
         const inA = this.allocA.has(a) && this.allocA.has(b);
@@ -599,6 +630,7 @@ export class PassiveTreeCanvas {
     for (const nidStr of this._nodeIds) {
       const nid = Number(nidStr);
       const nd = this.topo.nodes[nidStr];
+      if (!this._isVisible(nid, nd)) continue;
       if (this._nodeColor(nid, nd) !== null) continue;
       const rad = nd.t === "k" ? 130 : nd.t === "n" ? 72 : nd.t === "j" ? 95 : nd.t === "c" || nd.t === "a" ? 115 : 36;
       if (nd.t === "k") {
@@ -625,6 +657,7 @@ export class PassiveTreeCanvas {
     for (const nidStr of this._nodeIds) {
       const nid = Number(nidStr);
       const nd = this.topo.nodes[nidStr];
+      if (!this._isVisible(nid, nd)) continue;
       const color = this._nodeColor(nid, nd);
       const resolved = resolveNodeForBuild(nd, this.build);
       const isMatch = q && (resolved.name.toLowerCase().includes(q) || (resolved.stats || []).some((s) => s.toLowerCase().includes(q)));

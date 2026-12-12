@@ -1397,6 +1397,155 @@ function renderMetaBreakdown(rows) {
 // Build Cards & Table Rendering
 // ---------------------------------------------------------------------------
 
+const _MANDATORY_TWO_BTN_SKILLS = new Set([
+  "detonate dead", "lightning warp", "hexblast", "living bomb", "twister",
+  "essence drain", "contagion", "dark effigy", "falling thunder", "flicker strike",
+  "snap", "cold snap", "lightning conduit", "soulrend", "soul extraction",
+]);
+
+function describeBuildPlaystyle(b) {
+  const gMeta = (state.catalog && state.catalog.gems && state.catalog.gems[b.mainSkill]) || {};
+  const tags = new Set((gMeta.tags || []).map((t) => String(t).toLowerCase()));
+  const desc = String(gMeta.desc || "").toLowerCase();
+  const mlow = String(b.mainSkill || "").toLowerCase();
+  const cp = String(b.comboPartner || "").trim();
+  const grps = b.skillGroups || [];
+
+  const spiritNames = [];
+  const debuffNames = [];
+  const empowerNames = [];
+  let comboGrp = null;
+  let triggerGrp = null;
+
+  for (const grp of grps) {
+    const g0 = grp.gems && grp.gems[0] ? grp.gems[0].n : "";
+    if (!g0) continue;
+    const lblLow = String(grp.label || "").toLowerCase();
+    if (grp.role === "main" || grp.role === "clear") continue;
+    if (grp.role === "spirit" || lblLow.includes("blasphemy")) {
+      spiritNames.push(lblLow.includes("blasphemy") && grp.gems[1] ? `Blasphemy (${grp.gems[1].n})` : g0);
+    } else if (grp.role === "trigger") {
+      triggerGrp = grp;
+    } else if (grp.role === "combo" || grp.role === "co_dps") {
+      if (!comboGrp) comboGrp = grp;
+    } else if (grp.role === "curse" || grp.role === "mark") {
+      debuffNames.push(g0);
+    } else {
+      empowerNames.push(g0);
+    }
+  }
+
+  const isChargeRelease =
+    mlow === "flameblast" || mlow === "plasma blast" || mlow === "snipe" || mlow === "worldcutter" ||
+    desc.includes("lengthy charging") || (tags.has("channelling") && tags.has("stages") && !tags.has("sustained"));
+  const isMetaTrig = tags.has("meta") && tags.has("trigger");
+  const isMandatory2Btn =
+    !b.oneButton &&
+    (_MANDATORY_TWO_BTN_SKILLS.has(mlow) || ((tags.has("payoff") || tags.has("conditional")) && !tags.has("totem") && !tags.has("minion") && Boolean(cp)));
+
+  let feelLabel = "Smooth 1-Btn Clear";
+  let feelClass = "feel-smooth";
+  let feelTip = "Clears map packs with 1 button; extra skills are only for bosses & tanky rares.";
+
+  if (b.oneButton || state.oneButton) {
+    feelLabel = "Pure 1-Button";
+    feelClass = "feel-smooth";
+    feelTip = "Zero manual debuffs or combo buttons — 1 active skill for both mapping and bossing.";
+  } else if (tags.has("minion")) {
+    feelLabel = "Auto-Minion";
+    feelClass = "feel-auto";
+    feelTip = "Persistent minions fight automatically while you move; cast buffs/curses on rares & bosses.";
+  } else if (tags.has("totem")) {
+    feelLabel = "Totem Turret";
+    feelClass = "feel-auto";
+    feelTip = "Drop totems and focus on positioning while totems attack/cast continuously.";
+  } else if (isMetaTrig) {
+    feelLabel = "Auto-Trigger";
+    feelClass = "feel-auto";
+    feelTip = "Use your activator skill to build energy and auto-cast socketed spells.";
+  } else if (isChargeRelease) {
+    feelLabel = "Charge & Release";
+    feelClass = "feel-charge";
+    feelTip = "Hold to build stages/charge, then release for a heavy burst.";
+  } else if (isMandatory2Btn) {
+    feelLabel = "2-Button Combo";
+    feelClass = "feel-combo";
+    feelTip = "Regular setup → payoff skill interaction during combat.";
+  } else if (comboGrp || debuffNames.length || empowerNames.length) {
+    feelLabel = "1-Btn Clear + Boss Burst";
+    feelClass = "feel-smooth";
+    feelTip = "Smooth 1-button pack clearing; extra utility/combo buttons are only pressed on bosses & tanky rares.";
+  }
+
+  const bTag = (s) => `<b>${esc(s)}</b>`;
+  let clearLine = "";
+  if (b.clearSkill && !b.oneButton) {
+    clearLine = `Use ${bTag(b.clearSkill)} (auto-swaps to Weapon Set 2) for pack clearing; ${bTag(b.mainSkill)} on tanky rares.`;
+  } else if (tags.has("minion")) {
+    clearLine = `Your ${bTag(b.mainSkill)} army clears packs automatically while you walk and loot.`;
+  } else if (tags.has("totem")) {
+    clearLine = `Place ${bTag(b.mainSkill)} ahead of packs — totems clear while you keep moving.`;
+  } else if (isMetaTrig && triggerGrp && triggerGrp.gems[0]) {
+    clearLine = `Spam ${bTag(triggerGrp.gems[0].n)} to build energy and auto-trigger ${bTag(b.mainSkill)}.`;
+  } else if (mlow === "twister" && cp && !b.oneButton) {
+    clearLine = `2-step loop: drop ${bTag(cp)} to spawn a whirlwind, then fire ${bTag(b.mainSkill)} through it.`;
+  } else if ((mlow === "detonate dead" || mlow === "lightning warp" || mlow === "hexblast" || mlow === "living bomb") && cp && !b.oneButton) {
+    clearLine = `2-step loop: cast ${bTag(cp)} first to prime targets/corpses, then detonate with ${bTag(b.mainSkill)}.`;
+  } else if ((mlow === "essence drain" || mlow === "contagion" || mlow === "dark effigy") && cp && !b.oneButton) {
+    clearLine = `Pair ${bTag(cp)} + ${bTag(b.mainSkill)} so Chaos DoTs spread/amplify across packs.`;
+  } else if (tags.has("trap")) {
+    clearLine = `1-button clear — throw ${bTag(b.mainSkill)} into packs; traps trigger automatically when enemies step near${mlow === "poison trap" ? " and coat the area in Poison Gas" : ""}.`;
+  } else if (isChargeRelease) {
+    clearLine = `Channel/charge ${bTag(b.mainSkill)} to max stages, then release to wipe packs.`;
+  } else if (isMandatory2Btn && cp) {
+    clearLine = `Weave ${bTag(cp)} (setup/charges) → ${bTag(b.mainSkill)} (payoff).`;
+  } else {
+    clearLine = `1-button clear — just use ${bTag(b.mainSkill)} pack-to-pack (no setup buttons needed on normal mobs).`;
+  }
+
+  let bossLine = "";
+  if (b.oneButton || (!comboGrp && !debuffNames.length && !empowerNames.length)) {
+    bossLine = `Same 1 button — keep ${bTag(b.mainSkill)} on the boss while focusing on dodging slams.`;
+  } else {
+    const steps = [];
+    if (debuffNames.length) steps.push(`apply ${debuffNames.map(bTag).join(" + ")}`);
+    if (empowerNames.length) steps.push(`pop ${empowerNames.slice(0, 2).map(bTag).join(" + ")}`);
+    if (comboGrp && comboGrp.gems && comboGrp.gems[0]) {
+      const cg0 = comboGrp.gems[0].n;
+      if (cg0 === "Weaver's Trap") {
+        const subTraps = comboGrp.gems
+          .slice(1)
+          .filter((gm) => state.catalog.gems[gm.n] && !state.catalog.gems[gm.n].isSup)
+          .map((gm) => gm.n);
+        steps.push(
+          `throw ${bTag("Weaver's Trap")} (1 button triggers ${subTraps.map(bTag).join(" → ")} in order${mlow === "poison trap" ? " to expand & detonate gas clouds" : ""})`
+        );
+      } else if (cg0 === "Tempest Bell") {
+        steps.push(`drop ${bTag("Tempest Bell")} and strike it`);
+      } else if (cg0 === "Lightning Rod") {
+        steps.push(`drop ${bTag("Lightning Rod")}s to chain bursts`);
+      } else if (mlow === "poison trap" && cg0 === "Fire Trap") {
+        steps.push(`throw ${bTag("Fire Trap")} to ignite & detonate gas clouds`);
+      } else {
+        steps.push(`weave ${bTag(cg0)}`);
+      }
+    }
+    const mainVerb = tags.has("minion")
+      ? `while ${bTag(b.mainSkill)} attacks`
+      : tags.has("totem")
+        ? `while keeping ${bTag(b.mainSkill)} totems active`
+        : `then sustain ${bTag(b.mainSkill)}`;
+    const joined = steps.join(" → ");
+    bossLine = joined ? `${joined.charAt(0).toUpperCase() + joined.slice(1)} → ${mainVerb}.` : `Sustain ${bTag(b.mainSkill)} between boss mechanics.`;
+  }
+
+  const passiveLine = spiritNames.length
+    ? `Toggle ON once (reserves Spirit, 0 buttons): ${spiritNames.map(bTag).join(", ")}.`
+    : "";
+
+  return { feelLabel, feelClass, feelTip, clearLine, bossLine, passiveLine };
+}
+
 function gemChipHtml(g, isMain = false) {
   const gm = state.catalog.gems[g.n] || {};
   const col = gm.color || "white";
@@ -1453,8 +1602,9 @@ function renderBuildsList(rows) {
         } else if (!isN10Sk && b.new10Gems && b.new10Gems.length) {
           tags.push(`<span class="micro-tag new10" title="New 1.0 Gems: ${esc(b.new10Gems.join(", "))}">1.0 Gem: ${esc(b.new10Gems[0])}</span>`);
         }
-        if (b.comboPartner && !state.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
-        if (state.oneButton || b.oneButton) tags.push(`<span class="micro-tag ws">1-Button</span>`);
+        const playInfo = describeBuildPlaystyle(b);
+        tags.push(`<span class="micro-tag ${playInfo.feelClass}" title="${esc(playInfo.feelTip)}">${esc(playInfo.feelLabel)}</span>`);
+        if (b.comboPartner && !state.oneButton && !b.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
         if (b.keystones && b.keystones.length) tags.push(`<span class="micro-tag ks">${esc(b.keystones[0])}</span>`);
         if (b.uniques && b.uniques.length) tags.push(`<span class="micro-tag uniq">${esc(b.uniques[0].name)}</span>`);
 
@@ -1812,6 +1962,24 @@ async function openInspector(buildId, opts = {}) {
   document.getElementById("inspStatGrid").innerHTML = statItems
     .map(([lbl, val, cls]) => `<div class="stat-cell"><div class="stat-lbl">${esc(lbl)}</div><div class="stat-val ${cls}">${esc(val)}</div></div>`)
     .join("");
+
+  // Playstyle Feel & Clear vs Boss Rotation Summary
+  const pgEl = document.getElementById("inspPlayguide");
+  if (pgEl) {
+    const pg = describeBuildPlaystyle(b);
+    pgEl.innerHTML = `
+      <div class="insp-pg-head">
+        <span class="insp-pg-title">Rotation &amp; Button Feel</span>
+        <span class="micro-tag ${pg.feelClass}" title="${esc(pg.feelTip)}">${esc(pg.feelLabel)}</span>
+      </div>
+      <div class="insp-pg-rows">
+        <div class="insp-pg-row"><strong class="pg-k">Map Clear:</strong> ${pg.clearLine}</div>
+        <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
+        ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
+      </div>
+    `;
+    pgEl.hidden = false;
+  }
 
   // Skill Gem Groups
   document.getElementById("inspGemGroups").innerHTML = (b.skillGroups || [])
@@ -3492,11 +3660,12 @@ function initPatchBanner() {
 
 async function boot() {
   try {
-    const manifest = await fetch("./data/manifest.json").then((r) => r.json());
+    const manifest = await fetch("./data/manifest.json", { cache: "no-cache" }).then((r) => r.json());
+    const v = encodeURIComponent(manifest.generatedAt || manifest.treeVersion || "1_0");
     const [topo, catalog, index] = await Promise.all([
-      fetch(`./data/${manifest.treeFile}`).then((r) => r.json()),
-      fetch("./data/catalog.json").then((r) => r.json()),
-      fetch("./data/builds_index.json").then((r) => r.json()),
+      fetch(`./data/${manifest.treeFile}?v=${v}`).then((r) => r.json()),
+      fetch(`./data/catalog.json?v=${v}`).then((r) => r.json()),
+      fetch(`./data/builds_index.json?v=${v}`).then((r) => r.json()),
     ]);
     state.manifest = manifest;
     state.topo = topo;

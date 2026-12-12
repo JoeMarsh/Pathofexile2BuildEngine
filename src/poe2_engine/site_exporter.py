@@ -8,6 +8,7 @@ import math
 import os
 import re
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -469,6 +470,15 @@ def build_tree_topology(
                 }
                 for k, v in sw.items()
             }
+        uc = cnode.get("unlockConstraint") or (rnode.get("unlockConstraint") if isinstance(rnode, dict) else None)
+        if isinstance(uc, dict) and uc.get("nodes"):
+            entry["uc"] = [int(x) for x in uc["nodes"]]
+            uc_asc = str(uc.get("ascendancy") or "").strip()
+            if uc_asc:
+                entry["uca"] = uc_asc
+        vr = cnode.get("variantRequirement") or (rnode.get("variantRequirement") if isinstance(rnode, dict) else None)
+        if isinstance(vr, dict) and vr.get("nodeId"):
+            entry["vr"] = [int(vr["nodeId"]), int(vr.get("effectId") or 0)]
         nodes_out[nid_str] = entry
 
     # Deduplicated edges matching PoB2 PassiveTree.lua (skip OnlyImage & cross-ascendancy edges)
@@ -1016,11 +1026,12 @@ def _build_leveling_roadmap(
             stage_lvl = cp.level
             stage_label = cp.label
             stage_gear_tier = cp.gear_tier
-            main_nodes = _bfs_connected_prefix(gd.main_graph, cls.start_node_id, list(entry.main_nodes), cp.passive_points)
             if asc_graph is not None and asc_start is not None and cp.ascendancy_points > 0:
                 asc_nodes = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), cp.ascendancy_points)
             else:
                 asc_nodes = []
+            stage_main_graph = gd.main_graph_for(entry.ascendancy_name, asc_nodes)
+            main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, list(entry.main_nodes), cp.passive_points)
             ws1_nodes = []
             ws2_nodes = []
             if target_gem.unlock_level <= cp.max_gem_req_level:
@@ -1747,8 +1758,22 @@ def export_static_site(
 
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
+        tree_ck = zlib.adler32(
+            ",".join(
+                str(x)
+                for x in (
+                    *sorted(e.main_nodes),
+                    -1,
+                    *sorted(e.ascendancy_nodes),
+                    -2,
+                    *sorted(e.weapon_set1_nodes),
+                    -3,
+                    *sorted(e.weapon_set2_nodes),
+                )
+            ).encode("ascii")
+        )
         sig = (
-            f"v9|{bid}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v10|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"

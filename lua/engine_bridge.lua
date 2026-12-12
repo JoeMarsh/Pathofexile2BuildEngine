@@ -235,6 +235,28 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					table.insert(csOut, tostring(cname))
 				end
 			end
+			local ucOut = nil
+			if type(node.unlockConstraint) == "table" and type(node.unlockConstraint.nodes) == "table" then
+				local ucNodes = {}
+				for _, unid in ipairs(node.unlockConstraint.nodes) do
+					if tonumber(unid) then
+						table.insert(ucNodes, tonumber(unid))
+					end
+				end
+				if #ucNodes > 0 then
+					ucOut = {
+						ascendancy = tostring(node.unlockConstraint.ascendancy or ""),
+						nodes = ucNodes,
+					}
+				end
+			end
+			local vrOut = nil
+			if type(node.variantRequirement) == "table" and tonumber(node.variantRequirement.nodeId) then
+				vrOut = {
+					nodeId = tonumber(node.variantRequirement.nodeId),
+					effectId = tonumber(node.variantRequirement.effectId) or 0,
+				}
+			end
 			nodesOut[tostring(nid)] = {
 				id = nid,
 				name = node.dn or "",
@@ -263,6 +285,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				variantOptions = variantOptions,
 				switchOptions = switchOptions,
 				recipe = recipe,
+				unlockConstraint = ucOut,
+				variantRequirement = vrOut,
 			}
 		end
 	end
@@ -1620,6 +1644,73 @@ local function buildAttributeHashOverrides(attributeChoices, nodeList)
 	return copyTable(build.spec.hashOverrides, true)
 end
 
+local function resolveAscendancyName(classId, ascendId)
+	local tree = build and build.spec and build.spec.tree
+	local cls = tree and tree.classes and tree.classes[classId]
+	local asc = cls and cls.classes and cls.classes[ascendId]
+	return (asc and asc.name) or ""
+end
+
+local function filterUnlockedNodeList(classId, ascendId, nodeList)
+	local treeNodes = build and build.spec and build.spec.tree and build.spec.tree.nodes
+	if not treeNodes or not nodeList or #nodeList == 0 then
+		return nodeList
+	end
+	local ascName = resolveAscendancyName(classId, ascendId)
+	local present = {}
+	for _, nid in ipairs(nodeList) do
+		if nid then
+			present[nid] = true
+		end
+	end
+	local changed = true
+	while changed do
+		changed = false
+		for nid in pairs(present) do
+			local tNode = treeNodes[nid]
+			local uc = tNode and tNode.unlockConstraint
+			if uc then
+				if uc.ascendancy and uc.ascendancy ~= "" and uc.ascendancy ~= ascName then
+					present[nid] = nil
+					changed = true
+				elseif uc.nodes then
+					for _, reqId in ipairs(uc.nodes) do
+						if not present[reqId] then
+							present[nid] = nil
+							changed = true
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	local filtered = {}
+	for _, nid in ipairs(nodeList) do
+		if nid and present[nid] then
+			table.insert(filtered, nid)
+		end
+	end
+	return filtered
+end
+
+local function isSpecNodeUnlocked(specObj, node)
+	local uc = node and node.unlockConstraint
+	if not uc then
+		return true
+	end
+	if uc.ascendancy and uc.ascendancy ~= "" and specObj.curAscendClassName ~= uc.ascendancy then
+		return false
+	end
+	for _, reqId in ipairs(uc.nodes or {}) do
+		local rNode = specObj.nodes and specObj.nodes[reqId]
+		if not (rNode and rNode.alloc) then
+			return false
+		end
+	end
+	return true
+end
+
 local function applyBuildSpec(spec)
 	newBuild()
 	_currentJewelTemplate = spec.jewelTemplate
@@ -1655,6 +1746,7 @@ local function applyBuildSpec(spec)
 	end
 	-- Optional attribute node choices: { ["12345"] = 1|2|3 } must be built into hashOverrides BEFORE ImportFromNodeList!
 	ensureReplacementAscStartNode(classId, ascendId, nodeList)
+	nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
 	local hashOverrides = buildAttributeHashOverrides(spec.attributeChoices, nodeList)
 	build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 
@@ -1789,6 +1881,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 			end
 		end
 		ensureReplacementAscStartNode(classId, ascendId, nodeList)
+		nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
 		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices, nodeList)
 		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 		if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
@@ -2158,7 +2251,7 @@ function ENGINE_SCORE_NODES(jsonParams)
 		else
 			targetList = {}
 			for _, node in pairs(build.spec.nodes) do
-				if node and not node.ascendancyName and not node.isOnlyImage and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and node.type ~= "Mastery" then
+				if node and not node.ascendancyName and not node.isOnlyImage and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and node.type ~= "Mastery" and isSpecNodeUnlocked(build.spec, node) then
 					if includeKeystones or node.type ~= "Keystone" then
 						table.insert(targetList, node)
 					end

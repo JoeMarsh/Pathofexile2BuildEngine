@@ -333,6 +333,47 @@ class GameData:
     beasts: list[CapturedMinionInfo] = field(default_factory=list)
     spectres: list[CapturedMinionInfo] = field(default_factory=list)
     captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
+    oracle_unseen_graph: nx.Graph = field(default_factory=nx.Graph)
+
+    def is_node_unlocked(
+        self,
+        nid: int,
+        asc_name: str = "",
+        allocated_nodes: set[int] | list[int] | tuple[int, ...] = (),
+    ) -> bool:
+        """Return True iff `nid` has no `unlockConstraint` or all its prerequisites are satisfied."""
+        node = self.nodes.get(nid)
+        if not node:
+            return False
+        uc = node.get("unlockConstraint")
+        if not isinstance(uc, dict):
+            return True
+        req_asc = str(uc.get("ascendancy") or "").strip()
+        if req_asc and req_asc.lower() != (asc_name or "").strip().lower():
+            return False
+        req_nodes = uc.get("nodes") or []
+        if not req_nodes:
+            return True
+        alloc_set = allocated_nodes if isinstance(allocated_nodes, set) else set(allocated_nodes)
+        return all(int(r) in alloc_set for r in req_nodes)
+
+    def main_graph_for(
+        self,
+        asc_name: str = "",
+        asc_nodes: set[int] | list[int] | tuple[int, ...] = (),
+    ) -> nx.Graph:
+        """Return the legal main passive tree graph for `(asc_name, asc_nodes)`.
+
+        Oracle builds that have allocated `The Unseen Path` (5571) receive `oracle_unseen_graph`;
+        all other builds receive `main_graph` (free of locked `unlockConstraint` passives).
+        """
+        if (
+            (asc_name or "").strip().lower() == "oracle"
+            and 5571 in (asc_nodes if isinstance(asc_nodes, set) else set(asc_nodes))
+            and self.oracle_unseen_graph.number_of_nodes() > 0
+        ):
+            return self.oracle_unseen_graph
+        return self.main_graph
 
     def find_class(self, name_or_id: str | int) -> ClassInfo:
         if isinstance(name_or_id, int):
@@ -785,7 +826,17 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
 
     nodes: dict[int, dict[str, Any]] = {}
     main_graph = nx.Graph()
+    oracle_unseen_graph = nx.Graph()
     ascendancy_graphs: dict[str, nx.Graph] = {}
+
+    def _is_oracle_unseen_only(nd: dict[str, Any]) -> bool:
+        uc = nd.get("unlockConstraint")
+        if not isinstance(uc, dict):
+            return False
+        return (
+            str(uc.get("ascendancy") or "").strip() == "Oracle"
+            and [int(x) for x in (uc.get("nodes") or [])] == [5571]
+        )
 
     for nid_str, node in tree_raw["nodes"].items():
         nid = int(nid_str)
@@ -795,7 +846,12 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             g = ascendancy_graphs.setdefault(asc_name, nx.Graph())
             g.add_node(nid)
         else:
-            main_graph.add_node(nid)
+            uc = node.get("unlockConstraint")
+            if not uc:
+                main_graph.add_node(nid)
+                oracle_unseen_graph.add_node(nid)
+            elif _is_oracle_unseen_only(node):
+                oracle_unseen_graph.add_node(nid)
 
     for nid, node in nodes.items():
         asc_name = node.get("ascendancyName")
@@ -808,7 +864,10 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             if asc_name and other_asc == asc_name:
                 ascendancy_graphs[asc_name].add_edge(nid, lid_int)
             elif not asc_name and not other_asc:
-                main_graph.add_edge(nid, lid_int)
+                if nid in main_graph and lid_int in main_graph:
+                    main_graph.add_edge(nid, lid_int)
+                if nid in oracle_unseen_graph and lid_int in oracle_unseen_graph:
+                    oracle_unseen_graph.add_edge(nid, lid_int)
 
     # Support switchable replacement ascendancies (e.g. Abyssal Lich replacing Lich on shared node IDs!)
     for ci in classes.values():
@@ -967,4 +1026,5 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         beasts=beasts_list,
         spectres=spectres_list,
         captured_minions_by_id=captured_by_id,
+        oracle_unseen_graph=oracle_unseen_graph,
     )

@@ -887,25 +887,62 @@ def _pick_utility_skill_groups(
         main_gem, one_button=False
     )
     if resolved_combo is not None and resolved_combo.partner_skill.lower() not in added_gem_names:
-        pref_psups = (
-            tuple(partner_supports_override)
-            if partner_supports_override
-            else (
-                tuple(resolved_combo.partner_supports)
-                or _PARTNER_DEFAULT_SUPPORTS.get(resolved_combo.partner_skill.lower(), ())
+        weavers_gem = game_data.gems_by_name.get("Weaver's Trap") if ("trap" in tags and gem_level >= 13) else None
+        p_skill_obj = game_data.gems_by_name.get(resolved_combo.partner_skill)
+        if weavers_gem is not None and p_skill_obj is not None and "trap" in set(p_skill_obj.tags):
+            # PoE2 1.0 Weaver's Trap (0 Mana, 0 Spirit, +25-28% CDR at Lv20+/20Q): triggers socketed Traps left-to-right!
+            m_low_t = main_gem.name.lower()
+            if m_low_t == "poison trap":
+                # 1st Concussive Trap expands Gas Clouds + Heavy Stuns -> 2nd Fire Trap Ignites & Detonates expanded clouds!
+                ordered_traps = ["Concussive Trap", "Fire Trap"]
+            elif m_low_t == "fire trap":
+                # 1st Poison Trap drops Gas Cloud -> 2nd Concussive Trap expands cloud & spreads Fire Trap's Ignite!
+                ordered_traps = ["Poison Trap", "Concussive Trap"]
+            else:
+                aux = "Cluster Trap" if resolved_combo.partner_skill == "Concussive Trap" else "Concussive Trap"
+                ordered_traps = [resolved_combo.partner_skill, aux]
+            wt_gems: list[dict[str, Any]] = [_gem_entry("Weaver's Trap")]  # type: ignore[list-item]
+            wt_names_label: list[str] = []
+            for tn in ordered_traps:
+                if tn.lower() not in added_gem_names:
+                    te = _gem_entry(tn)
+                    if te:
+                        wt_gems.append(te)
+                        wt_names_label.append(tn)
+                        added_gem_names.add(tn.lower())
+            for sup_n in ("Cooldown Recovery II", "Rearm II", "Magnified Area II"):
+                se = _gem_entry(sup_n, prefer_support=True)
+                if se and len(wt_gems) < 6:
+                    wt_gems.append(se)
+            if len(wt_gems) >= 2:
+                added_gem_names.add("weaver's trap")
+                role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
+                groups.append({
+                    "label": f"{role_tag} (Weaver's Trap: {' → '.join(wt_names_label)})",
+                    "enabled": True,
+                    "includeInFullDPS": True,
+                    "gems": wt_gems,
+                })
+        else:
+            pref_psups = (
+                tuple(partner_supports_override)
+                if partner_supports_override
+                else (
+                    tuple(resolved_combo.partner_supports)
+                    or _PARTNER_DEFAULT_SUPPORTS.get(resolved_combo.partner_skill.lower(), ())
+                )
             )
-        )
-        max_p_sups = max(3, len(partner_supports_override)) if partner_supports_override else 3
-        p_gems = _attach_supports(resolved_combo.partner_skill, pref_psups, max_sups=max_p_sups, fallback_from_pob=True)
-        if p_gems:
-            role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
-            groups.append({
-                "label": f"{role_tag} ({resolved_combo.partner_skill} [{resolved_combo.mechanic}])",
-                "enabled": True,
-                "includeInFullDPS": bool(resolved_combo.include_partner_in_full_dps),
-                "gems": p_gems,
-            })
-            added_gem_names.add(resolved_combo.partner_skill.lower())
+            max_p_sups = max(3, len(partner_supports_override)) if partner_supports_override else 3
+            p_gems = _attach_supports(resolved_combo.partner_skill, pref_psups, max_sups=max_p_sups, fallback_from_pob=True)
+            if p_gems:
+                role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
+                groups.append({
+                    "label": f"{role_tag} ({resolved_combo.partner_skill} [{resolved_combo.mechanic}])",
+                    "enabled": True,
+                    "includeInFullDPS": bool(resolved_combo.include_partner_in_full_dps),
+                    "gems": p_gems,
+                })
+                added_gem_names.add(resolved_combo.partner_skill.lower())
 
     # 3. Class Empower / Repeat / Warcry Force-Multipliers & Boss Payoffs (with real PoE2 supports!)
     mlow = main_gem.name.lower()

@@ -283,7 +283,6 @@ def _keywords_for_skill(
             ("relentless fallen", 7.5),
             ("lord of horrors", 8.5),
             ("self sacrificing", 9.5),
-            ("forbidden path", 7.5),
             ("crystalline phylactery", 14.0),
             ("infernal hound", 7.0),
             ("hellhound", 7.0),
@@ -706,7 +705,13 @@ def _violates_asc_exclusivity(
         if wb is not None:
             used_warbands.add(wb[0])
     batch_parents: set[int] = set()
+    combined_set: set[int] = set(existing_nodes) | set(new_nodes)
     for nid in new_nodes:
+        uc = game_data.nodes.get(nid, {}).get("unlockConstraint")
+        if isinstance(uc, dict):
+            req_nodes = uc.get("nodes") or []
+            if any(int(r) not in combined_set for r in req_nodes):
+                return True
         p = _single_choice_asc_parent(game_data, g, nid)
         if p is not None:
             if p in used_parents or p in batch_parents:
@@ -2050,9 +2055,10 @@ def build_initial_connected_tree(
     max_passives: int,
     keywords: list[tuple[str, float]],
     seed_nodes: list[int] | None = None,
+    graph: nx.Graph | None = None,
 ) -> list[int]:
     """Build a valid connected main passive tree rooted at `cls.start_node_id`."""
-    g = game_data.main_graph
+    g = graph if graph is not None else game_data.main_graph
     root = cls.start_node_id
     if root not in g or max_passives <= 0:
         return []
@@ -2346,6 +2352,7 @@ def optimize_passive_tree(
     asc_nodes = choose_ascendancy_nodes(
         game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid, exclude_phrases=exclude_phrases
     )
+    g = game_data.main_graph_for(asc.name, asc_nodes)
 
     # Mandatory Keystone seeds: Unarmed Hollow Palm (64601), Giant's Blood + Shield (32349), and CI (56349)
     protected_nodes: set[int] = set()
@@ -2416,7 +2423,7 @@ def optimize_passive_tree(
             except Exception:
                 pass
 
-    init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed)
+    init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed, graph=g)
     attr_choices = auto_attribute_choices(game_data, init_main, main_gem, stat_axis=stat_axis)
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
@@ -2485,6 +2492,7 @@ def optimize_passive_tree(
             main_gem=main_gem,
             keywords=keywords,
         )
+        g = game_data.main_graph_for(asc.name, asc_nodes)
 
     # Dynamic live mana-deficit & attribute-deficit boost: if the build is burning more mana/sec than
     # it recovers OR still has unmet STR/DEX/INT requirements after initial travel-node repair, inject
@@ -3032,7 +3040,7 @@ def optimize_weapon_set_split(
     if ws_points < 4 or len(base_solution.main_nodes) < ws_points + 12:
         return base_solution
 
-    g = game_data.main_graph
+    g = game_data.main_graph_for(asc.name, base_solution.ascendancy_nodes)
     root = cls.start_node_id
     if root not in g:
         return base_solution

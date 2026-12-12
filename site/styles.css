@@ -1500,6 +1500,48 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .micro-tag.combo { border-color: rgba(192, 132, 252, 0.4); color: #d8b4fe; }
 .micro-tag.ws { border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc; }
 .micro-tag.new10 { border-color: rgba(52, 211, 153, 0.48); color: #6ee7b7; background: rgba(16, 185, 129, 0.11); }
+.micro-tag.feel-smooth { border-color: rgba(52, 211, 153, 0.42); color: #86efac; background: rgba(34, 197, 94, 0.09); }
+.micro-tag.feel-auto { border-color: rgba(56, 189, 248, 0.42); color: #7dd3fc; background: rgba(14, 165, 233, 0.09); }
+.micro-tag.feel-combo { border-color: rgba(192, 132, 252, 0.42); color: #e9d5ff; background: rgba(168, 85, 247, 0.09); }
+.micro-tag.feel-charge { border-color: rgba(251, 191, 36, 0.45); color: #fde68a; background: rgba(245, 158, 11, 0.09); }
+
+.insp-playguide {
+  margin-bottom: 11px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 12.2px;
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+.insp-pg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.insp-pg-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.insp-pg-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.insp-pg-row strong.pg-k {
+  color: var(--text);
+  margin-right: 4px;
+}
+.insp-pg-row b {
+  color: #f8fafc;
+  font-weight: 600;
+}
 
 /* PoE2 1.0.0 New Class / Skill / Item Badges & Filter Toggle */
 .pill-toggle-new10 {
