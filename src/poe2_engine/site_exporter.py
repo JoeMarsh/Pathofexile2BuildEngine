@@ -775,6 +775,190 @@ def _format_skill_groups(
     return groups_out
 
 
+def _weapon_matches_gem(wt: str, gem_wtypes: list[str] | tuple[str, ...]) -> bool:
+    """Check weapon compatibility accounting for PoB2 naming Quarterstaves 'Staff' in gem.weapon_types."""
+    if not gem_wtypes or not wt or wt == "TrapTool":
+        return True
+    if wt in gem_wtypes:
+        return True
+    if wt == "Quarterstaff" and "Staff" in gem_wtypes:
+        return True
+    return False
+
+
+def _resolve_stage_innate_skill(
+    gd: GameData,
+    active_gem: GemInfo,
+    weapon_type: str,
+) -> GemInfo | None:
+    """Return the free Tier-0 innate weapon skill available during early campaign leveling."""
+    tags = {t.lower() for t in active_gem.tags}
+    wt = (weapon_type or "").strip()
+    cand_names: list[str] = []
+    if wt == "TrapTool" or "trap" in tags:
+        cand_names = ["Shrapnel Trap"]
+    elif wt == "Bow":
+        cand_names = ["Bow Shot"]
+    elif wt == "Crossbow":
+        cand_names = ["Crossbow Shot"]
+    elif wt == "Spear":
+        cand_names = ["Spear Stab", "Spear Throw"] if "melee" in tags else ["Spear Throw", "Spear Stab"]
+    elif "Mace" in wt:
+        cand_names = ["Mace Strike"]
+    elif "Sword" in wt:
+        cand_names = ["Sword Slash"]
+    elif wt == "Dagger":
+        cand_names = ["Dagger Stab"]
+    elif wt == "Sceptre" and "minion" in tags:
+        cand_names = ["Skeletal Warrior"]
+    elif wt == "Talisman" or "shapeshift" in tags:
+        if "bear" in tags:
+            cand_names = ["Maul"]
+        elif "wyvern" in tags:
+            cand_names = ["Rend"]
+        else:
+            cand_names = ["Shred", "Maul"]
+    elif wt == "Quarterstaff" or (wt == "Staff" and "attack" in tags):
+        cand_names = ["Quarterstaff Strike"]
+    elif wt in ("Wand", "Staff") or ("spell" in tags and "attack" not in tags):
+        if "chaos" in tags:
+            cand_names = ["Chaos Bolt"]
+        elif "fire" in tags:
+            cand_names = ["Firebolt"]
+        elif "cold" in tags:
+            cand_names = ["Freezing Shards"]
+        else:
+            cand_names = ["Lightning Bolt", "Firebolt"]
+
+    for nm in cand_names:
+        g = gd.gems_by_name.get(nm)
+        if g is not None and g.name.lower() != active_gem.name.lower():
+            return g
+    return None
+
+
+def _resolve_early_stage_companions(
+    gd: GameData,
+    active_gem: GemInfo,
+    weapon_type: str,
+    max_level: int,
+) -> list[GemInfo]:
+    """Return 1-2 weapon-compatible Act 1/2 companion/payoff skills so early stages reflect a real skill bar."""
+    tags = {t.lower() for t in active_gem.tags}
+    wt = (weapon_type or "").strip()
+    is_trap = wt == "TrapTool" or "trap" in tags
+    max_picks = 2 if is_trap else 1
+
+    cand_names: list[str] = []
+    if is_trap:
+        cand_names = ["Concussive Trap", "Fire Trap"]
+    elif wt == "Quarterstaff" or (wt == "Staff" and "attack" in tags):
+        cand_names = ["Tempest Bell", "Killing Palm"]
+    elif wt == "Bow":
+        if "lightning" in tags:
+            cand_names = ["Lightning Rod", "Escape Shot"]
+        elif "chaos" in tags:
+            cand_names = ["Vine Arrow", "Escape Shot"]
+        else:
+            cand_names = ["Escape Shot", "Lightning Rod"]
+    elif wt == "Crossbow":
+        cand_names = ["Explosive Grenade", "Fragmentation Rounds"]
+    elif "Mace" in wt:
+        cand_names = ["Boneshatter", "Shockwave Totem"]
+    elif "Sword" in wt:
+        for sg in sorted(gd.active_gems, key=lambda x: (x.tier, x.name)):
+            if 1 <= sg.tier <= 5 and sg.unlock_level <= max_level and sg.spirit_cost == 0 and wt in sg.weapon_types:
+                cand_names.append(sg.name)
+        cand_names.append("Shockwave Totem")
+    elif wt == "Dagger":
+        cand_names = ["Shroud", "Viper Strike"]
+    elif wt == "Spear":
+        cand_names = ["Explosive Spear", "Disengage"]
+    elif wt == "Talisman" or "shapeshift" in tags:
+        cand_names = ["Furious Slam", "Pounce", "Lunar Assault"]
+    elif "minion" in tags:
+        cand_names = ["Unearth", "Flame Wall", "Contagion"]
+    elif "spell" in tags:
+        if "chaos" in tags:
+            cand_names = ["Contagion", "Essence Drain"]
+        elif "cold" in tags:
+            cand_names = ["Frost Bomb", "Flame Wall"]
+        elif "lightning" in tags:
+            cand_names = ["Flame Wall", "Orb of Storms", "Frost Bomb"]
+        elif "fire" in tags:
+            cand_names = ["Flame Wall", "Frost Bomb"]
+        else:
+            cand_names = ["Unearth", "Contagion", "Frost Bomb"]
+
+    picked: list[GemInfo] = []
+    seen_low = {active_gem.name.lower()}
+    for nm in cand_names:
+        if len(picked) >= max_picks:
+            break
+        g = gd.gems_by_name.get(nm)
+        if g is None or g.name.lower() in seen_low or g.is_support or g.spirit_cost > 0:
+            continue
+        if g.unlock_level > max_level:
+            continue
+        if not _weapon_matches_gem(wt, g.weapon_types):
+            continue
+        picked.append(g)
+        seen_low.add(g.name.lower())
+    return picked
+
+
+def _resolve_early_stage_spirit_fallback(
+    gd: GameData,
+    active_gem: GemInfo,
+    weapon_type: str,
+    max_level: int,
+    avail_spirit: int,
+    offense_profile: str = "",
+) -> GemInfo | None:
+    """Pick an authentic Act 1/2 30-Spirit buff (Freythorn King in the Mists) when endgame buffs unlock later."""
+    if avail_spirit < 30:
+        return None
+    tags = {t.lower() for t in active_gem.tags}
+    wt = (weapon_type or "").strip()
+    off = (offense_profile or "").lower()
+    cand_names: list[str] = []
+    if wt == "TrapTool" or "trap" in tags:
+        cand_names = ["Scrap Collector", "Ghost Dance", "Withering Presence"]
+    elif "minion" in tags:
+        cand_names = ["Raging Spirits", "Withering Presence", "Convalescence"]
+    elif "attack" in tags:
+        if "cold" in tags:
+            cand_names = ["Herald of Ice", "Ghost Dance", "Wind Dancer"]
+        elif "lightning" in tags:
+            cand_names = ["Herald of Thunder", "Ghost Dance", "Wind Dancer"]
+        elif "fire" in tags:
+            cand_names = ["Herald of Ash", "Wind Dancer", "Scavenged Plating"]
+        elif "chaos" in tags or "poison" in off:
+            cand_names = ["Plague Bearer", "Withering Presence", "Ghost Dance", "Wind Dancer"]
+        elif "physical" in tags or "bleed" in off:
+            cand_names = ["Herald of Blood", "Wind Dancer", "Scavenged Plating"]
+        else:
+            cand_names = ["Wind Dancer", "Ghost Dance", "Herald of Ash"]
+    else:
+        if "chaos" in tags:
+            cand_names = ["Withering Presence", "Arctic Armour", "Ghost Dance"]
+        elif "cold" in tags:
+            cand_names = ["Arctic Armour", "Mana Remnants", "Ghost Dance"]
+        else:
+            cand_names = ["Mana Remnants", "Arctic Armour", "Convalescence", "Ghost Dance"]
+
+    for nm in cand_names:
+        g = gd.gems_by_name.get(nm)
+        if g is None or g.is_support or g.spirit_cost <= 0 or g.spirit_cost > avail_spirit:
+            continue
+        if g.unlock_level > max_level:
+            continue
+        if not _weapon_matches_gem(wt, g.weapon_types):
+            continue
+        return g
+    return None
+
+
 def _build_leveling_roadmap(
     gd: GameData,
     cls: ClassInfo,
@@ -817,8 +1001,9 @@ def _build_leveling_roadmap(
                     "supports": [g["n"] for g in grp["gems"][1:]],
                     "level": grp["gems"][0].get("l", tier_cfg.gem_level),
                     "quality": grp["gems"][0].get("q", tier_cfg.gem_quality),
+                    "role": str(grp.get("role") or ("main" if gi == 0 else "utility")),
                 }
-                for grp in final_skills
+                for gi, grp in enumerate(final_skills)
                 if grp.get("gems")
             ]
             has_ws_swap = bool(entry.weapon_set2_nodes or entry.clear_skill)
@@ -886,10 +1071,62 @@ def _build_leveling_roadmap(
                     seen_fam.add(_fam(s.name))
             supports = chosen_sups
 
-            # Progressively unlock Spirit, Combo, Empower, Utility & Trigger skill groups from final_skills
-            stage_max_spirit = 0 if cp.level < 28 else (100 if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
+            # Synthesize level-appropriate stage gear & PoE2 Trade search links first so weapon_type drives innate/spirit skills
+            stage_gear_plan = synthesize_gear_plan(
+                gd,
+                active_gem,
+                tier_name=cp.gear_tier,
+                char_level=cp.level,
+                ascendancy_name=asc.name,
+                defense_profile_override=entry.defense_profile or None,
+                offense_profile_override=entry.offense_profile or None,
+            )
+            stage_wtype = str(stage_gear_plan.weapon_type or "")
+
+            def _pick_sec_supports(sec_gem: GemInfo | None, cap: int, preferred: list[str] | None = None) -> list[str]:
+                if cap <= 0 or sec_gem is None:
+                    return []
+                sec_compat = gd.get_compatible_supports(
+                    sec_gem,
+                    max_level=cp.level,
+                    limit=16,
+                    offense_profile=entry.offense_profile,
+                    allow_lineage=allow_lineage,
+                )
+                compat_names = {s.name for s in sec_compat}
+                out_s: list[str] = []
+                for sn in (preferred or []):
+                    if len(out_s) >= cap:
+                        break
+                    sobj = gd.gems_by_name.get(sn)
+                    if (
+                        sobj
+                        and sn in compat_names
+                        and sobj.unlock_level <= cp.level
+                        and (allow_lineage or not _is_lineage_gem(sobj))
+                        and _fam(sn) not in seen_fam
+                    ):
+                        out_s.append(sn)
+                        seen_fam.add(_fam(sn))
+                for s in sec_compat:
+                    if len(out_s) >= cap:
+                        break
+                    if _fam(s.name) not in seen_fam:
+                        out_s.append(s.name)
+                        seen_fam.add(_fam(s.name))
+                return out_s
+
+            # Progressively unlock Spirit (Freythorn +30 Spirit at Lv 11+, +100 on Sceptre), Innate, Combo & Utility groups
+            sceptre_bonus = 100 if stage_wtype == "Sceptre" else 0
+            stage_max_spirit = (
+                (30 + sceptre_bonus)
+                if cp.level < 28
+                else (max(100, 30 + sceptre_bonus) if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
+            )
             used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
-            sec_sup_cap = 0 if cp.level < 28 else (1 if cp.level < 45 else (2 if cp.level < 65 else (3 if cp.level < 80 else 4)))
+            sec_sup_cap = 1 if cp.level < 45 else (2 if cp.level < 65 else (3 if cp.level < 80 else 4))
+            spirit_sup_cap = 0 if cp.level < 28 else sec_sup_cap
+            max_non_spirit_sec = 2 if cp.level < 28 else (3 if cp.level < 45 else 99)
 
             skill_groups: list[dict[str, Any]] = [
                 {
@@ -897,10 +1134,29 @@ def _build_leveling_roadmap(
                     "supports": supports,
                     "level": cp.gem_level,
                     "quality": 0,
+                    "role": "main",
                 }
             ]
             spirit_gems: list[str] = []
             seen_group_names: set[str] = {active_gem.name.lower()}
+            non_spirit_sec_cnt = 0
+
+            # Attach free innate weapon skill during early campaign (Stages 1-2, plus Stage 3 for Traps & Sceptre Warriors)
+            active_tags_low = {t.lower() for t in active_gem.tags}
+            keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Sceptre") or "trap" in active_tags_low))
+            if keep_innate:
+                innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
+                if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
+                    innate_sups = _pick_sec_supports(innate_gem, 1 if cp.level < 28 else min(2, sec_sup_cap))
+                    skill_groups.append({
+                        "name": innate_gem.name,
+                        "supports": innate_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "innate",
+                        "innate": True,
+                    })
+                    seen_group_names.add(innate_gem.name.lower())
 
             for grp in final_skills[1:]:
                 glist = grp.get("gems") or []
@@ -914,59 +1170,91 @@ def _build_leveling_roadmap(
                 if not pname or pname.lower() in seen_group_names:
                     continue
                 pg = gd.gems_by_name.get(pname)
-                # Respect unlock level & stage pacing (Act 1 stays focused; Act 2+ progressively adds utility/spirit)
                 req_lvl = pg.unlock_level if pg is not None else 1
-                if req_lvl > cp.max_gem_req_level or req_lvl > cp.level:
+                if pg is not None and pg.tier == 0:
+                    # Weapon/unique-granted Tier-0 skills (e.g. Chiming Staff Lv 25 Sigil of Power, endgame unique triggers)
+                    min_t0_lvl = 28 if pname == "Sigil of Power" else 65
+                    if cp.level < min_t0_lvl:
+                        continue
+                if req_lvl > cp.level:
+                    continue
+                if pg is not None and not _weapon_matches_gem(stage_wtype, pg.weapon_types):
                     continue
                 is_spirit_grp = role == "spirit" or (pg is not None and pg.spirit_cost > 0)
                 if is_spirit_grp:
-                    if cp.level < 28:
-                        continue
                     sp_cost = pg.spirit_cost if pg is not None else 30
-                    if used_spirit + sp_cost > stage_max_spirit and spirit_gems:
+                    if used_spirit + sp_cost > stage_max_spirit:
                         continue
                     used_spirit += sp_cost
                     spirit_gems.append(pname)
                 elif role == "combo":
-                    # Only add endgame combo partner once the main skill has pivoted to target_gem
-                    if active_gem.name != target_gem.name:
+                    if active_gem.name != target_gem.name or non_spirit_sec_cnt >= max_non_spirit_sec:
                         continue
+                    non_spirit_sec_cnt += 1
                 elif role == "trigger":
                     if cp.level < 45:
                         continue
+                    non_spirit_sec_cnt += 1
                 else:
-                    # Utility / empower / curses / offerings / helper minions unlock from Stage 2 (Act 2+)
-                    if cp.level < 28:
+                    if non_spirit_sec_cnt >= max_non_spirit_sec:
                         continue
+                    non_spirit_sec_cnt += 1
 
-                sec_sups: list[str] = []
-                if sec_sup_cap > 0:
-                    for sg_item in glist[1:]:
-                        if len(sec_sups) >= sec_sup_cap:
-                            break
-                        sn = str(sg_item.get("n") or "")
-                        sobj = gd.gems_by_name.get(sn)
-                        if sobj and sobj.unlock_level <= cp.level and (allow_lineage or not _is_lineage_gem(sobj)):
-                            sec_sups.append(sn)
+                pref_sups = [str(sg_item.get("n") or "") for sg_item in glist[1:] if sg_item.get("n")]
+                cap_here = spirit_sup_cap if is_spirit_grp else sec_sup_cap
+                sec_sups = _pick_sec_supports(pg, cap_here, preferred=pref_sups)
 
                 skill_groups.append({
                     "name": pname,
                     "supports": sec_sups,
                     "level": cp.gem_level,
                     "quality": 0,
+                    "role": "spirit" if is_spirit_grp else role,
                 })
                 seen_group_names.add(pname.lower())
 
-            # Synthesize level-appropriate stage gear & PoE2 Trade search links (pure Python, <1ms)
-            stage_gear_plan = synthesize_gear_plan(
-                gd,
-                active_gem,
-                tier_name=cp.gear_tier,
-                char_level=cp.level,
-                ascendancy_name=asc.name,
-                defense_profile_override=entry.defense_profile or None,
-                offense_profile_override=entry.offense_profile or None,
-            )
+            # Fill early Act 1/2 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
+            is_trap_stage = stage_wtype == "TrapTool" or "trap" in active_tags_low
+            min_early_companions = 2 if (is_trap_stage and cp.level <= 28) else (1 if cp.level <= 28 else 0)
+            if non_spirit_sec_cnt < min_early_companions:
+                for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
+                    if non_spirit_sec_cnt >= min_early_companions:
+                        break
+                    if comp_gem.name.lower() in seen_group_names:
+                        continue
+                    comp_sups = _pick_sec_supports(comp_gem, sec_sup_cap)
+                    skill_groups.append({
+                        "name": comp_gem.name,
+                        "supports": comp_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                    })
+                    seen_group_names.add(comp_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+
+            # Fill Freythorn Act 1/2 30-Spirit buff when endgame Spirit buffs haven't unlocked yet
+            if not spirit_gems and stage_max_spirit - used_spirit >= 30:
+                fb_sp = _resolve_early_stage_spirit_fallback(
+                    gd,
+                    active_gem,
+                    stage_wtype,
+                    cp.level,
+                    stage_max_spirit - used_spirit,
+                    offense_profile=entry.offense_profile or "",
+                )
+                if fb_sp is not None and fb_sp.name.lower() not in seen_group_names:
+                    used_spirit += fb_sp.spirit_cost
+                    spirit_gems.append(fb_sp.name)
+                    skill_groups.append({
+                        "name": fb_sp.name,
+                        "supports": _pick_sec_supports(fb_sp, spirit_sup_cap),
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "spirit",
+                    })
+                    seen_group_names.add(fb_sp.name.lower())
+
             raw_stage_slots = [
                 _parse_item_summary(str(it.get("raw", "")), str(it.get("slot", "")))
                 for it in stage_gear_plan.items
@@ -1588,6 +1876,11 @@ def export_static_site(
                 referenced_gems.add(sn)
             for spn in stg["spiritGems"]:
                 referenced_gems.add(spn)
+            for sgrp in stg.get("skillGroups", []):
+                if sgrp.get("name"):
+                    referenced_gems.add(str(sgrp["name"]))
+                for sgsn in sgrp.get("supports", []):
+                    referenced_gems.add(str(sgsn))
 
         # Resolve keystones, ascendancy notables, anoint node ID
         keystone_nodes = [

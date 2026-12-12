@@ -574,6 +574,7 @@ function buildStagePoe2Json(build, exp, stageIdx) {
 
   const skills = [];
   for (const grp of stg.skillGroups || []) {
+    if (grp.innate || grp.role === "innate") continue;
     const gMeta = state.catalog.gems[grp.name];
     if (!gMeta || !gMeta.gid) continue;
     const sups = (grp.supports || [])
@@ -2064,13 +2065,21 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
           const isWs2 = Boolean(b.clearSkill && grp.name === b.clearSkill && !isMain);
           const isNewGrp = Boolean(prev && !prevSkillNames.has(grp.name));
           const pSups = prevSupBySkill.get(grp.name) || new Set();
-          const roleBadge = isMain
+          const isInnate = Boolean(grp.innate || grp.role === "innate");
+          const gRole = grp.role || (isMain ? "main" : "");
+          const rolePill = isMain
             ? `<span class="stg-badge stg-badge-main">Main</span>`
             : isWs2
               ? `<span class="stg-badge stg-badge-ws2">Set 2</span>`
-              : isNewGrp
-                ? `<span class="stg-badge stg-badge-new">New</span>`
-                : "";
+              : isInnate
+                ? `<span class="stg-badge stg-badge-innate" title="Free innate weapon skill (uses 0 Uncut Skill Gems)">Innate</span>`
+                : gRole === "spirit"
+                  ? `<span class="stg-badge stg-badge-spirit">Spirit</span>`
+                  : gRole === "combo" || gRole === "co_dps"
+                    ? `<span class="stg-badge stg-badge-combo">Combo</span>`
+                    : "";
+          const newPill = !isMain && !isWs2 && isNewGrp ? `<span class="stg-badge stg-badge-new">New</span>` : "";
+          const roleBadge = `${rolePill}${newPill}`;
           const sups = grp.supports || [];
           const supsHtml = sups.length
             ? `<div class="stage-sk-sups">${sups

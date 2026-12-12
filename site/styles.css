@@ -2753,6 +2753,9 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .stg-badge-new { background: rgba(61, 220, 151, 0.18); color: var(--green); border: 1px solid rgba(61, 220, 151, 0.4); }
 .stg-badge-ws2 { background: rgba(56, 189, 248, 0.18); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.4); }
 .stg-badge-main { background: rgba(229, 185, 98, 0.18); color: var(--gold-bright); border: 1px solid rgba(229, 185, 98, 0.4); }
+.stg-badge-innate { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); }
+.stg-badge-spirit { background: rgba(34, 211, 238, 0.16); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.38); }
+.stg-badge-combo { background: rgba(192, 132, 252, 0.18); color: #d8b4fe; border: 1px solid rgba(192, 132, 252, 0.4); }
 
 .ws-swap-banner {
   margin-bottom: 12px;
