@@ -1828,7 +1828,10 @@ async function openInspector(buildId, opts = {}) {
         clear: "Set-2 Clear",
       };
       const chips = grp.gems
-        .map((g, gi) => (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, gi === 0))
+        .map((g, gi) => {
+          const isAct = gi === 0 || Boolean(state.catalog.gems[g.n] && !state.catalog.gems[g.n].isSup);
+          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct);
+        })
         .join("");
       return `<div class="gem-group-row">
         <div class="gem-group-hdr">

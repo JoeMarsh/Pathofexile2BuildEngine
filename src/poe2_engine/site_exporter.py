@@ -1203,9 +1203,20 @@ def _build_leveling_roadmap(
                         continue
                     non_spirit_sec_cnt += 1
 
-                pref_sups = [str(sg_item.get("n") or "") for sg_item in glist[1:] if sg_item.get("n")]
+                payload_actives: list[str] = []
+                pref_sups: list[str] = []
+                for sg_item in glist[1:]:
+                    sn_sub = str(sg_item.get("n") or "")
+                    if not sn_sub:
+                        continue
+                    g_sub = gd.gems_by_name.get(sn_sub)
+                    if g_sub is not None and not g_sub.is_support:
+                        if g_sub.unlock_level <= cp.level:
+                            payload_actives.append(sn_sub)
+                    else:
+                        pref_sups.append(sn_sub)
                 cap_here = spirit_sup_cap if is_spirit_grp else sec_sup_cap
-                sec_sups = _pick_sec_supports(pg, cap_here, preferred=pref_sups)
+                sec_sups = [*payload_actives, *_pick_sec_supports(pg, max(0, cap_here), preferred=pref_sups)]
 
                 skill_groups.append({
                     "name": pname,
