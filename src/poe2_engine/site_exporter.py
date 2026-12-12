@@ -1885,6 +1885,9 @@ def export_static_site(
                 for sgsn in sgrp.get("supports", []):
                     referenced_gems.add(str(sgsn))
 
+        live_pair = synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
+        live_cp = live_pair.partner_skill if live_pair else ""
+        live_cm = live_pair.mechanic if live_pair else ""
         # Resolve keystones, ascendancy notables, anoint node ID
         keystone_nodes = [
             nid
@@ -1955,8 +1958,8 @@ def export_static_site(
             "spiritUnreserved": ev_stats["spirit_unreserved"] if ev_stats else None,
             "pobVerified": bool(cached_ev and cached_ev.get("pob_verified")),
             "radar": _radar_scores(e, ev_stats),
-            "comboPartner": e.combo_partner or "",
-            "comboMechanic": e.combo_mechanic or "",
+            "comboPartner": live_cp,
+            "comboMechanic": live_cm,
             "skillMinionName": str(getattr(e, "skill_minion_name", "") or ""),
             "clearSkill": e.clear_skill or "",
             "oneButton": bool(e.one_button),

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-12T01:06:28Z",
+  "generatedAt": "2026-12-12T10:43:08Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,10 +8,10 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 5268,
-  "totalArchiveEntries": 2970,
-  "exportedBuildsCount": 1745,
-  "pobEnrichedCount": 1745,
+  "totalArchiveEpisodes": 9084,
+  "totalArchiveEntries": 4806,
+  "exportedBuildsCount": 2222,
+  "pobEnrichedCount": 2222,
   "tiers": [
     {
       "key": "league_start",
@@ -194,6 +194,7 @@
       "Phantom Kris",
       "Pious Quarterstaff",
       "Plate Piercer",
+      "Prospero's Coin",
       "Regalia Longsword",
       "Rippled Longsword",
       "Ritual Dagger",
@@ -236,57 +237,57 @@
       "tier": "league_start",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 976,
-      "archetypes": 604,
-      "cells": 12
+      "episodes": 1616,
+      "archetypes": 909,
+      "cells": 16
     },
     "map_elites_mid_game.json": {
       "tier": "mid_game",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 478,
-      "archetypes": 268,
-      "cells": 16
+      "episodes": 1054,
+      "archetypes": 564,
+      "cells": 20
     },
     "map_elites_endgame.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 1312,
-      "archetypes": 610,
+      "episodes": 1952,
+      "archetypes": 873,
       "cells": 21
     },
     "map_elites_endgame_one_button.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": true,
-      "episodes": 596,
-      "archetypes": 361,
-      "cells": 19
+      "episodes": 1108,
+      "archetypes": 599,
+      "cells": 21
     },
     "map_elites_endgame_sc.json": {
       "tier": "endgame",
       "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 704,
-      "archetypes": 415,
-      "cells": 21
+      "episodes": 1280,
+      "archetypes": 682,
+      "cells": 23
     },
     "map_elites_endgame_hc.json": {
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 704,
-      "archetypes": 410,
-      "cells": 20
+      "episodes": 1192,
+      "archetypes": 645,
+      "cells": 22
     },
     "map_elites_ssf.json": {
       "tier": "ssf",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 498,
-      "archetypes": 302,
-      "cells": 12
+      "episodes": 882,
+      "archetypes": 534,
+      "cells": 17
     }
   }
 }
