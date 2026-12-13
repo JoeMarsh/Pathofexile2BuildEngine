@@ -2109,6 +2109,82 @@ def test_tree_1_0_duelist_shadow_variants_and_exclusivity() -> None:
         w.close()
 
 
+def test_issue5_cli_build_use_combos_and_issue6_mcp_audit_pob(tmp_path: Path) -> None:
+    """Regression test for GitHub Issues #5 (cli.build use_combos NameError) and #6 (poe2_audit_pob to_dict & share-code/path inputs)."""
+    import inspect
+    from typer.testing import CliRunner
+
+    from poe2_engine.audit import AuditCheck, EngineAuditReport, PoBDiffReport
+    from poe2_engine.cli import app, build as cli_build_cmd
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.mcp_server import poe2_audit_pob
+    from poe2_engine.optimizer import _build_spec_dict, _pick_spirit_gems
+
+    # 1. Issue #5: cli.build defines `use_combos` parameter and CLI accepts --use-combos / --no-use-combos
+    sig = inspect.signature(cli_build_cmd)
+    assert "use_combos" in sig.parameters
+    runner = CliRunner()
+    help_res = runner.invoke(app, ["build", "--help"])
+    assert help_res.exit_code == 0
+    assert "--use-combos" in help_res.stdout and "--no-use-combos" in help_res.stdout
+
+    # 2. Issue #6: AuditCheck, EngineAuditReport, and PoBDiffReport implement JSON-serializable .to_dict()
+    chk = AuditCheck(subsystem="Test", status="PASS", details="ok")
+    eng_rep = EngineAuditReport(tree_version="1_0", checks=[chk], sample_builds={"Test": {"dps": 1.0}})
+    diff_rep = PoBDiffReport(
+        reference_class="Ranger",
+        reference_ascendancy="Deadeye",
+        reference_skill="Ice Shot",
+        reference_level=95,
+        reference_stats={"effectiveDPS": 1000.0},
+        reference_inspection={},
+        potential_padding_flags=[],
+        engine_match_tier="endgame",
+        engine_stats={"effective_dps": 1200.0},
+        gaps_detected=[],
+    )
+    assert json.loads(json.dumps(chk.to_dict()))["status"] == "PASS"
+    assert json.loads(json.dumps(eng_rep.to_dict()))["checks"][0]["subsystem"] == "Test"
+    assert json.loads(json.dumps(diff_rep.to_dict()))["reference_ascendancy"] == "Deadeye"
+
+    # 3. Live poe2_audit_pob supports raw XML, PoB2 share codes, AND .xml file paths without falling back to default Punch
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    econ = load_economy_snapshot(allow_network=False)
+    ranger = gd.find_class("Ranger")
+    de = gd.find_ascendancy(ranger, "Deadeye")
+    gem = gd.find_gem("Ice Shot")
+    gear = synthesize_gear_plan(gd, gem, tier_name="endgame", char_level=95, economy=econ, ascendancy_name="Deadeye")
+    sp = _pick_spirit_gems(gd, gem, max_spirit=180, defense_profile=gear.defense_profile)
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_spec(
+            _build_spec_dict(
+                ranger, de, 95, gem, [], sp, gear, [], {}, 20, 20, HONEST_BOSS_CONFIG,
+                include_exports=True, game_data=gd,
+            )
+        )
+        assert ev.ok and ev.pob_xml
+    finally:
+        w.close()
+
+    xml_text = ev.pob_xml
+    share_code = encode_pob_code(xml_text)
+    xml_file = tmp_path / "deadeye_ice_shot.xml"
+    xml_file.write_text(xml_text, encoding="utf-8")
+
+    for payload in (xml_text, share_code, str(xml_file)):
+        res = poe2_audit_pob(payload, budget_tier="endgame")
+        assert res["ok"] is True
+        aud = res["audit"]
+        assert aud["reference_class"] == "Ranger"
+        assert aud["reference_ascendancy"] == "Deadeye"
+        assert aud["reference_skill"] == "Ice Shot"
+        assert aud["reference_level"] == 95
+        assert float(aud["reference_stats"]["effectiveDPS"]) > 0
+
+
+
 
 
 

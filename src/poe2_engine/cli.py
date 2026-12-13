@@ -997,6 +997,11 @@ def build(
         "--install-poe2",
         help="When --guide is set, copy all 6 .build files directly into PoE2's BuildPlanner folder.",
     ),
+    use_combos: bool = typer.Option(
+        True,
+        "--use-combos/--no-use-combos",
+        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+    ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
     """Find the best build for a single Class, single Ascendancy, OR single Skill (or any combination)."""

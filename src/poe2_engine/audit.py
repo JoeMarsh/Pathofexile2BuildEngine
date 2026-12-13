@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from poe2_engine.optimizer import (
     snipers_mark_procs,
 )
 from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.pob_xml import load_xml_or_code
 from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
 
 
@@ -65,12 +66,18 @@ class AuditCheck:
     status: str  # "PASS", "PARTIAL", "MISSING"
     details: str
 
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
 
 @dataclass
 class EngineAuditReport:
     tree_version: str
     checks: list[AuditCheck]
     sample_builds: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -85,6 +92,9 @@ class PoBDiffReport:
     engine_match_tier: str | None
     engine_stats: dict[str, Any] | None
     gaps_detected: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 def scan_patch_special_cases(game_data: GameData) -> dict[str, Any]:
@@ -380,10 +390,11 @@ def audit_reference_pob(
     budget_tier: str = "endgame",
     cache_dir: Path = CACHE_DIR,
 ) -> PoBDiffReport:
-    """Deeply inspect any external PoB2 XML/share code (poe.ninja/Maxroll/Mobalytics) & diff against engine archives."""
+    """Deeply inspect any external PoB2 XML, file path, or share code (poe.ninja/Maxroll/Mobalytics) & diff against engine archives."""
+    resolved_xml = load_xml_or_code(xml_text)
     w = PoBWorker()
     try:
-        raw = w.inspect_xml(xml_text)
+        raw = w.inspect_xml(resolved_xml)
     finally:
         w.close()
 
@@ -443,7 +454,9 @@ def audit_reference_pob(
         backed_earned.add("usePowerCharges")
     if gen_power and has_resonance:
         backed_earned.add("useEnduranceCharges")
-    if bool(stats.get("canGainRage", False)) or any(k in equipped_gems_low for k in ("berserk", "eternal rage")):
+    if bool(stats.get("canGainRage", False)) or any(
+        k in equipped_gems_low for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry")
+    ):
         backed_earned.add("multiplierRage")
 
     padding = [
