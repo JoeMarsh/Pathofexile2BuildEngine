@@ -74,10 +74,10 @@ CLASS_COLORS: dict[str, str] = {
 SITE_EXPORT_TIERS: tuple[str, ...] = ("league_start", "mid_game", "endgame", "ssf")
 
 TIER_META: dict[str, dict[str, Any]] = {
-    "league_start": {"label": "League Start", "short": "2 Div • Day 1–2", "order": 1, "mode": "trade"},
-    "mid_game": {"label": "Mid-Game", "short": "25 Div • Atlas Push", "order": 2, "mode": "trade"},
-    "endgame": {"label": "Endgame", "short": "150 Div • Pinnacle", "order": 3, "mode": "trade"},
-    "ssf": {"label": "SSF", "short": "Self-Found • 0 Uniques", "order": 4, "mode": "ssf"},
+    "league_start": {"label": "League Start", "short": "First maps", "order": 1, "mode": "trade"},
+    "mid_game": {"label": "Mid-Game", "short": "Atlas progression", "order": 2, "mode": "trade"},
+    "endgame": {"label": "Endgame", "short": "Pinnacle bosses", "order": 3, "mode": "trade"},
+    "ssf": {"label": "SSF", "short": "No trade or uniques", "order": 4, "mode": "ssf"},
 }
 
 
@@ -720,6 +720,27 @@ def _reconstruct_spec_and_gear(
         gear_slots.append(_parse_item_summary(gear.jewel_raw, "Jewel"))
 
     return spec, gear, spec.get("skills", []), gear_slots
+
+
+def _index_uniques(
+    equipped: list[dict[str, Any]], gear_slots: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    items = [
+        {
+            "name": str(u["name"]),
+            "slot": str(u.get("slot", "")),
+            "divines": round(float(u.get("divines", 0.0)), 1),
+        }
+        for u in equipped
+        if u.get("name")
+    ]
+    # Spatial jewels are saved separately and added during gear reconstruction.
+    for gear in gear_slots:
+        if gear.get("slot") != "Unique Jewel" or not gear.get("name"):
+            continue
+        if not any(item["slot"] == "Unique Jewel" for item in items):
+            items.append({"name": gear["name"], "slot": "Unique Jewel", "tradeSlug": gear.get("tradeSlug", "")})
+    return items
 
 
 def _format_skill_groups(
@@ -1870,9 +1891,6 @@ def export_static_site(
         for grp in skill_groups:
             for g in grp["gems"]:
                 referenced_gems.add(g["n"])
-        for u in e.equipped_uniques:
-            if u.get("name"):
-                referenced_uniques.add(str(u["name"]))
 
         cached_ev = eval_cache.get(bid)
         ev_stats = cached_ev.get("stats") if cached_ev else None
@@ -2019,20 +2037,13 @@ def export_static_site(
             "ascGrantedSkills": asc_granted_active,
             "anoint": resolved_anoint,
             "anointNodeId": anoint_nid,
-            "uniques": [
-                {
-                    "name": str(u.get("name", "")),
-                    "slot": str(u.get("slot", "")),
-                    "divines": round(float(u.get("divines", 0.0)), 1),
-                }
-                for u in e.equipped_uniques
-                if u.get("name")
-            ],
+            "uniques": _index_uniques(e.equipped_uniques, resolved_gear_slots),
             "mainNodes": list(e.main_nodes),
             "ascNodes": list(e.ascendancy_nodes),
             "ws1Nodes": list(e.weapon_set1_nodes),
             "ws2Nodes": list(e.weapon_set2_nodes),
         }
+        referenced_uniques.update(item["name"] for item in build_record["uniques"])
         is_new10_cls = (cls.name in new10_cls_set) or (e.ascendancy_name in new10_asc_set)
         is_new10_sk = e.main_skill in new10_gem_set
         build_new10_gems: list[str] = []

@@ -5,16 +5,21 @@ import {
   deleteSavedBuild,
   buildBackupBundle,
   parseBackupBundle,
-} from "./saved_store.js?v=2";
+} from "./saved_store.js?v=3";
+import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=2";
-import { initBuildCardTilt } from "./card_tilt_pbr.js?v=6";
+import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
+
+const PAGE_SIZE = 12;
 
 const state = {
+  visibleBuilds: PAGE_SIZE,
   manifest: null,
   topo: null,
   catalog: null,
   index: null,
   exportsCache: new Map(),
+  pendingExports: new Map(),
   savedMap: new Map(),
 
   tier: "endgame",
@@ -39,7 +44,7 @@ const state = {
   pinnedIds: [],
   activeBuildId: null,
   activePreferSaved: false,
-  activeBottomTab: "leveling",
+  inspectorTab: "overview",
   activeLevelingStageIdx: 0,
   treeStageIdx: -1, // -1 = full endgame tree, 0..N-1 = leveling stage preview
   tradeLeague: "Standard",
@@ -125,34 +130,36 @@ function ascendancyPortraitUrl(ascendancy, className) {
   return `./assets/ascendancies/${slug}.webp`;
 }
 
-// Per-Ascendancy banner focal points (CSS object-position) so faces/weapons sit cleanly
-// between the top badges and bottom title scrim. Tweak any entry's Y% (0%=top, 100%=bottom).
+// Vertical focus, optional minimum artwork height and horizontal focus, in percent.
+// A taller frame keeps faces clear of the title even on nearly uncropped cards.
 const ASCENDANCY_BANNER_FOCUS = {
-  "Abyssal Lich": "50% 10%",
-  "Acolyte of Chayula": "50% 48%",
-  "Amazon": "50% 34%",
-  "Assassin": "50% 20%",
-  "Blood Mage": "50% 14%",
-  "Chronomancer": "50% 2%",
-  "Deadeye": "50% 4%",
-  "Disciple of Varashta": "50% 88%",
-  "Gemling Legionnaire": "50% 0%",
-  "Infernalist": "50% 10%",
-  "Infiltrator": "50% 20%",
-  "Invoker": "50% 0%",
-  "Knight": "50% 20%",
-  "Lich": "50% 14%",
-  "Martial Artist": "50% 4%",
-  "Master at Arms": "50% 20%",
-  "Pathfinder": "50% 24%",
-  "Ritualist": "50% 6%",
-  "Shaman": "50% 6%",
-  "Smith of Kitava": "50% 2%",
-  "Spirit Walker": "50% 42%",
-  "Stormweaver": "50% 14%",
-  "Tactician": "50% 0%",
-  "Titan": "50% 10%",
-  "Warbringer": "50% 0%",
+  "Abyssal Lich": [10],
+  "Acolyte of Chayula": [55, 116],
+  "Amazon": [38],
+  "Assassin": [46, 125, 0],
+  "Blood Mage": [18],
+  "Chronomancer": [2, 114],
+  "Deadeye": [4, 115],
+  "Disciple of Varashta": [100, 150],
+  "Gemling Legionnaire": [0, 130],
+  "Infernalist": [6, 116],
+  "Infiltrator": [25],
+  "Invoker": [0, 125],
+  "Knight": [16],
+  "Lich": [10],
+  "Martial Artist": [4],
+  "Master at Arms": [18],
+  "Oracle": [50, 124],
+  "Pathfinder": [30],
+  "Ritualist": [0, 120],
+  "Shaman": [4, 115],
+  "Smith of Kitava": [0, 122],
+  "Spirit Walker": [48, 116],
+  "Stormweaver": [21],
+  "Tactician": [0, 130],
+  "Titan": [10],
+  "Warbringer": [0, 118],
+  "Witchhunter": [0, 122],
 };
 
 function ascendancyBannerUrl(ascendancy, className) {
@@ -161,7 +168,8 @@ function ascendancyBannerUrl(ascendancy, className) {
 }
 
 function ascendancyBannerFocus(ascendancy) {
-  return ASCENDANCY_BANNER_FOCUS[ascendancy] || "50% 18%";
+  const [y, height = 100, x = 50] = ASCENDANCY_BANNER_FOCUS[ascendancy] || [18];
+  return { position: `${x}% ${y}%`, height, top: (100 - height) * y / 100 };
 }
 
 const ELEMENT_META = {
@@ -454,14 +462,18 @@ function resolveBuild(buildId, preferSaved = false) {
 function updateSavedCountUi() {
   const cnt = state.savedMap.size;
   const badge = document.getElementById("savedCountBadge");
-  if (badge) badge.textContent = String(cnt);
+  if (badge) {
+    badge.textContent = String(cnt);
+    badge.hidden = !cnt;
+  }
   const listCnt = document.getElementById("savedListCount");
   if (listCnt) listCnt.textContent = String(cnt);
   if (state.activeBuildId) {
     const btn = document.getElementById("btnInspSave");
     if (btn) {
       const isSaved = state.savedMap.has(state.activeBuildId);
-      btn.textContent = isSaved ? "★ Saved ✓" : "☆ Save Build";
+      btn.innerHTML = `${icon("save")}${isSaved ? "Saved" : "Save"}`;
+      btn.setAttribute("aria-pressed", String(isSaved));
       btn.classList.toggle("is-saved", isSaved);
     }
   }
@@ -493,21 +505,35 @@ async function copyText(text) {
   }
 }
 
+async function loadLiveExport(buildId) {
+  if (state.exportsCache.has(buildId)) return state.exportsCache.get(buildId);
+  if (state.pendingExports.has(buildId)) return state.pendingExports.get(buildId);
+  const version = encodeURIComponent(state.manifest.generatedAt || state.manifest.treeVersion);
+  const pending = fetch(`./data/exports/${encodeURIComponent(buildId)}.json?v=${version}`)
+    .then(async res => {
+      if (!res.ok) throw new Error(`Failed to load build export (${res.status})`);
+      const data = await res.json();
+      if (data.id !== buildId || !Array.isArray(data.gearSlots) || !Array.isArray(data.levelingStages)) {
+        throw new Error("Incomplete build export.");
+      }
+      state.exportsCache.set(buildId, data);
+      return data;
+    })
+    .finally(() => state.pendingExports.delete(buildId));
+  state.pendingExports.set(buildId, pending);
+  return pending;
+}
+
 async function loadBuildExport(buildId, preferSaved = false) {
   const saved = state.savedMap.get(buildId);
   const hasLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   if ((preferSaved || !hasLive) && saved && saved.exportData) {
     return saved.exportData;
   }
-  if (state.exportsCache.has(buildId)) return state.exportsCache.get(buildId);
   try {
-    const res = await fetch(`./data/exports/${encodeURIComponent(buildId)}.json`);
-    if (!res.ok) throw new Error(`Failed to load build export (${res.status})`);
-    const data = await res.json();
-    state.exportsCache.set(buildId, data);
-    return data;
+    return await loadLiveExport(buildId);
   } catch (err) {
-    if (saved && saved.exportData) return saved.exportData;
+    if (saved?.exportData && !hasUpdate(saved)) return saved.exportData;
     throw err;
   }
 }
@@ -736,20 +762,14 @@ function getViewRows(ignoreClassAndSearch = false) {
   const view = getCurrentViewMeta();
   if (!view) return [];
 
-  const hasSubFilter = !ignoreClassAndSearch && Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10
-  );
-
-  let filtered;
-  if (hasSubFilter) {
-    // Filter first from the full exported pool (global Top-20 + Top-10 per Ascendancy + Engine Combos),
-    // THEN apply Unique Skills deduplication within the selected class/ascendancy/search!
-    filtered = getAllPoolRows(view);
+  // Filter the full pool before choosing the best build for each skill.
+  let filtered = getAllPoolRows(view);
+  let searchRankMap = null;
+  if (!ignoreClassAndSearch) {
     if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
     if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
-    let searchRankMap = null;
     if (state.search.trim()) {
       const q = state.search.trim().toLowerCase();
       searchRankMap = new Map();
@@ -789,31 +809,12 @@ function getViewRows(ignoreClassAndSearch = false) {
         return false;
       });
     }
-    if (state.dedupe === "unique") {
-      filtered = dedupeBySkill(filtered);
-    }
-    filtered = filtered.map((r, i) => ({
-      ...r,
-      viewRank: i + 1,
-      _searchTier: searchRankMap ? (searchRankMap.get(r.id) ?? 9) : 0,
-    }));
-  } else {
-    // Unfiltered global Top-20 leaderboard (keeps landing page focused & uncluttered)
-    filtered = [];
-    for (const ent of view.entries) {
-      const rank = state.dedupe === "unique" ? ent.rankUnique : ent.rankAll;
-      if (!rank) continue;
-      const b = state.index.builds[ent.id];
-      if (!b) continue;
-      filtered.push({
-        ...b,
-        viewRank: rank,
-        viewScore: ent.viewScore,
-        niches: ent.niches || [],
-        isDedicated1b: ent.isDedicated1b,
-      });
-    }
   }
+  if (state.dedupe === "unique") filtered = dedupeBySkill(filtered);
+  filtered.forEach((build, index) => {
+    build.viewRank = index + 1;
+    build._searchTier = searchRankMap?.get(build.id) ?? 0;
+  });
 
   const sorters = {
     score: (a, b) => b.viewScore - a.viewScore || b.dps - a.dps,
@@ -832,45 +833,44 @@ function getViewRows(ignoreClassAndSearch = false) {
 // Controls & KPI Rendering
 // ---------------------------------------------------------------------------
 
-function renderTopBarAndControls() {
+function buildModes() {
+  return state.manifest.tiers.filter((t) => t.key !== "super_budget");
+}
+
+function initExplorer() {
   const m = state.manifest;
-  document.getElementById("corpusSummary").textContent =
-    `PoE2 ${m.treeVersion.replace("_", ".")} · ${fmtInt(m.totalArchiveEpisodes)} Sims · ${m.exportedBuildsCount} Top Builds`;
+  document.getElementById("corpusSummary").textContent = fmtInt(m.exportedBuildsCount);
+  document.getElementById("simulationCount").textContent = fmtInt(m.totalArchiveEpisodes);
   document.getElementById("footerTreeVer").textContent = m.treeVersion.replace("_", ".");
+  document.getElementById("btnPatchInfo").hidden = m.treeVersion !== "1_0";
 
-  // Tier switcher: clean Trade progression ladder (League Start -> Mid-Game -> Endgame) + separated SSF mode
-  if (state.tier === "super_budget") state.tier = "league_start";
-  const tierWrap = document.getElementById("tierSwitcher");
-  const visibleTiers = (m.tiers || []).filter((t) => t.key !== "super_budget");
-  const tradeOrder = ["league_start", "mid_game", "endgame"];
-  const tradeTiers = tradeOrder
-    .map((k) => visibleTiers.find((t) => t.key === k))
-    .filter(Boolean);
-  const ssfTier = visibleTiers.find((t) => t.key === "ssf");
-  const renderTierBtn = (t, isSsf = false) => {
-    const label = t.key === "mid_game" ? "Mid-Game" : t.label;
-    const subLbl = isSsf ? "Self-Found" : `${t.maxDivines}D`;
-    const tip = isSsf ? "Self-Found · 0 Uniques · Craft-Only" : t.short;
-    return `<button type="button" class="seg-btn ${isSsf ? "seg-btn-ssf" : ""} ${state.tier === t.key ? "active" : ""}" data-tier="${esc(t.key)}" role="tab" aria-selected="${state.tier === t.key}" title="${esc(tip)}">
-      <span>${esc(label)}</span><small>${esc(subLbl)}</small>
-    </button>`;
-  };
-  tierWrap.innerHTML = [
-    ...tradeTiers.map((t) => renderTierBtn(t, false)),
-    ...(ssfTier ? [`<span class="seg-divider" aria-hidden="true"></span>`, renderTierBtn(ssfTier, true)] : []),
-  ].join("");
+  const classes = state.topo.classes.map((c) => c.name).sort();
+  const classSelect = document.getElementById("classFilterSelect");
+  for (const name of classes) classSelect.add(new Option(name, name));
 
-  // Playstyle switcher
-  const psWrap = document.getElementById("playstyleSwitcher");
-  psWrap.innerHTML = ["softcore", "balanced", "hardcore"]
-    .map((pk) => {
-      const info = m.playstyles[pk] || { label: pk, tooltip: "" };
-      return `<button type="button" class="seg-btn ${state.playstyle === pk ? "active" : ""}" data-ps="${esc(pk)}" role="tab" aria-selected="${state.playstyle === pk}" title="${esc(info.tooltip || "")}">
-        ${esc(info.label)}
-      </button>`;
-    })
-    .join("");
+  const tiers = document.getElementById("tierSwitcher");
+  tiers.replaceChildren();
+  for (const mode of buildModes()) {
+    tiers.add(new Option(`${mode.label} · ${mode.short}`, mode.key));
+  }
+  tiers.value = state.tier;
 
+  const playstyles = document.getElementById("playstyleSwitcher");
+  playstyles.replaceChildren();
+  for (const [key, info] of Object.entries(m.playstyles)) {
+    const option = new Option(info.label, key);
+    option.title = info.tooltip;
+    playstyles.add(option);
+  }
+  playstyles.value = state.playstyle;
+}
+
+function renderTopBarAndControls() {
+  const mode = state.manifest.tiers.find((t) => t.key === state.tier);
+  document.getElementById("modeName").textContent = mode.label;
+  document.getElementById("modeGoal").textContent = mode.short;
+  document.getElementById("classFilterSelect").value = state.classFilter;
+  document.getElementById("playstyleSwitcher").title = state.manifest.playstyles[state.playstyle].tooltip;
   const obBtn = document.getElementById("btnOneButtonToggle");
   obBtn.setAttribute("aria-pressed", String(state.oneButton));
 
@@ -886,6 +886,7 @@ function renderTopBarAndControls() {
 
   document.querySelectorAll("#dedupeSwitcher .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.dedupe === state.dedupe);
+    b.setAttribute("aria-pressed", String(b.dataset.dedupe === state.dedupe));
   });
 
   // Sync collapsible More Filters drawer
@@ -899,50 +900,25 @@ function renderTopBarAndControls() {
 
   // Sync primary workspace tabs (Builds vs Meta Analytics)
   const isBuilds = state.workspaceTab === "builds";
-  document.querySelectorAll("#workspaceTabSwitcher .ws-tab").forEach((tab) => {
+  document.querySelectorAll("[data-ws-tab]").forEach((tab) => {
     const active = tab.dataset.wsTab === state.workspaceTab;
     tab.classList.toggle("active", active);
-    tab.setAttribute("aria-selected", String(active));
+    if (active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   });
+  document.getElementById("buildsSectionTitle").textContent = isBuilds ? "Build Explorer" : "Meta Analytics";
+  document.querySelector(".explorer-tools").hidden = !isBuilds;
   const buildsSec = document.getElementById("buildsSection");
   const analyticsSec = document.getElementById("analyticsSection");
-  const viewModeWrap = document.getElementById("buildsViewModeWrap");
-  if (buildsSec) buildsSec.hidden = !isBuilds;
-  if (analyticsSec) analyticsSec.hidden = isBuilds;
-  if (viewModeWrap) viewModeWrap.hidden = !isBuilds;
+  buildsSec.hidden = !isBuilds;
+  analyticsSec.hidden = isBuilds;
 }
 
 function renderFiltersAndProvenance() {
-  const allRows = getViewRows(true);
   const poolRows = getAllPoolRows(getCurrentViewMeta());
-  const byClassPool = new Map();
-  const ascSet = new Set();
-  for (const r of poolRows) {
-    if (!byClassPool.has(r.className)) byClassPool.set(r.className, []);
-    byClassPool.get(r.className).push(r);
-    if (!state.classFilter || r.className === state.classFilter) ascSet.add(r.ascendancy);
-  }
-  const classCounts = new Map();
-  for (const [cname, list] of byClassPool.entries()) {
-    classCounts.set(cname, state.dedupe === "unique" ? dedupeBySkill(list).length : list.length);
-  }
-
-  const classes = (state.topo.classes || []).map((c) => c.name);
-  const pillsHtml = [
-    `<button type="button" class="class-pill ${!state.classFilter ? "active" : ""}" data-cls="">
-      <span>All Classes</span><span class="class-cnt">${allRows.length}</span>
-    </button>`,
-    ...classes.map((cname) => {
-      const cnt = classCounts.get(cname) || 0;
-      const col = classColor(cname);
-      const n10 = isNew10Class(cname) ? `<span class="gem-10-tag" title="New Class in PoE2 1.0.0">1.0</span>` : "";
-      return `<button type="button" class="class-pill ${state.classFilter === cname ? "active" : ""}" style="--cls-color:${col}" data-cls="${esc(cname)}">
-        <span class="class-dot"></span><span>${esc(cname)}</span>${n10}<span class="class-cnt">${cnt}</span>
-      </button>`;
-    }),
-  ].join("");
-  document.getElementById("classFilterPills").innerHTML = pillsHtml;
-
+  const ascSet = new Set(poolRows
+    .filter((r) => !state.classFilter || r.className === state.classFilter)
+    .map((r) => r.ascendancy));
   const ascSel = document.getElementById("ascFilterSelect");
   const curAsc = state.ascFilter;
   ascSel.innerHTML = `<option value="">All Ascendancies</option>` +
@@ -964,7 +940,7 @@ function renderFiltersAndProvenance() {
     const [cls, txt] = kindLabels[view.sourceKind] || ["prov-preview", view.sourceKind];
     prov.innerHTML = `
       <span class="prov-badge ${cls}">${esc(txt)}</span>
-      <span>Click any chart bubble or build card to open the Passive Constellation &amp; <code>.build</code> Guide</span>
+      <span>Open a build to view its passive tree and leveling guide.</span>
     `;
   }
 
@@ -998,12 +974,11 @@ function renderFiltersAndProvenance() {
 
   // Count active drawer filters for the "More Filters" badge
   const drawerActiveItems = [];
-  if (state.classFilter) drawerActiveItems.push({ key: "class", label: `Class: ${state.classFilter}` });
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
-  if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "⚡ Engine Combos" });
-  if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "✦ New in 1.0" });
-  if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All Ascendancies" });
+  if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "Engine Combos" });
+  if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "New in 1.0" });
+  if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All builds" });
 
   const badge = document.getElementById("activeFiltersBadge");
   if (badge) {
@@ -1090,7 +1065,7 @@ function renderScatterChart(rows) {
   const subMap = {
     dps_ehp: "Effective DPS vs Total EHP (bubble size = T15 Maps/hr · dashed gold = Pareto frontier)",
     ttk_maps: "Pinnacle Boss TTK (faster right →) vs T15 Maps/hr (bubble size = Total EHP)",
-    fit_cost: "Divine Cost vs Engine Fitness Score (bubble size = Effective DPS · top-left = best value)",
+    fit_cost: "Estimated gear cost vs Engine Score (bubble size = Effective DPS · top-left = best value)",
   };
   document.getElementById("scatterSubtitle").textContent = subMap[mode] || "";
 
@@ -1554,13 +1529,23 @@ function gemChipHtml(g, isMain = false) {
   return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n)}${n10Tag}</span>`;
 }
 
-function renderBuildsList(rows) {
-  const tMeta = state.manifest.tiers.find((t) => t.key === state.tier);
-  const psLabel = (state.manifest.playstyles[state.playstyle] || {}).label || state.playstyle;
-  document.getElementById("buildsSectionTitle").textContent =
-    `${tMeta ? tMeta.label : state.tier} · ${psLabel}${state.oneButton ? " · 1-Button" : ""}${state.onlyEngineCombos ? " · ⚡ Engine Combos" : ""}${state.onlyNew10 ? " · ✦ New in 1.0" : ""}`;
-  document.getElementById("buildsCountPill").textContent = `${rows.length}`;
+function icon(name) {
+  return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+}
 
+function uniqueItemSummary(build) {
+  const count = build.uniques?.length || 0;
+  return count === 0 ? "No uniques" : `${count} unique${count === 1 ? "" : "s"}`;
+}
+
+function renderBuildsList(rows) {
+  const cards = state.viewMode === "cards";
+  const resultCount = document.getElementById("buildsCountPill");
+  resultCount.textContent = `${fmtInt(rows.length)} ${rows.length === 1 ? "match" : "matches"}`;
+  resultCount.title = state.dedupe === "unique" ? "Best build for each main skill. Use More Filters to show every variant." : "All matching builds";
+  document.getElementById("btnViewCards").setAttribute("aria-pressed", String(cards));
+  document.getElementById("btnViewTable").setAttribute("aria-pressed", String(!cards));
+  document.getElementById("btnMoreBuilds").hidden = !cards || rows.length <= state.visibleBuilds;
   const grid = document.getElementById("buildsGrid");
   const tblWrap = document.getElementById("buildsTableWrap");
   if (cardTiltCtrl) cardTiltCtrl.resetAll();
@@ -1570,17 +1555,17 @@ function renderBuildsList(rows) {
     tblWrap.hidden = true;
     grid.innerHTML = `<div class="empty-builds-state">
       <strong>No builds match your current filters.</strong>
-      <p>Try clearing a class, ascendancy, or search filter, or switch budget tiers.</p>
+      <p>Try another build mode or clear a class, ascendancy, or search filter.</p>
       <button type="button" class="btn btn-sm btn-gold" data-clear-filter="all">Reset Filters</button>
     </div>`;
     return;
   }
 
-  if (state.viewMode === "cards") {
+  if (cards) {
     grid.hidden = false;
     tblWrap.hidden = true;
     document.getElementById("buildsTableBody").innerHTML = "";
-    grid.innerHTML = rows
+    grid.innerHTML = rows.slice(0, state.visibleBuilds)
       .map((b) => {
         const col = classColor(b.className);
         const elem = getBuildElementMeta(b);
@@ -1588,105 +1573,36 @@ function renderBuildsList(rows) {
         const tierSpec = getCardTierSpec(b);
         const pbrSlug = slugifyAsset(b.ascendancy || b.className || "ranger");
         const bannerSrc = ascendancyBannerUrl(b.ascendancy, b.className);
-        const bannerPos = ascendancyBannerFocus(b.ascendancy);
+        const framing = ascendancyBannerFocus(b.ascendancy);
         const pinned = state.pinnedIds.includes(b.id);
-        const nicheBadge = b.niches && b.niches[0] ? `<span class="niche-tag">${esc(b.niches[0])}</span>` : "";
-        const comboBadgeRow = b.discovered_combo
-          ? `<div class="bc-combo-row">${engineComboBadgeHtml(b.discovered_combo, false)}</div>`
-          : "";
-        const isN10Cls = Boolean(b.isNew10Class || isNew10Class(b.className) || isNew10Asc(b.ascendancy));
-        const isN10Sk = Boolean(b.isNew10Skill || isNew10Gem(b.mainSkill));
-        const tags = [];
-        if (b.new10Items && b.new10Items.length) {
-          tags.push(`<span class="micro-tag new10" title="New 1.0 Weapon / Item Bases: ${esc(b.new10Items.join(", "))}">1.0 Gear: ${esc(b.new10Items[0])}</span>`);
-        } else if (!isN10Sk && b.new10Gems && b.new10Gems.length) {
-          tags.push(`<span class="micro-tag new10" title="New 1.0 Gems: ${esc(b.new10Gems.join(", "))}">1.0 Gem: ${esc(b.new10Gems[0])}</span>`);
-        }
-        const playInfo = describeBuildPlaystyle(b);
-        tags.push(`<span class="micro-tag ${playInfo.feelClass}" title="${esc(playInfo.feelTip)}">${esc(playInfo.feelLabel)}</span>`);
-        if (b.comboPartner && !state.oneButton && !b.oneButton) tags.push(`<span class="micro-tag combo">Combo: ${esc(b.comboPartner)}</span>`);
-        if (b.keystones && b.keystones.length) tags.push(`<span class="micro-tag ks">${esc(b.keystones[0])}</span>`);
-        if (b.uniques && b.uniques.length) tags.push(`<span class="micro-tag uniq">${esc(b.uniques[0].name)}</span>`);
-
-        const rBoss = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.bossing) || 0)));
-        const rClear = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.clear) || 0)));
-        const rTank = Math.max(4, Math.min(100, Math.round((b.radar && b.radar.tank) || 0)));
-
+        const saved = state.savedMap.has(b.id);
+        const id = esc(b.id);
+        const uniqueNames = (b.uniques || []).map((item) => item.name).join(", ");
         return `<div class="build-card-slot"><article class="build-card" style="--cls-color:${col};--el-color:${elem.color};--shimmer-color:${shimmerCol}" data-open-build="${esc(b.id)}" data-pbr-slug="${esc(pbrSlug)}" data-shimmer-color="${shimmerCol}" data-tier-boost="${tierSpec.boost}" data-card-tier="${tierSpec.tier}" tabindex="0">
-          <div class="bc-banner">
-            <img class="bc-banner-img" src="${esc(bannerSrc)}" alt="${esc(b.ascendancy)} artwork" width="560" height="380" style="object-position:${bannerPos}" loading="lazy" />
+          <div class="bc-banner" style="--art-height:${framing.height}%;--art-top:${framing.top}%">
+            <img class="bc-banner-img" src="${esc(bannerSrc)}" alt="${esc(b.ascendancy)} artwork" width="560" height="380" style="object-position:${framing.position}" loading="lazy" />
             <div class="bc-banner-css-sheen" aria-hidden="true"></div>
             <div class="bc-banner-scrim" aria-hidden="true"></div>
 
             <div class="bc-banner-top">
-              <div class="bc-banner-badges">
-                <span class="rank-badge">#${b.viewRank}</span>
-                <span class="archetype-pill" style="color:${elem.color};border-color:${elem.border}">
-                  ${weaponIconSvg(b.weaponType)}
-                  <span>${esc(elem.label)}${b.weaponType ? ` · ${esc(shortWeaponLabel(b.weaponType))}` : ""}</span>
-                </span>
-                ${nicheBadge}
-              </div>
-              <span class="bc-score-pill" title="Engine Fitness Score">${b.viewScore.toFixed(1)}</span>
+              <span class="bc-score" title="Engine Score · Rank #${b.viewRank}" aria-label="Engine Score ${b.viewScore.toFixed(1)}">${icon("score")}${b.viewScore.toFixed(1)}</span>
+              <button type="button" class="bc-save" data-save-build="${id}" aria-pressed="${saved}" aria-label="${saved ? "Remove saved build" : "Save build"}" title="${saved ? "Remove saved build" : "Save build"}">${icon("save")}</button>
             </div>
-
             <div class="bc-banner-title">
-              <div class="bc-title-row">
-                <span class="bc-title-el" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
-                <h3 class="bc-skill" title="${esc(b.mainSkill)}">${esc(b.mainSkill)}</h3>
-                ${isN10Sk ? `<span class="badge-new10" title="New Skill in PoE2 1.0.0">1.0 SKILL</span>` : ""}
-              </div>
-              <div class="bc-asc">${esc(b.ascendancy)} ${isN10Cls ? `<span class="badge-new10 badge-new10-cls" title="New Class &amp; Ascendancy in PoE2 1.0.0">1.0 CLASS</span>` : ""} <span class="bc-asc-sep">·</span> <span class="bc-class-sub">${esc(b.className)} Lv ${b.charLevel}</span></div>
+              <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.mainSkill)}</a></h3>
+              <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}</div>
             </div>
           </div>
-
           <div class="bc-body">
             <div class="bc-metrics">
-              <div class="bc-m">
-                <span class="bc-m-lbl">Eff. DPS</span>
-                <strong class="text-green">${fmtCompact(b.dps)}</strong>
-              </div>
-              <div class="bc-m">
-                <span class="bc-m-lbl">Total EHP</span>
-                <strong class="text-cyan">${fmtCompact(b.ehp)}</strong>
-              </div>
-              <div class="bc-m">
-                <span class="bc-m-lbl">Boss TTK</span>
-                <strong class="text-gold">${b.bossTtk.toFixed(1)}s</strong>
-                <small class="bc-m-sub">${b.bossKillPct.toFixed(0)}% kill</small>
-              </div>
-              <div class="bc-m">
-                <span class="bc-m-lbl">Clear / Cost</span>
-                <strong>${b.mapsPerHour.toFixed(1)}/hr</strong>
-                <small class="bc-m-sub">${b.divines}d</small>
-              </div>
+              <div title="Effective damage per second"><span>${icon("swords")}DPS</span><strong>${fmtCompact(b.dps)}</strong></div>
+              <div title="Effective hit pool"><span>${icon("shield")}EHP</span><strong>${fmtCompact(b.ehp)}</strong></div>
+              <div title="${esc(uniqueNames || "No unique items equipped")}"><span>${icon("gem")}Gear</span><strong>${uniqueItemSummary(b)}</strong></div>
             </div>
-
-            <div class="bc-profile-bars" aria-label="Build performance profile">
-              <div class="bc-pbar">
-                <div class="bc-pbar-head"><span>Boss</span><strong>${rBoss}</strong></div>
-                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-boss" style="width:${rBoss}%"></div></div>
-              </div>
-              <div class="bc-pbar">
-                <div class="bc-pbar-head"><span>Clear</span><strong>${rClear}</strong></div>
-                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-clear" style="width:${rClear}%"></div></div>
-              </div>
-              <div class="bc-pbar">
-                <div class="bc-pbar-head"><span>Tank</span><strong>${rTank}</strong></div>
-                <div class="bc-pbar-track"><div class="bc-pbar-fill pbar-tank" style="width:${rTank}%"></div></div>
-              </div>
-            </div>
-
-            ${comboBadgeRow}
-            ${tags.length ? `<div class="bc-tags">${tags.slice(0, 3).join("")}</div>` : ""}
-
             <div class="bc-footer">
-              <div class="bc-btns">
-                <button type="button" class="btn btn-sm btn-ghost-quiet btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" aria-label="${state.savedMap.has(b.id) ? "Remove saved build" : "Save build"}" title="${state.savedMap.has(b.id) ? "Saved snapshot (click to remove)" : "Save full retrain-proof build snapshot"}">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
-                <button type="button" class="btn btn-sm btn-ghost-quiet ${pinned ? "is-pinned" : ""}" data-pin-build="${esc(b.id)}">${pinned ? "Pinned ✓" : "Pin"}</button>
-                <button type="button" class="btn btn-sm btn-ghost-quiet" data-copy-pob="${esc(b.id)}" title="Copy PoB2 share code">Copy PoB2</button>
-              </div>
-              <span class="bc-inspect-cue">Inspect <span class="bc-inspect-arrow" aria-hidden="true">→</span></span>
+              <button type="button" data-pin-build="${id}" aria-pressed="${pinned}" title="${pinned ? "Unpin build" : "Pin to compare"}">${icon("compare")}${pinned ? "Pinned" : "Compare"}</button>
+              <button type="button" data-copy-pob="${id}" title="Copy Path of Building 2 code">${icon("copy")}Copy PoB</button>
+              <span class="bc-inspect-cue" aria-hidden="true">${icon("arrow")}</span>
             </div>
           </div>
           <div class="bc-rim-glint" aria-hidden="true"></div>
@@ -1727,7 +1643,7 @@ function renderBuildsList(rows) {
           <td class="num text-cyan">${fmtCompact(b.ehp)}</td>
           <td class="num">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</td>
           <td class="num">${b.mapsPerHour.toFixed(1)}</td>
-          <td class="num">${b.divines}d</td>
+          <td class="num">${b.uniques?.length || 0}</td>
           <td class="num text-gold"><strong>${b.viewScore.toFixed(1)}</strong></td>
           <td>
             <div style="display:flex;gap:5px">
@@ -1743,7 +1659,9 @@ function renderBuildsList(rows) {
 }
 
 function updatePinnedUi() {
-  document.getElementById("compareCountBadge").textContent = `${state.pinnedIds.length}/2`;
+  const badge = document.getElementById("compareCountBadge");
+  badge.hidden = state.pinnedIds.length === 0;
+  badge.textContent = `${state.pinnedIds.length}/2`;
   const bar = document.getElementById("pinnedBar");
   bar.hidden = state.pinnedIds.length === 0;
   document.getElementById("btnLaunchCompare").disabled = state.pinnedIds.length < 2;
@@ -1760,15 +1678,15 @@ function updatePinnedUi() {
 }
 
 function renderAll() {
+  state.visibleBuilds = PAGE_SIZE;
   renderTopBarAndControls();
-  const rows = getViewRows(false);
-  const metaRows = getViewRows(true);
+  const rows = getViewRows();
   renderFiltersAndProvenance();
-  renderHeroKpis(rows);
   if (state.workspaceTab === "analytics") {
+    renderHeroKpis(rows);
+    renderMetaBreakdown(getViewRows(true));
     requestAnimationFrame(() => renderScatterChart(rows));
   }
-  renderMetaBreakdown(metaRows);
   renderBuildsList(rows);
   updatePinnedUi();
 }
@@ -1849,23 +1767,43 @@ function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
 // Deep Build Inspector
 // ---------------------------------------------------------------------------
 
-function syncBodyScrollLock() {
-  const anyOpen = Boolean(document.querySelector(".modal-backdrop.open"));
-  document.body.classList.toggle("modal-open", anyOpen);
-}
+let dialogOpener = null;
 
 function openModal(id) {
   const el = document.getElementById(id);
+  if (el.classList.contains("open")) return;
+  dialogOpener = document.activeElement;
   el.classList.add("open");
   el.setAttribute("aria-hidden", "false");
-  syncBodyScrollLock();
+  document.body.classList.add("modal-open");
+  document.querySelectorAll("header, main, footer").forEach((section) => section.inert = true);
+  el.querySelector(".modal-dialog").scrollTop = 0;
+  el.querySelector(".insp-body").scrollTop = 0;
+  el.querySelector(".modal-close").focus({ preventScroll: true });
 }
 
 function closeModal(id) {
   const el = document.getElementById(id);
+  if (!el.classList.contains("open")) return;
   el.classList.remove("open");
+  document.body.classList.remove("modal-open");
+  document.querySelectorAll("header, main, footer").forEach((section) => section.inert = false);
+  dialogOpener?.focus({ preventScroll: true });
   el.setAttribute("aria-hidden", "true");
-  syncBodyScrollLock();
+}
+
+function showInspectorTab(tab) {
+  state.inspectorTab = tab;
+  document.querySelectorAll("#inspectorNav button").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.btab === tab));
+  });
+  document.getElementById("inspOverview").hidden = tab !== "overview";
+  document.getElementById("inspSkills").hidden = tab !== "skills";
+  document.getElementById("inspDetailsPane").hidden = tab === "overview" || tab === "skills";
+  document.getElementById("exportActions").hidden = tab !== "pobcode";
+  document.getElementById("tradeActions").hidden = tab === "pobcode";
+  document.getElementById("btnDownloadAllStagesZip").hidden = tab !== "leveling";
+  document.querySelector("#inspectorModal .insp-body").scrollTop = 0;
 }
 
 async function openInspector(buildId, opts = {}) {
@@ -1879,23 +1817,24 @@ async function openInspector(buildId, opts = {}) {
   state.activePreferSaved = preferSaved;
 
   const savedRec = state.savedMap.get(buildId);
-  if (Number.isFinite(opts.stageIdx)) {
-    state.activeLevelingStageIdx = Math.max(0, opts.stageIdx);
-  } else if (savedRec && Number.isFinite(savedRec.activeStageIdx)) {
-    state.activeLevelingStageIdx = savedRec.activeStageIdx;
-  }
-  if (b.isImportedPob && !opts.tab) {
-    state.activeBottomTab = "gear";
+  const sharedStage = Number.isFinite(opts.stageIdx);
+  state.activeLevelingStageIdx = sharedStage ? Math.max(0, opts.stageIdx) : savedRec?.activeStageIdx || 0;
+  showInspectorTab(opts.tab || (sharedStage ? "leveling" : "overview"));
+  refreshUpdateBanner();
+  if (preferSaved && needsExportCheck(savedRec)) {
+    loadLiveExport(buildId).then(refreshUpdateBanner).catch(() => {
+      // The offline snapshot remains usable even if the update check fails.
+    });
   }
 
   const isLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   const tMeta = state.manifest.tiers.find((t) => t.key === b.budgetTier);
   const col = classColor(b.className);
   document.getElementById("inspTitle").innerHTML =
-    `<span style="color:${col}">${esc(b.ascendancy)}</span> — ${esc(b.mainSkill)}`;
-  document.getElementById("inspSubtitle").textContent = b.isImportedPob
-    ? `${b.className} · Level ${b.charLevel} · Imported from PoB2 · ${b.weaponType} · ${b.defenseProfile}`
-    : `${b.className} · Level ${b.charLevel} · ${tMeta ? tMeta.label : b.budgetTier} (~${b.divines} Div) · ${b.weaponType} · ${b.defenseProfile}`;
+    `${esc(b.mainSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
+  const tier = b.isImportedPob ? "Imported from PoB2" : tMeta?.label || b.budgetTier;
+  document.getElementById("inspSubtitle").textContent =
+    `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
 
   const badges = [
     b.isImportedPob
@@ -1932,14 +1871,14 @@ async function openInspector(buildId, opts = {}) {
     }
   }
 
-  document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Pin to Compare";
+  document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Compare";
   updateSavedCountUi();
 
   // Radar
   document.getElementById("inspRadarWrap").innerHTML = `<div style="text-align:center;width:100%">${buildRadarSvg(b.radar)}</div>`;
 
   // PoB Flag & Combat Metrics
-  document.getElementById("inspPobFlag").textContent = b.pobVerified ? "Headless PoB2 Verified ✓" : "Archive Sim Verified";
+  document.getElementById("inspPobFlag").textContent = b.pobVerified ? "PoB2 Verified ✓" : b.isImportedPob ? "Imported" : "Simulated";
   const maxHitStr = b.physMaxHit !== null ? `${fmtCompact(b.physMaxHit)} / ${fmtCompact(b.eleMaxHit)} / ${fmtCompact(b.chaosMaxHit)}` : "Run PoB2 export";
   const poolStr = b.life !== null ? `${fmtInt(b.life)} / ${fmtInt(b.es)}` : "—";
   const resStr = b.fireRes !== null ? `${b.fireRes}/${b.coldRes}/${b.lightningRes}/${b.chaosRes}%` : "—";
@@ -1957,7 +1896,7 @@ async function openInspector(buildId, opts = {}) {
     ["Mana Uptime", `${b.manaPct.toFixed(0)}%`, "text-green"],
     ["Crit / Speed", b.critChance !== null ? `${b.critChance}% (x${b.critMult}) · ${b.speed}/s` : "—", ""],
     ["Regen (Life/Mana)", b.lifeRegen !== null ? `${b.lifeRegen}/s · ${b.manaRegen}/s` : "—", ""],
-    ["Move Spd / Spirit", b.moveSpeedPct !== null ? `+${b.moveSpeedPct}% · ${b.spiritUnreserved}/${b.spirit}` : `${b.divines} Div`, ""],
+    ["Move Spd / Spirit", b.moveSpeedPct !== null ? `+${b.moveSpeedPct}% · ${b.spiritUnreserved}/${b.spirit}` : "—", ""],
   ];
   document.getElementById("inspStatGrid").innerHTML = statItems
     .map(([lbl, val, cls]) => `<div class="stat-cell"><div class="stat-lbl">${esc(lbl)}</div><div class="stat-val ${cls}">${esc(val)}</div></div>`)
@@ -2059,7 +1998,7 @@ async function openInspector(buildId, opts = {}) {
       <div class="hl-head">
         <span class="hl-name" style="color:#fb923c">${esc(u.name)}</span>
         <div style="display:flex;align-items:center;gap:6px">
-          <span class="hl-type">${esc(u.slot)}${u.divines ? ` · ${u.divines}d` : ""}</span>
+          <span class="hl-type">${esc(u.slot)}</span>
           ${uTradeBtn}
         </div>
       </div>
@@ -2098,8 +2037,13 @@ async function openInspector(buildId, opts = {}) {
   document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--muted)">Loading leveling roadmap, gear blueprint &amp; PoB2 code...</div>`;
   try {
     const exp = await loadBuildExport(b.id, preferSaved);
-    if (state.activeBuildId === b.id) {
-      renderTreeStageBar(b, exp);
+    if (state.activeBuildId === b.id && state.activePreferSaved === preferSaved) {
+      refreshUpdateBanner();
+      if (sharedStage && exp.levelingStages?.length) {
+        applyInspectorTreeStage(b, exp, Math.min(state.activeLevelingStageIdx, exp.levelingStages.length - 1));
+      } else {
+        renderTreeStageBar(b, exp);
+      }
       renderInspectorBottom(b, exp);
     }
   } catch (err) {
@@ -2310,9 +2254,9 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
     <div class="stage-skills-box">
       <div class="stage-skills-hdr">
         <span>Stage ${stg.stage} Skills, Supports &amp; Upgrade Order (${groups.length || 1} Skill Group${(groups.length || 1) === 1 ? "" : "s"})</span>
-        <span style="font-size:11px;color:var(--muted)">Green = new vs Stage ${prev ? prev.stage : "start"}</span>
+        ${upgChips.length ? `<div class="stage-upgrade-list">${upgChips.join("")}</div>` : ""}
+        ${prev ? `<small>Green highlights changes since Stage ${prev.stage}</small>` : ""}
       </div>
-      ${upgChips.length ? `<div class="stage-upgrade-list">${upgChips.join("")}</div>` : ""}
       ${skillCardsHtml}
     </div>
   `;
@@ -2343,14 +2287,14 @@ function renderTreeTooltip(tooltipId, info, clientX, clientY) {
 }
 
 function renderInspectorBottom(b, exp) {
+  if (state.inspectorTab === "overview" || state.inspectorTab === "skills") return;
   const wrap = document.getElementById("inspBottomContent");
-  document.querySelectorAll("#inspBottomTabSwitcher .seg-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.btab === state.activeBottomTab);
-  });
   const savedRec = state.savedMap.get(b.id);
-  const checkedGear = (savedRec && savedRec.checkedGear) || {};
+  const checkedGear = !state.activePreferSaved && hasUpdate(savedRec)
+    ? matchingGearChecks(savedRec, exp)
+    : savedRec?.checkedGear || {};
 
-  if (state.activeBottomTab === "leveling") {
+  if (state.inspectorTab === "leveling") {
     const stages = exp.levelingStages || [];
     const activeIdx = Math.min(Math.max(0, state.activeLevelingStageIdx || 0), Math.max(0, stages.length - 1));
     state.activeLevelingStageIdx = activeIdx;
@@ -2369,7 +2313,9 @@ function renderInspectorBottom(b, exp) {
       : 0;
 
     wrap.innerHTML = `
-      <div style="overflow-x:auto">
+      <details class="stage-comparison">
+        <summary>Compare all leveling stages</summary>
+        <div style="overflow-x:auto">
         <table class="leveling-table">
           <thead>
             <tr>
@@ -2411,22 +2357,23 @@ function renderInspectorBottom(b, exp) {
               .join("")}
           </tbody>
         </table>
-      </div>
+        </div>
+      </details>
       ${
         activeStage
           ? `<div class="stage-gear-drawer" id="stageGearDrawer">
               <div class="stage-gear-hdr">
                 <div class="stage-gear-title">
-                  <span>Stage ${activeStage.stage} Skills, Gear &amp; PoE2 Trade Links — ${esc(activeStage.label)}</span>
+                  <span>Stage ${activeStage.stage} · ${esc(activeStage.label)}</span>
                   <span class="stage-lvl-badge">${esc(stageCapNote)}</span>
                   ${stageGear.length ? `<span class="stage-lvl-badge" style="color:var(--green);border-color:rgba(61,220,151,0.4);background:rgba(61,220,151,0.12)">${stageCheckedCnt}/${stageGear.length} Equipped</span>` : ""}
                 </div>
-                <span style="font-size:11.5px;color:var(--muted)">League: <strong class="text-gold" data-trade-league-label>${esc(state.tradeLeague)}</strong> · Skill: <strong>${esc(activeStage.skill)}</strong></span>
+                <button type="button" class="btn btn-sm" data-dl-stage="${activeIdx}">Download stage ${activeStage.stage} (.build)</button>
               </div>
-              <div class="stage-pills" role="tablist" aria-label="Leveling Stage Gear Selector">
+              <div class="stage-pills" role="group" aria-label="Choose a leveling stage">
                 ${stages
                   .map(
-                    (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" data-select-stage="${idx}">
+                    (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" aria-pressed="${idx === activeIdx}" data-select-stage="${idx}">
                       Stage ${s.stage} <small>Lv ${s.level}</small>
                     </button>`
                   )
@@ -2446,7 +2393,7 @@ function renderInspectorBottom(b, exp) {
             </div>`
           : ""
       }`;
-  } else if (state.activeBottomTab === "gear") {
+  } else if (state.inspectorTab === "gear") {
     const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
     const slots = (exp.gearSlots || []).filter((it) =>
       hasWeaponSwap ? true : (it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap")
@@ -2454,7 +2401,7 @@ function renderInspectorBottom(b, exp) {
     const eqCnt = slots.filter((it) => Boolean(checkedGear[`endgame:${it.slot}`])).length;
     const wsBanner = hasWeaponSwap
       ? `<div class="ws-swap-banner">
-          <span><strong style="color:#fb7185">Weapon Set 1 (Boss):</strong> ${esc(b.skill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">Weapon Set 2 (Swap):</strong> ${esc(b.clearSkill || "Weapon Set 2")}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
+          <span><strong style="color:#fb7185">Weapon Set 1 (Boss):</strong> ${esc(b.mainSkill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">Weapon Set 2 (Swap):</strong> ${esc(b.clearSkill || "Weapon Set 2")}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
           <span style="font-size:11px;color:var(--muted)">Swap weapon slots included below with PoE2 Trade links</span>
         </div>`
       : "";
@@ -2476,10 +2423,7 @@ function renderInspectorBottom(b, exp) {
     const code = exp.pobCode || "";
     wrap.innerHTML = code
       ? `<textarea class="pob-code-area" readonly onclick="this.select()">${esc(code)}</textarea>
-         <div style="display:flex;gap:8px;margin-top:8px;">
-           <button type="button" class="btn btn-sm btn-cyan" id="btnRawCopyPob">Copy PoB2 Share Code</button>
-           <button type="button" class="btn btn-sm" id="btnRawNinja">Copy &amp; Open poe.ninja/poe2/pob ↗</button>
-         </div>`
+         <div class="insp-subtitle">Use Copy PoB to paste this code into Path of Building 2, or download a .build file for the in-game planner.</div>`
       : `<div style="padding:12px;color:var(--muted)">PoB2 share code not yet enriched for this build. Run <code>poe2-engine export-site</code> (without <code>--no-pob</code>) to populate full PoB2 share codes.</div>`;
   }
 }
@@ -2501,7 +2445,7 @@ function togglePin(buildId) {
   updatePinnedUi();
   renderBuildsList(getViewRows(false));
   if (state.activeBuildId === buildId) {
-    document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(buildId) ? "Pinned ✓" : "Pin to Compare";
+    document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(buildId) ? "Pinned ✓" : "Compare";
   }
 }
 
@@ -2544,7 +2488,7 @@ function openComparator() {
     ["Deflect Chance", bA.deflectPct, bB.deflectPct, (v) => `${v.toFixed(0)}%`, true],
     ["Phys Max Hit", bA.physMaxHit, bB.physMaxHit, fmtCompact, true],
     ["Ele Max Hit", bA.eleMaxHit, bB.eleMaxHit, fmtCompact, true],
-    ["Divine Cost", bA.divines, bB.divines, (v) => `${v}d`, false],
+    ["Est. gear cost", bA.divines, bB.divines, (v) => `${v} Div`, false],
   ];
 
   const rowsHtml = metrics
@@ -2560,16 +2504,13 @@ function openComparator() {
     })
     .join("");
 
-  const viewPool = rows.length >= 2 ? rows : Object.values(state.index.builds).slice(0, 40);
-  const seenOptIds = new Set(viewPool.map((x) => x.id));
-  const savedExtras = [];
-  for (const rec of state.savedMap.values()) {
-    if (rec.build && !seenOptIds.has(rec.build.id)) {
-      savedExtras.push(rec.build);
-      seenOptIds.add(rec.build.id);
-    }
+  // A matcher pick or pin may come from a different budget or playstyle.
+  const available = new Map(rows.map((build) => [build.id, build]));
+  for (const { build } of state.savedMap.values()) {
+    if (build && !available.has(build.id)) available.set(build.id, build);
   }
-  const allViewBuilds = [...savedExtras, ...viewPool];
+  for (const build of [bA, bB]) available.set(build.id, build);
+  const allViewBuilds = Array.from(available.values());
   const buildOptions = (selectedId) =>
     allViewBuilds
       .map((item) => {
@@ -2642,6 +2583,7 @@ function openComparator() {
     </div>
   `;
 
+  renderBuildsList(rows);
   openModal("compareModal");
   if (compareTree) compareTree.destroy();
   compareTree = new PassiveTreeCanvas(document.getElementById("compareTreeCanvas"), state.topo, {
@@ -2704,25 +2646,18 @@ function scoreMatcherCandidates() {
 function renderMatcherModal() {
   const m = state.matcher;
   const styles = [
-    ["softcore", "Zoom & Boss-Delete", "65% DPS · Speed & high Maps/hr"],
-    ["balanced", "Balanced All-Rounder", "Boss + Map + Solid Max Hit"],
-    ["hardcore", "Zero-Death Tank", "Strict HC Max-Hit & survival"],
-    ["one_button", "Chill 1-Button / Lazy", "Zero manual curse/combo spam"],
-  ];
-  if (m.tier === "super_budget") m.tier = "league_start";
-  const tiers = [
-    ["league_start", "League Start", "2D · Day 1–2"],
-    ["mid_game", "Mid-Game", "25D · Atlas Push"],
-    ["endgame", "Endgame", "150D · Pinnacle"],
-    ["ssf", "SSF", "Self-Found · 0 Uniques"],
+    ["softcore", "Softcore", "Speed and damage"],
+    ["balanced", "Balanced", "Damage and defense"],
+    ["hardcore", "Hardcore", "Survival first"],
+    ["one_button", "One button", "Simple skill rotation"],
   ];
   const flavors = [
-    ["any", "Any Archetype", "Top verified meta overall"],
-    ["ranged", "Bow / Crossbow", "Projectiles & high clear"],
-    ["melee", "Spear / Staff / Mace", "Melee, slam & shapeshift"],
-    ["spell", "Spell / Trigger", "Arcane, Comet & Cast on Crit"],
-    ["minion", "Minion / Totem", "Army & totem commanders"],
-    ["dot", "Chaos / DoT / Ailment", "Essence Drain, Poison, Bleed"],
+    ["any", "Any skill", "Best overall matches"],
+    ["ranged", "Ranged", "Bows and crossbows"],
+    ["melee", "Melee", "Close combat and slams"],
+    ["spell", "Spells", "Cast or trigger spells"],
+    ["minion", "Minions and totems", "Summon allies"],
+    ["dot", "Chaos and ailments", "Poison, bleed, or ignite"],
   ];
 
   const picks = scoreMatcherCandidates();
@@ -2731,24 +2666,26 @@ function renderMatcherModal() {
     <div class="matcher-step">
       <h3>1. Choose Your Playstyle</h3>
       <div class="matcher-opts">
-        ${styles.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.style === k ? "active" : ""}" data-m-style="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+        ${styles.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.style === k ? "active" : ""}" aria-pressed="${m.style === k}" data-m-style="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
       </div>
     </div>
     <div class="matcher-step">
-      <h3>2. Choose Your Budget</h3>
+      <h3>2. Choose a Build Mode</h3>
       <div class="matcher-opts">
-        ${tiers.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.tier === k ? "active" : ""}" data-m-tier="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+        ${buildModes().map(({ key, label, short, level }) => `<button type="button" class="matcher-opt ${m.tier === key ? "active" : ""}" aria-pressed="${m.tier === key}" data-m-tier="${esc(key)}">
+          <strong>${esc(label)} · Lv ${esc(level)}</strong><span>${esc(short)}</span>
+        </button>`).join("")}
       </div>
     </div>
     <div class="matcher-step">
-      <h3>3. Pick a Combat Fantasy</h3>
+      <h3>3. Choose a Skill Type</h3>
       <div class="matcher-opts cols-3">
-        ${flavors.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.flavor === k ? "active" : ""}" data-m-flavor="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
+        ${flavors.map(([k, title, sub]) => `<button type="button" class="matcher-opt ${m.flavor === k ? "active" : ""}" aria-pressed="${m.flavor === k}" data-m-flavor="${k}"><strong>${title}</strong><span>${sub}</span></button>`).join("")}
       </div>
     </div>
 
     <div class="sub-hdr" style="margin-top:6px">
-      <span>Your Top 3 Matched Builds</span>
+      <span>Your best matches</span>
       ${picks.length >= 2 ? `<button type="button" class="btn btn-sm btn-compare" id="btnMatcherCmp">Compare #1 vs #2</button>` : ""}
     </div>
     <div class="matcher-results">
@@ -2757,7 +2694,7 @@ function renderMatcherModal() {
           const reasons = [
             `${fmtCompact(b.dps)} DPS · ${b.bossKillPct.toFixed(0)}% Arbiter kill (${b.bossTtk.toFixed(1)}s)`,
             `${fmtCompact(b.ehp)} EHP · ${b.mapsPerHour.toFixed(1)} T15 maps/hr`,
-            `~${b.divines} Div budget · ${b.manaPct.toFixed(0)}% mana sustain`,
+            `${uniqueItemSummary(b)} · ${b.manaPct.toFixed(0)}% mana sustain`,
           ];
           const elem = getBuildElementMeta(b);
           const portraitSrc = ascendancyPortraitUrl(b.ascendancy, b.className);
@@ -2796,18 +2733,127 @@ async function loadSavedSnapshotsIntoState() {
   updateSavedCountUi();
 }
 
-async function saveFullBuildSnapshot(buildId, { silent = false, forceFromLive = false } = {}) {
+function hasUpdate(rec) {
+  return Boolean(rec && buildChanges(rec, state.index.builds[rec.savedId], state.exportsCache.get(rec.savedId)).length);
+}
+
+function needsExportCheck(rec) {
+  return rec && !rec.build.isImportedPob && state.index.builds[rec.savedId] &&
+    (!rec.sourceVersion || rec.sourceVersion !== state.manifest.generatedAt) &&
+    !state.exportsCache.has(rec.savedId) && !hasUpdate(rec);
+}
+
+function refreshUpdateBanner() {
+  const banner = document.getElementById("savedUpdateBanner");
+  banner.hidden = !hasUpdate(state.savedMap.get(state.activeBuildId));
+  document.getElementById("savedUpdateMessage").textContent = state.activePreferSaved
+    ? "You’re viewing your saved version."
+    : "You’re viewing the latest version. Your saved build is unchanged.";
+}
+
+// Load older exports only when the player opens Saved, never at site startup.
+async function checkSavedCards() {
+  const list = document.getElementById("savedBuildsList");
+  for (const button of list.querySelectorAll("[data-refresh-saved]")) {
+    if (!button.isConnected || !list.closest(".open")) return;
+    const id = button.dataset.refreshSaved;
+    if (!needsExportCheck(state.savedMap.get(id))) continue;
+    try {
+      await loadLiveExport(id);
+      if (!button.isConnected || !hasUpdate(state.savedMap.get(id))) continue;
+      const pill = button.closest(".saved-card").querySelector(".saved-pill");
+      pill.className = "saved-pill update";
+      pill.textContent = "Update available";
+      button.hidden = false;
+    } catch {
+      // Don't block the rest of the library when one export is unavailable.
+    }
+  }
+}
+
+async function reviewSavedUpdate(id) {
+  const rec = state.savedMap.get(id);
+  if (!hasUpdate(rec)) return;
+  const dialog = document.getElementById("updateDialog");
+  const accept = document.getElementById("btnAcceptUpdate");
+  const error = document.getElementById("updateError");
+  const live = state.index.builds[id];
+  const old = rec.build;
+  dialog.dataset.buildId = id;
+  accept.disabled = true;
+  error.hidden = true;
+  document.getElementById("updateBuildName").textContent = `${old.mainSkill} · ${old.ascendancy}`;
+  document.getElementById("updateStats").innerHTML = `<table aria-label="Build comparison">
+    <thead><tr><th>Stat</th><th>Saved</th><th>Latest</th></tr></thead>
+    <tbody>${[["DPS", "dps"], ["EHP", "ehp"]].map(([label, key]) =>
+      `<tr><th scope="row">${label}</th><td>${fmtCompact(old[key])}</td><td>${fmtCompact(live[key])}</td></tr>`).join("")}</tbody>
+  </table>`;
+  const changes = document.getElementById("updateChanges");
+  const progress = document.getElementById("updateProgress");
+  changes.textContent = "Checking the latest build…";
+  progress.textContent = "";
+  dialog.showModal();
+  try {
+    // A cached saved export must never masquerade as a successful update.
+    const exp = await loadLiveExport(id);
+    if (!dialog.open || dialog.dataset.buildId !== id) return;
+    const labels = buildChanges(rec, live, exp);
+    changes.textContent = `Changes to ${labels.join(" · ")}`;
+    const reset = Object.keys(rec.checkedGear).length - Object.keys(matchingGearChecks(rec, exp)).length;
+    progress.textContent = "This replaces your saved version. Your note, leveling progress and matching gear checks carry over." +
+      (reset ? ` ${reset} changed or removed ${reset === 1 ? "item will" : "items will"} be unchecked.` : "");
+    accept.disabled = false;
+  } catch {
+    changes.textContent = "Couldn’t load the latest version. Your saved build is unchanged.";
+  }
+}
+
+async function acceptSavedUpdate() {
+  const dialog = document.getElementById("updateDialog");
+  const id = dialog.dataset.buildId;
+  const rec = state.savedMap.get(id);
+  const exp = state.exportsCache.get(id);
+  if (!hasUpdate(rec) || !exp) return;
+  const accept = document.getElementById("btnAcceptUpdate");
+  const keep = document.getElementById("btnKeepSaved");
+  accept.disabled = keep.disabled = true;
+  try {
+    const updated = await putSavedBuild({
+      ...rec, build: state.index.builds[id], exportData: exp,
+      sourceVersion: state.manifest.generatedAt, savedAt: new Date().toISOString(),
+      treeVersion: state.manifest.treeVersion,
+      activeStageIdx: Math.min(rec.activeStageIdx, Math.max(0, exp.levelingStages.length - 1)),
+      checkedGear: matchingGearChecks(rec, exp),
+    });
+    state.savedMap.set(id, updated);
+  } catch {
+    const error = document.getElementById("updateError");
+    error.textContent = "Couldn’t save the update. Your previous version is unchanged.";
+    error.hidden = false;
+    return;
+  } finally {
+    accept.disabled = keep.disabled = false;
+  }
+  dialog.close();
+  if (document.getElementById("savedModal").classList.contains("open")) renderSavedModal();
+  if (document.getElementById("inspectorModal").classList.contains("open") && state.activeBuildId === id) {
+    await openInspector(id, { preferSaved: true, tab: state.inspectorTab });
+  }
+  showToast("Saved build updated.");
+}
+
+async function saveFullBuildSnapshot(buildId, { silent = false } = {}) {
   const existing = state.savedMap.get(buildId);
-  const b = resolveBuild(buildId, !forceFromLive && !state.index.builds[buildId]);
+  if (existing) return existing;
+  const b = resolveBuild(buildId);
   if (!b) return null;
-  const exp = await loadBuildExport(buildId, !forceFromLive && !state.index.builds[buildId]);
+  const exp = await loadLiveExport(buildId);
   const rec = await putSavedBuild({
     savedId: buildId,
     savedAt: new Date().toISOString(),
+    sourceVersion: state.manifest.generatedAt,
     treeVersion: (state.manifest && state.manifest.treeVersion) || "0_5",
-    note: existing ? existing.note : "",
-    activeStageIdx: existing ? existing.activeStageIdx : state.activeLevelingStageIdx || 0,
-    checkedGear: existing ? existing.checkedGear : {},
+    activeStageIdx: state.activeBuildId === buildId ? state.activeLevelingStageIdx : 0,
     build: b,
     exportData: exp,
   });
@@ -2823,6 +2869,7 @@ async function toggleSaveBuild(buildId) {
     const rec = state.savedMap.get(buildId);
     await deleteSavedBuild(buildId);
     state.savedMap.delete(buildId);
+    refreshUpdateBanner();
     updateSavedCountUi();
     renderBuildsList(getViewRows(false));
     showToast(`Removed ${rec?.build?.mainSkill || "build"} from Saved Builds`);
@@ -2838,6 +2885,11 @@ async function toggleSaveBuild(buildId) {
 async function toggleGearCheck(checkKey) {
   if (!state.activeBuildId) return;
   let rec = state.savedMap.get(state.activeBuildId);
+  if (!state.activePreferSaved && hasUpdate(rec)) {
+    showToast("Update your saved version before tracking gear from this version.");
+    reviewSavedUpdate(state.activeBuildId);
+    return;
+  }
   if (!rec) {
     rec = await saveFullBuildSnapshot(state.activeBuildId, { silent: true });
     if (!rec) return;
@@ -2866,7 +2918,7 @@ async function handleShareBuild(buildId) {
   const url = new URL(window.location.href);
   url.search = "";
   url.searchParams.set("build", buildId);
-  if (state.activeBottomTab === "leveling") {
+  if (state.inspectorTab === "leveling" || state.treeStageIdx >= 0) {
     url.searchParams.set("stage", String((state.activeLevelingStageIdx || 0) + 1));
   }
   await copyText(url.toString());
@@ -2882,7 +2934,7 @@ function renderSavedModal() {
 
   if (!records.length) {
     listEl.innerHTML = `<div class="saved-empty">
-      No saved builds yet. Click <strong>☆</strong> on any build card (or <strong>☆ Save Build</strong> inside the Inspector) to store a full retrain-proof snapshot locally, or paste a PoB2 share code above!
+      Select the bookmark on a build card or import a PoB2 code to save your first build.
     </div>`;
     return;
   }
@@ -2893,15 +2945,13 @@ function renderSavedModal() {
       const live = state.index && state.index.builds ? state.index.builds[rec.savedId] : null;
       const isImported = Boolean(b.isImportedPob);
       const isArchived = !isImported && !live;
-      const liveDiffers = Boolean(
-        live && !isImported && (Math.round(live.dps) !== Math.round(b.dps) || Number(live.fitness).toFixed(1) !== Number(b.fitness).toFixed(1))
-      );
-      const pillClass = isImported ? "imported" : isArchived ? "archived" : "live";
+      const liveDiffers = hasUpdate(rec);
+      const pillClass = isImported ? "imported" : isArchived ? "archived" : liveDiffers ? "update" : "live";
       const pillText = isImported
         ? "PoB2 Import"
         : isArchived
           ? "Archived Snapshot · Preserved across retrain"
-          : "Live + Saved Snapshot";
+          : liveDiffers ? "Update available" : "Saved version";
       const savedDate = rec.savedAt ? new Date(rec.savedAt).toLocaleDateString() : "";
       const checkedCnt = Object.keys(rec.checkedGear || {}).length;
       const stageNum = (rec.activeStageIdx || 0) + 1;
@@ -2923,7 +2973,7 @@ function renderSavedModal() {
           <div class="saved-card-btns">
             <button type="button" class="btn btn-sm btn-gold" data-open-saved="${esc(rec.savedId)}">Inspect</button>
             <button type="button" class="btn btn-sm" data-pin-build="${esc(rec.savedId)}">${state.pinnedIds.includes(rec.savedId) ? "Pinned ✓" : "Pin"}</button>
-            ${liveDiffers ? `<button type="button" class="btn btn-sm btn-cyan" data-refresh-saved="${esc(rec.savedId)}" title="Live archive DPS is now ${fmtCompact(live.dps)}">Update from Live</button>` : ""}
+            <button type="button" class="btn btn-sm btn-cyan" data-refresh-saved="${esc(rec.savedId)}" ${liveDiffers ? "" : "hidden"}>Review update</button>
             <button type="button" class="btn btn-sm" data-export-one-saved="${esc(rec.savedId)}">.json</button>
             <button type="button" class="btn btn-sm" data-del-saved="${esc(rec.savedId)}" style="color:#fca5a5">Delete</button>
           </div>
@@ -2931,6 +2981,8 @@ function renderSavedModal() {
       </div>`;
     })
     .join("");
+  // Also check backups imported while the library is open.
+  queueMicrotask(checkSavedCards);
 }
 
 // ---------------------------------------------------------------------------
@@ -3005,18 +3057,13 @@ async function handleDownloadAllZip(buildId) {
 }
 
 function bindEvents() {
-  // Tier, Playstyle, Dedupe
-  document.getElementById("tierSwitcher").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-tier]");
-    if (!btn) return;
-    state.tier = btn.dataset.tier;
+  document.getElementById("tierSwitcher").addEventListener("change", (e) => {
+    state.tier = e.target.value;
+    state.ascFilter = "";
     renderAll();
   });
-
-  document.getElementById("playstyleSwitcher").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-ps]");
-    if (!btn) return;
-    state.playstyle = btn.dataset.ps;
+  document.getElementById("playstyleSwitcher").addEventListener("change", (e) => {
+    state.playstyle = e.target.value;
     renderAll();
   });
 
@@ -3043,10 +3090,8 @@ function bindEvents() {
   });
 
   // Filters
-  document.getElementById("classFilterPills").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-cls]");
-    if (!btn) return;
-    state.classFilter = state.classFilter === btn.dataset.cls ? "" : btn.dataset.cls;
+  document.getElementById("classFilterSelect").addEventListener("change", (e) => {
+    state.classFilter = e.target.value;
     state.ascFilter = "";
     renderAll();
   });
@@ -3066,28 +3111,15 @@ function bindEvents() {
     renderAll();
   });
 
-  document.getElementById("btnViewCards").addEventListener("click", () => {
-    state.viewMode = "cards";
-    document.getElementById("btnViewCards").classList.add("active");
-    document.getElementById("btnViewTable").classList.remove("active");
-    renderBuildsList(getViewRows(false));
-  });
-
-  document.getElementById("btnViewTable").addEventListener("click", () => {
-    state.viewMode = "table";
-    document.getElementById("btnViewTable").classList.add("active");
-    document.getElementById("btnViewCards").classList.remove("active");
-    renderBuildsList(getViewRows(false));
-  });
-
-  document.getElementById("btnResetFilters").addEventListener("click", () => {
-    state.classFilter = "";
-    state.ascFilter = "";
-    state.search = "";
-    state.onlyEngineCombos = false;
-    state.onlyNew10 = false;
-    document.getElementById("searchInput").value = "";
-    renderAll();
+  for (const [id, mode] of [["btnViewCards", "cards"], ["btnViewTable", "table"]]) {
+    document.getElementById(id).addEventListener("click", () => {
+      state.viewMode = mode;
+      renderBuildsList(getViewRows());
+    });
+  }
+  document.getElementById("btnMoreBuilds").addEventListener("click", () => {
+    state.visibleBuilds += PAGE_SIZE;
+    renderBuildsList(getViewRows());
   });
 
   // Collapsible More Filters Drawer & Workspace Tabs
@@ -3110,15 +3142,27 @@ function bindEvents() {
     renderAll();
   };
 
-  document.getElementById("btnClearAllFilters")?.addEventListener("click", resetAllFilters);
+  document.getElementById("btnClearAllFilters").addEventListener("click", resetAllFilters);
+  document.getElementById("btnResetFilters").addEventListener("click", resetAllFilters);
 
-  document.getElementById("workspaceTabSwitcher")?.addEventListener("click", (e) => {
+  const menu = document.getElementById("btnMenu");
+  const nav = document.getElementById("workspaceTabSwitcher");
+  function setMenu(open) {
+    menu.setAttribute("aria-expanded", String(open));
+    nav.classList.toggle("open", open);
+  }
+  menu.addEventListener("click", () => setMenu(!nav.classList.contains("open")));
+  document.addEventListener("click", (e) => {
+    if (!menu.contains(e.target)) setMenu(false);
+  });
+  nav.addEventListener("click", (e) => {
     const tab = e.target.closest("[data-ws-tab]");
     if (!tab) return;
-    const next = tab.dataset.wsTab;
-    if (next === state.workspaceTab) return;
-    state.workspaceTab = next;
-    renderAll();
+    if (tab.dataset.wsTab !== state.workspaceTab) {
+      state.workspaceTab = tab.dataset.wsTab;
+      renderAll();
+    }
+    document.getElementById("explorer").scrollIntoView();
   });
 
   // Meta breakdown clicks
@@ -3134,6 +3178,7 @@ function bindEvents() {
     const btn = e.target.closest("[data-meta-asc]");
     if (!btn) return;
     state.ascFilter = state.ascFilter === btn.dataset.metaAsc ? "" : btn.dataset.metaAsc;
+    state.classFilter = "";
     renderAll();
   });
 
@@ -3191,7 +3236,7 @@ function bindEvents() {
           <span>Total EHP</span><strong class="text-cyan">${fmtCompact(b.ehp)}</strong>
           <span>Boss Kill / TTK</span><strong class="text-gold">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</strong>
           <span>T15 Maps/hr</span><strong>${b.mapsPerHour.toFixed(1)}</strong>
-          <span>Budget</span><strong>~${b.divines}d</strong>
+          <span>Est. gear cost</span><strong>${b.divines} Div</strong>
         </div>
         <div style="margin-top:6px;font-size:10.5px;color:var(--muted)">Click to inspect · Shift+Click to pin</div>
       `;
@@ -3227,20 +3272,10 @@ function bindEvents() {
     if (clearFilterBtn) {
       const k = clearFilterBtn.dataset.clearFilter;
       if (k === "all") {
-        state.classFilter = "";
-        state.ascFilter = "";
-        state.search = "";
-        state.oneButton = false;
-        state.onlyEngineCombos = false;
-        state.onlyNew10 = false;
-        state.dedupe = "unique";
-        const sInp = document.getElementById("searchInput");
-        if (sInp) sInp.value = "";
+        resetAllFilters();
+        return;
       } else if (k === "new10") {
         state.onlyNew10 = false;
-      } else if (k === "class") {
-        state.classFilter = "";
-        state.ascFilter = "";
       } else if (k === "asc") {
         state.ascFilter = "";
       } else if (k === "1b") {
@@ -3279,6 +3314,10 @@ function bindEvents() {
     }
     const openEl = e.target.closest("[data-open-build]");
     if (openEl) {
+      if (e.target.closest(".bc-skill a")) {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+      }
       closeModal("matcherModal");
       openInspector(openEl.dataset.openBuild);
       return;
@@ -3347,16 +3386,30 @@ function bindEvents() {
   document.getElementById("inspHighlights").addEventListener("click", (e) => {
     const card = e.target.closest("[data-focus-node]");
     if (!card || !inspectorTree) return;
+    showInspectorTab("overview");
+    inspectorTree.setBuild(inspectorTree.build, inspectorTree.mode);
     inspectorTree.focusNode(Number(card.dataset.focusNode));
   });
 
-  document.getElementById("inspBottomTabSwitcher").addEventListener("click", async (e) => {
+  document.getElementById("inspectorNav").addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-btab]");
     if (!btn || !state.activeBuildId) return;
-    state.activeBottomTab = btn.dataset.btab;
+    showInspectorTab(btn.dataset.btab);
+    if (btn.dataset.btab === "overview") {
+      // Fit the stage to the visible canvas, including on narrow screens.
+      inspectorTree.setBuild(inspectorTree.build, inspectorTree.mode);
+      return;
+    }
+    if (btn.dataset.btab === "skills") return;
     const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
-    const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
-    if (b && exp) renderInspectorBottom(b, exp);
+    const wrap = document.getElementById("inspBottomContent");
+    wrap.textContent = "Loading build details…";
+    try {
+      const exp = await loadBuildExport(b.id, state.activePreferSaved);
+      if (state.activeBuildId === b.id) renderInspectorBottom(b, exp);
+    } catch (err) {
+      wrap.textContent = `Could not load build details. ${err.message}`;
+    }
   });
 
   document.getElementById("treeStageBar").addEventListener("click", async (e) => {
@@ -3370,11 +3423,10 @@ function bindEvents() {
     if (idx >= 0) {
       state.activeLevelingStageIdx = idx;
       const savedRec = state.savedMap.get(state.activeBuildId);
-      if (savedRec) {
+      if (savedRec && (state.activePreferSaved || !hasUpdate(savedRec))) {
         const updated = await putSavedBuild({ ...savedRec, activeStageIdx: idx });
         state.savedMap.set(updated.savedId, updated);
       }
-      if (state.activeBottomTab === "leveling") renderInspectorBottom(b, exp);
     }
   });
 
@@ -3389,7 +3441,7 @@ function bindEvents() {
     if (stgBtn && state.activeBuildId) {
       state.activeLevelingStageIdx = Number(stgBtn.dataset.selectStage);
       const savedRec = state.savedMap.get(state.activeBuildId);
-      if (savedRec) {
+      if (savedRec && (state.activePreferSaved || !hasUpdate(savedRec))) {
         const updated = await putSavedBuild({ ...savedRec, activeStageIdx: state.activeLevelingStageIdx });
         state.savedMap.set(updated.savedId, updated);
       }
@@ -3398,16 +3450,13 @@ function bindEvents() {
       if (b && exp) {
         applyInspectorTreeStage(b, exp, state.activeLevelingStageIdx);
         renderInspectorBottom(b, exp);
+        document.querySelector(".stage-pill.active")?.focus({ preventScroll: true });
       }
       return;
     }
     const dlBtn = e.target.closest("[data-dl-stage]");
     if (dlBtn && state.activeBuildId) {
       handleDownloadStage(state.activeBuildId, Number(dlBtn.dataset.dlStage));
-    } else if (e.target.id === "btnRawCopyPob" && state.activeBuildId) {
-      handleCopyPob(state.activeBuildId);
-    } else if (e.target.id === "btnRawNinja" && state.activeBuildId) {
-      handleOpenNinja(state.activeBuildId);
     }
   });
 
@@ -3496,11 +3545,19 @@ function bindEvents() {
       return;
     } else return;
     renderMatcherModal();
+    const group = st ? "style" : tr ? "tier" : "flavor";
+    document.querySelector(`#matcherBody [data-m-${group}].active`)?.focus({ preventScroll: true });
   });
 
   // Saved Builds & PoB2 Importer Modal
+  const updateDialog = document.getElementById("updateDialog");
+  document.getElementById("btnReviewUpdate").addEventListener("click", () => reviewSavedUpdate(state.activeBuildId));
+  document.getElementById("btnKeepSaved").addEventListener("click", () => updateDialog.close());
+  document.getElementById("btnAcceptUpdate").addEventListener("click", acceptSavedUpdate);
+  updateDialog.addEventListener("cancel", e => {
+    if (document.getElementById("btnKeepSaved").disabled) e.preventDefault();
+  });
   document.getElementById("btnOpenSaved").addEventListener("click", () => {
-    document.getElementById("pobImportError").hidden = true;
     renderSavedModal();
     openModal("savedModal");
   });
@@ -3517,7 +3574,7 @@ function bindEvents() {
       updateSavedCountUi();
       inp.value = "";
       nameInp.value = "";
-      closeModal("savedModal");
+      closeModal("importModal");
       showToast(`Imported ${saved.build.ascendancy} ${saved.build.mainSkill} from PoB2!`);
       openInspector(saved.savedId, { preferSaved: true });
     } catch (err) {
@@ -3568,8 +3625,7 @@ function bindEvents() {
     }
     const refreshBtn = e.target.closest("[data-refresh-saved]");
     if (refreshBtn) {
-      await saveFullBuildSnapshot(refreshBtn.dataset.refreshSaved, { forceFromLive: true });
-      renderSavedModal();
+      await reviewSavedUpdate(refreshBtn.dataset.refreshSaved);
       return;
     }
     const expOneBtn = e.target.closest("[data-export-one-saved]");
@@ -3599,11 +3655,25 @@ function bindEvents() {
   });
 
   document.getElementById("btnMethodology").addEventListener("click", () => openModal("methodModal"));
-  document.getElementById("btnHeroHowItWorks")?.addEventListener("click", () => openModal("methodModal"));
+  document.getElementById("btnPatchInfo").addEventListener("click", () => openModal("patchModal"));
+  document.getElementById("btnImportPob").addEventListener("click", () => {
+    document.getElementById("pobImportError").hidden = true;
+    openModal("importModal");
+    document.getElementById("pobImportInput").focus();
+  });
 
   window.addEventListener("keydown", (e) => {
+    if (updateDialog.open) return;
     if (e.key === "Escape") {
-      ["inspectorModal", "compareModal", "matcherModal", "savedModal", "methodModal"].forEach(closeModal);
+      setMenu(false);
+      const dialog = document.querySelector(".modal-backdrop.open");
+      if (dialog) closeModal(dialog.id);
+      return;
+    }
+    if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && e.target instanceof Element &&
+        !document.body.classList.contains("modal-open") && !e.target.matches("input, textarea, select, [contenteditable]")) {
+      e.preventDefault();
+      document.getElementById("searchInput").focus();
       return;
     }
     if ((e.key === "Enter" || e.key === " ") && e.target) {
@@ -3626,35 +3696,6 @@ function bindEvents() {
 }
 
 // ---------------------------------------------------------------------------
-// Patch 1.0.0 Live Notice Banner
-// ---------------------------------------------------------------------------
-
-function initPatchBanner() {
-  const banner = document.getElementById("patchNoticeBanner");
-  const btn = document.getElementById("btnDismissPatchBanner");
-  if (!banner) return;
-  const storageKey = "poe2_patch_notice_1_0_live_dismissed";
-  let dismissed = false;
-  try {
-    dismissed = localStorage.getItem(storageKey) === "1";
-  } catch {
-    dismissed = false;
-  }
-  if (dismissed) {
-    banner.hidden = true;
-    return;
-  }
-  btn?.addEventListener("click", () => {
-    banner.hidden = true;
-    try {
-      localStorage.setItem(storageKey, "1");
-    } catch {
-      // ignore storage errors
-    }
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -3673,9 +3714,10 @@ async function boot() {
     state.index = index;
 
     initTradeLeagues();
-    initPatchBanner();
+    initExplorer();
     cardTiltCtrl = initBuildCardTilt(document.getElementById("buildsGrid"));
     await loadSavedSnapshotsIntoState();
+    state.search = document.getElementById("searchInput").value;
     bindEvents();
     renderAll();
 
@@ -3694,7 +3736,7 @@ async function boot() {
       });
     }
   } catch (err) {
-    document.getElementById("corpusSummary").textContent = `Error loading showcase data: ${err.message}`;
+    document.getElementById("buildsCountPill").textContent = `Could not load builds. ${err.message}`;
   }
 }
 

@@ -3,326 +3,296 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PoE Engine — Path of Exile 2 Meta Showcase &amp; Interactive Tree Explorer</title>
+  <title>Path of Exile 2 Builds &amp; Leveling Guides | PoE Engine</title>
   <link rel="canonical" href="https://poeengine.com/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://poeengine.com/" />
-  <meta property="og:title" content="PoE Engine — Path of Exile 2 Meta Showcase &amp; Build Explorer" />
-  <meta property="og:description" content="Explore Headless PoB2-verified Path of Exile 2 1.0 builds with interactive passive trees, Act 1→Endgame leveling guides, and 1-click PoE2 Trade search links." />
+  <meta property="og:site_name" content="PoE Engine" />
+  <meta property="og:title" content="Path of Exile 2 Builds &amp; Leveling Guides | PoE Engine" />
+  <meta property="og:description" content="Compare PoE 2 builds by class, skill and playstyle. Explore passive trees, gear, leveling guides and Path of Building 2 exports." />
+  <meta property="og:image" content="https://poeengine.com/assets/hooded-mentor.webp" />
+  <meta property="og:image:alt" content="The Hooded Mentor from Path of Exile 2" />
   <meta name="twitter:card" content="summary_large_image" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M16 4L28 16L16 28L4 16Z' fill='%23e5b962'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%230b0d12'/%3E%3C/svg%3E" />
-  <meta name="description" content="Explore top Path of Exile 2 builds generated and verified by Headless Path of Building 2 across League Start, Mid-Game, Endgame, and SSF tiers." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=19" />
+  <link rel="icon" type="image/svg+xml" href="./assets/crest.svg" />
+  <meta name="description" content="Compare Path of Exile 2 builds by class, skill and playstyle. Find league starters, endgame and SSF builds with leveling guides, passive trees and PoB 2 exports." />
+  <link rel="preload" href="./assets/fonts/crimson-pro.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
+  <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
+  <link rel="stylesheet" href="./styles.css?v=24" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@graph": [
         {
+          "@type": "WebSite",
+          "@id": "https://poeengine.com/#website",
+          "name": "PoE Engine",
+          "url": "https://poeengine.com/",
+          "publisher": { "@id": "https://digitalmarsh.com/#organization" }
+        },
+        {
           "@type": "WebApplication",
+          "isPartOf": { "@id": "https://poeengine.com/#website" },
           "name": "PoE Engine",
           "url": "https://poeengine.com/",
           "applicationCategory": "GameApplication",
           "operatingSystem": "Web",
           "isAccessibleForFree": true,
           "publisher": { "@id": "https://digitalmarsh.com/#organization" },
-          "description": "Path of Exile 2 builds discovered through Genetic Evolution inside Headless Path of Building 2, with interactive passive trees, leveling roadmaps, and 1-click PoE2 Trade links."
+          "description": "Compare Path of Exile 2 builds by class and skill, explore leveling guides and passive trees, and export builds to Path of Building 2."
         },
         {
           "@type": "Organization",
           "@id": "https://digitalmarsh.com/#organization",
           "name": "DigitalMarsh",
-          "url": "https://digitalmarsh.com/",
-          "sameAs": [
-            "https://digitalmarsh.com/",
-            "https://poeengine.com/",
-            "https://seasondex.com/",
-            "https://playcaptainswake.com/",
-            "https://github.com/JoeMarsh"
-          ]
+          "url": "https://digitalmarsh.com/"
         }
       ]
     }
   </script>
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true"></div>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-builds" viewBox="0 0 24 24"><path d="m12 2 4 5-4 5-4-5Zm-6 7 4 5-4 5-4-5Zm12 0 4 5-4 5-4-5Zm-6 7 3 3-3 3-3-3Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20v-6m7 6V4m7 16V9" stroke-width="2.4"/></symbol>
+    <symbol id="i-compare" viewBox="0 0 24 24"><path d="M12 3v17M7 21h10M3 7l9-2 9 2M5 7l-4 8a5 5 0 0 0 8 0L5 7Zm14 0-4 8a5 5 0 0 0 8 0l-4-8Z"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4.5L5 21Z"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21 3.5 12.5c-5.3-6.1 3-13.1 8.5-7 5.5-6.1 13.8.9 8.5 7Z"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5ZM12 1v3m0 16v3M1 12h3m16 0h3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2Zm0 0v15"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.4" stroke-width="2.2"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11" stroke-width="2"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-class" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1m0-16a4 4 0 0 1 0 8m2 2q4 1 4 6"/></symbol>
+    <symbol id="i-gem" viewBox="0 0 24 24"><path d="M7 4h10l5 6-10 11L2 10Zm-5 6h20M10 4l-3 6 5 11 5-11-3-6"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="m2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3ZM9 2v17m6-14v17"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 3v7q0 5-8 10-8-5-8-10V5Z"/><path d="M12 6v11"/></symbol>
+    <symbol id="i-swords" viewBox="0 0 24 24"><path d="M16 16 3 3v5l11 10m-1 2 7-7m-3 4 5 5M14 8l5-5h3v3l-5 5M4 14l6 6m-3-3-5 5m5-5 3-3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="i-score" viewBox="0 0 24 24"><path d="m12 1 9 11-9 11L3 12Z"/><path d="m12 5 1.8 5.2L18 12l-4.2 1.8L12 19l-1.8-5.2L6 12l4.2-1.8Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+  </svg>
 
-  <!-- Top Navigation -->
   <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-crest" aria-hidden="true">
-          <svg viewBox="0 0 32 32" width="20" height="20" fill="none">
-            <path d="M16 2L29 16L16 30L3 16L16 2Z" stroke="#090b10" stroke-width="2.2" fill="rgba(9,11,16,0.22)"/>
-            <circle cx="16" cy="16" r="5" fill="#090b10"/>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-title">PoE2 Build Engine</div>
-          <div class="brand-sub" id="corpusSummary">Loading PoB2 1.0 archive...</div>
-        </div>
-      </div>
-
-      <nav class="topbar-actions" aria-label="Primary actions">
-        <button type="button" class="nav-btn" id="btnMethodology" title="See how builds are evolved and verified in real Path of Building 2">
-          <span class="pulse-dot" aria-hidden="true"></span>
-          <span>How It Works</span>
-        </button>
-        <button type="button" class="nav-btn" id="btnOpenSaved" title="Your saved build snapshots &amp; PoB2 importer">
-          <span>★ Saved</span>
-          <span class="nav-badge" id="savedCountBadge">0</span>
-        </button>
-        <button type="button" class="nav-btn" id="btnOpenCompare" title="Compare 2 builds side by side">
-          <span>Compare</span>
-          <span class="nav-badge" id="compareCountBadge">0/2</span>
-        </button>
-        <a class="nav-btn nav-btn-support" href="https://buy.stripe.com/9B68wRa4Z4ZC3iR53SdfG01" target="_blank" rel="noopener noreferrer" title="Support PoE Engine hosting &amp; development">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/></svg>
-          <span>Support</span>
-        </a>
-        <a class="btn btn-sm btn-outline-gold" href="https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases" target="_blank" rel="noopener noreferrer">
-          Local Optimizer ↗
-        </a>
+    <div class="page-width topbar-inner">
+      <a class="brand" href="./" aria-label="PoE Engine home">
+        <img src="./assets/crest.svg" width="40" height="44" alt="" />
+        <span>PoE <b>Engine</b></span>
+      </a>
+      <nav class="main-nav" id="workspaceTabSwitcher" aria-label="Main navigation">
+        <button type="button" class="nav-btn active" data-ws-tab="builds" aria-current="page" aria-controls="buildsSection"><svg class="icon" aria-hidden="true"><use href="#i-builds"/></svg>Builds</button>
+        <button type="button" class="nav-btn" data-ws-tab="analytics" aria-controls="analyticsSection"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Meta Analytics</button>
+        <button type="button" class="nav-btn" id="btnOpenCompare"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>Compare<span class="nav-badge" id="compareCountBadge" hidden></span></button>
+        <button type="button" class="nav-btn" id="btnOpenSaved"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Saved<span class="nav-badge" id="savedCountBadge" hidden></span></button>
       </nav>
+      <div class="topbar-actions">
+        <a class="nav-btn support" href="https://buy.stripe.com/9B68wRa4Z4ZC3iR53SdfG01" target="_blank" rel="noopener noreferrer" aria-label="Support PoE Engine"><svg class="icon" aria-hidden="true"><use href="#i-heart"/></svg><span>Support</span></a>
+        <button type="button" class="btn btn-outline-gold" id="btnImportPob"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import PoB</button>
+        <button type="button" class="nav-btn menu-btn" id="btnMenu" aria-label="Navigation menu" aria-controls="workspaceTabSwitcher" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      </div>
     </div>
   </header>
 
-  <!-- PoE2 1.0.0 Live Notice Banner -->
-  <div class="patch-banner" id="patchNoticeBanner" role="region" aria-label="PoE2 1.0.0 update notice">
-    <div class="patch-banner-inner">
-      <div class="patch-banner-copy">
-        <span class="patch-pill">PoE2 1.0.0 Beta</span>
-        <span>Initial couple-hour <strong>Conquerors of Wraeclast (1.0)</strong> sweep is live across all 27 ascendancies with deeper sims running overnight. <strong>Expect day-1 bugs &amp; rough edges</strong> while PoB2 1.0 stabilizes (new Sword/Dagger/Trap weapon flags &amp; unparsed Duelist/Shadow mechanics currently score as 0 bonus) — sanity-check builds before investing currency.</span>
-      </div>
-      <button type="button" class="patch-banner-close" id="btnDismissPatchBanner" aria-label="Dismiss 1.0.0 notice">✕</button>
-    </div>
-  </div>
-
-  <main class="shell">
-    <!-- Calm Editorial Hero -->
-    <section class="hero-strip">
-      <div class="hero-copy">
-        <div class="hero-eyebrow">
-          <span class="pulse-dot" aria-hidden="true"></span>
-          <span>PoB2 Verified · Zero Padded Checkboxes · Trade &amp; SSF Tiers</span>
+  <main>
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="page-width hero-inner">
+        <div class="hero-copy">
+          <h1 id="heroTitle">
+            <span class="hero-eyebrow">Path of Exile 2<span aria-hidden="true"></span></span>
+            Find your next <em>build.</em>
+          </h1>
+          <p>Compare <strong id="corpusSummary"></strong> PoE 2 builds verified in Path of Building 2. Explore interactive passive trees, leveling guides and gear lists.</p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-gold" id="btnOpenMatcher"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg>Find My Build</button>
+            <button type="button" class="btn btn-how" id="btnMethodology"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>How It Works</button>
+          </div>
         </div>
-        <h1>Wraeclast Meta Observatory</h1>
-        <p>Builds discovered through <strong>Genetic Evolution</strong> across thousands of Path of Building 2 simulations. <button type="button" class="hero-how-link" id="btnHeroHowItWorks">How it works →</button></p>
-      </div>
-      <div class="hero-cta">
-        <button type="button" class="btn btn-gold btn-hero-matcher" id="btnOpenMatcher">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z"/></svg>
-          <span>Find My Build</span>
+        <button type="button" class="patch-info" id="btnPatchInfo" aria-haspopup="dialog" hidden>
+          <span class="patch-dot"></span><strong>Patch 1.0 beta</strong><span class="league-name">Conquerors of Wraeclast</span><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
         </button>
-        <span class="hero-cta-hint">Not sure where to start? 3-click build matcher</span>
       </div>
     </section>
 
-    <!-- Primary Compact Filter Bar + Collapsible More Filters Drawer -->
-    <section class="control-panel" aria-label="Build filters">
-      <div class="control-primary">
-        <div class="control-group">
-          <span class="ctrl-label">Budget Tier</span>
-          <div class="seg-tabs" id="tierSwitcher" role="tablist" aria-label="Budget tier"></div>
-        </div>
-
-        <div class="control-group">
-          <span class="ctrl-label">Playstyle</span>
-          <div class="seg-tabs" id="playstyleSwitcher" role="tablist" aria-label="Playstyle"></div>
-        </div>
-
-        <div class="control-search-cluster">
-          <div class="search-box">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z"/></svg>
-            <input type="search" id="searchInput" placeholder="Search skill, keystone, unique..." autocomplete="off" aria-label="Search builds" />
+    <div class="shell page-width" id="explorer">
+      <section class="control-panel" aria-label="Build filters">
+        <div class="explorer-heading">
+          <div class="section-title-group">
+            <h2 id="buildsSectionTitle">Build Explorer</h2>
+            <span class="result-count" id="buildsCountPill" role="status">Loading builds…</span>
           </div>
-          <select id="sortSelect" aria-label="Sort builds">
-            <option value="score">Sort: Engine Score</option>
-            <option value="dps">Sort: Effective DPS</option>
-            <option value="ehp">Sort: Total EHP</option>
-            <option value="maps">Sort: T15 Maps / hr</option>
-            <option value="ttk">Sort: Fastest Boss TTK</option>
-            <option value="value">Sort: Budget Efficiency</option>
-          </select>
-          <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show standalone 1-button / lazy builds only">
-            <span class="toggle-indicator"></span>
-            <span>1-Button</span>
-          </button>
-          <button type="button" class="pill-toggle pill-toggle-combo" id="btnEngineCombosToggle" aria-pressed="false" title="Filter to builds powered by Engine-Discovered Combos">
-            <span class="toggle-indicator"></span>
-            <span>⚡ Engine Combos</span>
-            <span class="combo-filter-count" id="engineCombosCount" hidden>0</span>
-          </button>
-          <button type="button" class="pill-toggle pill-toggle-new10" id="btnNew10Toggle" aria-pressed="false" title="Filter to builds featuring new PoE2 1.0.0 Classes (Duelist &amp; Shadow) or Main Skills" hidden>
-            <span class="toggle-indicator"></span>
-            <span>✦ New in 1.0</span>
-            <span class="new10-filter-count" id="new10Count" hidden>0</span>
-          </button>
+          <div class="explorer-tools">
+            <label class="sort-control">
+              <span>Sort by</span>
+              <select id="sortSelect" aria-label="Sort builds">
+                <option value="score">Engine Score</option>
+                <option value="dps">Effective DPS</option>
+                <option value="ehp">Total EHP</option>
+                <option value="maps">T15 Maps / hr</option>
+                <option value="ttk">Boss Kill Time</option>
+                <option value="value">Budget Efficiency</option>
+              </select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+            </label>
+            <div class="view-mode-btns" id="buildsViewModeWrap" role="group" aria-label="Build layout">
+              <button type="button" aria-pressed="true" id="btnViewCards" title="Card gallery" aria-label="Card gallery"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
+              <button type="button" aria-pressed="false" id="btnViewTable" title="Compact table" aria-label="Compact table"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <div class="control-primary">
+          <label class="search-box">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="searchInput" placeholder="Search skills, classes, uniques…" autocomplete="off" aria-label="Search builds" aria-keyshortcuts="/" />
+            <kbd>/</kbd>
+          </label>
+          <label class="select-field class-select"><svg class="icon" aria-hidden="true"><use href="#i-class"/></svg><select id="classFilterSelect" aria-label="Class"><option value="">All Classes</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
+          <label class="select-field tier-select">
+            <svg class="icon" aria-hidden="true"><use href="#i-map"/></svg>
+            <select id="tierSwitcher" aria-label="Build mode"></select>
+            <span class="tier-caption" aria-hidden="true"><span id="modeName">Endgame</span><span id="modeGoal"></span></span>
+            <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+          </label>
+          <label class="select-field playstyle-select"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><select id="playstyleSwitcher" aria-label="Playstyle"><option>Balanced</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
           <button type="button" class="btn btn-filter-toggle" id="btnToggleMoreFilters" aria-expanded="false" aria-controls="moreFiltersDrawer">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M2.628 1.601C5.028 1.206 7.49 1 10 1s4.973.206 7.372.601a.75.75 0 01.628.74v2.288a2.25 2.25 0 01-.659 1.59l-4.682 4.683a2.25 2.25 0 00-.659 1.59v3.037c0 .684-.31 1.33-.844 1.757l-1.937 1.55A.75.75 0 018 18.25v-5.757a2.25 2.25 0 00-.659-1.591L2.659 6.22A2.25 2.25 0 012 4.629V2.34a.75.75 0 01.628-.74z" clip-rule="evenodd"/></svg>
-            <span>More Filters</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span>More Filters</span>
             <span class="filter-active-badge" id="activeFiltersBadge" hidden>0</span>
-            <span class="filter-chevron" aria-hidden="true">▾</span>
           </button>
         </div>
-      </div>
+        <div class="active-filters-bar" id="activeFilterChips" hidden></div>
 
-      <!-- Active Filter Summary Chips (visible when drawer is collapsed and filters are active) -->
-      <div class="active-filters-bar" id="activeFilterChips" hidden></div>
-
-      <!-- Expandable Advanced Filters Drawer -->
-      <div class="more-filters-drawer" id="moreFiltersDrawer" hidden>
-        <div class="drawer-row">
-          <div class="control-group drawer-classes">
-            <span class="ctrl-label">Class</span>
-            <div class="class-pills" id="classFilterPills" role="group" aria-label="Filter by class"></div>
-          </div>
-        </div>
-
-        <div class="drawer-row drawer-row-secondary">
-          <div class="control-group">
-            <span class="ctrl-label">Ascendancy</span>
-            <select id="ascFilterSelect" class="drawer-select" aria-label="Filter by ascendancy">
-              <option value="">All Ascendancies</option>
-            </select>
-          </div>
-
-          <div class="control-group">
-            <span class="ctrl-label">Skill Deduplication</span>
-            <div class="seg-tabs seg-mini" id="dedupeSwitcher">
-              <button type="button" class="seg-btn active" data-dedupe="unique">Unique Skills</button>
-              <button type="button" class="seg-btn" data-dedupe="all">All Ascendancies</button>
+        <div class="more-filters-drawer" id="moreFiltersDrawer" hidden>
+          <div class="drawer-row">
+            <label class="control-group">
+              <span class="ctrl-label">Ascendancy</span>
+              <select id="ascFilterSelect" class="drawer-select" aria-label="Filter by ascendancy">
+                <option value="">All Ascendancies</option>
+              </select>
+            </label>
+            <div class="control-group">
+              <span class="ctrl-label">Main skill</span>
+              <div class="seg-tabs seg-mini" id="dedupeSwitcher">
+                <button type="button" class="seg-btn active" data-dedupe="unique">Best per skill</button>
+                <button type="button" class="seg-btn" data-dedupe="all">All builds</button>
+              </div>
             </div>
+            <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show builds that use a single active button">
+              <span class="toggle-indicator"></span>1-Button
+            </button>
+            <button type="button" class="pill-toggle" id="btnEngineCombosToggle" aria-pressed="false" title="Only show combos discovered by the optimizer">
+              <span class="toggle-indicator"></span>Engine Combos
+              <span id="engineCombosCount" hidden>0</span>
+            </button>
+            <button type="button" class="pill-toggle" id="btnNew10Toggle" aria-pressed="false" hidden>
+              <span class="toggle-indicator"></span>New in 1.0
+              <span id="new10Count" hidden>0</span>
+            </button>
+            <button type="button" class="btn-link drawer-clear-btn" id="btnClearAllFilters" hidden>Clear filters</button>
           </div>
-
-          <button type="button" class="btn-link drawer-clear-btn" id="btnClearAllFilters" hidden>Clear filters</button>
+          <div class="view-provenance" id="viewProvenance"></div>
         </div>
-
-        <div class="view-provenance" id="viewProvenance"></div>
-      </div>
-    </section>
-
-    <!-- Primary Workspace Tabs: Builds (Default) | Meta Analytics -->
-    <div class="workspace-bar">
-      <div class="workspace-tabs" id="workspaceTabSwitcher" role="tablist" aria-label="Main workspace view">
-        <button type="button" class="ws-tab active" data-ws-tab="builds" role="tab" aria-selected="true" aria-controls="buildsSection">
-          <span id="buildsSectionTitle">Top Builds</span>
-          <span class="result-count" id="buildsCountPill">0</span>
-        </button>
-        <button type="button" class="ws-tab" data-ws-tab="analytics" role="tab" aria-selected="false" aria-controls="analyticsSection">
-          <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M15.5 2A1.5 1.5 0 0014 3.5v13a1.5 1.5 0 001.5 1.5h1a1.5 1.5 0 001.5-1.5v-13A1.5 1.5 0 0016.5 2h-1zM9.5 6A1.5 1.5 0 008 7.5v9A1.5 1.5 0 009.5 18h1a1.5 1.5 0 001.5-1.5v-9A1.5 1.5 0 0010.5 6h-1zM3.5 10A1.5 1.5 0 002 11.5v5A1.5 1.5 0 003.5 18h1A1.5 1.5 0 006 16.5v-5A1.5 1.5 0 004.5 10h-1z"/></svg>
-          <span>Meta Analytics</span>
-          <span class="ws-tab-sub">Charts &amp; KPIs</span>
-        </button>
-      </div>
-
-      <div class="workspace-bar-right">
         <div class="pinned-bar" id="pinnedBar" hidden>
-          <span class="pinned-lbl">Compare:</span>
+          <span class="pinned-lbl">Compare</span>
           <div class="pinned-chips" id="pinnedChips"></div>
-          <button type="button" class="btn btn-sm btn-gold" id="btnLaunchCompare" disabled>Compare 2</button>
+          <button type="button" class="btn btn-sm btn-gold" id="btnLaunchCompare" disabled>Compare builds</button>
         </div>
-        <div class="view-mode-btns" id="buildsViewModeWrap" role="group" aria-label="Build layout mode">
-          <button type="button" class="icon-btn active" id="btnViewCards" title="Card Gallery">Cards</button>
-          <button type="button" class="icon-btn" id="btnViewTable" title="Compact Table">Table</button>
+      </section>
+
+      <section class="builds-section" id="buildsSection" aria-labelledby="buildsSectionTitle">
+        <div class="cards-grid" id="buildsGrid"></div>
+        <button type="button" class="btn btn-outline-gold" id="btnMoreBuilds" hidden>Show more builds <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <div class="table-container" id="buildsTableWrap" hidden>
+          <table class="builds-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Class / Ascendancy</th>
+                <th>Main Skill &amp; Setup</th>
+                <th class="num">Effective DPS</th>
+                <th class="num">Total EHP</th>
+                <th class="num">Boss Kill / TTK</th>
+                <th class="num">T15 Maps/hr</th>
+                <th class="num">Uniques</th>
+                <th class="num">Score</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="buildsTableBody"></tbody>
+          </table>
         </div>
-      </div>
+      </section>
+
+      <!-- Tab 2: Meta Analytics (KPIs + Scatter Plot + Class Meta Breakdown) -->
+      <section class="analytics-section" id="analyticsSection" aria-label="Meta analytics" hidden>
+        <div class="hero-kpis" id="heroKpis">
+          <div class="kpi-card">
+            <span class="kpi-label">Peak Effective DPS</span>
+            <strong class="kpi-value text-green" id="kpiPeakDps">—</strong>
+            <span class="kpi-sub" id="kpiPeakDpsSub">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Fastest Pinnacle TTK</span>
+            <strong class="kpi-value text-gold" id="kpiFastTtk">—</strong>
+            <span class="kpi-sub" id="kpiFastTtkSub">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Peak Waystone Clear</span>
+            <strong class="kpi-value text-cyan" id="kpiPeakMaps">—</strong>
+            <span class="kpi-sub" id="kpiPeakMapsSub">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Highest Total EHP</span>
+            <strong class="kpi-value text-violet" id="kpiPeakEhp">—</strong>
+            <span class="kpi-sub" id="kpiPeakEhpSub">—</span>
+          </div>
+        </div>
+
+        <div class="viz-workspace">
+          <div class="viz-panel scatter-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Meta Frontier Explorer</h2>
+                <p class="panel-sub" id="scatterSubtitle">DPS vs Total EHP (bubble size = T15 Maps/hr · dashed gold = Pareto frontier)</p>
+              </div>
+              <div class="seg-tabs seg-mini" id="scatterAxisSwitcher">
+                <button type="button" class="seg-btn active" data-axis="dps_ehp">DPS × EHP</button>
+                <button type="button" class="seg-btn" data-axis="ttk_maps">Boss TTK × Maps/hr</button>
+                <button type="button" class="seg-btn" data-axis="fit_cost">Score × Est. Cost</button>
+              </div>
+            </div>
+            <div class="scatter-wrap">
+              <canvas id="scatterCanvas"></canvas>
+              <div class="scatter-tooltip" id="scatterTooltip" role="tooltip" hidden></div>
+            </div>
+            <div class="scatter-legend" id="scatterLegend"></div>
+          </div>
+
+          <div class="viz-panel meta-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Class &amp; Ascendancy Meta</h2>
+                <p class="panel-sub">Click any class or ascendancy to filter</p>
+              </div>
+              <button type="button" class="btn-link" id="btnResetFilters" hidden>Clear filter</button>
+            </div>
+            <div class="class-bars" id="classMetaBars"></div>
+            <div class="asc-highlights-wrap">
+              <div class="sub-hdr">Top Ascendancies in View</div>
+              <div class="asc-chips" id="ascMetaChips"></div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <!-- Tab 1 (Default): Build Preview Gallery / Table -->
-    <section class="builds-section" id="buildsSection" role="tabpanel">
-      <div class="cards-grid" id="buildsGrid"></div>
-      <div class="table-container" id="buildsTableWrap" hidden>
-        <table class="builds-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Class / Ascendancy</th>
-              <th>Main Skill &amp; Setup</th>
-              <th class="num">Effective DPS</th>
-              <th class="num">Total EHP</th>
-              <th class="num">Boss Kill / TTK</th>
-              <th class="num">T15 Maps/hr</th>
-              <th class="num">Cost</th>
-              <th class="num">Score</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="buildsTableBody"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Tab 2: Meta Analytics (KPIs + Scatter Plot + Class Meta Breakdown) -->
-    <section class="analytics-section" id="analyticsSection" role="tabpanel" hidden>
-      <div class="hero-kpis" id="heroKpis">
-        <div class="kpi-card">
-          <span class="kpi-label">Peak Effective DPS</span>
-          <strong class="kpi-value text-green" id="kpiPeakDps">—</strong>
-          <span class="kpi-sub" id="kpiPeakDpsSub">—</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Fastest Pinnacle TTK</span>
-          <strong class="kpi-value text-gold" id="kpiFastTtk">—</strong>
-          <span class="kpi-sub" id="kpiFastTtkSub">—</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Peak Waystone Clear</span>
-          <strong class="kpi-value text-cyan" id="kpiPeakMaps">—</strong>
-          <span class="kpi-sub" id="kpiPeakMapsSub">—</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Highest Total EHP</span>
-          <strong class="kpi-value text-violet" id="kpiPeakEhp">—</strong>
-          <span class="kpi-sub" id="kpiPeakEhpSub">—</span>
-        </div>
-      </div>
-
-      <div class="viz-workspace">
-        <div class="viz-panel scatter-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Meta Frontier Explorer</h2>
-              <p class="panel-sub" id="scatterSubtitle">DPS vs Total EHP (bubble size = T15 Maps/hr · dashed gold = Pareto frontier)</p>
-            </div>
-            <div class="seg-tabs seg-mini" id="scatterAxisSwitcher">
-              <button type="button" class="seg-btn active" data-axis="dps_ehp">DPS × EHP</button>
-              <button type="button" class="seg-btn" data-axis="ttk_maps">Boss TTK × Maps/hr</button>
-              <button type="button" class="seg-btn" data-axis="fit_cost">Score × Cost (Div)</button>
-            </div>
-          </div>
-          <div class="scatter-wrap">
-            <canvas id="scatterCanvas"></canvas>
-            <div class="scatter-tooltip" id="scatterTooltip" role="tooltip" hidden></div>
-          </div>
-          <div class="scatter-legend" id="scatterLegend"></div>
-        </div>
-
-        <div class="viz-panel meta-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Class &amp; Ascendancy Meta</h2>
-              <p class="panel-sub">Click any class or ascendancy to filter</p>
-            </div>
-            <button type="button" class="btn-link" id="btnResetFilters" hidden>Clear filter</button>
-          </div>
-          <div class="class-bars" id="classMetaBars"></div>
-          <div class="asc-highlights-wrap">
-            <div class="sub-hdr">Top Ascendancies in View</div>
-            <div class="asc-chips" id="ascMetaChips"></div>
-          </div>
-        </div>
-      </div>
-    </section>
   </main>
 
   <footer class="site-footer">
     <div class="footer-inner">
       <div>
-        <strong>Path of Exile 2 Build Engine</strong> · Evaluated honestly via Headless Path of Building 2 (<span id="footerTreeVer">1_0</span>) · Built by <a href="https://digitalmarsh.com" target="_blank" rel="noopener noreferrer">DigitalMarsh</a>
+        <strong>PoE Engine</strong> · Path of Building 2 (<span id="footerTreeVer">1.0</span>) · Built by <a href="https://digitalmarsh.com" target="_blank" rel="noopener noreferrer">DigitalMarsh</a>
       </div>
       <div class="footer-links">
         <a href="https://buy.stripe.com/9B68wRa4Z4ZC3iR53SdfG01" target="_blank" rel="noopener noreferrer" class="footer-support-link">Support the site</a>
@@ -339,36 +309,57 @@
       </div>
     </div>
     <p class="footer-caveat">
-      <strong>Modeling Note:</strong> All DPS, EHP, and mitigation numbers come strictly from Headless Path of Building 2 so every exported code matches desktop PoB2 1:1. Archetypes relying on mechanics PoB2 does not yet calculate natively (e.g., certain clones, ground-effect detonations, or custom multi-skill interactions) may rank lower here than in live play. Not affiliated with or endorsed by Grinding Gear Games; Path of Exile 2 imagery and trademarks belong to Grinding Gear Games.
+      Stats are estimates from Path of Building 2. Some skills and item interactions may perform differently in game.<br>
+      PoE Engine is an independent community project, unaffiliated with Grinding Gear Games. <a href="https://pathofexile2.com/fullrelease" target="_blank" rel="noopener noreferrer">Hooded Mentor</a> and other Path of Exile 2 artwork © Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.
     </p>
   </footer>
+
+  <div class="modal-backdrop" id="patchModal" aria-hidden="true">
+    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" aria-labelledby="patchTitle">
+      <div class="modal-sticky-head">
+        <h2 id="patchTitle">Patch 1.0 beta</h2>
+        <button type="button" class="modal-close" data-close-modal="patchModal" aria-label="Close patch notes">✕</button>
+      </div>
+      <div class="insp-body">
+        <strong>Conquerors of Wraeclast</strong>
+        <div>These early simulations cover all 27 ascendancies. Path of Building 2 still misses some sword, dagger, trap, Duelist, and Shadow bonuses. Affected builds may rank lower than they perform in game.</div>
+        <div>Check the skills and gear in Path of Building 2 before spending currency.</div>
+      </div>
+    </div>
+  </div>
 
   <!-- Deep Build Inspector Modal -->
   <div class="modal-backdrop" id="inspectorModal" aria-hidden="true">
     <div class="modal-dialog modal-xl" role="dialog" aria-modal="true" aria-labelledby="inspTitle">
       <div class="modal-sticky-head">
         <div class="insp-title-block">
-          <div class="insp-badges" id="inspBadges"></div>
-          <h2 id="inspTitle">Ascendancy — Main Skill</h2>
+          <h2 id="inspTitle">Build details</h2>
           <div class="insp-subtitle" id="inspSubtitle"></div>
         </div>
         <div class="insp-actions">
-          <button type="button" class="btn btn-sm btn-saved" id="btnInspSave">☆ Save Build</button>
-          <button type="button" class="btn btn-sm" id="btnInspShare" title="Copy direct link to this build">Share Link</button>
-          <button type="button" class="btn btn-sm" id="btnInspPin">Pin to Compare</button>
-          <button type="button" class="btn btn-sm btn-cyan" id="btnInspCopyPob">Copy PoB2 Code</button>
-          <button type="button" class="btn btn-sm" id="btnInspNinja">Open in poe.ninja/poe2/pob ↗</button>
-          <button type="button" class="btn btn-sm btn-gold" id="btnInspDownloadBuild">Download .build</button>
+          <button type="button" class="btn btn-sm btn-saved" id="btnInspSave">Save</button>
+          <button type="button" class="btn btn-sm" id="btnInspShare" title="Copy direct link to this build">Share</button>
+          <button type="button" class="btn btn-sm" id="btnInspPin">Compare</button>
+          <button type="button" class="btn btn-sm btn-gold" id="btnInspCopyPob">Copy PoB</button>
           <button type="button" class="modal-close" data-close-modal="inspectorModal" aria-label="Close inspector">✕</button>
         </div>
       </div>
 
+      <nav class="inspector-nav" id="inspectorNav" aria-label="Build details">
+        <button type="button" data-btab="overview">Overview</button>
+        <button type="button" data-btab="skills">Skills</button>
+        <button type="button" data-btab="leveling">Leveling</button>
+        <button type="button" data-btab="gear">Gear &amp; Trade</button>
+        <button type="button" data-btab="pobcode">Export</button>
+      </nav>
       <div class="insp-body">
-        <!-- Optional Engine-Discovered Combo Callout (hidden when not a discovered combo build) -->
+        <div id="savedUpdateBanner" class="saved-update-banner" role="status" hidden>
+          <div><strong>Update available</strong> <span id="savedUpdateMessage"></span></div>
+          <button type="button" class="btn btn-sm" id="btnReviewUpdate">Review update</button>
+        </div>
         <div class="combo-callout" id="inspComboCallout" hidden></div>
 
-        <!-- Row 1: Passive Tree Constellation + Radar & Stats -->
-        <div class="insp-hero-grid">
+        <div class="insp-hero-grid" id="inspOverview">
           <div class="tree-card">
             <div class="tree-toolbar">
               <div class="seg-tabs seg-mini" id="treeCamMode">
@@ -411,7 +402,7 @@
             </div>
             <div class="combat-grid-card">
               <div class="sub-hdr">
-                <span>Headless PoB2 &amp; Combat Metrics</span>
+                <span>Combat stats</span>
                 <span class="pob-flag" id="inspPobFlag"></span>
               </div>
               <div class="stat-grid" id="inspStatGrid"></div>
@@ -419,34 +410,32 @@
           </div>
         </div>
 
-        <!-- Row 2: Skill Gem Links & Notables/Keystones/Uniques -->
-        <div class="insp-mid-grid">
+        <div class="insp-mid-grid" id="inspSkills" hidden>
           <div class="sub-panel">
-            <div class="sub-hdr">How It Plays &amp; Skill Gem Links</div>
+            <div class="sub-hdr">How to play</div>
+            <div class="insp-badges" id="inspBadges"></div>
             <div class="insp-playguide" id="inspPlayguide" hidden></div>
             <div class="gem-groups-list" id="inspGemGroups"></div>
           </div>
           <div class="sub-panel">
-            <div class="sub-hdr">Keystones, Ascendancy Notables &amp; Uniques <span class="hint-muted">(click tree nodes to focus)</span></div>
+            <div class="sub-hdr">Key passives &amp; uniques <span class="hint-muted">Select a passive to see it on the tree</span></div>
             <div class="highlights-list" id="inspHighlights"></div>
           </div>
         </div>
 
-        <!-- Row 3: Leveling Guide & Gear Blueprint Tabs -->
-        <div class="sub-panel">
-          <div class="insp-bottom-tabs">
-            <div class="seg-tabs seg-mini" id="inspBottomTabSwitcher">
-              <button type="button" class="seg-btn active" data-btab="leveling">Act 1 → Endgame Leveling &amp; Trade</button>
-              <button type="button" class="seg-btn" data-btab="gear">Endgame Gear &amp; PoE2 Trade</button>
-              <button type="button" class="seg-btn" data-btab="pobcode">Raw PoB2 Share Code</button>
+        <div class="sub-panel" id="inspDetailsPane" hidden>
+          <div class="insp-detail-actions">
+            <div class="export-actions" id="exportActions" hidden>
+              <button type="button" class="btn btn-sm btn-gold" id="btnInspDownloadBuild">Download .build</button>
+              <button type="button" class="btn btn-sm" id="btnInspNinja">Open in poe.ninja ↗</button>
             </div>
-            <div class="insp-bottom-right">
+            <div class="insp-bottom-right" id="tradeActions">
               <div class="trade-league-picker" title="Target league for generated pathofexile.com/trade2 links">
                 <label for="tradeLeagueSelect">Trade League</label>
                 <select id="tradeLeagueSelect" class="trade-league-select" aria-label="PoE2 Trade League"></select>
                 <input type="text" id="tradeLeagueCustom" class="trade-league-custom" placeholder="League name..." hidden />
               </div>
-              <button type="button" class="btn btn-sm btn-gold" id="btnDownloadAllStagesZip">Download All 6 Stages (.zip)</button>
+              <button type="button" class="btn btn-sm btn-gold" id="btnDownloadAllStagesZip">Download all stages (.zip)</button>
             </div>
           </div>
           <div id="inspBottomContent"></div>
@@ -455,13 +444,13 @@
     </div>
   </div>
 
-  <!-- Side-by-Side Build Comparator Modal -->
+  <!-- Compare builds Modal -->
   <div class="modal-backdrop" id="compareModal" aria-hidden="true">
     <div class="modal-dialog modal-xl" role="dialog" aria-modal="true" aria-labelledby="cmpTitle">
       <div class="modal-sticky-head">
         <div>
           <h2 id="cmpTitle">Side-by-Side Build Comparator</h2>
-          <div class="insp-subtitle">Compare stats, radar profiles, skill setups, and overlaid passive constellations</div>
+          <div class="insp-subtitle">Compare stats, skills, and passive trees side by side.</div>
         </div>
         <div class="insp-actions">
           <button type="button" class="btn btn-sm" id="btnCompareSwap">Swap A ⇄ B</button>
@@ -478,8 +467,8 @@
     <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="matcherTitle">
       <div class="modal-sticky-head">
         <div>
-          <h2 id="matcherTitle">Find My PoE2 Build</h2>
-          <div class="insp-subtitle">3 quick picks to surface your highest-scoring verified archetypes</div>
+          <h2 id="matcherTitle">Find My Build</h2>
+          <div class="insp-subtitle">Pick a playstyle, build mode, and skill type to see your closest matches.</div>
         </div>
         <button type="button" class="modal-close" data-close-modal="matcherModal" aria-label="Close matcher">✕</button>
       </div>
@@ -487,13 +476,38 @@
     </div>
   </div>
 
-  <!-- Saved Builds & Import PoB2 Modal -->
+  <div class="modal-backdrop" id="importModal" aria-hidden="true">
+    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+      <div class="modal-sticky-head">
+        <div>
+          <h2 id="importTitle">Import from Path of Building 2</h2>
+          <div class="insp-subtitle">View your passive tree, find gear, and compare your character with ranked builds.</div>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="importModal" aria-label="Close import">✕</button>
+      </div>
+      <div class="insp-body">
+        <label class="control-group">PoB2 share code or XML
+          <textarea id="pobImportInput" class="pob-import-textarea" rows="5" placeholder="Paste a share code or XML here"></textarea>
+        </label>
+        <label class="control-group">Build name (optional)
+          <input type="text" id="pobImportName" class="pob-import-name" placeholder="My league starter" />
+        </label>
+        <div id="pobImportError" class="pob-import-err" role="alert" hidden></div>
+        <div class="pob-import-actions">
+          <span>Your build is saved in this browser.</span>
+          <button type="button" class="btn btn-gold" id="btnRunPobImport">Import build →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved builds -->
   <div class="modal-backdrop" id="savedModal" aria-hidden="true">
     <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="savedModalTitle">
       <div class="modal-sticky-head">
         <div>
-          <h2 id="savedModalTitle">Saved Builds &amp; PoB2 Importer</h2>
-          <div class="insp-subtitle">Full retrain-proof snapshots stored locally in your browser — keep working even after new sweeps or patches</div>
+          <h2 id="savedModalTitle">Saved builds</h2>
+          <div class="insp-subtitle">Your builds stay in this browser, even when the rankings change.</div>
         </div>
         <div class="insp-actions">
           <button type="button" class="btn btn-sm" id="btnExportSavedJson">Export Backup (.json)</button>
@@ -503,37 +517,32 @@
         </div>
       </div>
       <div class="insp-body">
-        <div class="pob-import-box">
-          <div class="sub-hdr" style="margin-bottom:6px">
-            <span>Import Your Own Build from Path of Building 2</span>
-            <span class="hint-muted">100% client-side · Renders on 1.0 tree · Generates PoE2 Trade links · Compare vs Meta</span>
-          </div>
-          <div class="pob-import-row">
-            <textarea id="pobImportInput" class="pob-import-textarea" rows="2" placeholder="Paste your Path of Building 2 share code (e.g. eNq...) or raw PoB2 XML here..."></textarea>
-          </div>
-          <div class="pob-import-actions">
-            <input type="text" id="pobImportName" class="pob-import-name" placeholder="Optional build nickname (e.g. My League Starter)" />
-            <button type="button" class="btn btn-sm btn-gold" id="btnRunPobImport">Import &amp; Inspect PoB2 →</button>
-          </div>
-          <div id="pobImportError" class="pob-import-err" hidden></div>
-        </div>
-
-        <div class="sub-hdr" style="margin-top:4px">
-          <span>Your Saved Build Snapshots (<span id="savedListCount">0</span>)</span>
-          <span class="hint-muted">Includes full PoB2 code, passive tree, gear checklists &amp; PoE2 Trade links</span>
-        </div>
+        <div class="sub-hdr"><span>Saved builds (<span id="savedListCount">0</span>)</span></div>
         <div id="savedBuildsList" class="saved-builds-list"></div>
       </div>
     </div>
   </div>
+
+  <dialog id="updateDialog" aria-labelledby="updateTitle" aria-describedby="updateProgress">
+    <h2 id="updateTitle">Update your saved build?</h2>
+    <p id="updateBuildName"></p>
+    <div id="updateStats"></div>
+    <p id="updateChanges"></p>
+    <p id="updateProgress"></p>
+    <p id="updateError" role="alert" hidden></p>
+    <div class="update-actions">
+      <button type="button" class="btn btn-sm" id="btnKeepSaved" autofocus>Keep saved version</button>
+      <button type="button" class="btn btn-sm btn-gold" id="btnAcceptUpdate">Update saved build</button>
+    </div>
+  </dialog>
 
   <!-- How It Works & Zero Padding Methodology Modal -->
   <div class="modal-backdrop" id="methodModal" aria-hidden="true">
     <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-labelledby="methodTitle">
       <div class="modal-sticky-head">
         <div>
-          <h2 id="methodTitle">How It Works · Genetic Evolution &amp; Zero Padding</h2>
-          <div class="insp-subtitle">Not scraped from build sites · Not hand-picked · Not written by an LLM</div>
+          <h2 id="methodTitle">How PoE Engine works</h2>
+          <div class="insp-subtitle"><span id="simulationCount"></span> simulations in Path of Building 2</div>
         </div>
         <button type="button" class="modal-close" data-close-modal="methodModal" aria-label="Close methodology">✕</button>
       </div>
@@ -541,43 +550,39 @@
         <div class="evo-pipeline" aria-label="Evolutionary build discovery loop">
           <div class="evo-step">
             <span class="evo-badge">Step 1</span>
-            <strong>Mutate &amp; Cross-Breed</strong>
-            <p>Starts from raw PoE2 game data and evolves thousands of tree routes, keystones, gem links, and uniques.</p>
+            <strong>Discover</strong>
+            <p>The optimizer tries different passive paths, skills, support gems, and items. It keeps and combines the best results.</p>
           </div>
           <div class="evo-arrow" aria-hidden="true">→</div>
           <div class="evo-step">
             <span class="evo-badge">Step 2</span>
-            <strong>Crunch in Real PoB2</strong>
-            <p>Every candidate runs through live Path of Building 2 with strict legal 3P/3S gear and zero fake checkboxes.</p>
+            <strong>Verify</strong>
+            <p>Path of Building 2 calculates damage and defenses. Buffs count only when a build can sustain them.</p>
           </div>
           <div class="evo-arrow" aria-hidden="true">→</div>
           <div class="evo-step">
             <span class="evo-badge">Step 3</span>
-            <strong>Survive Boss &amp; T15 Sim</strong>
-            <p>Candidates fight simulated Lv 82 Pinnacle Bosses &amp; T15 Waystones—only the fittest builds survive.</p>
+            <strong>Test in combat</strong>
+            <p>Simulated level 82 Pinnacle bosses and Tier 15 maps test kill time, clear speed, mana, and survival.</p>
           </div>
         </div>
-
-        <div class="method-item method-item-evo">
-          <h4>1. Evolved by Genetic Evolution (Zero Guides, Zero LLMs)</h4>
-          <p>Nothing here is copied from poe.ninja, Maxroll, or guessed by a chatbot. Our solver treats every build like an organism with DNA—passive tree branches, ascendancy notables, support links, Spirit buffs, and uniques. Across thousands of generations, it mutates nodes, swaps gear synergies, and cross-breeds winning trees together so strong meta and off-meta builds emerge purely from survival of the fittest.</p>
+        <div class="method-item">
+          <h4>Choose a build mode</h4>
+          <p>League Start assumes starter gear and four support slots for your first maps. Mid-Game adds a fifth support slot and better gear for Atlas progression. Endgame allows high-end gear for Pinnacle bosses. Solo Self-Found (SSF) uses gear you can find or craft without trading or relying on unique items.</p>
         </div>
         <div class="method-item">
-          <h4>2. Verified Inside Real Path of Building 2</h4>
-          <p>Every single generation is calculated inside the real <code>PathOfBuilding-PoE2</code> engine—never spreadsheets or rough formulas. When you copy a build code and paste it into desktop PoB2, you see the exact same DPS, EHP, resistances, and Spirit reservation.</p>
+          <h4>How to read the rankings</h4>
+          <p>Engine Score weighs damage, defenses, and ease of play for your chosen playstyle. Softcore favors damage, Hardcore prioritizes survival, and Balanced weighs both. By default you see the top build for each main skill. Choose More Filters to see every variant.</p>
         </div>
         <div class="method-item">
-          <h4>3. Zero PoB Padding &amp; Strict Legal Gear</h4>
-          <p>Combat checkboxes (Shock, Chill, Ignite, Bleed, Poison, Charges, Rage, Wither, Tailwind) stay <strong>OFF</strong> unless the build's equipped skills, passives, or hit rate genuinely sustain them. Every synthesized rare obeys PoE2's 3-Prefix / 3-Suffix limit and real roll ceilings, within strict SSF (0 Div) to Endgame (150 Div) budgets priced from live trade data.</p>
-        </div>
-        <div class="method-item">
-          <h4>4. Lv 82 Pinnacle Boss &amp; Juiced T15 Stress Test</h4>
-          <p>Sheet DPS alone doesn't win. Survivors are run tick-by-tick through a multi-phase Lv 82 Pinnacle Boss fight and Juiced T15 Waystone maps to measure real mana uptime, one-shot protection, boss kill time, and clear speed.</p>
+          <h4>From a build to a character</h4>
+          <p>Open any card for its passive tree, gems, leveling stages, and gear. Copy the code into Path of Building 2 or download a <code>.build</code> guide for the game. Save a build to keep its current setup in your browser.</p>
         </div>
         <div class="method-item method-item-note">
-          <h4>5. Known Limitations &amp; PoB2 Scope</h4>
-          <p>Because Path of Building 2 is strictly our single source of truth (so exported codes match desktop PoB2 1:1), we never bolt on guesswork multipliers. Builds whose main power relies on mechanics PoB2 does not yet simulate natively—such as certain clones, ground-effect detonations, complex multi-hit overlaps, or companion damage transfers—may rank lower here than in live play. Standardized boss/map sims also cannot capture every arena pattern or player piloting nuance.</p>
+          <h4>Where estimates can differ</h4>
+          <p>Path of Building 2 may miss overlapping hits and companion damage transfers. Gear costs are estimates. Check the build and current trade listings before spending currency.</p>
         </div>
+        <a class="btn btn-outline-gold" href="https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases" target="_blank" rel="noopener noreferrer">Download the local optimizer ↗</a>
       </div>
     </div>
   </div>
@@ -588,6 +593,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=20"></script>
+  <script type="module" src="./app.js?v=24"></script>
 </body>
 </html>

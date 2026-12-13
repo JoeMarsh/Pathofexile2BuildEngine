@@ -526,7 +526,8 @@ class PooledBannerPbrRenderer {
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cssW = Math.max(1, bannerEl.clientWidth);
-    const cssH = Math.max(1, bannerEl.clientHeight);
+    // The portrait can extend past the clipped banner to keep its focal point in view.
+    const cssH = Math.max(1, this.canvas.clientHeight);
     const pxW = Math.round(cssW * dpr);
     const pxH = Math.round(cssH * dpr);
 

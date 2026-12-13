@@ -47,11 +47,7 @@ function readFallbackMap() {
 }
 
 function writeFallbackMap(mapObj) {
-  try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(mapObj));
-  } catch {
-    // quota exceeded in fallback mode
-  }
+  localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(mapObj));
 }
 
 export async function listSavedBuilds() {
@@ -74,6 +70,7 @@ export async function putSavedBuild(record) {
   const clean = {
     savedId: String(record.savedId),
     savedAt: record.savedAt || new Date().toISOString(),
+    sourceVersion: record.sourceVersion || null,
     treeVersion: record.treeVersion || "0_5",
     note: String(record.note || ""),
     activeStageIdx: Number.isFinite(record.activeStageIdx) ? record.activeStageIdx : 0,
@@ -81,21 +78,21 @@ export async function putSavedBuild(record) {
     build: record.build,
     exportData: record.exportData,
   };
-  try {
-    const db = await openDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(clean);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    return clean;
-  } catch {
+  const db = await openDb().catch(() => null);
+  if (!db) {
     const map = readFallbackMap();
     map[clean.savedId] = clean;
     writeFallbackMap(map);
     return clean;
   }
+  // A failed transaction must leave the existing snapshot intact in the same store.
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    tx.objectStore(STORE_NAME).put(clean);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error || new Error("Could not save this build."));
+  });
+  return clean;
 }
 
 export async function deleteSavedBuild(savedId) {
@@ -145,6 +142,7 @@ export function parseBackupBundle(jsonText) {
     valid.push({
       savedId: String(item.savedId || item.build.id),
       savedAt: item.savedAt || new Date().toISOString(),
+      sourceVersion: item.sourceVersion || null,
       treeVersion: item.treeVersion || "0_5",
       note: String(item.note || ""),
       activeStageIdx: Number.isFinite(item.activeStageIdx) ? item.activeStageIdx : 0,

@@ -16,7 +16,7 @@
     {
       "key": "league_start",
       "label": "League Start",
-      "short": "2 Div \u2022 Day 1\u20132",
+      "short": "First maps",
       "mode": "trade",
       "maxDivines": 2.0,
       "level": 88,
@@ -25,7 +25,7 @@
     {
       "key": "mid_game",
       "label": "Mid-Game",
-      "short": "25 Div \u2022 Atlas Push",
+      "short": "Atlas progression",
       "mode": "trade",
       "maxDivines": 25.0,
       "level": 92,
@@ -34,7 +34,7 @@
     {
       "key": "endgame",
       "label": "Endgame",
-      "short": "150 Div \u2022 Pinnacle",
+      "short": "Pinnacle bosses",
       "mode": "trade",
       "maxDivines": 150.0,
       "level": 95,
@@ -43,7 +43,7 @@
     {
       "key": "ssf",
       "label": "SSF",
-      "short": "Self-Found \u2022 0 Uniques",
+      "short": "No trade or uniques",
       "mode": "ssf",
       "maxDivines": 0.0,
       "level": 90,
