@@ -1,4 +1,4 @@
-import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=4";
+import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=5";
 import {
   listSavedBuilds,
   putSavedBuild,
@@ -1758,7 +1758,8 @@ function buildRadarSvg(radarA, radarB = null, labelA = "", labelB = "") {
         ${axes.map((ax) => `<span>${ax.label}: <strong class="mono text-gold">${Math.round(radarA[ax.key] || 0)}</strong></span>`).join("")}
       </div>`;
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="320" height="230" style="max-width:100%;height:auto;" role="img" aria-label="Performance radar chart">
+  const inset = radarB ? 0 : 20;
+  return `<svg viewBox="0 ${inset} ${width} ${height - 2 * inset}" width="320" height="230" style="max-width:100%;height:auto;" role="img" aria-label="Performance radar chart">
     ${rings}${spokes}${polyA}${polyB}
   </svg>${legend}`;
 }
@@ -1875,7 +1876,7 @@ async function openInspector(buildId, opts = {}) {
   updateSavedCountUi();
 
   // Radar
-  document.getElementById("inspRadarWrap").innerHTML = `<div style="text-align:center;width:100%">${buildRadarSvg(b.radar)}</div>`;
+  document.getElementById("inspRadarWrap").innerHTML = buildRadarSvg(b.radar);
 
   // PoB Flag & Combat Metrics
   document.getElementById("inspPobFlag").textContent = b.pobVerified ? "PoB2 Verified ✓" : b.isImportedPob ? "Imported" : "Simulated";
@@ -2024,6 +2025,7 @@ async function openInspector(buildId, opts = {}) {
 
   if (!inspectorTree) {
     inspectorTree = new PassiveTreeCanvas(document.getElementById("inspectorTreeCanvas"), state.topo, {
+      statsHud: document.getElementById("treeStatsHud"),
       onHoverNode: (info, cx, cy) => renderTreeTooltip("treeNodeTooltip", info, cx, cy),
     });
   }

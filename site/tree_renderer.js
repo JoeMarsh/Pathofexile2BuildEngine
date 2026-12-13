@@ -217,6 +217,7 @@ export class PassiveTreeCanvas {
     this.ctx = canvas.getContext("2d");
     this.topo = topo;
     this.onHoverNode = options.onHoverNode || (() => {});
+    this.statsHud = options.statsHud;
     this.build = null;
     this.compareBuildB = null;
     this.camX = 0;
@@ -239,7 +240,11 @@ export class PassiveTreeCanvas {
   }
 
   _bindEvents() {
-    this._ro = new ResizeObserver(() => this._resize());
+    this._ro = new ResizeObserver(() => {
+      if (!this.canvas.clientWidth || !this.canvas.clientHeight) return;
+      this._resize();
+      if (this.build && !this._manualCamera) this.setCameraMode(this.mode);
+    });
     this._ro.observe(this.canvas.parentElement || this.canvas);
 
     this.canvas.addEventListener("wheel", (e) => {
@@ -264,6 +269,7 @@ export class PassiveTreeCanvas {
       if (this._dragging) {
         const dx = e.clientX - this._lastPtr.x;
         const dy = e.clientY - this._lastPtr.y;
+        if (dx || dy) this._manualCamera = true;
         this._lastPtr = { x: e.clientX, y: e.clientY };
         this.camX -= dx / this.scale;
         this.camY -= dy / this.scale;
@@ -342,6 +348,7 @@ export class PassiveTreeCanvas {
   }
 
   setCameraMode(mode) {
+    this._manualCamera = false;
     this.mode = mode;
     const w = this.cssW || this.canvas.clientWidth || 640;
     const h = this.cssH || this.canvas.clientHeight || 440;
@@ -397,6 +404,7 @@ export class PassiveTreeCanvas {
   }
 
   zoomAt(px, py, factor) {
+    this._manualCamera = true;
     const w = this.cssW || this.canvas.clientWidth || 640;
     const h = this.cssH || this.canvas.clientHeight || 440;
     const worldX = (px - w / 2) / this.scale + this.camX;
@@ -416,6 +424,7 @@ export class PassiveTreeCanvas {
   focusNode(nid) {
     const nd = this.topo.nodes[String(nid)];
     if (!nd) return;
+    this._manualCamera = true;
     this.camX = nd.x;
     this.camY = nd.y;
     this.scale = Math.max(this.scale, nd.a ? 0.14 : 0.085);
@@ -743,6 +752,9 @@ export class PassiveTreeCanvas {
       ctx.font = "700 11px 'Plus Jakarta Sans', sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
+      const hud = this.statsHud;
+      const hudRight = hud ? hud.offsetLeft + hud.offsetWidth + 4 : 0;
+      const hudBottom = hud ? hud.offsetTop + hud.offsetHeight + 4 : 0;
       for (const lbl of labelQueue.slice(0, 24)) {
         const rawSx = (lbl.x - this.camX) * this.scale + w / 2;
         const rawSy = (lbl.y - this.camY) * this.scale + h / 2;
@@ -750,7 +762,8 @@ export class PassiveTreeCanvas {
         const tw = ctx.measureText(lbl.text).width + 12;
         const th = 18;
         const bx = Math.max(6, Math.min(w - tw - 6, rawSx - tw / 2));
-        const by = Math.max(6, Math.min(h - th - 6, rawSy - th));
+        let by = Math.max(6, Math.min(h - th - 6, rawSy - th));
+        if (bx < hudRight && by < hudBottom) by = Math.max(hudBottom, rawSy + 14);
         ctx.fillStyle = "rgba(7, 9, 14, 0.88)";
         ctx.strokeStyle = "rgba(229, 185, 98, 0.45)";
         ctx.lineWidth = 1;

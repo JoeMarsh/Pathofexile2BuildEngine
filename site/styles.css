@@ -1629,7 +1629,30 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   border-radius: var(--radius-md);
   padding: 13px 14px;
 }
-.radar-wrap { display: flex; align-items: center; justify-content: center; }
+.radar-wrap { display: flex; flex-direction: column; align-items: center; }
+
+/* In the two-column overview, share spare height after controls and legends wrap. */
+@media (width > 1080px) {
+  #inspectorModal .insp-body { flex: 1; }
+  .insp-hero-grid { flex: 1 0 auto; }
+  .insp-hero-grid .tree-canvas-wrap { flex: 1 0 320px; height: auto; }
+  #inspectorTreeCanvas { position: absolute; inset: 0; }
+  .radar-card, .combat-grid-card, .stat-cell {
+    display: flex;
+    flex-direction: column;
+  }
+  .radar-card { flex: 2 0 auto; }
+  .radar-wrap, .combat-grid-card, .stat-grid { flex: 1 0 auto; }
+  .radar-wrap svg { flex: 1 0 196px; width: 100%; min-height: 0; }
+  .stat-cell { justify-content: center; }
+}
+@media (width > 1080px) and (height <= 900px) {
+  .insp-hero-grid .sub-hdr { margin-bottom: 5px; }
+  .radar-card, .combat-grid-card { padding-block: 9px; }
+  .radar-wrap svg { flex-basis: 160px; }
+  .metrics-col .stat-grid { gap: 6px; }
+  .metrics-col .stat-cell { padding: 4px 6px; }
+}
 
 .pob-flag {
   font-size: 10.5px;
