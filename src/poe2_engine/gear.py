@@ -391,6 +391,7 @@ TWO_HAND_WEAPON_TYPES = {
     "Two Hand Sword",
     "Two Hand Axe",
     "Talisman",
+    "Trap",
     "TrapTool",
 }
 
@@ -668,9 +669,12 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
         return gem.weapon_types[0]
     if "minion" in tags:
         return "Sceptre"
-    # PoE2 1.0 Attack Traps & Hazards: prefer TrapTool when loaded in PoB2, falling back to Dagger!
-    if "trap" in tags and "TrapTool" in game_data.bases_by_type:
-        return "TrapTool"
+    # PoE2 1.0 Attack Traps & Hazards: prefer Trap/TrapTool when loaded in PoB2, falling back to Dagger!
+    if "trap" in tags:
+        if "Trap" in game_data.bases_by_type:
+            return "Trap"
+        if "TrapTool" in game_data.bases_by_type:
+            return "TrapTool"
     if "attack" in tags:
         if "Dagger" in game_data.bases_by_type and ("dexterity" in tags or "intelligence" in tags or "trap" in tags or "hazard" in tags):
             return "Dagger"
@@ -784,7 +788,7 @@ def _pick_weapon_base(
                     "Varnished Crossbow",
                 )
             return _pick_best_base(game_data, "Crossbow", max_req_level, prefer_names=pref_xbows)
-    elif weapon_type == "TrapTool":
+    elif weapon_type in ("TrapTool", "Trap"):
         # Heavy Trap (59-88 Phys + 100% Surpassing Chance to Rearm!) & Lead Trap (Lv 51, 100% Rearm!)
         # -> Bladed/Lethal Trap (14% base Crit) -> Brazier/Urn/Clay/Basket Trap campaign ladder!
         pref_traps = (
@@ -792,7 +796,8 @@ def _pick_weapon_base(
             if offense_profile == "poison"
             else ("Heavy Trap", "Lethal Trap", "Mechanised Trap", "Lead Trap", "Conduit Trap", "Spike Trap", "Bladed Trap", "Brazier Trap", "Urn Trap", "Clay Trap", "Basket Trap")
         )
-        return _pick_best_base(game_data, "TrapTool", max_req_level, prefer_names=pref_traps)
+        trap_btype = "Trap" if "Trap" in game_data.bases_by_type else "TrapTool"
+        return _pick_best_base(game_data, trap_btype, max_req_level, prefer_names=pref_traps)
     return _pick_best_base(game_data, weapon_type, max_req_level)
 
 
@@ -1795,7 +1800,7 @@ def _flatten_affixes(
 
 def _weapon_flat_phys_range(weapon_type: str, t: dict[str, Any]) -> tuple[int, int]:
     """Legal ModItem.lua flat Physical Damage roll for 1H/Bow/Spear vs 2H Melee/Crossbow weapons."""
-    if weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool"):
+    if weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool", "Trap"):
         sc = float(t.get("scale", 0.78))
         return (_clamp_int(48 * sc, 5, 55), _clamp_int(84 * sc, 9, 94))
     lo, hi = t["flat_phys"]
@@ -1805,7 +1810,7 @@ def _weapon_flat_phys_range(weapon_type: str, t: dict[str, Any]) -> tuple[int, i
 def _weapon_flat_ele_range(element: str, weapon_type: str, t: dict[str, Any]) -> tuple[int, int]:
     """Legal ModItem.lua local flat Elemental Damage roll (exact tier-matched for 1H/Bow vs 2H/Crossbow)."""
     sc = float(t.get("scale", 0.78))
-    is_2h_ele = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool")
+    is_2h_ele = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool", "Trap")
     if element == "Lightning":
         # Exact ModItem.lua LocalAddedLightningDamage tiers (1H/Bow vs 2H)
         tiers_1h = [(1, 25), (2, 46), (4, 82), (6, 125), (7, 158), (9, 210)]
@@ -1996,7 +2001,7 @@ def _armour_defence_prefixes(
 def _weapon_ele_dmg_pct(weapon_type: str, t: dict[str, Any]) -> int:
     """Legal ModItem.lua `increased Elemental Damage with Attacks` Prefix roll (1H/Bow <=100%, 2H non-Bow <=139%)."""
     sc = float(t.get("scale", 0.78))
-    is_2h_non_bow = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool")
+    is_2h_non_bow = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool", "Trap")
     if is_2h_non_bow:
         return _clamp_int(134 * sc, 34, 139)
     return _clamp_int(96 * sc, 19, 100)
@@ -2150,8 +2155,8 @@ def synthesize_gear_plan(
     # 1. Weapon 1 (EMPTY hands for Hollow Palm / Pathfinder Concoctions Unarmed!) — strict <=3P / <=3S
     rune_tier = str(t.get("rune_tier", "none"))
     is_proj_weapon = ("projectile" in main_gem.tags) or (weapon_type in ("Bow", "Crossbow"))
-    is_ranged_weapon = weapon_type in ("Bow", "Crossbow", "TrapTool")
-    is_trap_weapon = (weapon_type == "TrapTool") or ("trap" in set(main_gem.tags))
+    is_ranged_weapon = weapon_type in ("Bow", "Crossbow", "TrapTool", "Trap")
+    is_trap_weapon = (weapon_type in ("TrapTool", "Trap")) or ("trap" in set(main_gem.tags))
     is_2h_melee = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman")
     if not is_unarmed_weapon:
         w_base = _pick_weapon_base(game_data, weapon_type, max_lvl, offense_profile=off_profile, main_gem=main_gem)
@@ -2331,7 +2336,7 @@ def synthesize_gear_plan(
                 )
             elif float(t["life_leech_pct"]) > 0 and not is_ci_profile:
                 w_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
-        elif weapon_type == "TrapTool":
+        elif weapon_type in ("TrapTool", "Trap"):
             # PoE2 1.0 Two-Handed TrapTool: legal ModItem.lua 2H Phys/Ele Prefixes + +2..+5 Trap Skill Level + Trap CDR Suffixes!
             if off_profile == "elemental_hit":
                 ele1 = element if element in ("Lightning", "Cold", "Fire") else "Lightning"

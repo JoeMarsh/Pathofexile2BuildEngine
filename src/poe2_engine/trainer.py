@@ -26,6 +26,7 @@ from poe2_engine.optimizer import (
     _compute_main_skill_count,
     _default_stat_set_for_gem,
     _has_hollow_form_allocated,
+    _has_socketed_detonator,
     _pick_spirit_gems,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
@@ -793,9 +794,14 @@ def sync_main_skill_stat_set(
         )
     )
     has_power_chg = bool(cfg.get("usePowerCharges"))
+    has_det_src = bool(
+        (not spec.get("one_button"))
+        and _has_socketed_detonator(skills[1:], game_data)
+    ) if game_data is not None else False
     ss_idx = _default_stat_set_for_gem(
         main_gem,
         offense_profile,
+        has_detonator=has_det_src,
         has_freeze_enabler=has_freeze_src,
         has_power_charges=has_power_chg,
     )
@@ -1132,7 +1138,7 @@ def _execute_episode_core(
     is_native_poison = (
         "poison" in elig_off
         and (
-            mlow in ("poisonburst arrow", "gas arrow", "toxic growth", "plague bearer")
+            mlow in ("poisonburst arrow", "gas arrow", "toxic growth", "plague bearer", "poison trap")
             or "poison" in gem_tags_set
             or (asc_low == "pathfinder" and ("chaos" in gem_tags_set or "bow" in gem_wts_low))
         )
@@ -1164,7 +1170,7 @@ def _execute_episode_core(
                 alts_op = [p for p in elig_off if p != saved_op] or list(elig_off)
                 off_override = rng.choice(alts_op)
         else:
-            p_prob = 0.85 if mlow in ("poisonburst arrow", "gas arrow", "toxic growth") else 0.70
+            p_prob = 0.85 if mlow in ("poisonburst arrow", "gas arrow", "toxic growth") else (0.65 if mlow == "poison trap" else 0.70)
             off_override = "poison" if rng.random() < p_prob else rng.choice(elig_off)
     elif is_native_bleed:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:

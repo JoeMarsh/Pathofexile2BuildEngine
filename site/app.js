@@ -1856,10 +1856,10 @@ async function openInspector(buildId, opts = {}) {
     if (b.discovered_combo) {
       callouts.push(renderComboCalloutHtml(b.discovered_combo));
     }
-    if (b.weaponType === "TrapTool") {
+    if (b.weaponType === "TrapTool" || b.weaponType === "Trap") {
       callouts.push(
         `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12.5px;line-height:1.45">
-          <strong style="color:#fbbf24">1.0 TrapTool Early Preview:</strong> Simulated with PoB2 1.0 TrapTool PRs + cooldown/rearm math. In-game <strong>.build</strong> planner downloads &amp; <strong>PoE2 Trade</strong> links work right now; desktop PoB2 share codes require PoB2's upcoming 1.0 Trap release.
+          <strong style="color:#fbbf24">1.0 Trap Early Preview (Disclaimer):</strong> Simulated on <a href="https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0" target="_blank" rel="noopener noreferrer" style="color:#fcd34d;text-decoration:underline">JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0</a> (open 1.0 PoB2 PRs + Trap cooldown/rearm shims). In-game <strong>.build</strong> planner downloads &amp; <strong>PoE2 Trade</strong> links work right now; stock Desktop PoB2 share codes require PoB2's upcoming 1.0 Trap release (or <code>--pob-channel preview</code> in the CLI).
         </div>`
       );
     }

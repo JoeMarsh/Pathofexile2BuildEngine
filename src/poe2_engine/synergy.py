@@ -455,7 +455,7 @@ class ProducerConsumerGraph:
         p_trap = "trap" in p_tags
         if m_trap != p_trap:
             return False  # PoE2 1.0 Traps strictly require a TrapTool weapon (never pair onto Sceptre/Talisman/Spear!)
-        if p_trap and "TrapTool" not in (partner_gem.weapon_types or ()):
+        if p_trap and not ({"TrapTool", "Trap"} & set(partner_gem.weapon_types or ())):
             return False  # Do not pair unshimmed Trap skills when upstream PoB2 lacks TrapTool
         pw = set(partner_gem.weapon_types or [])
         if not pw:

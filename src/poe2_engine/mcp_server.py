@@ -92,6 +92,7 @@ def _handle_worker_op(op: str, payload: dict[str, Any]) -> dict[str, Any]:
         return bootstrap_pob2(
             update=bool(payload.get("update", True)),
             extract_cache=True,
+            channel=str(payload.get("channel", "official")),
         )
 
     if op == "evaluate_pob":
@@ -305,12 +306,16 @@ def poe2_update_pob2(
         bool,
         Field(description="If True (default), git-pulls the latest PathOfBuilding-PoE2 patch (e.g. PoE2 1.0) and re-extracts all tree/gem/unique caches. If False, only clones if missing and extracts."),
     ] = True,
+    channel: Annotated[
+        str,
+        Field(description="PoB2 channel: 'official' (default upstream PathOfBuildingCommunity/PathOfBuilding-PoE2@dev) or 'preview' (opt-in JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0 with open 1.0 community PRs + Shadow Trap calc shims)."),
+    ] = "official",
 ) -> dict[str, Any]:
     """Bootstrap or update PathOfBuilding-PoE2 to the latest PoE2 patch and re-extract the passive tree, gems, bases, and uniques.
 
     Use this on first-time setup or on Day 0 of a new PoE2 patch / PoE2 1.0 launch before starting a fresh `poe2_start_discovery(..., reset=True)` sweep.
     """
-    return _run_isolated_op("update_pob2", {"update": bool(pull_latest)}, timeout_s=180)
+    return _run_isolated_op("update_pob2", {"update": bool(pull_latest), "channel": channel}, timeout_s=180)
 
 
 def poe2_best_builds(

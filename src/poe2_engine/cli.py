@@ -1449,17 +1449,22 @@ def audit_pob(
 @app.command()
 def setup(
     skip_extract: bool = typer.Option(False, "--skip-extract", help="Skip extracting tree/gems/uniques after cloning PoB2."),
+    pob_channel: str = typer.Option(
+        "official",
+        "--pob-channel",
+        help="PoB2 channel: 'official' (default: PathOfBuildingCommunity/PathOfBuilding-PoE2@dev) or 'preview' (opt-in: JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0 with open 1.0 PRs + Shadow Trap shims).",
+    ),
 ) -> None:
     """One-command first-time setup: clones PathOfBuilding-PoE2 (+ bundled LuaJIT) and extracts game data."""
-    with console.status("Bootstrapping PathOfBuilding-PoE2 and extracting game data..."):
-        res = bootstrap_pob2(update=False, extract_cache=not skip_extract)
+    with console.status(f"Bootstrapping PathOfBuilding-PoE2 ({pob_channel}) and extracting game data..."):
+        res = bootstrap_pob2(update=False, extract_cache=not skip_extract, channel=pob_channel)
     if not res.get("ok"):
         console.print(f"[bold red]Setup failed:[/bold red] {res.get('error')}")
         raise typer.Exit(code=1)
     counts = res.get("counts") or {}
     console.print(
-        f"[bold green]Setup complete ({res.get('action')})![/bold green]\n"
-        f"  PoB2 Path: [cyan]{res.get('pob_root')}[/cyan]\n"
+        f"[bold green]Setup complete ({res.get('action')}, channel={res.get('pob_channel')})![/bold green]\n"
+        f"  PoB2 Path: [cyan]{res.get('pob_root')}[/cyan] ({res.get('pob_branch')})\n"
         f"  Tree Version: [bold]{res.get('tree_version') or 'ready'}[/bold]"
         + (
             f" | Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
@@ -1468,24 +1473,34 @@ def setup(
             else ""
         )
     )
+    if res.get("disclaimer"):
+        console.print(f"\n[yellow]Disclaimer: {res['disclaimer']}[/yellow]")
     console.print("\nNext steps: run [cyan]poe2-engine audit[/cyan] to verify all 8 subsystems, or [cyan]poe2-engine mcp-config[/cyan] to connect your AI!")
 
 
 @app.command()
-def update() -> None:
+def update(
+    pob_channel: str = typer.Option(
+        "official",
+        "--pob-channel",
+        help="PoB2 channel: 'official' (default: PathOfBuildingCommunity/PathOfBuilding-PoE2@dev) or 'preview' (opt-in: JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0 with open 1.0 PRs + Shadow Trap shims).",
+    ),
+) -> None:
     """Pull the latest PathOfBuilding-PoE2 patch data (e.g. PoE2 1.0 launch day!) and re-extract cache."""
-    with console.status("Pulling latest PathOfBuilding-PoE2 and re-extracting game data..."):
-        res = bootstrap_pob2(update=True, extract_cache=True)
+    with console.status(f"Pulling latest PathOfBuilding-PoE2 ({pob_channel}) and re-extracting game data..."):
+        res = bootstrap_pob2(update=True, extract_cache=True, channel=pob_channel)
     if not res.get("ok"):
         console.print(f"[bold red]Update failed:[/bold red] {res.get('error')}")
         raise typer.Exit(code=1)
     counts = res.get("counts") or {}
     console.print(
-        f"[bold green]Updated PathOfBuilding-PoE2 ({res.get('action')}) — Tree {res.get('tree_version')}![/bold green]\n"
+        f"[bold green]Updated PathOfBuilding-PoE2 ({res.get('action')}, channel={res.get('pob_channel')}) — Tree {res.get('tree_version')}![/bold green]\n"
         f"  Classes: {counts.get('classes')} | Active Gems: {counts.get('activeGems')} | "
         f"Supports: {counts.get('supportGems')} | Uniques: {counts.get('uniques')}\n"
         f"  Ready for Day-0 meta discovery: [cyan]poe2-engine train --budget league_start,endgame --episodes 800 --iterations 40 --workers 16 --reset[/cyan]"
     )
+    if res.get("disclaimer"):
+        console.print(f"[yellow]Disclaimer: {res['disclaimer']}[/yellow]")
     try:
         gd_new = load_game_data(CACHE_DIR, auto_extract=False)
         scan = scan_patch_special_cases(gd_new)

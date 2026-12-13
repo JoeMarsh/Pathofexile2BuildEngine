@@ -810,7 +810,7 @@ def _format_skill_groups(
 
 def _weapon_matches_gem(wt: str, gem_wtypes: list[str] | tuple[str, ...]) -> bool:
     """Check weapon compatibility accounting for PoB2 naming Quarterstaves 'Staff' in gem.weapon_types."""
-    if not gem_wtypes or not wt or wt == "TrapTool":
+    if not gem_wtypes or not wt or wt in ("TrapTool", "Trap"):
         return True
     if wt in gem_wtypes:
         return True
@@ -828,7 +828,7 @@ def _resolve_stage_innate_skill(
     tags = {t.lower() for t in active_gem.tags}
     wt = (weapon_type or "").strip()
     cand_names: list[str] = []
-    if wt == "TrapTool" or "trap" in tags:
+    if wt in ("TrapTool", "Trap") or "trap" in tags:
         cand_names = ["Shrapnel Trap"]
     elif wt == "Bow":
         cand_names = ["Bow Shot"]
@@ -879,7 +879,7 @@ def _resolve_early_stage_companions(
     """Return 1-2 weapon-compatible Act 1/2 companion/payoff skills so early stages reflect a real skill bar."""
     tags = {t.lower() for t in active_gem.tags}
     wt = (weapon_type or "").strip()
-    is_trap = wt == "TrapTool" or "trap" in tags
+    is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
     max_picks = 2 if is_trap else 1
 
     cand_names: list[str] = []
@@ -955,7 +955,7 @@ def _resolve_early_stage_spirit_fallback(
     wt = (weapon_type or "").strip()
     off = (offense_profile or "").lower()
     cand_names: list[str] = []
-    if wt == "TrapTool" or "trap" in tags:
+    if wt in ("TrapTool", "Trap") or "trap" in tags:
         cand_names = ["Scrap Collector", "Ghost Dance", "Withering Presence"]
     elif "minion" in tags:
         cand_names = ["Raging Spirits", "Withering Presence", "Convalescence"]
@@ -1226,7 +1226,7 @@ def _build_leveling_roadmap(
 
             # Attach free innate weapon skill during early campaign (Stages 1-2, plus Stage 3 for Traps & Sceptre Warriors)
             active_tags_low = {t.lower() for t in active_gem.tags}
-            keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Sceptre") or "trap" in active_tags_low))
+            keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
             if keep_innate:
                 innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
                 if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
@@ -1324,7 +1324,7 @@ def _build_leveling_roadmap(
                 seen_group_names.add(pname.lower())
 
             # Fill early Act 1/2 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
-            is_trap_stage = stage_wtype == "TrapTool" or "trap" in active_tags_low
+            is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
             min_early_companions = 2 if (is_trap_stage and cp.level <= 28) else (1 if cp.level <= 28 else 0)
             if non_spirit_sec_cnt < min_early_companions:
                 for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):

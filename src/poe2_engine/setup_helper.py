@@ -15,6 +15,35 @@ from poe2_engine.leveling import default_poe2_build_planner_dir
 from poe2_engine.trainer import MAPElitesArchive, archive_path_for_budget
 
 POB2_REPO_URL = "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git"
+POB2_OFFICIAL_URL = POB2_REPO_URL
+POB2_OFFICIAL_BRANCH = "dev"
+POB2_PREVIEW_URL = "https://github.com/JoeMarsh/PathOfBuilding-PoE2.git"
+POB2_PREVIEW_BRANCH = "poeengine-1.0"
+POB2_PREVIEW_DISCLAIMER = (
+    "Unofficial PoB2 1.0 Preview (JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0): layers open unmerged community 1.0 PRs "
+    "and temporary Shadow Trap calc shims on top of official PathOfBuilding-PoE2 dev. Numbers in stock Desktop PoB2 "
+    "may differ until those PRs merge upstream."
+)
+
+
+def normalize_pob_channel(channel: str | None) -> str:
+    raw = (channel or "official").strip().lower()
+    if raw in ("official", "upstream", "dev", "stable"):
+        return "official"
+    if raw in ("preview", "poeengine-1.0", "custom"):
+        return "preview"
+    raise ValueError(f"Unknown PoB2 channel '{channel}'. Expected 'official' or 'preview'.")
+
+
+def detect_active_pob_channel(pob_root: Path = POB_ROOT) -> tuple[str, str]:
+    """Return `(channel, branch)` currently checked out in `pob_root`."""
+    if not (pob_root / ".git").exists():
+        return "official", ""
+    ok_b, branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=pob_root)
+    bname = branch.strip() if ok_b else ""
+    if bname == POB2_PREVIEW_BRANCH or bname.startswith(("poeengine-", "local-1.0")):
+        return "preview", bname
+    return "official", bname
 
 
 def _run_git(args: list[str], cwd: Path | None = None) -> tuple[bool, str]:
@@ -39,28 +68,39 @@ def bootstrap_pob2(
     update: bool = False,
     extract_cache: bool = True,
     cache_dir: Path = CACHE_DIR,
+    channel: str = "official",
 ) -> dict[str, Any]:
-    """Clone or update PathOfBuilding-PoE2 (Windows uses its bundled runtime/lua51.dll; Linux/macOS use system LuaJIT) and extract game data."""
+    """Clone or update PathOfBuilding-PoE2 (`official` upstream or opt-in `preview` 1.0 PR bundle) and extract game data."""
+    try:
+        eff_channel = normalize_pob_channel(channel)
+    except ValueError as exc:
+        return {"ok": False, "action": "invalid_channel", "error": str(exc)}
+
+    target_url = POB2_PREVIEW_URL if eff_channel == "preview" else POB2_OFFICIAL_URL
+    target_branch = POB2_PREVIEW_BRANCH if eff_channel == "preview" else POB2_OFFICIAL_BRANCH
+    cur_channel, _cur_branch = detect_active_pob_channel(pob_root)
+    switching_channel = (pob_root / "src").exists() and (cur_channel != eff_channel)
+
     pob_root.parent.mkdir(parents=True, exist_ok=True)
     action = "already_present"
     git_log = ""
 
     if not pob_root.exists() or not (pob_root / "src").exists():
         action = "cloned"
-        ok, git_log = _run_git(["clone", "--depth", "1", POB2_REPO_URL, str(pob_root)])
+        ok, git_log = _run_git(["clone", "--depth", "1", "--branch", target_branch, target_url, str(pob_root)])
         if not ok:
-            return {"ok": False, "action": action, "error": f"Failed to clone PathOfBuilding-PoE2:\n{git_log}"}
-    elif update:
-        action = "updated"
-        ok, git_log = _run_git(["pull", "--ff-only"], cwd=pob_root)
-        if not ok:
-            ok2, log2 = _run_git(["fetch", "--depth", "1", "origin"], cwd=pob_root)
-            if ok2:
-                ok3, log3 = _run_git(["reset", "--hard", "origin/HEAD"], cwd=pob_root)
-                ok = ok3
-                git_log = "\n".join(x for x in (git_log, log2, log3) if x)
-            if not ok:
-                return {"ok": False, "action": action, "error": f"Failed to update PathOfBuilding-PoE2:\n{git_log}"}
+            return {"ok": False, "action": action, "error": f"Failed to clone PathOfBuilding-PoE2 ({eff_channel}):\n{git_log}"}
+    elif update or switching_channel:
+        action = f"switched_to_{eff_channel}" if switching_channel else "updated"
+        ok_f, log_f = _run_git(["fetch", "--depth", "1", target_url, target_branch], cwd=pob_root)
+        if not ok_f:
+            return {"ok": False, "action": action, "error": f"Failed to fetch PathOfBuilding-PoE2 ({eff_channel}):\n{log_f}"}
+        ok_co, log_co = _run_git(["checkout", "-B", target_branch, "FETCH_HEAD"], cwd=pob_root)
+        git_log = "\n".join(x for x in (log_f, log_co) if x)
+        if not ok_co:
+            return {"ok": False, "action": action, "error": f"Failed to checkout {target_branch}:\n{git_log}"}
+
+    active_channel, active_branch = detect_active_pob_channel(pob_root)
 
     try:
         find_luajit_library(pob_root / "runtime")
@@ -77,6 +117,10 @@ def bootstrap_pob2(
         "ok": True,
         "action": action,
         "pob_root": str(pob_root),
+        "pob_channel": active_channel,
+        "pob_branch": active_branch,
+        "pob_repo": POB2_PREVIEW_URL if active_channel == "preview" else POB2_OFFICIAL_URL,
+        "disclaimer": POB2_PREVIEW_DISCLAIMER if active_channel == "preview" else None,
         "tree_version": extract_res.get("treeVersion", ""),
         "counts": extract_res.get("counts", {}),
         "git_log": git_log,
@@ -128,10 +172,14 @@ def get_engine_status(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
             "top_fitness": round(best_e.fitness, 1),
         }
 
+    active_channel, active_branch = detect_active_pob_channel(POB_ROOT)
     mcp_exe = Path(sys.executable).parent / ("poe2-engine-mcp.exe" if sys.platform == "win32" else "poe2-engine-mcp")
     return {
         "project_root": str(PROJECT_ROOT),
         "pob2_ready": pob_ok,
+        "pob_channel": active_channel,
+        "pob_branch": active_branch,
+        "disclaimer": POB2_PREVIEW_DISCLAIMER if active_channel == "preview" else None,
         "cache_ready": cache_ok,
         "tree_version": tree_version,
         "counts": counts,

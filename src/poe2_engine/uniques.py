@@ -48,6 +48,7 @@ CATEGORY_TO_SLOT: dict[str, str] = {
     "axe": "Weapon 1",
     "flail": "Weapon 1",
     "traptool": "Weapon 1",
+    "trap": "Weapon 1",
 }
 
 

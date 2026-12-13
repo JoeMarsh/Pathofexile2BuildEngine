@@ -48,6 +48,8 @@ DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
     "Warrior": ["Earthquake", "Rolling Slam", "Sunder", "Stampede", "Shield Wall"],
     "Monk": ["Whirling Assault", "Tempest Flurry", "Ice Strike", "Storm Wave", "Falling Thunder", "Flicker Strike"],
     "Shadow": [
+        "Poison Trap", "Fire Trap", "Cluster Trap", "Freezing Trap",
+        "Electrocution Trap", "Null Trap", "Concussive Trap",
         "Essence Drain", "Soul Extraction", "Ice Strike", "Tempest Flurry", "Flicker Strike",
         "Skeletal Brute", "Cast on Critical", "Hexblast",
         "Viper Strike", "Cobra Lash", "Ethereal Knives", "Blade Vortex",
@@ -85,16 +87,16 @@ def _is_meta_trigger(gem: GemInfo) -> bool:
     if low in META_TRIGGER_SKILLS:
         return True
     tags = set(gem.tags)
-    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
-    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired Trap/TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and not ({"TrapTool", "Trap"} & set(gem.weapon_types or ())):
         return False
     return "meta" in tags and "trigger" in tags and low.startswith("cast on ") and "dodge" not in low
 
 
 def _is_meta_totem(gem: GemInfo) -> bool:
     tags = set(gem.tags)
-    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
-    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired Trap/TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and not ({"TrapTool", "Trap"} & set(gem.weapon_types or ())):
         return False
     return ("meta" in tags and "totem" in tags) or gem.name.lower() in ("mortar cannon", "ancestral warrior totem", "spell totem")
 
@@ -114,8 +116,8 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
     if low in _ALLOWED_CONDITIONAL_OR_META_CARRIERS:
         return gem.tier > 0
     tags = set(gem.tags)
-    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired TrapTool weaponTypes on them
-    if "trap" in {t.lower() for t in tags} and "TrapTool" not in (gem.weapon_types or ()):
+    # Block PoE2 1.0 TrapTool skills unless PoB2 has wired Trap/TrapTool weaponTypes on them
+    if "trap" in {t.lower() for t in tags} and not ({"TrapTool", "Trap"} & set(gem.weapon_types or ())):
         return False
     # Exempt permanent Minions from 'warcry' tag exclusion (e.g. Skeletal Brute!)
     eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set())
@@ -1512,7 +1514,13 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "damage over time" in lbl or "vines" in lbl or "dot" in lbl:
                 return idx
-    if low in ("gas arrow", "gas grenade", "toxic growth", "poison trap"):
+    if low == "poison trap":
+        want = "explosion" if (has_detonator and offense_profile != "poison") else "gas cloud"
+        for idx, lbl in labels:
+            if want in lbl:
+                return idx
+        return 1
+    if low in ("gas arrow", "gas grenade", "toxic growth"):
         want = "poison cloud" if offense_profile == "poison" else "explosion"
         for idx, lbl in labels:
             if want in lbl or (offense_profile == "poison" and "gas cloud" in lbl):
@@ -1522,7 +1530,7 @@ def _default_stat_set_for_gem(
                 return idx
     if low == "cluster trap":
         for idx, lbl in labels:
-            if "projectile" in lbl:
+            if lbl == "trap":
                 return idx
     if low == "blade vortex":
         for idx, lbl in labels:
@@ -2579,7 +2587,7 @@ def _build_spec_dict(
     # - Oil Barrage: ONLY allow statSet=3 (Empowered) when a real Power Charge generator is socketed!
     if skills and skills[0].get("gems"):
         mlow_spec = main_gem.name.lower()
-        if mlow_spec == "stormblast bolts":
+        if mlow_spec in ("stormblast bolts", "poison trap"):
             has_det = (not one_button) and _has_socketed_detonator(skills[1:], game_data)
             sb_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_detonator=has_det)
             if sb_ss:
@@ -3050,8 +3058,28 @@ def optimize_support_gems(
                 for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft"):
                     _seed_support(sl_sup)
 
-        # Poison support seeding (Poisonburst Arrow, Gas Arrow, Toxic Growth, Shield Wall, Plaguefinger!)
-        if off_low == "poison" or mlow in ("poisonburst arrow", "gas arrow", "toxic growth"):
+        # Trap & Hazard support seeding (Calculated Traps, Delayed Reaction, Rearm II, Cooldown Recovery II)
+        if "trap" in main_tags or "hazard" in main_tags:
+            for tr_sup in (
+                "Calculated Traps",
+                "Delayed Reaction",
+                "Rearm II",
+                "Rearm I",
+                "Cooldown Recovery II",
+                "Cooldown Recovery I",
+                "Concentrated Area",
+                "Fire Penetration II",
+                "Cold Penetration II",
+                "Lightning Penetration II",
+                "Elemental Armament II",
+                "Searing Flame II",
+                "Ignite III",
+                "Heft",
+            ):
+                _seed_support(tr_sup)
+
+        # Poison support seeding (Poisonburst Arrow, Gas Arrow, Poison Trap, Toxic Growth, Shield Wall, Plaguefinger!)
+        if off_low == "poison" or mlow in ("poisonburst arrow", "gas arrow", "toxic growth", "poison trap"):
             for ps_sup in (
                 "Deadly Poison II",
                 "Poison III",

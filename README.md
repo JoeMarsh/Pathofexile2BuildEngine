@@ -1,6 +1,6 @@
 # Path of Exile 2 Build Engine
 
-**Browse 1,780+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+**Browse 3,900+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
 
 An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
@@ -26,6 +26,8 @@ Runs locally in your browser and auto-scales to your CPU threads:
 PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the system `libluajit-5.1` instead (override with `POE2_LUAJIT=/path/to/libluajit-5.1.so`). Windows-only Lua C modules are replaced by pure-Lua shims in `lua/compat/`.
 
 > **Instant Pre-Trained Builds:** Download the latest `trained-archives.zip` from [Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases) and extract it into `data/cache/` to browse builds immediately without waiting for a sweep.
+>
+> **Official PoB2 vs. Opt-In 1.0 Preview Channel (`--pob-channel`):** By default, `poe2-engine setup` and `poe2-engine update` track official [`PathOfBuildingCommunity/PathOfBuilding-PoE2@dev`](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) for 1:1 parity with vanilla Desktop PoB2. If you want early 1.0 community PRs (new 1.0 Uniques, Assassin `Necrotic Poison`, `Impale`, `Ambushing`) plus temporary Shadow `Trap` DPS/cooldown calc shims before they merge upstream, pass `--pob-channel preview` (`poe2-engine update --pob-channel preview`), which pulls [`JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0`](https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0). *Disclaimer: Preview-channel numbers (especially 1.0 Shadow Traps) may differ in stock Desktop PoB2 until those PRs merge upstream; switch back anytime with `poe2-engine update --pob-channel official`.*
 
 ---
 
