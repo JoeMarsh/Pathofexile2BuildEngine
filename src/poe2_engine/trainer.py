@@ -1551,7 +1551,8 @@ def _execute_episode_core(
 
     # Connected Tree Crossover: splice best branches from parent elite + strong same-class donor elite!
     if enable_crossover and blueprint is None and seed_nodes and donor_nodes and rng.random() < 0.40:
-        g = game_data.main_graph
+        parent_asc_n = list((parent_dict or {}).get("ascendancy_nodes") or ([5571] if asc.name == "Oracle" and "minion" in set(gem.tags) else []))
+        g = game_data.main_graph_for(asc.name, parent_asc_n)
         root = cls.start_node_id
         kws = _keywords_for_skill(
             gem, gear.weapon_type, gear.defense_profile,
@@ -3033,6 +3034,7 @@ def train_on_simulator(
     class_filter: str | None = None,
     ascendancy_filter: str | None = None,
     skill_filter: str | None = None,
+    tag_filter: str | None = None,
     all_skills: bool = False,
     reset_archive: bool = False,
     workers: int = 1,
@@ -3076,6 +3078,7 @@ def train_on_simulator(
         class_filter=class_filter,
         ascendancy_filter=ascendancy_filter,
         skill_filter=skill_filter,
+        tag_filter=tag_filter,
         all_skills=all_skills,
         one_button=one_button,
     )

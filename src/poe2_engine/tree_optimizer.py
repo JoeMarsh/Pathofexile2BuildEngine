@@ -999,20 +999,34 @@ def optimize_ascendancy_nodes_live(
             if asc_low == "oracle":
                 if "unnamed heartwood" in nlow:
                     bonus += 18.0 if is_totem else -24.0
-                elif "forced outcome" in nlow and not is_dot_only_asc and not is_minion:
-                    bonus += 10.0
+                elif "forced outcome" in nlow:
+                    bonus += -10.0 if is_minion else (10.0 if not is_dot_only_asc else -4.0)
                 elif "the unseen path" in nlow:
-                    bonus += 6.0
+                    bonus += 16.0 if is_minion else 8.0
                 elif "entwined realities" in nlow:
                     bonus += 5.5
                 elif "converging paths" in nlow or "moment of vulnerability" in txt:
                     bonus += 6.0
                 elif "fateful vision" in nlow:
                     bonus -= 6.0
-                elif "the lesser harm" in nlow and "forced outcome" not in branch_names_low:
-                    bonus -= 2.0
-                elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or not is_spell):
+                elif "the lesser harm" in nlow:
+                    bonus += 4.5 if is_minion else (0.0 if "forced outcome" in branch_names_low else -2.0)
+                elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or (not is_spell and not is_minion)):
                     bonus -= 8.0
+
+            if asc_low == "shaman":
+                if "sacred flow" in nlow:
+                    bonus += 18.0 if is_minion else 5.0
+                elif "wisdom of the maji" in nlow:
+                    bonus += 9.0 if is_minion else 6.0
+                elif "reactive growth" in nlow:
+                    bonus += 6.0
+                elif "avatar of evolution" in nlow:
+                    bonus += 5.5
+                elif ("furious wellspring" in nlow or "druidic champion" in nlow) and is_minion:
+                    bonus -= 12.0
+                elif "turning of the seasons" in nlow and is_minion:
+                    bonus += 3.0
 
             # Pathfinder: strongly value Overwhelming Toxicity (2x max Poison stacks!) & Contagious Contamination on
             # Poison builds, value Sustainable Practices on Evasion shells, and penalize dead Concoction options.
@@ -1317,20 +1331,33 @@ def optimize_ascendancy_nodes_live(
                 elif asc_low_cmp == "oracle":
                     if "unnamed heartwood" in nlow:
                         adj_v += 18.0 if is_totem else -24.0
-                    elif "forced outcome" in nlow and not is_dot_only_asc and not is_minion:
-                        adj_v += 10.0
+                    elif "forced outcome" in nlow:
+                        adj_v += -10.0 if is_minion else (10.0 if not is_dot_only_asc else -4.0)
                     elif "the unseen path" in nlow:
-                        adj_v += 6.0
+                        adj_v += 16.0 if is_minion else 8.0
                     elif "entwined realities" in nlow:
                         adj_v += 5.5
                     elif "converging paths" in nlow or "moment of vulnerability" in txt:
                         adj_v += 6.0
                     elif "fateful vision" in nlow:
                         adj_v -= 6.0
-                    elif "the lesser harm" in nlow and "forced outcome" not in set_names_low:
-                        adj_v -= 2.0
-                    elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or not is_spell):
+                    elif "the lesser harm" in nlow:
+                        adj_v += 4.5 if is_minion else (0.0 if "forced outcome" in set_names_low else -2.0)
+                    elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or (not is_spell and not is_minion)):
                         adj_v -= 8.0
+                elif asc_low_cmp == "shaman":
+                    if "sacred flow" in nlow:
+                        adj_v += 18.0 if is_minion else 5.0
+                    elif "wisdom of the maji" in nlow:
+                        adj_v += 9.0 if is_minion else 6.0
+                    elif "reactive growth" in nlow:
+                        adj_v += 6.0
+                    elif "avatar of evolution" in nlow:
+                        adj_v += 5.5
+                    elif ("furious wellspring" in nlow or "druidic champion" in nlow) and is_minion:
+                        adj_v -= 12.0
+                    elif "turning of the seasons" in nlow and is_minion:
+                        adj_v += 3.0
                 elif asc_low_cmp == "pathfinder":
                     is_poison_pf = (
                         offense_profile == "poison"

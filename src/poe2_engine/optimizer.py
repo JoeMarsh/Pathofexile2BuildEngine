@@ -4026,6 +4026,7 @@ def enumerate_archetypes(
     class_filter: str | None = None,
     ascendancy_filter: str | None = None,
     skill_filter: str | None = None,
+    tag_filter: str | None = None,
     all_skills: bool = False,
     one_button: bool = False,
     include_ascendancy_skills: bool = True,
@@ -4052,13 +4053,22 @@ def enumerate_archetypes(
             granting_ascs = {aname for (aname, sname) in granted_map if sname == target_g.name}
             if granting_ascs and not ascendancy_filter:
                 ascs = [a for a in ascs if a.name in granting_ascs]
-        elif all_skills:
+        elif all_skills or tag_filter:
             gems = [g for g in game_data.active_gems if is_viable_main_skill(g)]
         else:
             seed_names = DEFAULT_SKILL_SEEDS.get(cls.name, [])
             gems = [game_data.gems_by_name[n] for n in seed_names if n in game_data.gems_by_name]
             if not gems:
                 gems = [g for g in game_data.active_gems if is_viable_main_skill(g)][:8]
+
+        if tag_filter and not skill_filter:
+            tf = tag_filter.strip().lower()
+            gems = [
+                g
+                for g in gems
+                if tf in {t.lower() for t in g.tags}
+                and not (tf == "minion" and g.name.lower() == "cast on minion death")
+            ]
 
         if one_button and not skill_filter:
             gems = [g for g in gems if is_one_button_skill(g)[0]]
@@ -4072,6 +4082,8 @@ def enumerate_archetypes(
             if include_ascendancy_skills and not skill_filter:
                 for granted_gem, _nid in ascendancy_granted_skills_for(game_data, asc.name):
                     if granted_gem.name in seen_names or not is_viable_main_skill(granted_gem, granted=True):
+                        continue
+                    if tag_filter and tag_filter.strip().lower() not in {t.lower() for t in granted_gem.tags}:
                         continue
                     if one_button and not is_one_button_skill(granted_gem)[0]:
                         continue
