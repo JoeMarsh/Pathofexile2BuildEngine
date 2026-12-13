@@ -12,6 +12,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
+import networkx as nx
+
 from poe2_engine.config import (
     BUDGET_TIERS,
     CACHE_DIR,
@@ -1047,18 +1049,65 @@ def _build_leveling_roadmap(
             stage_lvl = cp.level
             stage_label = cp.label
             stage_gear_tier = cp.gear_tier
+            t_unlock_meta = gd.skill_unlock_info(target_gem, ascendancy_name=asc.name)
             if asc_graph is not None and asc_start is not None and cp.ascendancy_points > 0:
-                asc_nodes = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), cp.ascendancy_points)
+                # If the build's main skill is granted by an Ascendancy notable, route the first Ascendancy points
+                # directly to that notable so it unlocks as early as legally possible!
+                seed_asc: list[int] = []
+                if t_unlock_meta.req_asc_node is not None and t_unlock_meta.req_asc_node in set(entry.ascendancy_nodes):
+                    allowed_asc = {asc_start} | {n for n in entry.ascendancy_nodes if n in asc_graph}
+                    sub_asc = asc_graph.subgraph(allowed_asc)
+                    if asc_start in sub_asc and t_unlock_meta.req_asc_node in sub_asc:
+                        try:
+                            p_req = [x for x in nx.shortest_path(sub_asc, asc_start, t_unlock_meta.req_asc_node) if x != asc_start]
+                            p_cost = sum(1 for x in p_req if not gd.nodes.get(x, {}).get("isMultipleChoiceOption"))
+                            if p_cost <= cp.ascendancy_points:
+                                seed_asc = p_req
+                        except nx.NetworkXNoPath:
+                            seed_asc = []
+                bfs_asc = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), cp.ascendancy_points)
+                if seed_asc:
+                    merged_asc = list(seed_asc)
+                    used_pts = sum(1 for x in merged_asc if not gd.nodes.get(x, {}).get("isMultipleChoiceOption"))
+                    for n_cand in bfs_asc:
+                        if n_cand in merged_asc:
+                            continue
+                        is_free_opt = bool(gd.nodes.get(n_cand, {}).get("isMultipleChoiceOption"))
+                        if is_free_opt:
+                            linked_ids = {int(x) for x in (gd.nodes.get(n_cand, {}).get("linked") or ())}
+                            if linked_ids & set(merged_asc):
+                                merged_asc.append(n_cand)
+                            continue
+                        if used_pts + 1 <= cp.ascendancy_points:
+                            merged_asc.append(n_cand)
+                            used_pts += 1
+                    asc_nodes = merged_asc
+                else:
+                    asc_nodes = bfs_asc
             else:
                 asc_nodes = []
             stage_main_graph = gd.main_graph_for(entry.ascendancy_name, asc_nodes)
             main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, list(entry.main_nodes), cp.passive_points)
             ws1_nodes = []
             ws2_nodes = []
-            if target_gem.unlock_level <= cp.max_gem_req_level:
+            if gd.is_skill_unlocked(
+                target_gem,
+                cp.max_gem_req_level,
+                ascendancy_name=asc.name,
+                allocated_asc_nodes=asc_nodes,
+                max_asc_points=cp.ascendancy_points,
+            ):
                 active_gem = target_gem
             else:
-                cands = _candidate_leveling_skills(gd, cls, target_gem, cp, prev_skill_name=prev_skill_name)
+                cands = _candidate_leveling_skills(
+                    gd,
+                    cls,
+                    target_gem,
+                    cp,
+                    prev_skill_name=prev_skill_name,
+                    ascendancy_name=asc.name,
+                    allocated_asc_nodes=asc_nodes,
+                )
                 active_gem = cands[0] if cands else target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
 
@@ -1205,14 +1254,23 @@ def _build_leveling_roadmap(
                 if not pname or pname.lower() in seen_group_names:
                     continue
                 pg = gd.gems_by_name.get(pname)
-                req_lvl = pg.unlock_level if pg is not None else 1
-                if pg is not None and pg.tier == 0:
-                    # Weapon/unique-granted Tier-0 skills (e.g. Chiming Staff Lv 25 Sigil of Power, endgame unique triggers)
-                    min_t0_lvl = 28 if pname == "Sigil of Power" else 65
-                    if cp.level < min_t0_lvl:
+                if pg is not None:
+                    if not gd.is_skill_unlocked(
+                        pg,
+                        cp.level,
+                        ascendancy_name=asc.name,
+                        allocated_asc_nodes=asc_nodes,
+                        max_asc_points=cp.ascendancy_points,
+                    ):
                         continue
-                if req_lvl > cp.level:
-                    continue
+                    if pg.tier == 0:
+                        pg_info = gd.skill_unlock_info(pg, ascendancy_name=asc.name)
+                        # Unmatched tier-0 triggered/item proc skills without an ascendancy/base/bound source wait for endgame
+                        if pg_info.label == "Innate" and pname != "Sigil of Power" and pg_info.min_level <= 1:
+                            idx_t0 = gd._ensure_tier0_unlock_index()
+                            if pname.strip().lower() not in idx_t0["base"]:
+                                if cp.level < (28 if pname == "Sigil of Power" else 65):
+                                    continue
                 if pg is not None and not _weapon_matches_gem(stage_wtype, pg.weapon_types):
                     continue
                 is_spirit_grp = role == "spirit" or (pg is not None and pg.spirit_cost > 0)
@@ -1243,7 +1301,13 @@ def _build_leveling_roadmap(
                         continue
                     g_sub = gd.gems_by_name.get(sn_sub)
                     if g_sub is not None and not g_sub.is_support:
-                        if g_sub.unlock_level <= cp.level:
+                        if gd.is_skill_unlocked(
+                            g_sub,
+                            cp.level,
+                            ascendancy_name=asc.name,
+                            allocated_asc_nodes=asc_nodes,
+                            max_asc_points=cp.ascendancy_points,
+                        ):
                             payload_actives.append(sn_sub)
                     else:
                         pref_sups.append(sn_sub)
@@ -1333,6 +1397,7 @@ def _build_leveling_roadmap(
             if gd.nodes.get(nid, {}).get("isNotable")
         ]
 
+        active_unlock_meta = gd.skill_unlock_info(active_gem, ascendancy_name=asc.name)
         stages.append({
             "stage": idx + 1,
             "level": stage_lvl,
@@ -1340,6 +1405,7 @@ def _build_leveling_roadmap(
             "gearTier": stage_gear_tier,
             "skill": active_gem.name,
             "uncutTier": active_gem.tier,
+            "unlockLabel": active_unlock_meta.label,
             "pivotedFrom": pivoted_from,
             "supports": supports,
             "spiritGems": spirit_gems,

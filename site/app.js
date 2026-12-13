@@ -620,7 +620,7 @@ function buildStagePoe2Json(build, exp, stageIdx) {
     author: "PoE2 Build Engine",
     description: stripBraces(
       `Stage ${stg.stage}/${stages.length}: ${stg.label} (Lv ${stg.level})\n` +
-        `Active Skill: ${stg.skill} (${stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill"})\n` +
+        `Active Skill: ${stg.skill} (${stg.unlockLabel || (stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill")})\n` +
         `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
         `Spirit: ${(stg.spiritGems || []).join(", ") || "None"}\n` +
         `Passives: ${stg.passiveCount} (0 respecs)`
@@ -2340,7 +2340,7 @@ function renderInspectorBottom(b, exp) {
                   <td class="mono">Lv ${s.level}</td>
                   <td><strong>${esc(s.label)}</strong></td>
                   <td>
-                    <strong>${esc(s.skill)}</strong> <small class="mono text-gold" title="${s.uncutTier > 0 ? `Unlocked with a Level ${s.uncutTier} Uncut Skill Gem in PoE2` : "Innate / weapon-granted skill (no Uncut Gem required)"}">${s.uncutTier > 0 ? `(Uncut Lv ${s.uncutTier})` : "(Innate)"}</small>
+                    <strong>${esc(s.skill)}</strong> <small class="mono text-gold" title="${s.uncutTier > 0 ? `Unlocked with a Level ${s.uncutTier} Uncut Skill Gem in PoE2` : esc(s.unlockLabel && s.unlockLabel !== "Innate" ? `Unlocked via ${s.unlockLabel}` : "Innate / weapon-granted skill (no Uncut Gem required)")}">(${esc(s.unlockLabel || (s.uncutTier > 0 ? `Uncut Lv ${s.uncutTier}` : "Innate"))})</small>
                     ${s.skillGroups && s.skillGroups[0] && s.skillGroups[0].level ? `<small class="mono" style="color:var(--muted);margin-left:4px">Gem Lv ${s.skillGroups[0].level} · ${(s.supports || []).length + 1}L</small>` : ""}
                     ${s.pivotedFrom ? `<span class="pivot-pill">Pivot from ${esc(s.pivotedFrom)}</span>` : ""}
                     <div style="color:var(--text-soft);font-size:11.5px;margin-top:2px">${(s.supports || []).map(esc).join(" + ") || "—"}</div>

@@ -311,6 +311,24 @@ class CapturedMinionInfo:
     skill_count: int = 1
 
 
+@dataclass(frozen=True)
+class SkillUnlockInfo:
+    """Data-driven campaign unlock metadata for active & tier-0 bound/ascendancy/item-granted skills."""
+
+    min_level: int
+    label: str
+    req_asc_node: int | None = None
+    min_asc_points: int = 0
+    alt_item_level: int | None = None
+
+
+_GRANTS_SKILL_RE = re.compile(
+    r"Grants Skill:\s*(?:Level\s*\([^)]+\)\s*|Level\s*\d+\s*)?([^\r\n]+)",
+    re.IGNORECASE,
+)
+_RAW_LEVEL_REQ_RE = re.compile(r"LevelReq:\s*(\d+)", re.IGNORECASE)
+
+
 @dataclass
 class GameData:
     tree_version: str
@@ -334,6 +352,176 @@ class GameData:
     spectres: list[CapturedMinionInfo] = field(default_factory=list)
     captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
     oracle_unseen_graph: nx.Graph = field(default_factory=nx.Graph)
+    _tier0_unlock_cache: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    def _ensure_tier0_unlock_index(self) -> dict[str, Any]:
+        if self._tier0_unlock_cache:
+            return self._tier0_unlock_cache
+
+        base_grant_lvl: dict[str, int] = {}
+        base_req_by_name: dict[str, int] = {}
+        for blist in self.bases_by_type.values():
+            for b in blist:
+                bname = str(b.get("name") or "").strip().lower()
+                rl = max(1, int(b.get("reqLevel") or 1))
+                if bname:
+                    base_req_by_name[bname] = rl
+                if b.get("hidden"):
+                    continue
+                imp = str(b.get("implicit") or "")
+                for m in _GRANTS_SKILL_RE.finditer(imp):
+                    sk = m.group(1).strip().lower()
+                    if sk:
+                        base_grant_lvl[sk] = min(base_grant_lvl.get(sk, 999), rl)
+
+        uniq_grant_lvl: dict[str, int] = {}
+        for u in self.uniques:
+            raw = str(u.get("raw") or "")
+            bname = str(u.get("base") or "").strip().lower()
+            ulvl = int(u.get("reqLevel") or base_req_by_name.get(bname, 1) or 1)
+            m_rl = _RAW_LEVEL_REQ_RE.search(raw)
+            if m_rl:
+                ulvl = max(ulvl, int(m_rl.group(1)))
+            for m in _GRANTS_SKILL_RE.finditer(raw):
+                sk = m.group(1).strip().lower()
+                if sk:
+                    uniq_grant_lvl[sk] = min(uniq_grant_lvl.get(sk, 999), max(1, ulvl))
+
+        asc_start_by_name: dict[str, int] = {}
+        for cls in self.classes.values():
+            for asc in cls.ascendancies:
+                if asc.start_node_id is not None:
+                    asc_start_by_name[asc.name.lower()] = asc.start_node_id
+
+        # Map (asc_low, skill_low) -> (node_id, min_asc_points) and skill_low -> list[(asc_low, node_id, min_asc_points)]
+        asc_grants: dict[tuple[str, str], tuple[int, int]] = {}
+        asc_grants_by_skill: dict[str, list[tuple[str, int, int]]] = {}
+        for nid, meta in self.nodes.items():
+            aname = str(meta.get("ascendancyName") or "").strip()
+            if not aname:
+                continue
+            alow = aname.lower()
+            ag = self.ascendancy_graphs.get(aname)
+            start_id = asc_start_by_name.get(alow)
+            for st_line in (meta.get("stats") or ()):
+                for m in _GRANTS_SKILL_RE.finditer(str(st_line)):
+                    sk = m.group(1).strip().lower()
+                    if not sk:
+                        continue
+                    pts = 2
+                    if ag is not None and start_id is not None and start_id in ag and nid in ag:
+                        try:
+                            path = nx.shortest_path(ag, start_id, nid)
+                            pts = max(
+                                1,
+                                sum(1 for x in path[1:] if not self.nodes.get(x, {}).get("isMultipleChoiceOption")),
+                            )
+                        except nx.NetworkXNoPath:
+                            pts = 2
+                    prev = asc_grants.get((alow, sk))
+                    if prev is None or pts < prev[1]:
+                        asc_grants[(alow, sk)] = (nid, pts)
+                        asc_grants_by_skill.setdefault(sk, []).append((alow, nid, pts))
+
+        self._tier0_unlock_cache = {
+            "base": base_grant_lvl,
+            "unique": uniq_grant_lvl,
+            "asc": asc_grants,
+            "asc_by_skill": asc_grants_by_skill,
+        }
+        return self._tier0_unlock_cache
+
+    def skill_unlock_info(self, gem: GemInfo, ascendancy_name: str = "") -> SkillUnlockInfo:
+        """Resolve true campaign unlock level, required Ascendancy notable, and UI source badge for `gem`."""
+        if gem.tier >= 1:
+            return SkillUnlockInfo(min_level=gem.unlock_level, label=f"Uncut Lv {gem.tier}")
+
+        low = gem.name.strip().lower()
+        gid_low = gem.id.strip().lower()
+
+        # 1. Bound / Captured companion & spectre gems (tier=0 transformed gems created by Tier-7 Lv-22 skills)
+        if low == "summon spectre" or gid_low.endswith("skillgemsummonspectre"):
+            bind_gem = self.gems_by_name.get("Bind Spectre")
+            lvl = bind_gem.unlock_level if bind_gem is not None and bind_gem.tier >= 1 else UNCUT_TIER_MIN_LEVEL.get(7, 22)
+            return SkillUnlockInfo(min_level=lvl, label=f"Bind Spectre · Lv {lvl}")
+        if low == "tamed companion" or gid_low.endswith("skillgemsummonbeast"):
+            tame_gem = self.gems_by_name.get("Tame Beast")
+            lvl = tame_gem.unlock_level if tame_gem is not None and tame_gem.tier >= 1 else UNCUT_TIER_MIN_LEVEL.get(7, 22)
+            return SkillUnlockInfo(min_level=lvl, label=f"Tame Beast · Lv {lvl}")
+
+        # 1b. Innate Lv-1 Talisman form basic strikes (Bear Maul, Wolf Shred, Wyvern Rend on Lv 1 Changeling Talisman)
+        gtags_set = set(gem.tags)
+        if "shapeshift" in gtags_set and "strike" in gtags_set and "Talisman" in gem.weapon_types:
+            return SkillUnlockInfo(min_level=1, label="Innate")
+
+        idx = self._ensure_tier0_unlock_index()
+        alow = (ascendancy_name or "").strip().lower()
+        asc_match = idx["asc"].get((alow, low)) if alow else None
+        if asc_match is None and not alow:
+            cands = idx["asc_by_skill"].get(low) or []
+            if len(cands) == 1:
+                asc_match = (cands[0][1], cands[0][2])
+
+        # 2. Ascendancy-granted skill (e.g. Concoctions, Djinns, Infernal Hound, Manifest Weapon, Supporting Fire)
+        if asc_match is not None:
+            req_nid, min_pts = asc_match
+            if min_pts <= 2:
+                trial_lvl = 22
+            elif min_pts <= 4:
+                trial_lvl = 38
+            elif min_pts <= 6:
+                trial_lvl = 60
+            else:
+                trial_lvl = 75
+            alt_base_lvl = idx["base"].get(low)
+            return SkillUnlockInfo(
+                min_level=trial_lvl,
+                label="Ascendancy",
+                req_asc_node=req_nid,
+                min_asc_points=min_pts,
+                alt_item_level=alt_base_lvl,
+            )
+
+        # 3. Weapon-base implicit skill (e.g. Lv 1 Maul/Shred/Rend/Skeletal Warrior vs Lv 38 Offering Wand Exsanguinate)
+        if low in idx["base"]:
+            blvl = idx["base"][low]
+            if blvl <= 1:
+                return SkillUnlockInfo(min_level=1, label="Innate")
+            return SkillUnlockInfo(min_level=blvl, label=f"Weapon · Lv {blvl}")
+
+        # 4. Unique-only granted skill (e.g. Lv 72 Fury of the King -> Molten Crash)
+        if low in idx["unique"]:
+            ulvl = idx["unique"][low]
+            if ulvl <= 1:
+                return SkillUnlockInfo(min_level=1, label="Unique")
+            return SkillUnlockInfo(min_level=ulvl, label=f"Unique · Lv {ulvl}")
+
+        return SkillUnlockInfo(min_level=gem.unlock_level, label="Innate")
+
+    def is_skill_unlocked(
+        self,
+        gem: GemInfo,
+        max_level: int,
+        ascendancy_name: str = "",
+        allocated_asc_nodes: set[int] | list[int] | tuple[int, ...] | None = None,
+        max_asc_points: int | None = None,
+    ) -> bool:
+        """Return True iff `gem` can legally be obtained and equipped at `max_level` and current Ascendancy progress."""
+        info = self.skill_unlock_info(gem, ascendancy_name=ascendancy_name)
+        if info.req_asc_node is not None:
+            asc_ok = max_level >= info.min_level
+            if asc_ok:
+                if allocated_asc_nodes is not None:
+                    alloc_set = allocated_asc_nodes if isinstance(allocated_asc_nodes, set) else set(allocated_asc_nodes)
+                    asc_ok = info.req_asc_node in alloc_set
+                elif max_asc_points is not None:
+                    asc_ok = max_asc_points >= info.min_asc_points
+            if asc_ok:
+                return True
+            if info.alt_item_level is not None and max_level >= info.alt_item_level:
+                return True
+            return False
+        return max_level >= info.min_level
 
     def is_node_unlocked(
         self,

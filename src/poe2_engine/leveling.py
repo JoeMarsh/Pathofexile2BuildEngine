@@ -138,6 +138,8 @@ def _candidate_leveling_skills(
     target_gem: GemInfo,
     checkpoint: LevelingCheckpoint,
     prev_skill_name: str | None = None,
+    ascendancy_name: str = "",
+    allocated_asc_nodes: list[int] | set[int] | None = None,
 ) -> list[GemInfo]:
     """Return skills legally unlocked at this checkpoint (target if unlocked + best early weapon/tag & class skills).
 
@@ -148,12 +150,21 @@ def _candidate_leveling_skills(
     cands: list[GemInfo] = []
     seen: set[str] = set()
 
+    def _is_unlocked(g: GemInfo) -> bool:
+        return game_data.is_skill_unlocked(
+            g,
+            checkpoint.max_gem_req_level,
+            ascendancy_name=ascendancy_name,
+            allocated_asc_nodes=allocated_asc_nodes,
+            max_asc_points=checkpoint.ascendancy_points,
+        )
+
     def _add(g: GemInfo | None) -> None:
-        if g and g.name not in seen and g.unlock_level <= checkpoint.max_gem_req_level:
+        if g and g.name not in seen and _is_unlocked(g):
             cands.append(g)
             seen.add(g.name)
 
-    # 1. Target endgame skill ONLY if its Uncut Gem tier is legally unlocked at this checkpoint!
+    # 1. Target endgame skill ONLY if its Uncut Gem tier / bound / ascendancy / item source is legally unlocked!
     _add(target_gem)
 
     # 2. Keep previous checkpoint's leveling skill in contention so transitions are smooth and never forced early
@@ -167,7 +178,7 @@ def _candidate_leveling_skills(
         is_target_minion = "minion" in target_tags
         is_target_shapeshift = "shapeshift" in target_tags
         is_target_spell = "spell" in target_tags and "attack" not in target_tags and not is_target_minion
-        early_scored: list[tuple[int, int, GemInfo]] = []
+        early_scored: list[tuple[int, int, str, GemInfo]] = []
         for g in game_data.active_gems:
             if not is_viable_main_skill(g) or g.name in seen:
                 continue
@@ -175,12 +186,13 @@ def _candidate_leveling_skills(
             # Only allow spirit-reserving starters (e.g. Skeletal Sniper/Arsonist) for minion builds
             if g.spirit_cost > 0 and not (is_target_minion and "minion" in g_tags and g.spirit_cost <= 100):
                 continue
-            # Never pick innate/weapon-granted tier-0 or shapeshift skills as campaign starters for unrelated archetypes
-            if g.tier <= 0 and not is_target_shapeshift:
-                continue
+            # Never pick non-innate tier-0 or shapeshift skills as campaign starters for unrelated archetypes
+            if g.tier <= 0:
+                if not is_target_shapeshift or "shapeshift" not in g_tags:
+                    continue
             if "shapeshift" in g_tags and not is_target_shapeshift:
                 continue
-            if g.unlock_level > checkpoint.max_gem_req_level:
+            if not _is_unlocked(g):
                 continue
             g_weapons = set(g.weapon_types)
             compat = 0
@@ -192,12 +204,19 @@ def _candidate_leveling_skills(
                 compat += 3
             elif (not is_target_spell) and (not is_target_minion) and ("attack" in g_tags):
                 compat += 2
-            compat += len((target_tags & g_tags) & {"fire", "cold", "lightning", "chaos", "physical", "projectile", "area", "melee", "minion", "totem"})
+            compat += len(
+                (target_tags & g_tags)
+                & {
+                    "fire", "cold", "lightning", "chaos", "physical",
+                    "projectile", "area", "melee", "minion", "totem",
+                    "persistent", "undead", "companion",
+                }
+            )
             if compat >= 2:
                 # Prefer higher-compat, lower-tier reliable campaign workhorses
-                early_scored.append((compat, -g.tier, g))
-        early_scored.sort(key=lambda x: (x[0], x[1], x[2].name), reverse=True)
-        for _, _, g in early_scored[:3]:
+                early_scored.append((compat, -g.tier, g.name, g))
+        early_scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
+        for _, _, _, g in early_scored[:3]:
             _add(g)
 
     # 4. Also consider 2 fast class-native early skills (in case leveling with a class starter & pivoting is faster)
@@ -205,7 +224,7 @@ def _candidate_leveling_skills(
         added_cls = 0
         for name in DEFAULT_SKILL_SEEDS.get(cls.name, []):
             g = game_data.gems_by_name.get(name)
-            if g and g.name not in seen and g.unlock_level <= checkpoint.max_gem_req_level:
+            if g and g.name not in seen and _is_unlocked(g):
                 _add(g)
                 added_cls += 1
                 if added_cls >= 2:
@@ -402,7 +421,9 @@ def solve_leveling_progression(
             )
             seed_for_cp = prev_nodes if prev_nodes else (eg_prefix or None)
 
-            candidates = _candidate_leveling_skills(game_data, cls, target_gem, cp, prev_skill_name=prev_skill_name)
+            candidates = _candidate_leveling_skills(
+                game_data, cls, target_gem, cp, prev_skill_name=prev_skill_name, ascendancy_name=asc.name
+            )
             best_cp_res: CheckpointResult | None = None
             best_adj_score = -1e9
 

@@ -2184,6 +2184,105 @@ def test_issue5_cli_build_use_combos_and_issue6_mcp_audit_pob(tmp_path: Path) ->
         assert float(aud["reference_stats"]["effectiveDPS"]) > 0
 
 
+def test_tier0_skill_unlock_progression_spectre_companion_ascendancy_and_unique() -> None:
+    """Verify Summon Spectre, Tamed Companion, Ascendancy skills, and Unique-granted skills never appear at Stage 1 Lv 14."""
+    from poe2_engine.config import LEVELING_CHECKPOINTS
+    from poe2_engine.leveling import _candidate_leveling_skills
+    from poe2_engine.site_exporter import _build_leveling_roadmap
+    from poe2_engine.trainer import ArchiveEntry
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    cp_lv14 = LEVELING_CHECKPOINTS[0]  # Stage 1: Lv 14, 0 asc
+    cp_lv28 = LEVELING_CHECKPOINTS[1]  # Stage 2: Lv 28, 2 asc
+    cp_lv45 = LEVELING_CHECKPOINTS[2]  # Stage 3: Lv 45, 4 asc
+
+    # 1. Bound / Captured gems (Bind Spectre & Tame Beast = Lv 22 -> locked at Stage 1 Lv 14, unlocked at Stage 2 Lv 28)
+    spectre = gd.find_gem("Summon Spectre")
+    companion = gd.find_gem("Tamed Companion")
+    assert gd.skill_unlock_info(spectre).min_level == 22
+    assert "Bind Spectre" in gd.skill_unlock_info(spectre).label
+    assert gd.is_skill_unlocked(spectre, 14) is False
+    assert gd.is_skill_unlocked(spectre, 28) is True
+
+    assert gd.skill_unlock_info(companion).min_level == 22
+    assert "Tame Beast" in gd.skill_unlock_info(companion).label
+    assert gd.is_skill_unlocked(companion, 14) is False
+    assert gd.is_skill_unlocked(companion, 28) is True
+
+    # Stage 1 candidates for Druid Summon Spectre start with a persistent Act 1 Minion (Skeletal Sniper), NOT Summon Spectre!
+    druid = gd.find_class("Druid")
+    oracle = gd.find_ascendancy(druid, "Oracle")
+    s1_cands = _candidate_leveling_skills(gd, druid, spectre, cp_lv14, ascendancy_name="Oracle")
+    assert all(c.name != "Summon Spectre" for c in s1_cands)
+    assert s1_cands[0].name == "Skeletal Sniper"
+    s2_cands = _candidate_leveling_skills(gd, druid, spectre, cp_lv28, prev_skill_name=s1_cands[0].name, ascendancy_name="Oracle")
+    assert s2_cands[0].name == "Summon Spectre"
+
+    # Verify site_exporter 6-stage roadmap for Summon Spectre pivots cleanly from Skeletal Sniper (Stage 1) -> Summon Spectre (Stage 2)
+    dummy_entry = ArchiveEntry(
+        archetype_key="Oracle::Summon Spectre",
+        behavior_cell="b|m|t",
+        class_id=druid.id,
+        class_name="Druid",
+        ascendancy_id=oracle.id,
+        ascendancy_name="Oracle",
+        main_skill="Summon Spectre",
+        supports=["Feeding Frenzy II", "Minion Mastery"],
+        spirit_gems=[],
+        main_nodes=[],
+        ascendancy_nodes=[],
+        attribute_choices={},
+        budget_tier="endgame",
+        estimated_divines=50.0,
+        pob_score=75.0,
+        sim_combined=80.0,
+        sim_bosser=80.0,
+        sim_mapper=80.0,
+        sim_tank=80.0,
+        effective_dps=700_000.0,
+        total_ehp=120_000.0,
+        pinnacle_ttk=12.0,
+        pinnacle_kill_rate=1.0,
+        maps_per_hour=24.0,
+        map_survival_rate=1.0,
+        fitness=79.0,
+    )
+    roadmap = _build_leveling_roadmap(
+        gd, druid, oracle, spectre, dummy_entry, "endgame",
+        final_skills=[{"role": "main", "gems": [{"n": "Summon Spectre", "l": 20, "q": 20}]}],
+    )
+    assert roadmap[0]["skill"] == "Skeletal Sniper"
+    assert roadmap[0]["unlockLabel"] == "Uncut Lv 1"
+    assert roadmap[1]["skill"] == "Summon Spectre"
+    assert roadmap[1]["pivotedFrom"] == "Skeletal Sniper"
+    assert "Bind Spectre" in roadmap[1]["unlockLabel"]
+
+    # 2. Ascendancy-granted skills never unlock at Stage 1 (0 asc), and 3-pt Blood Mage Exsanguinate waits for Stage 3
+    kelari = gd.find_gem("Kelari, the Tainted Sands")
+    assert gd.is_skill_unlocked(kelari, cp_lv14.max_gem_req_level, ascendancy_name="Disciple of Varashta", max_asc_points=0) is False
+    assert gd.is_skill_unlocked(kelari, cp_lv28.max_gem_req_level, ascendancy_name="Disciple of Varashta", max_asc_points=2) is True
+    assert gd.skill_unlock_info(kelari, ascendancy_name="Disciple of Varashta").label == "Ascendancy"
+
+    if "Exsanguinate" in gd.gems_by_name:
+        exsang = gd.find_gem("Exsanguinate")
+        assert gd.is_skill_unlocked(exsang, cp_lv14.max_gem_req_level, ascendancy_name="Blood Mage", max_asc_points=0) is False
+        assert gd.is_skill_unlocked(exsang, cp_lv28.max_gem_req_level, ascendancy_name="Blood Mage", max_asc_points=2) is False
+        assert gd.is_skill_unlocked(exsang, cp_lv45.max_gem_req_level, ascendancy_name="Blood Mage", max_asc_points=4) is True
+
+    # 3. True Lv 1 weapon-innate Maul unlocks at Stage 1, while Unique-only Molten Crash (Lv 72 Fury of the King) waits for Lv 72+
+    maul = gd.find_gem("Maul")
+    assert gd.is_skill_unlocked(maul, 14) is True
+    assert gd.skill_unlock_info(maul).label == "Innate"
+
+    if "Molten Crash" in gd.gems_by_name:
+        mc = gd.find_gem("Molten Crash")
+        assert gd.is_skill_unlocked(mc, 14) is False
+        assert gd.is_skill_unlocked(mc, 65) is False
+        assert gd.is_skill_unlocked(mc, 80) is True
+        assert "Unique" in gd.skill_unlock_info(mc).label
+
+
+
 
 
 
