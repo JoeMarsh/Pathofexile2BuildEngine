@@ -1230,6 +1230,29 @@ def _pick_utility_skill_groups(
             mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
             if mk_gems:
                 groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": mk_gems})
+        # Endurance-charge-consuming Mace skills (e.g. Ancestral Warrior Totem: "Consume 3 Endurance Charges"):
+        # attach Boneshatter + Enduring Impact II as an active Endurance Charge generator when not 1-button.
+        desc_low_m = (main_gem.description or "").lower()
+        if (
+            not one_button
+            and "consume" in desc_low_m
+            and "endurance charge" in desc_low_m
+            and any("mace" in w.lower() for w in (main_gem.weapon_types or ()))
+            and "boneshatter" not in added_gem_names
+        ):
+            bs_gems = _attach_supports(
+                "Boneshatter",
+                ("Enduring Impact II", "Overpower", "Impact Shockwave"),
+                max_sups=3,
+            )
+            if bs_gems:
+                groups.append({
+                    "label": "Charge Generator (Boneshatter)",
+                    "enabled": True,
+                    "includeInFullDPS": False,
+                    "gems": bs_gems,
+                })
+                added_gem_names.add("boneshatter")
 
     return groups
 
@@ -1440,8 +1463,10 @@ def _pick_spirit_gems(
         if can_proc_cf:
             _try_add("Combat Frenzy")
     elif "totem" in tags and "conditional" in tags:
-        # Charge-gated meta totems (Spell Totem / Ancestral Warrior Totem) earn Power Charges via Lingering Illusion
-        _try_add("Lingering Illusion")
+        # Charge-gated meta totems: Spell Totem can spend Power Charges (Lingering Illusion);
+        # Endurance-only totems (Ancestral Warrior Totem) generate Endurance Charges via Magma Barrier / Boneshatter.
+        if "power" in desc_low:
+            _try_add("Lingering Illusion")
     elif mlow in ("lightning spear", "storm lance", "glacial lance", "spiral volley", "shred", "fragmentation rounds"):
         if can_proc_cf:
             _try_add("Combat Frenzy")

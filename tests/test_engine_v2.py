@@ -398,3 +398,105 @@ def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path)
     )
     assert summary.episodes_run == 2
     assert summary.cells_filled >= 1
+
+
+def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> None:
+    from poe2_engine.site_exporter import (
+        _build_leveling_roadmap,
+        _format_skill_groups,
+        _reconstruct_spec_and_gear,
+        build_tree_topology,
+    )
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+
+    # 1. Issue #8: build_tree_topology exports `vo` on all 9 1.0 isMultipleChoiceVariant notables
+    #    and `ao` on +5 to any Attribute passives, leaving ZERO empty-stat notables unresolved.
+    topo = build_tree_topology(CACHE_DIR)
+    empty_unresolved_notables = [
+        (nid_s, nd.get("n"))
+        for nid_s, nd in topo["nodes"].items()
+        if nd.get("t") in ("n", "k")
+        and not nd.get("s")
+        and not nd.get("sw")
+        and not nd.get("vo")
+    ]
+    assert not empty_unresolved_notables, f"Unresolved empty-stat notables: {empty_unresolved_notables}"
+    for variant_nid in ("16433", "18158", "36189", "3781", "42151", "42416", "57008", "57141", "60287"):
+        vnd = topo["nodes"].get(variant_nid)
+        assert vnd is not None and vnd.get("vo"), f"Variant notable {variant_nid} missing vo options"
+        assert all(opt.get("s") for opt in vnd["vo"]), f"Variant notable {variant_nid} has empty option stats"
+    attr_nodes_with_ao = [nd for nd in topo["nodes"].values() if nd.get("ao")]
+    assert len(attr_nodes_with_ao) >= 100
+
+    # 2. Issue #9: Ancestral Warrior Totem (Lv 52) levels Stages 1-3 with Shockwave Totem + Earthquake
+    #    (for Jagged Ground detonations) + playTip, preserves socketed Sunder inside Ancestral Warrior Totem
+    #    across Stages 4-6, attaches Boneshatter (Endurance Charge generator), and excludes Lingering Illusion.
+    cls_w = gd.find_class("Warrior")
+    asc_w = gd.find_ascendancy(cls_w, "Smith of Kitava")
+    awt_gem = gd.find_gem("Ancestral Warrior Totem")
+    awt_entry = ArchiveEntry.from_dict({
+        "archetype_key": "Smith of Kitava::Ancestral Warrior Totem",
+        "behavior_cell": "boss_fast|map_fast|tank_high",
+        "budget_tier": "endgame",
+        "class_id": cls_w.id,
+        "class_name": cls_w.name,
+        "ascendancy_id": asc_w.id,
+        "ascendancy_name": asc_w.name,
+        "main_skill": awt_gem.name,
+        "defense_profile": "life_armour",
+        "offense_profile": "hit_phys",
+        "supports": ["Concentrated Area", "Close Combat II", "Brutality II", "Heavy Swing", "Lifetap"],
+        "spirit_gems": ["Magma Barrier", "Time of Need"],
+        "main_nodes": [cls_w.start_node_id],
+        "ascendancy_nodes": [],
+        "attribute_choices": {},
+        "character_level": 94,
+        "effective_dps": 850_000.0,
+        "total_ehp": 65_000.0,
+        "pob_score": 82.0,
+        "sim_combined": 85.0,
+        "sim_bosser": 86.0,
+        "sim_mapper": 82.0,
+        "sim_tank": 88.0,
+        "fitness": 85.0,
+        "maps_per_hour": 23.0,
+        "map_survival_rate": 1.0,
+        "pinnacle_kill_rate": 1.0,
+        "pinnacle_ttk": 6.5,
+        "mana_uptime": 1.0,
+        "estimated_divines": 12.0,
+    })
+    _spec, gear_w, raw_skills_w, gear_slots_w = _reconstruct_spec_and_gear(gd, econ, awt_entry, "endgame", False)
+    sp_picks_w = _pick_spirit_gems(
+        gd, awt_gem, max_spirit=190, defense_profile=gear_w.defense_profile,
+        weapon_type=gear_w.weapon_type, offense_profile=gear_w.offense_profile, gear=gear_w,
+    )
+    assert all(g.name != "Lingering Illusion" for g in sp_picks_w)
+    fskills_w = _format_skill_groups(gd, raw_skills_w, awt_entry)
+    assert any(g["gems"][0]["n"] == "Boneshatter" for g in fskills_w[1:])
+    awt_stages = _build_leveling_roadmap(gd, cls_w, asc_w, awt_gem, awt_entry, "endgame", fskills_w, gear_slots_w)
+    for early_idx in (0, 1, 2):
+        stg_e = awt_stages[early_idx]
+        assert stg_e["skill"] == "Shockwave Totem"
+        grp_names_e = {g["name"] for g in stg_e["skillGroups"]}
+        assert "Earthquake" in grp_names_e, f"Stage {early_idx + 1} missing Earthquake for Jagged Ground"
+        assert "jagged ground" in stg_e["playTip"].lower()
+    for late_idx in (3, 4, 5):
+        stg_l = awt_stages[late_idx]
+        assert stg_l["skill"] == "Ancestral Warrior Totem"
+        assert "Sunder" in stg_l["supports"] and "Sunder" in stg_l["skillGroups"][0]["supports"]
+        assert any(g["name"] == "Boneshatter" for g in stg_l["skillGroups"][1:])
+        assert "endurance charge" in stg_l["playTip"].lower() and "sunder" in stg_l["playTip"].lower()
+
+    # 3. Issue #7: Zero-pivot detection (`sameSkillStartToEnd`) distinguishes fresh Lv 1 skills from Lv 52 pivot skills
+    awt_pivots = sum(1 for s in awt_stages if s.get("pivotedFrom"))
+    assert awt_pivots >= 1 and awt_stages[0]["skill"] != awt_entry.main_skill
+
+    eq_gem = gd.find_gem("Earthquake")
+    eq_entry = ArchiveEntry.from_dict({**awt_entry.to_dict(), "archetype_key": "Smith of Kitava::Earthquake", "main_skill": "Earthquake"})
+    _, _, raw_eq, slots_eq = _reconstruct_spec_and_gear(gd, econ, eq_entry, "league_start", False)
+    eq_stages = _build_leveling_roadmap(gd, cls_w, asc_w, eq_gem, eq_entry, "league_start", _format_skill_groups(gd, raw_eq, eq_entry), slots_eq)
+    assert sum(1 for s in eq_stages if s.get("pivotedFrom")) == 0
+    assert eq_stages[0]["skill"] == "Earthquake"

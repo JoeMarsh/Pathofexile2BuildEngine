@@ -1,4 +1,4 @@
-import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=5";
+import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=6";
 import {
   listSavedBuilds,
   putSavedBuild,
@@ -7,7 +7,7 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=3";
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
-import { importPob2CodeToSnapshot } from "./pob_importer.js?v=2";
+import { importPob2CodeToSnapshot } from "./pob_importer.js?v=3";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
 
 const PAGE_SIZE = 12;
@@ -26,6 +26,7 @@ const state = {
   playstyle: "balanced",
   oneButton: false,
   onlyEngineCombos: false,
+  onlySameSkill: false,
   onlyNew10: false,
   dedupe: "unique", // "unique" | "all"
   classFilter: "",
@@ -623,7 +624,8 @@ function buildStagePoe2Json(build, exp, stageIdx) {
         `Active Skill: ${stg.skill} (${stg.unlockLabel || (stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill")})\n` +
         `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
         `Spirit: ${(stg.spiritGems || []).join(", ") || "None"}\n` +
-        `Passives: ${stg.passiveCount} (0 respecs)`
+        `Passives: ${stg.passiveCount} (0 respecs)` +
+        (stg.playTip ? `\nHow to Play: ${stg.playTip}` : "")
     ),
     passives,
     skills,
@@ -767,6 +769,7 @@ function getViewRows(ignoreClassAndSearch = false) {
   let searchRankMap = null;
   if (!ignoreClassAndSearch) {
     if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
+    if (state.onlySameSkill) filtered = filtered.filter((r) => Boolean(r.sameSkillStartToEnd));
     if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
@@ -877,6 +880,9 @@ function renderTopBarAndControls() {
   const ecBtn = document.getElementById("btnEngineCombosToggle");
   if (ecBtn) ecBtn.setAttribute("aria-pressed", String(state.onlyEngineCombos));
 
+  const ssBtn = document.getElementById("btnSameSkillToggle");
+  if (ssBtn) ssBtn.setAttribute("aria-pressed", String(state.onlySameSkill));
+
   const n10Btn = document.getElementById("btnNew10Toggle");
   if (n10Btn) {
     const has10Manifest = Boolean(state.manifest && state.manifest.treeVersion !== "0_5");
@@ -945,9 +951,9 @@ function renderFiltersAndProvenance() {
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlyNew10 || state.dedupe !== "unique"
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlySameSkill || state.onlyNew10 || state.dedupe !== "unique"
   );
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlyNew10);
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlySameSkill || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
 
@@ -960,6 +966,16 @@ function renderFiltersAndProvenance() {
     const comboCnt = state.dedupe === "unique" ? dedupeBySkill(comboScope).length : comboScope.length;
     ecCountEl.textContent = String(comboCnt);
     ecCountEl.hidden = comboCnt <= 0;
+  }
+
+  const ssCountEl = document.getElementById("sameSkillCount");
+  if (ssCountEl) {
+    let ssScope = poolRows.filter((r) => Boolean(r.sameSkillStartToEnd));
+    if (state.classFilter) ssScope = ssScope.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) ssScope = ssScope.filter((r) => r.ascendancy === state.ascFilter);
+    const ssCnt = state.dedupe === "unique" ? dedupeBySkill(ssScope).length : ssScope.length;
+    ssCountEl.textContent = String(ssCnt);
+    ssCountEl.hidden = ssCnt <= 0;
   }
 
   const n10CountEl = document.getElementById("new10Count");
@@ -977,6 +993,7 @@ function renderFiltersAndProvenance() {
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "Engine Combos" });
+  if (state.onlySameSkill) drawerActiveItems.push({ key: "sameskill", label: "Same Skill Act 1→End" });
   if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "New in 1.0" });
   if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All builds" });
 
@@ -1454,6 +1471,9 @@ function describeBuildPlaystyle(b) {
 
   const bTag = (s) => `<b>${esc(s)}</b>`;
   const mainDisplay = b.skillMinionName ? `${b.mainSkill} (${b.skillMinionName})` : b.mainSkill;
+  const payloadGem = (grps[0] && grps[0].gems ? grps[0].gems.slice(1) : []).find(
+    (gm) => state.catalog && state.catalog.gems && state.catalog.gems[gm.n] && !state.catalog.gems[gm.n].isSup
+  );
   let clearLine = "";
   if (b.clearSkill && !b.oneButton) {
     clearLine = `Use ${bTag(b.clearSkill)} (auto-swaps to Weapon Set 2) for pack clearing; ${bTag(mainDisplay)} on tanky rares.`;
@@ -1463,7 +1483,16 @@ function describeBuildPlaystyle(b) {
       : "";
     clearLine = `Your ${bTag(mainDisplay)}${esc(spUnitNote)} army clears packs automatically while you walk and loot.`;
   } else if (tags.has("totem")) {
-    clearLine = `Place ${bTag(b.mainSkill)} ahead of packs — totems clear while you keep moving.`;
+    if (payloadGem && desc.includes("endurance charge") && desc.includes("consume")) {
+      const chargeSrc = comboGrp && comboGrp.gems && comboGrp.gems[0] ? bTag(comboGrp.gems[0].n) : "Heavy Stun / Magma Barrier";
+      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(b.mainSkill)}; build 3 Endurance Charges (${chargeSrc}) to raise totems whose spirit warriors slam packs with ${bTag(payloadGem.n)}.`;
+    } else if (payloadGem) {
+      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(b.mainSkill)} and place totems ahead of packs — totems automatically fire ${bTag(payloadGem.n)}.`;
+    } else if (desc.includes("jagged ground") && desc.includes("cannot create jagged ground")) {
+      clearLine = `Drop ${bTag(b.mainSkill)} onto Jagged Ground (created by ${comboGrp && comboGrp.gems && comboGrp.gems[0] ? bTag(comboGrp.gems[0].n) : bTag("Earthquake")}) so every totem slam triggers Jagged Ground eruptions.`;
+    } else {
+      clearLine = `Place ${bTag(b.mainSkill)} ahead of packs — totems clear while you keep moving.`;
+    }
   } else if (isMetaTrig && triggerGrp && triggerGrp.gems[0]) {
     clearLine = `Spam ${bTag(triggerGrp.gems[0].n)} to build energy and auto-trigger ${bTag(b.mainSkill)}.`;
   } else if (mlow === "twister" && cp && !b.oneButton) {
@@ -1603,7 +1632,7 @@ function renderBuildsList(rows) {
             </div>
             <div class="bc-banner-title">
               <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</a></h3>
-              <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}</div>
+              <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}${b.sameSkillStartToEnd ? ` <span class="bc-same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}${b.budgetTier !== "endgame" && b.endgameDps ? ` · Scales to ${fmtCompact(b.endgameDps)} DPS in Endgame` : ""}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}</div>
             </div>
           </div>
           <div class="bc-body">
@@ -1648,6 +1677,8 @@ function renderBuildsList(rows) {
               <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
               <strong>${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</strong>
               ${(b.isNew10Skill || isNew10Gem(b.mainSkill)) ? `<span class="badge-new10">1.0 SKILL</span>` : ""}
+              ${b.sameSkillStartToEnd ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}
+              ${b.budgetTier !== "endgame" && b.endgameDps ? `<span class="micro-tag" style="color:var(--gold-bright)" title="Verified Endgame version reaches ${fmtCompact(b.endgameDps)} DPS">→ ${fmtCompact(b.endgameDps)} EG</span>` : ""}
               ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
             </div>
@@ -1859,6 +1890,16 @@ async function openInspector(buildId, opts = {}) {
       ? `<span class="saved-pill imported">PoB2 Import</span>`
       : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
     b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, false) : "",
+    b.sameSkillStartToEnd
+      ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Same Skill Lv 1→End" : "Same Skill Act 1→End"}</span>`
+      : (b.startSkill && b.startSkill !== b.mainSkill
+          ? `<span class="micro-tag pivot-tag" title="Levels with ${esc(b.startSkill)} before pivoting to ${esc(b.mainSkill)} at Lv ${b.unlockLevel || 52}">Levels w/ ${esc(b.startSkill)} → Lv ${b.unlockLevel || 52}</span>`
+          : ""),
+    b.budgetTier !== "endgame" && b.endgameDps
+      ? (b.endgameBuildId && state.index && state.index.builds && state.index.builds[b.endgameBuildId]
+          ? `<button type="button" class="micro-tag scale-tag" data-compare-endgame="${esc(b.id)}|${esc(b.endgameBuildId)}" title="Click to compare this ${esc(b.budgetTier.replace("_", " "))} build side-by-side against its Endgame version (${fmtCompact(b.endgameDps)} DPS${b.endgameEhp ? ` · ${fmtCompact(b.endgameEhp)} EHP` : ""})">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS ⇄</button>`
+          : `<span class="micro-tag scale-tag" style="cursor:default">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS</span>`)
+      : "",
     boundCostBadge,
     !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
     isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
@@ -1984,7 +2025,7 @@ async function openInspector(buildId, opts = {}) {
   const hlCards = [];
   for (const nid of b.keystoneNodes || []) {
     const nd = state.topo.nodes[String(nid)];
-    const res = resolveNodeForBuild(nd, b);
+    const res = resolveNodeForBuild(nd, b, nid);
     if (res) {
       hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
         <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Keystone</span></div>
@@ -1994,7 +2035,7 @@ async function openInspector(buildId, opts = {}) {
   }
   for (const nid of b.ascNotableNodes || []) {
     const nd = state.topo.nodes[String(nid)];
-    const res = resolveNodeForBuild(nd, b);
+    const res = resolveNodeForBuild(nd, b, nid);
     if (res) {
       hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
         <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Ascendancy Notable</span></div>
@@ -2004,7 +2045,7 @@ async function openInspector(buildId, opts = {}) {
   }
   if (b.anoint) {
     const and = b.anointNodeId ? state.topo.nodes[String(b.anointNodeId)] : null;
-    const res = and ? resolveNodeForBuild(and, b) : null;
+    const res = and ? resolveNodeForBuild(and, b, b.anointNodeId) : null;
     hlCards.push(`<div class="hl-card ${b.anointNodeId ? "clickable" : ""}" ${b.anointNodeId ? `data-focus-node="${b.anointNodeId}"` : ""}>
       <div class="hl-head"><span class="hl-name" style="color:var(--violet)">${esc(b.anoint)}</span><span class="hl-type">Amulet Anoint</span></div>
       ${res ? `<ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
@@ -2272,7 +2313,10 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
             ? `<div class="stage-sk-sups">${sups
                 .map((sn) => {
                   const supIsNew = Boolean(prev && !pSups.has(sn) && !isNewGrp);
-                  return `<span class="stage-sup-pill ${supIsNew ? "is-new" : ""}">${supIsNew ? "+ " : ""}${esc(sn)}</span>`;
+                  const isPayloadAct = Boolean(state.catalog && state.catalog.gems && state.catalog.gems[sn] && !state.catalog.gems[sn].isSup);
+                  const pillCls = `${supIsNew ? "is-new " : ""}${isPayloadAct ? "is-payload" : ""}`.trim();
+                  const prefix = isPayloadAct ? "Socketed Skill: " : supIsNew ? "+ " : "";
+                  return `<span class="stage-sup-pill ${pillCls}" data-gem-tip="${esc(sn)}">${prefix}${esc(sn)}</span>`;
                 })
                 .join("")}</div>`
             : `<div style="font-size:11px;color:var(--muted)">Unlinked / standalone</div>`;
@@ -2294,6 +2338,7 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
         ${upgChips.length ? `<div class="stage-upgrade-list">${upgChips.join("")}</div>` : ""}
         ${prev ? `<small>Green highlights changes since Stage ${prev.stage}</small>` : ""}
       </div>
+      ${stg.playTip ? `<div class="stage-play-tip"><strong>How to Trigger &amp; Play:</strong> ${esc(stg.playTip)}</div>` : ""}
       ${skillCardsHtml}
     </div>
   `;
@@ -3114,6 +3159,11 @@ function bindEvents() {
     renderAll();
   });
 
+  document.getElementById("btnSameSkillToggle")?.addEventListener("click", () => {
+    state.onlySameSkill = !state.onlySameSkill;
+    renderAll();
+  });
+
   document.getElementById("btnNew10Toggle")?.addEventListener("click", () => {
     state.onlyNew10 = !state.onlyNew10;
     renderAll();
@@ -3172,6 +3222,7 @@ function bindEvents() {
     state.search = "";
     state.oneButton = false;
     state.onlyEngineCombos = false;
+    state.onlySameSkill = false;
     state.onlyNew10 = false;
     state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
@@ -3319,10 +3370,24 @@ function bindEvents() {
         state.oneButton = false;
       } else if (k === "combos") {
         state.onlyEngineCombos = false;
+      } else if (k === "sameskill") {
+        state.onlySameSkill = false;
       } else if (k === "dedupe") {
         state.dedupe = "unique";
       }
       renderAll();
+      return;
+    }
+    const cmpEgBtn = e.target.closest("[data-compare-endgame]");
+    if (cmpEgBtn) {
+      e.stopPropagation();
+      const [curId, egId] = String(cmpEgBtn.dataset.compareEndgame || "").split("|");
+      if (curId && egId) {
+        state.pinnedIds = [curId, egId];
+        updatePinnedUi();
+        closeModal("inspectorModal");
+        openComparator();
+      }
       return;
     }
     const saveBtn = e.target.closest("[data-save-build]");

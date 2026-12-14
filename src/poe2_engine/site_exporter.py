@@ -479,6 +479,29 @@ def build_tree_topology(
             entry["s"] = stats
         if rnode.get("classesStart"):
             entry["cs"] = list(rnode["classesStart"])
+        ao_raw = cnode.get("options")
+        if cnode.get("isAttribute") and isinstance(ao_raw, list) and ao_raw:
+            entry["ao"] = [
+                {
+                    "i": int(opt.get("index", idx + 1)),
+                    "n": str(opt.get("name") or ""),
+                    "s": [str(st) for st in (opt.get("sd") or []) if st],
+                }
+                for idx, opt in enumerate(ao_raw)
+                if isinstance(opt, dict)
+            ]
+        vo_raw = cnode.get("variantOptions")
+        if isinstance(vo_raw, list) and vo_raw:
+            entry["vo"] = [
+                {
+                    "i": int(v.get("index", idx + 1)),
+                    "e": int(v.get("effectId") or v.get("index") or (idx + 1)),
+                    "n": str(v.get("name") or ""),
+                    "s": [str(st) for st in (v.get("stats") or []) if st],
+                }
+                for idx, v in enumerate(vo_raw)
+                if isinstance(v, dict)
+            ]
         sw = cnode.get("switchOptions")
         if sw:
             entry["sw"] = {
@@ -797,7 +820,7 @@ def _format_skill_groups(
             gems.append(gem_rec)
         if idx == 0:
             role = "main"
-        elif lbl.startswith(("Co-DPS", "Combo")):
+        elif lbl.startswith(("Co-DPS", "Combo", "Charge Generator")):
             role = "combo"
         elif grp.get("includeInFullDPS"):
             role = "co_dps"
@@ -907,13 +930,17 @@ def _resolve_early_stage_companions(
 ) -> list[GemInfo]:
     """Return 1-2 weapon-compatible Act 1/2 companion/payoff skills so early stages reflect a real skill bar."""
     tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
+    desc_low = (active_gem.description or "").lower()
     wt = (weapon_type or "").strip()
     is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
     is_minion_stage = "minion" in tags
-    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 14)) else 1
+    needs_jagged_ground = "jagged ground" in desc_low and "cannot create jagged ground" in desc_low
+    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 14) or (needs_jagged_ground and max_level <= 28)) else 1
 
     cand_names: list[str] = []
-    if is_trap:
+    if needs_jagged_ground:
+        cand_names = ["Earthquake", "Boneshatter", "Rolling Slam"]
+    elif is_trap:
         cand_names = ["Concussive Trap", "Fire Trap"]
     elif wt == "Quarterstaff" or (wt == "Staff" and "attack" in tags):
         cand_names = ["Tempest Bell", "Killing Palm"]
@@ -927,7 +954,7 @@ def _resolve_early_stage_companions(
     elif wt == "Crossbow":
         cand_names = ["Explosive Grenade", "Fragmentation Rounds"]
     elif "Mace" in wt:
-        cand_names = ["Boneshatter", "Shockwave Totem"]
+        cand_names = ["Earthquake", "Boneshatter", "Shockwave Totem", "Rolling Slam"]
     elif "Sword" in wt:
         for sg in sorted(gd.active_gems, key=lambda x: (x.tier, x.name)):
             if 1 <= sg.tier <= 5 and sg.unlock_level <= max_level and sg.spirit_cost == 0 and wt in sg.weapon_types:
@@ -971,6 +998,97 @@ def _resolve_early_stage_companions(
         picked.append(g)
         seen_low.add(g.name.lower())
     return picked
+
+
+def _build_stage_play_tip(
+    gd: GameData,
+    active_gem: GemInfo,
+    skill_groups: list[dict[str, Any]],
+    pivoted_from: str | None,
+    stage_lvl: int,
+) -> str:
+    """Generate a concise, mechanically accurate per-stage gameplay & trigger explanation."""
+    desc_low = (active_gem.description or "").lower()
+    tags = {t.lower() for t in active_gem.tags}
+    main_grp = skill_groups[0] if skill_groups else {"name": active_gem.name, "supports": []}
+    main_sups = [str(s) for s in (main_grp.get("supports") or [])]
+    payload_actives = [
+        sn
+        for sn in main_sups
+        if gd.gems_by_name.get(sn) is not None and not gd.gems_by_name[sn].is_support
+    ]
+    sec_groups = skill_groups[1:]
+    sec_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") != "spirit" and g.get("name")]
+    sec_low_set = {n.lower() for n in sec_names}
+    spirit_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") == "spirit" and g.get("name")]
+    spirit_low_set = {n.lower() for n in spirit_names}
+    pivot_prefix = f"Pivot from {pivoted_from} to {active_gem.name}: " if pivoted_from else ""
+
+    if "jagged ground" in desc_low and "cannot create jagged ground" in desc_low:
+        has_eq = "earthquake" in sec_low_set
+        if stage_lvl <= 14 and active_gem.unlock_level > 1:
+            eq_lead = "Lv 1–5: clear with Earthquake + Mace Strike. " if has_eq else "Lv 1–5: clear with your innate weapon strike. "
+            return (
+                f"{eq_lead}At Lv {active_gem.unlock_level}+, drop {active_gem.name} onto "
+                f"{'Earthquake\'s ' if has_eq else ''}Jagged Ground — every totem slam violently detonates "
+                f"Jagged Ground for heavy AoE damage ({active_gem.name} cannot create Jagged Ground by itself)."
+            )
+        return (
+            f"{pivot_prefix}Drop {active_gem.name} and slam {'Earthquake' if has_eq else 'Jagged Ground'} under enemies — "
+            f"{active_gem.name}'s slams repeatedly detonate Jagged Ground eruptions while {'Earthquake\'s aftershock' if has_eq else 'your attacks'} finish packs."
+        )
+
+    if payload_actives:
+        p_skill = payload_actives[0]
+        if "consume" in desc_low and "endurance charge" in desc_low:
+            charge_ways: list[str] = []
+            if "boneshatter" in sec_low_set:
+                charge_ways.append("Heavy Stun primed enemies with Boneshatter + Enduring Impact")
+            if "magma barrier" in spirit_low_set:
+                charge_ways.append("block with Magma Barrier")
+            charge_txt = " or ".join(charge_ways) if charge_ways else "generate Endurance Charges via Heavy Stun / Armour Break"
+            return (
+                f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s link group. "
+                f"Build 3 Endurance Charges ({charge_txt}) to raise totems whose spirit warriors slam with {p_skill}."
+            )
+        if "consume" in desc_low and ("power" in desc_low or "endurance" in desc_low):
+            charge_txt = "dodge-roll with Lingering Illusion or use your charge generator" if "lingering illusion" in spirit_low_set else "build 3 Power/Endurance Charges"
+            return (
+                f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s links, then {charge_txt} to summon totems that auto-cast {p_skill}."
+            )
+        return f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s link group so your totems automatically fire {p_skill}."
+
+    if "minion" in tags and "unearth" in sec_low_set and stage_lvl <= 28:
+        extra = " + Flame Wall" if "flame wall" in sec_low_set else (" + Contagion" if "contagion" in sec_low_set else "")
+        return (
+            f"{pivot_prefix}Cast Unearth{extra} into packs to deal immediate AoE damage and raise temporary Bone Construct minions alongside {active_gem.name}."
+        )
+
+    combo_names = [
+        str(g.get("name") or "")
+        for g in sec_groups
+        if g.get("role") in ("combo", "co_dps") and g.get("name")
+    ]
+    if combo_names:
+        c0 = combo_names[0]
+        if c0 == "Tempest Bell":
+            return f"{pivot_prefix}Build combo strikes with {active_gem.name}, drop Tempest Bell on rares/bosses, and strike the bell to trigger shockwaves."
+        if c0 == "Lightning Rod":
+            return f"{pivot_prefix}Clear packs with {active_gem.name}; on rares/bosses drop Lightning Rods first so {active_gem.name} chains burst pulses through them."
+        if c0 == "Contagion" and active_gem.name == "Essence Drain":
+            return f"{pivot_prefix}Apply Contagion → hit the same target with Essence Drain so both Chaos DoTs spread across the entire pack on kill."
+        if c0 == "Fire Trap" and "poison" in active_gem.name.lower():
+            return f"{pivot_prefix}Throw {active_gem.name} to coat packs in Poison Gas; toss Fire Trap on bosses/rares to ignite and detonate the gas clouds."
+        return f"{pivot_prefix}Clear packs with {active_gem.name}, weaving {c0} on tanky rares and bosses for extra burst."
+
+    util_buttons = [
+        str(g.get("name") or "")
+        for g in sec_groups
+        if g.get("role") in ("curse", "mark", "empower", "utility") and g.get("name")
+    ]
+    if util_buttons:
+        return f"{pivot_prefix}Use {active_gem.name} for smooth 1-button pack clear; apply {' + '.join(util_buttons[:2])} on bosses and tanky rares."
+    return f"{pivot_prefix}Smooth 1-button progression — sustain {active_gem.name} through packs and bosses while keeping Spirit buffs toggled on."
 
 
 def _resolve_early_stage_spirit_fallback(
@@ -1046,6 +1164,13 @@ def _build_leveling_roadmap(
     stages: list[dict[str, Any]] = []
     prev_skill_name: str | None = None
     prev_nodes_set: set[int] = set()
+    target_payload_actives: list[GemInfo] = []
+    if final_skills and final_skills[0].get("gems"):
+        for g_sub_d in final_skills[0]["gems"][1:]:
+            g_sub_nm = str(g_sub_d.get("n") or "")
+            g_sub_obj = gd.gems_by_name.get(g_sub_nm)
+            if g_sub_obj is not None and not g_sub_obj.is_support:
+                target_payload_actives.append(g_sub_obj)
 
     for idx, cp in enumerate(LEVELING_CHECKPOINTS):
         is_final = idx == len(LEVELING_CHECKPOINTS) - 1
@@ -1059,7 +1184,11 @@ def _build_leveling_roadmap(
             ws2_nodes = list(entry.weapon_set2_nodes)
             active_gem = target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
-            supports = list(entry.supports)
+            supports = (
+                [g["n"] for g in final_skills[0]["gems"][1:]]
+                if (final_skills and final_skills[0].get("gems") and target_payload_actives)
+                else list(entry.supports)
+            )
             spirit_gems = list(entry.spirit_gems)
             skill_groups = [
                 {
@@ -1237,6 +1366,25 @@ def _build_leveling_roadmap(
             )}
 
             if active_gem.name == target_gem.name:
+                # Preserve required socketed active payload gem(s) on meta-totems (Ancestral Warrior Totem + Sunder,
+                # Mortar Cannon + Explosive Grenade, Spell Totem + socketed spell) across intermediate stages too!
+                for pay_gem in target_payload_actives:
+                    if len(chosen_sups) >= cp.support_slots:
+                        break
+                    if gd.is_skill_unlocked(
+                        pay_gem,
+                        cp.level,
+                        ascendancy_name=asc.name,
+                        allocated_asc_nodes=asc_nodes,
+                        max_asc_points=cp.ascendancy_points,
+                    ):
+                        chosen_sups.append(pay_gem.name)
+                    elif "mace" in (active_gem.description or "").lower():
+                        for fb_pay_nm in ("Earthquake", "Rolling Slam"):
+                            fb_pay = gd.gems_by_name.get(fb_pay_nm)
+                            if fb_pay is not None and fb_pay.unlock_level <= cp.level:
+                                chosen_sups.append(fb_pay.name)
+                                break
                 for sname in entry.supports:
                     if len(chosen_sups) >= cp.support_slots:
                         break
@@ -1535,11 +1683,46 @@ def _build_leveling_roadmap(
                     })
                     seen_group_names.add(innate_gem.name.lower())
 
-            # For Minion builds in Act 1 (Stage 1, Lv 1-14), seed Lv-1 clear openers (Unearth + Flame Wall / Contagion)
-            # BEFORE Lv 14 boss buffs (Pain Offering) so Lv 1-13 campaign clear is always present!
+            # For Minion builds in Act 1 (Stage 1, Lv 1-14) or Jagged Ground totems (Shockwave Totem Stages 1-3),
+            # seed mandatory setup/clear companion skills BEFORE utility/curses so warcries/offerings never crowd them out!
+            active_desc_low = (active_gem.description or "").lower()
+            needs_jagged_ground_partner = (
+                "jagged ground" in active_desc_low and "cannot create jagged ground" in active_desc_low
+            )
+            needs_endurance_generator = (
+                not bool(entry.one_button)
+                and "consume" in active_desc_low
+                and "endurance charge" in active_desc_low
+                and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
+            )
             is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
             is_minion_act1 = "minion" in active_tags_low and cp.level <= 14
-            if is_minion_act1:
+            if needs_jagged_ground_partner:
+                eq_gem = gd.gems_by_name.get("Earthquake")
+                if (
+                    eq_gem is not None
+                    and eq_gem.name.lower() not in seen_group_names
+                    and eq_gem.unlock_level <= cp.level
+                    and _weapon_matches_gem(stage_wtype, eq_gem.weapon_types)
+                ):
+                    eq_sups = _pick_sec_supports(
+                        eq_gem,
+                        active_sec_sup_cap,
+                        preferred=["Magnified Area II", "Fist of War II"],
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": eq_gem.name,
+                        "supports": eq_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(eq_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(eq_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
+            elif is_minion_act1:
                 for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
                     if non_spirit_sec_cnt >= 2 or comp_gem.name.lower() in seen_group_names:
                         continue
@@ -1683,8 +1866,16 @@ def _build_leveling_roadmap(
                 })
                 seen_group_names.add(pname.lower())
 
-            # Fill early Act 1/2 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
-            min_early_companions = 2 if ((is_trap_stage or is_minion_act1) and cp.level <= 28) else (1 if cp.level <= 28 else 0)
+            # Fill early Act 1-3 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
+            min_early_companions = (
+                2
+                if ((is_trap_stage or is_minion_act1 or needs_jagged_ground_partner) and cp.level <= 28)
+                else (
+                    1
+                    if (cp.level <= 28 or (cp.level <= 45 and (needs_jagged_ground_partner or active_gem.name != target_gem.name)))
+                    else 0
+                )
+            )
             if early_clear_sec_cnt < min_early_companions and non_spirit_sec_cnt < max_non_spirit_sec:
                 for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
                     if early_clear_sec_cnt >= min_early_companions or non_spirit_sec_cnt >= max_non_spirit_sec:
@@ -1703,6 +1894,28 @@ def _build_leveling_roadmap(
                     seen_group_names.add(comp_gem.name.lower())
                     non_spirit_sec_cnt += 1
                     early_clear_sec_cnt += 1
+
+            # Ensure Endurance-charge-consuming Mace skills (e.g. Ancestral Warrior Totem at Lv 65/80) have an active
+            # Endurance Charge generator (Boneshatter + Enduring Impact) even on archives trained prior to charge-gen wiring
+            if needs_endurance_generator and "boneshatter" not in seen_group_names:
+                bs_gem = gd.gems_by_name.get("Boneshatter")
+                if bs_gem is not None and _weapon_matches_gem(stage_wtype, bs_gem.weapon_types):
+                    bs_sups = _pick_sec_supports(
+                        bs_gem,
+                        active_sec_sup_cap,
+                        preferred=["Enduring Impact II", "Overpower", "Impact Shockwave"],
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": bs_gem.name,
+                        "supports": bs_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(bs_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(bs_gem.name.lower())
+                    non_spirit_sec_cnt += 1
 
             # Fill Freythorn Act 1/2 30-Spirit buff when endgame Spirit buffs haven't unlocked yet
             if not spirit_gems and stage_max_spirit - used_spirit >= 30:
@@ -1765,7 +1978,24 @@ def _build_leveling_roadmap(
             if gd.nodes.get(nid, {}).get("isNotable")
         ]
 
+        if is_final and not bool(entry.one_button):
+            fin_desc_low = (active_gem.description or "").lower()
+            if (
+                "consume" in fin_desc_low
+                and "endurance charge" in fin_desc_low
+                and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
+                and not any(str(g.get("name") or "").lower() == "boneshatter" for g in skill_groups)
+            ):
+                skill_groups.append({
+                    "name": "Boneshatter",
+                    "supports": ["Enduring Impact II", "Overpower", "Impact Shockwave"],
+                    "level": tier_cfg.gem_level,
+                    "quality": 0,
+                    "role": "combo",
+                })
+
         active_unlock_meta = gd.skill_unlock_info(active_gem, ascendancy_name=asc.name)
+        play_tip = _build_stage_play_tip(gd, active_gem, skill_groups, pivoted_from, stage_lvl)
         stages.append({
             "stage": idx + 1,
             "level": stage_lvl,
@@ -1775,6 +2005,7 @@ def _build_leveling_roadmap(
             "uncutTier": active_gem.tier,
             "unlockLabel": active_unlock_meta.label,
             "pivotedFrom": pivoted_from,
+            "playTip": play_tip,
             "supports": supports,
             "spiritGems": spirit_gems,
             "passiveCount": len(main_nodes),
@@ -2350,6 +2581,29 @@ def export_static_site(
     granted_asc_skills = extract_ascendancy_granted_skills(gd)
     synergy_graph = get_synergy_graph(gd)
 
+    # Pre-index Endgame counterparts by (playstyle, one_button, archetype_key) so SSF / League Starter / Mid-Game
+    # builds expose their verified Endgame ceiling and 1-click side-by-side Endgame comparator ID.
+    endgame_bid_by_track: dict[tuple[str, bool, str], str] = {}
+    for eg_bid, (eg_e, eg_tier, eg_ps, eg_1b) in unique_builds.items():
+        if eg_tier == "endgame":
+            endgame_bid_by_track[(eg_ps, bool(eg_1b), eg_e.archetype_key)] = eg_bid
+
+    def _resolve_endgame_counterpart(
+        arch_key: str,
+        ps_key: str,
+        ob_key: bool,
+    ) -> tuple[str, ArchiveEntry | None, dict[str, Any] | None]:
+        for try_ps, try_ob in ((ps_key, ob_key), (ps_key, False), ("balanced", ob_key), ("balanced", False)):
+            eg_bid = endgame_bid_by_track.get((try_ps, try_ob, arch_key), "")
+            if eg_bid and eg_bid in unique_builds:
+                eg_ent = unique_builds[eg_bid][0]
+                eg_ev = eval_cache.get(eg_bid)
+                return eg_bid, eg_ent, (eg_ev.get("stats") if eg_ev else None)
+            eg_arch = raw_archives.get(("endgame", try_ps, try_ob))
+            if eg_arch is not None and arch_key in eg_arch.archetypes:
+                return "", eg_arch.archetypes[arch_key], None
+        return "", None, None
+
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         cls = gd.find_class(e.class_id)
         asc = gd.find_ascendancy(cls, e.ascendancy_name)
@@ -2511,6 +2765,32 @@ def export_static_site(
                     f"reserves {pct_ea}% of Maximum Spirit."
                 )
 
+        target_unlock_lvl = int(gd.skill_unlock_info(target_gem, ascendancy_name=asc.name).min_level)
+        pivot_count = sum(1 for stg in leveling_stages if stg.get("pivotedFrom"))
+        start_skill = str(leveling_stages[0].get("skill") or e.main_skill) if leveling_stages else e.main_skill
+        same_skill_start_to_end = bool(
+            leveling_stages
+            and pivot_count == 0
+            and start_skill == e.main_skill
+        )
+        eg_bid_ref = ""
+        eg_dps_ref: float | None = None
+        eg_ehp_ref: float | None = None
+        eg_score_ref: float | None = None
+        if stier != "endgame":
+            eg_bid_c, eg_ent_c, eg_stats_c = _resolve_endgame_counterpart(e.archetype_key, sps, bool(s1b))
+            if eg_ent_c is not None:
+                eg_bid_ref = eg_bid_c
+                eg_dps_ref = round(
+                    float(eg_stats_c["effective_dps"] if (eg_stats_c and "effective_dps" in eg_stats_c) else eg_ent_c.effective_dps),
+                    0,
+                )
+                eg_ehp_ref = round(
+                    float(eg_stats_c["total_ehp"] if (eg_stats_c and "total_ehp" in eg_stats_c) else eg_ent_c.total_ehp),
+                    0,
+                )
+                eg_score_ref = round(float(eg_ent_c.fitness), 1)
+
         build_record: dict[str, Any] = {
             "id": bid,
             "archetypeKey": e.archetype_key,
@@ -2519,6 +2799,15 @@ def export_static_site(
             "mainSkill": e.main_skill,
             "budgetTier": stier,
             "charLevel": char_lvl,
+            "unlockLevel": target_unlock_lvl,
+            "startSkill": start_skill,
+            "pivotCount": pivot_count,
+            "sameSkillStartToEnd": same_skill_start_to_end,
+            "scalesToEndgame": bool(eg_dps_ref is not None),
+            "endgameBuildId": eg_bid_ref,
+            "endgameDps": eg_dps_ref,
+            "endgameEhp": eg_ehp_ref,
+            "endgameScore": eg_score_ref,
             "defenseProfile": e.defense_profile or gear.defense_profile,
             "offenseProfile": e.offense_profile or "hit_crit",
             "statAxis": str(getattr(e, "stat_axis", "") or ""),
@@ -2574,6 +2863,7 @@ def export_static_site(
             "ascNodes": list(e.ascendancy_nodes),
             "ws1Nodes": list(e.weapon_set1_nodes),
             "ws2Nodes": list(e.weapon_set2_nodes),
+            "attrChoices": {str(k): int(v) for k, v in (e.attribute_choices or {}).items()},
         }
         referenced_uniques.update(item["name"] for item in build_record["uniques"])
         is_new10_cls = (cls.name in new10_cls_set) or (e.ascendancy_name in new10_asc_set)
