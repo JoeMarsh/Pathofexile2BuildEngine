@@ -20,7 +20,7 @@ export function isNodeVisibleForBuild(nid, nd, build, allocSet) {
   return true;
 }
 
-export function resolveNodeForBuild(node, build) {
+export function resolveNodeForBuild(node, build, nid = null) {
   if (!node) return null;
   let name = node.n || "";
   let stats = node.s || [];
@@ -31,6 +31,34 @@ export function resolveNodeForBuild(node, build) {
       name = sw.n || name;
       stats = sw.s || stats;
       isNotable = !!sw.isNotable;
+    }
+  }
+  const nidKey = nid !== null && nid !== undefined ? String(nid) : null;
+  const rawChoice = nidKey && build && build.attrChoices ? Number(build.attrChoices[nidKey] || 0) : 0;
+  if (node.ao && node.ao.length) {
+    const opt = rawChoice ? node.ao.find((o) => o.i === rawChoice) : null;
+    if (opt) {
+      name = opt.n || name;
+      if (opt.s && opt.s.length) stats = opt.s;
+    }
+  } else if (node.vo && node.vo.length) {
+    let opt = rawChoice ? node.vo.find((v) => v.e === rawChoice || v.i === rawChoice) : null;
+    if (!opt && nidKey && build) {
+      const nidNum = Number(nidKey);
+      const isAlloc =
+        (build.mainNodes && build.mainNodes.includes(nidNum)) ||
+        (build.ws1Nodes && build.ws1Nodes.includes(nidNum)) ||
+        (build.ws2Nodes && build.ws2Nodes.includes(nidNum)) ||
+        (build.ascNodes && build.ascNodes.includes(nidNum));
+      if (isAlloc) opt = node.vo[0];
+    }
+    if (opt) {
+      name = opt.n ? `${name} (${opt.n})` : name;
+      if (opt.s && opt.s.length) stats = opt.s;
+    } else if (!stats.length) {
+      stats = node.vo
+        .map((v) => (v.n ? `${v.n}: ${(v.s || []).join("; ")}` : (v.s || []).join("; ")))
+        .filter(Boolean);
     }
   }
   return { name, stats, isNotable };
@@ -475,7 +503,7 @@ export class PassiveTreeCanvas {
 
     if (bestId !== null) {
       const nd = this.topo.nodes[String(bestId)];
-      const resolved = resolveNodeForBuild(nd, this.build);
+      const resolved = resolveNodeForBuild(nd, this.build, bestId);
       let status = "Unallocated";
       if (this.compareBuildB) {
         const inA = this.allocA.has(bestId);
@@ -668,7 +696,7 @@ export class PassiveTreeCanvas {
       const nd = this.topo.nodes[nidStr];
       if (!this._isVisible(nid, nd)) continue;
       const color = this._nodeColor(nid, nd);
-      const resolved = resolveNodeForBuild(nd, this.build);
+      const resolved = resolveNodeForBuild(nd, this.build, nid);
       const isMatch = q && (resolved.name.toLowerCase().includes(q) || (resolved.stats || []).some((s) => s.toLowerCase().includes(q)));
 
       if (color) {

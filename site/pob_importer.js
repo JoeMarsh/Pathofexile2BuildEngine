@@ -323,9 +323,10 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     }
   }
 
-  // Weapon set split nodes (PoB2 XML stores <Sets><Set id="1" nodes="..."/> or WeaponSet attributes)
+  // Weapon set split nodes & Attribute / 1.0 MultipleChoiceVariant overrides
   const ws1Nodes = [];
   const ws2Nodes = [];
+  const attrChoices = {};
   const parseIdList = (str) =>
     (str || "")
       .split(",")
@@ -339,6 +340,14 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
         ws1Nodes.push(...parseIdList(el.getAttribute("nodes")));
       } else if (tag === "weaponset2" || (tag === "set" && idAttr === "2")) {
         ws2Nodes.push(...parseIdList(el.getAttribute("nodes")));
+      } else if (tag === "variantoverride") {
+        const nid = Number(el.getAttribute("nodeId") || 0);
+        const effId = Number(el.getAttribute("effectId") || el.getAttribute("variantId") || 0);
+        if (nid > 0 && effId > 0) attrChoices[String(nid)] = effId;
+      } else if (tag === "attributeoverride") {
+        for (const nid of parseIdList(el.getAttribute("strNodes"))) attrChoices[String(nid)] = 1;
+        for (const nid of parseIdList(el.getAttribute("dexNodes"))) attrChoices[String(nid)] = 2;
+        for (const nid of parseIdList(el.getAttribute("intNodes"))) attrChoices[String(nid)] = 3;
       }
     });
   }
@@ -521,6 +530,7 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     ascNodes,
     ws1Nodes,
     ws2Nodes,
+    attrChoices,
   };
 
   const singleStage = {

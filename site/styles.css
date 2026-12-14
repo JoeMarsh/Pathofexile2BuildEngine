@@ -2709,6 +2709,61 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .stg-badge-spirit { background: rgba(34, 211, 238, 0.16); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.38); }
 .stg-badge-combo { background: rgba(192, 132, 252, 0.18); color: #d8b4fe; border: 1px solid rgba(192, 132, 252, 0.4); }
 
+.stage-play-tip {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(61, 220, 151, 0.08);
+  border: 1px solid rgba(61, 220, 151, 0.32);
+  color: #d1fae5;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.stage-play-tip strong {
+  color: var(--green);
+  margin-right: 4px;
+}
+.stage-sup-pill.is-payload {
+  background: rgba(229, 185, 98, 0.18);
+  border-color: rgba(229, 185, 98, 0.55);
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+.bc-same-skill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.25px;
+  background: rgba(61, 220, 151, 0.16);
+  border: 1px solid rgba(61, 220, 151, 0.42);
+  color: #6ee7b7;
+}
+.micro-tag.same-skill {
+  background: rgba(61, 220, 151, 0.15);
+  border: 1px solid rgba(61, 220, 151, 0.42);
+  color: #6ee7b7;
+}
+.micro-tag.pivot-tag {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #cbd5e1;
+}
+.micro-tag.scale-tag {
+  background: rgba(229, 185, 98, 0.16);
+  border: 1px solid rgba(229, 185, 98, 0.48);
+  color: var(--gold-bright);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.micro-tag.scale-tag:hover {
+  background: rgba(229, 185, 98, 0.28);
+  border-color: var(--gold-bright);
+}
+
 .ws-swap-banner {
   margin-bottom: 12px;
   padding: 9px 12px;
