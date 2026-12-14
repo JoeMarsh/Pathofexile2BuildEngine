@@ -40,7 +40,6 @@ MIN_PINNACLE_PIN_RATE_PCT_PER_SEC = 5.0
 # Keystones that are strictly mutually exclusive or dead together in PoE2 1.0.
 HARD_KEYSTONE_CONFLICTS: tuple[tuple[str, str], ...] = (
     ("chaos inoculation", "blood magic"),
-    ("chaos inoculation", "eldritch battery"),
     ("chaos inoculation", "eternal youth"),
     ("chaos inoculation", "pain attunement"),
     ("chaos inoculation", "zealot's oath"),
@@ -345,11 +344,25 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     can_proc_snipers = "sniper's mark" in equipped_names and crit_up_4s >= 0.65
     gen_frenzy = can_proc_cf or can_proc_snipers
+    has_combo_power_chimes = "ailith's chimes" in equipped_names and (
+        "melee" in tags
+        or bool(skill_flags.get("melee"))
+        or any(
+            getattr(gw, "melee", False)
+            or (
+                game_data is not None
+                and gw.gem_name in game_data.gems_by_name
+                and "melee" in set(game_data.gems_by_name[gw.gem_name].tags)
+            )
+            for gw in active_witnesses
+        )
+    )
     gen_power = (
         "lingering illusion" in equipped_names
         or ("siphoning strike" in equipped_names and bool(cfg.get("conditionEnemyShocked")))
         or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
         or ("power siphon" in equipped_names and "sacrifice" in equipped_names)
+        or has_combo_power_chimes
     )
     consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm")
     consumes_frenzy_every_use = mlow in ("spiral volley",)
@@ -631,13 +644,16 @@ def verify_build_spec(
     for ks_a, ks_b in HARD_KEYSTONE_CONFLICTS:
         if ks_a in ks_low and ks_b in ks_low:
             _add_violation(f"keystone_conflict:{ks_a}+{ks_b}", f"evict_dead_keystone:{ks_b}")
-    if st.chaos_immune and st.mind_over_matter_pct >= 50.0:
-        min_mom_pool = max(1400.0, 0.30 * st.energy_shield)
-        if st.mana_unreserved < min_mom_pool:
-            _add_violation(
-                f"crippling_ci_mom_low_mana:{st.mana_unreserved:.0f}<{min_mom_pool:.0f}",
-                "evict_dead_keystone:Mind Over Matter",
-            )
+    if "chaos inoculation" in ks_low and "eldritch battery" in ks_low and "mind over matter" not in ks_low:
+        _add_violation(
+            "keystone_conflict:chaos inoculation+eldritch battery_without_mom",
+            "evict_dead_keystone:Eldritch Battery",
+        )
+    if st.chaos_immune and st.mind_over_matter_pct >= 50.0 and "eldritch battery" not in ks_low:
+        _add_violation(
+            "ci_mom_without_eldritch_battery",
+            "evict_dead_keystone:Mind Over Matter",
+        )
 
     # --- INVARIANT 5: Dead Conditional Skills, Dead Freeze-Consume Supports, Hotfix 9 & Captured Minion Integrity ---
     mlow_verify = main_gem.name.strip().lower()

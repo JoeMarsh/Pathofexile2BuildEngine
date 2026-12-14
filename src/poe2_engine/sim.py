@@ -464,6 +464,15 @@ def simulate_boss_encounter(
     has_time_of_need = "time of need" in buffs_low
     has_alchemist_boon = "alchemist's boon" in buffs_low
     meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
+    boss_curse_up = (
+        0.0
+        if getattr(stats, "cannot_apply_curses", False)
+        else (1.0 if "blasphemy" in buffs_low else (0.88 if "hand of chayula" in buffs_low else 0.72))
+    )
+    has_temp_chains_boss = boss_curse_up > 0.0 and "temporal chains" in buffs_low
+    has_enfeeble_boss = boss_curse_up > 0.0 and "enfeeble" in buffs_low
+    boss_interval_mult = (1.0 + 0.15 * boss_curse_up) if has_temp_chains_boss else 1.0
+    enfeeble_boss_dmg_mult = (1.0 - 0.11 * boss_curse_up) if has_enfeeble_boss else 1.0
 
     es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else base_es_delay))
     es_recharge_ps = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
@@ -494,7 +503,8 @@ def simulate_boss_encounter(
     )
 
     # Dodge-roll avoidance on telegraphed slams + realistic kiting/positioning avoidance on normal swings
-    slam_dodge_p = 0.0 if stats.cannot_dodge_roll else min(0.82, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55))
+    tc_dodge_bonus = (0.05 * boss_curse_up) if has_temp_chains_boss else 0.0
+    slam_dodge_p = 0.0 if stats.cannot_dodge_roll else min(0.85, max(0.35, 0.50 + (stats.move_speed_mod - 1.0) * 0.55 + tc_dodge_bonus))
     stagger_pct = max(0.0, min(75.0, float(stats.stagger_delay_pct or 0.0)))
     stagger_delay_s = max(0.5, float(stats.stagger_delay_seconds or 0.0)) if stagger_pct > 0 else 0.0
     stagger_echo_ratio = (stagger_pct / max(1.0, 100.0 - stagger_pct)) if stagger_pct > 0 else 0.0
@@ -568,8 +578,10 @@ def simulate_boss_encounter(
             cc_rate_per_s = 0.0
 
         t = 0.0
-        next_hit = boss.hit_interval
-        next_slam = boss.slam_interval
+        eff_boss_hit_interval = boss.hit_interval * boss_interval_mult
+        eff_boss_slam_interval = boss.slam_interval * boss_interval_mult
+        next_hit = eff_boss_hit_interval
+        next_slam = eff_boss_slam_interval
         if boss.phase_thresholds:
             phase_breaks = [boss.hp * frac for frac in boss.phase_thresholds]
         else:
@@ -845,7 +857,7 @@ def simulate_boss_encounter(
 
             # Incoming normal boss hit (one damage type per swing, skipped during invulnerable phases or Frozen/Stunned window)
             if t >= next_hit and boss_hp > 0 and phase_stall <= 0 and boss_cc_timer <= 0.0:
-                next_hit += boss.hit_interval * rng.uniform(0.85, 1.15)
+                next_hit += eff_boss_hit_interval * rng.uniform(0.85, 1.15)
                 if rng.random() > kite_avoid_p and rng.random() > evade_p:
                     roll = rng.random()
                     is_phys_hit = roll < 0.45
@@ -857,11 +869,11 @@ def simulate_boss_encounter(
                         block_mult = dmg_taken_on_block  # 0.0 normally, 0.20 on Turtle Charm
                     if block_mult > 0.0:
                         if is_phys_hit:
-                            raw_hit = boss.base_phys_hit * rng.uniform(0.8, 1.2) * block_mult
+                            raw_hit = boss.base_phys_hit * enfeeble_boss_dmg_mult * rng.uniform(0.8, 1.2) * block_mult
                         elif is_ele_hit:
-                            raw_hit = boss.base_ele_hit * rng.uniform(0.8, 1.2) * block_mult
+                            raw_hit = boss.base_ele_hit * enfeeble_boss_dmg_mult * rng.uniform(0.8, 1.2) * block_mult
                         else:
-                            raw_hit = 0.0 if chaos_immune else boss.base_chaos_hit * rng.uniform(0.8, 1.2) * block_mult
+                            raw_hit = 0.0 if chaos_immune else boss.base_chaos_hit * enfeeble_boss_dmg_mult * rng.uniform(0.8, 1.2) * block_mult
                         # PoE2 0.5 order: Deflection applies BEFORE Armour
                         if raw_hit > 0.0 and deflect_p > 0.0 and rng.random() < deflect_p:
                             raw_hit *= deflect_mult
@@ -919,18 +931,18 @@ def simulate_boss_encounter(
 
             # Incoming telegraphed heavy slam (un-evadable & un-blockable; Deflection applies BEFORE Armour)
             if not dead and t >= next_slam and boss_hp > 0 and phase_stall <= 0 and boss_cc_timer <= 0.0:
-                next_slam += boss.slam_interval * rng.uniform(0.9, 1.15)
+                next_slam += eff_boss_slam_interval * rng.uniform(0.9, 1.15)
                 if rng.random() > slam_dodge_p:
                     sroll = rng.random()
                     is_phys_slam = sroll < 0.45
                     is_ele_slam = 0.45 <= sroll < 0.85
                     is_chaos_slam = sroll >= 0.85
                     if is_phys_slam:
-                        raw_slam = boss.slam_phys * rng.uniform(0.85, 1.15)
+                        raw_slam = boss.slam_phys * enfeeble_boss_dmg_mult * rng.uniform(0.85, 1.15)
                     elif is_ele_slam:
-                        raw_slam = boss.slam_ele * rng.uniform(0.85, 1.15)
+                        raw_slam = boss.slam_ele * enfeeble_boss_dmg_mult * rng.uniform(0.85, 1.15)
                     else:
-                        raw_slam = 0.0 if chaos_immune else boss.slam_chaos * rng.uniform(0.85, 1.15)
+                        raw_slam = 0.0 if chaos_immune else boss.slam_chaos * enfeeble_boss_dmg_mult * rng.uniform(0.85, 1.15)
                     # PoE2 0.5 order: Deflection applies BEFORE Armour
                     if raw_slam > 0.0 and deflect_p > 0.0 and rng.random() < deflect_p:
                         raw_slam *= deflect_mult
@@ -1144,10 +1156,31 @@ def simulate_map_run(
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
     eff_dps = max(1.0, stats.effective_dps * sg_pack * meta_dps_mult * sk_up_pack * pack_rot)
+    # Honest white-pack curse uptime vs Blasphemy / Hand of Chayula automation:
+    # PoB2 includes self-cast offensive curses in `stats.effective_dps` at 100% instant uptime,
+    # whereas players do NOT stop to self-cast a 1.5s-delay curse on 55 white packs (only Rares & Bosses).
+    # Blasphemy applies socketed curses immediately as a 0-button aura across all 55 packs!
+    _off_curses_map = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
+    has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
+    has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
+    has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
+    if has_off_curse_map and not has_blasphemy_map:
+        pack_curse_factor = 0.92 if has_hoc_map else 0.82
+    else:
+        pack_curse_factor = 1.0
+    map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
+    pack_inc_dmg_mult = 1.0
+    rare_inc_dmg_mult = 1.0
+    if "temporal chains" in buffs_low and map_curse_up > 0.0:
+        pack_inc_dmg_mult *= (1.0 - 0.22 * map_curse_up)
+        rare_inc_dmg_mult *= (1.0 - 0.16 * map_curse_up)
+    if "enfeeble" in buffs_low and map_curse_up > 0.0:
+        pack_inc_dmg_mult *= (1.0 - 0.21 * map_curse_up)
+        rare_inc_dmg_mult *= (1.0 - 0.18 * map_curse_up)
     # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.2s), 2-button skills pay setup time,
     # heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack,
     # while high-speed + high-coverage / Herald screen-clearers smoothly drop down to ~0.18s/pack!
-    pack_min_clear_s = 0.35
+    pack_min_clear_s = 0.32 if has_blasphemy_map else 0.35
     if coverage >= 6.5 and (stats.speed >= 2.0 or has_herald_clear):
         fast_cut = min(0.17, (coverage - 5.5) * 0.025 + (0.06 if has_herald_clear else 0.0))
         pack_min_clear_s = max(0.18, 0.35 - fast_cut)
@@ -1195,9 +1228,9 @@ def simulate_map_run(
         # 1. Travel time across all packs
         travel_t = (mp.num_packs * eff_pack_dist) / move_mps
 
-        # 2. Pack clearing (scaled by skill coverage + AoE/Proj/Chain/Herald vs mobs per pack)
+        # 2. Pack clearing (scaled by skill coverage + AoE/Proj/Chain/Herald + white-pack curse automation vs mobs per pack)
         pack_t = 0.0
-        effective_pack_dps = eff_dps * min(mp.mobs_per_pack, coverage)
+        effective_pack_dps = eff_dps * pack_curse_factor * min(mp.mobs_per_pack, coverage)
         step_travel = eff_pack_dist / move_mps
         for _ in range(mp.num_packs):
             pack_hp = mp.mob_hp * mp.mobs_per_pack * rng.uniform(0.85, 1.15)
@@ -1213,7 +1246,7 @@ def simulate_map_run(
             # Incoming pack chip damage while engaging (respects Block damage-taken, Deflection, Chaos 2x ES, MoM Mana)
             if rng.random() > evade_p * 0.7:
                 is_chaos_pack = rng.random() < 0.12
-                raw_chip = mp.pack_dps_incoming * min(t_clear, 2.5) * (1.0 - avg_block_p * 0.5 * (1.0 - dmg_taken_on_block))
+                raw_chip = mp.pack_dps_incoming * pack_inc_dmg_mult * min(t_clear, 2.5) * (1.0 - avg_block_p * 0.5 * (1.0 - dmg_taken_on_block))
                 if deflect_p > 0.0:
                     raw_chip *= (1.0 - deflect_p) + deflect_p * deflect_mult
                 if is_chaos_pack:
@@ -1304,7 +1337,7 @@ def simulate_map_run(
                     if eff_rare_block > 0.0 and rng.random() < eff_rare_block:
                         block_mult = dmg_taken_on_block
                     if block_mult > 0.0:
-                        raw_burst = mp.rare_burst_hit * rng.uniform(0.8, 1.2) * block_mult
+                        raw_burst = mp.rare_burst_hit * rare_inc_dmg_mult * rng.uniform(0.8, 1.2) * block_mult
                         if is_chaos_rare and chaos_immune:
                             raw_burst = 0.0
                         # PoE2 0.5 order: Deflection applies BEFORE Armour

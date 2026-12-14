@@ -103,18 +103,19 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
 
     sups = [gd.find_gem(n) for n in ("Elemental Focus", "Elemental Armament II", "Concentrated Area", "Close Combat II")]
     cfg_clean = infer_earned_config(HONEST_BOSS_CONFIG, fg, sp_gems, u_groups, combo_pair=cpair, supports=sups, gear=gear)
-    spec_clean = _build_spec_dict(
+    spec_naked = _build_spec_dict(
         cls, asc, tier.character_level, fg, sups, sp_gems, gear, [cls.start_node_id], {},
-        tier.gem_level, tier.gem_quality, cfg_clean, utility_groups=u_groups, game_data=gd,
+        tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG), utility_groups=u_groups, game_data=gd,
     )
-    # 1a. On a 1-node naked character (0 freeze/mana tree passives), paid rotation honestly exposes 30s setup + mana throttle
+    spec_naked["config"] = dict(HONEST_BOSS_CONFIG)
+    # 1a. On a 1-node naked tri-ele character (0 freeze/mana tree passives), Pinnacle freeze buildup (~1.7%/s -> 59s)
+    #     is honestly below the 2.20%/s Pinnacle freeze floor (can_freeze_pinnacle=False).
     rep_naked = verify_build_spec(
-        worker, gd, spec_clean, fg, tier=tier, run_partner_ablation=True, inspect_roundtrip_xml=True
+        worker, gd, spec_naked, fg, tier=tier, run_partner_ablation=True, inspect_roundtrip_xml=True
     )
-    assert rep_naked.valid, f"Naked Fragmentation Rounds failed verification: {rep_naked.hard_violations}"
-    assert rep_naked.freeze_duty_cycle.can_freeze_pinnacle is True
-    assert rep_naked.freeze_duty_cycle.duty_cycle_mult < 0.12
-    assert rep_naked.partner_lift_pct is not None and rep_naked.partner_lift_pct < 0.0
+    assert rep_naked.valid, f"Naked unlatched Fragmentation Rounds failed verification: {rep_naked.hard_violations}"
+    assert rep_naked.freeze_duty_cycle.can_freeze_pinnacle is False
+    assert rep_naked.partner_lift_pct is not None and rep_naked.partner_lift_pct <= 0.0
 
     # 1b. With realistic endgame Cold + Freeze Buildup + Mana recovery investment, paid cycle beats solo shotgun & earns positive lift!
     for it in gear.items:
@@ -316,33 +317,39 @@ def test_reality_audit_ci_mom_charged_staff_poison_trap_biting_frost_and_focused
     assert "Despair" in pt_util_primaries
     assert "Elemental Weakness" not in pt_util_primaries
 
-    # 2. Crippling low-Mana CI + Mind Over Matter rejected; high-Mana CI + MoM allowed!
+    # 2. CI + Mind Over Matter WITHOUT Eldritch Battery rejected (0 ES protection + 50% less Mana Recovery Rate);
+    #    CI + Eldritch Battery + Mind Over Matter (100% ES -> Mana protecting 1 Life) allowed!
     ci_nid = next(int(nid) for nid, nd in gd.nodes.items() if nd.get("isKeystone") and nd.get("name") == "Chaos Inoculation")
     mom_nid = next(int(nid) for nid, nd in gd.nodes.items() if nd.get("isKeystone") and nd.get("name") == "Mind Over Matter")
+    eb_nid = next(int(nid) for nid, nd in gd.nodes.items() if nd.get("isKeystone") and nd.get("name") == "Eldritch Battery")
     ci_mom_nodes = list(dict.fromkeys([
         *nx.shortest_path(gd.main_graph, shadow.start_node_id, ci_nid),
         *nx.shortest_path(gd.main_graph, shadow.start_node_id, mom_nid),
     ]))
     pt_sups = [gd.find_gem(n) for n in ("Deadly Poison II", "Escalating Poison", "Concentrated Area")]
-    spec_ci_mom_low = _build_spec_dict(
+    spec_ci_mom_no_eb = _build_spec_dict(
         shadow, assassin, 92, pt, pt_sups, pt_sp, pt_gear, ci_mom_nodes, {},
         20, 20, dict(HONEST_BOSS_CONFIG), utility_groups=pt_utils, game_data=gd,
     )
-    rep_ci_low = verify_build_spec(worker, gd, spec_ci_mom_low, pt, tier=BUDGET_TIERS["mid_game"])
-    assert not rep_ci_low.valid
-    assert any(v.startswith("crippling_ci_mom_low_mana:") for v in rep_ci_low.hard_violations)
+    rep_ci_no_eb = verify_build_spec(worker, gd, spec_ci_mom_no_eb, pt, tier=BUDGET_TIERS["mid_game"])
+    assert not rep_ci_no_eb.valid
+    assert "ci_mom_without_eldritch_battery" in rep_ci_no_eb.hard_violations
 
+    ci_eb_mom_nodes = list(dict.fromkeys([
+        *ci_mom_nodes,
+        *nx.shortest_path(gd.main_graph, shadow.start_node_id, eb_nid),
+    ]))
     high_mana_gear = copy.deepcopy(pt_gear)
     for it in high_mana_gear.items:
         if it.get("slot") == "Ring 2":
             it["raw"] = str(it["raw"]).rstrip() + "\n+2600 to maximum Mana"
             break
-    spec_ci_mom_high = _build_spec_dict(
-        shadow, assassin, 92, pt, pt_sups, pt_sp, high_mana_gear, ci_mom_nodes, {},
+    spec_ci_eb_mom = _build_spec_dict(
+        shadow, assassin, 92, pt, pt_sups, pt_sp, high_mana_gear, ci_eb_mom_nodes, {},
         20, 20, dict(HONEST_BOSS_CONFIG), utility_groups=pt_utils, game_data=gd,
     )
-    rep_ci_high = verify_build_spec(worker, gd, spec_ci_mom_high, pt, tier=BUDGET_TIERS["mid_game"])
-    assert rep_ci_high.valid, f"High-Mana CI+MoM falsely rejected: {rep_ci_high.hard_violations}"
+    rep_ci_eb_mom = verify_build_spec(worker, gd, spec_ci_eb_mom, pt, tier=BUDGET_TIERS["mid_game"])
+    assert rep_ci_eb_mom.valid, f"CI+EB+MoM falsely rejected: {rep_ci_eb_mom.hard_violations}"
 
     # 3. Charged Staff without Power Charges -> caught by verifier & pruned by prune_unwitnessed_utility_groups
     monk = gd.find_class("Monk")

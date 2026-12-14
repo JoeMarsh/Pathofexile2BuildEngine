@@ -302,7 +302,15 @@ def score_evaluation(
 
     mom_frac = min(1.0, max(0.0, float(getattr(s, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     unreserved_mana = max(0.0, float(getattr(s, "mana_unreserved", 0.0) or 0.0))
-    mom_mana = unreserved_mana * mom_frac
+    # Anti-synergy check: Chaos Inoculation (1 Life) + Mind Over Matter WITHOUT Eldritch Battery (ES > 100).
+    # In PoE2, Damage hits Energy Shield BEFORE Mana/Life, so MoM behind 1 Life protects 0 ES while halving Mana Recovery Rate!
+    is_ci_mom_no_eb = bool(getattr(s, "chaos_immune", False) and mom_frac >= 0.50 and s.energy_shield > 100.0)
+    if is_ci_mom_no_eb:
+        mom_mana = 0.0
+        violations.append("CI + Mind Over Matter without Eldritch Battery halves Mana Recovery to protect 1 Life")
+        penalty += 38.0
+    else:
+        mom_mana = unreserved_mana * mom_frac
     pool = s.life + s.energy_shield + mom_mana
     min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
     if pool < min_pool:
@@ -341,6 +349,30 @@ def score_evaluation(
     eff_phys_max_hit = s.phys_max_hit * stagger_adj * deflect_mh_mult
     eff_ele_max_hit = s.min_ele_max_hit * stagger_adj * deflect_mh_mult
     eff_total_ehp = s.total_ehp * stagger_adj
+    if is_ci_mom_no_eb and pool > 0.0:
+        # Strip phantom Mana-behind-1-Life inflation from PoB2 MaxHit / TotalEHP on non-EB CI builds
+        raw_pool_with_mana = max(pool, s.life + s.energy_shield + unreserved_mana * mom_frac)
+        ci_mom_strip = min(1.0, pool / max(1.0, raw_pool_with_mana))
+        eff_phys_max_hit *= ci_mom_strip
+        eff_ele_max_hit *= ci_mom_strip
+        eff_total_ehp *= ci_mom_strip
+
+    # Defensive Curses (Enfeeble & Temporal Chains): verified 0.0% native PoB2 credit in TotalEHP / MaxHitTaken!
+    # Credit honestly scaled by delivery reliability (100% Blasphemy aura, 75% Hand of Chayula dash, 45% manual delayed cast).
+    buffs_low_sc = {str(b).lower() for b in (getattr(s, "active_buffs", None) or [])}
+    if not getattr(s, "cannot_apply_curses", False):
+        def_curse_up = (
+            1.0
+            if "blasphemy" in buffs_low_sc
+            else (0.75 if "hand of chayula" in buffs_low_sc else 0.45)
+        )
+        if "enfeeble" in buffs_low_sc:
+            enf_mh_mult = 1.0 / max(0.75, 1.0 - 0.11 * def_curse_up)
+            eff_phys_max_hit *= enf_mh_mult
+            eff_ele_max_hit *= enf_mh_mult
+            eff_total_ehp *= (1.0 + 0.16 * def_curse_up)
+        if "temporal chains" in buffs_low_sc:
+            eff_total_ehp *= (1.0 + 0.18 * def_curse_up)
 
     if not campaign_mode:
         mh_mult = 1.40 if ps == "hardcore" else (0.65 if ps == "softcore" else 1.0)
@@ -430,7 +462,28 @@ def score_evaluation(
                 f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
             )
 
-    qol_score = clear_bonus + speed_bonus + sustain_bonus
+    # Action-Economy & QoL Automation incentive:
+    # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;
+    # Blasphemy (0-button 100% pack/boss aura), Hand of Chayula (1-dash Curse + Mark + Power Charge), and Weaver's Trap /
+    # Called Shots / Scrap Collector / Shard Scavenger eliminate button bloat and pack setup friction.
+    _known_curses_sc = {
+        "despair", "elemental weakness", "vulnerability", "flammability",
+        "conductivity", "hypothermia", "temporal chains", "enfeeble",
+    }
+    n_equipped_curses = len(buffs_low_sc & _known_curses_sc)
+    automation_qol_bonus = 0.0
+    if "blasphemy" in buffs_low_sc and n_equipped_curses >= 1:
+        automation_qol_bonus += 7.5 if n_equipped_curses >= 2 else 5.5
+    elif "hand of chayula" in buffs_low_sc:
+        automation_qol_bonus += 4.5
+    elif n_equipped_curses >= 1:
+        automation_qol_bonus -= 5.0 if n_equipped_curses >= 2 else 2.0
+    if "weaver's trap" in buffs_low_sc or "called shots" in buffs_low_sc:
+        automation_qol_bonus += 3.0
+    if "scrap collector" in buffs_low_sc or "shard scavenger" in buffs_low_sc:
+        automation_qol_bonus += 2.5
+
+    qol_score = max(0.0, clear_bonus + speed_bonus + sustain_bonus + automation_qol_bonus)
 
     if ps == "softcore":
         overall = (dps_score * 0.65 + defense_score * 0.15 + qol_score * 0.20) - penalty

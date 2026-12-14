@@ -684,6 +684,11 @@ def _reconstruct_spec_and_gear(
     if sm_id:
         gear.skill_minion_id = sm_id
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
+    live_unres_sp = (
+        max(0, int(math.floor(float(getattr(eval_stats, "spirit_unreserved", 0.0) or 0.0))))
+        if eval_stats is not None
+        else 0
+    )
     eff_spirit = (
         live_sp
         if live_sp > 0
@@ -697,6 +702,12 @@ def _reconstruct_spec_and_gear(
         getattr(entry, "partner_lift_pct", None) is not None or bool(getattr(entry, "verified", False))
     )
     combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
+    alloc_ks_names = {
+        str((gd.nodes.get(int(nid)) or {}).get("name", "")).strip().lower()
+        for nid in all_nodes
+        if (gd.nodes.get(int(nid)) or {}).get("isKeystone")
+    } | {str(k).strip().lower() for k in (getattr(entry, "keystones", None) or ())}
+    allow_util_lineage = (not tier_cfg.is_ssf) and not any(s.is_lineage for s in sup_gems)
     u_groups = _pick_utility_skill_groups(
         gd,
         gem,
@@ -711,6 +722,9 @@ def _reconstruct_spec_and_gear(
         offense_profile=gear.offense_profile,
         ascendancy_name=asc.name,
         allow_auto_combo=not was_partner_pruned,
+        exact_unreserved_spirit=live_unres_sp,
+        allocated_keystones=alloc_ks_names,
+        allow_lineage=allow_util_lineage,
     )
     if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
         u_groups = strip_rakiata_conflicting_utilities(u_groups)
@@ -2114,17 +2128,20 @@ def _enrich_single_build_entry(
 
     if ev1.ok and ev1.stats.spirit > 0:
         live_spirit = int(round(ev1.stats.spirit))
-        if live_spirit != init_spirit:
+        if live_spirit != init_spirit or ev1.stats.spirit_unreserved >= 60.0:
             spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
                 gd, econ, e, stier, s1b, eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit
             )
             old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
             new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
             if new_lbls != old_lbls:
+                old_skills_bak = spec["skills"]
                 spec["skills"] = spec_sp["skills"]
                 ev_sp = worker.evaluate_spec(spec)
-                if ev_sp.ok:
+                if ev_sp.ok and ev_sp.stats.spirit_unreserved >= -1e-4:
                     ev1 = ev_sp
+                else:
+                    spec["skills"] = old_skills_bak
 
     if ev1.ok:
         if "totem" in gem.tags:
@@ -2507,7 +2524,7 @@ def export_static_site(
             if def_cm_sig is not None:
                 raw_sm_id = def_cm_sig.id
         sig = (
-            f"v11|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v12|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"

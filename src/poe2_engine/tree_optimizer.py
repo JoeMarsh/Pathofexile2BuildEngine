@@ -2862,25 +2862,20 @@ def _eligible_keystones(
     )
 
     allowed: set[str] = set()
-    min_ci_mom_mana = max(1400.0, 0.35 * float(getattr(st, "energy_shield", 0.0) or 0.0))
     if defense_profile == "ci_es":
         allowed.add("Chaos Inoculation")
-        if st.mana_unreserved >= min_ci_mom_mana:
-            allowed.add("Mind Over Matter")
         if st.life_regen >= 35:
             allowed.add("Zealot's Oath")
     elif defense_profile == "ci_evasion_es":
         allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana_unreserved >= min_ci_mom_mana:
-            allowed.add("Mind Over Matter")
     elif defense_profile == "es_hybrid":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
-        if st.mana_unreserved >= (min_ci_mom_mana if st.chaos_immune else 1200.0):
+        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
-        if st.life_regen >= 35:
+        if st.life_regen >= 35 and not st.chaos_immune:
             allowed.add("Zealot's Oath")
         if not st.chaos_immune:
             allowed.add("Eldritch Battery")
@@ -2889,7 +2884,7 @@ def _eligible_keystones(
             allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana_unreserved >= (min_ci_mom_mana if st.chaos_immune else 1200.0):
+        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
         if can_glancing_blows:
@@ -3026,6 +3021,12 @@ def _explore_beneficial_keystones(
         # Reconstruct path from current allocated set to ks_id (guard against stale parent after a previous keystone adoption)
         if ks_id in cur_set:
             continue
+        ks_nm_cand = str((game_data.nodes.get(ks_id) or {}).get("name", ""))
+        # Never pair Chaos Inoculation (56349) with Mind Over Matter (45918) unless Eldritch Battery (57513) is allocated
+        if ks_nm_cand == "Mind Over Matter" and 56349 in cur_set and 57513 not in cur_set:
+            continue
+        if ks_nm_cand == "Chaos Inoculation" and 45918 in cur_set and 57513 not in cur_set:
+            continue
         path: list[int] = []
         node = ks_id
         stale = False
@@ -3071,6 +3072,16 @@ def _explore_beneficial_keystones(
             stat_axis=stat_axis,
         )
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
+        # When testing Whispers of Doom (47759) on a non-Spirit-minion build with >=60 spare unreserved Spirit,
+        # preview the Blasphemy + Temporal Chains dual-curse EHP & QoL automation gain that materializes post-tree!
+        if (
+            ks_nm_cand == "Whispers of Doom"
+            and ev.ok
+            and not ("minion" in set(main_gem.tags) and main_gem.spirit_cost > 0)
+            and ev.stats.spirit_unreserved >= 60.0
+        ):
+            # +18% EHP from Blasphemy Temporal Chains -> +2.15 defense_score, +7.5 QoL automation -> ~+1.9..+2.8 overall obj
+            obj += 2.6 if ev.stats.spirit_unreserved >= 120.0 else 1.8
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
         if ev.ok and ev.stats.effective_dps >= best_eval.stats.effective_dps * 0.85 and obj > best_obj + 0.5:
             best_main = cand_main

@@ -2060,6 +2060,53 @@ def _execute_episode_core(
                     ev_gd, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                 )
 
+    # 3c. Materialize QoL Curse/Mark Automation (Blasphemy single/dual curse when idle Spirit >= 60/120,
+    #     and Hand of Chayula + Ailith's Chimes on Quarterstaff when main links have no Lineage support)
+    if not is_stage1_screen and tree_sol.evaluation.ok:
+        live_unres_ep = max(0, int(math.floor(float(tree_sol.evaluation.stats.spirit_unreserved or 0.0))))
+        alloc_ks_ep = {
+            str(game_data.nodes[nid]["name"]).strip().lower()
+            for nid in tree_sol.main_nodes
+            if game_data.nodes.get(nid, {}).get("isKeystone") and game_data.nodes.get(nid, {}).get("name")
+        }
+        allow_util_lin_ep = allow_lin and not any(s.is_lineage for s in supports)
+        if live_unres_ep >= 60 or gear.weapon_type == "Quarterstaff" or "whispers of doom" in alloc_ks_ep:
+            cand_utils_ep = _pick_utility_skill_groups(
+                game_data,
+                gem,
+                gem_level=tier.gem_level,
+                gem_quality=tier.gem_quality,
+                one_button=one_button,
+                combo_pair=combo_pair,
+                spirit_gems=spirit_gems,
+                max_spirit=max(spirit_cap, int(round(tree_sol.evaluation.stats.spirit or spirit_cap))),
+                partner_supports_override=parent_p_sups or None,
+                weapon_type=gear.weapon_type,
+                offense_profile=gear.offense_profile,
+                ascendancy_name=asc.name,
+                exact_unreserved_spirit=live_unres_ep,
+                allocated_keystones=alloc_ks_ep,
+                allow_lineage=allow_util_lin_ep,
+            )
+            if any(s.name.lower() == "rakiata's flow" for s in supports):
+                cand_utils_ep = strip_rakiata_conflicting_utilities(cand_utils_ep)
+            qol_spec_ep = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=cand_utils_ep, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            ev_qol_ep = worker.evaluate_spec(qol_spec_ep)
+            if ev_qol_ep.ok and ev_qol_ep.stats.spirit_unreserved >= -1e-4:
+                sc_qol_ep = score_evaluation(
+                    ev_qol_ep, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                )
+                if sc_qol_ep.overall >= tree_sol.score.overall - 0.25:
+                    utility_groups = cand_utils_ep
+                    tree_sol.evaluation = ev_qol_ep
+                    tree_sol.score = sc_qol_ep
+
     # Repair attribute travel nodes after spirit/utility updates
     if tree_sol.evaluation.ok:
         sp_spec = _build_spec_dict(

@@ -1518,7 +1518,22 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
             key=lambda kv: float(kv[1].get("ehp", 0.0) or 0.0),
             reverse=True,
         )[:12]
-        merged_u: dict[str, dict[str, Any]] = {cid: m for cid, m in (*top_by_dps, *top_by_ehp)}
+        is_perm_spirit_minion_host = ("minion" in eff_tags and "persistent" in eff_tags and gem.spirit_cost > 0)
+        base_sp_unres = float(getattr(ev_base.stats, "spirit_unreserved", 0.0) or 0.0)
+        top_by_spirit = (
+            sorted(
+                (
+                    (cid, m)
+                    for cid, m in scores_map.items()
+                    if isinstance(m, dict) and float(m.get("spiritUnreserved", 0.0) or 0.0) >= base_sp_unres + 30.0
+                ),
+                key=lambda kv: float(kv[1].get("spiritUnreserved", 0.0) or 0.0),
+                reverse=True,
+            )[:6]
+            if is_perm_spirit_minion_host
+            else []
+        )
+        merged_u: dict[str, dict[str, Any]] = {cid: m for cid, m in (*top_by_dps, *top_by_ehp, *top_by_spirit)}
 
         for cid, row in merged_u.items():
             if cid not in u_meta_by_id:
@@ -1527,6 +1542,17 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
             u_name = str(u_obj.get("name", ""))
             r_dps = float(row.get("dps", 0.0) or 0.0)
             r_ehp = float(row.get("ehp", 0.0) or 0.0)
+            # Re-evaluate +Spirit / Reservation-Efficiency uniques on persistent Spirit Minion hosts at their true Spirit-solved minion count!
+            if is_perm_spirit_minion_host and float(row.get("spiritUnreserved", 0.0) or 0.0) >= base_sp_unres + 30.0:
+                c_items_sp = [({"slot": slot_used, "raw": fmt_raw} if it.get("slot") == slot_used else dict(it)) for it in probe_gear.items]
+                _, _, ev_sp_u = _eval_host_baseline(
+                    worker, gd, econ, cls, asc, gem, tier,
+                    weapon_override=wtype, utility_groups=u_base_groups, combo_pair=cpair,
+                    extra_asc_nodes=asc_path, custom_items=c_items_sp,
+                )
+                if ev_sp_u.ok and ev_sp_u.stats.spirit_unreserved >= 0:
+                    r_dps = max(r_dps, float(ev_sp_u.stats.effective_dps))
+                    r_ehp = float(ev_sp_u.stats.total_ehp)
             if r_dps > base_dps * 0.85:
                 top_unique_singles.append((u_name, slot_used, fmt_raw, r_dps, r_ehp, u_price))
 
@@ -2111,7 +2137,7 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
                         dps_mult=mw_m,
                         ehp_mult=1.0,
                         synergy_ratio=mw_m,
-                        net_return_score=math.log(max(1.01, mw_m)) * 90.0,
+                        net_return_score=math.log(max(1.01, mw_m)) * 96.0 + 6.0,
                         partner_skill=meta_g.name,
                         footprint=ResourceFootprint(
                             socket_groups=1,
@@ -2119,9 +2145,116 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
                             required_tags=("attack",),
                         ),
                         pieces=[meta_g.name, ew_g.name, sm_g.name],
-                        summary=f"Blind PoB2 meta-wrapper ({meta_g.name} applies {ew_g.name} + {sm_g.name}: {mw_m:.2f}x boss DPS).",
+                        summary=f"Blind PoB2 1-dash QoL meta-wrapper ({meta_g.name} applies {ew_g.name} + {sm_g.name} with zero activation delay: {mw_m:.2f}x boss DPS).",
                         verified_host=f"{asc.name}::{gem.name}",
                     ))
+
+    # 6b. Blind QoL Blasphemy Aura Curse & Universal Muster Undead Zoo Discovery
+    blas_g = gd.gems_by_name.get("Blasphemy")
+    tc_g = gd.gems_by_name.get("Temporal Chains")
+    if blas_g is not None and not ("minion" in eff_tags and gem.spirit_cost > 0):
+        off_curse_name = "Despair" if "chaos" in eff_tags else ("Elemental Weakness" if bool(eff_tags & {"fire", "cold", "lightning"}) else "Vulnerability")
+        off_c_g = gd.gems_by_name.get(off_curse_name)
+        u_no_curse = [g for g in u_base_groups if not str(g.get("label", "")).startswith("Curse (")]
+        ev_nc = _eval_skills_fast_on_loaded_host(
+            worker, gd, cls, asc, gem, tier, probe_gear, probe_nodes,
+            supports=probe_main_sups, spirit_gems=[], utility_groups=u_no_curse, combo_pair=cpair,
+        )
+        d_nc = float(ev_nc.stats.effective_dps) if ev_nc.ok and ev_nc.stats.effective_dps > 0 else base_dps
+        if off_c_g is not None:
+            u_blas = [*u_no_curse, {
+                "label": f"Passive Aura (Blasphemy - {off_c_g.name})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": [
+                    {"id": blas_g.id, "name": blas_g.name, "level": tier.gem_level, "quality": tier.gem_quality},
+                    {"id": off_c_g.id, "name": off_c_g.name, "level": tier.gem_level, "quality": tier.gem_quality},
+                ],
+            }]
+            ev_bl = _eval_skills_fast_on_loaded_host(
+                worker, gd, cls, asc, gem, tier, probe_gear, probe_nodes,
+                supports=probe_main_sups, spirit_gems=[], utility_groups=u_blas, combo_pair=cpair,
+            )
+            if ev_bl.ok and ev_bl.stats.spirit_unreserved >= 0 and float(ev_bl.stats.effective_dps) >= d_nc * 1.12:
+                bl_m = float(ev_bl.stats.effective_dps) / max(1.0, d_nc)
+                req_c_tag = ("chaos",) if off_curse_name == "Despair" else (tuple(sorted(eff_tags & {"fire", "cold", "lightning"}))[:1] if off_curse_name == "Elemental Weakness" else ("physical",))
+                out_bricks.append(MechanismBrick(
+                    id=_short_id("util_qol_blas", off_c_g.name),
+                    name=f"Blasphemy ({off_c_g.name}) 0-Button Pack Aura",
+                    category="utility",
+                    kind="qol_curse_aura",
+                    dps_mult=bl_m,
+                    ehp_mult=1.0,
+                    synergy_ratio=bl_m,
+                    net_return_score=math.log(max(1.01, bl_m)) * 92.0 + 7.5,
+                    footprint=ResourceFootprint(
+                        spirit_cost=60,
+                        socket_groups=1,
+                        required_tags=req_c_tag,
+                        forbidden_tags=("minion",),
+                    ),
+                    pieces=["Blasphemy", off_c_g.name],
+                    summary=f"0-button QoL curse aura (Blasphemy + {off_c_g.name}: {bl_m:.2f}x instant pack & boss DPS for 60 Spirit, 0s activation delay).",
+                    verified_host=f"{asc.name}::{gem.name}",
+                ))
+                if tc_g is not None and "Whispers of Doom" in {str(nd.get("name", "")) for nd in gd.nodes.values() if nd.get("isKeystone")}:
+                    out_bricks.append(MechanismBrick(
+                        id=_short_id("def_qol_blas_dual", off_c_g.name, tc_g.name),
+                        name=f"Blasphemy ({off_c_g.name} + {tc_g.name}) + Whispers of Doom Shell",
+                        category="defense",
+                        kind="qol_dual_curse_aura",
+                        dps_mult=bl_m,
+                        ehp_mult=1.18,
+                        synergy_ratio=bl_m * 1.18,
+                        net_return_score=math.log(max(1.01, bl_m * 1.18)) * 94.0 + 9.0,
+                        locked_keystones=["Whispers of Doom"],
+                        footprint=ResourceFootprint(
+                            spirit_cost=120,
+                            socket_groups=1,
+                            required_tags=req_c_tag,
+                            forbidden_tags=("minion",),
+                            required_keystones=("Whispers of Doom",),
+                        ),
+                        pieces=["Blasphemy", off_c_g.name, tc_g.name, "Whispers of Doom"],
+                        summary=f"Dual-curse QoL aura bypassing Whispers of Doom's 2x activation delay ({off_c_g.name} + {tc_g.name}: {bl_m:.2f}x DPS & 1.18x EHP slow).",
+                        verified_host=f"{asc.name}::{gem.name}",
+                    ))
+
+    muster_g = gd.support_gems_by_name.get("Muster")
+    cleric_g = gd.gems_by_name.get("Skeletal Cleric")
+    storm_m_g = gd.gems_by_name.get("Skeletal Storm Mage")
+    if muster_g is not None and cleric_g is not None and storm_m_g is not None and "minion" in eff_tags and "undead" in eff_tags and gd.can_support_gem(gem, muster_g):
+        u_zoo = [
+            *u_base_groups,
+            {"label": "Muster Minion (Skeletal Cleric)", "enabled": True, "includeInFullDPS": False, "gems": [{"id": cleric_g.id, "name": cleric_g.name, "level": tier.gem_level, "quality": tier.gem_quality, "count": 1}]},
+            {"label": "Muster Minion (Skeletal Storm Mage)", "enabled": True, "includeInFullDPS": False, "gems": [{"id": storm_m_g.id, "name": storm_m_g.name, "level": tier.gem_level, "quality": tier.gem_quality, "count": 1}]},
+        ]
+        sups_with_muster = [*probe_main_sups[:3], muster_g]
+        ev_zoo = _eval_skills_fast_on_loaded_host(
+            worker, gd, cls, asc, gem, tier, probe_gear, probe_nodes,
+            supports=sups_with_muster, spirit_gems=[], utility_groups=u_zoo, combo_pair=cpair,
+        )
+        if ev_zoo.ok and float(ev_zoo.stats.effective_dps) >= d3_0 * 1.18:
+            zoo_m = float(ev_zoo.stats.effective_dps) / max(1.0, d3_0)
+            out_bricks.append(MechanismBrick(
+                id=_short_id("util_muster_zoo", gem.name),
+                name="Muster Reviving Undead Minion Zoo",
+                category="utility",
+                kind="undead_muster_zoo",
+                dps_mult=zoo_m,
+                ehp_mult=1.0,
+                synergy_ratio=zoo_m,
+                net_return_score=math.log(max(1.01, zoo_m)) * 96.0,
+                locked_supports=["Muster"],
+                footprint=ResourceFootprint(
+                    spirit_cost=55,
+                    socket_groups=2,
+                    required_tags=("minion", "undead"),
+                ),
+                pieces=["Muster", "Skeletal Cleric", "Skeletal Storm Mage"],
+                summary=f"PoB2-verified Muster Undead Zoo (1x Cleric + 1x Storm Mage + Sceptre Warriors: {zoo_m:.2f}x army DPS + revive & Shock).",
+                verified_host=f"{asc.name}::{gem.name}",
+            ))
 
     # 7a. Nearby-Keystone Sweep on EVERY basis host (tests Keystones within <=22 hops on a 58-point tree!)
     _, _, ev_ks_base = _eval_host_baseline(

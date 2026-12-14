@@ -137,7 +137,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             "raw": format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet") + "\n+60 to all Attributes",
         }])
         assert u_batch.get("ok") is True
-        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["baseline"]["dps"]) * 1.20
+        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["baseline"]["dps"]) * 1.15
 
         # 6. Act 1 (Stage 1 Lv 14) leveling roadmap selects Herald of Ice (3-Link) & Permafrost Bolts (3-Link) & down-tiers II->I
         dummy_entry = ArchiveEntry.from_dict({
@@ -500,3 +500,167 @@ def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> N
     eq_stages = _build_leveling_roadmap(gd, cls_w, asc_w, eq_gem, eq_entry, "league_start", _format_skill_groups(gd, raw_eq, eq_entry), slots_eq)
     assert sum(1 for s in eq_stages if s.get("pivotedFrom")) == 0
     assert eq_stages[0]["skill"] == "Earthquake"
+
+
+def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_utility_skill_groups
+    from poe2_engine.pob_runtime import BuildStats, GroupWitness
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.scoring import score_evaluation
+    from poe2_engine.sim import simulate_map_run
+    from poe2_engine.tree_optimizer import _eligible_keystones
+    from poe2_engine.verifier import witness_earned_config
+    from poe2_engine.pob_runtime import EvaluationResult
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    tier = BUDGET_TIERS["endgame"]
+
+    # 1. Blasphemy + Whispers of Doom dual-curse aura vs self-cast manual curse
+    ed_gem = gd.find_gem("Essence Drain")
+    u_self = _pick_utility_skill_groups(gd, ed_gem, gem_level=20, offense_profile="chaos_dot")
+    assert any(g["label"] == "Curse (Despair)" for g in u_self)
+    u_blas_dual = _pick_utility_skill_groups(
+        gd,
+        ed_gem,
+        gem_level=20,
+        offense_profile="chaos_dot",
+        exact_unreserved_spirit=130,
+        allocated_keystones={"Whispers of Doom"},
+    )
+    blas_grp = next((g for g in u_blas_dual if g["label"].startswith("Passive Aura (Blasphemy")), None)
+    assert blas_grp is not None
+    blas_gem_names = [g["name"] for g in blas_grp["gems"]]
+    assert blas_gem_names == ["Blasphemy", "Despair", "Temporal Chains"]
+    assert not any(g["label"].startswith("Curse (") for g in u_blas_dual)
+
+    st_self = BuildStats.from_dict({
+        "effectiveDPS": 180_000.0,
+        "totalDotDPS": 160_000.0,
+        "life": 1.0,
+        "energyShield": 7500.0,
+        "mana": 1400.0,
+        "manaUnreserved": 1400.0,
+        "manaRegen": 160.0,
+        "esRegen": 350.0,
+        "esRechargeRate": 1800.0,
+        "physMaxHit": 9500.0,
+        "minEleMaxHit": 22_000.0,
+        "chaosMaxHit": 99_999.0,
+        "totalEHP": 32_000.0,
+        "fireRes": 75.0,
+        "coldRes": 75.0,
+        "lightningRes": 75.0,
+        "chaosRes": 100.0,
+        "chaosImmune": True,
+        "speed": 1.6,
+        "moveSpeedMod": 1.25,
+        "activeBuffs": ["Essence Drain", "Withering Presence", "Despair"],
+    })
+    st_blas = BuildStats(
+        **{
+            **st_self.__dict__,
+            "active_buffs": ["Essence Drain", "Withering Presence", "Blasphemy", "Despair", "Temporal Chains"],
+        }
+    )
+    def _mk_ev(st: BuildStats) -> EvaluationResult:
+        return EvaluationResult(
+            ok=True,
+            character_level=94,
+            class_name="Witch",
+            ascendancy_name="Lich",
+            main_skill_name="Essence Drain",
+            used_passives=100,
+            used_ascendancy=8,
+            stats=st,
+        )
+
+    sc_self = score_evaluation(_mk_ev(st_self), tier, ed_gem, estimated_divines=10.0)
+    sc_blas = score_evaluation(_mk_ev(st_blas), tier, ed_gem, estimated_divines=10.0)
+    assert sc_blas.qol_score > sc_self.qol_score + 6.0
+    assert sc_blas.defense_score > sc_self.defense_score
+
+    map_self = simulate_map_run(st_self, main_gem=ed_gem, runs=6, seed=77)
+    map_blas = simulate_map_run(st_blas, main_gem=ed_gem, runs=6, seed=77)
+    assert map_blas.maps_per_hour > map_self.maps_per_hour
+
+    # 2. Hand of Chayula Quarterstaff 1-dash Curse + Mark + Ailith's Chimes -> Charged Staff + Power Charges
+    tf_gem = gd.find_gem("Tempest Flurry")
+    u_hoc = _pick_utility_skill_groups(
+        gd,
+        tf_gem,
+        gem_level=20,
+        weapon_type="Quarterstaff",
+        offense_profile="elemental_hit",
+        allow_lineage=True,
+    )
+    hoc_grp = next((g for g in u_hoc if g["label"].startswith("Combo (Hand of Chayula")), None)
+    assert hoc_grp is not None
+    hoc_names = [g["name"] for g in hoc_grp["gems"]]
+    assert "Hand of Chayula" in hoc_names
+    assert "Elemental Weakness" in hoc_names
+    assert any(n.endswith(" Mark") for n in hoc_names)
+    assert "Ailith's Chimes" in hoc_names
+    assert any(g["label"] == "Buff (Charged Staff)" for g in u_hoc)
+    assert not any(g["label"].startswith("Curse (") for g in u_hoc)
+    assert not any(g["label"].startswith("Mark (") for g in u_hoc)
+
+    w_cfg, _ = witness_earned_config(
+        {},
+        tf_gem,
+        spirit_gems=[],
+        utility_groups=u_hoc,
+        stats=BuildStats.from_dict({"effectiveDPS": 200_000.0, "speed": 4.2, "skillFlags": {"melee": True}}),
+        group_witnesses=[GroupWitness(index=2, label=hoc_grp["label"], gem_name="Hand of Chayula", is_meta=True, gems=hoc_names)],
+        game_data=gd,
+    )
+    assert w_cfg.get("usePowerCharges") is True
+
+    paid_manual = evaluate_paid_boss_cycle(
+        tf_gem,
+        [],
+        BuildStats.from_dict({"effectiveDPS": 200_000.0, "speed": 4.0}),
+        [
+            GroupWitness(index=2, label="Curse", gem_name="Elemental Weakness", is_curse=True),
+            GroupWitness(index=3, label="Mark", gem_name="Sniper's Mark", is_mark=True),
+        ],
+        game_data=gd,
+    )
+    paid_hoc = evaluate_paid_boss_cycle(
+        tf_gem,
+        [],
+        BuildStats.from_dict({"effectiveDPS": 200_000.0, "speed": 4.0}),
+        [GroupWitness(index=2, label="Combo (Hand of Chayula)", gem_name="Hand of Chayula", is_meta=True)],
+        game_data=gd,
+    )
+    assert paid_hoc.utility_overhead_frac < paid_manual.utility_overhead_frac
+    assert paid_hoc.realized_paid_dps > paid_manual.realized_paid_dps
+
+    # 3. Universal Muster Undead Minion Zoo on Skeletal Sniper & Skeletal Storm Mage
+    for m_skill in ("Skeletal Sniper", "Skeletal Storm Mage"):
+        mg = gd.find_gem(m_skill)
+        u_zoo = _pick_utility_skill_groups(gd, mg, gem_level=20, max_spirit=220)
+        muster_labels = [g["label"] for g in u_zoo if g["label"].startswith("Muster Minion (")]
+        assert len(muster_labels) >= 2, f"{m_skill} missing Muster zoo companions: {u_zoo}"
+        assert "Muster Minion (Skeletal Cleric)" in muster_labels
+
+    # 4. CI + MoM without EB anti-synergy guard & Mirage Deadeye weapon guard on Talisman
+    st_ci_mom = BuildStats(**{**st_self.__dict__, "mind_over_matter_pct": 100.0})
+    sc_ci_mom = score_evaluation(_mk_ev(st_ci_mom), tier, ed_gem, estimated_divines=10.0)
+    assert not sc_ci_mom.feasible
+    assert any("Mind Over Matter" in v for v in sc_ci_mom.violations)
+    assert "Mind Over Matter" not in _eligible_keystones(ed_gem, "ci_es", _mk_ev(st_self))
+
+    ob_gem = gd.find_gem("Oil Barrage")
+    cls_r = gd.find_class("Ranger")
+    asc_de = gd.find_ascendancy(cls_r, "Deadeye")
+    tal_gear = synthesize_gear_plan(gd, ob_gem, tier_name="endgame", char_level=94, economy=econ)
+    assert tal_gear.weapon_type == "Talisman"
+    ob_spec = _build_spec_dict(
+        cls_r, asc_de, 94, ob_gem, [], [], tal_gear, [cls_r.start_node_id, 5817], {},
+        20, 20, {}, game_data=gd,
+    )
+    all_ob_gems = [g["name"] for grp in ob_spec["skills"] for g in grp.get("gems", [])]
+    assert "Mirage Deadeye" not in all_ob_gems

@@ -921,6 +921,20 @@ def audit_site_exports(
             violations["keystone_conflict"].append(f"{bid}: Chaos Inoculation + Blood Magic/LowLife")
         if "blood magic" in ks_names and ("mind over matter" in ks_names or "eldritch battery" in ks_names or cfg.get("conditionFullMana")):
             violations["keystone_conflict"].append(f"{bid}: Blood Magic + Mana keystone/FullMana")
+        if "chaos inoculation" in ks_names and "mind over matter" in ks_names and "eldritch battery" not in ks_names:
+            violations["ci_mom_without_eb"].append(f"{bid}: Chaos Inoculation + Mind Over Matter without Eldritch Battery")
+        alloc_node_ids_aud = {
+            int(tok.strip())
+            for tok in ((spec_el.attrib.get("nodes", "") if spec_el is not None else "").split(","))
+            if tok.strip().isdigit()
+        }
+        if (5817 in alloc_node_ids_aud or "mirage deadeye" in all_gems) and w1_low:
+            if not any(wk in w1_low for wk in ("bow", "crossbow", "spear")):
+                violations["incompatible_ascendancy_skill_weapon"].append(f"{bid}: Mirage Deadeye on non-Bow/Crossbow/Spear weapon")
+        if mlow == "poison trap" and "despair" in all_gems:
+            all_items_low_aud = " ".join(items_by_id.values()).lower()
+            if ("herald of ash" in all_gems or "elemental weakness" in all_gems) and "plaguefinger" not in all_items_low_aud:
+                violations["poison_trap_mismatched_herald_or_curse"].append(f"{bid}: Herald of Ash / Elemental Weakness on pure Poison Trap")
 
         # 9. Wrong-ascendancy config flags
         if cfg.get("Unbound") and asc != "Invoker":

@@ -128,18 +128,43 @@ def evaluate_paid_boss_cycle(
         target="pinnacle",
     )
 
-    # Count manual utility actions (curses, marks, manual exposure/buff skills) that consume cast time
-    n_manual_utils = 0
+    # Count manual utility actions by real PoE2 cast & activation latency:
+    # - Blasphemy (is_reservation): 0.000 manual overhead (0-button aura, bypasses activation delay).
+    # - Multi-debuff container strike/throw (Hand of Chayula / Weaver's Trap): 1 fast consolidated action (0.030).
+    # - Manual self-cast Curses: 0.068 (cast + 1.5s ground activation delay), or 0.095 each when >=2 manual
+    #   curses require Whispers of Doom ("Double Activation Delay of Curses" -> ~3.0s delay).
+    # - Manual Marks: 0.050; other manual utility/exposure/empower casts: 0.048.
+    n_manual_curses = 0
+    n_manual_marks = 0
+    n_meta_wrappers = 0
+    n_other_manual_utils = 0
     for gw in group_witnesses or ():
-        if gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion or gw.is_meta:
+        if gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
             continue
         if one_button:
             continue
-        if gw.is_curse or gw.is_mark:
-            n_manual_utils += 1
-        elif not gw.label.lower().startswith("combo ("):
-            n_manual_utils += 1
-    util_overhead = min(0.24, 0.055 * n_manual_utils)
+        gw_low = str(gw.gem_name or "").strip().lower()
+        lbl_low = str(gw.label or "").strip().lower()
+        if lbl_low.startswith("clear"):
+            continue
+        if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
+            if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit"):
+                n_meta_wrappers += 1
+            continue
+        if gw.is_curse:
+            n_manual_curses += 1
+        elif gw.is_mark:
+            n_manual_marks += 1
+        elif not lbl_low.startswith("combo ("):
+            n_other_manual_utils += 1
+    curse_per_btn = 0.095 if n_manual_curses >= 2 else 0.068
+    raw_util_overhead = (
+        n_manual_curses * curse_per_btn
+        + n_manual_marks * 0.050
+        + n_meta_wrappers * 0.030
+        + n_other_manual_utils * 0.048
+    )
+    util_overhead = min(0.28, raw_util_overhead)
 
     # Identify best active non-herald Freeze primer group (excluding groups linked with a Freeze-consuming support)
     best_gw: GroupWitness | None = None

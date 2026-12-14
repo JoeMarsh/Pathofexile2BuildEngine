@@ -535,19 +535,44 @@ def strip_unique_conflicting_curses(
             if nm_low == "whispers of doom" or "additional curse" in st_low:
                 has_extra_curse_limit = True
                 break
-    if has_extra_curse_limit:
-        return list(utility_groups)
+    curse_limit = 2 if has_extra_curse_limit else 1
+    rem_curse_slots = max(0, curse_limit - len(item_curses))
 
     cleaned: list[dict[str, Any]] = []
+    seen_curses: set[str] = set(item_curses)
     for grp in utility_groups:
         gems = list(grp.get("gems") or ())
         if not gems:
             continue
         g0_low = str(gems[0].get("name", "")).strip().lower()
-        g1_low = str(gems[1].get("name", "")).strip().lower() if len(gems) > 1 else ""
-        if g0_low in known_curses or (g0_low == "blasphemy" and g1_low in known_curses):
-            continue
-        cleaned.append(grp)
+        if g0_low in known_curses:
+            if g0_low in seen_curses or rem_curse_slots <= 0:
+                continue
+            seen_curses.add(g0_low)
+            rem_curse_slots -= 1
+            cleaned.append(grp)
+        elif g0_low in ("blasphemy", "hand of chayula"):
+            kept_gems = [gems[0]]
+            for ge in gems[1:]:
+                gn_low = str(ge.get("name", "")).strip().lower()
+                if gn_low in known_curses:
+                    if gn_low not in seen_curses and rem_curse_slots > 0:
+                        seen_curses.add(gn_low)
+                        rem_curse_slots -= 1
+                        kept_gems.append(ge)
+                else:
+                    kept_gems.append(ge)
+            has_payload = any(
+                str(ge.get("name", "")).strip().lower() in known_curses
+                or str(ge.get("name", "")).strip().lower().endswith(" mark")
+                for ge in kept_gems[1:]
+            )
+            if has_payload:
+                new_grp = dict(grp)
+                new_grp["gems"] = kept_gems
+                cleaned.append(new_grp)
+        else:
+            cleaned.append(grp)
     return cleaned
 
 
@@ -770,6 +795,9 @@ def _pick_utility_skill_groups(
     offense_profile: str = "",
     ascendancy_name: str = "",
     allow_auto_combo: bool = True,
+    exact_unreserved_spirit: int = 0,
+    allocated_keystones: set[str] | None = None,
+    allow_lineage: bool = False,
 ) -> list[dict[str, Any]]:
     """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
 
@@ -822,22 +850,35 @@ def _pick_utility_skill_groups(
         else ("Elemental Weakness" if is_ele else "Vulnerability")
     )
 
+    ks_low_util = {str(k).strip().lower() for k in (allocated_keystones or ())}
+    has_whispers_of_doom = "whispers of doom" in ks_low_util and "no spirit" not in ks_low_util
+    mlow_init = main_gem.name.lower()
+    wt_low_init = weapon_type.strip().lower()
+    wtypes_low_init = {wt_low_init} if wt_low_init else {w.lower() for w in (main_gem.weapon_types or ())}
+    is_qstaff_init = "quarterstaff" in wtypes_low_init or ("staff" in wtypes_low_init and "attack" in tags)
+    is_spirit_minion = is_minion and main_gem.spirit_cost > 0
+    is_tamed_comp = mlow_init == "tamed companion"
+    def_second_curse = "Temporal Chains" if curse_name != "Temporal Chains" else "Enfeeble"
+
     # One-Button / Lazy Build mode: ZERO manual active buttons! Only passive Blasphemy aura if Spirit fits.
     if one_button:
         groups_1b: list[dict[str, Any]] = []
         used_spirit = sum(max(0, sg.spirit_cost) for sg in (spirit_gems or []))
         if is_meta:
             used_spirit += max(100, main_gem.spirit_cost)
-        is_spirit_minion = is_minion and main_gem.spirit_cost > 0
-        if not is_spirit_minion and not is_meta and (max_spirit - used_spirit) >= 60:
+        avail_1b_sp = exact_unreserved_spirit if exact_unreserved_spirit > 0 else (max_spirit - used_spirit)
+        if not is_spirit_minion and not is_tamed_comp and not is_meta and avail_1b_sp >= 60:
             bl = _gem_entry("Blasphemy")
             cu = _gem_entry(curse_name)
+            cu2 = _gem_entry(def_second_curse) if (has_whispers_of_doom and avail_1b_sp >= 120) else None
             if bl and cu:
+                b_gems = [bl, cu] + ([cu2] if cu2 else [])
+                b_lbl = f"{curse_name} + {def_second_curse}" if cu2 else curse_name
                 groups_1b.append({
-                    "label": f"Passive Aura (Blasphemy - {curse_name})",
+                    "label": f"Passive Aura (Blasphemy - {b_lbl})",
                     "enabled": True,
                     "includeInFullDPS": False,
-                    "gems": [bl, cu],
+                    "gems": b_gems,
                 })
         return groups_1b
 
@@ -897,16 +938,110 @@ def _pick_utility_skill_groups(
                         local_sup_families.update(fams)
         return gems_list
 
-    # 1. Primary Curse (+ Heightened Curse / Focused Curse)
-    c_gems = _attach_supports(curse_name, ("Heightened Curse", "Focused Curse"), max_sups=2)
-    if c_gems:
-        groups.append({
-            "label": f"Curse ({curse_name})",
-            "enabled": True,
-            "includeInFullDPS": False,
-            "gems": c_gems,
-        })
-        added_gem_names.add(curse_name.lower())
+    # 1. QoL Curse & Mark Automation (Blasphemy 0-button Aura / Whispers of Doom Dual-Curse / Hand of Chayula 1-Dash):
+    #    - When exact PoB2 unreserved Spirit >= 120 and Whispers of Doom is allocated (on non-Spirit-minion hosts),
+    #      automate BOTH Primary Curse + Temporal Chains inside Blasphemy (bypasses Whispers' 2x activation delay!).
+    #    - When Whispers of Doom is allocated with 60..119 idle Spirit, automate Temporal Chains inside Blasphemy
+    #      and deliver the Primary Curse via Hand of Chayula (Quarterstaff) or manual Curse.
+    #    - When non-Quarterstaff build has >= 60 verified idle unreserved Spirit, upgrade manual Curse to Blasphemy!
+    #    - On Quarterstaff melee attacks (Lv9+), collapse Curse + Mark (+ Ailith's Chimes Power Charge) into Hand of Chayula!
+    can_use_blasphemy = (
+        not is_spirit_minion
+        and not is_tamed_comp
+        and not is_meta
+        and not (is_minion and main_gem.spirit_cost == 0)
+        and gem_level >= 8
+        and exact_unreserved_spirit >= 60
+    )
+    if can_use_blasphemy and has_whispers_of_doom and exact_unreserved_spirit >= 120:
+        bl = _gem_entry("Blasphemy")
+        cu1 = _gem_entry(curse_name)
+        cu2 = _gem_entry(def_second_curse)
+        if bl and cu1 and cu2:
+            groups.append({
+                "label": f"Passive Aura (Blasphemy - {curse_name} + {def_second_curse})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": [bl, cu1, cu2],
+            })
+            added_gem_names.update({"blasphemy", curse_name.lower(), def_second_curse.lower()})
+    elif can_use_blasphemy and has_whispers_of_doom:
+        bl = _gem_entry("Blasphemy")
+        cu2 = _gem_entry(def_second_curse)
+        if bl and cu2:
+            groups.append({
+                "label": f"Passive Aura (Blasphemy - {def_second_curse})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": [bl, cu2],
+            })
+            added_gem_names.update({"blasphemy", def_second_curse.lower()})
+    elif can_use_blasphemy and not is_qstaff_init:
+        bl = _gem_entry("Blasphemy")
+        cu1 = _gem_entry(curse_name)
+        if bl and cu1:
+            groups.append({
+                "label": f"Passive Aura (Blasphemy - {curse_name})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": [bl, cu1],
+            })
+            added_gem_names.update({"blasphemy", curse_name.lower()})
+
+    if (
+        is_qstaff_init
+        and "attack" in tags
+        and gem_level >= 9
+        and "Hand of Chayula" in game_data.gems_by_name
+        and (curse_name.lower() not in added_gem_names or _pick_mark_name(main_gem, offense_profile))
+    ):
+        hoc_entry = _gem_entry("Hand of Chayula")
+        if hoc_entry:
+            hoc_gems: list[dict[str, Any]] = [hoc_entry]
+            hoc_parts: list[str] = []
+            if curse_name.lower() not in added_gem_names:
+                cu_e = _gem_entry(curse_name)
+                if cu_e:
+                    hoc_gems.append(cu_e)
+                    hoc_parts.append(curse_name)
+                    added_gem_names.add(curse_name.lower())
+            hoc_mk_name = _pick_mark_name(main_gem, offense_profile)
+            if hoc_mk_name and hoc_mk_name.lower() not in added_gem_names:
+                mk_e = _gem_entry(hoc_mk_name)
+                if mk_e:
+                    hoc_gems.append(mk_e)
+                    hoc_parts.append(hoc_mk_name)
+                    added_gem_names.add(hoc_mk_name.lower())
+            if len(hoc_gems) >= 2:
+                hoc_obj = game_data.gems_by_name.get("Hand of Chayula")
+                ac_obj = game_data.support_gems_by_name.get("Ailith's Chimes")
+                if allow_lineage and hoc_obj and ac_obj and game_data.can_support_gem(hoc_obj, ac_obj):
+                    ac_e = _gem_entry(ac_obj.name, prefer_support=True)
+                    if ac_e:
+                        hoc_gems.append(ac_e)
+                        added_gem_names.add("ailith's chimes")
+                else:
+                    pd_e = _gem_entry("Prolonged Duration II", prefer_support=True)
+                    if pd_e:
+                        hoc_gems.append(pd_e)
+                groups.append({
+                    "label": f"Combo (Hand of Chayula: {' + '.join(hoc_parts)})",
+                    "enabled": True,
+                    "includeInFullDPS": False,
+                    "gems": hoc_gems,
+                })
+                added_gem_names.add("hand of chayula")
+
+    if curse_name.lower() not in added_gem_names:
+        c_gems = _attach_supports(curse_name, ("Heightened Curse", "Focused Curse"), max_sups=2)
+        if c_gems:
+            groups.append({
+                "label": f"Curse ({curse_name})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": c_gems,
+            })
+            added_gem_names.add(curse_name.lower())
 
     # 2. Data-Driven Producer -> Consumer Combo Partner (parsed live from PoB2 gem data!)
     _PARTNER_DEFAULT_SUPPORTS: dict[str, tuple[str, ...]] = {
@@ -1059,6 +1194,7 @@ def _pick_utility_skill_groups(
         or ("lingering illusion" in added_gem_names)
         or ("siphoning strike" in added_gem_names)
         or ("combat frenzy" in sp_names_for_cs)
+        or ("ailith's chimes" in added_gem_names)
     )
     if is_qstaff_skill and not main_consumes_power_charges and has_power_gen_for_cs and "charged staff" not in added_gem_names:
         cs_gems = _attach_supports("Charged Staff", ("Elemental Armament II", "Lightning Attunement", "Prolonged Duration II"), max_sups=3)
@@ -1166,15 +1302,29 @@ def _pick_utility_skill_groups(
                             "gems": a_gems,
                         })
                         added_gem_names.add(army_name.lower())
-        elif mlow == "skeletal frost mage":
-            # Permanent Cold Caster Minion army: pair 1x Skeletal Storm Mage (Shock + Muster stack),
-            # 1x Skeletal Cleric (revive + Muster stack), and Frost Bomb (Cold Exposure — stripped cleanly if Rakiata's Flow is linked!)
-            if max_spirit >= 180:
+        elif "persistent" in tags and "undead" in tags and main_gem.spirit_cost > 0:
+            # Universal Muster Reviving Undead Minion Zoo:
+            # Pair 1x Skeletal Cleric (~18-20 Spirit at Lv20: heals/revives army + Muster stack) and
+            # 1x complementary utility reviving Undead companion (Skeletal Reaver Armour Break for Physical/Chaos
+            # armies, Skeletal Storm Mage Shock for Elemental/Spectre armies, or Skeletal Frost Mage Chill/Exposure
+            # when main skill is Skeletal Storm Mage) so Muster multiplies the entire army legally in PoB2!
+            min_zoo_sp = 210 if mlow == "summon spectre" else 175
+            if max_spirit >= min_zoo_sp:
+                if "physical" in eff_tags and "lightning" not in eff_tags and "cold" not in eff_tags:
+                    sec_comp = (
+                        ("Skeletal Storm Mage", ("Shock", "Rapid Casting II", "Overcharge"))
+                        if mlow == "skeletal reaver"
+                        else ("Skeletal Reaver", ("Armour Break III", "Martial Tempo", "Feeding Frenzy II"))
+                    )
+                elif mlow == "skeletal storm mage":
+                    sec_comp = ("Skeletal Frost Mage", ("Ice Bite II", "Cold Exposure", "Rapid Casting II"))
+                else:
+                    sec_comp = ("Skeletal Storm Mage", ("Shock", "Rapid Casting II", "Overcharge"))
                 for comp_name, comp_sups in (
-                    ("Skeletal Storm Mage", ("Shock", "Rapid Casting II", "Overcharge")),
+                    sec_comp,
                     ("Skeletal Cleric", ("Meat Shield II", "Minion Mastery")),
                 ):
-                    if comp_name.lower() not in added_gem_names:
+                    if comp_name.lower() != mlow and comp_name.lower() not in added_gem_names:
                         cm_gems = _attach_supports(comp_name, comp_sups, max_sups=3, fallback_from_pob=False)
                         if cm_gems:
                             cm_gems[0]["count"] = 1
@@ -1185,7 +1335,7 @@ def _pick_utility_skill_groups(
                                 "gems": cm_gems,
                             })
                             added_gem_names.add(comp_name.lower())
-            if "frost bomb" not in added_gem_names:
+            if "cold" in eff_tags and "frost bomb" not in added_gem_names:
                 fb_gems = _attach_supports("Frost Bomb", ("Cold Exposure", "Potent Exposure", "Short Fuse II"), max_sups=3)
                 if fb_gems:
                     groups.append({
@@ -2714,6 +2864,13 @@ def _build_spec_dict(
                 continue
             glow = gname.lower()
             dlow = (g_obj.description or "").lower()
+            # Strictly enforce PoE2 weapon-class compatibility on Ascendancy-granted skills (e.g. Mirage Deadeye -> Bow/Crossbow/Spear only, NEVER Talisman!)
+            if g_obj.weapon_types:
+                from poe2_engine.verifier import _normalize_weapon_classes
+
+                eq_w_classes = _normalize_weapon_classes(getattr(gear, "weapon_type", "") or "")
+                if eq_w_classes and not (set(g_obj.weapon_types) & eq_w_classes):
+                    continue
             # 1. Ranged Attack Mirage container (e.g. Deadeye Mirage Deadeye): socket a DISTINCT secondary ranged attack!
             if ("socketed ranged attacks" in dlow or "socketed projectile attacks" in dlow) and is_ranged_proj_attack and not _is_meta_trigger(main_gem):
                 sec_gem = _pick_mirage_secondary_ranged_gem(game_data, main_gem, used_active_names | existing_first_gems)
@@ -3999,6 +4156,22 @@ def optimize_support_gems(
                 last_cfg = cfg_arg
             if ev.ok:
                 s_dps = _eval_dps_metric(ev, enforce_mana=False)
+                # Freeze-consuming payoff supports (e.g. Biting Frost I/II) grant SkillConsumesFreeze:
+                # only 1 single hit consumes each Boss Freeze cycle! Evaluate paid single-consumption duty-cycle DPS
+                # so rapid-fire skills never treat single-hit freeze consumption as 100% continuous Frozen uptime.
+                if any(game_data.gem_has_skill_type(s_t, "SkillConsumesFreeze") for s_t in trial) and not game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze"):
+                    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+                    paid_bf = evaluate_paid_boss_cycle(
+                        main_gem=main_gem,
+                        main_supports=trial,
+                        stats=ev.stats,
+                        group_witnesses=_base_witnesses,
+                        game_data=game_data,
+                        one_button=one_button,
+                        unfrozen_fallback_dps=loc_dps,
+                    )
+                    s_dps = paid_bf.realized_paid_dps / max(1.0, paid_bf.shotgun_overlap)
                 if s_dps > loc_dps * 1.002:
                     loc_chosen = trial
                     loc_used.update(fams)
