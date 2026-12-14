@@ -1453,11 +1453,15 @@ function describeBuildPlaystyle(b) {
   }
 
   const bTag = (s) => `<b>${esc(s)}</b>`;
+  const mainDisplay = b.skillMinionName ? `${b.mainSkill} (${b.skillMinionName})` : b.mainSkill;
   let clearLine = "";
   if (b.clearSkill && !b.oneButton) {
-    clearLine = `Use ${bTag(b.clearSkill)} (auto-swaps to Weapon Set 2) for pack clearing; ${bTag(b.mainSkill)} on tanky rares.`;
+    clearLine = `Use ${bTag(b.clearSkill)} (auto-swaps to Weapon Set 2) for pack clearing; ${bTag(mainDisplay)} on tanky rares.`;
   } else if (tags.has("minion")) {
-    clearLine = `Your ${bTag(b.mainSkill)} army clears packs automatically while you walk and loot.`;
+    const spUnitNote = b.skillMinionName && b.skillMinionSpirit
+      ? (b.skillMinionKind === "beast" ? ` (${b.skillMinionSpirit}% Max Spirit)` : ` (${b.skillMinionSpirit} Spirit each)`)
+      : "";
+    clearLine = `Your ${bTag(mainDisplay)}${esc(spUnitNote)} army clears packs automatically while you walk and loot.`;
   } else if (tags.has("totem")) {
     clearLine = `Place ${bTag(b.mainSkill)} ahead of packs — totems clear while you keep moving.`;
   } else if (isMetaTrig && triggerGrp && triggerGrp.gems[0]) {
@@ -1521,12 +1525,21 @@ function describeBuildPlaystyle(b) {
   return { feelLabel, feelClass, feelTip, clearLine, bossLine, passiveLine };
 }
 
-function gemChipHtml(g, isMain = false) {
+function formatBoundMinionSuffix(b, includeCost = true) {
+  if (!b || !b.skillMinionName) return "";
+  if (!includeCost || !b.skillMinionSpirit) return `: ${b.skillMinionName}`;
+  const costTxt = b.skillMinionKind === "beast" ? `${b.skillMinionSpirit}% Spirit` : `${b.skillMinionSpirit} Spirit ea`;
+  return `: ${b.skillMinionName} (${costTxt})`;
+}
+
+function gemChipHtml(g, isMain = false, buildCtx = null) {
   const gm = state.catalog.gems[g.n] || {};
   const col = gm.color || "white";
   const countPrefix = g.c && g.c > 1 ? `${g.c}× ` : "";
+  const isBoundGem = isMain && buildCtx && buildCtx.skillMinionName && (g.n === "Summon Spectre" || g.n === "Tamed Companion");
+  const minionSuffix = isBoundGem ? formatBoundMinionSuffix(buildCtx, true) : "";
   const n10Tag = isNew10Gem(g.n) ? `<em class="gem-10-tag" title="New Gem in PoE2 1.0.0">1.0</em>` : "";
-  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n)}${n10Tag}</span>`;
+  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n + minionSuffix)}${n10Tag}</span>`;
 }
 
 function icon(name) {
@@ -1589,7 +1602,7 @@ function renderBuildsList(rows) {
               <button type="button" class="bc-save" data-save-build="${id}" aria-pressed="${saved}" aria-label="${saved ? "Remove saved build" : "Save build"}" title="${saved ? "Remove saved build" : "Save build"}">${icon("save")}</button>
             </div>
             <div class="bc-banner-title">
-              <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.mainSkill)}</a></h3>
+              <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</a></h3>
               <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}</div>
             </div>
           </div>
@@ -1633,7 +1646,7 @@ function renderBuildsList(rows) {
           <td>
             <div class="tbl-skill-cell">
               <span class="tbl-el-dot" style="color:${elem.color}" title="${esc(elem.label)}">${elem.svg}</span>
-              <strong>${esc(b.mainSkill)}</strong>
+              <strong>${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</strong>
               ${(b.isNew10Skill || isNew10Gem(b.mainSkill)) ? `<span class="badge-new10">1.0 SKILL</span>` : ""}
               ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
@@ -1831,17 +1844,22 @@ async function openInspector(buildId, opts = {}) {
   const isLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   const tMeta = state.manifest.tiers.find((t) => t.key === b.budgetTier);
   const col = classColor(b.className);
+  const titleSkill = b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill;
   document.getElementById("inspTitle").innerHTML =
-    `${esc(b.mainSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
+    `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
   const tier = b.isImportedPob ? "Imported from PoB2" : tMeta?.label || b.budgetTier;
   document.getElementById("inspSubtitle").textContent =
     `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
 
+  const boundCostBadge = b.skillMinionName && b.skillMinionSpirit
+    ? `<span class="micro-tag combo">${esc(b.skillMinionKind === "beast" ? `Beast: ${b.skillMinionName} (${b.skillMinionSpirit}% Spirit)` : `Spectre: ${b.skillMinionName} (${b.skillMinionSpirit} Spirit ea)`)}</span>`
+    : "";
   const badges = [
     b.isImportedPob
       ? `<span class="saved-pill imported">PoB2 Import</span>`
       : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
     b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, false) : "",
+    boundCostBadge,
     !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
     isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
     b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
@@ -1855,6 +1873,17 @@ async function openInspector(buildId, opts = {}) {
     const callouts = [];
     if (b.discovered_combo) {
       callouts.push(renderComboCalloutHtml(b.discovered_combo));
+    }
+    if (b.skillMinionHint) {
+      const mainCnt = b.skillGroups && b.skillGroups[0] && b.skillGroups[0].gems && b.skillGroups[0].gems[0] ? (b.skillGroups[0].gems[0].c || 1) : 1;
+      const totSpNote = b.skillMinionKind === "spectre" && b.skillMinionSpirit && mainCnt > 1
+        ? ` (${mainCnt}× × ${b.skillMinionSpirit} = ${mainCnt * b.skillMinionSpirit} base Spirit)`
+        : "";
+      callouts.push(
+        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.38);color:#e0f2fe;font-size:12.5px;line-height:1.45">
+          <strong style="color:#38bdf8">${b.skillMinionKind === "beast" ? "Captured Beast Target" : "Bound Spectre Target"}${esc(totSpNote)}:</strong> ${esc(b.skillMinionHint)}
+        </div>`
+      );
     }
     if (b.weaponType === "TrapTool" || b.weaponType === "Trap") {
       callouts.push(
@@ -1938,7 +1967,7 @@ async function openInspector(buildId, opts = {}) {
       const chips = grp.gems
         .map((g, gi) => {
           const isAct = gi === 0 || Boolean(state.catalog.gems[g.n] && !state.catalog.gems[g.n].isSup);
-          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct);
+          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? b : null);
         })
         .join("");
       return `<div class="gem-group-row">
@@ -2231,7 +2260,13 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
                     ? `<span class="stg-badge stg-badge-combo">Combo</span>`
                     : "";
           const newPill = !isMain && !isWs2 && isNewGrp ? `<span class="stg-badge stg-badge-new">New</span>` : "";
-          const roleBadge = `${rolePill}${newPill}`;
+          const unlockPill = stg.stage === 1 && grp.unlockLevel && grp.unlockLevel > 1
+            ? `<span class="stg-badge" style="background:rgba(245,158,11,0.16);color:#fcd34d" title="Unlocks at Character Level ${grp.unlockLevel}">Unlocks Lv ${grp.unlockLevel}</span>`
+            : "";
+          const roleBadge = `${rolePill}${newPill}${unlockPill}`;
+          const grpDisplayName = isMain && b.skillMinionName && (grp.name === "Summon Spectre" || grp.name === "Tamed Companion")
+            ? `${grp.name}${formatBoundMinionSuffix(b, true)}`
+            : grp.name;
           const sups = grp.supports || [];
           const supsHtml = sups.length
             ? `<div class="stage-sk-sups">${sups
@@ -2243,7 +2278,7 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
             : `<div style="font-size:11px;color:var(--muted)">Unlinked / standalone</div>`;
           return `<div class="stage-skill-card ${isMain ? "is-main" : ""} ${isWs2 ? "is-ws2" : ""}">
             <div class="stage-sk-top">
-              <span class="stage-sk-name">${esc(grp.name)}${roleBadge}</span>
+              <span class="stage-sk-name">${esc(grpDisplayName)}${roleBadge}</span>
               <span class="stage-sk-lvl mono">Lv ${grp.level || 1}${grp.quality ? ` · ${grp.quality}%Q` : ""}</span>
             </div>
             ${supsHtml}
