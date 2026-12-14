@@ -270,6 +270,7 @@ class GemInfo:
     is_lineage: bool = False
     cooldown: float = 0.0
     skill_types: frozenset[int] = frozenset()
+    add_skill_types: frozenset[int] = frozenset()
     minion_skill_types: frozenset[int] = frozenset()
     extra_effects: tuple[tuple[frozenset[int], frozenset[int], bool], ...] = ()
     require_skill_types: tuple[int, ...] = ()
@@ -373,6 +374,48 @@ class GameData:
     skill_type_map: dict[str, int] = field(default_factory=dict)
     _tier0_unlock_cache: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    def gem_has_skill_type(self, gem: GemInfo | None, type_name: str) -> bool:
+        """Data-driven PoB2 `SkillType` query across primary, extra (`additionalGrantedEffectId*`), and `addSkillTypes`."""
+        if gem is None or not self.skill_type_map:
+            return False
+        tid = self.skill_type_map.get(type_name)
+        if tid is None:
+            return False
+        if tid in gem.skill_types or tid in gem.add_skill_types:
+            return True
+        return any(tid in ee[0] for ee in gem.extra_effects)
+
+    def gem_consumes_freeze(self, gem: GemInfo | None, supports: list[GemInfo] | tuple[GemInfo, ...] | list[str] = ()) -> bool:
+        """Return True iff `gem` or any linked support carries PoB2 `SkillType.SkillConsumesFreeze`."""
+        if self.gem_has_skill_type(gem, "SkillConsumesFreeze"):
+            return True
+        for sup in supports or ():
+            s_obj = self.gems_by_name.get(sup) if isinstance(sup, str) else sup
+            if s_obj is not None and self.gem_has_skill_type(s_obj, "SkillConsumesFreeze"):
+                return True
+        return False
+
+    def gem_is_merging_shotgun(self, gem: GemInfo | None, stat_set_idx: int | None = None) -> bool:
+        """Return True iff `gem` (on `stat_set_idx`) fires merging/shotgunning projectiles according to PoB2 skill data."""
+        if gem is None:
+            return False
+        if gem.stat_sets and stat_set_idx is not None:
+            for ss in gem.stat_sets:
+                if int(ss.get("index", 0) or 0) == stat_set_idx:
+                    if ss.get("projectilesNotFired"):
+                        return False
+                    if "canShotgun" in ss:
+                        return bool(ss.get("canShotgun")) or self.gem_has_skill_type(gem, "Merging")
+        return self.gem_has_skill_type(gem, "Merging")
+
+    def gem_stat_set_spread_std_dev(self, gem: GemInfo | None, stat_set_idx: int = 1) -> float:
+        if gem is None or not gem.stat_sets:
+            return 0.0
+        for ss in gem.stat_sets:
+            if int(ss.get("index", 0) or 0) == stat_set_idx:
+                return float(ss.get("spreadStdDev", 0.0) or 0.0)
+        return float(gem.stat_sets[0].get("spreadStdDev", 0.0) or 0.0)
+
     def _does_type_expression_match(
         self,
         expr: tuple[int, ...],
@@ -415,10 +458,18 @@ class GameData:
         if support_gem.support_gems_only and active_gem.from_item:
             return False
 
-        effects: list[tuple[frozenset[int], frozenset[int], bool]] = [
-            (active_gem.skill_types, active_gem.minion_skill_types, active_gem.cannot_be_supported),
-            *active_gem.extra_effects,
-        ]
+        st_xbow_ammo = self.skill_type_map.get("CrossbowAmmoSkill")
+        is_ammo_loader_wrapper = bool(
+            st_xbow_ammo is not None and st_xbow_ammo in active_gem.skill_types and active_gem.extra_effects
+        )
+        req_targets_ammo_loader = bool(
+            st_xbow_ammo is not None and st_xbow_ammo in support_gem.require_skill_types
+        )
+
+        effects: list[tuple[frozenset[int], frozenset[int], bool]] = []
+        if not is_ammo_loader_wrapper or req_targets_ammo_loader:
+            effects.append((active_gem.skill_types, active_gem.minion_skill_types, active_gem.cannot_be_supported))
+        effects.extend(active_gem.extra_effects)
         for eff_st, eff_mst, eff_no_sup in effects:
             if eff_no_sup or not eff_st:
                 continue
@@ -1269,6 +1320,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             is_lineage=is_lineage,
             cooldown=float(raw.get("cooldown", 0.0) or 0.0),
             skill_types=frozenset(int(x) for x in (raw.get("skillTypes") or ())),
+            add_skill_types=frozenset(int(x) for x in (raw.get("addSkillTypes") or ())),
             minion_skill_types=frozenset(int(x) for x in (raw.get("minionSkillTypes") or ())),
             extra_effects=extra_effects,
             require_skill_types=tuple(int(x) for x in (raw.get("requireSkillTypes") or ())),

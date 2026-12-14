@@ -638,7 +638,12 @@ def simulate_boss_encounter(
                 is_passive_tick = ("totem" in mg_tags) or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags)
                 eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick else max(0.2, stats.speed)
                 casts_this_tick = eff_cast_spd * dt
-                raw_skill_cost = max(0.0, stats.mana_cost) * casts_this_tick
+                xbow_clip_boss = (
+                    max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
+                    if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
+                    else 1.0
+                )
+                raw_skill_cost = (max(0.0, stats.mana_cost) / xbow_clip_boss) * casts_this_tick
                 # Pyromantic Pact generates Infernal Flame INSTEAD of spending Mana
                 mana_needed = 0.0 if (blood_magic or has_infernal_flame) else raw_skill_cost
                 mana_gain = (
@@ -674,14 +679,34 @@ def simulate_boss_encounter(
                     if mana_needed > 0.0:
                         mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
-                    cadence = _skill_boss_uptime_factor(main_gem, stats.speed) * max(0.2, min(1.0, float(combo_rotation_mult)))
+                    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_boss
+
+                    sg_boss = _sg_ov_boss(
+                        stats.projectile_count,
+                        can_shotgun=bool(not getattr(stats, "projectiles_not_fired", False) and (getattr(stats, "can_shotgun", False) or stats.skill_flags.get("merging"))),
+                        projectiles_not_fired=bool(getattr(stats, "projectiles_not_fired", False)),
+                        spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
+                        target="pinnacle",
+                    )
+                    sk_up_boss = _skill_boss_uptime_factor(main_gem, stats.speed)
+                    if (
+                        main_gem is not None
+                        and "payoff" in set(main_gem.tags)
+                        and sk_up_boss == 0.72
+                        and (
+                            (not getattr(stats, "projectiles_not_fired", False) and bool(getattr(stats, "can_shotgun", False)))
+                            or float(combo_rotation_mult) != 1.0
+                        )
+                    ):
+                        sk_up_boss = 1.0
+                    cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
                     base_up = 0.94 if is_passive_tick else (0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
                     uptime = min(0.97, base_up) * cadence
-                    dmg = max(0.0, stats.effective_dps * meta_dps_mult) * dt * uptime * rng.uniform(0.92, 1.08)
+                    dmg = max(0.0, stats.effective_dps * sg_boss * meta_dps_mult) * dt * uptime * rng.uniform(0.92, 1.08)
                     boss_hp -= dmg
                     damage_dealt += dmg
                     # Pay Blood Magic / Sanguimancy LifeCost, Eldritch Empowerment ES sacrifice, Grinning Immolation & Pyromantic Pact
-                    life_spend = (max(0.0, stats.mana_cost) if blood_magic else 0.0) + max(0.0, getattr(stats, "life_cost", 0.0))
+                    life_spend = ((max(0.0, stats.mana_cost) / xbow_clip_boss) if blood_magic else 0.0) + max(0.0, getattr(stats, "life_cost", 0.0))
                     if life_spend > 0.0 and not (eternal_life and es > 0.0):
                         life -= life_spend * casts_this_tick * uptime
                     if es_sac_frac > 0.0 and es > 0.0:
@@ -1104,8 +1129,21 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    pack_rot = 1.0 if clear_gem is not None else max(0.2, min(1.0, float(combo_rotation_mult)))
-    eff_dps = max(1.0, stats.effective_dps * meta_dps_mult * _skill_boss_uptime_factor(pack_gem, stats.speed) * pack_rot)
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_pack
+
+    sg_pack = _sg_ov_pack(
+        stats.projectile_count,
+        can_shotgun=bool(not getattr(stats, "projectiles_not_fired", False) and (getattr(stats, "can_shotgun", False) or stats.skill_flags.get("merging"))),
+        projectiles_not_fired=bool(getattr(stats, "projectiles_not_fired", False)),
+        spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
+        target="pack",
+    )
+    # Normal map mobs freeze ~50x faster than Pinnacle bosses; floor 2-button pack cadence at 0.45 when no clear_gem
+    pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
+    sk_up_pack = _skill_boss_uptime_factor(pack_gem, stats.speed)
+    if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
+        sk_up_pack = 1.0
+    eff_dps = max(1.0, stats.effective_dps * sg_pack * meta_dps_mult * sk_up_pack * pack_rot)
     # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.2s), 2-button skills pay setup time,
     # heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack,
     # while high-speed + high-coverage / Herald screen-clearers smoothly drop down to ~0.18s/pack!
@@ -1215,7 +1253,12 @@ def simulate_map_run(
                 )
                 es = min(es_cap, es + es_gain)
             if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
-                mana_spent = max(0.0, stats.mana_cost) * max(0.2, stats.speed) * t_clear
+                xbow_clip_map = (
+                    max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
+                    if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
+                    else 1.0
+                )
+                mana_spent = (max(0.0, stats.mana_cost) / xbow_clip_map) * max(0.2, stats.speed) * t_clear
                 mana_gain = (
                     max(0.0, stats.mana_regen) * (t_clear + step_travel)
                     + (max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)) * t_clear

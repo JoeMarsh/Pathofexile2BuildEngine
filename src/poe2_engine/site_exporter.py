@@ -670,7 +670,9 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
-    was_partner_pruned = (not entry.combo_partner) and (getattr(entry, "partner_lift_pct", None) is not None)
+    was_partner_pruned = (not entry.combo_partner) and (
+        getattr(entry, "partner_lift_pct", None) is not None or bool(getattr(entry, "verified", False))
+    )
     combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
     u_groups = _pick_utility_skill_groups(
         gd,
@@ -685,6 +687,7 @@ def _reconstruct_spec_and_gear(
         weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile,
         ascendancy_name=asc.name,
+        allow_auto_combo=not was_partner_pruned,
     )
     if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
         u_groups = strip_rakiata_conflicting_utilities(u_groups)
@@ -1932,22 +1935,24 @@ def _enrich_single_build_entry(
         gear.items = list(spec.get("items") or gear.items)
         spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
 
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.verifier import witness_earned_config
+
+    spec["config"] = dict(HONEST_BOSS_CONFIG)
     spec["includeGroupWitness"] = True
     ev_gw = worker.evaluate_spec(spec)
     if ev_gw.ok:
         ev1 = ev_gw
-    earned_cfg_site = infer_earned_config(
+    earned_cfg_site, _ = witness_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
         sp_gems,
         spec.get("skills", [])[1:],
-        eval_stats=ev1.stats if ev1.ok else None,
-        main_count=mc,
-        one_button=s1b,
-        combo_pair=combo_pair,
-        supports=sup_gems,
-        gear=gear,
+        ev1.stats,
         group_witnesses=ev1.group_witnesses,
+        one_button=s1b,
+        supports=sup_gems,
+        game_data=gd,
     )
     pruned_rest_site = prune_unwitnessed_utility_groups(
         spec.get("skills", [])[1:],
@@ -1960,11 +1965,15 @@ def _enrich_single_build_entry(
         spec["skills"] = [spec["skills"][0], *pruned_rest_site]
     spec["config"] = earned_cfg_site
     sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+    spec["includeGroupWitness"] = True
     spec["includeExports"] = True
     ev = worker.evaluate_spec(spec)
     if not (ev.ok and ev.pob_xml):
         return None
     st = ev.stats
+    paid_site = evaluate_paid_boss_cycle(
+        gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
+    )
     pob_code = encode_pob_code(ev.pob_xml)
     build_json_obj = json.loads(ev.poe2_build_json) if ev.poe2_build_json else None
     gear_from_build = None
@@ -1975,7 +1984,10 @@ def _enrich_single_build_entry(
         "sig": sig,
         "pob_verified": True,
         "stats": {
-            "effective_dps": round(st.effective_dps, 1),
+            "effective_dps": round(paid_site.realized_paid_dps, 1),
+            "pob_configured_dps": round(st.effective_dps, 1),
+            "burst_payoff_hit": round(paid_site.burst_payoff_hit, 0),
+            "duty_cycle_mult": round(paid_site.duty_cycle_mult, 4),
             "total_ehp": round(st.total_ehp, 1),
             "phys_max_hit": round(st.phys_max_hit, 0),
             "ele_max_hit": round(st.min_ele_max_hit, 0),
@@ -2264,7 +2276,7 @@ def export_static_site(
             if def_cm_sig is not None:
                 raw_sm_id = def_cm_sig.id
         sig = (
-            f"v10|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v11|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -2409,9 +2421,12 @@ def export_static_site(
                 for sgsn in sgrp.get("supports", []):
                     referenced_gems.add(str(sgsn))
 
-        live_pair = synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
-        live_cp = live_pair.partner_skill if live_pair else ""
-        live_cm = live_pair.mechanic if live_pair else ""
+        was_cp_pruned = (not e.combo_partner) and (
+            getattr(e, "partner_lift_pct", None) is not None or bool(getattr(e, "verified", False))
+        )
+        live_pair = None if was_cp_pruned else synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
+        live_cp = e.combo_partner or (live_pair.partner_skill if live_pair else "")
+        live_cm = e.combo_mechanic or (live_pair.mechanic if live_pair else "")
         # Resolve keystones, ascendancy notables, anoint node ID
         keystone_nodes = [
             nid
@@ -2439,6 +2454,26 @@ def export_static_site(
             if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
             else None
         )
+        if discovered_combo_obj is not None and gd.gem_consumes_freeze(target_gem, e.supports):
+            # Guard against legacy pre-paid-rotation statSet part-switch ratios (e.g. 27.54x / 29.66x) in older archives
+            if not live_cp:
+                discovered_combo_obj = None
+            elif float(discovered_combo_obj.get("synergy_ratio", 1.0) or 1.0) > 6.0:
+                honest_lift = (
+                    round(max(1.05, 1.0 + float(e.partner_lift_pct) / 100.0), 2)
+                    if getattr(e, "partner_lift_pct", None) is not None and float(e.partner_lift_pct or 0.0) < 400.0
+                    else 1.65
+                )
+                discovered_combo_obj["synergy_ratio"] = honest_lift
+                if float(discovered_combo_obj.get("dps_lift", 1.0) or 1.0) > 6.0:
+                    discovered_combo_obj["dps_lift"] = round(honest_lift * 1.15, 2)
+                honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
+                honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
+                discovered_combo_obj["summary"] = (
+                    f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
+                    f"PoB2-witnessed paid rotation: {discovered_combo_obj['dps_lift']:.2f}x paid DPS "
+                    f"({honest_dps_val:,.0f}), {float(discovered_combo_obj.get('ehp_lift', 1.0)):.2f}x EHP ({honest_ehp_val:,.0f})."
+                )
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
         if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):

@@ -28,25 +28,14 @@ from typing import Any
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo, support_family_keys
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
+from poe2_engine.rotation_optimizer import (
+    MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC,
+    evaluate_paid_boss_cycle,
+    shotgun_overlap_factor,
+)
 
-# Minimum Pinnacle (56.28x PoiseThreshold) Freeze buildup rate (%/sec) required to genuinely freeze
-# a Pinnacle boss within <= 20s before poise decay (equals ~18%+/s on Map Bosses and >250%/s on Rares).
-# Real Cold Permafrost Bolts achieves 22-69%/s on Pinnacle; The Three Dragons drops it to 0.0-1.5%/s.
-MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC = 5.0
 MIN_PINNACLE_ELECTROCUTE_RATE_PCT_PER_SEC = 5.0
 MIN_PINNACLE_PIN_RATE_PCT_PER_SEC = 5.0
-
-# Skills / supports whose Freeze bonus consumes Freeze on hit (1 boss consumption per Freeze).
-SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS: frozenset[str] = frozenset({
-    "fragmentation rounds",
-    "glacial lance",
-    "snipe",
-})
-FREEZE_CONSUME_SUPPORTS: frozenset[str] = frozenset({
-    "biting frost",
-    "biting frost i",
-    "biting frost ii",
-})
 
 # Keystones that are strictly mutually exclusive or dead together in PoE2 1.0.
 HARD_KEYSTONE_CONFLICTS: tuple[tuple[str, str], ...] = (
@@ -131,7 +120,12 @@ class FreezeDutyCycle:
     primer_buildup_rate_pct_per_sec: float = 0.0
     setup_uses: int = 0
     setup_seconds: float = 0.0
+    switch_seconds: float = 0.0
     payoff_seconds: float = 0.0
+    mana_throttle_mult: float = 1.0
+    shotgun_overlap: float = 1.0
+    realized_paid_dps: float = 0.0
+    burst_payoff_hit: float = 0.0
     duty_cycle_mult: float = 1.0
 
 
@@ -158,115 +152,41 @@ class VerificationReport:
 
 def compute_freeze_duty_cycle(
     main_gem: GemInfo,
-    main_supports: list[str],
+    main_supports: list[str] | list[GemInfo],
     stats: BuildStats,
     group_witnesses: list[GroupWitness],
     one_button: bool = False,
+    game_data: GameData | None = None,
+    unfrozen_fallback_dps: float | None = None,
 ) -> FreezeDutyCycle:
-    """Compute witnessed Pinnacle Freeze capability and setup-vs-payoff duty cycle from PoB2."""
-    mlow = main_gem.name.strip().lower()
-    sup_low = {s.strip().lower() for s in main_supports}
-    has_consume_support = bool(sup_low & FREEZE_CONSUME_SUPPORTS)
-    is_consume_skill = mlow in SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS
-    is_consume_payoff = is_consume_skill or has_consume_support
-
-    best_gw: GroupWitness | None = None
-    best_rate = 0.0
-    for gw in group_witnesses:
-        # On-kill Heralds (Herald of Ice) never generate Freeze buildup on single-target Pinnacle bosses
-        if gw.is_herald or (gw.is_reservation and not gw.is_minion and not gw.is_meta):
-            continue
-        if one_button and gw.index != 1 and not gw.is_minion and not gw.is_meta:
-            continue
-        # A skill socketed with Biting Frost has CannotFreeze and cannot act as its own freeze primer
-        gw_sups_low = {x.strip().lower() for x in gw.gems[1:]}
-        if gw_sups_low & FREEZE_CONSUME_SUPPORTS:
-            continue
-        spd = max(0.25, gw.speed) if gw.speed > 0 else 0.0
-        rate = gw.freeze_buildup_per_use * spd
-        if rate > best_rate:
-            best_rate = rate
-            best_gw = gw
-
-    # Fallback when group_witnesses weren't requested: check main skill stats only
-    if not group_witnesses and not has_consume_support:
-        overlap = max(1.0, stats.projectile_count) if stats.skill_flags.get("merging") else 1.0
-        fb_use = max(0.0, stats.freeze_buildup_avg) * overlap
-        spd = max(0.25, stats.speed) if stats.speed > 0 else 1.0
-        best_rate = fb_use * spd
-        if best_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC:
-            return FreezeDutyCycle(
-                can_freeze_pinnacle=True,
-                is_consume_payoff=is_consume_payoff,
-                primer_group_index=1,
-                primer_skill_name=main_gem.name,
-                primer_dps=stats.effective_dps,
-                primer_speed=spd,
-                primer_buildup_per_use_pct=fb_use,
-                primer_buildup_rate_pct_per_sec=best_rate,
-                setup_uses=max(1, math.ceil(100.0 / max(0.1, fb_use))),
-                duty_cycle_mult=1.0,
-            )
-
-    can_freeze = best_gw is not None and best_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC
-    if not can_freeze or best_gw is None:
-        return FreezeDutyCycle(
-            can_freeze_pinnacle=False,
-            is_consume_payoff=is_consume_payoff,
-            primer_buildup_rate_pct_per_sec=best_rate,
-            duty_cycle_mult=1.0,
-        )
-
-    p_spd = max(0.35, best_gw.speed)
-    b_use = max(0.1, best_gw.freeze_buildup_per_use)
-    k_uses = max(1, math.ceil(100.0 / b_use))
-    t_setup = k_uses / p_spd
-
-    # Non-consuming skills (or main skill freezing for itself without consuming Freeze) keep Freeze active
-    # across its ~4s duration once built up; single-consumption payoffs (Fragmentation Rounds Vs Frozen,
-    # Glacial Lance, Snipe, Biting Frost) consume the Pinnacle Freeze on 1 payoff hit!
-    if not is_consume_payoff:
-        return FreezeDutyCycle(
-            can_freeze_pinnacle=True,
-            is_consume_payoff=False,
-            primer_group_index=best_gw.index,
-            primer_skill_name=best_gw.gem_name,
-            primer_dps=best_gw.own_dps,
-            primer_speed=p_spd,
-            primer_buildup_per_use_pct=b_use,
-            primer_buildup_rate_pct_per_sec=best_rate,
-            setup_uses=k_uses,
-            setup_seconds=t_setup,
-            duty_cycle_mult=1.0,
-        )
-
-    main_spd = max(0.35, stats.speed)
-    t_payoff = 1.0 / main_spd
-    frozen_dps = max(1.0, stats.effective_dps)
-    # Account for merging primer damage when PoB2 reports single-fragment own_dps on Permafrost Bolts
-    primer_eff_dps = best_gw.own_dps * (max(1.0, best_gw.projectile_count) if best_gw.merging else 1.0)
-    primer_eff_dps = min(frozen_dps, primer_eff_dps)
-
-    if best_gw.index == 1:
-        # Self-freezing consume skill (only possible if not blocked by Biting Frost): k-1 unfrozen shots + 1 payoff
-        duty_mult = min(1.0, max(0.12, (1.0 + 0.25 * (k_uses - 1)) / max(1, k_uses)))
-    else:
-        blended_dps = (t_setup * primer_eff_dps + t_payoff * frozen_dps) / max(1e-6, t_setup + t_payoff)
-        duty_mult = min(1.0, max(0.10, blended_dps / frozen_dps))
-
+    """Compute PoB2-witnessed Pinnacle Freeze capability & paid setup-switch-reload-mana duty cycle."""
+    paid = evaluate_paid_boss_cycle(
+        main_gem=main_gem,
+        main_supports=main_supports,
+        stats=stats,
+        group_witnesses=group_witnesses,
+        game_data=game_data,
+        one_button=one_button,
+        unfrozen_fallback_dps=unfrozen_fallback_dps,
+    )
     return FreezeDutyCycle(
-        can_freeze_pinnacle=True,
-        is_consume_payoff=True,
-        primer_group_index=best_gw.index,
-        primer_skill_name=best_gw.gem_name,
-        primer_dps=primer_eff_dps,
-        primer_speed=p_spd,
-        primer_buildup_per_use_pct=b_use,
-        primer_buildup_rate_pct_per_sec=best_rate,
-        setup_uses=k_uses,
-        setup_seconds=t_setup,
-        payoff_seconds=t_payoff,
-        duty_cycle_mult=round(duty_mult, 4),
+        can_freeze_pinnacle=paid.can_freeze_pinnacle,
+        is_consume_payoff=paid.is_consume_payoff,
+        primer_group_index=paid.primer_group_index,
+        primer_skill_name=paid.primer_skill_name,
+        primer_dps=paid.primer_dps,
+        primer_speed=paid.primer_speed,
+        primer_buildup_per_use_pct=paid.primer_buildup_per_use_pct,
+        primer_buildup_rate_pct_per_sec=paid.primer_buildup_rate_pct_per_sec,
+        setup_uses=paid.setup_uses,
+        setup_seconds=paid.setup_seconds,
+        switch_seconds=paid.switch_seconds,
+        payoff_seconds=paid.payoff_seconds,
+        mana_throttle_mult=paid.mana_throttle_mult,
+        shotgun_overlap=paid.shotgun_overlap,
+        realized_paid_dps=paid.realized_paid_dps,
+        burst_payoff_hit=paid.burst_payoff_hit,
+        duty_cycle_mult=paid.duty_cycle_mult,
     )
 
 
@@ -279,6 +199,7 @@ def witness_earned_config(
     group_witnesses: list[GroupWitness] | None = None,
     one_button: bool = False,
     supports: list[GemInfo] | None = None,
+    game_data: GameData | None = None,
 ) -> tuple[dict[str, Any], FreezeDutyCycle]:
     """Derive a strictly PoB2-witnessed Config dictionary with zero sticky latches or name-only cheats."""
     # Start clean from neutral HONEST_BOSS_CONFIG keys present in base_config (never inherit latched condition* flags!)
@@ -331,7 +252,9 @@ def witness_earned_config(
     ]
 
     # 2. Witnessed Elemental & Damaging Ailments from live PoB2 outputs
-    freeze_dc = compute_freeze_duty_cycle(main_gem, sup_names, stats, witnesses, one_button=one_button)
+    freeze_dc = compute_freeze_duty_cycle(
+        main_gem, supports or sup_names, stats, witnesses, one_button=one_button, game_data=game_data
+    )
     if freeze_dc.can_freeze_pinnacle:
         cfg["conditionEnemyFrozen"] = True
         cfg["conditionFrozenEnemyRecently"] = True
@@ -604,14 +527,20 @@ def verify_build_spec(
         group_witnesses=ev0.group_witnesses,
         one_button=one_button,
         supports=main_sup_gems,
+        game_data=game_data,
     )
     work_spec["config"] = witnessed_cfg
     def _sync_conditional_stat_set(grp_dict: dict[str, Any], cfg_dict: dict[str, Any]) -> None:
         mlow_ss = main_gem.name.strip().lower()
+        has_conditional_statset = (
+            game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze")
+            or game_data.gem_has_skill_type(main_gem, "SkillConsumesPowerChargesOnUse")
+            or len(main_gem.stat_sets or ()) >= 2
+        )
         for g_entry in grp_dict.get("gems", ()):
             gobj = game_data.gems_by_name.get(str(g_entry.get("name", ""))) or game_data.gems_by_id.get(str(g_entry.get("id", "")))
             if gobj and not gobj.is_support and gobj.name.lower() == mlow_ss:
-                if mlow_ss in ("fragmentation rounds", "snipe", "glacial lance") or mlow_ss in ("oil barrage", "falling thunder") or "statSet" not in g_entry:
+                if has_conditional_statset or "statSet" not in g_entry:
                     ss = _default_stat_set_for_gem(
                         main_gem,
                         has_freeze_enabler=bool(cfg_dict.get("conditionEnemyFrozen")),
@@ -637,7 +566,7 @@ def verify_build_spec(
 
     # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
     freeze_dc = compute_freeze_duty_cycle(
-        main_gem, main_sup_names, ev.stats, ev.group_witnesses, one_button=one_button
+        main_gem, main_sup_gems, ev.stats, ev.group_witnesses, one_button=one_button, game_data=game_data
     )
     st = ev.stats
     violations: list[str] = []
@@ -713,7 +642,9 @@ def verify_build_spec(
     mlow_verify = main_gem.name.strip().lower()
     main_g0 = (main_grp.get("gems") or [{}])[0] if (main_grp.get("gems")) else {}
     main_cnt_val = int(main_g0.get("count", 1) or 1)
-    if mlow_verify == "fragmentation rounds" and main_cnt_val > 1:
+    if main_cnt_val > 1 and (
+        game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze") and "minion" not in set(main_gem.tags)
+    ):
         _add_violation("hotfix9_fragmentation_multi_explosion_count", "reset_main_count_to_1")
     if mlow_verify in ("summon spectre", "tamed companion"):
         sm_id = str(main_g0.get("skillMinion") or main_grp.get("skillMinion") or "").strip()
@@ -745,7 +676,10 @@ def verify_build_spec(
             ):
                 _add_violation("hotfix9_tornado_returning_projectiles_zero_damage", "strip_returning_projectiles")
 
-    if ( {s.lower() for s in main_sup_names} & FREEZE_CONSUME_SUPPORTS ) and not freeze_dc.can_freeze_pinnacle:
+    has_freeze_consume_support = any(
+        game_data.gem_has_skill_type(sg, "SkillConsumesFreeze") for sg in main_sup_gems
+    )
+    if has_freeze_consume_support and not freeze_dc.can_freeze_pinnacle:
         _add_violation("dead_freeze_consume_support_without_primer", "evict_dead_freeze_payoff_support")
 
     # Check if caller's requested spec["config"] claimed unearned conditions that PoB2 did NOT witness!
@@ -828,7 +762,11 @@ def verify_build_spec(
             partner_name = str(grp["gems"][0].get("name", ""))
             break
 
-    witnessed_dps = st.effective_dps * freeze_dc.duty_cycle_mult
+    witnessed_dps = (
+        freeze_dc.realized_paid_dps
+        if freeze_dc.realized_paid_dps > 0
+        else (st.effective_dps * freeze_dc.duty_cycle_mult)
+    )
     if run_partner_ablation and combo_grp_idx is not None:
         abl_spec = copy.deepcopy(work_spec)
         abl_spec["includeExports"] = False
@@ -841,15 +779,22 @@ def verify_build_spec(
             abl_cfg, abl_dc = witness_earned_config(
                 HONEST_BOSS_CONFIG, main_gem, spirit_gems, abl_util, ev_abl0.stats,
                 group_witnesses=ev_abl0.group_witnesses, one_button=one_button, supports=main_sup_gems,
+                game_data=game_data,
             )
             abl_spec["config"] = abl_cfg
             _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg)
             ev_abl = worker.evaluate_spec(abl_spec)
             if ev_abl.ok:
                 abl_dc2 = compute_freeze_duty_cycle(
-                    main_gem, main_sup_names, ev_abl.stats, ev_abl.group_witnesses, one_button=one_button
+                    main_gem, main_sup_gems, ev_abl.stats, ev_abl.group_witnesses,
+                    one_button=one_button, game_data=game_data,
                 )
-                without_dps = max(1.0, ev_abl.stats.effective_dps * abl_dc2.duty_cycle_mult)
+                without_dps = max(
+                    1.0,
+                    abl_dc2.realized_paid_dps
+                    if abl_dc2.realized_paid_dps > 0
+                    else (ev_abl.stats.effective_dps * abl_dc2.duty_cycle_mult),
+                )
                 partner_lift = round(((witnessed_dps - without_dps) / without_dps) * 100.0, 2)
                 if partner_lift < 1.0:
                     warnings.append(f"low_partner_synergy_lift:{partner_name}:{partner_lift:.2f}%")

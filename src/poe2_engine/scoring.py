@@ -263,9 +263,31 @@ def score_evaluation(
         attr_base_gate = 45.0 if campaign_mode else 110.0
         penalty += attr_base_gate + attr_slope_pen
 
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor
+
+    sg_overlap = shotgun_overlap_factor(
+        s.projectile_count,
+        can_shotgun=bool(not getattr(s, "projectiles_not_fired", False) and (getattr(s, "can_shotgun", False) or s.skill_flags.get("merging"))),
+        projectiles_not_fired=bool(getattr(s, "projectiles_not_fired", False)),
+        spread_std_dev=float(getattr(s, "spread_std_dev", 0.0) or 0.0),
+        target="pinnacle",
+    )
+    raw_skill_cycle = realized_cycle_dps_multiplier(main_gem, s.speed)
+    # Avoid double-penalizing 'payoff' skills when either firing regular unfrozen projectiles or using exact witnessed duty cycle
+    if (
+        main_gem is not None
+        and "payoff" in set(main_gem.tags)
+        and raw_skill_cycle == 0.72
+        and (
+            (not getattr(s, "projectiles_not_fired", False) and bool(getattr(s, "can_shotgun", False)))
+            or float(combo_rotation_mult) != 1.0
+        )
+    ):
+        raw_skill_cycle = 1.0
     cycle_mult = (
-        realized_cycle_dps_multiplier(main_gem, s.speed)
-        * max(0.2, min(1.0, float(combo_rotation_mult)))
+        raw_skill_cycle
+        * sg_overlap
+        * max(0.02, min(1.0, float(combo_rotation_mult)))
         * honest_meta_dps_multiplier(main_gem, s)
     )
     realized_dps = s.effective_dps * cycle_mult
@@ -385,7 +407,12 @@ def score_evaluation(
     is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
     eff_cast_rate = min(0.45, max(0.2, s.speed)) if is_refresh_cadence else max(0.2, s.speed)
     skip_mana_cost = bool(getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False))
-    mana_burn = 0.0 if skip_mana_cost else (max(0.0, s.mana_cost) * eff_cast_rate)
+    xbow_clip = (
+        max(1.0, float(getattr(s, "bolt_count", 1.0) or 1.0))
+        if float(getattr(s, "reload_time", 0.0) or 0.0) > 0.0
+        else 1.0
+    )
+    mana_burn = 0.0 if skip_mana_cost else ((max(0.0, s.mana_cost) / xbow_clip) * eff_cast_rate)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 

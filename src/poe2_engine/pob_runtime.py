@@ -170,6 +170,10 @@ class BuildStats:
     deal_no_fire: bool = False
     deal_no_cold: bool = False
     deal_no_lightning: bool = False
+    can_shotgun: bool = False
+    projectiles_not_fired: bool = False
+    spread_std_dev: float = 0.0
+    consumes_freeze: bool = False
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -335,6 +339,10 @@ class BuildStats:
             deal_no_fire=bool(d.get("dealNoFire", False)),
             deal_no_cold=bool(d.get("dealNoCold", False)),
             deal_no_lightning=bool(d.get("dealNoLightning", False)),
+            can_shotgun=bool(d.get("canShotgun", False)),
+            projectiles_not_fired=bool(d.get("projectilesNotFired", False)),
+            spread_std_dev=max(0.0, float(d.get("spreadStdDev", 0.0) or 0.0)),
+            consumes_freeze=bool(d.get("consumesFreeze", False)),
         )
 
 
@@ -348,6 +356,7 @@ class GroupWitness:
     gem_id: str = ""
     gems: list[str] = field(default_factory=list)
     own_dps: float = 0.0
+    average_damage: float = 0.0
     freeze_buildup_avg: float = 0.0
     freeze_buildup_per_use: float = 0.0
     electrocute_buildup_avg: float = 0.0
@@ -367,6 +376,10 @@ class GroupWitness:
     life_cost: float = 0.0
     projectile_count: float = 1.0
     merging: bool = False
+    can_shotgun: bool = False
+    projectiles_not_fired: bool = False
+    spread_std_dev: float = 0.0
+    consumes_freeze: bool = False
     is_reservation: bool = False
     is_herald: bool = False
     is_minion: bool = False
@@ -383,6 +396,7 @@ class GroupWitness:
             gem_id=str(d.get("gemId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],
             own_dps=max(0.0, float(d.get("ownDPS", 0.0) or 0.0)),
+            average_damage=max(0.0, float(d.get("averageDamage", 0.0) or 0.0)),
             freeze_buildup_avg=max(0.0, float(d.get("freezeBuildupAvg", 0.0) or 0.0)),
             freeze_buildup_per_use=max(0.0, float(d.get("freezeBuildupPerUse", 0.0) or 0.0)),
             electrocute_buildup_avg=max(0.0, float(d.get("electrocuteBuildupAvg", 0.0) or 0.0)),
@@ -402,6 +416,10 @@ class GroupWitness:
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
             projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
             merging=bool(d.get("merging", False)),
+            can_shotgun=bool(d.get("canShotgun", False)) or bool(d.get("merging", False)),
+            projectiles_not_fired=bool(d.get("projectilesNotFired", False)),
+            spread_std_dev=max(0.0, float(d.get("spreadStdDev", 0.0) or 0.0)),
+            consumes_freeze=bool(d.get("consumesFreeze", False)),
             is_reservation=bool(d.get("isReservation", False)),
             is_herald=bool(d.get("isHerald", False)),
             is_minion=bool(d.get("isMinion", False)),

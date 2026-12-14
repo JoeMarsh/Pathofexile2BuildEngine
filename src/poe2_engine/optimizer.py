@@ -769,6 +769,7 @@ def _pick_utility_skill_groups(
     weapon_type: str = "",
     offense_profile: str = "",
     ascendancy_name: str = "",
+    allow_auto_combo: bool = True,
 ) -> list[dict[str, Any]]:
     """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
 
@@ -922,8 +923,10 @@ def _pick_utility_skill_groups(
         "permafrost bolts": ("Freeze", "Ice Bite II", "Cold Exposure"),
         "oil grenade": ("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
     }
-    resolved_combo = combo_pair if combo_pair is not None else get_synergy_graph(game_data).resolve_combo_partner(
-        main_gem, one_button=False
+    resolved_combo = (
+        combo_pair
+        if combo_pair is not None
+        else (get_synergy_graph(game_data).resolve_combo_partner(main_gem, one_button=False) if allow_auto_combo else None)
     )
     if resolved_combo is not None and resolved_combo.partner_skill.lower() not in added_gem_names:
         weavers_gem = game_data.gems_by_name.get("Weaver's Trap") if ("trap" in tags and gem_level >= 13) else None
@@ -2912,9 +2915,14 @@ def _build_spec_dict(
             sk_prof_spec = get_skill_profile(game_data, main_gem)
             if sk_prof_spec.payoff_condition == "freeze":
                 _main_no_ele_ail = any(s.name.lower() in _NO_ELE_AILMENT_SUPPORTS for s in supports)
+                is_pack_target = str(spec_cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
+                combo_only_groups = [
+                    grp for grp in skills[1:]
+                    if str(grp.get("label", "")).lower().startswith(("combo (", "co-dps ("))
+                ]
                 has_fz_enabler = (
-                    ((not one_button) and _has_unblocked_ailment_enabler(skills[1:], _SECONDARY_CHILL_ENABLERS))
-                    or _has_unblocked_ailment_enabler(skills[1:], frozenset({"herald of ice"}))
+                    ((not one_button) and _has_unblocked_ailment_enabler(combo_only_groups, _SECONDARY_CHILL_ENABLERS))
+                    or (is_pack_target and _has_unblocked_ailment_enabler(skills[1:], _SECONDARY_CHILL_ENABLERS | frozenset({"herald of ice"})))
                     or (not _main_no_ele_ail and bool(spec_cfg.get("conditionEnemyFrozen")))
                 )
                 fz_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_freeze_enabler=has_fz_enabler)
@@ -3705,7 +3713,12 @@ def optimize_support_gems(
             and "duration" in main_tags_eval
         )
         eff_rate = min(0.45, spd) if is_refresh else spd
-        m_drain = m_cost * eff_rate
+        xbow_clip = (
+            max(1.0, float(getattr(s, "bolt_count", 1.0) or 1.0))
+            if float(getattr(s, "reload_time", 0.0) or 0.0) > 0.0
+            else 1.0
+        )
+        m_drain = (m_cost / xbow_clip) * eff_rate
         m_rec = (
             max(0.0, float(s.mana_regen or 0.0))
             + max(0.0, float(s.mana_leech_rate or 0.0))
@@ -4797,7 +4810,7 @@ def optimize_partner_supports(
         if sg.is_lineage and (not allow_partner_lin or bool(main_lineage_names)):
             return
         clow = sg.name.lower()
-        if partner_is_ele_enabler and clow in _NO_ELE_AILMENT_SUPPORTS:
+        if partner_is_ele_enabler and (clow in _NO_ELE_AILMENT_SUPPORTS or game_data.gem_has_skill_type(sg, "SkillConsumesFreeze")):
             return
         if "close combat" in clow and not is_close_range_p:
             return
@@ -4840,8 +4853,8 @@ def optimize_partner_supports(
         "Cold Exposure", "Fire Exposure", "Lightning Exposure", "Breachlord's Rift", "Corrosion",
         "Strip Armour", "Concentrated Area", "Elemental Armament II", "Lightning Attunement",
         "Cold Attunement", "Fire Attunement", "Deliberation", "Multishot II", "Overabundance II",
-        "Glaciation II", "Deep Freeze", "Biting Frost II", "Rapid Attacks II", "Rapid Casting II",
-        "Nimble Reload", "Double Barrel II", "Magnified Area II", "Prolonged Duration II",
+        "Freeze", "Deep Freeze", "Ice Bite II", "Rapid Attacks II", "Rapid Casting II",
+        "Nimble Reload", "Double Barrel III", "Double Barrel II", "Magnified Area II", "Prolonged Duration II",
     ):
         _try_add_cand(game_data.support_gems_by_name.get(seed_n) or game_data.gems_by_name.get(seed_n))
 
@@ -4912,40 +4925,63 @@ def optimize_partner_supports(
     # (Cold Exposure, Breachlord's Rift, Corrosion, etc.) are locked in, fill remaining primer slots (up to 3-4)
     # with role-appropriate buildup / AoE / reload / cast-speed utility supports!
     if not combo_pair.include_partner_in_full_dps and len(chosen) < min(3, max_p_slots):
-        primer_utility_prefs: list[str] = []
-        plow = partner_gem.name.lower()
-        if plow in _SECONDARY_FREEZE_ENABLERS or "cold" in p_tags:
-            primer_utility_prefs.extend(["Glaciation II", "Deep Freeze", "Ice Bite II", "Cold Attunement"])
-        if plow in _SECONDARY_SHOCK_ENABLERS or "lightning" in p_tags:
-            primer_utility_prefs.extend(["Conduction II", "Overcharge", "Lightning Attunement"])
-        if plow in _SECONDARY_IGNITE_ENABLERS or "fire" in p_tags:
-            primer_utility_prefs.extend(["Ignite II", "Fire Attunement"])
-        if is_xbow_p:
-            primer_utility_prefs.extend(["Double Barrel II", "Nimble Reload", "Multishot II", "Rapid Attacks II"])
-        elif "attack" in p_tags:
-            primer_utility_prefs.extend(["Rapid Attacks II", "Multishot II", "Magnified Area II"])
-        else:
-            primer_utility_prefs.extend(["Rapid Casting II", "Magnified Area II", "Prolonged Duration II", "Unleash"])
-        for u_name in primer_utility_prefs:
-            if len(chosen) >= min(3, max_p_slots):
+        # Data-driven PoB2 buildup/speed ranking for remaining primer sockets (never uses stale hardcoded gem names!)
+        def _measure_primer_buildup_score(trial_sups: list[GemInfo]) -> tuple[EvaluationResult, float, float]:
+            u_t = _with_p_sups(trial_sups)
+            cfg_t = infer_earned_config(
+                HONEST_BOSS_CONFIG, main_gem, spirit_gems, u_t,
+                eval_stats=best_eval.stats if best_eval.ok else None,
+                main_count=main_count, combo_pair=combo_pair, supports=main_supports, gear=gear,
+            )
+            sp_t = _build_spec_dict(
+                cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
+                nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg_t,
+                utility_groups=u_t, game_data=game_data, main_count=main_count,
+            )
+            sp_t["includeGroupWitness"] = True
+            ev_t = worker.evaluate_spec(sp_t)
+            if not ev_t.ok:
+                return ev_t, 0.0, 0.0
+            p_gw = next((gw for gw in ev_t.group_witnesses if gw.gem_name.lower() == partner_gem.name.lower()), None)
+            if p_gw is None:
+                return ev_t, float(ev_t.stats.effective_dps or 0.0), 0.0
+            spd_p = max(0.25, p_gw.speed)
+            mech_low = (combo_pair.mechanic or "").lower()
+            if mech_low == "freeze":
+                b_score = p_gw.freeze_buildup_per_use * spd_p
+            elif mech_low in ("shock", "lightning_infusion"):
+                b_score = p_gw.shock_chance * spd_p
+            elif mech_low in ("ignite", "fire_infusion", "detonator"):
+                b_score = (p_gw.ignite_chance + 10.0) * spd_p
+            else:
+                b_score = spd_p * max(1.0, p_gw.projectile_count)
+            return ev_t, float(ev_t.stats.effective_dps or 0.0), b_score
+
+        _, _, cur_b_score = _measure_primer_buildup_score(chosen)
+        primer_pool = [
+            c for c in candidates
+            if game_data.can_support_gem(partner_gem, c)
+            and not c.is_lineage
+            and not (partner_is_ele_enabler and (c.name.lower() in _NO_ELE_AILMENT_SUPPORTS or game_data.gem_has_skill_type(c, "SkillConsumesFreeze")))
+        ]
+        while len(chosen) < min(3, max_p_slots):
+            best_add: tuple[float, GemInfo, EvaluationResult] | None = None
+            for ug in primer_pool:
+                fams = _support_fams(game_data, ug)
+                if fams & used_fams:
+                    continue
+                ev_u, tdps_u, b_u = _measure_primer_buildup_score(chosen + [ug])
+                if not ev_u.ok or tdps_u < best_dps * 0.998:
+                    continue
+                if b_u > cur_b_score * 1.005:
+                    if best_add is None or b_u > best_add[0]:
+                        best_add = (b_u, ug, ev_u)
+            if best_add is None:
                 break
-            ug = game_data.support_gems_by_name.get(u_name) or game_data.gems_by_name.get(u_name)
-            if ug is None or not ug.is_support or ug.unlock_level > tier.character_level:
-                continue
-            if ug.is_lineage or (partner_is_ele_enabler and ug.name.lower() in _NO_ELE_AILMENT_SUPPORTS):
-                continue
-            # Check compatibility via batch_rows if available
-            if batch_rows and not any(str(r.get("name", "")) == ug.name for r in batch_rows):
-                continue
-            fams = _support_fams(game_data, ug)
-            if fams & used_fams:
-                continue
-            trial = chosen + [ug]
-            ev, tdps = _eval_partner_trial(trial)
-            if ev.ok and tdps >= best_dps * 0.999:
-                chosen = trial
-                used_fams.update(fams)
-                best_eval = ev
+            cur_b_score, win_ug, win_ev_u = best_add
+            chosen.append(win_ug)
+            used_fams.update(_support_fams(game_data, win_ug))
+            best_eval = win_ev_u
 
     final_u = _with_p_sups(chosen) if chosen else utility_groups
     return [g.name for g in chosen], final_u, best_eval

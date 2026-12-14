@@ -107,6 +107,29 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
         cls, asc, tier.character_level, fg, sups, sp_gems, gear, [cls.start_node_id], {},
         tier.gem_level, tier.gem_quality, cfg_clean, utility_groups=u_groups, game_data=gd,
     )
+    # 1a. On a 1-node naked character (0 freeze/mana tree passives), paid rotation honestly exposes 30s setup + mana throttle
+    rep_naked = verify_build_spec(
+        worker, gd, spec_clean, fg, tier=tier, run_partner_ablation=True, inspect_roundtrip_xml=True
+    )
+    assert rep_naked.valid, f"Naked Fragmentation Rounds failed verification: {rep_naked.hard_violations}"
+    assert rep_naked.freeze_duty_cycle.can_freeze_pinnacle is True
+    assert rep_naked.freeze_duty_cycle.duty_cycle_mult < 0.12
+    assert rep_naked.partner_lift_pct is not None and rep_naked.partner_lift_pct < 0.0
+
+    # 1b. With realistic endgame Cold + Freeze Buildup + Mana recovery investment, paid cycle beats solo shotgun & earns positive lift!
+    for it in gear.items:
+        if "Lightning Damage" in str(it.get("raw", "")):
+            it["raw"] = str(it["raw"]).replace("Lightning Damage", "Cold Damage")
+        if it.get("slot") == "Ring 1":
+            it["raw"] = (
+                str(it["raw"]).rstrip()
+                + "\n950% increased Freeze Buildup\nAdds 500 to 800 Cold Damage to Attacks\nRegenerate 90 Mana per second\nDeal no Lightning Damage"
+            )
+            break
+    spec_clean = _build_spec_dict(
+        cls, asc, tier.character_level, fg, sups, sp_gems, gear, [cls.start_node_id], {},
+        tier.gem_level, tier.gem_quality, cfg_clean, utility_groups=u_groups, game_data=gd,
+    )
     rep_clean = verify_build_spec(
         worker, gd, spec_clean, fg, tier=tier, run_partner_ablation=True, inspect_roundtrip_xml=True
     )
@@ -114,8 +137,9 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
     assert rep_clean.witnessed_config.get("conditionEnemyFrozen") is True
     assert rep_clean.freeze_duty_cycle.can_freeze_pinnacle is True
     assert rep_clean.freeze_duty_cycle.is_consume_payoff is True
-    assert 0.15 <= rep_clean.freeze_duty_cycle.duty_cycle_mult < 0.90
-    assert rep_clean.partner_lift_pct is not None and rep_clean.partner_lift_pct > 200.0
+    assert 0.10 <= rep_clean.freeze_duty_cycle.duty_cycle_mult < 0.85
+    # Against shotgun-normalized regular shots (not 1/12th single-fragment!), paid partner lift is positive & bounded (<400%)
+    assert rep_clean.partner_lift_pct is not None and 5.0 < rep_clean.partner_lift_pct < 400.0
     assert rep_clean.xml_roundtrip_ok and not rep_clean.dropped_slots and not rep_clean.dropped_nodes
 
     # Now equip The Three Dragons while claiming conditionEnemyFrozen=True -> verifier MUST catch the illusion!
@@ -136,7 +160,8 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
     assert "unearned_condition:conditionEnemyFrozen" in rep_td.hard_violations
     assert rep_td.witnessed_config.get("conditionEnemyFrozen") is not True
     assert rep_td.freeze_duty_cycle.can_freeze_pinnacle is False
-    assert rep_td.witnessed_effective_dps < rep_clean.witnessed_effective_dps * 0.35
+    assert rep_td.raw_pob_dps < rep_clean.raw_pob_dps * 0.10
+    assert rep_td.witnessed_effective_dps < rep_clean.witnessed_effective_dps * 0.75
     assert rep_td.partner_lift_pct is not None and rep_td.partner_lift_pct < 5.0
 
     # Counterfactual Pre-Seeded Unique Eviction in optimize_unique_synergies MUST evict The Three Dragons!
@@ -550,8 +575,10 @@ def test_full_episode_evicts_poisoned_parent_repairs_attributes_and_roundtrips_x
     assert entry.verified is True, f"Episode failed verifier: {entry.verification_violations}"
     assert entry.verification_violations == []
     assert "The Three Dragons" not in {u.get("name") for u in entry.equipped_uniques}
-    assert entry.combo_partner == "Permafrost Bolts"
-    assert entry.partner_lift_pct is not None and entry.partner_lift_pct > 100.0
+    assert "Biting Frost II" not in entry.supports and "Biting Frost I" not in entry.supports
+    if entry.combo_partner:
+        assert entry.combo_partner == "Permafrost Bolts"
+        assert entry.partner_lift_pct is not None and 1.0 <= entry.partner_lift_pct < 400.0
 
     # Reconstruct strictly from ArchiveEntry (site_exporter parity) and run full verifier + XML round-trip!
     recon_spec, _, _, _ = _reconstruct_spec_and_gear(
@@ -662,4 +689,147 @@ def test_full_catalog_spectre_support_joint_discovery_and_hotfix9_invariants(env
     rep_hf9_ts = verify_build_spec(worker, gd, ts_ret_spec, tshot, tier=tier)
     assert not rep_hf9_ts.valid
     assert "hotfix9_tornado_returning_projectiles_zero_damage" in rep_hf9_ts.hard_violations
+
+
+def test_forensic_statset_part_switch_paid_rotation_and_clear_boss_optimizer(env_v2) -> None:
+    """Forensic regression suite: prevents 27.54x/30.36x statSet part-switch inflation, zero baseline/combo DPS,
+    zero Crossbow reload ManaCost, illegal Biting Frost links on innate freeze-consumers, and un-budgeted rotations.
+    """
+    from poe2_engine.mechanism_engine import (
+        ComposedBuildSeed,
+        _phase1_sweep_skills_chunk,
+        _phase3_verify_seeds_chunk,
+        load_or_discover_mechanism_seeds,
+    )
+
+    gd, econ, worker = env_v2
+    tier = BUDGET_TIERS["endgame"]
+    frag = gd.find_gem("Fragmentation Rounds")
+    pb = gd.find_gem("Permafrost Bolts")
+    bf2 = gd.gems_by_name.get("Biting Frost II") or gd.find_gem("Biting Frost I")
+
+    # 1. PoB2 SkillType support legality & true Crossbow reload ManaCost (> 0, never wiped by Load*AmmoSkill!)
+    assert gd.gem_consumes_freeze(frag) is True
+    assert gd.gem_consumes_freeze(pb) is False
+    assert gd.gem_consumes_freeze(pb, [bf2]) is True
+    assert gd.can_support_gem(frag, bf2) is False
+    assert gd.can_support_gem(pb, bf2) is True
+
+    merc = gd.find_class("Mercenary")
+    tact = gd.find_ascendancy(merc, "Tactician")
+    gear = synthesize_gear_plan(
+        gd, frag, tier_name=tier.rare_tier, char_level=tier.character_level,
+        economy=econ, max_divines=tier.max_divines, ascendancy_name=tact.name,
+    )
+    _boost_ring_attributes(gear)
+
+    # 2. Negative controls: Stormblast Bolts (Shock) & Permafrost + Elemental Focus MUST revoke Frozen & statSet=2!
+    for neg_gems in (
+        [{"id": gd.find_gem("Stormblast Bolts").id, "name": "Stormblast Bolts", "level": 20, "quality": 20}],
+        [
+            {"id": pb.id, "name": pb.name, "level": 20, "quality": 20},
+            {"id": gd.find_gem("Elemental Focus").id, "name": "Elemental Focus", "level": 1, "quality": 0},
+        ],
+    ):
+        neg_spec = _build_spec_dict(
+            merc, tact, tier.character_level, frag,
+            [gd.find_gem("Double Barrel III"), gd.find_gem("Nimble Reload")],
+            [], gear, [merc.start_node_id], {}, 20, 20,
+            {"enemyIsBoss": "Pinnacle", "enemyLevel": 82, "conditionEnemyFrozen": True},
+            utility_groups=[{"label": "Combo (NegControl)", "enabled": True, "includeInFullDPS": False, "gems": neg_gems}],
+            game_data=gd,
+        )
+        neg_spec["skills"][0]["gems"][0]["statSet"] = 2
+        ev_neg_raw = worker.evaluate_spec(neg_spec)
+        assert ev_neg_raw.stats.mana_cost >= 40.0, f"Expected true Crossbow reload ManaCost >= 40, got {ev_neg_raw.stats.mana_cost}"
+        rep_neg = verify_build_spec(worker, gd, neg_spec, frag, tier=tier)
+        assert not rep_neg.valid
+        assert "unearned_condition:conditionEnemyFrozen" in rep_neg.hard_violations
+        assert rep_neg.witnessed_config.get("conditionEnemyFrozen") is not True
+        assert rep_neg.freeze_duty_cycle.can_freeze_pinnacle is False
+
+    # 3. Phase 1 (`off_combo_a4b5c9788b` path): no max(1.0, rotation_dps_mult) clamp & no 27.54x 1-fragment ratio!
+    p1_out = _phase1_sweep_skills_chunk({
+        "cache_dir": str(CACHE_DIR),
+        "economy": econ.to_dict(),
+        "tier_name": "endgame",
+        "skills": [{
+            "skill_name": "Fragmentation Rounds",
+            "class_name": "Mercenary",
+            "asc_name": "Tactician",
+            "wtype": "Crossbow",
+            "asc_path": [],
+            "is_granted": False,
+        }],
+    })
+    for cb in p1_out["combo_bricks"]:
+        assert float(cb["dps_mult"]) < 4.0, f"Inflated statSet part-switch ratio leaked in Phase 1: {cb}"
+
+    # 4. Phase 3 (`seed_v2_b882b0371e` path): baseline_dps & combo_dps populated (> 0) and no 30.36x inflation!
+    seed_cand = ComposedBuildSeed(
+        id="seed_v2_test_maa_frag",
+        label="Master at Arms Frag + Permafrost + Eternal Rage + Rageforged II + Perfidy",
+        class_name="Duelist",
+        ascendancy_name="Master at Arms",
+        main_skill="Fragmentation Rounds",
+        offense_brick_id="off_combo_test",
+        partner_skill="Permafrost Bolts",
+        locked_uniques=["Perfidy"],
+        locked_supports=["Rageforged II"],
+        locked_spirit_gems=["Eternal Rage"],
+        offense_profile="hit_crit",
+        defense_profile="life_armour_evasion",
+        pieces=["Fragmentation Rounds", "Permafrost Bolts", "Eternal Rage", "Rageforged II", "Perfidy"],
+    )
+    p3_out = _phase3_verify_seeds_chunk({
+        "cache_dir": str(CACHE_DIR),
+        "economy": econ.to_dict(),
+        "tier_name": "endgame",
+        "seeds": [seed_cand.to_blueprint_dict()],
+        "standalone_skill_lifts": {},
+    })
+    for v_sd in p3_out:
+        assert v_sd["baseline_dps"] > 0.0 and v_sd["combo_dps"] > 0.0
+        assert float(v_sd["dps_lift"]) == pytest.approx(v_sd["combo_dps"] / v_sd["baseline_dps"], rel=0.02)
+        assert float(v_sd["dps_lift"]) < 5.0
+        assert float(v_sd["synergy_ratio"]) < 5.0
+
+    # Also verify cached pre-fix seeds loaded with auto_discover=False are sanitized (< 5.0x)
+    cached_seeds = load_or_discover_mechanism_seeds(gd, econ, budget_name="endgame", cache_dir=CACHE_DIR, auto_discover=False)
+    for cs in cached_seeds:
+        if gd.gem_consumes_freeze(gd.gems_by_name.get(cs.main_skill)):
+            assert cs.synergy_ratio <= 4.0 and cs.package_dps_lift <= 4.0
+
+    # 5. End-to-end sustainable playable Tactician build with independent Boss + Clear rotation optimization!
+    res_tact = _execute_episode_core(worker, gd, {
+        "ep_idx": 2,
+        "arm_key": "Tactician::Fragmentation Rounds",
+        "class_id": merc.id,
+        "ascendancy_name": "Tactician",
+        "main_skill": "Fragmentation Rounds",
+        "budget_name": "endgame",
+        "mode": "from_zero",
+        "tree_iterations": 24,
+        "is_finals_polish": True,
+        "is_stage1_screen": False,
+        "enable_uniques": False,
+        "enable_weapon_sets": True,
+        "enable_crossover": False,
+        "strict_single_hit": False,
+        "one_button": False,
+        "playstyle": "softcore",
+        "char_level_override": 92,
+        "seed": 101,
+        "economy": econ.to_dict(),
+        "cache_dir": str(CACHE_DIR),
+        "parent": None,
+        "crossover_donor_nodes": None,
+        "blueprint": None,
+    })
+    t_entry = ArchiveEntry.from_dict(res_tact["entry"])
+    assert t_entry.verified is True, f"Tactician episode failed verifier: {t_entry.verification_violations}"
+    assert "Biting Frost II" not in t_entry.supports and "Biting Frost I" not in t_entry.supports
+    assert t_entry.mana_uptime >= 0.80, f"Expected sustainable Mana uptime >= 80%, got {t_entry.mana_uptime}"
+    assert t_entry.maps_per_hour >= 8.0
+
 

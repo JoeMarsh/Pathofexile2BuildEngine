@@ -724,6 +724,47 @@ class ProducerConsumerGraph:
 
         return None
 
+    def candidate_combo_partners(
+        self,
+        main_gem: GemInfo,
+        one_button: bool = False,
+        limit: int = 3,
+    ) -> list[ComboPair]:
+        """Return up to `limit` distinct PoB2-derived Producer -> Consumer candidate pairs for paid-rotation competition."""
+        if one_button:
+            return []
+        primary = self.resolve_combo_partner(main_gem, one_button=False)
+        if primary is None:
+            return []
+        out: list[ComboPair] = [primary]
+        seen_p = {primary.partner_skill.lower()}
+        sm = self.mechanics.get(main_gem.name)
+        if sm is None:
+            return out
+        for mech in list(sm.consumes):
+            for g in self.producers_by_mech.get(mech, []):
+                if len(out) >= limit:
+                    break
+                if g.name == main_gem.name or g.name.lower() in seen_p:
+                    continue
+                if not self._weapons_compatible(main_gem, g) or g.tier <= 0:
+                    continue
+                seen_p.add(g.name.lower())
+                out.append(
+                    ComboPair(
+                        main_skill=main_gem.name,
+                        partner_skill=g.name,
+                        mechanic=mech,
+                        role=primary.role,
+                        include_partner_in_full_dps=primary.include_partner_in_full_dps,
+                        rotation_dps_mult=primary.rotation_dps_mult,
+                        earned_config=dict(primary.earned_config),
+                    )
+                )
+            if len(out) >= limit:
+                break
+        return out
+
     def list_combos(self, skill_filter: str | None = None, limit: int = 40) -> list[ComboPair]:
         """List discovered Producer -> Consumer pairs across all active skills in the current PoB2 patch."""
         out: list[ComboPair] = []
@@ -900,4 +941,58 @@ def resolve_clear_skill(
             if (mw & gw) and ("area" in gtags or "projectile" in gtags) and not is_slow_boss_nuke(g):
                 return g
     return None
+
+
+def candidate_clear_skills(
+    main_gem: GemInfo,
+    game_data: GameData,
+    limit: int = 3,
+) -> list[GemInfo]:
+    """Data-driven candidate Set-2 / secondary-ammo pack-clear skills sharing weapon compatibility or spell element."""
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    mw = {w.lower() for w in (main_gem.weapon_types or [])}
+    m_tags = {t.lower() for t in main_gem.tags}
+    m_prof = get_skill_profile(game_data, main_gem)
+    m_eles = m_tags & {"fire", "cold", "lightning", "chaos", "physical"}
+    if not m_eles:
+        m_eles = m_prof.effective_element_tags(main_gem)
+    is_spell_only = ("spell" in m_tags) and ("attack" not in m_tags) and not mw
+
+    scored: list[tuple[float, GemInfo]] = []
+    for g in game_data.active_gems:
+        if g.is_support or g.is_spirit or g.spirit_cost > 0 or g.tier <= 0 or g.name == main_gem.name:
+            continue
+        if g.cooldown > 1.5 or is_slow_boss_nuke(g):
+            continue
+        gt = {t.lower() for t in g.tags}
+        if gt & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"}:
+            continue
+        if not (gt & {"area", "projectile", "chaining", "nova"}):
+            continue
+        gw = {w.lower() for w in (g.weapon_types or [])}
+        if mw:
+            if not (mw & gw):
+                continue
+        elif is_spell_only:
+            if "spell" not in gt or gw:
+                continue
+        else:
+            continue
+
+        gp = get_skill_profile(game_data, g)
+        g_eles = gt | gp.effective_element_tags(g)
+        ele_match = 1.5 if (m_eles & g_eles) else 0.0
+        shotgun_bonus = 1.6 if game_data.gem_is_merging_shotgun(g, 1) else 0.0
+        aoe_chain_bonus = (0.9 if "chaining" in gt else 0.0) + (0.7 if "area" in gt else 0.0) + (0.6 if "projectile" in gt else 0.0)
+        freeze_pack_bonus = 1.1 if float(gp.best.freeze_buildup_avg or 0.0) >= 8.0 else 0.0
+        spd_bonus = min(1.5, max(0.3, float(gp.best.speed or 1.0)) * 0.45)
+        # Do not pick a pure conditional single-consume finisher as a standalone trash-clear skill
+        consume_pen = -2.0 if game_data.gem_has_skill_type(g, "SkillConsumesFreeze") else 0.0
+        sc = ele_match + shotgun_bonus + aoe_chain_bonus + freeze_pack_bonus + spd_bonus + consume_pen
+        if sc > 1.2:
+            scored.append((sc, g))
+
+    scored.sort(key=lambda r: (-r[0], r[1].tier, r[1].name))
+    return [g for _, g in scored[:limit]]
 

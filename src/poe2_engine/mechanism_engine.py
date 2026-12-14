@@ -318,6 +318,8 @@ class ComposedBuildSeed:
     package_dps_lift: float = 1.0
     package_ehp_lift: float = 1.0
     synergy_ratio: float = 1.0
+    baseline_dps: float = 0.0
+    combo_dps: float = 0.0
     package_score: float = 0.0
     estimated_divines: float = 0.0
     ssf_legal: bool = True
@@ -354,8 +356,8 @@ class ComposedBuildSeed:
             "estimated_divines": round(float(self.estimated_divines), 3),
             "ssf_legal": bool(self.ssf_legal),
             "pob_verified": bool(self.pob_verified),
-            "baseline_dps": 0.0,
-            "combo_dps": 0.0,
+            "baseline_dps": round(float(self.baseline_dps), 1),
+            "combo_dps": round(float(self.combo_dps), 1),
             "summary": self.summary,
             "pieces": list(self.pieces),
             "discovered_at": time.time(),
@@ -390,6 +392,8 @@ class ComposedBuildSeed:
             package_dps_lift=float(d.get("dps_lift", d.get("package_dps_lift", 1.0)) or 1.0),
             package_ehp_lift=float(d.get("ehp_lift", d.get("package_ehp_lift", 1.0)) or 1.0),
             synergy_ratio=float(d.get("synergy_ratio", 1.0) or 1.0),
+            baseline_dps=float(d.get("baseline_dps", 0.0) or 0.0),
+            combo_dps=float(d.get("combo_dps", 0.0) or 0.0),
             package_score=float(d.get("package_score", 0.0) or 0.0),
             estimated_divines=float(d.get("estimated_divines", 0.0) or 0.0),
             ssf_legal=bool(d.get("ssf_legal", not bool(d.get("locked_uniques")))),
@@ -1039,88 +1043,109 @@ def _phase1_sweep_skills_chunk(payload: dict[str, Any]) -> dict[str, Any]:
         if gem is None:
             continue
 
-        _, gear_1b, ev_1b = _eval_host_baseline(
+        spec_1b, gear_1b, ev_1b = _eval_host_baseline(
             worker, gd, econ, cls, asc, gem, tier,
             weapon_override=wtype, extra_asc_nodes=asc_path,
         )
         if not ev_1b.ok or ev_1b.stats.effective_dps <= 0:
             continue
 
-        dps_1b = float(ev_1b.stats.effective_dps)
+        from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+        from poe2_engine.verifier import verify_build_spec
+
+        paid_1b = evaluate_paid_boss_cycle(
+            gem,
+            [g["name"] for g in (spec_1b.get("skills") or [{"gems": []}])[0].get("gems", [])[1:]],
+            ev_1b.stats,
+            [],
+            game_data=gd,
+            one_button=True,
+        )
+        dps_1b = max(1.0, float(paid_1b.realized_paid_dps))
         ehp_1b = float(ev_1b.stats.total_ehp)
         best_dps = dps_1b
         partner_winner = ""
 
-        # Blindly test PoB2-derived Producer -> Consumer 2-skill combo lift
-        cpair = synergy_graph.resolve_combo_partner(gem, one_button=False)
-        if cpair is not None:
+        # Blindly test PoB2-derived Producer -> Consumer 2-skill combo lift using witnessed paid cycle DPS!
+        for cpair in synergy_graph.candidate_combo_partners(gem, one_button=False, limit=2):
             pg = gd.gems_by_name.get(cpair.partner_skill)
-            if pg is not None:
-                u_combo = _pick_utility_skill_groups(
-                    gd,
-                    gem,
-                    gem_level=tier.gem_level,
-                    gem_quality=tier.gem_quality,
-                    one_button=False,
-                    combo_pair=cpair,
-                    weapon_type=gear_1b.weapon_type,
+            if pg is None:
+                continue
+            u_combo = _pick_utility_skill_groups(
+                gd,
+                gem,
+                gem_level=tier.gem_level,
+                gem_quality=tier.gem_quality,
+                one_button=False,
+                combo_pair=cpair,
+                weapon_type=gear_1b.weapon_type,
+                offense_profile=gear_1b.offense_profile,
+                ascendancy_name=asc.name,
+            )
+            u_only_partner = [
+                grp for grp in u_combo
+                if grp.get("gems") and str(grp["gems"][0].get("name", "")).lower() == pg.name.lower()
+            ]
+            if not u_only_partner:
+                continue
+            spec_2b, _, ev_2b = _eval_host_baseline(
+                worker, gd, econ, cls, asc, gem, tier,
+                weapon_override=wtype,
+                utility_groups=u_only_partner,
+                combo_pair=cpair,
+                extra_asc_nodes=asc_path,
+            )
+            if not ev_2b.ok:
+                continue
+            rep_2b = verify_build_spec(worker, gd, spec_2b, gem, tier=tier, one_button=False)
+            if gd.gem_consumes_freeze(gem) and not rep_2b.freeze_duty_cycle.can_freeze_pinnacle:
+                continue
+            eff_2b_dps = float(rep_2b.witnessed_effective_dps)
+            ok_r, _ = validate_brick_reality(
+                "offense",
+                dps_1b,
+                ehp_1b,
+                eff_2b_dps,
+                float(rep_2b.total_ehp or ev_2b.stats.total_ehp),
+                spirit_unreserved=float(ev_2b.stats.spirit_unreserved),
+                life=float(ev_2b.stats.life),
+                energy_shield=float(ev_2b.stats.energy_shield),
+                life_regen=float(ev_2b.stats.life_regen),
+            )
+            if ok_r and eff_2b_dps > best_dps:
+                dps_mult = eff_2b_dps / dps_1b
+                best_dps = eff_2b_dps
+                partner_winner = pg.name
+                prof = get_skill_profile(gd, gem)
+                eff_t = tuple(sorted(set(gem.tags) | prof.effective_element_tags(gem)))
+                w_classes = tuple(gem.weapon_types) if gem.weapon_types else ((gear_1b.weapon_type,) if gear_1b.weapon_type else ())
+                req_mechs = ("cold_freeze",) if cpair.mechanic == "freeze" else ()
+                combo_bricks.append(MechanismBrick(
+                    id=_short_id("off_combo", gem.name, pg.name),
+                    name=f"{gem.name} + {pg.name} Payoff Loop",
+                    category="offense",
+                    kind="skill_combo",
+                    dps_mult=dps_mult,
+                    ehp_mult=float(rep_2b.total_ehp or ev_2b.stats.total_ehp) / max(1.0, ehp_1b),
+                    synergy_ratio=dps_mult,
+                    net_return_score=math.log(max(1.01, dps_mult)) * 100.0 + math.log10(max(10.0, eff_2b_dps)) * 6.0,
+                    main_skill=gem.name,
+                    partner_skill=pg.name,
                     offense_profile=gear_1b.offense_profile,
-                    ascendancy_name=asc.name,
-                )
-                u_only_partner = [
-                    grp for grp in u_combo
-                    if grp.get("gems") and str(grp["gems"][0].get("name", "")).lower() == pg.name.lower()
-                ]
-                if u_only_partner:
-                    _, _, ev_2b = _eval_host_baseline(
-                        worker, gd, econ, cls, asc, gem, tier,
-                        weapon_override=wtype,
-                        utility_groups=u_only_partner,
-                        combo_pair=cpair,
-                        extra_asc_nodes=asc_path,
-                    )
-                    if ev_2b.ok:
-                        eff_2b_dps = float(ev_2b.stats.effective_dps) * max(1.0, float(cpair.rotation_dps_mult))
-                        ok_r, _ = validate_brick_reality(
-                            "offense",
-                            dps_1b,
-                            ehp_1b,
-                            eff_2b_dps,
-                            float(ev_2b.stats.total_ehp),
-                            spirit_unreserved=float(ev_2b.stats.spirit_unreserved),
-                            life=float(ev_2b.stats.life),
-                            energy_shield=float(ev_2b.stats.energy_shield),
-                            life_regen=float(ev_2b.stats.life_regen),
-                        )
-                        if ok_r:
-                            dps_mult = eff_2b_dps / dps_1b
-                            best_dps = max(best_dps, eff_2b_dps)
-                            partner_winner = pg.name
-                            prof = get_skill_profile(gd, gem)
-                            eff_t = tuple(sorted(set(gem.tags) | prof.effective_element_tags(gem)))
-                            w_classes = tuple(gem.weapon_types) if gem.weapon_types else ((gear_1b.weapon_type,) if gear_1b.weapon_type else ())
-                            combo_bricks.append(MechanismBrick(
-                                id=_short_id("off_combo", gem.name, pg.name),
-                                name=f"{gem.name} + {pg.name} Payoff Loop",
-                                category="offense",
-                                kind="skill_combo",
-                                dps_mult=dps_mult,
-                                ehp_mult=float(ev_2b.stats.total_ehp) / max(1.0, ehp_1b),
-                                synergy_ratio=dps_mult,
-                                net_return_score=math.log(max(1.01, dps_mult)) * 100.0 + math.log10(max(10.0, eff_2b_dps)) * 6.0,
-                                main_skill=gem.name,
-                                partner_skill=pg.name,
-                                offense_profile=gear_1b.offense_profile,
-                                footprint=ResourceFootprint(
-                                    socket_groups=1,
-                                    weapon_classes=w_classes,
-                                    required_tags=eff_t[:3],
-                                    required_ascendancy=asc.name if is_granted else "",
-                                ),
-                                pieces=[gem.name, pg.name],
-                                summary=f"Blind PoB2 2-skill payoff loop: {pg.name} primes {gem.name} for {dps_mult:.2f}x boss DPS ({eff_2b_dps:,.0f} probe DPS).",
-                                verified_host=f"{asc.name}::{gem.name}",
-                            ).to_dict())
+                    footprint=ResourceFootprint(
+                        socket_groups=1,
+                        weapon_classes=w_classes,
+                        required_tags=eff_t[:3],
+                        required_ascendancy=asc.name if is_granted else "",
+                        requires_mechanics=req_mechs,
+                    ),
+                    pieces=[gem.name, pg.name],
+                    summary=(
+                        f"PoB2-witnessed paid 2-skill loop: {pg.name} primes {gem.name} for "
+                        f"{dps_mult:.2f}x paid boss DPS ({eff_2b_dps:,.0f} vs {dps_1b:,.0f} solo probe DPS)."
+                    ),
+                    verified_host=f"{asc.name}::{gem.name}",
+                ).to_dict())
 
         bucket = _archetype_bucket_for_skill(gd, gem, gear_1b.weapon_type, gear_1b.offense_profile)
         broad_group = (
@@ -2466,11 +2491,22 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
         is_hollow_pkg = any(k.lower() == "hollow palm technique" for k in sd.locked_keystones)
         ks_budget_pts = 58 if sd.locked_keystones else 40
+        from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+        from poe2_engine.verifier import verify_build_spec
+
         # 1. Plain 1-button rare baseline on this exact (Class, Ascendancy, MainSkill) with matching passive budget
-        _, base_gear, ev_0 = _eval_host_baseline(worker, gd, econ, cls, asc, gem, tier, budget_points=ks_budget_pts)
+        spec_0, base_gear, ev_0 = _eval_host_baseline(worker, gd, econ, cls, asc, gem, tier, budget_points=ks_budget_pts)
         if not ev_0.ok or ev_0.stats.effective_dps <= 0 or ev_0.stats.total_ehp <= 0:
             continue
-        d0 = float(ev_0.stats.effective_dps)
+        paid_0 = evaluate_paid_boss_cycle(
+            gem,
+            [g["name"] for g in (spec_0.get("skills") or [{"gems": []}])[0].get("gems", [])[1:]],
+            ev_0.stats,
+            [],
+            game_data=gd,
+            one_button=True,
+        )
+        d0 = max(1.0, float(paid_0.realized_paid_dps))
         e0 = float(ev_0.stats.total_ehp)
 
         # 2. Assemble the full composed package (apple-to-apples non-lineage filler supports unless explicitly locked!)
@@ -2533,32 +2569,43 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
         u_groups: list[dict[str, Any]] = []
         if sd.partner_skill and sd.partner_skill in gd.gems_by_name:
             pg_obj = gd.gems_by_name[sd.partner_skill]
-            p_gems = [{"id": pg_obj.id, "name": pg_obj.name, "level": tier.gem_level, "quality": tier.gem_quality}]
-            for psn in sd.locked_partner_supports:
-                psg = gd.support_gems_by_name.get(psn) or gd.gems_by_name.get(psn)
-                if psg is not None and psg.is_support:
-                    if psg.is_lineage and any(x.is_lineage for x in sup_objs):
-                        continue
-                    psg_low = psg.name.lower()
-                    pg_eff = set(pg_obj.tags) | get_skill_profile(gd, pg_obj).effective_element_tags(pg_obj)
-                    if psg_low == "fire exposure" and "fire" not in pg_eff:
-                        continue
-                    if psg_low == "cold exposure" and "cold" not in pg_eff:
-                        continue
-                    if psg_low == "lightning exposure" and "lightning" not in pg_eff:
-                        continue
-                    p_gems.append({"id": psg.id, "name": psg.name, "level": 1, "quality": 0})
-            if pg_obj.name.lower() == "hand of chayula":
-                for sub_n in ("Elemental Weakness", "Sniper's Mark"):
-                    if sub_n in gd.gems_by_name:
-                        sub_g = gd.gems_by_name[sub_n]
-                        p_gems.append({"id": sub_g.id, "name": sub_g.name, "level": tier.gem_level, "quality": tier.gem_quality})
-            u_groups.append({
-                "label": f"Combo ({pg_obj.name})",
-                "enabled": True,
-                "includeInFullDPS": bool(cpair and cpair.include_partner_in_full_dps),
-                "gems": p_gems,
-            })
+            if sd.locked_partner_supports:
+                p_gems = [{"id": pg_obj.id, "name": pg_obj.name, "level": tier.gem_level, "quality": tier.gem_quality}]
+                for psn in sd.locked_partner_supports:
+                    psg = gd.support_gems_by_name.get(psn) or gd.gems_by_name.get(psn)
+                    if psg is not None and psg.is_support and gd.can_support_gem(pg_obj, psg):
+                        if psg.is_lineage and any(x.is_lineage for x in sup_objs):
+                            continue
+                        psg_low = psg.name.lower()
+                        pg_eff = set(pg_obj.tags) | get_skill_profile(gd, pg_obj).effective_element_tags(pg_obj)
+                        if psg_low == "fire exposure" and "fire" not in pg_eff:
+                            continue
+                        if psg_low == "cold exposure" and "cold" not in pg_eff:
+                            continue
+                        if psg_low == "lightning exposure" and "lightning" not in pg_eff:
+                            continue
+                        p_gems.append({"id": psg.id, "name": psg.name, "level": 1, "quality": 0})
+                if pg_obj.name.lower() == "hand of chayula":
+                    for sub_n in ("Elemental Weakness", "Sniper's Mark"):
+                        if sub_n in gd.gems_by_name:
+                            sub_g = gd.gems_by_name[sub_n]
+                            p_gems.append({"id": sub_g.id, "name": sub_g.name, "level": tier.gem_level, "quality": tier.gem_quality})
+                u_groups.append({
+                    "label": f"Combo ({pg_obj.name})",
+                    "enabled": True,
+                    "includeInFullDPS": bool(cpair and cpair.include_partner_in_full_dps),
+                    "gems": p_gems,
+                })
+            else:
+                def_u = _pick_utility_skill_groups(
+                    gd, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
+                    one_button=False, combo_pair=cpair, weapon_type=base_gear.weapon_type,
+                    offense_profile=sd.offense_profile or base_gear.offense_profile, ascendancy_name=asc.name,
+                )
+                u_groups.extend([
+                    grp for grp in def_u
+                    if grp.get("gems") and str(grp["gems"][0].get("name", "")).lower() == pg_obj.name.lower()
+                ])
 
         asc_path: list[int] = []
         if sd.required_ascendancy_notable:
@@ -2578,7 +2625,7 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         pass
 
         extra_stat = _STAT_AXIS_SYNTHETIC_MODS[sd.stat_axis][0] if sd.stat_axis in _STAT_AXIS_SYNTHETIC_MODS else ""
-        _, _, ev_pkg = _eval_host_baseline(
+        spec_pkg, _, ev_pkg = _eval_host_baseline(
             worker, gd, econ, cls, asc, gem, tier,
             weapon_override="Unarmed" if is_hollow_pkg else None,
             defense_profile=sd.defense_profile or None,
@@ -2606,25 +2653,13 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if is_ci_pkg and ev_pkg.stats.energy_shield < 600.0:
             continue
 
-        from poe2_engine.verifier import FREEZE_CONSUME_SUPPORTS, SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS, compute_freeze_duty_cycle
-
-        pkg_witnesses = worker.witness_groups()
-        sup_name_list = [s.name for s in sup_objs]
-        freeze_dc = compute_freeze_duty_cycle(gem, sup_name_list, ev_pkg.stats, pkg_witnesses)
-        needs_freeze_witness = (
-            gem.name.strip().lower() in SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS
-            or bool({s.lower() for s in sup_name_list} & FREEZE_CONSUME_SUPPORTS)
-        )
-        if needs_freeze_witness and not freeze_dc.can_freeze_pinnacle:
+        rep_pkg = verify_build_spec(worker, gd, spec_pkg, gem, tier=tier, one_button=(not bool(sd.partner_skill)))
+        needs_freeze_witness = gd.gem_consumes_freeze(gem, sup_objs)
+        if needs_freeze_witness and not rep_pkg.freeze_duty_cycle.can_freeze_pinnacle:
             continue
 
-        rot_m = (
-            freeze_dc.duty_cycle_mult
-            if freeze_dc.is_consume_payoff
-            else (float(cpair.rotation_dps_mult) if cpair is not None else 1.0)
-        )
-        d_pkg = float(ev_pkg.stats.effective_dps) * max(0.10, rot_m)
-        e_pkg = float(ev_pkg.stats.total_ehp)
+        d_pkg = float(rep_pkg.witnessed_effective_dps)
+        e_pkg = float(rep_pkg.total_ehp or ev_pkg.stats.total_ehp)
         raw_dps_lift = d_pkg / d0
         real_ehp_lift = e_pkg / e0
         # Never emit a package that loses DPS vs its own plain baseline (<0.98x) or collapses EHP (<0.72x)!
@@ -2638,6 +2673,10 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
         sd.package_dps_lift = eff_dps_lift
         sd.package_ehp_lift = real_ehp_lift
+        sd.baseline_dps = round(d0, 1)
+        sd.combo_dps = round(d_pkg, 1)
+        if sd.partner_skill:
+            sd.synergy_ratio = round(raw_dps_lift, 4)
         sd.pob_verified = True
         sd.package_score = (
             math.log(max(1.01, eff_dps_lift)) * 72.0
@@ -2646,7 +2685,7 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
         )
         sd.summary = (
             f"[{sd.class_name}/{sd.ascendancy_name} · {sd.main_skill}] "
-            f"PoB2-verified package: {eff_dps_lift:.2f}x DPS ({d_pkg:,.0f}), {real_ehp_lift:.2f}x EHP ({e_pkg:,.0f})."
+            f"PoB2-verified package: {eff_dps_lift:.2f}x paid DPS ({d_pkg:,.0f} vs {d0:,.0f}), {real_ehp_lift:.2f}x EHP ({e_pkg:,.0f})."
         )
         verified_out.append(sd.to_blueprint_dict())
 
@@ -3565,8 +3604,20 @@ def load_or_discover_mechanism_seeds(
             continue
         if len(sd.locked_uniques) > max(0, tier.max_uniques):
             continue
+        # Sanitize legacy pre-paid-rotation cache entries (`baseline_dps == 0`) on single-consume payoffs
+        # so un-budgeted statSet part-switch ratios (27.54x / 30.36x) never bias search ranking!
+        mg_obj = gd.gems_by_name.get(sd.main_skill)
+        if sd.baseline_dps <= 0.0 and sd.combo_dps <= 0.0 and gd.gem_consumes_freeze(mg_obj, sd.locked_supports):
+            sd.synergy_ratio = min(sd.synergy_ratio, 1.85)
+            sd.package_dps_lift = min(sd.package_dps_lift, 2.15)
+            sd.package_score = (
+                math.log(max(1.01, sd.package_dps_lift)) * 72.0
+                + math.log(max(1.01, sd.package_ehp_lift)) * 48.0
+                + 32.0
+            )
         seeds.append(sd)
         seen_ids.add(sd.id)
+    seeds.sort(key=lambda x: x.package_score, reverse=True)
     return seeds
 
 

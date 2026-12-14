@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import random
@@ -2657,6 +2658,12 @@ def _execute_episode_core(
 
     # 5a-ii. Authoritative PoB2-Witnessed Mechanical Verification, Partner Ablation & XML Round-Trip Gate
     pruned_partner_name = ""
+    from poe2_engine.rotation_optimizer import (
+        optimize_clear_rotation,
+        rescore_main_supports_for_witnessed_state,
+    )
+
+    pruned_partner_name = ""
     ver_rep = verify_build_spec(
         worker,
         game_data,
@@ -2667,23 +2674,110 @@ def _execute_episode_core(
         run_partner_ablation=bool(not is_stage1_screen and not one_button and combo_pair is not None),
         inspect_roundtrip_xml=bool(not is_stage1_screen),
     )
-    if (
-        ver_rep.partner_lift_pct is not None
-        and ver_rep.partner_lift_pct < 1.0
-        and combo_pair is not None
-    ):
-        pruned_partner_name = combo_pair.partner_skill
-        combo_pair = None
-        partner_supports_opt = []
-        utility_groups = [
+
+    # Independent Paid Boss Rotation Competition: compare paid 2-button combo against re-scored 1-button Solo!
+    if not is_stage1_screen and not one_button and combo_pair is not None:
+        solo_utils = [
             grp for grp in utility_groups
-            if not str(grp.get("label", "")).lower().startswith("combo (")
+            if not (
+                str(grp.get("label", "")).lower().startswith("combo (")
+                or str(grp.get("label", "")).lower().startswith("co-dps (")
+            )
         ]
-        earned_cfg = infer_earned_config(
-            HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
-            eval_stats=ev_fin.stats if ev_fin.ok else None,
-            main_count=main_count, one_button=one_button, combo_pair=None,
-            supports=supports, gear=gear,
+        solo_spec_same = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+            weapon_sets=ws_map_fin, active_weapon_set=1,
+            utility_groups=solo_utils, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        sync_main_skill_stat_set(solo_spec_same, gem, gear.offense_profile, game_data=game_data)
+        ev_solo_same = worker.evaluate_spec(solo_spec_same)
+        if ev_solo_same.ok:
+            solo_spec_same, _, _ = fit_off_attribute_gem_levels(worker, game_data, solo_spec_same, ev_solo_same)
+        ver_solo_same = verify_build_spec(
+            worker, game_data, solo_spec_same, gem, tier=tier, one_button=one_button,
+            run_partner_ablation=False, inspect_roundtrip_xml=False,
+        )
+        solo_probe_for_rescore = copy.deepcopy(solo_spec_same)
+        solo_probe_for_rescore["config"] = (
+            dict(ver_solo_same.witnessed_config) if ver_solo_same.witnessed_config else dict(HONEST_BOSS_CONFIG)
+        )
+        sync_main_skill_stat_set(solo_probe_for_rescore, gem, gear.offense_profile, game_data=game_data)
+        rescored_solo_sups = rescore_main_supports_for_witnessed_state(
+            worker, game_data, solo_probe_for_rescore, gem, supports, tier,
+            offense_profile=gear.offense_profile,
+            can_freeze_pinnacle=ver_solo_same.freeze_duty_cycle.can_freeze_pinnacle,
+        )
+        solo_spec = solo_spec_same
+        ver_solo = ver_solo_same
+        chosen_solo_sups = list(supports)
+        if rescored_solo_sups and [s.id for s in rescored_solo_sups] != [s.id for s in supports]:
+            solo_spec_res = _build_spec_dict(
+                cls, asc, tier.character_level, gem, rescored_solo_sups, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=solo_utils, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            sync_main_skill_stat_set(solo_spec_res, gem, gear.offense_profile, game_data=game_data)
+            ev_solo_res = worker.evaluate_spec(solo_spec_res)
+            if ev_solo_res.ok:
+                solo_spec_res, _, _ = fit_off_attribute_gem_levels(worker, game_data, solo_spec_res, ev_solo_res)
+            ver_solo_res = verify_build_spec(
+                worker, game_data, solo_spec_res, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=False,
+            )
+            if ver_solo_res.valid and (
+                not ver_solo.valid
+                or float(ver_solo_res.witnessed_effective_dps or 0.0) > float(ver_solo.witnessed_effective_dps or 0.0)
+            ):
+                solo_spec = solo_spec_res
+                ver_solo = ver_solo_res
+                chosen_solo_sups = rescored_solo_sups
+        rescored_solo_sups = chosen_solo_sups
+        paid_combo_dps = float(ver_rep.witnessed_effective_dps or 0.0)
+        paid_solo_dps = float(ver_solo.witnessed_effective_dps or 0.0)
+        if ver_solo.valid and (
+            paid_solo_dps >= paid_combo_dps * 0.99
+            or (ver_rep.partner_lift_pct is not None and ver_rep.partner_lift_pct < 1.0)
+        ):
+            # Solo (with proper non-payoff supports) beats or matches paid 2-button rotation!
+            pruned_partner_name = combo_pair.partner_skill
+            combo_pair = None
+            partner_supports_opt = []
+            supports = rescored_solo_sups
+            utility_groups = solo_utils
+            earned_cfg = dict(ver_solo.witnessed_config) if ver_solo.witnessed_config else solo_spec["config"]
+            final_spec = solo_spec
+            ev_chk_fin = worker.evaluate_spec(final_spec)
+            if ev_chk_fin.ok:
+                final_spec, ev_fin, dropped_fin = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_chk_fin)
+                if dropped_fin:
+                    spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_fin]
+                    utility_groups = [
+                        grp for grp in utility_groups
+                        if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_fin
+                    ]
+            ver_rep = verify_build_spec(
+                worker, game_data, final_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=bool(not is_stage1_screen),
+            )
+        elif paid_solo_dps > 0.0:
+            ver_rep.partner_lift_pct = round(((paid_combo_dps - paid_solo_dps) / paid_solo_dps) * 100.0, 2)
+
+    # Also repair main supports if Pinnacle Freeze failed on a freeze-consuming skill/support in 1-button or unpruned path
+    if not ver_rep.freeze_duty_cycle.can_freeze_pinnacle and any(
+        game_data.gem_has_skill_type(sg, "SkillConsumesFreeze") for sg in supports
+    ):
+        earned_cfg = dict(ver_rep.witnessed_config) if ver_rep.witnessed_config else earned_cfg
+        final_spec["config"] = earned_cfg
+        sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+        supports = rescore_main_supports_for_witnessed_state(
+            worker, game_data, final_spec, gem, supports, tier,
+            offense_profile=gear.offense_profile, can_freeze_pinnacle=False,
         )
         final_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
@@ -2694,34 +2788,15 @@ def _execute_episode_core(
             one_button=one_button,
         )
         sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
-        ev_chk_fin = worker.evaluate_spec(final_spec)
-        if ev_chk_fin.ok:
-            final_spec, ev_fin, dropped_fin = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_chk_fin)
-            if dropped_fin:
-                spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_fin]
-                utility_groups = [
-                    grp for grp in utility_groups
-                    if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_fin
-                ]
         ver_rep = verify_build_spec(
-            worker,
-            game_data,
-            final_spec,
-            gem,
-            tier=tier,
-            one_button=one_button,
-            run_partner_ablation=False,
-            inspect_roundtrip_xml=bool(not is_stage1_screen),
+            worker, game_data, final_spec, gem, tier=tier, one_button=one_button,
+            run_partner_ablation=False, inspect_roundtrip_xml=bool(not is_stage1_screen),
         )
 
     earned_cfg = dict(ver_rep.witnessed_config) if ver_rep.witnessed_config else earned_cfg
     final_spec["config"] = earned_cfg
     sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
-    eff_combo_mult = (
-        ver_rep.freeze_duty_cycle.duty_cycle_mult
-        if ver_rep.freeze_duty_cycle.is_consume_payoff
-        else (combo_pair.rotation_dps_mult if combo_pair is not None else 1.0)
-    )
+    eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
     ev_fin2 = worker.evaluate_spec(final_spec)
     if ev_fin2.ok:
         tree_sol.evaluation = ev_fin2
@@ -2738,26 +2813,19 @@ def _execute_episode_core(
         if raw_fin and raw_fin != base_synth_slot_raws.get(sl_fin, ""):
             saved_custom_rare_items[sl_fin] = raw_fin
 
-    # 5b. Set-2 Dedicated Map Clear Skill for heavy channelling / boss-nuke skills (e.g. Plasma Blast -> Galvanic Shards)
-    clear_gem = resolve_clear_skill(gem, game_data, one_button=one_button) if enable_weapon_sets else None
-    map_eval_for_sim = tree_sol.ws2_evaluation
-    active_clear_gem: GemInfo | None = None
-    if clear_gem is not None:
-        clr_sups = game_data.get_compatible_supports(clear_gem, limit=12, allow_lineage=False)[: min(4, tier.support_slots)]
-        clr_nodes = list(dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes]))
-        ws_map_clr = {str(n): 1 for n in tree_sol.weapon_set1_nodes}
-        ws_map_clr.update({str(n): 2 for n in tree_sol.weapon_set2_nodes})
-        clr_spec = _build_spec_dict(
-            cls, asc, tier.character_level, clear_gem, clr_sups, spirit_gems, gear,
-            clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-            earned_cfg, weapon_sets=ws_map_clr or None, active_weapon_set=2 if ws_map_clr else 1,
-            utility_groups=[], game_data=game_data, main_count=1,
-            one_button=one_button,
+    # 5b. Independent Pack-Clear Sequence Optimizer (Set 2 / fast same-weapon or kept primer clear setup)
+    cand_partner_for_clear = game_data.gems_by_name.get(
+        combo_pair.partner_skill if combo_pair is not None else pruned_partner_name
+    )
+    active_clear_gem, map_eval_for_sim = (
+        optimize_clear_rotation(
+            worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
+            earned_cfg, one_button=one_button, enable_weapon_sets=enable_weapon_sets,
+            kept_partner_gem=cand_partner_for_clear,
         )
-        ev_clr = worker.evaluate_spec(clr_spec)
-        if ev_clr.ok and ev_clr.stats.effective_dps > 1000.0:
-            map_eval_for_sim = ev_clr
-            active_clear_gem = clear_gem
+        if not is_stage1_screen
+        else (None, tree_sol.ws2_evaluation)
+    )
 
     # 6. Run Pinnacle Boss (Weapon Set 1) + Juiced T15 Waystone Map (Weapon Set 2 / Clear Skill -> Set 1 Boss) Combat Sims
     sim_rep = simulate_build_suite(
@@ -2808,6 +2876,25 @@ def _execute_episode_core(
         if retained:
             discovered_combo_meta = prev_dc
 
+    if discovered_combo_meta is not None:
+        if pruned_partner_name and combo_pair is None:
+            discovered_combo_meta["pieces"] = [
+                p for p in (discovered_combo_meta.get("pieces") or [])
+                if str(p).strip().lower() != pruned_partner_name.strip().lower()
+            ]
+            if len(discovered_combo_meta["pieces"]) <= 1:
+                discovered_combo_meta = None
+        if discovered_combo_meta is not None and ver_rep.partner_lift_pct is not None:
+            honest_ratio = round(max(1.0, 1.0 + ver_rep.partner_lift_pct / 100.0), 2)
+            if float(discovered_combo_meta.get("synergy_ratio", 1.0) or 1.0) > honest_ratio * 1.5:
+                discovered_combo_meta["synergy_ratio"] = honest_ratio
+
+    honest_realized_dps = (
+        ver_rep.witnessed_effective_dps
+        if ver_rep.witnessed_effective_dps > 0.0
+        else st.effective_dps
+    )
+
     entry = ArchiveEntry(
         archetype_key=arm_key,
         behavior_cell=cell,
@@ -2828,7 +2915,7 @@ def _execute_episode_core(
         sim_bosser=sim_rep.bosser_sim_score,
         sim_mapper=sim_rep.mapper_sim_score,
         sim_tank=sim_rep.tank_sim_score,
-        effective_dps=st.effective_dps,
+        effective_dps=honest_realized_dps,
         total_ehp=st.total_ehp,
         pinnacle_ttk=sim_rep.pinnacle_boss.avg_ttk_seconds,
         pinnacle_kill_rate=sim_rep.pinnacle_boss.kill_rate,

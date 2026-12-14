@@ -107,6 +107,25 @@ function ENGINE_INIT()
 			end
 		end
 	end)
+	-- Runtime shim for upstream PoB2 CrossbowAmmoSkill ManaCost wipe (`CalcOffence.lua:402 + 1435`):
+	-- In PoE2 1.0 skill data, `Load*` CrossbowAmmoSkill entries have `cost = nil` while the paired damaging
+	-- `CrossbowSkill` (`additionalGrantedEffectId1`) holds the reload `cost = { Mana = ... }`.
+	-- Preserve the reload cost on `Load*` so `CalcOffence` computes true support-multiplied reload ManaCost.
+	pcall(function()
+		if data and data.gems and data.skills and SkillType then
+			for _, gem in pairs(data.gems) do
+				local ge1 = gem.grantedEffect
+				local ge2 = gem.additionalGrantedEffectId1 and data.skills[gem.additionalGrantedEffectId1]
+				if ge1 and ge2 and ge1.skillTypes and ge1.skillTypes[SkillType.CrossbowAmmoSkill] and ge1.levels and ge2.levels then
+					for lv, lrow2 in pairs(ge2.levels) do
+						if type(lrow2) == "table" and lrow2.cost and type(ge1.levels[lv]) == "table" and not ge1.levels[lv].cost then
+							ge1.levels[lv].cost = lrow2.cost
+						end
+					end
+				end
+			end
+		end
+	end)
 	local okExp, modExp = pcall(require, "Modules.BuildExportPoE2")
 	if okExp then
 		_BuildExportPoE2 = modExp
@@ -386,24 +405,57 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			local maxStages = 0
 			if targetGe and targetGe.statSets then
 				for ssIdx, ss in ipairs(targetGe.statSets) do
-					table.insert(statSetsOut, { index = ssIdx, label = ss.label or ("Part " .. tostring(ssIdx)) })
-					for _, cs in ipairs(ss.constantStats or {}) do
-						if type(cs) == "table" and type(cs[1]) == "string" and (
-							string.find(cs[1], "max_stages", 1, true)
-							or string.find(cs[1], "maximum_stages", 1, true)
-							or string.find(cs[1], "max_number_of_stages", 1, true)
-						) then
-							maxStages = math.max(maxStages, tonumber(cs[2]) or 0)
+					local ssCanShotgun = false
+					local ssProjNotFired = false
+					local ssNeverFreeze = false
+					local ssBaseProj = 0
+					local ssSpreadStd = 0
+					for _, stName in ipairs(ss.stats or {}) do
+						if stName == "projectiles_can_shotgun" then
+							ssCanShotgun = true
+						elseif stName == "projectiles_are_not_fired" then
+							ssProjNotFired = true
+						elseif stName == "never_freeze" then
+							ssNeverFreeze = true
 						end
 					end
+					for _, cs in ipairs(ss.constantStats or {}) do
+						if type(cs) == "table" and type(cs[1]) == "string" then
+							if (
+								string.find(cs[1], "max_stages", 1, true)
+								or string.find(cs[1], "maximum_stages", 1, true)
+								or string.find(cs[1], "max_number_of_stages", 1, true)
+							) then
+								maxStages = math.max(maxStages, tonumber(cs[2]) or 0)
+							elseif cs[1] == "base_number_of_projectiles" then
+								ssBaseProj = math.max(ssBaseProj, tonumber(cs[2]) or 0)
+							elseif cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
+								ssSpreadStd = tonumber(cs[2]) or 0
+							end
+						end
+					end
+					table.insert(statSetsOut, {
+						index = ssIdx,
+						label = ss.label or ("Part " .. tostring(ssIdx)),
+						canShotgun = ssCanShotgun,
+						projectilesNotFired = ssProjNotFired,
+						neverFreeze = ssNeverFreeze,
+						baseProjectiles = ssBaseProj,
+						spreadStdDev = ssSpreadStd,
+					})
 				end
 			end
 			local function setToSortedInts(tbl)
 				local out = {}
+				local seen = {}
 				if type(tbl) == "table" then
 					for k, v in pairs(tbl) do
-						if v and type(k) == "number" then
+						if v == true and type(k) == "number" and not seen[k] then
+							seen[k] = true
 							table.insert(out, k)
+						elseif type(k) == "number" and type(v) == "number" and not seen[v] then
+							seen[v] = true
+							table.insert(out, v)
 						end
 					end
 					table.sort(out)
@@ -460,6 +512,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				gemFamily = gemFamily,
 				isLineage = isLineage,
 				skillTypes = setToSortedInts(ge.skillTypes),
+				addSkillTypes = setToSortedInts(ge.addSkillTypes),
 				minionSkillTypes = setToSortedInts(ge.minionSkillTypes),
 				extraEffects = extraEffectsOut,
 				requireSkillTypes = listToInts(ge.requireSkillTypes),
@@ -994,9 +1047,59 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		channel = skFlags.channel == true or (SkillType and skTypes[SkillType.Channel] == true) or false,
 		crossbow = (SkillType and (skTypes[SkillType.CrossbowSkill] == true or skTypes[SkillType.CrossbowAmmoSkill] == true)) or (safeNum(out.ReloadTime) > 0),
 		merging = (SkillType and skTypes[SkillType.Merging] == true) or false,
+		consumesFreeze = (SkillType and skTypes[SkillType.SkillConsumesFreeze] == true) or false,
 		duration = skFlags.duration == true or (SkillType and skTypes[SkillType.Duration] == true) or false,
 		warcry = (SkillType and skTypes[SkillType.Warcry] == true) or false,
 	}
+	local activeEff = mainSkill and mainSkill.activeEffect
+	local activeGe = activeEff and activeEff.grantedEffect
+	local function _resolveStatSetIdx(gemInst, geObj)
+		if not gemInst then return 1 end
+		if type(gemInst.statSetCalcs) == "number" then return gemInst.statSetCalcs end
+		if type(gemInst.statSet) == "number" then return gemInst.statSet end
+		local gid = geObj and geObj.id
+		if gid then
+			if type(gemInst.statSetCalcs) == "table" and tonumber(gemInst.statSetCalcs[gid]) then
+				return tonumber(gemInst.statSetCalcs[gid])
+			end
+			if type(gemInst.statSet) == "table" and tonumber(gemInst.statSet[gid]) then
+				return tonumber(gemInst.statSet[gid])
+			end
+		end
+		if type(gemInst.statSetCalcs) == "table" then
+			for _, v in pairs(gemInst.statSetCalcs) do
+				if tonumber(v) then return tonumber(v) end
+			end
+		end
+		if type(gemInst.statSet) == "table" then
+			for _, v in pairs(gemInst.statSet) do
+				if tonumber(v) then return tonumber(v) end
+			end
+		end
+		return 1
+	end
+	local activeSsIdx = (activeEff and activeEff.statSet and tonumber(activeEff.statSet.index)) or _resolveStatSetIdx(activeEff and activeEff.srcInstance, activeGe)
+	local activeStatSetTbl = (activeGe and activeGe.statSets and (activeGe.statSets[activeSsIdx] or activeGe.statSets[1])) or (activeEff and activeEff.statSet)
+	local mainCanShotgun = skillFlagsOut.merging
+	local mainProjNotFired = false
+	local mainSpreadStdDev = 0
+	if type(activeStatSetTbl) == "table" then
+		for _, stName in ipairs(activeStatSetTbl.stats or {}) do
+			if stName == "projectiles_can_shotgun" then
+				mainCanShotgun = true
+			elseif stName == "projectiles_are_not_fired" then
+				mainProjNotFired = true
+			end
+		end
+		for _, cs in ipairs(activeStatSetTbl.constantStats or {}) do
+			if type(cs) == "table" and cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
+				mainSpreadStdDev = tonumber(cs[2]) or 0
+			end
+		end
+	end
+	if mainProjNotFired then
+		mainCanShotgun = false
+	end
 	local canApplyCritWeak = hasFlag("ApplyCriticalWeakness") or hasFlag("Condition:ApplyCriticalWeakness")
 	local canCorrode = hasFlag("Condition:CanCorrode")
 	local canBlind = hasFlag("Condition:CanBlind")
@@ -1344,6 +1447,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			firingRate = safeNum(out.FiringRate),
 			reloadTime = safeNum(out.ReloadTime),
 			effectiveReloadTime = safeNum(out.EffectiveReloadTime),
+			canShotgun = mainCanShotgun,
+			projectilesNotFired = mainProjNotFired,
+			spreadStdDev = mainSpreadStdDev,
+			consumesFreeze = skillFlagsOut.consumesFreeze,
 			maximumRage = math.max(30, safeNum(out.MaximumRage)),
 			canApplyFireExposure = hasFlag("Condition:CanApplyFireExposure"),
 			canApplyColdExposure = hasFlag("Condition:CanApplyColdExposure"),
@@ -1432,7 +1539,52 @@ local function collectGroupWitnesses()
 			local isCurse = (SkillType and st1[SkillType.AppliesCurse] == true) or (gtags.curse == true)
 			local isMark = (SkillType and st1[SkillType.Mark] == true) or (gtags.mark == true)
 			local isMerging = (SkillType and (st1[SkillType.Merging] == true or st2[SkillType.Merging] == true)) or (gtags.merging == true)
+			local isConsumesFreeze = (SkillType and (st1[SkillType.SkillConsumesFreeze] == true or st2[SkillType.SkillConsumesFreeze] == true)) or false
 			local isMeta = (SkillType and st1[SkillType.Meta] == true) or (gtags.meta == true)
+			local gwGe = (ge2 and ge2.statSets and #ge2.statSets > 0) and ge2 or ge
+			local gwSsIdx = 1
+			if type(g1.statSetCalcs) == "number" then
+				gwSsIdx = g1.statSetCalcs
+			elseif type(g1.statSet) == "number" then
+				gwSsIdx = g1.statSet
+			elseif type(g1.statSetCalcs) == "table" then
+				if gwGe and gwGe.id and tonumber(g1.statSetCalcs[gwGe.id]) then
+					gwSsIdx = tonumber(g1.statSetCalcs[gwGe.id])
+				else
+					for _, v in pairs(g1.statSetCalcs) do
+						if tonumber(v) then gwSsIdx = tonumber(v); break end
+					end
+				end
+			elseif type(g1.statSet) == "table" then
+				if gwGe and gwGe.id and tonumber(g1.statSet[gwGe.id]) then
+					gwSsIdx = tonumber(g1.statSet[gwGe.id])
+				else
+					for _, v in pairs(g1.statSet) do
+						if tonumber(v) then gwSsIdx = tonumber(v); break end
+					end
+				end
+			end
+			local gwSs = (gwGe and gwGe.statSets and (gwGe.statSets[gwSsIdx] or gwGe.statSets[1])) or nil
+			local gwCanShotgun = isMerging
+			local gwProjNotFired = false
+			local gwSpreadStd = 0
+			if type(gwSs) == "table" then
+				for _, stName in ipairs(gwSs.stats or {}) do
+					if stName == "projectiles_can_shotgun" then
+						gwCanShotgun = true
+					elseif stName == "projectiles_are_not_fired" then
+						gwProjNotFired = true
+					end
+				end
+				for _, cs in ipairs(gwSs.constantStats or {}) do
+					if type(cs) == "table" and cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
+						gwSpreadStd = tonumber(cs[2]) or 0
+					end
+				end
+			end
+			if gwProjNotFired then
+				gwCanShotgun = false
+			end
 
 			local gOut = nil
 			if gIdx == savedMainGrp then
@@ -1449,15 +1601,22 @@ local function collectGroupWitnesses()
 				end
 			end
 
-			local ownDps, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0
+			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt = 0, 0, 0, 0, 0, 0, 1
 			if gOut then
 				local tD, tDot, comb, _ = resolveChannelAdjustedDps(gOut)
 				local minComb = (gOut.Minion and safeNum(gOut.Minion.CombinedDPS)) or 0
 				ownDps = math.max(comb, tD + tDot, minComb)
+				avgDmg = safeNum(gOut.AverageDamage)
 				projCnt = math.max(1, safeNum(gOut.ProjectileCount))
-				local overlap = isMerging and projCnt or 1
+				-- Geometric close-range boss overlap for shotgunning/merging volleys (derived from PoB2 spread_std_dev)
+				local overlap = 1
+				if gwCanShotgun and projCnt > 1.5 then
+					local sigma = (gwSpreadStd > 0) and gwSpreadStd or 11.0
+					local hitFrac = math.min(0.85, math.max(0.25, 0.72 * (1.0 - math.exp(-((14.0 / sigma) ^ 1.35)))))
+					overlap = math.max(1.0, math.min(projCnt, projCnt * hitFrac))
+				end
 				fbAvg = safeNum(gOut.FreezeBuildupAvg)
 				fbUse = fbAvg * overlap
 				ebAvg = safeNum(gOut.ElectrocuteBuildupAvg)
@@ -1471,7 +1630,8 @@ local function collectGroupWitnesses()
 				critCh = safeNum(gOut.CritChance)
 				spd = safeNum(gOut.Speed)
 				fireRate = safeNum(gOut.FiringRate)
-				reloadT = safeNum(gOut.ReloadTime)
+				local effRel = safeNum(gOut.EffectiveReloadTime)
+				reloadT = (effRel > 0) and effRel or safeNum(gOut.ReloadTime)
 				boltCnt = safeNum(gOut.BoltCount)
 				mCost = safeNum(gOut.ManaCost)
 				lCost = safeNum(gOut.LifeCost)
@@ -1491,6 +1651,7 @@ local function collectGroupWitnesses()
 				gemId = tostring(g1.gemId or (gd and gd.id) or ""),
 				gems = gemNames,
 				ownDPS = ownDps,
+				averageDamage = avgDmg,
 				freezeBuildupAvg = fbAvg,
 				freezeBuildupPerUse = fbUse,
 				electrocuteBuildupAvg = ebAvg,
@@ -1510,6 +1671,10 @@ local function collectGroupWitnesses()
 				lifeCost = lCost,
 				projectileCount = projCnt,
 				merging = isMerging,
+				canShotgun = gwCanShotgun,
+				projectilesNotFired = gwProjNotFired,
+				spreadStdDev = gwSpreadStd,
+				consumesFreeze = isConsumesFreeze,
 				isReservation = isReservation,
 				isHerald = isHerald,
 				isMinion = isMinion,
