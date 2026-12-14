@@ -1529,6 +1529,7 @@ def reselect_amulet_anoint(
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=gear_plan.giants_blood_shield,
         stat_axis=gear_plan.stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
     )
 
 
@@ -4113,5 +4114,6 @@ def optimize_weapon_base_pob(
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=gear_plan.giants_blood_shield,
         stat_axis=gear_plan.stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
     )
     return updated, True

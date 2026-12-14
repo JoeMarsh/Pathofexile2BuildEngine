@@ -676,6 +676,7 @@ def pick_pre_tree_unique_seed(
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=eff_gb_shield,
         stat_axis=eff_stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
     )
 
 
@@ -2092,6 +2093,7 @@ def optimize_unique_synergies(
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
             stat_axis=eff_stat_axis,
+            skill_minion_id=cur_gear.skill_minion_id,
         )
         w_res = _eval_witnessed_unique_trial(trial_gear, used_slots | {target_slot})
         if w_res is None:
@@ -2145,6 +2147,7 @@ def optimize_unique_synergies(
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
             stat_axis=eff_stat_axis,
+            skill_minion_id=cur_gear.skill_minion_id,
         )
         w_res = _eval_witnessed_unique_trial(trial_gear, used_slots | {target_slot})
         if w_res is None:
@@ -2212,6 +2215,7 @@ def optimize_unique_synergies(
                     jewel_pool=list(cur_gear.jewel_pool),
                     giants_blood_shield=eff_gb_shield,
                     stat_axis=eff_stat_axis,
+                    skill_minion_id=cur_gear.skill_minion_id,
                 )
                 p_res = _eval_witnessed_unique_trial(p_gear, p_used)
                 if p_res is not None:

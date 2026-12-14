@@ -187,6 +187,7 @@ class ArchiveEntry:
     spatial_jewel_socket: int | None = None
     skill_minion_id: str = ""
     skill_minion_name: str = ""
+    main_count: int = 0
     verified: bool = True
     verification_violations: list[str] = field(default_factory=list)
     partner_lift_pct: float | None = None
@@ -2865,6 +2866,7 @@ def _execute_episode_core(
             if getattr(gear, "skill_minion_id", "") in game_data.captured_minions_by_id
             else ""
         ),
+        main_count=int(main_count),
         verified=bool(ver_rep.valid),
         verification_violations=list(ver_rep.hard_violations),
         partner_lift_pct=ver_rep.partner_lift_pct,

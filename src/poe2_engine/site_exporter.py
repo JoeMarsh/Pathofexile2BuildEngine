@@ -608,7 +608,7 @@ def _reconstruct_spec_and_gear(
 
     ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
     ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
-    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
+    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set1_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
     alloc_notables = _alloc_notable_names(gd, all_nodes)
 
     stat_axis = str(getattr(entry, "stat_axis", "") or "").strip().lower()
@@ -688,14 +688,22 @@ def _reconstruct_spec_and_gear(
     )
     if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
         u_groups = strip_rakiata_conflicting_utilities(u_groups)
-    main_count = _compute_main_skill_count(
-        gem,
-        sp_gems,
-        estimated_spirit=max(eff_spirit, 150) + 50,
-        ascendancy_name=asc.name,
-        tree_version=gd.tree_version,
-        one_button=is_1b,
-    )
+    saved_mc = int(getattr(entry, "main_count", 0) or 0)
+    if saved_mc > 0:
+        main_count = saved_mc
+    else:
+        main_count = _compute_main_skill_count(
+            gem,
+            sp_gems,
+            estimated_spirit=max(eff_spirit, 150) + 50,
+            ascendancy_name=asc.name,
+            tree_version=gd.tree_version,
+            one_button=is_1b,
+        )
+        if gem.name.lower() == "summon spectre" and sm_id and sm_id in gd.captured_minions_by_id:
+            sp_each = max(20.0, float(gd.captured_minions_by_id[sm_id].spectre_reservation or 50.0))
+            used_sp_est = sum(max(0, sg.spirit_cost) for sg in sp_gems)
+            main_count = max(1, min(16, int((max(eff_spirit, 150) + 50 - used_sp_est) // sp_each)))
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
@@ -1852,7 +1860,7 @@ def _enrich_single_build_entry(
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
     was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
     combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
-    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
+    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
     tier_cfg = _resolve_tier_with_level(
         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
     )
@@ -1908,8 +1916,9 @@ def _enrich_single_build_entry(
 
     if ev1.ok:
         ws_map_p1 = spec.get("weaponSets") or None
+        all_non_asc_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes]))
         rep_attr, rep_ev = repair_attribute_choices(
-            worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
+            worker, gd, cls, asc, gem, all_non_asc_p1, list(e.ascendancy_nodes),
             current_choices=spec.get("attributeChoices"), eval_result=ev1,
             weapon_sets=ws_map_p1, active_weapon_set=1,
             stat_axis=str(getattr(e, "stat_axis", "") or ""),
@@ -1917,11 +1926,11 @@ def _enrich_single_build_entry(
         if rep_ev.ok:
             spec["attributeChoices"] = rep_attr
             ev1 = rep_ev
-        spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
         spec, ev1, _ = repair_rare_item_attributes(
             worker, gd, spec, ev1, rare_tier=tier_cfg.rare_tier, target_ele_res=tier_cfg.target_min_ele_res
         )
         gear.items = list(spec.get("items") or gear.items)
+        spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
 
     spec["includeGroupWitness"] = True
     ev_gw = worker.evaluate_spec(spec)
@@ -1945,6 +1954,7 @@ def _enrich_single_build_entry(
         earned_cfg_site,
         damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
         game_data=gd,
+        has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in sup_gems),
     )
     if spec.get("skills"):
         spec["skills"] = [spec["skills"][0], *pruned_rest_site]

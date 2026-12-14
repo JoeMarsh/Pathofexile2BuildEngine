@@ -266,6 +266,12 @@ def _apply_entry_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         unique_jewel_raw=unique_jewel_raw,
         anoint_notable=gear.anoint_notable,
         character_runes=dict(gear.character_runes),
+        offense_profile=gear.offense_profile,
+        empty_offhand=gear.empty_offhand,
+        jewel_pool=list(gear.jewel_pool),
+        giants_blood_shield=gear.giants_blood_shield,
+        stat_axis=gear.stat_axis,
+        skill_minion_id=gear.skill_minion_id,
     )
 
 
