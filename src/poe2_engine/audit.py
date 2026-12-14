@@ -869,20 +869,42 @@ def audit_site_exports(
 
         # 6. Elemental Focus on main skill with unearned elemental ailment config
         if any(g.startswith("elemental focus") for g in main_gems):
-            sec_groups = [gs for lbl, gs in groups if lbl != "Main Skill"]
+            sec_labeled = [
+                (lbl, gs)
+                for lbl, gs in groups
+                if lbl != "Main Skill" and lbl != "" and not lbl.lower().startswith("clear")
+            ]
+            sec_groups = [gs for _lbl, gs in sec_labeled]
             def _has_sec(enablers: frozenset[str]) -> bool:
                 return any(
                     ({x.lower() for x in gs} & enablers) and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
                     for gs in sec_groups
                 )
+            has_active_non_ef_partner = any(
+                lbl.lower().startswith((
+                    "combo", "co-dps", "muster minion", "minion army", "trigger", "exposure", "amplifier", "boss payoff",
+                ))
+                and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
+                for lbl, gs in sec_labeled
+            )
+            has_charged_mark = any(
+                "charged mark" in {x.lower() for x in gs}
+                and any(x.lower().endswith(" mark") for x in gs)
+                for gs in sec_groups
+            )
             bad_ef = []
-            if cfg.get("conditionEnemyShocked") is True and not _has_sec(_SECONDARY_SHOCK_ENABLERS):
+            if cfg.get("conditionEnemyShocked") is True and not (
+                _has_sec(_SECONDARY_SHOCK_ENABLERS) or has_charged_mark or has_active_non_ef_partner
+            ):
                 bad_ef.append("Shocked")
-            if cfg.get("conditionEnemyIgnited") is True and not _has_sec(_SECONDARY_IGNITE_ENABLERS):
+            if cfg.get("conditionEnemyIgnited") is True and not (
+                _has_sec(_SECONDARY_IGNITE_ENABLERS) or has_active_non_ef_partner
+            ):
                 bad_ef.append("Ignited")
             if cfg.get("conditionEnemyChilled") is True and not (
                 _has_sec(_SECONDARY_CHILL_ENABLERS)
                 or any("arctic armour" in {x.lower() for x in gs} for gs in sec_groups)
+                or has_active_non_ef_partner
             ):
                 bad_ef.append("Chilled")
             if bad_ef:

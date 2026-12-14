@@ -1525,7 +1525,7 @@ local function collectGroupWitnesses()
 	end
 
 	for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
-		if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] then
+		if grp and grp.enabled ~= false and (gIdx == savedMainGrp or grp.source == nil) and grp.gemList and grp.gemList[1] then
 			local g1 = grp.gemList[1]
 			local gd = g1.gemData
 			local ge = gd and gd.grantedEffect

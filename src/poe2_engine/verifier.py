@@ -247,6 +247,7 @@ def witness_earned_config(
         gw
         for gw in witnesses
         if not gw.is_herald
+        and not str(gw.label or "").strip().lower().startswith("clear")
         and (not gw.is_reservation or gw.is_minion or gw.is_meta)
         and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
     ]
@@ -262,7 +263,7 @@ def witness_earned_config(
     else:
         # Chill does not require 100% Poise buildup; earned by Cold hit damage when Cold can chill, or Chilling areas
         has_chill_area = any(
-            n in (spirit_names | util_gem_names | {mlow})
+            n in (spirit_names | util_gem_names | ({mlow} if "elemental focus" not in sup_set else set()))
             for n in ("arctic armour", "frost bomb", "chilling ground", "ice nova")
         )
         can_hit_chill = (
