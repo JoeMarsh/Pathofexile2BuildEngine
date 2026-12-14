@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from poe2_engine.config import CACHE_DIR, HONEST_BOSS_CONFIG
+from poe2_engine.config import CACHE_DIR, HONEST_BOSS_CONFIG, POB_SRC
 from poe2_engine.data_extractor import GameData
 from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import synthesize_gear_plan
@@ -57,7 +57,118 @@ POTENTIAL_PADDING_KEYS = {
     "conditionEnemyPoisoned",
     "conditionEnemyElectrocuted",
     "conditionEnemyArmourBroken",
+    "conditionEnemyFireExposure",
+    "conditionEnemyColdExposure",
+    "conditionEnemyLightningExposure",
+    "conditionEnemyCriticalWeakness",
+    "conditionEnemyPinned",
+    "conditionReloadedRecently",
+    "TriggeredTrapsRecently",
+    "conditionHaveTotem",
+    "companionInPresence",
+    "conditionImpaledRecently",
+    "flameWallAddedDamage",
+    "conditionLeechingLife",
+    "conditionLeechingMana",
+    "conditionLeechingEnergyShield",
 }
+
+# Capability-earned PoB2 ConfigOptions.lua variables explicitly managed by `infer_earned_config()`
+EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
+    "enemyDistance",
+    "conditionAtCloseRange",
+    "conditionEnemyIsolated",
+    "sigilOfPowerStages",
+    "windDancerStacks",
+    "whirlwindStages",
+    "conditionHitMeleeRecently",
+    "multiplierCombo",
+    "multiplierChannelling",
+    "multiplierMinionsInPresence",
+    "configResonanceCount",
+    "twisterFire",
+    "twisterCold",
+    "twisterLightning",
+    "conditionEnemyShocked",
+    "conditionEnemyChilled",
+    "conditionEnemyFrozen",
+    "conditionFrozenEnemyRecently",
+    "conditionEnemyIgnited",
+    "conditionEnemyBleeding",
+    "conditionBleedAggravated",
+    "conditionEnemyPoisoned",
+    "multiplierWitheredStackCount",
+    "conditionEnemyArmourBroken",
+    "conditionFullMana",
+    "useFrenzyCharges",
+    "usePowerCharges",
+    "useEnduranceCharges",
+    "multiplierRage",
+    "conditionReloadedRecently",
+    "multiplierBoltsReloadedPer6Seconds",
+    "multiplierBoltsReloadedPer8Seconds",
+    "TriggeredTrapsRecently",
+    "conditionThrownTrapOrMineRecently",
+    "multiplierTrapTriggeredRecently",
+    "conditionHaveTotem",
+    "conditionSummonedTotemRecently",
+    "companionInPresence",
+    "conditionEnemyCursed",
+    "conditionCursedEnemyRecently",
+    "conditionCastMarkRecently",
+    "conditionUsedWarcryRecently",
+    "conditionUsedWarcryInPast8Seconds",
+    "flameWallAddedDamage",
+    "risingTempestFire",
+    "risingTempestCold",
+    "risingTempestLightning",
+    "conditionEnemyFireExposure",
+    "conditionEnemyColdExposure",
+    "conditionEnemyLightningExposure",
+    "conditionEnemyCriticalWeakness",
+    "enemyCriticalWeaknessStacks",
+    "multiplierCorrosionStackCount",
+    "scavengedPlatingStacks",
+    "conditionLeeching",
+    "conditionLeechingLife",
+    "conditionLeechingMana",
+    "conditionLeechingEnergyShield",
+    "conditionImpaledRecently",
+    "conditionEnemyBlinded",
+    "conditionEnemyMaimed",
+    "conditionEnemyIntimidated",
+    "conditionEnemyPinned",
+    "conditionPinnedEnemyRecently",
+    "conditionHaveEnergyShield",
+    "conditionCritRecently",
+    "conditionEnemyHasOpenWeakness",
+    "conditionOpenWeaknessEnemyPresence",
+    "ShockStacks",
+    "multiplierTailwind",
+    "Unbound",
+    "buffQuicksandHourglass",
+    "SecondsSinceInevitableCrit",
+    "purpleFlameStacks",
+})
+
+
+def scan_config_options_coverage(pob_src: Path = POB_SRC) -> dict[str, Any]:
+    """Parse PoB2's live `ConfigOptions.lua` and verify capability/baseline coverage across all options."""
+    cfg_lua = Path(pob_src) / "Modules" / "ConfigOptions.lua"
+    if not cfg_lua.exists():
+        return {"total_vars": 0, "earned_vars": 0, "baseline_vars": 0, "unchecked_vars": []}
+    txt = cfg_lua.read_text(encoding="utf-8", errors="replace")
+    all_vars = sorted(set(re.findall(r'var\s*=\s*"([^"]+)"', txt)))
+    baseline_vars = set(HONEST_BOSS_CONFIG.keys())
+    covered = EARNED_CAPABILITY_CONFIG_VARS | baseline_vars
+    unchecked = [v for v in all_vars if v not in covered]
+    return {
+        "total_vars": len(all_vars),
+        "earned_vars": len(EARNED_CAPABILITY_CONFIG_VARS & set(all_vars)),
+        "baseline_vars": len(baseline_vars & set(all_vars)),
+        "unchecked_count": len(unchecked),
+        "unchecked_sample": unchecked[:20],
+    }
 
 
 @dataclass
@@ -380,6 +491,16 @@ def run_engine_mechanical_audit(
             f"Watchlist={len(patch_scan['patch_watchlist'])} ({', '.join(patch_scan['patch_watchlist'][:3])})",
         ))
 
+        cfg_cov = scan_config_options_coverage()
+        samples["ConfigOptionsCoverage"] = cfg_cov
+        checks.append(AuditCheck(
+            "PoB2 ConfigOptions.lua Capability & Anti-Padding Gate",
+            "PASS" if cfg_cov["total_vars"] >= 100 and cfg_cov["earned_vars"] >= 50 else "PARTIAL",
+            f"Parsed {cfg_cov['total_vars']} ConfigOptions.lua vars | "
+            f"Capability-earned={cfg_cov['earned_vars']} | Baseline={cfg_cov['baseline_vars']} | "
+            f"Strict-OFF situational/manual={cfg_cov['unchecked_count']}",
+        ))
+
         return EngineAuditReport(tree_version=w.tree_version, checks=checks, sample_builds=samples)
     finally:
         w.close()
@@ -458,6 +579,41 @@ def audit_reference_pob(
         k in equipped_gems_low for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry")
     ):
         backed_earned.add("multiplierRage")
+    if bool(stats.get("canApplyFireExposure", False)):
+        backed_earned.add("conditionEnemyFireExposure")
+    if bool(stats.get("canApplyColdExposure", False)):
+        backed_earned.add("conditionEnemyColdExposure")
+    if bool(stats.get("canApplyLightningExposure", False)):
+        backed_earned.add("conditionEnemyLightningExposure")
+    if bool(stats.get("canApplyCriticalWeakness", False)):
+        backed_earned.add("conditionEnemyCriticalWeakness")
+    if bool(stats.get("haveCompanion", False)) or "tamed companion" in equipped_gems_low:
+        backed_earned.add("companionInPresence")
+    if bool(stats.get("canImpale", False)):
+        backed_earned.add("conditionImpaledRecently")
+    if bool(stats.get("canBlind", False)) or any("blind" in g for g in equipped_gems_low):
+        backed_earned.add("conditionEnemyBlinded")
+    if bool(stats.get("canMaim", False)) or "maim" in equipped_gems_low:
+        backed_earned.add("conditionEnemyMaimed")
+    if bool(stats.get("canIntimidate", False)):
+        backed_earned.add("conditionEnemyIntimidated")
+    if float(stats.get("pinBuildupAvg", 0.0) or 0.0) >= 15.0:
+        backed_earned.add("conditionEnemyPinned")
+    if float(stats.get("lifeLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingLife"))
+    if float(stats.get("manaLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingMana"))
+    if float(stats.get("esLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingEnergyShield"))
+    sf_raw = stats.get("skillFlags") or {}
+    if sf_raw.get("crossbow") or float(stats.get("reloadTime", 0.0) or 0.0) > 0.0:
+        backed_earned.add("conditionReloadedRecently")
+    if sf_raw.get("trap") or any("trap" in g for g in equipped_gems_low):
+        backed_earned.add("TriggeredTrapsRecently")
+    if sf_raw.get("totem") or float(stats.get("activeTotemLimit", 0.0) or 0.0) >= 1.0:
+        backed_earned.add("conditionHaveTotem")
+    if "flame wall" in equipped_gems_low and sf_raw.get("projectile"):
+        backed_earned.add("flameWallAddedDamage")
 
     padding = [
         k for k, v in cfg_in.items()

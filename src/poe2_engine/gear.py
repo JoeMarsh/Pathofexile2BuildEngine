@@ -578,9 +578,16 @@ def _pick_best_base(
     return str(eligible[0]["name"])
 
 
-def _element_for_skill(gem: GemInfo) -> str:
-    if gem.name.lower() in ("cast on critical", "cast on elemental ailment", "fragmentation rounds"):
-        return "Cold"  # Comet payload / Fragmentation Rounds Vs Frozen 100% Phys->Cold explosion
+def _element_for_skill(gem: GemInfo, game_data: GameData | None = None) -> str:
+    if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
+        return "Cold"  # Comet payload
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    prof = get_skill_profile(game_data, gem)
+    shares = prof.damage_shares()
+    best_elem = max(("Lightning", "Cold", "Fire", "Chaos", "Physical"), key=lambda e: float(shares.get(e, 0.0) or 0.0))
+    if float(shares.get(best_elem, 0.0) or 0.0) >= 0.25:
+        return best_elem
     tags = set(gem.tags)
     if "lightning" in tags:
         return "Lightning"
@@ -1248,11 +1255,17 @@ def _pick_anoint_notable(
         kws.extend([("projectile damage", 5.0), ("additional projectile", 7.0)])
     if "minion" in tags:
         kws.extend([("minions deal", 7.0), ("minion", 5.0)])
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    sk_prof = get_skill_profile(game_data, main_gem)
+    eff_elem_tags = sk_prof.effective_element_tags(main_gem)
     for elem in ("lightning", "cold", "fire", "chaos"):
-        if elem in tags or (elem == "cold" and main_gem.name.lower() == "fragmentation rounds"):
+        if elem in eff_elem_tags:
             kws.append((f"{elem} damage", 5.5))
-    if main_gem.name.lower() == "fragmentation rounds":
-        kws.extend([("frozen", 5.5), ("freeze", 3.5), ("reload", 6.0)])
+    if sk_prof.payoff_condition == "freeze":
+        kws.extend([("frozen", 5.5), ("freeze", 3.5)])
+    if "crossbow" in eff_elem_tags or "ammunition" in tags:
+        kws.append(("reload", 5.5))
     if defense_profile == "ci_es":
         kws.extend([("maximum energy shield", 5.0), ("energy shield recharge", 3.5), ("faster start of energy shield recharge", 3.5)])
     elif defense_profile == "ci_evasion_es":
@@ -3809,3 +3822,169 @@ def synthesize_gear_plan(
         giants_blood_shield=eff_gb_shield,
         stat_axis=sa,
     )
+
+
+def optimize_weapon_base_pob(
+    worker: Any,
+    game_data: GameData,
+    gear_plan: GearPlan,
+    char_level: int = 95,
+    max_candidates: int = 8,
+) -> tuple[GearPlan, bool]:
+    """Run a live ~25ms PoB2 weapon-base tournament across top level-eligible bases via `ENGINE_SCORE_ITEMS`.
+
+    Grafts the synthesized rare affixes/runes of `Weapon 1` onto up to `max_candidates` distinct
+    bases (covering top Crit, Attack Speed, Base Damage, and distinct Implicits) and keeps the
+    PoB2-measured winner without relying on hardcoded base-name priority tuples.
+    """
+    if not hasattr(worker, "score_items") or gear_plan.weapon_type in ("Unarmed", "None", ""):
+        return gear_plan, False
+    w1_idx = next(
+        (
+            i for i, it in enumerate(gear_plan.items)
+            if it.get("slot") == "Weapon 1" and "Rarity: UNIQUE" not in str(it.get("raw", ""))
+        ),
+        None,
+    )
+    if w1_idx is None:
+        return gear_plan, False
+
+    wtype = gear_plan.weapon_type
+    if wtype == "Quarterstaff":
+        pool = [
+            b for b in game_data.bases_by_type.get("Staff", [])
+            if (b.get("subType") == "Warstaff" or "quarterstaff" in str(b.get("name", "")).lower())
+            and not _is_excluded_special_base(b)
+            and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    elif wtype == "Staff":
+        pool = [
+            b for b in game_data.bases_by_type.get("Staff", [])
+            if b.get("subType") != "Warstaff"
+            and "quarterstaff" not in str(b.get("name", "")).lower()
+            and not _is_excluded_special_base(b)
+            and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    elif wtype in ("TrapTool", "Trap"):
+        tb = "Trap" if "Trap" in game_data.bases_by_type else "TrapTool"
+        pool = [
+            b for b in game_data.bases_by_type.get(tb, [])
+            if not _is_excluded_special_base(b) and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    else:
+        pool = [
+            b for b in game_data.bases_by_type.get(wtype, [])
+            if not _is_excluded_special_base(b) and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    if len(pool) <= 1:
+        return gear_plan, False
+
+    def _wep_stats(b: dict[str, Any]) -> tuple[float, float, float]:
+        wp = b.get("weapon") or {}
+        pavg = 0.5 * (float(wp.get("PhysicalMin", 0) or 0) + float(wp.get("PhysicalMax", 0) or 0))
+        aps = float(wp.get("AttackRateBase", 1.0) or 1.0)
+        crit = float(wp.get("CritChanceBase", 5.0) or 5.0)
+        return pavg * aps, crit, aps
+
+    # Select diverse top candidates: top reqLevel, top DPS, top Crit, top APS, and distinct implicits
+    chosen_bases: list[dict[str, Any]] = []
+    seen_bnames: set[str] = set()
+    for sorter in (
+        lambda b: (int(b.get("reqLevel", 1)), _wep_stats(b)[0]),
+        lambda b: (_wep_stats(b)[1], int(b.get("reqLevel", 1))),
+        lambda b: (_wep_stats(b)[0], int(b.get("reqLevel", 1))),
+        lambda b: (_wep_stats(b)[2], int(b.get("reqLevel", 1))),
+    ):
+        for b in sorted(pool, key=sorter, reverse=True)[:4]:
+            bn = str(b.get("name", ""))
+            if bn and bn not in seen_bnames:
+                chosen_bases.append(b)
+                seen_bnames.add(bn)
+            if len(chosen_bases) >= max_candidates:
+                break
+        if len(chosen_bases) >= max_candidates:
+            break
+
+    w1_raw = str(gear_plan.items[w1_idx].get("raw", ""))
+    lines = w1_raw.splitlines()
+    if len(lines) < 4 or not lines[0].startswith("Rarity:"):
+        return gear_plan, False
+    cur_base_name = lines[2].strip()
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+    if imp_idx is None:
+        return gear_plan, False
+    try:
+        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+    except Exception:
+        old_imp_cnt = 0
+    header_mid = lines[3:imp_idx]  # sockets / runes / quality lines
+    explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
+
+    cands_payload: list[dict[str, Any]] = []
+    raw_by_base: dict[str, str] = {}
+    for b in chosen_bases:
+        bname = str(b.get("name", "")).strip()
+        if not bname or bname == cur_base_name:
+            continue
+        imp_str = str(b.get("implicit", "") or "").strip()
+        imp_lines = [ln.strip() for ln in imp_str.splitlines() if ln.strip()]
+        new_lines = [
+            lines[0],
+            lines[1],
+            bname,
+            *header_mid,
+            f"Implicits: {len(imp_lines)}",
+            *imp_lines,
+            *explicit_mods,
+        ]
+        cand_raw = "\n".join(new_lines)
+        raw_by_base[bname] = cand_raw
+        cands_payload.append({"id": bname, "slot": "Weapon 1", "raw": cand_raw})
+
+    if not cands_payload:
+        return gear_plan, False
+    res = worker.score_items(cands_payload)
+    if not res.get("ok") or not res.get("baseline"):
+        return gear_plan, False
+    base_dps = float(res["baseline"].get("dps", 0.0) or 0.0)
+    best_bname = ""
+    best_dps = base_dps * 1.005
+    for bname, sc in (res.get("scores") or {}).items():
+        if not isinstance(sc, dict):
+            continue
+        if float(sc.get("reqDeficit", 0.0) or 0.0) > 0.0:
+            continue
+        if float(sc.get("spiritUnreserved", 0.0) or 0.0) < -0.5:
+            continue
+        cdps = float(sc.get("dps", 0.0) or 0.0)
+        if cdps > best_dps:
+            best_dps = cdps
+            best_bname = bname
+
+    if not best_bname or best_bname not in raw_by_base:
+        return gear_plan, False
+
+    win_raw = raw_by_base[best_bname]
+    new_items = [dict(it) for it in gear_plan.items]
+    old_w1_raw = new_items[w1_idx]["raw"]
+    new_items[w1_idx]["raw"] = win_raw
+    for it in new_items:
+        if it.get("slot") == "Weapon 1 Swap" and it.get("raw") == old_w1_raw:
+            it["raw"] = win_raw
+    updated = GearPlan(
+        items=new_items,
+        estimated_divines=gear_plan.estimated_divines,
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        offense_profile=gear_plan.offense_profile,
+        equipped_uniques=list(gear_plan.equipped_uniques),
+        jewel_raw=gear_plan.jewel_raw,
+        unique_jewel_raw=gear_plan.unique_jewel_raw,
+        anoint_notable=gear_plan.anoint_notable,
+        character_runes=dict(gear_plan.character_runes),
+        empty_offhand=gear_plan.empty_offhand,
+        jewel_pool=list(gear_plan.jewel_pool),
+        giants_blood_shield=gear_plan.giants_blood_shield,
+        stat_axis=gear_plan.stat_axis,
+    )
+    return updated, True

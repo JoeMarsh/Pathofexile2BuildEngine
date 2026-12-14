@@ -388,17 +388,23 @@ def _skill_coverage_factor(
             base += min(2.0, float(stats.fork_count) * 1.1)
 
         # Herald pack-clear explosions / auto-chaining stragglers / bleed & poison prolif
+        # Strictly gated on matching PoB2 damage output / ailment capability so mismatched Heralds get 0 fake clear!
         buffs_low = {b.lower() for b in (stats.active_buffs or [])}
         herald_bonus = 0.0
-        if "herald of ice" in buffs_low:
-            herald_bonus += 2.4
-        if "herald of thunder" in buffs_low:
+        has_cold_out = float(getattr(stats, "cold_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0) > 0.0 or ("cold" in set(gem.tags) if gem else False)
+        has_light_out = float(getattr(stats, "lightning_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "shock_chance", 0.0) or 0.0) > 0.0 or ("lightning" in set(gem.tags) if gem else False)
+        has_fire_phys_out = (float(getattr(stats, "fire_dps", 0.0) or 0.0) + float(getattr(stats, "physical_dps", 0.0) or 0.0)) > 0.0 or float(getattr(stats, "ignite_chance", 0.0) or 0.0) > 0.0 or bool(set(gem.tags) & {"fire", "physical"} if gem else False)
+        has_bleed_out = float(getattr(stats, "bleed_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "bleed_chance", 0.0) or 0.0) > 0.0
+        has_poison_out = float(getattr(stats, "poison_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "poison_chance", 0.0) or 0.0) > 0.0
+        if "herald of ice" in buffs_low and has_cold_out:
+            herald_bonus += 2.5
+        if "herald of thunder" in buffs_low and has_light_out:
             herald_bonus += 1.8
-        if "herald of ash" in buffs_low:
+        if "herald of ash" in buffs_low and has_fire_phys_out:
             herald_bonus += 1.6
-        if "herald of blood" in buffs_low:
+        if "herald of blood" in buffs_low and has_bleed_out:
             herald_bonus += 2.2
-        if "herald of plague" in buffs_low or "plague bearer" in buffs_low:
+        if ("herald of plague" in buffs_low or "plague bearer" in buffs_low) and has_poison_out:
             herald_bonus += 2.4
         if "contagion" in buffs_low:
             herald_bonus += 2.6

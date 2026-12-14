@@ -55,7 +55,7 @@ RENAMED_GEMS_1_0: dict[str, str] = {
     "shockburst rounds": "Galvanic Rounds",
     "mirage archer": "Projected Mirage",
     "brutality iii": "Pure Brutality",
-    "elemental armament iii": "Elemental Conflux",
+    "elemental armament iii": "Elemental Focus",
     "ambush": "Find Weakness",
     "inhibitor": "Charge Inhibitor",
 }
@@ -609,7 +609,9 @@ class GameData:
         Excludes trigger sub-skill supports ('grants_active_skill', except verified PoE2 0.5 Lineage supports),
         deduplicates support tier families BEFORE slicing `limit`, and gates Lineage supports strictly on `is_lineage`.
         """
-        active_tags = set(active_gem.tags)
+        from poe2_engine.skill_profiles import get_skill_profile
+
+        active_tags = set(active_gem.tags) | get_skill_profile(self, active_gem).effective_element_tags(active_gem)
         active_name_low = active_gem.name.lower()
         active_desc_low = (active_gem.description or "").lower()
         is_attack = "attack" in active_tags
@@ -771,9 +773,8 @@ class GameData:
                 )
             ):
                 continue
-            # Rageforged spends 10 Rage per attack; only sustainable on Melee / Shapeshift attacks with on-hit Rage generation
-            if "spend rage" in sup_desc_low and not ("melee" in active_tags or "shapeshift" in active_tags or is_warcry):
-                continue
+            # Note: Rageforged I/II is natively gated in PoB2 on MultiplierThreshold(Rage >= 10),
+            # which infer_earned_config only awards when the build has a real Rage generator (e.g. Eternal Rage).
 
             # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning,
             # or Physical Mastery on pure elemental spells, or Fire/Cold/Lightning Mastery on pure Physical attacks)

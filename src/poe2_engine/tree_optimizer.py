@@ -317,19 +317,18 @@ def _keywords_for_skill(
             ("arcane surge", 7.5),
             ("archmage", 8.0),
         ])
-    if "cold" in tags:
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    sk_prof = get_skill_profile(None, gem)
+    eff_tags = sk_prof.effective_element_tags(gem)
+    if "cold" in eff_tags:
         kws.extend([("cold damage", 5.2), ("freeze", 2.5), ("elemental damage", 3.6)])
-    elif g_name_low == "fragmentation rounds":
-        # Vs Frozen statSet[2] converts 100% Physical -> Cold AoE explosion against Frozen targets
-        kws.extend([
-            ("cold damage", 5.5),
-            ("elemental damage", 4.2),
-            ("elemental damage with attacks", 5.5),
-            ("penetrates", 4.8),
-            ("frozen", 5.8),
-            ("freeze", 3.2),
-            ("area damage", 4.5),
-        ])
+        if "attack" in eff_tags:
+            kws.extend([("elemental damage with attacks", 5.2), ("penetrates", 4.5)])
+    if sk_prof.payoff_condition == "freeze":
+        kws.extend([("frozen", 5.8), ("freeze", 3.2)])
+    if "area" in eff_tags:
+        kws.append(("area damage", 4.0))
     if "ammunition" in tags or "crossbow" in weapon_type.lower():
         kws.extend([
             ("crossbow", 6.2),

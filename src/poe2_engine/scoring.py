@@ -164,6 +164,22 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
         mult *= 1.25  # PoE2 0.5 Lv20 Mirage Deadeye: 5s dur / 10s CD * 50% dmg = 1.25x theoretical cap
     if "fire spell on hit" in buffs_low:
         mult *= 1.15
+    # PoE2 Shard Scavenger: consuming Freeze/Shock/Ignite on a Crossbow skill grants 6s of free bolts
+    # (ChanceToNotConsumeAmmo = 100%, eliminating reload time so Speed -> FiringRate in CalcOffence.lua:3200).
+    if "shard scavenger" in buffs_low and main_gem is not None:
+        fr_rate = float(getattr(stats, "firing_rate", 0.0) or 0.0)
+        eff_spd = float(getattr(stats, "speed", 0.0) or 0.0)
+        rel_t = float(getattr(stats, "reload_time", 0.0) or 0.0)
+        dlow = (main_gem.description or "").lower()
+        from poe2_engine.skill_profiles import get_skill_profile
+
+        payoff_c = get_skill_profile(None, main_gem).payoff_condition
+        consumes_ele_ail = payoff_c in ("freeze", "shock") or any(
+            p in dlow for p in ("consumes freeze", "consume freeze", "frozen enemy", "consumes shock", "consumes ignite")
+        )
+        if consumes_ele_ail and rel_t > 0.0 and fr_rate > eff_spd > 0.0:
+            reload_lift = min(0.65, (fr_rate / eff_spd) - 1.0)
+            mult *= 1.0 + 0.55 * reload_lift
     return mult
 
 

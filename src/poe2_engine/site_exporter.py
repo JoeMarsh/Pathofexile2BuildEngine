@@ -22,11 +22,25 @@ from poe2_engine.config import (
     POB_SRC,
     PROJECT_ROOT,
 )
-from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, RENAMED_GEMS_1_0, load_game_data
+from poe2_engine.data_extractor import (
+    AscendancyInfo,
+    ClassInfo,
+    GameData,
+    GemInfo,
+    RENAMED_GEMS_1_0,
+    load_game_data,
+    support_family_keys,
+)
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
 from poe2_engine.optimizer import (
+    SPIRIT_SUPPORT_MAP,
+    _ALL_SECONDARY_ELE_AILMENT_ENABLERS,
+    _NO_ELE_AILMENT_SUPPORTS,
+    _SECONDARY_FREEZE_ENABLERS,
+    _SECONDARY_IGNITE_ENABLERS,
+    _SECONDARY_SHOCK_ENABLERS,
     _build_spec_dict,
     _compute_main_skill_count,
     _pick_utility_skill_groups,
@@ -34,6 +48,7 @@ from poe2_engine.optimizer import (
     infer_earned_config,
     strip_rakiata_conflicting_utilities,
 )
+from poe2_engine.skill_profiles import get_skill_profile
 from poe2_engine.pob_runtime import PoBWorker, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
@@ -825,7 +840,7 @@ def _resolve_stage_innate_skill(
     weapon_type: str,
 ) -> GemInfo | None:
     """Return the free Tier-0 innate weapon skill available during early campaign leveling."""
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
     cand_names: list[str] = []
     if wt in ("TrapTool", "Trap") or "trap" in tags:
@@ -877,7 +892,7 @@ def _resolve_early_stage_companions(
     max_level: int,
 ) -> list[GemInfo]:
     """Return 1-2 weapon-compatible Act 1/2 companion/payoff skills so early stages reflect a real skill bar."""
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
     is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
     max_picks = 2 if is_trap else 1
@@ -951,7 +966,7 @@ def _resolve_early_stage_spirit_fallback(
     """Pick an authentic Act 1/2 30-Spirit buff (Freythorn King in the Mists) when endgame buffs unlock later."""
     if avail_spirit < 30:
         return None
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
     off = (offense_profile or "").lower()
     cand_names: list[str] = []
@@ -1126,31 +1141,88 @@ def _build_leveling_roadmap(
                 offense_profile=stage_offense,
                 allow_lineage=allow_lineage,
             )
-            chosen_sups: list[str] = []
-            seen_fam: set[str] = set()
-
             def _fam(sn: str) -> str:
                 return re.sub(r"\s+(?:i|ii|iii|iv|v)$", "", sn.lower()).strip()
+
+            def _fams_for(sobj: GemInfo) -> set[str]:
+                return support_family_keys(sobj) | {_fam(sobj.name)}
+
+            _TIER3_EVOLUTION_STEMS: dict[str, str] = {
+                "elemental focus": "elemental armament",
+                "elemental armament iii": "elemental armament",
+                "pure brutality": "brutality",
+                "brutality iii": "brutality",
+            }
+            _FLAT_SPIRIT_AURA_PREFIXES: tuple[str, ...] = (
+                "vitality", "clarity", "precision", "cannibalism", "herbalism", "mysticism", "arise",
+            )
+
+            stage_lineage_used: set[str] = set()
+
+            def _downtier_support_for_level(raw_name: str, max_lvl: int) -> GemInfo | None:
+                resolved = RENAMED_GEMS_1_0.get(raw_name.strip().lower(), raw_name.strip()) if gd.tree_version != "0_5" else raw_name.strip()
+                direct = gd.support_gems_by_name.get(resolved) or gd.gems_by_name.get(resolved)
+                if (
+                    direct is not None
+                    and direct.is_support
+                    and direct.unlock_level <= max_lvl
+                    and (allow_lineage or not _is_lineage_gem(direct))
+                ):
+                    return direct
+                low_r = resolved.lower()
+                stem = _TIER3_EVOLUTION_STEMS.get(low_r, _fam(low_r))
+                if not stem:
+                    return None
+                # Search highest unlocked tier down to I / base name
+                best_cand: GemInfo | None = None
+                for suffix in (" v", " iv", " iii", " ii", " i", ""):
+                    probe = f"{stem}{suffix}"
+                    for g_cand in gd.support_gems:
+                        if g_cand.name.lower() == probe:
+                            if g_cand.unlock_level <= max_lvl and (allow_lineage or not _is_lineage_gem(g_cand)):
+                                if best_cand is None or (g_cand.unlock_level, g_cand.tier) > (best_cand.unlock_level, best_cand.tier):
+                                    best_cand = g_cand
+                            break
+                return best_cand
+
+            main_local_fams: set[str] = set()
+            chosen_sups: list[str] = []
+            compat_main_names = {s.name for s in compat}
+            # Also check full-tier compatible names so down-tiered supports validate against active_gem
+            compat_all_fams = {_fam(s.name) for s in gd.get_compatible_supports(
+                active_gem, max_level=100, limit=80, offense_profile=stage_offense, allow_lineage=True
+            )}
 
             if active_gem.name == target_gem.name:
                 for sname in entry.supports:
                     if len(chosen_sups) >= cp.support_slots:
                         break
-                    sobj = gd.gems_by_name.get(sname)
-                    if (
-                        sobj
-                        and sobj.unlock_level <= cp.level
-                        and (allow_lineage or not _is_lineage_gem(sobj))
-                        and _fam(sname) not in seen_fam
-                    ):
-                        chosen_sups.append(sname)
-                        seen_fam.add(_fam(sname))
+                    sobj = _downtier_support_for_level(sname, cp.level)
+                    if sobj is None:
+                        continue
+                    if sobj.name not in compat_main_names and _fam(sobj.name) not in compat_all_fams:
+                        continue
+                    if _is_lineage_gem(sobj) and sobj.name.lower() in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(sobj)
+                    if sfams & main_local_fams:
+                        continue
+                    chosen_sups.append(sobj.name)
+                    main_local_fams.update(sfams)
+                    if _is_lineage_gem(sobj):
+                        stage_lineage_used.add(sobj.name.lower())
             for s in compat:
                 if len(chosen_sups) >= cp.support_slots:
                     break
-                if _fam(s.name) not in seen_fam:
-                    chosen_sups.append(s.name)
-                    seen_fam.add(_fam(s.name))
+                if _is_lineage_gem(s) and s.name.lower() in stage_lineage_used:
+                    continue
+                sfams = _fams_for(s)
+                if sfams & main_local_fams:
+                    continue
+                chosen_sups.append(s.name)
+                main_local_fams.update(sfams)
+                if _is_lineage_gem(s):
+                    stage_lineage_used.add(s.name.lower())
             supports = chosen_sups
 
             # Synthesize level-appropriate stage gear & PoE2 Trade search links first so weapon_type drives innate/spirit skills
@@ -1165,40 +1237,6 @@ def _build_leveling_roadmap(
             )
             stage_wtype = str(stage_gear_plan.weapon_type or "")
 
-            def _pick_sec_supports(sec_gem: GemInfo | None, cap: int, preferred: list[str] | None = None) -> list[str]:
-                if cap <= 0 or sec_gem is None:
-                    return []
-                sec_off = entry.offense_profile if sec_gem.name == target_gem.name else ""
-                sec_compat = gd.get_compatible_supports(
-                    sec_gem,
-                    max_level=cp.level,
-                    limit=16,
-                    offense_profile=sec_off,
-                    allow_lineage=allow_lineage,
-                )
-                compat_names = {s.name for s in sec_compat}
-                out_s: list[str] = []
-                for sn in (preferred or []):
-                    if len(out_s) >= cap:
-                        break
-                    sobj = gd.gems_by_name.get(sn)
-                    if (
-                        sobj
-                        and sn in compat_names
-                        and sobj.unlock_level <= cp.level
-                        and (allow_lineage or not _is_lineage_gem(sobj))
-                        and _fam(sn) not in seen_fam
-                    ):
-                        out_s.append(sn)
-                        seen_fam.add(_fam(sn))
-                for s in sec_compat:
-                    if len(out_s) >= cap:
-                        break
-                    if _fam(s.name) not in seen_fam:
-                        out_s.append(s.name)
-                        seen_fam.add(_fam(s.name))
-                return out_s
-
             # Progressively unlock Spirit (Freythorn +30 Spirit at Lv 11+, +100 on Sceptre), Innate, Combo & Utility groups
             sceptre_bonus = 100 if stage_wtype == "Sceptre" else 0
             stage_max_spirit = (
@@ -1207,9 +1245,167 @@ def _build_leveling_roadmap(
                 else (max(100, 30 + sceptre_bonus) if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
             )
             used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
-            sec_sup_cap = 1 if cp.level < 45 else (2 if cp.level < 65 else (3 if cp.level < 80 else 4))
-            spirit_sup_cap = 0 if cp.level < 28 else sec_sup_cap
+            # In PoE2, every Uncut Skill Gem and Uncut Spirit Gem has 2 support sockets (3-Link) natively from Act 1!
+            active_sec_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
+            herald_spirit_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
+            util_sup_cap = 1 if cp.level < 28 else (2 if cp.level < 65 else 3)
             max_non_spirit_sec = 2 if cp.level < 28 else (3 if cp.level < 45 else 99)
+
+            def _is_flat_spirit_aura_sup(sn: str) -> bool:
+                sl = sn.strip().lower()
+                return any(sl == p or sl.startswith(p + " ") for p in _FLAT_SPIRIT_AURA_PREFIXES)
+
+            def _pick_sec_supports(
+                sec_gem: GemInfo | None,
+                cap: int,
+                preferred: list[str] | None = None,
+                role_hint: str = "utility",
+                spare_spirit: int = 0,
+            ) -> list[str]:
+                if cap <= 0 or sec_gem is None:
+                    return []
+                nonlocal used_spirit
+                sec_low = sec_gem.name.lower()
+                sec_tags = {t.lower() for t in sec_gem.tags} | get_skill_profile(gd, sec_gem).effective_element_tags(sec_gem)
+                is_herald_or_dmg_spirit = ("herald" in sec_tags) or ("minion" in sec_tags and sec_gem.spirit_cost > 0)
+                is_passive_buff_spirit = (role_hint == "spirit" or sec_gem.spirit_cost > 0) and not is_herald_or_dmg_spirit
+                is_pure_util_button = (
+                    role_hint in ("curse", "mark", "empower")
+                    or bool(sec_tags & {"curse", "mark", "guard", "banner"})
+                    or (role_hint == "utility" and not bool(sec_tags & {"attack", "spell", "minion", "totem", "trap"}))
+                )
+                is_ele_primer = sec_low in _ALL_SECONDARY_ELE_AILMENT_ENABLERS
+
+                local_fams: set[str] = set()
+                out_s: list[str] = []
+
+                # Non-damaging Spirit buffs & pure utility buttons: ONLY attach authentic role-matched utility supports,
+                # NEVER generic attack/spell hit DPS filler supports (Rapid Attacks I, Direstrike I, Concentrated Area)!
+                if is_passive_buff_spirit or is_pure_util_button:
+                    role_prefs: list[tuple[str, int]] = []
+                    for pn in (preferred or []):
+                        est_sp = 20 if _is_flat_spirit_aura_sup(pn) else 0
+                        role_prefs.append((pn, est_sp))
+                    if is_passive_buff_spirit:
+                        for sp_sup_name, sp_extra in SPIRIT_SUPPORT_MAP.get(sec_low, []):
+                            role_prefs.append((sp_sup_name, sp_extra))
+                        if "duration" in sec_tags:
+                            role_prefs.append(("Prolonged Duration II", 0))
+                        if "area" in sec_tags or "aura" in sec_tags:
+                            role_prefs.append(("Magnified Area II", 0))
+                    elif "curse" in sec_tags or role_hint == "curse":
+                        for cs_n in ("Heightened Curse", "Focused Curse", "Hex Bloom", "Cursed Ground", "Magnified Area II", "Prolonged Duration II"):
+                            role_prefs.append((cs_n, 0))
+                    elif "mark" in sec_tags or role_hint == "mark":
+                        for mk_n in ("Prolonged Duration II", "Cooldown Recovery II", "Inspiration"):
+                            role_prefs.append((mk_n, 0))
+                    else:
+                        for ut_n in ("Prolonged Duration II", "Magnified Area II", "Cooldown Recovery II", "Inspiration"):
+                            role_prefs.append((ut_n, 0))
+
+                    rem_sp = max(0, spare_spirit)
+                    for raw_sn, extra_sp in role_prefs:
+                        if len(out_s) >= cap:
+                            break
+                        sobj = _downtier_support_for_level(raw_sn, cp.level)
+                        if sobj is None:
+                            continue
+                        # Scale down flat Spirit cost for Tier-I aura supports (~half of Tier-II)
+                        eff_extra = (extra_sp // 2 if sobj.name.endswith(" I") and extra_sp >= 20 else extra_sp) if is_passive_buff_spirit else 0
+                        if is_passive_buff_spirit and (_is_flat_spirit_aura_sup(sobj.name) or eff_extra > 0):
+                            req_sp = max(10, eff_extra)
+                            if req_sp > rem_sp:
+                                continue
+                        if _is_lineage_gem(sobj) and sobj.name.lower() in stage_lineage_used:
+                            continue
+                        sfams = _fams_for(sobj)
+                        if sfams & local_fams:
+                            continue
+                        out_s.append(sobj.name)
+                        local_fams.update(sfams)
+                        if _is_lineage_gem(sobj):
+                            stage_lineage_used.add(sobj.name.lower())
+                        if is_passive_buff_spirit and (_is_flat_spirit_aura_sup(sobj.name) or eff_extra > 0):
+                            req_sp = max(10, eff_extra)
+                            rem_sp -= req_sp
+                            used_spirit += req_sp
+                    return out_s
+
+                # Damaging Heralds, Combo primers, Co-DPS, and Innate weapon skills: full 3-Link+ support selection
+                sec_off = entry.offense_profile if sec_gem.name == target_gem.name else ""
+                sec_compat = gd.get_compatible_supports(
+                    sec_gem,
+                    max_level=cp.level,
+                    limit=24,
+                    offense_profile=sec_off,
+                    allow_lineage=allow_lineage,
+                )
+                compat_names = {s.name for s in sec_compat}
+                compat_fams = {_fam(s.name) for s in gd.get_compatible_supports(
+                    sec_gem, max_level=100, limit=80, offense_profile=sec_off, allow_lineage=True
+                )}
+
+                seed_prefs: list[str] = list(preferred or [])
+                if is_herald_or_dmg_spirit:
+                    if sec_low == "herald of ice":
+                        seed_prefs.extend(["Ice Bite II", "Elemental Armament II", "Cold Attunement", "Magnified Area II", "Culling Strike II"])
+                    elif sec_low == "herald of thunder":
+                        seed_prefs.extend(["Elemental Armament II", "Lightning Attunement", "Magnified Area II", "Culling Strike II"])
+                    elif sec_low == "herald of ash":
+                        seed_prefs.extend(["Magnified Area II", "Fire Attunement"])
+                    elif sec_low == "herald of blood":
+                        seed_prefs.extend(["Magnified Area II", "Brutality II", "Heft"])
+                    else:
+                        seed_prefs.extend([sn for sn, sp_c in SPIRIT_SUPPORT_MAP.get(sec_low, []) if sp_c == 0])
+                elif is_ele_primer:
+                    if sec_low in _SECONDARY_FREEZE_ENABLERS:
+                        seed_prefs.extend(["Cold Exposure", "Glaciation II", "Ice Bite II", "Cold Attunement", "Elemental Armament II", "Double Barrel II", "Magnified Area II"])
+                    elif sec_low in _SECONDARY_SHOCK_ENABLERS:
+                        seed_prefs.extend(["Lightning Exposure", "Conduction II", "Lightning Attunement", "Elemental Armament II", "Magnified Area II"])
+                    elif sec_low in _SECONDARY_IGNITE_ENABLERS:
+                        seed_prefs.extend(["Fire Exposure", "Ignite II", "Fire Attunement", "Magnified Area II"])
+
+                for raw_sn in seed_prefs:
+                    if len(out_s) >= cap:
+                        break
+                    sobj = _downtier_support_for_level(raw_sn, cp.level)
+                    if sobj is None:
+                        continue
+                    slow = sobj.name.lower()
+                    if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
+                        continue
+                    if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(sobj.name):
+                        continue
+                    if sobj.name not in compat_names and _fam(sobj.name) not in compat_fams:
+                        continue
+                    if _is_lineage_gem(sobj) and slow in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(sobj)
+                    if sfams & local_fams:
+                        continue
+                    out_s.append(sobj.name)
+                    local_fams.update(sfams)
+                    if _is_lineage_gem(sobj):
+                        stage_lineage_used.add(slow)
+
+                for s in sec_compat:
+                    if len(out_s) >= cap:
+                        break
+                    slow = s.name.lower()
+                    if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
+                        continue
+                    if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(s.name):
+                        continue
+                    if _is_lineage_gem(s) and slow in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(s)
+                    if sfams & local_fams:
+                        continue
+                    out_s.append(s.name)
+                    local_fams.update(sfams)
+                    if _is_lineage_gem(s):
+                        stage_lineage_used.add(slow)
+                return out_s
 
             skill_groups: list[dict[str, Any]] = [
                 {
@@ -1231,7 +1427,12 @@ def _build_leveling_roadmap(
                 innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
                 if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
                     pref_in = ["Rearm I"] if "trap" in {t.lower() for t in innate_gem.tags} else None
-                    innate_sups = _pick_sec_supports(innate_gem, 1 if cp.level < 28 else min(2, sec_sup_cap), preferred=pref_in)
+                    innate_sups = _pick_sec_supports(
+                        innate_gem,
+                        1 if cp.level < 28 else min(2, active_sec_sup_cap),
+                        preferred=pref_in,
+                        role_hint="innate",
+                    )
                     skill_groups.append({
                         "name": innate_gem.name,
                         "supports": innate_sups,
@@ -1242,7 +1443,24 @@ def _build_leveling_roadmap(
                     })
                     seen_group_names.add(innate_gem.name.lower())
 
-            for grp in final_skills[1:]:
+            ordered_sec_groups = list(final_skills[1:])
+            if cp.level < 45 and normalize_playstyle(getattr(entry, "playstyle", "balanced")) != "hardcore":
+                def _early_stage_grp_priority(idx_g: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+                    orig_i, g_d = idx_g
+                    gl = g_d.get("gems") or []
+                    gn = str(gl[0].get("n") or "") if gl else ""
+                    g_obj = gd.gems_by_name.get(gn)
+                    r_str = str(g_d.get("role") or "utility")
+                    is_sp = r_str == "spirit" or (g_obj is not None and g_obj.spirit_cost > 0)
+                    if not is_sp:
+                        return (0 if r_str in ("combo", "co_dps") else 2, orig_i)
+                    g_t = {t.lower() for t in g_obj.tags} if g_obj is not None else set()
+                    is_herald_or_min = ("herald" in g_t) or ("minion" in g_t)
+                    return (1 if is_herald_or_min else 3, orig_i)
+
+                ordered_sec_groups = [g_d for _, g_d in sorted(enumerate(ordered_sec_groups), key=_early_stage_grp_priority)]
+
+            for grp in ordered_sec_groups:
                 glist = grp.get("gems") or []
                 if not glist:
                     continue
@@ -1311,8 +1529,24 @@ def _build_leveling_roadmap(
                             payload_actives.append(sn_sub)
                     else:
                         pref_sups.append(sn_sub)
-                cap_here = spirit_sup_cap if is_spirit_grp else sec_sup_cap
-                sec_sups = [*payload_actives, *_pick_sec_supports(pg, max(0, cap_here), preferred=pref_sups)]
+                pg_tags_low = {t.lower() for t in pg.tags} if pg is not None else set()
+                if is_spirit_grp:
+                    is_herald_sp = ("herald" in pg_tags_low) or ("minion" in pg_tags_low)
+                    cap_here = herald_spirit_sup_cap if is_herald_sp else util_sup_cap
+                elif role in ("combo", "co_dps", "trigger"):
+                    cap_here = active_sec_sup_cap
+                else:
+                    cap_here = util_sup_cap
+                sec_sups = [
+                    *payload_actives,
+                    *_pick_sec_supports(
+                        pg,
+                        max(0, cap_here - len(payload_actives)),
+                        preferred=pref_sups,
+                        role_hint="spirit" if is_spirit_grp else role,
+                        spare_spirit=max(0, stage_max_spirit - used_spirit),
+                    ),
+                ]
 
                 skill_groups.append({
                     "name": pname,
@@ -1332,7 +1566,7 @@ def _build_leveling_roadmap(
                         break
                     if comp_gem.name.lower() in seen_group_names:
                         continue
-                    comp_sups = _pick_sec_supports(comp_gem, sec_sup_cap)
+                    comp_sups = _pick_sec_supports(comp_gem, active_sec_sup_cap, role_hint="combo")
                     skill_groups.append({
                         "name": comp_gem.name,
                         "supports": comp_sups,
@@ -1356,9 +1590,16 @@ def _build_leveling_roadmap(
                 if fb_sp is not None and fb_sp.name.lower() not in seen_group_names:
                     used_spirit += fb_sp.spirit_cost
                     spirit_gems.append(fb_sp.name)
+                    fb_tags_low = {t.lower() for t in fb_sp.tags}
+                    fb_cap = herald_spirit_sup_cap if ("herald" in fb_tags_low or "minion" in fb_tags_low) else util_sup_cap
                     skill_groups.append({
                         "name": fb_sp.name,
-                        "supports": _pick_sec_supports(fb_sp, spirit_sup_cap),
+                        "supports": _pick_sec_supports(
+                            fb_sp,
+                            fb_cap,
+                            role_hint="spirit",
+                            spare_spirit=max(0, stage_max_spirit - used_spirit),
+                        ),
                         "level": cp.gem_level,
                         "quality": 0,
                         "role": "spirit",

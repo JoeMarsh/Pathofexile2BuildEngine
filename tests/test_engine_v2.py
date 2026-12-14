@@ -1,0 +1,274 @@
+"""End-to-end pytest verification suite for Engine v2:
+- Layer 1: 5-Pillar PoB2-Native Fast Batch Discovery + Act 1 -> Endgame 3-Link Leveling Fixes
+- Layer 2: Composable Mechanism & 'Legal Exploit' Seed Engine (Reality Gate, Constraint Composer, Cross-Ascendancy Seeds)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from poe2_engine.audit import run_engine_mechanical_audit, scan_config_options_coverage
+from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.economy import load_economy_snapshot
+from poe2_engine.gear import optimize_weapon_base_pob, synthesize_gear_plan
+from poe2_engine.mechanism_engine import (
+    MechanismBrick,
+    ResourceFootprint,
+    are_bricks_composable,
+    compose_and_project_seeds,
+    load_or_discover_mechanism_seeds,
+    mine_mechanism_bricks,
+    validate_brick_reality,
+)
+from poe2_engine.optimizer import (
+    _build_spec_dict,
+    _pick_spirit_gems,
+    _pick_utility_skill_groups,
+    infer_earned_config,
+    optimize_partner_supports,
+    optimize_spirit_gems,
+    optimize_support_gems,
+)
+from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.scoring import score_evaluation
+from poe2_engine.site_exporter import _build_leveling_roadmap
+from poe2_engine.skill_profiles import get_skill_profile
+from poe2_engine.synergy import get_synergy_graph
+from poe2_engine.trainer import ArchiveEntry, train_on_simulator
+from poe2_engine.uniques import format_unique_for_pob, optimize_unique_synergies
+
+
+def test_config_options_capability_gate_and_mechanical_audit() -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    cov = scan_config_options_coverage()
+    assert cov["total_vars"] >= 500
+    assert cov["earned_vars"] >= 65
+    rep = run_engine_mechanical_audit(gd, econ)
+    failed = [c for c in rep.checks if c.status != "PASS"]
+    assert not failed, f"Mechanical audit failures: {[c.__dict__ for c in failed]}"
+
+
+def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    cls = gd.find_class("Mercenary")
+    asc = gd.find_ascendancy(cls, "Tactician")
+    fg = gd.find_gem("Fragmentation Rounds")
+    tier = BUDGET_TIERS["endgame"]
+
+    # 1. SkillProfile cache detects Vs Frozen statSet=2 & 100% Cold damage share without skill-name hardcoding
+    prof = get_skill_profile(gd, fg)
+    assert prof.best is not None and prof.best.stat_set == 2
+    assert prof.payoff_condition == "freeze"
+    assert "cold" in prof.effective_element_tags(fg)
+
+    cpair = get_synergy_graph(gd).resolve_combo_partner(fg, one_button=False)
+    assert cpair is not None and cpair.partner_skill == "Permafrost Bolts"
+
+    w = PoBWorker()
+    try:
+        gear = synthesize_gear_plan(
+            gd, fg, tier_name=tier.rare_tier, char_level=tier.character_level,
+            economy=econ, max_divines=tier.max_divines, ascendancy_name=asc.name,
+        )
+        for it in gear.items:
+            if it.get("slot") == "Ring 1":
+                it["raw"] = str(it["raw"]).rstrip() + "\n+120 to all Attributes"
+        sp_gems = _pick_spirit_gems(
+            gd, fg, max_spirit=190, defense_profile=gear.defense_profile,
+            weapon_type=gear.weapon_type, offense_profile=gear.offense_profile, gear=gear,
+        )
+        u_groups = _pick_utility_skill_groups(
+            gd, fg, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
+            combo_pair=cpair, spirit_gems=sp_gems, max_spirit=190,
+            weapon_type=gear.weapon_type, offense_profile=gear.offense_profile, ascendancy_name=asc.name,
+        )
+        cfg = infer_earned_config(HONEST_BOSS_CONFIG, fg, sp_gems, u_groups, combo_pair=cpair, gear=gear)
+
+        # 2. Main support discovery excludes unobtainable/Glory traps (Zerphi's Infamy / Ferocity) & finds real Cold/Ele multipliers
+        sups, ev_main = optimize_support_gems(
+            w, gd, cls, asc, tier.character_level, fg, sp_gems, gear, [cls.start_node_id], {}, tier,
+            max_supports=tier.support_slots, config=cfg, utility_groups=u_groups,
+        )
+        sup_names = {s.name for s in sups}
+        assert "Zerphi's Infamy" not in sup_names
+        assert "Ferocity" not in sup_names
+        assert bool(sup_names & {"Elemental Focus", "Elemental Armament II", "Rakiata's Flow", "Tul's Stillness"})
+
+        # Non-Lineage League Start tier also discovers Elemental Focus / Elemental Armament II cleanly
+        ls_tier = BUDGET_TIERS["league_start"]
+        ls_sups, _ = optimize_support_gems(
+            w, gd, cls, asc, ls_tier.character_level, fg, sp_gems, gear, [cls.start_node_id], {}, ls_tier,
+            max_supports=ls_tier.support_slots, config=cfg, utility_groups=u_groups,
+        )
+        assert bool({s.name for s in ls_sups} & {"Elemental Focus", "Elemental Armament II", "Double Barrel III", "Concentrated Area"})
+
+        # 3. Weapon base batch PoB2 optimization
+        base_spec = _build_spec_dict(
+            cls, asc, tier.character_level, fg, sups, sp_gems, gear, [cls.start_node_id], {},
+            tier.gem_level, tier.gem_quality, cfg, utility_groups=u_groups, game_data=gd,
+        )
+        w.evaluate_spec(base_spec)
+        gear, _ = optimize_weapon_base_pob(w, gd, gear, tier.character_level)
+
+        # 4. Universal partner support discovery finds Cold Exposure and/or Breachlord's Rift on Permafrost Bolts
+        p_sups, u_groups, ev_p = optimize_partner_supports(
+            w, gd, cls, asc, fg, sups, sp_gems, gear, [cls.start_node_id], {}, tier, cpair, cfg, u_groups,
+        )
+        assert ("Cold Exposure" in p_sups) or ("Breachlord's Rift" in p_sups)
+
+        # 5. Batch unique scoring discovers The Pandemonius as a massive Cold Penetration multiplier against 50% Boss Cold Res
+        pand = next((u for u in gd.uniques if u.get("name") == "The Pandemonius"), None)
+        assert pand is not None
+        no_curse_u = [g for g in u_groups if g.get("gems") and g["gems"][0].get("name") == "Permafrost Bolts"]
+        no_curse_cfg = infer_earned_config(HONEST_BOSS_CONFIG, fg, sp_gems, no_curse_u, combo_pair=cpair, gear=gear)
+        w.evaluate_spec(_build_spec_dict(
+            cls, asc, tier.character_level, fg, sups, sp_gems, gear, [cls.start_node_id], {},
+            tier.gem_level, tier.gem_quality, no_curse_cfg, utility_groups=no_curse_u, game_data=gd,
+        ))
+        rare_am_raw = next((str(it["raw"]) for it in gear.items if it.get("slot") == "Amulet"), "")
+        u_batch = w.score_items([{
+            "id": "pand",
+            "slot": "Amulet",
+            "raw": format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet") + "\n+60 to all Attributes",
+        }])
+        assert u_batch.get("ok") is True
+        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["baseline"]["dps"]) * 1.20
+
+        # 6. Act 1 (Stage 1 Lv 14) leveling roadmap selects Herald of Ice (3-Link) & Permafrost Bolts (3-Link) & down-tiers II->I
+        dummy_entry = ArchiveEntry.from_dict({
+            "archetype_key": "Tactician::Fragmentation Rounds",
+            "behavior_cell": "boss_fast|map_fast|tank_mid",
+            "budget_tier": "endgame",
+            "class_id": cls.id,
+            "class_name": cls.name,
+            "ascendancy_id": 1,
+            "ascendancy_name": asc.name,
+            "main_skill": fg.name,
+            "defense_profile": "life_evasion",
+            "offense_profile": gear.offense_profile,
+            "supports": ["Elemental Focus", "Elemental Armament II", "Double Barrel II", "Concentrated Area", "Rageforged II"],
+            "spirit_gems": ["Eternal Rage", "Shard Scavenger"],
+            "partner_supports": p_sups,
+            "main_nodes": [cls.start_node_id],
+            "ascendancy_nodes": [],
+            "attribute_choices": {},
+            "character_level": 92,
+            "effective_dps": ev_p.stats.effective_dps,
+            "total_ehp": ev_p.stats.total_ehp,
+            "pob_score": 80.0,
+            "sim_combined": 84.0,
+            "sim_bosser": 85.0,
+            "sim_mapper": 85.0,
+            "sim_tank": 80.0,
+            "fitness": 84.0,
+            "maps_per_hour": 22.0,
+            "map_survival_rate": 1.0,
+            "pinnacle_kill_rate": 1.0,
+            "pinnacle_ttk": 5.0,
+            "mana_uptime": 1.0,
+            "estimated_divines": 10.0,
+        })
+        final_skills = [
+            {"role": "main", "gems": [{"n": fg.name, "l": 20, "q": 20}, {"n": "Elemental Armament II", "l": 1, "q": 0}, {"n": "Double Barrel II", "l": 1, "q": 0}]},
+            {"role": "combo", "gems": [{"n": "Permafrost Bolts", "l": 20, "q": 20}, *[{"n": ps, "l": 1, "q": 0} for ps in p_sups]]},
+            {"role": "spirit", "gems": [{"n": "Eternal Rage", "l": 20, "q": 20}]},
+        ]
+        stages = _build_leveling_roadmap(gd, cls, asc, fg, dummy_entry, "endgame", final_skills, [])
+        st1_groups = {g["name"]: g["supports"] for g in stages[0]["skillGroups"]}
+        assert "Herald of Ice" in st1_groups
+        assert len(st1_groups["Herald of Ice"]) == 2
+        assert "Permafrost Bolts" in st1_groups
+        assert len(st1_groups["Permafrost Bolts"]) == 2
+        assert "Elemental Armament I" in st1_groups["Fragmentation Rounds"]
+    finally:
+        w.close()
+
+
+def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path) -> None:
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+
+    # 1. Hard Reality Gate rejects negative-lift Möbius ratio illusions (Rondel trap)
+    ok_bad, reason_bad = validate_brick_reality(
+        "offense",
+        base_dps=100_000.0,
+        base_ehp=20_000.0,
+        combo_dps=85_500.0,
+        combo_ehp=16_340.0,
+        subset_dps_values=(65_000.0, 72_500.0),
+    )
+    assert not ok_bad and reason_bad == "insufficient_net_dps_gain"
+
+    # 2. Resource-Constraint Composer detects slot collisions, Spirit overflow, and CI vs Blood Magic conflict
+    b_ci = MechanismBrick(
+        id="def_ci",
+        name="CI Shell",
+        category="defense",
+        kind="defense_layer_combo",
+        ehp_mult=1.45,
+        locked_keystones=["Chaos Inoculation"],
+        footprint=ResourceFootprint(spirit_cost=90, required_keystones=("Chaos Inoculation",)),
+    )
+    b_bm = MechanismBrick(
+        id="util_bm",
+        name="Blood Magic Loop",
+        category="utility",
+        kind="keystone_combo",
+        dps_mult=1.25,
+        locked_keystones=["Blood Magic"],
+        footprint=ResourceFootprint(required_keystones=("Blood Magic",)),
+    )
+    ok_ks, reason_ks = are_bricks_composable([b_ci, b_bm])
+    assert not ok_ks and "keystone" in reason_ks
+
+    b_am1 = MechanismBrick(
+        id="off_am1",
+        name="Pandemonius",
+        category="offense",
+        kind="standalone_unique",
+        dps_mult=1.60,
+        locked_uniques=["The Pandemonius"],
+        footprint=ResourceFootprint(occupied_slots=("Amulet",)),
+    )
+    b_am2 = MechanismBrick(
+        id="def_am2",
+        name="Everlasting Gaze",
+        category="defense",
+        kind="standalone_unique",
+        ehp_mult=1.35,
+        locked_uniques=["The Everlasting Gaze"],
+        footprint=ResourceFootprint(occupied_slots=("Amulet",)),
+    )
+    ok_slot, reason_slot = are_bricks_composable([b_am1, b_am2])
+    assert not ok_slot and reason_slot == "slot_collision:Amulet"
+
+    # 3. Live Headless PoB2 mechanism brick mining + cross-ascendancy composition + 1-episode trainer smoke run
+    seeds_end = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name="endgame", auto_discover=True)
+    seeds_ssf = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name="ssf", auto_discover=False)
+    assert len(seeds_end) >= 20
+    assert len(seeds_ssf) >= 5
+    assert all(s.ssf_legal and not s.locked_uniques for s in seeds_ssf)
+
+    summary = train_on_simulator(
+        game_data=gd,
+        economy=econ,
+        episodes=2,
+        budget_name="endgame",
+        top_n=1,
+        tree_iterations=6,
+        class_filter="Mercenary",
+        ascendancy_filter="Tactician",
+        skill_filter="Fragmentation Rounds",
+        workers=1,
+        archive_path=tmp_path / "test_v2_archive.json",
+        experience_path=tmp_path / "test_v2_exp.jsonl",
+        out_dir=tmp_path / "out",
+        use_discovered_combos=True,
+        mechanism_seed_ratio=0.75,
+        tournament=False,
+    )
+    assert summary.episodes_run == 2
+    assert summary.cells_filled >= 1

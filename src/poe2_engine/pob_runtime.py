@@ -125,8 +125,46 @@ class BuildStats:
     bleed_dps: float = 0.0
     ignite_dps: float = 0.0
     poison_dps: float = 0.0
+    impale_dps: float = 0.0
+    physical_dps: float = 0.0
+    fire_dps: float = 0.0
+    cold_dps: float = 0.0
+    lightning_dps: float = 0.0
+    chaos_dps: float = 0.0
+    skill_flags: dict[str, bool] = field(default_factory=dict)
+    bolt_count: float = 0.0
+    firing_rate: float = 0.0
+    reload_time: float = 0.0
+    effective_reload_time: float = 0.0
+    maximum_rage: float = 30.0
+    can_apply_fire_exposure: bool = False
+    can_apply_cold_exposure: bool = False
+    can_apply_lightning_exposure: bool = False
+    can_apply_critical_weakness: bool = False
+    can_corrode: bool = False
+    have_companion: bool = False
+    can_have_tailwind: bool = False
+    can_blind: bool = False
+    can_maim: bool = False
+    can_impale: bool = False
+    can_intimidate: bool = False
+    cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
     skill_trigger_rate: float = 0.0
+
+    def damage_shares(self) -> dict[str, float]:
+        """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
+        vals = {
+            "Physical": max(0.0, self.physical_dps),
+            "Fire": max(0.0, self.fire_dps),
+            "Cold": max(0.0, self.cold_dps),
+            "Lightning": max(0.0, self.lightning_dps),
+            "Chaos": max(0.0, self.chaos_dps),
+        }
+        tot = sum(vals.values())
+        if tot <= 0.0:
+            return {k: 0.0 for k in vals}
+        return {k: v / tot for k, v in vals.items()}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
@@ -233,6 +271,30 @@ class BuildStats:
             bleed_dps=max(0.0, float(d.get("bleedDPS", 0.0) or 0.0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
+            impale_dps=max(0.0, float(d.get("impaleDPS", 0.0) or 0.0)),
+            physical_dps=max(0.0, float(d.get("physicalDPS", 0.0) or 0.0)),
+            fire_dps=max(0.0, float(d.get("fireDPS", 0.0) or 0.0)),
+            cold_dps=max(0.0, float(d.get("coldDPS", 0.0) or 0.0)),
+            lightning_dps=max(0.0, float(d.get("lightningDPS", 0.0) or 0.0)),
+            chaos_dps=max(0.0, float(d.get("chaosDPS", 0.0) or 0.0)),
+            skill_flags={str(k): bool(v) for k, v in (d.get("skillFlags") or {}).items()},
+            bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
+            reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
+            effective_reload_time=max(0.0, float(d.get("effectiveReloadTime", 0.0) or 0.0)),
+            maximum_rage=max(30.0, float(d.get("maximumRage", 30.0) or 30.0)),
+            can_apply_fire_exposure=bool(d.get("canApplyFireExposure", False)),
+            can_apply_cold_exposure=bool(d.get("canApplyColdExposure", False)),
+            can_apply_lightning_exposure=bool(d.get("canApplyLightningExposure", False)),
+            can_apply_critical_weakness=bool(d.get("canApplyCriticalWeakness", False)),
+            can_corrode=bool(d.get("canCorrode", False)),
+            have_companion=bool(d.get("haveCompanion", False)),
+            can_have_tailwind=bool(d.get("canHaveTailwind", False)),
+            can_blind=bool(d.get("canBlind", False)),
+            can_maim=bool(d.get("canMaim", False)),
+            can_impale=bool(d.get("canImpale", False)),
+            can_intimidate=bool(d.get("canIntimidate", False)),
+            cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
         )
@@ -525,6 +587,50 @@ class PoBWorker:
     def get_radius_map(self) -> dict[str, Any]:
         """Return PoB2's exact precomputed spatial jewel radius notable maps for sockets & keystones."""
         return self._call_json("ENGINE_GET_RADIUS_MAP", "{}")
+
+    def probe_skill_profile(
+        self,
+        spec: dict[str, Any] | None = None,
+        socket_group_index: int = 1,
+    ) -> dict[str, Any]:
+        """Sweep all `statSet x skillPart` combinations in Lua and return live damage shares & flags."""
+        payload: dict[str, Any] = {"socketGroupIndex": int(socket_group_index)}
+        if spec is not None:
+            payload["spec"] = spec
+        return self._call_json("ENGINE_PROBE_SKILL_PROFILE", json.dumps(payload))
+
+    def score_items(
+        self,
+        candidates: list[dict[str, Any]],
+        use_full_dps: bool | None = None,
+        fast: bool = True,
+        force_full: bool = False,
+    ) -> dict[str, Any]:
+        """Batch-score weapon bases or uniques on the currently loaded PoB2 build in a single Lua call."""
+        payload: dict[str, Any] = {
+            "candidates": candidates,
+            "fast": bool(fast),
+            "forceFull": bool(force_full),
+        }
+        if use_full_dps is not None:
+            payload["useFullDps"] = bool(use_full_dps)
+        return self._call_json("ENGINE_SCORE_ITEMS", json.dumps(payload))
+
+    def score_supports(
+        self,
+        candidate_ids: list[str] | None = None,
+        socket_group_index: int = 1,
+        support_level: int = 1,
+        support_quality: int = 0,
+    ) -> dict[str, Any]:
+        """Batch-score legal support gems on `socket_group_index` in a single Lua call."""
+        payload: dict[str, Any] = {
+            "socketGroupIndex": int(socket_group_index),
+            "candidateIds": [str(c) for c in (candidate_ids or ()) if str(c).strip()],
+            "supportLevel": int(support_level),
+            "supportQuality": int(support_quality),
+        }
+        return self._call_json("ENGINE_SCORE_SUPPORTS", json.dumps(payload))
 
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)

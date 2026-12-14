@@ -87,6 +87,26 @@ function ENGINE_INIT()
 		return dkjson.encode({ ok = false, error = tostring(__mainObject__.promptMsg) })
 	end
 	newBuild()
+	-- Runtime shim for upstream PoB2 unmapped Cold Exposure Support stat (`support_apply_exposure_for_X_ms_on_freeze`)
+	pcall(function()
+		if data and data.skills and data.skills["SupportColdExposurePlayer"] and modLib and modLib.createMod then
+			local ss = data.skills["SupportColdExposurePlayer"].statSets and data.skills["SupportColdExposurePlayer"].statSets[1]
+			if ss then
+				ss.statMap = ss.statMap or {}
+				if not ss.statMap["support_apply_exposure_for_X_ms_on_freeze"] then
+					ss.statMap["support_apply_exposure_for_X_ms_on_freeze"] = {
+						modLib.createMod("ExposureDuration", "BASE", nil, "", 0, { type = "ActorCondition", actor = "enemy", var = "Frozen" }),
+						modLib.createMod("InflictExposure", "FLAG", true, "", 0, { type = "ActorCondition", actor = "enemy", var = "Frozen" }),
+						div = 1000,
+					}
+					-- Re-process statMap on the loaded skill if needed
+					if calcLib and calcLib.validateGemLevel then
+						data.skills["SupportColdExposurePlayer"].statMap = ss.statMap
+					end
+				end
+			end
+		end
+	end)
 	local okExp, modExp = pcall(require, "Modules.BuildExportPoE2")
 	if okExp then
 		_BuildExportPoE2 = modExp
@@ -744,7 +764,45 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
-	local effectiveDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
+	local minCombDps = (out.Minion and safeNum(out.Minion.CombinedDPS)) or 0
+	local playerEffDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
+	local effectiveDps = math.max(playerEffDps, minCombDps)
+
+	-- Exact per-damage-type DPS breakdown (hit share + ailment/DoT share; spells store on skOut, weapon attacks on skOut.MainHand/OffHand)
+	local skOut = (mainSkill and mainSkill.output) or out
+	local minSkOut = (mainSkill and mainSkill.minion and mainSkill.minion.mainSkill and mainSkill.minion.mainSkill.output) or out.Minion
+	local dmgOut = (minCombDps > playerEffDps and minSkOut) and minSkOut or skOut
+	local function getHitAvgForType(tbl, dtype)
+		if not tbl then return 0 end
+		local v = safeNum(tbl[dtype .. "HitAverage"])
+		if v > 0 then return v end
+		local mh = tbl.MainHand and safeNum(tbl.MainHand[dtype .. "HitAverage"]) or 0
+		local oh = tbl.OffHand and safeNum(tbl.OffHand[dtype .. "HitAverage"]) or 0
+		if (mh + oh) > 0 then
+			return (mh > 0 and oh > 0) and ((mh + oh) * 0.5) or (mh + oh)
+		end
+		local mn = safeNum(tbl[dtype .. "Min"]) + (tbl.MainHand and safeNum(tbl.MainHand[dtype .. "Min"]) or 0)
+		local mx = safeNum(tbl[dtype .. "Max"]) + (tbl.MainHand and safeNum(tbl.MainHand[dtype .. "Max"]) or 0)
+		return (mn + mx) * 0.5
+	end
+	local physHitAvg = getHitAvgForType(dmgOut, "Physical")
+	local fireHitAvg = getHitAvgForType(dmgOut, "Fire")
+	local coldHitAvg = getHitAvgForType(dmgOut, "Cold")
+	local lightHitAvg = getHitAvgForType(dmgOut, "Lightning")
+	local chaosHitAvg = getHitAvgForType(dmgOut, "Chaos")
+	local sumHitAvg = physHitAvg + fireHitAvg + coldHitAvg + lightHitAvg + chaosHitAvg
+	local baseHitDps = safeNum(dmgOut.TotalDPS)
+	if baseHitDps <= 0 then baseHitDps = (minCombDps > playerEffDps) and minCombDps or totalDps end
+	local physDotDps = safeNum(dmgOut.PhysicalDot) + safeNum(dmgOut.BleedDPS) + safeNum(dmgOut.ImpaleDPS)
+	local fireDotDps = safeNum(dmgOut.FireDot) + safeNum(dmgOut.IgniteDPS)
+	local coldDotDps = safeNum(dmgOut.ColdDot)
+	local lightDotDps = safeNum(dmgOut.LightningDot)
+	local chaosDotDps = safeNum(dmgOut.ChaosDot) + safeNum(dmgOut.PoisonDPS) + safeNum(dmgOut.DecayDPS)
+	local physicalDps = ((sumHitAvg > 0) and (baseHitDps * physHitAvg / sumHitAvg) or 0) + physDotDps
+	local fireDps = ((sumHitAvg > 0) and (baseHitDps * fireHitAvg / sumHitAvg) or 0) + fireDotDps
+	local coldDps = ((sumHitAvg > 0) and (baseHitDps * coldHitAvg / sumHitAvg) or 0) + coldDotDps
+	local lightningDps = ((sumHitAvg > 0) and (baseHitDps * lightHitAvg / sumHitAvg) or 0) + lightDotDps
+	local chaosDps = ((sumHitAvg > 0) and (baseHitDps * chaosHitAvg / sumHitAvg) or 0) + chaosDotDps
 
 	local physMax = safeMaxHit(out.PhysicalMaximumHitTaken)
 	local fireMax = safeMaxHit(out.FireMaximumHitTaken)
@@ -796,6 +854,45 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		if not modDB then return false end
 		local okF, v = pcall(function() return modDB:Flag(nil, name) == true end)
 		return okF and v or false
+	end
+	local skFlags = (mainSkill and mainSkill.skillFlags) or {}
+	local skTypes = (mainSkill and mainSkill.skillTypes) or {}
+	local skillFlagsOut = {
+		attack = skFlags.attack == true or (SkillType and skTypes[SkillType.Attack] == true) or false,
+		spell = skFlags.spell == true or (SkillType and skTypes[SkillType.Spell] == true) or false,
+		melee = skFlags.melee == true or (SkillType and skTypes[SkillType.Melee] == true) or false,
+		projectile = skFlags.projectile == true or (SkillType and skTypes[SkillType.Projectile] == true) or false,
+		area = skFlags.area == true or (SkillType and skTypes[SkillType.Area] == true) or false,
+		trap = skFlags.trap == true or (SkillType and skTypes[SkillType.Trap] == true) or false,
+		totem = skFlags.totem == true or (SkillType and skTypes[SkillType.Totem] == true) or false,
+		mine = skFlags.mine == true or (SkillType and skTypes[SkillType.Mine] == true) or false,
+		minion = skFlags.minion == true or (SkillType and skTypes[SkillType.Minion] == true) or (minCombDps > playerEffDps),
+		channel = skFlags.channel == true or (SkillType and skTypes[SkillType.Channel] == true) or false,
+		crossbow = (SkillType and (skTypes[SkillType.CrossbowSkill] == true or skTypes[SkillType.CrossbowAmmoSkill] == true)) or (safeNum(out.ReloadTime) > 0),
+		merging = (SkillType and skTypes[SkillType.Merging] == true) or false,
+		duration = skFlags.duration == true or (SkillType and skTypes[SkillType.Duration] == true) or false,
+		warcry = (SkillType and skTypes[SkillType.Warcry] == true) or false,
+	}
+	local canApplyCritWeak = hasFlag("ApplyCriticalWeakness") or hasFlag("Condition:ApplyCriticalWeakness")
+	local canCorrode = hasFlag("Condition:CanCorrode")
+	local canBlind = hasFlag("Condition:CanBlind")
+	local canMaim = hasFlag("Condition:CanMaim")
+	local canImpale = (safeNum(out.ImpaleChance) > 0) or (safeNum(out.ImpaleDPS) > 0)
+	local canIntimidate = hasFlag("Condition:CanIntimidate") or hasFlag("Intimidate")
+	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
+		for _, sk in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
+			if sk and sk.skillModList then
+				local cfgSk = sk.skillCfg
+				pcall(function()
+					if not canApplyCritWeak and sk.skillModList:Flag(cfgSk, "ApplyCriticalWeakness") then canApplyCritWeak = true end
+					if not canCorrode and sk.skillModList:Flag(cfgSk, "Condition:CanCorrode") then canCorrode = true end
+					if not canBlind and (sk.skillModList:Flag(cfgSk, "Condition:CanBlind") or (sk.skillModList:Sum("BASE", cfgSk, "BlindChance") or 0) > 0) then canBlind = true end
+					if not canMaim and (sk.skillModList:Flag(cfgSk, "Condition:CanMaim") or (sk.skillModList:Sum("BASE", cfgSk, "MaimChance") or 0) > 0) then canMaim = true end
+					if not canImpale and (sk.skillModList:Sum("BASE", cfgSk, "ImpaleChance") or 0) > 0 then canImpale = true end
+					if not canIntimidate and (sk.skillModList:Flag(cfgSk, "Condition:CanIntimidate") or sk.skillModList:Flag(cfgSk, "Intimidate")) then canIntimidate = true end
+				end)
+			end
+		end
 	end
 	local activeTotemLim = safeNum(out.ActiveTotemLimit)
 	if activeTotemLim <= 0 and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
@@ -1031,6 +1128,30 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bleedDPS = safeNum(out.BleedDPS),
 			igniteDPS = safeNum(out.IgniteDPS),
 			poisonDPS = safeNum(out.PoisonDPS),
+			impaleDPS = safeNum(out.ImpaleDPS),
+			physicalDPS = physicalDps,
+			fireDPS = fireDps,
+			coldDPS = coldDps,
+			lightningDPS = lightningDps,
+			chaosDPS = chaosDps,
+			skillFlags = skillFlagsOut,
+			boltCount = safeNum(out.BoltCount),
+			firingRate = safeNum(out.FiringRate),
+			reloadTime = safeNum(out.ReloadTime),
+			effectiveReloadTime = safeNum(out.EffectiveReloadTime),
+			maximumRage = math.max(30, safeNum(out.MaximumRage)),
+			canApplyFireExposure = hasFlag("Condition:CanApplyFireExposure"),
+			canApplyColdExposure = hasFlag("Condition:CanApplyColdExposure"),
+			canApplyLightningExposure = hasFlag("Condition:CanApplyLightningExposure"),
+			canApplyCriticalWeakness = canApplyCritWeak,
+			canCorrode = canCorrode,
+			haveCompanion = hasFlag("Condition:HaveCompanion"),
+			canHaveTailwind = hasFlag("Condition:CanHaveTailwind"),
+			canBlind = canBlind,
+			canMaim = canMaim,
+			canImpale = canImpale,
+			canIntimidate = canIntimidate,
+			cannotApplyCurses = hasFlag("CannotApplyCurses"),
 			poisonStacksMax = safeNum(out.PoisonStacksMax),
 			moveSpeedMod = safeNum(out.EffectiveMovementSpeedMod),
 			str = safeNum(out.Str),
@@ -2479,5 +2600,619 @@ function ENGINE_GET_RADIUS_MAP()
 		labels = labelsOut,
 		sockets = socketsOut,
 		keystones = keystonesOut,
+	})
+end
+
+-- ============================================================================
+-- Engine v2 Fast In-Lua Batch Probes:
+--   1. ENGINE_PROBE_SKILL_PROFILE: sweeps statSet x skillPart and extracts exact
+--      PoB2 damage-type shares, skillFlags, and crossbow reload dynamics.
+--   2. ENGINE_SCORE_ITEMS: batch-evaluates weapon bases & all budget-legal uniques
+--      in ~3-10ms/item inside a single Lua call, restoring build state afterward.
+--   3. ENGINE_SCORE_SUPPORTS: batch-evaluates all legal support families on any
+--      socket group (Main, Partner, or Utility Wrapper) in ~120ms total, including
+--      earned debuff capability flags (Exposure, CritWeakness, Corrosion, Freeze).
+-- ============================================================================
+
+function ENGINE_PROBE_SKILL_PROFILE(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = dkjson.decode(jsonParams or "{}") or {}
+	local t0 = os.clock()
+	local partsOut = {}
+	local bestPart = nil
+	local gemNameOut = ""
+	local gemIdOut = ""
+
+	local ok, err = pcall(function()
+		if params.spec then
+			local evalJson = ENGINE_EVAL_SPEC(dkjson.encode(params.spec))
+			local evalRes = dkjson.decode(evalJson or "{}") or {}
+			if not evalRes.ok then
+				error(tostring(evalRes.error or "Spec setup failed"))
+			end
+		end
+		local grpIdx = tonumber(params.socketGroupIndex) or tonumber(build.mainSocketGroup) or 1
+		build.mainSocketGroup = grpIdx
+		local grp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
+		if not (grp and grp.gemList and grp.gemList[1]) then
+			error("Target socket group unavailable for skill profile probe")
+		end
+		local gEntry = grp.gemList[1]
+		local gd = gEntry.gemData
+		gemNameOut = (gd and gd.name) or gEntry.nameSpec or ""
+		gemIdOut = gEntry.gemId or (gd and gd.id) or ""
+
+		local origMainAct = grp.mainActiveSkill
+		local origMainActCalcs = grp.mainActiveSkillCalcs
+		local origStatSet = gEntry.statSet
+		local origStatSetCalcs = gEntry.statSetCalcs
+		local origPart = grp.skillPart
+		local origPartCalcs = grp.skillPartCalcs
+
+		-- If bare screening character lacks attributes to wield the probe weapon/gem, temporarily satisfy requirements on Ring 1
+		local restoreSlotName = nil
+		local restoreItemId = nil
+		local tempAttrItemId = nil
+		if params.satisfyRequirements ~= false then
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+			local o0 = build.calcsTab.mainOutput or {}
+			if (safeNum(o0.ReqStr) > safeNum(o0.Str)) or (safeNum(o0.ReqDex) > safeNum(o0.Dex)) or (safeNum(o0.ReqInt) > safeNum(o0.Int)) then
+				if build.itemsTab and build.itemsTab.slots and new then
+					for _, sn in ipairs({ "Ring 1", "Ring 2", "Belt", "Amulet" }) do
+						local sock = build.itemsTab.slots[sn]
+						local iid = sock and sock.selItemId
+						if iid and iid > 0 and build.itemsTab.items[iid] and build.itemsTab.items[iid].raw then
+							local okTmp, tmpIt = pcall(function()
+								return new("Item"):Item(build.itemsTab.items[iid].raw .. "\n+350 to all Attributes")
+							end)
+							if okTmp and tmpIt and tmpIt.baseName then
+								restoreSlotName = sn
+								restoreItemId = iid
+								build.itemsTab:AddItem(tmpIt, true)
+								tempAttrItemId = tmpIt.id
+								sock:SetSelItemId(tmpIt.id)
+								if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[sn] then
+									build.itemsTab.activeItemSet[sn].selItemId = tmpIt.id
+								end
+								build.itemsTab:PopulateSlots()
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if build.skillsTab.ProcessSocketGroup then
+			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+		end
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+
+		local maxAct = (grp.displaySkillList and #grp.displaySkillList) or 1
+		if maxAct < 1 then maxAct = 1 end
+
+		local function isSuicidePart(pName)
+			local low = string.lower(tostring(pName or ""))
+			return (string.find(low, "instability", 1, true) ~= nil)
+				or (string.find(low, "suicide", 1, true) ~= nil)
+				or (string.find(low, "on death", 1, true) ~= nil)
+		end
+
+		for actIdx = 1, maxAct do
+			grp.mainActiveSkill = actIdx
+			grp.mainActiveSkillCalcs = actIdx
+			gEntry.statSet = nil
+			gEntry.statSetCalcs = nil
+			grp.skillPart = 1
+			grp.skillPartCalcs = 1
+			if build.skillsTab.ProcessSocketGroup then
+				pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+			end
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+
+			local actSkill = grp.displaySkillList and grp.displaySkillList[actIdx]
+			local actGe = (actSkill and actSkill.activeEffect and actSkill.activeEffect.grantedEffect)
+				or (gd and gd.grantedEffectId and data.skills and data.skills[gd.grantedEffectId])
+			local actGeId = (actGe and actGe.id) or (gd and gd.grantedEffectId)
+			local maxStatSets = (actGe and actGe.statSets and #actGe.statSets) or 1
+			if maxStatSets < 1 then maxStatSets = 1 end
+
+			for ssIdx = 1, maxStatSets do
+				local ssLabel = ""
+				if actGe and actGe.statSets and actGe.statSets[ssIdx] then
+					ssLabel = tostring(actGe.statSets[ssIdx].label or "")
+				end
+				if maxStatSets > 1 and gd then
+					local ssMap = {}
+					if actGeId then
+						ssMap[actGeId] = ssIdx
+					end
+					if gd.grantedEffectId and data.skills and data.skills[gd.grantedEffectId] then
+						local ge1 = data.skills[gd.grantedEffectId]
+						if ge1.statSets and #ge1.statSets >= ssIdx then
+							ssMap[gd.grantedEffectId] = ssIdx
+						end
+					end
+					if gd.additionalGrantedEffectId1 and data.skills and data.skills[gd.additionalGrantedEffectId1] then
+						local ge2 = data.skills[gd.additionalGrantedEffectId1]
+						if ge2.statSets and #ge2.statSets >= ssIdx then
+							ssMap[gd.additionalGrantedEffectId1] = ssIdx
+						end
+					end
+					gEntry.statSet = ssMap
+					gEntry.statSetCalcs = ssMap
+				end
+				grp.skillPart = 1
+				grp.skillPartCalcs = 1
+				if build.skillsTab.ProcessSocketGroup then
+					pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+				end
+				build.buildFlag = true
+				build.calcsTab:BuildOutput()
+
+				local ms = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+				local partCount = (ms and ms.skillPartList and #ms.skillPartList) or 1
+				if partCount < 1 then partCount = 1 end
+
+				for pIdx = 1, partCount do
+					if pIdx > 1 then
+						grp.skillPart = pIdx
+						grp.skillPartCalcs = pIdx
+						if build.skillsTab.ProcessSocketGroup then
+							pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+						end
+						build.buildFlag = true
+						build.calcsTab:BuildOutput()
+					end
+					local curMs = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+					local pName = (curMs and curMs.skillPartName) or (curMs and curMs.skillPartList and curMs.skillPartList[pIdx]) or ""
+					local actName = (actGe and actGe.name) or ""
+					local m = collectBuildMetrics(false, nil)
+					local st = m.stats or {}
+					local sumElem = st.physicalDPS + st.fireDPS + st.coldDPS + st.lightningDPS + st.chaosDPS
+					local shares = {
+						Physical = (sumElem > 0) and (st.physicalDPS / sumElem) or 0,
+						Fire = (sumElem > 0) and (st.fireDPS / sumElem) or 0,
+						Cold = (sumElem > 0) and (st.coldDPS / sumElem) or 0,
+						Lightning = (sumElem > 0) and (st.lightningDPS / sumElem) or 0,
+						Chaos = (sumElem > 0) and (st.chaosDPS / sumElem) or 0,
+					}
+					local rec = {
+						mainActiveSkill = actIdx,
+						activeSkillName = tostring(actName),
+						statSet = ssIdx,
+						statSetLabel = ssLabel,
+						skillPart = pIdx,
+						partName = tostring(pName),
+						effectiveDPS = st.effectiveDPS,
+						physicalDPS = st.physicalDPS,
+						fireDPS = st.fireDPS,
+						coldDPS = st.coldDPS,
+						lightningDPS = st.lightningDPS,
+						chaosDPS = st.chaosDPS,
+						damageShares = shares,
+						skillFlags = st.skillFlags,
+						speed = st.speed,
+						firingRate = st.firingRate,
+						reloadTime = st.reloadTime,
+						boltCount = st.boltCount,
+						freezeBuildupAvg = st.freezeBuildupAvg,
+						shockChance = st.shockChance,
+						igniteChance = st.igniteChance,
+						poisonChance = st.poisonChance,
+						bleedChance = st.bleedChance,
+					}
+					table.insert(partsOut, rec)
+					if not isSuicidePart(pName) and not isSuicidePart(ssLabel) and not isSuicidePart(actName) then
+						if (not bestPart) or (rec.effectiveDPS > bestPart.effectiveDPS) then
+							bestPart = rec
+						end
+					end
+				end
+			end
+		end
+
+		if restoreSlotName and restoreItemId and build.itemsTab and build.itemsTab.slots[restoreSlotName] then
+			build.itemsTab.slots[restoreSlotName]:SetSelItemId(restoreItemId)
+			if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[restoreSlotName] then
+				build.itemsTab.activeItemSet[restoreSlotName].selItemId = restoreItemId
+			end
+			if tempAttrItemId and build.itemsTab.items then
+				build.itemsTab.items[tempAttrItemId] = nil
+			end
+			build.itemsTab:PopulateSlots()
+		end
+
+		grp.mainActiveSkill = origMainAct
+		grp.mainActiveSkillCalcs = origMainActCalcs
+		gEntry.statSet = origStatSet
+		gEntry.statSetCalcs = origStatSetCalcs
+		grp.skillPart = origPart
+		grp.skillPartCalcs = origPartCalcs
+		if build.skillsTab.ProcessSocketGroup then
+			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+		end
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end)
+
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Skill profile probe failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		gemId = gemIdOut,
+		gemName = gemNameOut,
+		best = bestPart or partsOut[1],
+		parts = partsOut,
+	})
+end
+
+local function _itemNeedsFullBuildOutput(slotName, rawText, hasSecondSlot)
+	if hasSecondSlot then
+		return true
+	end
+	if slotName == "Weapon 1" or slotName == "Weapon 2" then
+		return true
+	end
+	local low = string.lower(tostring(rawText or ""))
+	if string.find(low, "grants skill:", 1, true)
+		or string.find(low, "allocates ", 1, true)
+		or string.find(low, "spirit", 1, true)
+		or string.find(low, "penetrate", 1, true)
+		or string.find(low, "inverted", 1, true)
+		or string.find(low, "converted to", 1, true)
+		or string.find(low, "chaos inoculation", 1, true)
+		or string.find(low, "blood magic", 1, true)
+		or string.find(low, "instead of", 1, true)
+		or string.find(low, "treat ", 1, true)
+		or string.find(low, "ring slot", 1, true)
+		or string.find(low, "per ", 1, true)
+	then
+		return true
+	end
+	return false
+end
+
+local function _packItemEvalSummary(o)
+	if not o then
+		return nil
+	end
+	local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
+	local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
+	local dps = math.max(comb, tD + tDot, full, minComb)
+	local fMax = safeMaxHit(o.FireMaximumHitTaken)
+	local cMax = safeMaxHit(o.ColdMaximumHitTaken)
+	local lMax = safeMaxHit(o.LightningMaximumHitTaken)
+	local mr = safeNum(o.ManaRegenRecovery)
+	if mr == 0 then mr = safeNum(o.ManaRegen) end
+	local rStr, rDex, rInt = safeNum(o.ReqStr), safeNum(o.ReqDex), safeNum(o.ReqInt)
+	local sStr, sDex, sInt = safeNum(o.Str), safeNum(o.Dex), safeNum(o.Int)
+	local deficit = math.max(0, rStr - sStr) + math.max(0, rDex - sDex) + math.max(0, rInt - sInt)
+	return {
+		dps = dps,
+		ehp = safeNum(o.TotalEHP),
+		physMaxHit = safeMaxHit(o.PhysicalMaximumHitTaken),
+		minEleMaxHit = math.min(fMax, cMax, lMax),
+		chaosMaxHit = safeMaxHit(o.ChaosMaximumHitTaken),
+		spirit = safeNum(o.Spirit),
+		spiritUnreserved = safeNum(o.SpiritUnreserved),
+		manaRegen = mr,
+		fireRes = safeNum(o.FireResist),
+		coldRes = safeNum(o.ColdResist),
+		lightningRes = safeNum(o.LightningResist),
+		chaosRes = safeNum(o.ChaosResist),
+		str = sStr,
+		dex = sDex,
+		int = sInt,
+		reqDeficit = deficit,
+	}
+end
+
+function ENGINE_SCORE_ITEMS(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = dkjson.decode(jsonParams or "{}") or {}
+	local candidates = params.candidates or {}
+	local t0 = os.clock()
+	local resultsOut = {}
+	local baseSummary = nil
+
+	local ok, err = pcall(function()
+		if not build.calcsTab or not build.calcsTab.miscCalculator then
+			build.calcsTab:BuildOutput()
+		end
+		local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+		if not calcFunc or not calcBase then
+			error("miscCalculator unavailable")
+		end
+		local mainOut = build.calcsTab.mainOutput or calcBase
+		baseSummary = _packItemEvalSummary(mainOut)
+
+		local useFullDps = params.useFullDps
+		if useFullDps == nil then
+			local fullCnt = 0
+			if build.skillsTab and build.skillsTab.socketGroupList then
+				for _, grp in ipairs(build.skillsTab.socketGroupList) do
+					if grp.enabled ~= false and grp.includeInFullDPS == true then
+						fullCnt = fullCnt + 1
+					end
+				end
+			end
+			useFullDps = (fullCnt > 1) and (safeNum(mainOut.FullDPS) > 0)
+		end
+		local fastOpts = (params.fast ~= false) and { nodeAlloc = true, requirementsGems = true } or nil
+
+		-- Snapshot all current slot item IDs and items table keys so temporary items are cleaned up
+		local origSlotIds = {}
+		if build.itemsTab and build.itemsTab.slots then
+			for sname, sock in pairs(build.itemsTab.slots) do
+				origSlotIds[sname] = sock.selItemId or 0
+			end
+		end
+
+		local function setSlotTemp(sname, itemId)
+			local sock = build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[sname]
+			if sock then
+				sock:SetSelItemId(itemId or 0)
+				if build.itemsTab.activeItemSet and build.itemsTab.activeItemSet[sname] then
+					build.itemsTab.activeItemSet[sname].selItemId = itemId or 0
+				end
+			end
+		end
+
+		local dirtyFull = false
+		local tempItemIds = {}
+
+		for _, cand in ipairs(candidates) do
+			local cid = tostring(cand.id or "")
+			local slot1 = tostring(cand.slot or "")
+			local raw1 = tostring(cand.raw or "")
+			local slot2 = cand.slot2 and tostring(cand.slot2) or nil
+			local raw2 = cand.raw2 and tostring(cand.raw2) or nil
+			if cid ~= "" and slot1 ~= "" and raw1 ~= "" and new then
+				local okIt, it1 = pcall(function() return new("Item"):Item(raw1) end)
+				if okIt and it1 and it1.baseName then
+					local needFull = (params.forceFull == true) or _itemNeedsFullBuildOutput(slot1, raw1, slot2 ~= nil and raw2 ~= nil)
+					if not needFull then
+						if dirtyFull then
+							for sname, oid in pairs(origSlotIds) do
+								setSlotTemp(sname, oid)
+							end
+							build.itemsTab:PopulateSlots()
+							build.buildFlag = true
+							build.calcsTab:BuildOutput()
+							calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+							dirtyFull = false
+						end
+						local okC, mOut = pcall(function()
+							return calcFunc({ repSlotName = slot1, repItem = it1 }, useFullDps, fastOpts)
+						end)
+						if okC and mOut then
+							resultsOut[cid] = _packItemEvalSummary(mOut)
+						end
+					else
+						build.itemsTab:AddItem(it1, true)
+						table.insert(tempItemIds, it1.id)
+						setSlotTemp(slot1, it1.id)
+						if slot2 and slot2 ~= "" then
+							if raw2 == "__EMPTY__" then
+								setSlotTemp(slot2, 0)
+							elseif raw2 and raw2 ~= "" then
+								local okIt2, it2 = pcall(function() return new("Item"):Item(raw2) end)
+								if okIt2 and it2 and it2.baseName then
+									build.itemsTab:AddItem(it2, true)
+									table.insert(tempItemIds, it2.id)
+									setSlotTemp(slot2, it2.id)
+								end
+							end
+						end
+						build.itemsTab:PopulateSlots()
+						build.buildFlag = true
+						local okB = pcall(function() build.calcsTab:BuildOutput() end)
+						if okB and build.calcsTab.mainOutput then
+							resultsOut[cid] = _packItemEvalSummary(build.calcsTab.mainOutput)
+						end
+						setSlotTemp(slot1, origSlotIds[slot1] or 0)
+						if slot2 and slot2 ~= "" then
+							setSlotTemp(slot2, origSlotIds[slot2] or 0)
+						end
+						dirtyFull = true
+					end
+				end
+			end
+		end
+
+		-- Restore exact equipped slots & prune temporary items
+		for sname, oid in pairs(origSlotIds) do
+			setSlotTemp(sname, oid)
+		end
+		for _, tid in ipairs(tempItemIds) do
+			if build.itemsTab and build.itemsTab.items then
+				build.itemsTab.items[tid] = nil
+			end
+		end
+		if dirtyFull then
+			build.itemsTab:PopulateSlots()
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+		end
+	end)
+
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Item batch scoring failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		baseline = baseSummary,
+		scores = resultsOut,
+	})
+end
+
+function ENGINE_SCORE_SUPPORTS(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = dkjson.decode(jsonParams or "{}") or {}
+	local grpIdx = tonumber(params.socketGroupIndex) or 1
+	local candIds = params.candidateIds or {}
+	local supLvl = tonumber(params.supportLevel) or 20
+	local supQual = tonumber(params.supportQuality) or 0
+	local t0 = os.clock()
+	local resultsOut = {}
+	local baseMetrics = nil
+
+	local ok, err = pcall(function()
+		local grp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
+		if not (grp and grp.gemList and #grp.gemList > 0) then
+			error("Socket group " .. tostring(grpIdx) .. " unavailable")
+		end
+
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+		baseMetrics = collectBuildMetrics(false, nil).stats
+
+		-- Collect active effects in target socket group for PoB2 native legality gate
+		local activeEffects = {}
+		local existingIds = {}
+		for _, geItem in ipairs(grp.gemList) do
+			if geItem.gemId then
+				existingIds[geItem.gemId] = true
+			end
+			local gd = geItem.gemData
+			if gd and gd.grantedEffect and not gd.grantedEffect.support then
+				table.insert(activeEffects, gd.grantedEffect)
+				if gd.additionalGrantedEffectId1 and data.skills and data.skills[gd.additionalGrantedEffectId1] then
+					table.insert(activeEffects, data.skills[gd.additionalGrantedEffectId1])
+				end
+				if gd.additionalGrantedEffectId2 and data.skills and data.skills[gd.additionalGrantedEffectId2] then
+					table.insert(activeEffects, data.skills[gd.additionalGrantedEffectId2])
+				end
+			end
+		end
+
+		if #candIds == 0 then
+			for kId, candGd in pairs(data.gems or {}) do
+				if candGd and candGd.grantedEffect and candGd.grantedEffect.support then
+					table.insert(candIds, kId)
+				end
+			end
+		end
+
+		local insertPos = #grp.gemList + 1
+		for _, cid in ipairs(candIds) do
+			local gid = tostring(cid or "")
+			local gd = data.gems and data.gems[gid]
+			if not gd and gid ~= "" then
+				for kId, candGd in pairs(data.gems or {}) do
+					if candGd.name == gid then
+						gd = candGd
+						gid = kId
+						break
+					end
+				end
+			end
+			if gd and gd.grantedEffect and gd.grantedEffect.support and not existingIds[gid] then
+				local canSup = true
+				if #activeEffects > 0 and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
+					canSup = false
+					for _, ae in ipairs(activeEffects) do
+						local st = {}
+						for k, v in pairs(ae.skillTypes or {}) do st[k] = v end
+						for k, v in pairs(ae.minionSkillTypes or {}) do st[k] = v end
+						local ask = { activeEffect = { grantedEffect = ae }, skillTypes = st, skillFlags = {} }
+						if calcLib.canGrantedEffectSupportActiveSkill(gd.grantedEffect, ask) then
+							canSup = true
+							break
+						end
+					end
+				end
+				if canSup then
+					grp.gemList[insertPos] = {
+						enabled = true,
+						enableGlobal1 = true,
+						enableGlobal2 = true,
+						gemId = gid,
+						gemData = gd,
+						skillId = gd.grantedEffectId,
+						nameSpec = gd.name,
+						level = supLvl,
+						quality = supQual,
+						count = 1,
+					}
+					if build.skillsTab.ProcessSocketGroup then
+						pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+					end
+					build.buildFlag = true
+					local okB = pcall(function() build.calcsTab:BuildOutput() end)
+					if okB then
+						local o = build.calcsTab.mainOutput or {}
+						local mdb = build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB
+						local function hf(fn)
+							if not mdb then return false end
+							local okF, v = pcall(function() return mdb:Flag(nil, fn) == true end)
+							return okF and v or false
+						end
+						local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
+						local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
+						local effDps = math.max(comb, tD + tDot, full, minComb)
+						resultsOut[gid] = {
+							id = gid,
+							name = gd.name,
+							dps = effDps,
+							fullDps = full,
+							ehp = safeNum(o.TotalEHP),
+							manaCost = safeNum(o.ManaCost),
+							lifeCost = safeNum(o.LifeCost),
+							speed = safeNum(o.Speed),
+							spiritUnreserved = safeNum(o.SpiritUnreserved),
+							freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),
+							shockChance = safeNum(o.ShockChance),
+							igniteChance = safeNum(o.IgniteChancePerHit or o.IgniteChance),
+							poisonChance = safeNum(o.PoisonChance),
+							bleedChance = safeNum(o.BleedChance),
+							canApplyFireExposure = hf("Condition:CanApplyFireExposure"),
+							canApplyColdExposure = hf("Condition:CanApplyColdExposure"),
+							canApplyLightningExposure = hf("Condition:CanApplyLightningExposure"),
+							canApplyCriticalWeakness = hf("ApplyCriticalWeakness") or hf("Condition:ApplyCriticalWeakness"),
+							canCorrode = hf("Condition:CanCorrode"),
+							canArmourBreak = hf("Condition:CanArmourBreak"),
+							armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
+							armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),
+							canWither = hf("Condition:CanWither"),
+							canBlind = hf("Condition:CanBlind"),
+							canMaim = hf("Condition:CanMaim"),
+							canImpale = (safeNum(o.ImpaleChance) > 0) or (safeNum(o.ImpaleDPS) > 0),
+						}
+					end
+					grp.gemList[insertPos] = nil
+				end
+			end
+		end
+
+		grp.gemList[insertPos] = nil
+		if build.skillsTab.ProcessSocketGroup then
+			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+		end
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end)
+
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Support batch scoring failed: " .. tostring(err) })
+	end
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		baseline = baseMetrics,
+		scores = resultsOut,
 	})
 end

@@ -680,7 +680,9 @@ def _synergy_keywords(
     offense_profile: str = "hit_crit",
     stat_axis: str = "",
 ) -> list[tuple[str, float]]:
-    tags = set(main_gem.tags)
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    tags = get_skill_profile(None, main_gem).effective_element_tags(main_gem)
     mlow = main_gem.name.lower()
     is_ci = defense_profile in ("ci_es", "ci_evasion_es")
     sa = _normalize_stat_axis(stat_axis)
@@ -834,7 +836,9 @@ def rank_candidate_uniques(
     sa = _normalize_stat_axis(stat_axis)
     max_single = min(remaining_divines, tier.max_unique_divines)
     kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile, stat_axis=sa)
-    tags = set(main_gem.tags)
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    tags = get_skill_profile(None, main_gem).effective_element_tags(main_gem)
     mlow = main_gem.name.lower()
     desc_low = (main_gem.description or "").lower()
     asc_low = ascendancy_name.strip().lower()
@@ -1038,10 +1042,10 @@ def rank_candidate_uniques(
             syn += 16.0  # Allies in Presence gain 15-25% Extra Chaos Damage (1.18x!)
         elif nlow == "atziri's rule" and is_spell and weapon_type == "Staff" and not is_ci:
             syn += 15.0 if asc_low == "blood mage" else 11.5
-        elif nlow == "heatshiver" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion and not is_ci:
-            syn += 15.0 if ("frostbolt" in mlow or "fragmentation rounds" in mlow) else 12.0
-        elif nlow == "the pandemonius" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion:
-            syn += 18.5 if "fragmentation rounds" in mlow else 16.0  # 1.0: Inverts Frozen Enemy Ele Res + 75% Cold Pen!
+        elif nlow == "heatshiver" and "cold" in tags and not is_minion and not is_ci:
+            syn += 14.0
+        elif nlow == "the pandemonius" and "cold" in tags and not is_minion:
+            syn += 17.5  # 1.0: Inverts Frozen Enemy Ele Res + 75% Cold Pen!
         elif nlow == "snakepit" and is_spell and "projectile" in tags:
             syn += 12.5
         elif nlow == "seed of cataclysm" and is_spell and offense_profile == "hit_crit":
@@ -1473,7 +1477,7 @@ def optimize_unique_synergies(
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
     eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
-    candidates = rank_candidate_uniques(
+    heur_candidates = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
         main_gem=main_gem,
@@ -1481,13 +1485,152 @@ def optimize_unique_synergies(
         defense_profile=gear_plan.defense_profile,
         tier=tier,
         remaining_divines=effective_rem,
-        limit=candidate_limit,
+        limit=max(4, candidate_limit // 2),
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=asc.name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
         stat_axis=eff_stat_axis,
     )
+
+    # Engine v2 Exhaustive PoB2 Batch Unique Screening (`ENGINE_SCORE_ITEMS`):
+    # Screen ALL budget-legal, slot-compatible equipment uniques in a single Lua batch call (~250ms)
+    # so zero uniques are ever dropped by missing handwritten `elif` synergy rules!
+    pob_batch_winners: list[UniqueCandidate] = []
+    if hasattr(worker, "score_items") and baseline_eval.ok:
+        max_single = min(effective_rem, tier.max_unique_divines)
+        two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
+        one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
+        valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
+        is_ci_prof = gear_plan.defense_profile in ("ci_es", "ci_evasion_es")
+        main_elem_probe = _element_for_skill(main_gem)
+        slot_raw_lookup = {str(it.get("slot", "")): str(it.get("raw", "")) for it in gear_plan.items}
+
+        batch_payload: list[dict[str, Any]] = []
+        cand_by_id: dict[str, UniqueCandidate] = {}
+        for u in game_data.uniques:
+            cat = str(u.get("category", "")).lower()
+            name = str(u.get("name", ""))
+            base = str(u.get("base", ""))
+            raw = str(u.get("raw", ""))
+            if not name or not raw:
+                continue
+            if base and valid_base_names and base.strip().lower() not in valid_base_names:
+                continue
+            slot = _slot_compatible(
+                cat,
+                gear_plan.weapon_type,
+                base=base,
+                raw=raw,
+                ascendancy_name=asc.name,
+                two_hand_mace_bases=two_hand_mace_bases,
+                one_hand_mace_bases=one_hand_mace_bases,
+                empty_offhand=eff_empty_offhand,
+                giants_blood_shield=eff_gb_shield,
+            )
+            if not slot or slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2"):
+                continue
+            if cat == "staff":
+                is_qs_b = "quarterstaff" in base.lower() or "quarterstaff" in raw[:300].lower()
+                if (gear_plan.weapon_type == "Quarterstaff") != is_qs_b:
+                    continue
+            price = economy.price_of_unique(name, default_divines=3.0)
+            if price > max_single:
+                continue
+            low_u = _active_unique_text(raw)
+            if "cannot deal" in low_u or "deal no damage" in low_u or "maximum life becomes 1" in low_u:
+                continue
+            if is_ci_prof and ("sacrifice" in low_u and "life" in low_u and "energy shield" not in low_u):
+                continue
+            probe_slot = "Ring 1" if slot == "Ring 1" else slot
+            pob_raw = format_unique_for_pob(
+                raw,
+                replaced_rare_raw=slot_raw_lookup.get(probe_slot, ""),
+                main_gem_name=main_gem.name,
+                slot=probe_slot,
+                tier_name=tier.name,
+                offense_profile=gear_plan.offense_profile,
+                defense_profile=gear_plan.defense_profile,
+                element=main_elem_probe,
+                stat_axis=eff_stat_axis,
+            )
+            if not pob_raw:
+                continue
+            batch_payload.append({"id": name, "slot": probe_slot, "raw": pob_raw})
+            cand_by_id[name] = UniqueCandidate(
+                name=name,
+                base=base,
+                category=cat,
+                slot=slot,
+                divine_price=round(price, 3),
+                synergy_score=10.0,
+                pob_raw=pob_raw,
+            )
+
+        if batch_payload:
+            # Ensure worker currently holds baseline build before batch-scoring items
+            base_probe_spec = build_spec_fn(
+                cls, asc, tier.character_level, main_gem, supports, spirit_gems, gear_plan,
+                nodes, attribute_choices, tier.gem_level, tier.gem_quality, config or HONEST_BOSS_CONFIG,
+                utility_groups=utility_groups,
+            )
+            ev_warm = worker.evaluate_spec(base_probe_spec)
+            if ev_warm.ok:
+                batch_res = worker.score_items(batch_payload)
+                if batch_res.get("ok") and batch_res.get("baseline"):
+                    b_sum = batch_res["baseline"]
+                    b_dps = max(1.0, float(b_sum.get("dps", 1.0) or 1.0))
+                    b_ehp = max(1.0, float(b_sum.get("ehp", 1.0) or 1.0))
+                    b_sp = float(b_sum.get("spiritUnreserved", 0.0) or 0.0)
+                    import math
+
+                    ranked_batch: list[tuple[float, UniqueCandidate]] = []
+                    for uname, sc_dict in (batch_res.get("scores") or {}).items():
+                        uc = cand_by_id.get(uname)
+                        if uc is None or not isinstance(sc_dict, dict):
+                            continue
+                        c_dps = max(1.0, float(sc_dict.get("dps", 0.0) or 0.0))
+                        c_ehp = max(1.0, float(sc_dict.get("ehp", 0.0) or 0.0))
+                        c_sp_unres = float(sc_dict.get("spiritUnreserved", 0.0) or 0.0)
+                        if c_sp_unres < -1.0 and b_sp >= 0.0:
+                            continue
+                        # Credit both DPS lift and EHP lift (plus Spirit gain for persistent minion builds)
+                        dps_log = math.log(c_dps / b_dps)
+                        ehp_log = math.log(c_ehp / b_ehp)
+                        sp_gain = max(0.0, c_sp_unres - b_sp)
+                        sp_bonus = (0.012 * sp_gain) if ("minion" in set(main_gem.tags)) else 0.0
+                        # Softly discount un-rebalanced >45% elemental resistance drops (rebalance_rare_suffixes recovers ~30-45%)
+                        res_drop = max(
+                            0.0,
+                            (
+                                max(0.0, tier.target_min_ele_res - float(sc_dict.get("fireRes", 75.0)))
+                                + max(0.0, tier.target_min_ele_res - float(sc_dict.get("coldRes", 75.0)))
+                                + max(0.0, tier.target_min_ele_res - float(sc_dict.get("lightningRes", 75.0)))
+                            ) - 42.0,
+                        )
+                        pob_val = 1.45 * dps_log + 0.55 * max(-0.35, ehp_log) + sp_bonus - 0.004 * res_drop
+                        if pob_val > 0.015 or dps_log > 0.04 or ehp_log > 0.10:
+                            import dataclasses as _dc
+
+                            ranked_batch.append((pob_val, _dc.replace(uc, synergy_score=round(10.0 + 25.0 * pob_val, 2))))
+                    ranked_batch.sort(key=lambda x: x[0], reverse=True)
+                    per_slot_b: dict[str, int] = {}
+                    for _val, uc in ranked_batch:
+                        if len(pob_batch_winners) >= candidate_limit:
+                            break
+                        if per_slot_b.get(uc.slot, 0) >= 2:
+                            continue
+                        pob_batch_winners.append(uc)
+                        per_slot_b[uc.slot] = per_slot_b.get(uc.slot, 0) + 1
+
+    seen_u_names: set[str] = set()
+    candidates: list[UniqueCandidate] = []
+    for uc in [*pob_batch_winners, *heur_candidates]:
+        if uc.name.lower() not in seen_u_names:
+            candidates.append(uc)
+            seen_u_names.add(uc.name.lower())
+        if len(candidates) >= max(candidate_limit, 10):
+            break
     if not candidates:
         return gear_plan, baseline_eval, baseline_score
 

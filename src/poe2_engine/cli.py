@@ -545,7 +545,12 @@ def train(
     use_combos: bool = typer.Option(
         True,
         "--use-combos/--no-use-combos",
-        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+        help="Automatically inject budget-legal Composable Mechanism & Legal-Exploit packages into the MAP-Elites queue.",
+    ),
+    seed_ratio: float = typer.Option(
+        0.75,
+        "--seed-ratio",
+        help="Share of episodes seeded from Composable Mechanism/Exploit packages (default 0.75 = 75% mechanism packages + 25% pure breadth).",
     ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -594,6 +599,7 @@ def train(
                 playstyle=eff_playstyle,
                 char_level_override=level,
                 use_discovered_combos=use_combos,
+                mechanism_seed_ratio=seed_ratio,
                 progress_cb=_cb,
             )
 
@@ -1000,7 +1006,12 @@ def build(
     use_combos: bool = typer.Option(
         True,
         "--use-combos/--no-use-combos",
-        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+        help="Automatically inject budget-legal Composable Mechanism & Legal-Exploit packages into the MAP-Elites queue.",
+    ),
+    seed_ratio: float = typer.Option(
+        0.75,
+        "--seed-ratio",
+        help="Share of episodes seeded from Composable Mechanism/Exploit packages (default 0.75 = 75% mechanism packages + 25% pure breadth).",
     ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -1103,6 +1114,7 @@ def build(
                 playstyle=eff_playstyle,
                 char_level_override=level,
                 use_discovered_combos=use_combos,
+                mechanism_seed_ratio=seed_ratio,
                 progress_cb=_cb,
             )
 
@@ -1580,6 +1592,66 @@ def export_site(
         f"(new evals: {res['new_pob_evals']})\n"
         f"  Preview locally: [cyan]python -m http.server 8080 -d {out_dir}[/cyan]"
     )
+
+
+@app.command("discover-mechanisms")
+def discover_mechanisms(
+    max_seeds: int = typer.Option(96, "--max-seeds", help="Maximum composed `(Offense + Utility + Defense)` build seeds to emit."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+    promote_budget: Optional[str] = typer.Option(None, "--promote-budget", help="Optionally run immediate MAP-Elites promotion for this budget tier."),
+    workers: int = typer.Option(8, "--workers", help="Parallel Headless PoB2 workers if promoting."),
+) -> None:
+    """Mine PoB2-verified Offense, Defense & Utility mechanism bricks and compose cross-ascendancy build seeds."""
+    from poe2_engine.mechanism_engine import MECHANISMS_V2_FILENAME, discover_and_cache_mechanisms, load_or_discover_mechanism_seeds
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    with console.status("Mining PoB2-verified Offensive, Defensive & Utility Mechanism Bricks..."):
+        res = discover_and_cache_mechanisms(gd, econ, cache_dir=CACHE_DIR, max_seeds=max_seeds)
+
+    counts = res.get("counts", {})
+    console.print(
+        f"[bold green]Mechanism Discovery v2 complete in {res['elapsed_seconds']}s![/bold green] "
+        f"([cyan]{CACHE_DIR / MECHANISMS_V2_FILENAME}[/cyan])\n"
+        f"  Bricks: [bold]{counts.get('total_bricks')}[/bold] "
+        f"(Offense: {counts.get('offense_bricks')} | Utility: {counts.get('utility_bricks')} | Defense: {counts.get('defense_bricks')})\n"
+        f"  Composed Cross-Ascendancy Seeds: [bold]{counts.get('composed_seeds')}[/bold] "
+        f"(SSF-Legal: {counts.get('ssf_legal_seeds')})"
+    )
+
+    b_table = Table(title="Top Discovered Mechanism & Legal-Exploit Bricks")
+    b_table.add_column("Cat", style="magenta")
+    b_table.add_column("Kind", style="dim")
+    b_table.add_column("Mechanism Brick", style="bold cyan")
+    b_table.add_column("DPS x", justify="right", style="green")
+    b_table.add_column("EHP x", justify="right")
+    b_table.add_column("Synergy", justify="right", style="yellow")
+    b_table.add_column("Host", style="dim")
+    for b in (res.get("bricks") or [])[:18]:
+        b_table.add_row(
+            str(b.get("category")),
+            str(b.get("kind")),
+            str(b.get("name")),
+            f"{float(b.get('dps_mult', 1.0)):.2f}x",
+            f"{float(b.get('ehp_mult', 1.0)):.2f}x",
+            f"{float(b.get('synergy_ratio', 1.0)):.2f}x",
+            str(b.get("verified_host")),
+        )
+    console.print(b_table)
+
+    if promote_budget:
+        seeds = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name=promote_budget, auto_discover=False)
+        promo = run_discovered_combo_promotion(
+            [s.to_blueprint_dict() for s in seeds],
+            game_data=gd,
+            economy=econ,
+            budget_name=promote_budget,
+            workers=workers,
+            cache_dir=CACHE_DIR,
+        )
+        console.print(
+            f"[bold green]Promoted {promo['promoted_count']}/{promo['tested_count']} composed seeds into '{promote_budget}' archive![/bold green]"
+        )
 
 
 if __name__ == "__main__":

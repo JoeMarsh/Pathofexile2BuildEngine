@@ -16,6 +16,7 @@ from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier
 from poe2_engine.gear import (
     GearPlan,
     eligible_offense_profiles,
+    optimize_weapon_base_pob,
     reselect_amulet_anoint,
     synthesize_gear_plan,
 )
@@ -1082,6 +1083,17 @@ def _execute_episode_core(
         if blueprint
         else []
     )
+    bp_locked_spirit_gems: list[str] = (
+        [str(s).strip() for s in (blueprint.get("locked_spirit_gems") or ()) if str(s).strip()]
+        if blueprint
+        else []
+    )
+    bp_locked_partner_supports: list[str] = (
+        [str(s).strip() for s in (blueprint.get("locked_partner_supports") or ()) if str(s).strip()]
+        if blueprint
+        else []
+    )
+    bp_req_asc_notable = str(blueprint.get("required_ascendancy_notable") or "").strip() if blueprint else ""
     bp_stat_axis = str(blueprint.get("stat_axis") or "").strip().lower() if blueprint else ""
     bp_offense = str(blueprint.get("offense_profile") or "").strip() if blueprint else ""
     bp_defense = str(blueprint.get("defense_profile") or "").strip() if blueprint else ""
@@ -1525,10 +1537,26 @@ def _execute_episode_core(
         playstyle=playstyle, weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile, gear=gear, one_button=one_button,
     )
+    if bp_locked_spirit_gems and not ("minion" in gem_tags_set and gem.spirit_cost > 0):
+        seeded_sp: list[GemInfo] = []
+        used_sp_cost = 0
+        for sp_nm in bp_locked_spirit_gems:
+            sg_obj = game_data.gems_by_name.get(sp_nm)
+            if sg_obj is None or sg_obj.spirit_cost <= 0 or sg_obj.unlock_level > tier.character_level:
+                continue
+            if used_sp_cost + sg_obj.spirit_cost <= spirit_cap and sg_obj not in seeded_sp:
+                seeded_sp.append(sg_obj)
+                used_sp_cost += sg_obj.spirit_cost
+        for sg_auto in spirit_gems:
+            if sg_auto not in seeded_sp and used_sp_cost + sg_auto.spirit_cost <= spirit_cap and len(seeded_sp) < 5:
+                seeded_sp.append(sg_auto)
+                used_sp_cost += sg_auto.spirit_cost
+        if seeded_sp:
+            spirit_gems = seeded_sp
     parent_p_sups = (
         list(parent_dict.get("partner_supports") or [])
         if (parent_dict and parent_dict.get("budget_tier") == budget_name)
-        else []
+        else list(bp_locked_partner_supports)
     )
     if combo_pair and combo_pair.partner_skill.lower() == "permafrost bolts" and "Projectile Acceleration III" in parent_p_sups:
         parent_p_sups = []
@@ -1618,6 +1646,16 @@ def _execute_episode_core(
                 and str(nd.get("ascendancyName", "")).strip().lower() == "blood mage"
             ),
             26282,
+        )
+    if req_asc_nid is None and bp_req_asc_notable:
+        req_asc_nid = next(
+            (
+                int(nid)
+                for nid, nd in game_data.nodes.items()
+                if str(nd.get("name", "")).strip().lower() == bp_req_asc_notable.lower()
+                and str(nd.get("ascendancyName", "")).strip().lower() == asc_low
+            ),
+            None,
         )
     if req_asc_nid is not None and tier.ascendancy_points > 0:
         asc_seed_kws = _keywords_for_skill(
@@ -2027,7 +2065,72 @@ def _execute_episode_core(
                 rep_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
 
-    # 3c. Live PoB2 Support Optimization for Co-DPS Combo Partners & Permafrost Bolts Breachlord's Rift (skipped during Stage-1 broad screen!)
+    # 3b-ii. Live PoB2 Weapon Base Tournament (~25ms via ENGINE_SCORE_ITEMS)
+    if not is_stage1_screen and tree_sol.evaluation.ok:
+        opt_gear_wb, wb_changed = optimize_weapon_base_pob(
+            worker, game_data, gear, char_level=tier.character_level
+        )
+        if wb_changed:
+            wb_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, opt_gear_wb,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            ev_wb = worker.evaluate_spec(wb_spec)
+            if ev_wb.ok:
+                sc_wb = score_evaluation(
+                    ev_wb, tier, gem, opt_gear_wb.estimated_divines,
+                    combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                )
+                if sc_wb.overall >= tree_sol.score.overall:
+                    gear = opt_gear_wb
+                    tree_sol.evaluation = ev_wb
+                    tree_sol.score = sc_wb
+
+    # 3b-iii. Coupled Eternal Rage -> Rageforged II upgrade if Spirit Optimizer enabled Rage
+    if (
+        not is_stage1_screen
+        and tree_sol.evaluation.ok
+        and "attack" in set(gem.tags)
+        and bool(earned_cfg.get("multiplierRage"))
+        and not any(s.name.lower().startswith("rageforged") for s in supports)
+    ):
+        rf2_gem = game_data.support_gems_by_name.get("Rageforged II") or game_data.gems_by_name.get("Rageforged II")
+        if rf2_gem is not None and rf2_gem.unlock_level <= tier.character_level:
+            best_rf_sups = supports
+            best_rf_ev = tree_sol.evaluation
+            best_rf_sc = tree_sol.score
+            cand_rf_lists = []
+            if len(supports) < tier.support_slots:
+                cand_rf_lists.append([*supports, rf2_gem])
+            else:
+                for idx_s in range(len(supports) - 1, -1, -1):
+                    if not supports[idx_s].is_lineage:
+                        cand_rf_lists.append(supports[:idx_s] + [rf2_gem] + supports[idx_s + 1 :])
+            for tr_sups in cand_rf_lists:
+                rf_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, tr_sups, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices,
+                    tier.gem_level, tier.gem_quality, earned_cfg,
+                    utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                    one_button=one_button,
+                )
+                ev_rf = worker.evaluate_skills_fast(rf_spec["skills"], rf_spec["mainSocketGroup"], rf_spec["config"])
+                if ev_rf.ok:
+                    sc_rf = score_evaluation(
+                        ev_rf, tier, gem, gear.estimated_divines,
+                        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                    )
+                    if sc_rf.overall > best_rf_sc.overall + 0.15:
+                        best_rf_sups, best_rf_ev, best_rf_sc = tr_sups, ev_rf, sc_rf
+            if best_rf_sups is not supports:
+                supports = best_rf_sups
+                tree_sol.evaluation = best_rf_ev
+                tree_sol.score = best_rf_sc
+
+    # 3c. Universal PoB2 Support Optimization for ALL 2-Skill Combo Partners (Co-DPS & Setup/Enabler Partners!)
     partner_supports_opt: list[str] = list(parent_p_sups)
     main_has_lin = any(s.is_lineage for s in supports)
     if main_has_lin and partner_supports_opt:
@@ -2039,8 +2142,7 @@ def _execute_episode_core(
         not is_stage1_screen
         and not one_button
         and combo_pair is not None
-        and combo_pair.include_partner_in_full_dps
-        and (not partner_supports_opt or rng.random() < 0.35)
+        and (not partner_supports_opt or rng.random() < 0.45)
     ):
         partner_supports_opt, utility_groups, ev_p = optimize_partner_supports(
             worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
@@ -2048,69 +2150,24 @@ def _execute_episode_core(
             earned_cfg, utility_groups, main_count=main_count,
         )
         if ev_p.ok:
-            tree_sol.evaluation = ev_p
-            tree_sol.score = score_evaluation(
-                ev_p, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+                eval_stats=ev_p.stats, main_count=main_count, one_button=one_button,
+                combo_pair=combo_pair, supports=supports, gear=gear,
             )
-    elif (
-        not is_stage1_screen
-        and not one_button
-        and combo_pair is not None
-        and not combo_pair.include_partner_in_full_dps
-        and combo_pair.partner_skill.lower() == "permafrost bolts"
-        and allow_lin
-        and not main_has_lin
-        and tier.support_slots >= 4
-        and "Breachlord's Rift" in game_data.support_gems_by_name
-    ):
-        pb_idx = next(
-            (
-                i
-                for i, grp in enumerate(utility_groups)
-                if grp.get("gems") and str(grp["gems"][0].get("name", "")).lower() == "permafrost bolts"
-            ),
-            None,
-        )
-        pb_gem_obj = game_data.active_gems_by_name.get("Permafrost Bolts") or game_data.gems_by_name.get("Permafrost Bolts")
-        if pb_idx is not None and pb_gem_obj is not None:
-            cand_pb_sups = ["Freeze", "Ice Bite II", "Cold Exposure", "Breachlord's Rift"][: tier.support_slots]
-            trial_ug = [dict(g) for g in utility_groups]
-            trial_ug[pb_idx] = dict(trial_ug[pb_idx])
-            trial_ug[pb_idx]["gems"] = [
-                {"id": pb_gem_obj.id, "name": pb_gem_obj.name, "level": tier.gem_level, "quality": tier.gem_quality}
-            ] + [
-                {"id": game_data.support_gems_by_name[sn].id, "name": sn, "level": 1, "quality": 0}
-                for sn in cand_pb_sups
-                if sn in game_data.support_gems_by_name
-            ]
-            br_spec1 = _build_spec_dict(
+            p_final_spec = _build_spec_dict(
                 cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
-                tree_sol.all_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality, earned_cfg,
-                utility_groups=trial_ug, game_data=game_data, main_count=main_count, one_button=one_button,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
             )
-            ev_br1 = worker.evaluate_spec(br_spec1)
-            if ev_br1.ok:
-                cfg_br = infer_earned_config(
-                    HONEST_BOSS_CONFIG, gem, spirit_gems, trial_ug,
-                    eval_stats=ev_br1.stats, main_count=main_count, one_button=one_button,
-                    combo_pair=combo_pair, supports=supports, gear=gear,
+            ev_pf = worker.evaluate_skills_fast(p_final_spec["skills"], p_final_spec["mainSocketGroup"], p_final_spec["config"])
+            if ev_pf.ok:
+                tree_sol.evaluation = ev_pf
+                tree_sol.score = score_evaluation(
+                    ev_pf, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                 )
-                br_spec2 = _build_spec_dict(
-                    cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
-                    tree_sol.all_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality, cfg_br,
-                    utility_groups=trial_ug, game_data=game_data, main_count=main_count, one_button=one_button,
-                )
-                ev_br2 = worker.evaluate_spec(br_spec2)
-                if ev_br2.ok:
-                    sc_br2 = score_evaluation(
-                        ev_br2, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
-                    )
-                    if sc_br2.overall >= tree_sol.score.overall:
-                        partner_supports_opt = cand_pb_sups
-                        utility_groups = trial_ug
-                        earned_cfg = cfg_br
-                        tree_sol.evaluation = ev_br2
-                        tree_sol.score = sc_br2
 
     # 4. Budget-bounded Unique Item & 2-Unique Synergy Pair Search (skipped on SSF & Stage-1 broad screen!)
     if not is_stage1_screen and enable_uniques and tier.allow_uniques and not tier.is_ssf:
@@ -3061,6 +3118,7 @@ def train_on_simulator(
     cancel_event: Any = None,
     tournament: bool = True,
     use_discovered_combos: bool = True,
+    mechanism_seed_ratio: float = 0.75,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     t0 = time.perf_counter()
@@ -3149,28 +3207,47 @@ def train_on_simulator(
     eff_workers = max(1, min(int(workers), max(1, episodes)))
     completed = 0
 
-    # Auto-schedule budget-legal Engine-Discovered Combo blueprints alongside normal MAP-Elites exploration!
+    # Engine v2 Seed-First Queue (~75% Composable Mechanism & Legal-Exploit Package Seeds + ~25% Pure Breadth!)
     injected_blueprints: list[tuple[str, dict[str, Any]]] = []
-    if use_discovered_combos and enable_uniques and tier.allow_uniques and not tier.is_ssf:
+    if use_discovered_combos and mechanism_seed_ratio > 0.0:
+        combined_raw_bps: list[dict[str, Any]] = []
         try:
-            from poe2_engine.combo_discovery import ensure_discovered_combos
+            from poe2_engine.mechanism_engine import load_or_discover_mechanism_seeds
 
-            loaded_bps = ensure_discovered_combos(
+            v2_seeds = load_or_discover_mechanism_seeds(
                 game_data=game_data,
                 economy=economy,
                 cache_dir=cache_dir,
-                auto_refresh=bool(episodes >= 100 and not skill_filter and not ascendancy_filter),
-                workers=max(1, min(workers, 16)),
+                budget_name=budget_name,
+                max_divines_override=max_divines_override,
+                auto_discover=True,
             )
+            combined_raw_bps.extend(s.to_blueprint_dict() for s in v2_seeds)
         except Exception:
-            loaded_bps = []
-        if loaded_bps:
-            # Cap injected blueprint episodes cleanly so normal exploration keeps >=80% of the episode budget
-            max_bp_eps = max(1, min(len(loaded_bps), max(1, int(round(episodes * 0.20)))))
-            for bp in loaded_bps:
-                if len(injected_blueprints) >= max_bp_eps:
-                    break
-                bp_dict = bp.to_dict() if hasattr(bp, "to_dict") else dict(bp)
+            pass
+
+        if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+            try:
+                from poe2_engine.combo_discovery import ensure_discovered_combos
+
+                legacy_bps = ensure_discovered_combos(
+                    game_data=game_data,
+                    economy=economy,
+                    cache_dir=cache_dir,
+                    auto_refresh=False,
+                    workers=max(1, min(workers, 16)),
+                )
+                combined_raw_bps.extend(bp.to_dict() if hasattr(bp, "to_dict") else dict(bp) for bp in legacy_bps)
+            except Exception:
+                pass
+
+        if combined_raw_bps:
+            legal_seed_pool: list[tuple[str, dict[str, Any]]] = []
+            seen_bp_ids: set[str] = set()
+            for bp_dict in combined_raw_bps:
+                bp_id = str(bp_dict.get("id") or "")
+                if bp_id and bp_id in seen_bp_ids:
+                    continue
                 bp_asc = str(bp_dict.get("ascendancy_name") or "").strip()
                 bp_sk = str(bp_dict.get("main_skill") or "").strip()
                 bp_key = f"{bp_asc}::{bp_sk}"
@@ -3178,12 +3255,22 @@ def train_on_simulator(
                     continue
                 bp_uniques = [str(u).strip() for u in (bp_dict.get("locked_uniques") or ()) if str(u).strip()]
                 if bp_uniques:
+                    if not enable_uniques or not tier.allow_uniques or tier.is_ssf:
+                        continue
                     _res_u, bp_cost, _ = _resolve_blueprint_uniques(
                         game_data, economy, bp_uniques, empty_offhand=bool(bp_dict.get("empty_offhand", False))
                     )
                     if bp_cost > eff_max_div * 1.05:
                         continue
-                injected_blueprints.append((bp_key, bp_dict))
+                legal_seed_pool.append((bp_key, bp_dict))
+                if bp_id:
+                    seen_bp_ids.add(bp_id)
+
+            if legal_seed_pool:
+                target_seed_eps = max(0, min(episodes - max(1, episodes // 4), int(round(episodes * min(0.90, mechanism_seed_ratio)))))
+                # Cycle through diverse mechanism packages if target_seed_eps > len(legal_seed_pool) so multiple tree mutations refine top seeds
+                for idx_sd in range(target_seed_eps):
+                    injected_blueprints.append(legal_seed_pool[idx_sd % len(legal_seed_pool)])
 
     # Engage Elastic 3-Stage Tournament for full/broad runs (>=40 arms and >=100 episodes)
     tourn: TournamentController | None = None
