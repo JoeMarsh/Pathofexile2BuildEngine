@@ -318,6 +318,7 @@ class CapturedMinionInfo:
     companion_reservation: float = 0.0  # % of Max Spirit
     spectre_reservation: float = 50.0   # flat Spirit
     skill_count: int = 1
+    recommended: bool = False
 
 
 @dataclass(frozen=True)
@@ -1345,7 +1346,8 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     bs_path = cache_dir / "beasts_spectres.json"
     if auto_extract and bs_path.exists():
         try:
-            if "spectreOverrides" not in json.loads(bs_path.read_text(encoding="utf-8")):
+            bs_probe = json.loads(bs_path.read_text(encoding="utf-8"))
+            if "spectreOverrides" not in bs_probe or len(bs_probe.get("spectres") or ()) < 200:
                 extract_all_data(cache_dir)
         except Exception:
             pass
@@ -1363,6 +1365,9 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                     mid = str(row.get("id") or "")
                     if not mid:
                         continue
+                    raw_atk = float(row.get("attackTime", 0.0) or 0.0)
+                    if raw_atk <= 0.05:
+                        continue
                     info = CapturedMinionInfo(
                         id=mid,
                         name=str(row.get("name") or mid),
@@ -1371,11 +1376,12 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                         is_unique_boss=bool(row.get("isUniqueBoss", False)),
                         damage=float(row.get("damage", 1.0) or 1.0),
                         crit_chance=float(row.get("critChance", 5.0) or 5.0),
-                        attack_time=float(row.get("attackTime", 1.5) or 1.5),
+                        attack_time=raw_atk,
                         life=float(row.get("life", 1.0) or 1.0),
                         companion_reservation=float(row.get("companionReservation", 0.0) or 0.0),
                         spectre_reservation=float(row.get("spectreReservation", 50.0) or 50.0),
                         skill_count=int(row.get("skillCount", 1) or 1),
+                        recommended=bool(row.get("recommended", False)),
                     )
                     target_list.append(info)
                     captured_by_id.setdefault(mid, info)

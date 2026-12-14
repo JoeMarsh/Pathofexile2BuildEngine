@@ -151,6 +151,25 @@ class BuildStats:
     cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
     skill_trigger_rate: float = 0.0
+    allocated_keystones: list[str] = field(default_factory=list)
+    disabled_item_slots: list[str] = field(default_factory=list)
+    has_equipped_weapon: bool = True
+    equipped_weapon1_type: str = ""
+    equipped_weapon2_type: str = ""
+    hollow_palm_active: bool = False
+    cold_cannot_freeze: bool = False
+    lightning_can_freeze: bool = False
+    fire_can_shock: bool = False
+    cold_can_ignite: bool = False
+    cannot_freeze: bool = False
+    cannot_shock: bool = False
+    cannot_ignite: bool = False
+    deal_no_physical: bool = False
+    deal_no_elemental: bool = False
+    deal_no_chaos: bool = False
+    deal_no_fire: bool = False
+    deal_no_cold: bool = False
+    deal_no_lightning: bool = False
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -297,6 +316,98 @@ class BuildStats:
             cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
+            allocated_keystones=[str(x) for x in (d.get("allocatedKeystones") or [])],
+            disabled_item_slots=[str(x) for x in (d.get("disabledItemSlots") or [])],
+            has_equipped_weapon=bool(d.get("hasEquippedWeapon", True)),
+            equipped_weapon1_type=str(d.get("equippedWeapon1Type", "") or ""),
+            equipped_weapon2_type=str(d.get("equippedWeapon2Type", "") or ""),
+            hollow_palm_active=bool(d.get("hollowPalmActive", False)),
+            cold_cannot_freeze=bool(d.get("coldCannotFreeze", False)),
+            lightning_can_freeze=bool(d.get("lightningCanFreeze", False)),
+            fire_can_shock=bool(d.get("fireCanShock", False)),
+            cold_can_ignite=bool(d.get("coldCanIgnite", False)),
+            cannot_freeze=bool(d.get("cannotFreeze", False)),
+            cannot_shock=bool(d.get("cannotShock", False)),
+            cannot_ignite=bool(d.get("cannotIgnite", False)),
+            deal_no_physical=bool(d.get("dealNoPhysical", False)),
+            deal_no_elemental=bool(d.get("dealNoElemental", False)),
+            deal_no_chaos=bool(d.get("dealNoChaos", False)),
+            deal_no_fire=bool(d.get("dealNoFire", False)),
+            deal_no_cold=bool(d.get("dealNoCold", False)),
+            deal_no_lightning=bool(d.get("dealNoLightning", False)),
+        )
+
+
+@dataclass
+class GroupWitness:
+    """PoB2-witnessed output of an individual active/primer/utility socket group."""
+
+    index: int
+    label: str
+    gem_name: str
+    gem_id: str = ""
+    gems: list[str] = field(default_factory=list)
+    own_dps: float = 0.0
+    freeze_buildup_avg: float = 0.0
+    freeze_buildup_per_use: float = 0.0
+    electrocute_buildup_avg: float = 0.0
+    electrocute_buildup_per_use: float = 0.0
+    pin_buildup_avg: float = 0.0
+    pin_buildup_per_use: float = 0.0
+    shock_chance: float = 0.0
+    ignite_chance: float = 0.0
+    bleed_chance: float = 0.0
+    poison_chance: float = 0.0
+    crit_chance: float = 0.0
+    speed: float = 0.0
+    firing_rate: float = 0.0
+    reload_time: float = 0.0
+    bolt_count: float = 0.0
+    mana_cost: float = 0.0
+    life_cost: float = 0.0
+    projectile_count: float = 1.0
+    merging: bool = False
+    is_reservation: bool = False
+    is_herald: bool = False
+    is_minion: bool = False
+    is_curse: bool = False
+    is_mark: bool = False
+    is_meta: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
+        return cls(
+            index=int(d.get("index", 1) or 1),
+            label=str(d.get("label", "") or ""),
+            gem_name=str(d.get("gemName", "") or ""),
+            gem_id=str(d.get("gemId", "") or ""),
+            gems=[str(x) for x in (d.get("gems") or [])],
+            own_dps=max(0.0, float(d.get("ownDPS", 0.0) or 0.0)),
+            freeze_buildup_avg=max(0.0, float(d.get("freezeBuildupAvg", 0.0) or 0.0)),
+            freeze_buildup_per_use=max(0.0, float(d.get("freezeBuildupPerUse", 0.0) or 0.0)),
+            electrocute_buildup_avg=max(0.0, float(d.get("electrocuteBuildupAvg", 0.0) or 0.0)),
+            electrocute_buildup_per_use=max(0.0, float(d.get("electrocuteBuildupPerUse", 0.0) or 0.0)),
+            pin_buildup_avg=max(0.0, float(d.get("pinBuildupAvg", 0.0) or 0.0)),
+            pin_buildup_per_use=max(0.0, float(d.get("pinBuildupPerUse", 0.0) or 0.0)),
+            shock_chance=max(0.0, float(d.get("shockChance", 0.0) or 0.0)),
+            ignite_chance=max(0.0, float(d.get("igniteChance", 0.0) or 0.0)),
+            bleed_chance=max(0.0, float(d.get("bleedChance", 0.0) or 0.0)),
+            poison_chance=max(0.0, float(d.get("poisonChance", 0.0) or 0.0)),
+            crit_chance=max(0.0, float(d.get("critChance", 0.0) or 0.0)),
+            speed=max(0.0, float(d.get("speed", 0.0) or 0.0)),
+            firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
+            reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
+            bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            mana_cost=max(0.0, float(d.get("manaCost", 0.0) or 0.0)),
+            life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
+            projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
+            merging=bool(d.get("merging", False)),
+            is_reservation=bool(d.get("isReservation", False)),
+            is_herald=bool(d.get("isHerald", False)),
+            is_minion=bool(d.get("isMinion", False)),
+            is_curse=bool(d.get("isCurse", False)),
+            is_mark=bool(d.get("isMark", False)),
+            is_meta=bool(d.get("isMeta", False)),
         )
 
 
@@ -315,6 +426,7 @@ class EvaluationResult:
     active_weapon_set: int = 1
     pob_xml: str | None = None
     poe2_build_json: str | None = None
+    group_witnesses: list[GroupWitness] = field(default_factory=list)
     error: str | None = None
 
     @classmethod
@@ -345,6 +457,7 @@ class EvaluationResult:
             active_weapon_set=int(raw.get("activeWeaponSet", 1)),
             pob_xml=raw.get("pobXml"),
             poe2_build_json=raw.get("poe2BuildJson"),
+            group_witnesses=[GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)],
         )
 
 
@@ -531,6 +644,7 @@ class PoBWorker:
         skills: list[dict[str, Any]],
         main_socket_group: int = 1,
         config: dict[str, Any] | None = None,
+        include_group_witness: bool = False,
     ) -> EvaluationResult:
         """Fast skill/support/spirit swap on the already-loaded PoB2 build (skips item & tree re-parsing!)."""
         payload: dict[str, Any] = {
@@ -539,8 +653,17 @@ class PoBWorker:
         }
         if config is not None:
             payload["config"] = config
+        if include_group_witness:
+            payload["includeGroupWitness"] = True
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
+
+    def witness_groups(self) -> list[GroupWitness]:
+        """Witness per-group PoB2 outputs (ownDPS, freeze/electrocute/pin buildup, shock/ignite/poison/bleed) on the loaded build."""
+        raw = self._call_json("ENGINE_WITNESS_GROUPS")
+        if not raw.get("ok"):
+            return []
+        return [GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)]
 
     def score_passive_nodes(
         self,
@@ -631,6 +754,25 @@ class PoBWorker:
             "supportQuality": int(support_quality),
         }
         return self._call_json("ENGINE_SCORE_SUPPORTS", json.dumps(payload))
+
+    def rank_captured_minions(
+        self,
+        candidate_ids: list[str],
+        *,
+        is_beast: bool = False,
+        socket_group_index: int = 1,
+        max_count_cap: int = 16,
+        strip_supports: bool = True,
+    ) -> dict[str, Any]:
+        """Batch-evaluate bindable Spectres or Beasts in LuaJIT at exact Spirit-legal counts."""
+        payload: dict[str, Any] = {
+            "socketGroupIndex": int(socket_group_index),
+            "candidateIds": [str(c) for c in candidate_ids if str(c).strip()],
+            "isBeast": bool(is_beast),
+            "maxCountCap": int(max_count_cap),
+            "stripSupports": bool(strip_supports),
+        }
+        return self._call_json("ENGINE_RANK_CAPTURED_MINIONS", json.dumps(payload))
 
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)

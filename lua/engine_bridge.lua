@@ -778,23 +778,29 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			companionReservation = safeNum(mObj.companionReservation),
 			spectreReservation = safeNum(mObj.spectreReservation),
 			skillCount = #(mObj.skillList or {}),
+			recommended = false,
 		}
 	end
 
 	local beastsOut = {}
+	local seenBeastIds = {}
 	local spectresOut = {}
 	local seenSpectreIds = {}
 	local spectreOverridesOut = {}
 	for id in pairs(data.spectres or {}) do
 		local m = data.minions and data.minions[id]
-		if m then
+		if m and #(m.skillList or {}) > 0 then
 			local ef = m.extraFlags or {}
 			local isRecBeast = ef.recommendedBeast == true
 			local isRecSpec = ef.recommendedSpectre == true
-			if isRecBeast then
-				table.insert(beastsOut, buildMinionEntry(id, m))
+			local mCatLow = string.lower(tostring(m.monsterCategory or ""))
+			if safeNum(m.attackTime) > 0.05 and (isRecBeast or (mCatLow == "beast" and safeNum(m.companionReservation) > 0)) and not seenBeastIds[id] then
+				seenBeastIds[id] = true
+				local bEntry = buildMinionEntry(id, m)
+				bEntry.recommended = isRecBeast
+				table.insert(beastsOut, bEntry)
 			end
-			if isRecSpec then
+			if isRecSpec or safeNum(m.spectreReservation) > 0 then
 				local specId = id
 				local specMinion = m
 				if hasSpectreListFile and not validSpectreIds[id] then
@@ -818,15 +824,25 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 						specMinion = nil
 					end
 				end
-				if specId and specMinion and not seenSpectreIds[specId] then
-					seenSpectreIds[specId] = true
-					table.insert(spectresOut, buildMinionEntry(specId, specMinion))
+				if specId and specMinion and not seenSpectreIds[specId] and safeNum(specMinion.spectreReservation) > 0 and safeNum(specMinion.attackTime) > 0.05 then
+					local sEntry = buildMinionEntry(specId, specMinion)
+					sEntry.recommended = isRecSpec or ((specMinion.extraFlags and specMinion.extraFlags.recommendedSpectre) == true)
+					if sEntry.recommended or not sEntry.isUniqueBoss then
+						seenSpectreIds[specId] = true
+						table.insert(spectresOut, sEntry)
+					end
 				end
 			end
 		end
 	end
-	table.sort(beastsOut, function(a, b) return a.id < b.id end)
-	table.sort(spectresOut, function(a, b) return a.id < b.id end)
+	table.sort(beastsOut, function(a, b)
+		if a.recommended ~= b.recommended then return a.recommended end
+		return a.id < b.id
+	end)
+	table.sort(spectresOut, function(a, b)
+		if a.recommended ~= b.recommended then return a.recommended end
+		return a.id < b.id
+	end)
 	local ok6, err6 = writeJsonFile(cacheDir .. "/beasts_spectres.json", {
 		treeVersion = build.spec.treeVersion or "0_5",
 		beasts = beastsOut,
@@ -1073,9 +1089,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local canAggravateBleed = false
 	local resonanceKeystone = false
 	local allocatedAscNotables = {}
+	local allocatedKeystones = {}
 	if build.spec and build.spec.allocNodes then
 		for _, node in pairs(build.spec.allocNodes) do
 			if node then
+				if node.type == "Keystone" and node.dn then
+					table.insert(allocatedKeystones, tostring(node.dn))
+				end
 				if node.ascendancyName and (node.type == "Notable" or node.isMultipleChoiceOption) and node.dn then
 					table.insert(allocatedAscNotables, tostring(node.dn))
 				end
@@ -1126,6 +1146,64 @@ local function collectBuildMetrics(includeExports, exportMeta)
 				end
 			end
 		end
+	end
+
+	-- Witness PoB2-disabled item slots (e.g. The Bringer of Rain disabling Body Armour, illegal Weapon 2 offhand,
+	-- Ring 3 without AdditionalRingSlot, CanNotUseHelm, or duplicate Limited-to-1 tree jewels) + armed/HollowPalm state.
+	local disabledItemSlots = {}
+	local mainEnv = build.calcsTab and build.calcsTab.mainEnv
+	local activeItemList = (mainEnv and mainEnv.player and mainEnv.player.itemList) or {}
+	if build.itemsTab and build.itemsTab.slots then
+		local checkSlots = {
+			"Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Belt", "Ring 1", "Ring 2", "Ring 3",
+		}
+		if activeWs == 2 then
+			local w1s = build.itemsTab.slots["Weapon 1 Swap"]
+			if w1s and w1s.selItemId and w1s.selItemId > 0 and build.itemsTab.items[w1s.selItemId] and not activeItemList["Weapon 1"] then
+				table.insert(disabledItemSlots, "Weapon 1 Swap")
+			end
+			local w2s = build.itemsTab.slots["Weapon 2 Swap"]
+			if w2s and w2s.selItemId and w2s.selItemId > 0 and build.itemsTab.items[w2s.selItemId] and not activeItemList["Weapon 2"] then
+				table.insert(disabledItemSlots, "Weapon 2 Swap")
+			end
+		else
+			table.insert(checkSlots, 1, "Weapon 2")
+			table.insert(checkSlots, 1, "Weapon 1")
+		end
+		for _, sname in ipairs(checkSlots) do
+			local sock = build.itemsTab.slots[sname]
+			if sock and sock.selItemId and sock.selItemId > 0 and build.itemsTab.items[sock.selItemId] then
+				if not activeItemList[sname] then
+					table.insert(disabledItemSlots, sname)
+				end
+			end
+		end
+		if build.spec and build.spec.allocNodes then
+			for nodeId, sock in pairs(build.itemsTab.sockets or {}) do
+				if build.spec.allocNodes[nodeId] ~= nil and sock.selItemId and sock.selItemId > 0 then
+					local jit = build.itemsTab.items[sock.selItemId]
+					if jit and jit.jewelData and jit.jewelData.limitDisabled == true then
+						table.insert(disabledItemSlots, "Jewel " .. tostring(nodeId))
+					end
+				end
+			end
+		end
+	end
+	table.sort(disabledItemSlots)
+	local w1Item = activeItemList["Weapon 1"]
+	local w2Item = activeItemList["Weapon 2"]
+	local hasEquippedWeapon = (w1Item ~= nil) or (w2Item ~= nil and w2Item.base and w2Item.base.weapon ~= nil)
+	local equippedWeapon1Type = (w1Item and w1Item.base and (w1Item.base.type or w1Item.type)) or ""
+	local equippedWeapon2Type = (w2Item and w2Item.base and (w2Item.base.type or w2Item.type)) or ""
+	local hollowPalmActive = (mainEnv and mainEnv.player and mainEnv.player.modDB and mainEnv.player.modDB.conditions and mainEnv.player.modDB.conditions["HollowPalm"] == true) or false
+	local skModList = (mainSkill and mainSkill.skillModList) or modDB
+	local skCfg = mainSkill and mainSkill.skillCfg or nil
+	local function hasSkillOrGlobalFlag(fname)
+		if skModList then
+			local okS, vS = pcall(function() return skModList:Flag(skCfg, fname) == true end)
+			if okS and vS then return true end
+		end
+		return hasFlag(fname)
 	end
 
 	local res = {
@@ -1232,6 +1310,25 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			canAggravateBleed = canAggravateBleed,
 			resonanceKeystone = resonanceKeystone,
 			allocatedAscNotables = allocatedAscNotables,
+			allocatedKeystones = allocatedKeystones,
+			disabledItemSlots = disabledItemSlots,
+			hasEquippedWeapon = hasEquippedWeapon,
+			equippedWeapon1Type = tostring(equippedWeapon1Type or ""),
+			equippedWeapon2Type = tostring(equippedWeapon2Type or ""),
+			hollowPalmActive = hollowPalmActive,
+			coldCannotFreeze = hasFlag("ColdCannotFreeze"),
+			lightningCanFreeze = hasFlag("LightningCanFreeze"),
+			fireCanShock = hasFlag("FireCanShock"),
+			coldCanIgnite = hasFlag("ColdCanIgnite"),
+			cannotFreeze = hasFlag("CannotFreeze"),
+			cannotShock = hasFlag("CannotShock"),
+			cannotIgnite = hasFlag("CannotIgnite"),
+			dealNoPhysical = hasSkillOrGlobalFlag("DealNoPhysical"),
+			dealNoElemental = hasSkillOrGlobalFlag("DealNoElemental"),
+			dealNoChaos = hasSkillOrGlobalFlag("DealNoChaos"),
+			dealNoFire = hasSkillOrGlobalFlag("DealNoFire"),
+			dealNoCold = hasSkillOrGlobalFlag("DealNoCold"),
+			dealNoLightning = hasSkillOrGlobalFlag("DealNoLightning"),
 			activeTotemLimit = activeTotemLim,
 			bleedDPS = safeNum(out.BleedDPS),
 			igniteDPS = safeNum(out.IgniteDPS),
@@ -1294,6 +1391,141 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 
 	return res
+end
+
+local function collectGroupWitnesses()
+	local witnesses = {}
+	if not (build and build.skillsTab and build.skillsTab.socketGroupList) then
+		return witnesses
+	end
+	local savedMainGrp = tonumber(build.mainSocketGroup) or 1
+	local calcFunc = nil
+	local function ensureCalcFunc()
+		if not calcFunc then
+			if not build.calcsTab or not build.calcsTab.miscCalculator then
+				build.calcsTab:BuildOutput()
+			end
+			local okC, cf = pcall(function()
+				local fn = build.calcsTab:GetMiscCalculator()
+				return fn
+			end)
+			if okC and cf then
+				calcFunc = cf
+			end
+		end
+		return calcFunc
+	end
+
+	for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
+		if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] then
+			local g1 = grp.gemList[1]
+			local gd = g1.gemData
+			local ge = gd and gd.grantedEffect
+			local ge2 = gd and gd.additionalGrantedEffectId1 and data.skills and data.skills[gd.additionalGrantedEffectId1]
+			local st1 = (ge and ge.skillTypes) or {}
+			local st2 = (ge2 and ge2.skillTypes) or {}
+			local gtags = (gd and gd.tags) or {}
+			local isXbow = (SkillType and (st1[SkillType.CrossbowAmmoSkill] == true or st1[SkillType.CrossbowSkill] == true or st2[SkillType.CrossbowSkill] == true)) or (gtags.ammunition == true)
+			local isReservation = (not isXbow) and ((SkillType and st1[SkillType.HasReservation] == true) or (gtags.persistent == true and (tonumber(gd and gd.spiritCost) or 0) > 0))
+			local isHerald = (gtags.herald == true) or (string.find(string.lower(tostring((gd and gd.name) or g1.nameSpec or "")), "^herald of ") ~= nil)
+			local isMinion = (SkillType and (st1[SkillType.CreatesMinion] == true or st1[SkillType.Minion] == true)) or (gtags.minion == true)
+			local isCurse = (SkillType and st1[SkillType.AppliesCurse] == true) or (gtags.curse == true)
+			local isMark = (SkillType and st1[SkillType.Mark] == true) or (gtags.mark == true)
+			local isMerging = (SkillType and (st1[SkillType.Merging] == true or st2[SkillType.Merging] == true)) or (gtags.merging == true)
+			local isMeta = (SkillType and st1[SkillType.Meta] == true) or (gtags.meta == true)
+
+			local gOut = nil
+			if gIdx == savedMainGrp then
+				gOut = build.calcsTab and build.calcsTab.mainOutput
+			elseif (not isCurse) and (not isMark) and ((not isReservation) or isMinion or isMeta) then
+				local cf = ensureCalcFunc()
+				if cf then
+					local okG, oTry = pcall(function()
+						return cf({ mainSocketGroup = gIdx }, false, nil, true)
+					end)
+					if okG and oTry then
+						gOut = oTry
+					end
+				end
+			end
+
+			local ownDps, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0
+			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
+			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt = 0, 0, 0, 0, 0, 0, 1
+			if gOut then
+				local tD, tDot, comb, _ = resolveChannelAdjustedDps(gOut)
+				local minComb = (gOut.Minion and safeNum(gOut.Minion.CombinedDPS)) or 0
+				ownDps = math.max(comb, tD + tDot, minComb)
+				projCnt = math.max(1, safeNum(gOut.ProjectileCount))
+				local overlap = isMerging and projCnt or 1
+				fbAvg = safeNum(gOut.FreezeBuildupAvg)
+				fbUse = fbAvg * overlap
+				ebAvg = safeNum(gOut.ElectrocuteBuildupAvg)
+				ebUse = ebAvg * overlap
+				pbAvg = safeNum(gOut.PinBuildupAvg)
+				pbUse = pbAvg * overlap
+				shockCh = safeNum(gOut.ShockChance)
+				igniteCh = (gOut.IgniteChancePerHit ~= nil) and safeNum(gOut.IgniteChancePerHit) or safeNum(gOut.IgniteChance)
+				bleedCh = safeNum(gOut.BleedChance)
+				poisonCh = safeNum(gOut.PoisonChance)
+				critCh = safeNum(gOut.CritChance)
+				spd = safeNum(gOut.Speed)
+				fireRate = safeNum(gOut.FiringRate)
+				reloadT = safeNum(gOut.ReloadTime)
+				boltCnt = safeNum(gOut.BoltCount)
+				mCost = safeNum(gOut.ManaCost)
+				lCost = safeNum(gOut.LifeCost)
+			end
+
+			local gemNames = {}
+			for _, geEntry in ipairs(grp.gemList) do
+				if geEntry.enabled ~= false then
+					table.insert(gemNames, tostring(geEntry.nameSpec or (geEntry.gemData and geEntry.gemData.name) or ""))
+				end
+			end
+
+			table.insert(witnesses, {
+				index = gIdx,
+				label = tostring(grp.label or ""),
+				gemName = tostring((gd and gd.name) or g1.nameSpec or ""),
+				gemId = tostring(g1.gemId or (gd and gd.id) or ""),
+				gems = gemNames,
+				ownDPS = ownDps,
+				freezeBuildupAvg = fbAvg,
+				freezeBuildupPerUse = fbUse,
+				electrocuteBuildupAvg = ebAvg,
+				electrocuteBuildupPerUse = ebUse,
+				pinBuildupAvg = pbAvg,
+				pinBuildupPerUse = pbUse,
+				shockChance = shockCh,
+				igniteChance = igniteCh,
+				bleedChance = bleedCh,
+				poisonChance = poisonCh,
+				critChance = critCh,
+				speed = spd,
+				firingRate = fireRate,
+				reloadTime = reloadT,
+				boltCount = boltCnt,
+				manaCost = mCost,
+				lifeCost = lCost,
+				projectileCount = projCnt,
+				merging = isMerging,
+				isReservation = isReservation,
+				isHerald = isHerald,
+				isMinion = isMinion,
+				isCurse = isCurse,
+				isMark = isMark,
+				isMeta = isMeta,
+			})
+		end
+	end
+
+	if tonumber(build.mainSocketGroup) ~= savedMainGrp then
+		build.mainSocketGroup = savedMainGrp
+		build.buildFlag = true
+		pcall(function() build.calcsTab:BuildOutput() end)
+	end
+	return witnesses
 end
 
 local function syncAllocatedTreeJewels()
@@ -1561,7 +1793,7 @@ local function resolveAutoBestMinionSkill()
 	local curAscName = build.spec and build.spec.curAscendClassName
 	local ascGatedSkills = {}
 	local ascUnlockedSkills = {}
-	if curAscName and curAscName ~= "None" and build.spec and build.spec.tree and build.spec.tree.nodes then
+	if geId ~= "SummonSpectrePlayer" and geId ~= "SummonBeastPlayer" and curAscName and curAscName ~= "None" and build.spec and build.spec.tree and build.spec.tree.nodes then
 		for nid, nd in pairs(build.spec.tree.nodes) do
 			if nd.ascendancyName == curAscName and nd.sd then
 				local isAlloc = (build.spec.allocNodes and build.spec.allocNodes[nid] ~= nil)
@@ -2081,6 +2313,9 @@ function ENGINE_EVAL_SPEC(jsonSpec)
 		return dkjson.encode({ ok = false, error = "Spec eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(spec.includeExports == true, spec.exportMeta)
+	if spec.includeGroupWitness == true then
+		result.groupWitnesses = collectGroupWitnesses()
+	end
 	return dkjson.encode(result)
 end
 
@@ -2130,6 +2365,9 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(false, nil)
+	if patch.includeGroupWitness == true then
+		result.groupWitnesses = collectGroupWitnesses()
+	end
 	return dkjson.encode(result)
 end
 
@@ -2182,7 +2420,24 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 		return dkjson.encode({ ok = false, error = "Fast skills eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(false, nil)
+	if patch.includeGroupWitness == true then
+		result.groupWitnesses = collectGroupWitnesses()
+	end
 	return dkjson.encode(result)
+end
+
+function ENGINE_WITNESS_GROUPS()
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local witnesses = nil
+	local ok, err = pcall(function()
+		witnesses = collectGroupWitnesses()
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Group witness failed: " .. tostring(err) })
+	end
+	return dkjson.encode({ ok = true, groupWitnesses = witnesses or {} })
 end
 
 function ENGINE_EVAL_XML(xmlText)
@@ -2206,6 +2461,29 @@ function ENGINE_INSPECT_XML(xmlText)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	-- Pre-parse expected equipped slots and passive nodes from raw XML before import so dropped items/nodes are witnessed!
+	local expectedSlots = {}
+	local expectedNodes = {}
+	if type(xmlText) == "string" then
+		local itemSetBlock = string.match(xmlText, "<ItemSet[^>]->(.-)</ItemSet>") or xmlText
+		for tag in string.gmatch(itemSetBlock, "<Slot[^>]-/>") do
+			local sname = string.match(tag, 'name="([^"]+)"')
+			local iid = tonumber(string.match(tag, 'itemId="(%d+)"') or "0") or 0
+			if sname and iid > 0 and not string.match(sname, "^Jewel ") then
+				sname = sname:gsub("&apos;", "'"):gsub("&quot;", '"'):gsub("&amp;", "&")
+				expectedSlots[sname] = iid
+			end
+		end
+		local nodesAttr = string.match(xmlText, '<Spec[^>]-%snodes="([^"]*)"')
+		if nodesAttr then
+			for nidStr in string.gmatch(nodesAttr, "(%d+)") do
+				local nid = tonumber(nidStr)
+				if nid then
+					expectedNodes[nid] = true
+				end
+			end
+		end
+	end
 	local ok, err = pcall(function()
 		loadBuildFromXML(xmlText, "Audited Build")
 		build.buildFlag = true
@@ -2216,6 +2494,28 @@ function ENGINE_INSPECT_XML(xmlText)
 		return dkjson.encode({ ok = false, error = "XML inspect failed: " .. tostring(err) })
 	end
 	local res = collectBuildMetrics(false, nil)
+	res.groupWitnesses = collectGroupWitnesses()
+
+	local droppedSlots = {}
+	for sname, _ in pairs(expectedSlots) do
+		local sock = build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[sname]
+		local curId = sock and sock.selItemId or 0
+		if not (curId and curId > 0 and build.itemsTab.items and build.itemsTab.items[curId]) then
+			table.insert(droppedSlots, sname)
+		end
+	end
+	table.sort(droppedSlots)
+
+	local droppedNodes = {}
+	local allocMap = (build.spec and build.spec.allocNodes) or {}
+	for nid, _ in pairs(expectedNodes) do
+		local tNode = build.spec and build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nid]
+		local isStart = tNode and (tNode.type == "ClassStart" or tNode.type == "AscendClassStart")
+		if (not isStart) and (allocMap[nid] == nil) then
+			table.insert(droppedNodes, nid)
+		end
+	end
+	table.sort(droppedNodes)
 
 	-- Extract slots, items (rarity, runes, catalysts, anoints), skills (links, counts), keystones, and config inputs
 	local slotsOut = {}
@@ -2302,6 +2602,9 @@ function ENGINE_INSPECT_XML(xmlText)
 		keystones = keystonesOut,
 		jewelSocketsAllocated = jewelSocketsUsed,
 		configInputs = configOut,
+		droppedSlots = droppedSlots,
+		droppedNodes = droppedNodes,
+		disabledItemSlots = (res.stats and res.stats.disabledItemSlots) or {},
 	}
 	return dkjson.encode(res)
 end
@@ -3331,5 +3634,201 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
 		baseline = baseMetrics,
 		scores = resultsOut,
+	})
+end
+
+function ENGINE_RANK_CAPTURED_MINIONS(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = dkjson.decode(jsonParams or "{}") or {}
+	local grpIdx = tonumber(params.socketGroupIndex) or 1
+	local candIds = params.candidateIds or {}
+	local isBeast = params.isBeast == true
+	local maxCountCap = math.max(1, tonumber(params.maxCountCap) or 16)
+	local stripSupports = params.stripSupports ~= false
+	local t0 = os.clock()
+	local freeSpirit0 = 0
+	local rankedOut = {}
+
+	local ok, err = pcall(function()
+		local grp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
+		if not (grp and grp.gemList and grp.gemList[1]) then
+			error("Socket group " .. tostring(grpIdx) .. " unavailable for captured minion ranking")
+		end
+
+		local origMainGrp = build.mainSocketGroup
+		local origEnabled = grp.enabled
+		local origAutoBest = grp._autoBestMinionSkill
+		local origGems = {}
+		for i, ge in ipairs(grp.gemList) do
+			origGems[i] = ge
+		end
+		local g1Orig = grp.gemList[1]
+		local origGemEnabled = g1Orig.enabled
+		local origSkillMinion = g1Orig.skillMinion
+		local origSkillMinionCalcs = g1Orig.skillMinionCalcs
+		local origSkillMinionSk = g1Orig.skillMinionSkill
+		local origSkillMinionSkCalcs = g1Orig.skillMinionSkillCalcs
+		local origCount = g1Orig.count
+		local origBeastList = build.beastList and copyTable(build.beastList, true) or nil
+		local origSpectreList = build.spectreList and copyTable(build.spectreList, true) or nil
+
+		build.mainSocketGroup = grpIdx
+		-- 1. Measure exact available Spirit before reserving main captured minion
+		-- (Note: in PoB2 CalcSetup, `index == env.mainSocketGroup` ignores `grp.enabled = false`,
+		--  so we disable `g1Orig.enabled = false` directly to zero out group 1's reservation!)
+		grp.enabled = false
+		g1Orig.enabled = false
+		if build.skillsTab.ProcessSocketGroup then
+			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+		end
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+		freeSpirit0 = safeNum(build.calcsTab.mainOutput and build.calcsTab.mainOutput.SpiritUnreserved)
+
+		-- 2. Re-enable group & active gem and optionally strip supports so no pre-locked support (e.g. Pure Brutality) biases screening
+		grp.enabled = true
+		g1Orig.enabled = true
+		grp._autoBestMinionSkill = true
+		if stripSupports then
+			for i = #grp.gemList, 2, -1 do
+				grp.gemList[i] = nil
+			end
+		end
+
+		for _, rawMid in ipairs(candIds) do
+			local mid = tostring(rawMid or "")
+			if mid ~= "" and data.minions and data.minions[mid] and safeNum(data.minions[mid].attackTime) > 0.05 then
+				local mDef = data.minions[mid]
+				g1Orig.skillMinion = mid
+				g1Orig.skillMinionCalcs = mid
+				g1Orig.skillMinionSkill = 1
+				g1Orig.skillMinionSkillCalcs = 1
+				g1Orig.count = 1
+				if isBeast then
+					build.beastList = { mid }
+				else
+					build.spectreList = { mid }
+				end
+				if build.skillsTab.ProcessSocketGroup then
+					pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+				end
+				build.buildFlag = true
+				local okB = pcall(function()
+					build.calcsTab:BuildOutput()
+					resolveAutoBestMinionSkill()
+				end)
+				if okB and build.calcsTab.mainOutput then
+					local o1 = build.calcsTab.mainOutput
+					local unres1 = safeNum(o1.SpiritUnreserved)
+					local costEach = math.max(0, freeSpirit0 - unres1)
+					if unres1 >= -0.05 then
+						local legalCnt = 1
+						if not isBeast and costEach > 1.0 then
+							legalCnt = math.max(1, math.min(maxCountCap, math.floor((freeSpirit0 + 0.05) / costEach)))
+						end
+						local dps1 = (o1.Minion and safeNum(o1.Minion.CombinedDPS)) or 0
+						local armyDps = dps1 * legalCnt
+						local mainSk = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+						local minMainSk = mainSk and mainSk.minion and mainSk.minion.mainSkill
+						local minOut = (minMainSk and minMainSk.output) or o1.Minion or {}
+						local subName = (minMainSk and minMainSk.activeEffect and minMainSk.activeEffect.grantedEffect and (minMainSk.activeEffect.grantedEffect.name or minMainSk.activeEffect.grantedEffect.id)) or ""
+						local st = (minMainSk and minMainSk.skillTypes) or {}
+						local sf = (minMainSk and minMainSk.skillFlags) or {}
+						local isSpell = (SkillType and st[SkillType.Spell] == true) or (sf.spell == true)
+						local isProj = (SkillType and st[SkillType.Projectile] == true) or (sf.projectile == true)
+						local isArea = (SkillType and st[SkillType.Area] == true) or (sf.area == true)
+						local isMelee = (SkillType and st[SkillType.Melee] == true) or (sf.melee == true)
+						local style = "melee"
+						if isSpell and isProj then
+							style = "proj_spell"
+						elseif isProj then
+							style = "proj_attack"
+						elseif isSpell and isArea then
+							style = "area_spell"
+						elseif isSpell then
+							style = "spell"
+						elseif isArea and not isMelee then
+							style = "area_attack"
+						end
+
+						local function hitAvg(dt)
+							local v = safeNum(minOut[dt .. "HitAverage"])
+							if v > 0 then return v end
+							local mh = minOut.MainHand and safeNum(minOut.MainHand[dt .. "HitAverage"]) or 0
+							local oh = minOut.OffHand and safeNum(minOut.OffHand[dt .. "HitAverage"]) or 0
+							if (mh + oh) > 0 then return mh + oh end
+							local mn = safeNum(minOut[dt .. "Min"]) + (minOut.MainHand and safeNum(minOut.MainHand[dt .. "Min"]) or 0)
+							local mx = safeNum(minOut[dt .. "Max"]) + (minOut.MainHand and safeNum(minOut.MainHand[dt .. "Max"]) or 0)
+							return (mn + mx) * 0.5
+						end
+						local eVals = {
+							Physical = hitAvg("Physical") + safeNum(minOut.BleedDPS) + safeNum(minOut.PhysicalDot),
+							Fire = hitAvg("Fire") + safeNum(minOut.IgniteDPS) + safeNum(minOut.FireDot),
+							Cold = hitAvg("Cold") + safeNum(minOut.ColdDot),
+							Lightning = hitAvg("Lightning") + safeNum(minOut.LightningDot),
+							Chaos = hitAvg("Chaos") + safeNum(minOut.PoisonDPS) + safeNum(minOut.ChaosDot),
+						}
+						local domElem = "Physical"
+						local domVal = -1
+						for _, ek in ipairs({ "Physical", "Fire", "Cold", "Lightning", "Chaos" }) do
+							local ev = eVals[ek] or 0
+							if ev > domVal then
+								domVal = ev
+								domElem = ek
+							end
+						end
+
+						if armyDps > 0 then
+							table.insert(rankedOut, {
+								id = mid,
+								name = mDef.name or mid,
+								legalCount = legalCnt,
+								spiritCostEach = math.floor(costEach * 100 + 0.5) / 100,
+								dpsPerUnit = math.floor(dps1 * 100 + 0.5) / 100,
+								armyDps = math.floor(armyDps * 100 + 0.5) / 100,
+								bestSubSkillIdx = tonumber(g1Orig.skillMinionSkill) or 1,
+								subSkillName = tostring(subName or ""),
+								style = style,
+								dominantElement = domElem,
+							})
+						end
+					end
+				end
+			end
+		end
+
+		-- Restore exact group state
+		for i = 1, math.max(#grp.gemList, #origGems) do
+			grp.gemList[i] = origGems[i]
+		end
+		g1Orig.enabled = origGemEnabled
+		g1Orig.skillMinion = origSkillMinion
+		g1Orig.skillMinionCalcs = origSkillMinionCalcs
+		g1Orig.skillMinionSkill = origSkillMinionSk
+		g1Orig.skillMinionSkillCalcs = origSkillMinionSkCalcs
+		g1Orig.count = origCount
+		grp.enabled = origEnabled
+		grp._autoBestMinionSkill = origAutoBest
+		build.beastList = origBeastList
+		build.spectreList = origSpectreList
+		build.mainSocketGroup = origMainGrp
+		if build.skillsTab.ProcessSocketGroup then
+			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+		end
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end)
+
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Captured minion ranking failed: " .. tostring(err) })
+	end
+	table.sort(rankedOut, function(a, b) return a.armyDps > b.armyDps end)
+	return dkjson.encode({
+		ok = true,
+		elapsedMs = math.floor((os.clock() - t0) * 1000 + 0.5),
+		freeSpirit = freeSpirit0,
+		ranked = rankedOut,
 	})
 end

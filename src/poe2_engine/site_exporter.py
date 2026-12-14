@@ -47,6 +47,7 @@ from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     default_captured_minion,
     infer_earned_config,
+    prune_unwitnessed_utility_groups,
     strip_rakiata_conflicting_utilities,
 )
 from poe2_engine.skill_profiles import get_skill_profile
@@ -73,7 +74,7 @@ from poe2_engine.trainer import (
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
-from poe2_engine.uniques import rebalance_spec_for_uniques
+from poe2_engine.uniques import rebalance_spec_for_uniques, repair_rare_item_attributes
 
 
 CLASS_COLORS: dict[str, str] = {
@@ -669,7 +670,8 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
-    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
+    was_partner_pruned = (not entry.combo_partner) and (getattr(entry, "partner_lift_pct", None) is not None)
+    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
     u_groups = _pick_utility_skill_groups(
         gd,
         gem,
@@ -1848,7 +1850,8 @@ def _enrich_single_build_entry(
     gem = gd.find_gem(e.main_skill)
     sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
-    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+    was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
+    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
     all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
     tier_cfg = _resolve_tier_with_level(
         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
@@ -1915,8 +1918,16 @@ def _enrich_single_build_entry(
             spec["attributeChoices"] = rep_attr
             ev1 = rep_ev
         spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
+        spec, ev1, _ = repair_rare_item_attributes(
+            worker, gd, spec, ev1, rare_tier=tier_cfg.rare_tier, target_ele_res=tier_cfg.target_min_ele_res
+        )
+        gear.items = list(spec.get("items") or gear.items)
 
-    spec["config"] = infer_earned_config(
+    spec["includeGroupWitness"] = True
+    ev_gw = worker.evaluate_spec(spec)
+    if ev_gw.ok:
+        ev1 = ev_gw
+    earned_cfg_site = infer_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
         sp_gems,
@@ -1927,7 +1938,17 @@ def _enrich_single_build_entry(
         combo_pair=combo_pair,
         supports=sup_gems,
         gear=gear,
+        group_witnesses=ev1.group_witnesses,
     )
+    pruned_rest_site = prune_unwitnessed_utility_groups(
+        spec.get("skills", [])[1:],
+        earned_cfg_site,
+        damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
+        game_data=gd,
+    )
+    if spec.get("skills"):
+        spec["skills"] = [spec["skills"][0], *pruned_rest_site]
+    spec["config"] = earned_cfg_site
     sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
     spec["includeExports"] = True
     ev = worker.evaluate_spec(spec)

@@ -36,6 +36,7 @@ from poe2_engine.optimizer import (
     optimize_partner_supports,
     optimize_spirit_gems,
     optimize_support_gems,
+    prune_unwitnessed_utility_groups,
     save_optimization_outputs,
     strip_rakiata_conflicting_utilities,
 )
@@ -66,7 +67,9 @@ from poe2_engine.uniques import (
     optimize_unique_synergies,
     pick_pre_tree_unique_seed,
     rebalance_spec_for_uniques,
+    repair_rare_item_attributes,
 )
+from poe2_engine.verifier import verify_build_spec
 
 
 ARCHIVE_PATH = CACHE_DIR / "map_elites_archive.json"
@@ -184,6 +187,10 @@ class ArchiveEntry:
     spatial_jewel_socket: int | None = None
     skill_minion_id: str = ""
     skill_minion_name: str = ""
+    verified: bool = True
+    verification_violations: list[str] = field(default_factory=list)
+    partner_lift_pct: float | None = None
+    freeze_duty_cycle_mult: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -447,16 +454,28 @@ class MAPElitesArchive:
         self.arm_pulls[k] = self.arm_pulls.get(k, 0) + 1
         self.arm_reward_sum[k] = self.arm_reward_sum.get(k, 0.0) + entry.fitness
 
+        # Hard Mechanical Verifier Gate: unverified candidates with hard violations can NEVER
+        # enter MAP-Elites cells or overwrite verified archetype elites!
+        if not getattr(entry, "verified", True) and getattr(entry, "verification_violations", None):
+            self.arm_stale_pulls[k] = self.arm_stale_pulls.get(k, 0) + 1
+            sk = entry.main_skill
+            self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
+            return False, False
+
         improved_cell = False
         existing_cell = self.cells.get(entry.behavior_cell)
-        if existing_cell is None or entry.fitness > existing_cell.fitness:
+        if existing_cell is None or not getattr(existing_cell, "verified", True) or entry.fitness > existing_cell.fitness:
             self.cells[entry.behavior_cell] = entry
             improved_cell = True
 
         improved_arch = False
         existing_arch = self.archetypes.get(k)
-        meaningful_arm_gain = existing_arch is None or entry.fitness > existing_arch.fitness + 0.15
-        if existing_arch is None or entry.fitness > existing_arch.fitness:
+        meaningful_arm_gain = (
+            existing_arch is None
+            or not getattr(existing_arch, "verified", True)
+            or entry.fitness > existing_arch.fitness + 0.15
+        )
+        if existing_arch is None or not getattr(existing_arch, "verified", True) or entry.fitness > existing_arch.fitness:
             self.archetypes[k] = entry
             improved_arch = True
 
@@ -610,6 +629,9 @@ def _apply_saved_uniques(
             unique_jewel_raw = pob_raw
         else:
             items = _replace_slot_item(items, slot, pob_raw)
+            pob_low = pob_raw.lower()
+            if "can't use body armour" in pob_low or "cannot use body armour" in pob_low:
+                items = [it for it in items if str(it.get("slot", "")) != "Body Armour"]
         applied.append(dict(u))
         extra_div += float(u.get("divines", 0.0)) - slot_savings
     return replace(
@@ -774,26 +796,7 @@ def sync_main_skill_stat_set(
     if str(target_entry.get("name", "")).strip().lower() != main_gem.name.strip().lower():
         return
     cfg = spec.get("config") or {}
-    util_names = {
-        str(g.get("name", "")).strip().lower()
-        for grp in skills[1:]
-        for g in grp.get("gems", ())
-    }
-    has_freeze_src = bool(
-        cfg.get("conditionEnemyFrozen")
-        or (
-            util_names
-            & {
-                "permafrost bolts",
-                "ice shot",
-                "frost bomb",
-                "freezing mark",
-                "glacial bolt",
-                "ice nova",
-                "herald of ice",
-            }
-        )
-    )
+    has_freeze_src = bool(cfg.get("conditionEnemyFrozen"))
     has_power_chg = bool(cfg.get("usePowerCharges"))
     has_det_src = bool(
         (not spec.get("one_button"))
@@ -1493,6 +1496,11 @@ def _execute_episode_core(
         empty_offhand=use_empty_offhand, giants_blood_shield=use_giants_blood,
         weapon_type_override=bp_weapon_override, stat_axis=stat_axis,
     )
+    base_synth_slot_raws: dict[str, str] = {
+        str(it.get("slot", "")): str(it.get("raw", ""))
+        for it in gear.items
+        if it.get("slot") and "Swap" not in str(it.get("slot", ""))
+    }
 
     # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf and tier.max_uniques >= 1:
@@ -1788,15 +1796,23 @@ def _execute_episode_core(
         one_button=one_button,
     )
     ev_seed = worker.evaluate_spec(base_spec)
-    # Live-screen top PoB2 Beasts / Spectres on fresh or mutating episodes to discover the true DPS winner!
+    # Jointly screen PoB2 Beasts / Spectres x Optimal 5-Link Supports + Matched Curse at exact Spirit-legal counts!
     if gem.name.lower() in ("tamed companion", "summon spectre") and ev_seed.ok and (
-        parent_dict is None or not str(parent_dict.get("skill_minion_id") or "") or rng.random() < 0.35
+        parent_dict is None or not str(parent_dict.get("skill_minion_id") or "") or blueprint is not None or rng.random() < 0.40
     ):
-        from poe2_engine.optimizer import select_best_captured_minion
-        best_cm = select_best_captured_minion(worker, base_spec, game_data, gem, asc.name, max_candidates=6)
-        if best_cm is not None and best_cm.id != gear.skill_minion_id:
+        from poe2_engine.optimizer import optimize_captured_minion_and_supports
+        best_cm, cm_sups, cm_cnt, cm_utils, cm_ev, _ = optimize_captured_minion_and_supports(
+            worker, game_data, cls, asc, tier.character_level, gem, supports, spirit_gems,
+            gear, sup_seed_nodes, {}, tier, config=earned_cfg, utility_groups=utility_groups,
+            one_button=one_button, rng=rng, top_k_finalists=5, full_catalog=False,
+        )
+        if best_cm is not None:
             selected_minion_obj = best_cm
             gear.skill_minion_id = best_cm.id
+            if cm_sups:
+                supports = cm_sups
+            main_count = cm_cnt
+            utility_groups = cm_utils
             if req_asc_nid is None and asc_low == "spirit walker" and best_cm.is_unique_boss:
                 req_asc_nid = next(
                     (
@@ -1813,7 +1829,7 @@ def _execute_episode_core(
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
                 one_button=one_button,
             )
-            ev_seed = worker.evaluate_spec(base_spec)
+            ev_seed = cm_ev if (cm_ev is not None and cm_ev.ok and not seed_nodes) else worker.evaluate_spec(base_spec)
     if gear.equipped_uniques and ev_seed.ok:
         u_slots_pre = {str(u.get("slot", "")) for u in gear.equipped_uniques}
         base_spec, ev_seed = rebalance_spec_for_uniques(
@@ -2468,7 +2484,8 @@ def _execute_episode_core(
             playstyle=playstyle,
         )
 
-    # Final Legality Pass: non-duplicate anoint, deterministic attribute repair, off-attribute gem fitting & live config parity!
+    # Final Legality & PoB2-Witnessed Verification Pass:
+    # non-duplicate anoint, tree/gem/rare attribute repair, Spirit guard, utility pruning, ablation & XML round-trip!
     gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
     ws_map_fin = tree_sol.weapon_sets_map or None
     earned_cfg = infer_earned_config(
@@ -2485,10 +2502,14 @@ def _execute_episode_core(
         utility_groups=utility_groups, game_data=game_data, main_count=main_count,
         one_button=one_button,
     )
+    final_spec["includeGroupWitness"] = True
     ev_fin = worker.evaluate_spec(final_spec)
     if ev_fin.ok:
+        all_non_asc_nodes_f = list(
+            dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set1_nodes, *tree_sol.weapon_set2_nodes])
+        )
         rep_attr_f, rep_ev_f = repair_attribute_choices(
-            worker, game_data, cls, asc, gem, tree_sol.main_nodes, tree_sol.ascendancy_nodes,
+            worker, game_data, cls, asc, gem, all_non_asc_nodes_f, tree_sol.ascendancy_nodes,
             current_choices=tree_sol.attribute_choices, eval_result=ev_fin,
             weapon_sets=ws_map_fin, active_weapon_set=1,
             stat_axis=stat_axis,
@@ -2497,25 +2518,224 @@ def _execute_episode_core(
             tree_sol.attribute_choices = rep_attr_f
             final_spec["attributeChoices"] = rep_attr_f
             ev_fin = rep_ev_f
-        # If secondary off-attribute gems still cause a shortfall after all travel nodes are repaired, down-level/fit them!
+        # 1) Inject legal +Attribute rare suffixes first so permanent saved rare gear satisfies requirements cleanly
+        final_spec, ev_fin, attr_mod_slots = repair_rare_item_attributes(
+            worker,
+            game_data,
+            final_spec,
+            ev_fin,
+            rare_tier=tier.rare_tier,
+            target_ele_res=tier.target_min_ele_res,
+            locked_uniques=locked_uniques_set,
+        )
+        if attr_mod_slots:
+            gear.items = list(final_spec.get("items") or gear.items)
+            saved_custom_rare_items.update(attr_mod_slots)
+        # 2) Down-level / fit any remaining off-attribute secondary utility/spirit gems
         final_spec, ev_fin, dropped_gem_names = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_fin)
         if dropped_gem_names:
             spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_gem_names]
-        # Pass-2 config & statSet refresh on final legal spec so archive stats match final exported XML 1:1
+            utility_groups = [
+                grp for grp in utility_groups
+                if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_gem_names
+            ]
+        # 3) Trim Spirit reservations if unreserved Spirit dipped negative
+        while ev_fin.ok and ev_fin.stats.spirit_unreserved < -1e-4 and spirit_gems:
+            spirit_gems.pop()
+            final_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            final_spec["includeGroupWitness"] = True
+            ev_fin = worker.evaluate_spec(final_spec)
+        # 4) If a unique still leaves an unfixable attribute/Spirit deficit or disabled item slot, evict non-locked first, then locked as last resort!
+        locked_names_fin = {str(x).strip().lower() for x in (locked_uniques_set or ())}
+        non_locked_u = [u for u in gear.equipped_uniques if str(u.get("name", "")).strip().lower() not in locked_names_fin]
+        locked_u = [u for u in gear.equipped_uniques if str(u.get("name", "")).strip().lower() in locked_names_fin]
+        for evict_batch in (non_locked_u, locked_u):
+            if not (
+                ev_fin.ok
+                and evict_batch
+                and (
+                    ev_fin.stats.req_str > ev_fin.stats.str_val + 1e-4
+                    or ev_fin.stats.req_dex > ev_fin.stats.dex_val + 1e-4
+                    or ev_fin.stats.req_int > ev_fin.stats.int_val + 1e-4
+                    or ev_fin.stats.spirit_unreserved < -1e-4
+                    or bool(ev_fin.stats.disabled_item_slots)
+                )
+            ):
+                continue
+            for u_bad in evict_batch:
+                u_sl = str(u_bad.get("slot", ""))
+                u_nm = str(u_bad.get("name", ""))
+                gear.equipped_uniques = [u for u in gear.equipped_uniques if str(u.get("name", "")) != u_nm]
+                if u_sl == "Unique Jewel":
+                    gear.unique_jewel_raw = ""
+                elif u_sl in base_synth_slot_raws:
+                    gear.items = _replace_slot_item(gear.items, u_sl, base_synth_slot_raws[u_sl])
+                    saved_custom_rare_items.pop(u_sl, None)
+            present_sl = {str(it.get("slot", "")) for it in gear.items}
+            for r_sl, r_raw in base_synth_slot_raws.items():
+                if r_sl not in present_sl:
+                    gear.items.append({"slot": r_sl, "raw": r_raw})
+            final_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, earned_cfg,
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            final_spec["includeGroupWitness"] = True
+            ev_fin = worker.evaluate_spec(final_spec)
+            if ev_fin.ok:
+                final_spec, ev_fin, attr_mod2 = repair_rare_item_attributes(
+                    worker, game_data, final_spec, ev_fin,
+                    rare_tier=tier.rare_tier, target_ele_res=tier.target_min_ele_res, locked_uniques=None,
+                )
+                if attr_mod2:
+                    gear.items = list(final_spec.get("items") or gear.items)
+                    saved_custom_rare_items.update(attr_mod2)
+                final_spec, ev_fin, dropped2 = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_fin)
+                if dropped2:
+                    spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped2]
+                    utility_groups = [
+                        grp for grp in utility_groups
+                        if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped2
+                    ]
+
+        # 5) Re-witness earned config from live PoB2 group witnesses & prune unwitnessed/mismatched utilities
+        if not ev_fin.group_witnesses:
+            final_spec["includeGroupWitness"] = True
+            ev_gw = worker.evaluate_spec(final_spec)
+            if ev_gw.ok:
+                ev_fin = ev_gw
         earned_cfg = infer_earned_config(
-            HONEST_BOSS_CONFIG, gem, spirit_gems, final_spec.get("skills", [])[1:],
+            HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
             eval_stats=ev_fin.stats if ev_fin.ok else None,
             main_count=main_count, one_button=one_button, combo_pair=combo_pair,
+            supports=supports, gear=gear, group_witnesses=ev_fin.group_witnesses,
+        )
+        utility_groups = prune_unwitnessed_utility_groups(
+            utility_groups,
+            earned_cfg,
+            damage_shares=ev_fin.stats.damage_shares() if ev_fin.ok else None,
+            game_data=game_data,
+            has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in supports),
+        )
+        if any(s.name.lower() in ("biting frost", "biting frost i", "biting frost ii") for s in supports) and not earned_cfg.get("conditionEnemyFrozen"):
+            re_bf_sups, _ = optimize_support_gems(
+                worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
+                candidate_limit=24, config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
+            )
+            if re_bf_sups:
+                supports = re_bf_sups
+        final_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            weapon_sets=ws_map_fin, active_weapon_set=1,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+        ev_chk_fin = worker.evaluate_spec(final_spec)
+        if ev_chk_fin.ok:
+            final_spec, ev_fin, dropped_fin = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_chk_fin)
+            if dropped_fin:
+                spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_fin]
+                utility_groups = [
+                    grp for grp in utility_groups
+                    if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_fin
+                ]
+
+    # 5a-ii. Authoritative PoB2-Witnessed Mechanical Verification, Partner Ablation & XML Round-Trip Gate
+    pruned_partner_name = ""
+    ver_rep = verify_build_spec(
+        worker,
+        game_data,
+        final_spec,
+        gem,
+        tier=tier,
+        one_button=one_button,
+        run_partner_ablation=bool(not is_stage1_screen and not one_button and combo_pair is not None),
+        inspect_roundtrip_xml=bool(not is_stage1_screen),
+    )
+    if (
+        ver_rep.partner_lift_pct is not None
+        and ver_rep.partner_lift_pct < 1.0
+        and combo_pair is not None
+    ):
+        pruned_partner_name = combo_pair.partner_skill
+        combo_pair = None
+        partner_supports_opt = []
+        utility_groups = [
+            grp for grp in utility_groups
+            if not str(grp.get("label", "")).lower().startswith("combo (")
+        ]
+        earned_cfg = infer_earned_config(
+            HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
+            eval_stats=ev_fin.stats if ev_fin.ok else None,
+            main_count=main_count, one_button=one_button, combo_pair=None,
             supports=supports, gear=gear,
         )
-        final_spec["config"] = earned_cfg
+        final_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            weapon_sets=ws_map_fin, active_weapon_set=1,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
         sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
-        ev_fin2 = worker.evaluate_spec(final_spec)
-        if ev_fin2.ok:
-            tree_sol.evaluation = ev_fin2
-            tree_sol.score = score_evaluation(
-                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
-            )
+        ev_chk_fin = worker.evaluate_spec(final_spec)
+        if ev_chk_fin.ok:
+            final_spec, ev_fin, dropped_fin = fit_off_attribute_gem_levels(worker, game_data, final_spec, ev_chk_fin)
+            if dropped_fin:
+                spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_fin]
+                utility_groups = [
+                    grp for grp in utility_groups
+                    if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_fin
+                ]
+        ver_rep = verify_build_spec(
+            worker,
+            game_data,
+            final_spec,
+            gem,
+            tier=tier,
+            one_button=one_button,
+            run_partner_ablation=False,
+            inspect_roundtrip_xml=bool(not is_stage1_screen),
+        )
+
+    earned_cfg = dict(ver_rep.witnessed_config) if ver_rep.witnessed_config else earned_cfg
+    final_spec["config"] = earned_cfg
+    sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+    eff_combo_mult = (
+        ver_rep.freeze_duty_cycle.duty_cycle_mult
+        if ver_rep.freeze_duty_cycle.is_consume_payoff
+        else (combo_pair.rotation_dps_mult if combo_pair is not None else 1.0)
+    )
+    ev_fin2 = worker.evaluate_spec(final_spec)
+    if ev_fin2.ok:
+        tree_sol.evaluation = ev_fin2
+        tree_sol.score = score_evaluation(
+            ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+        )
+
+    # Persist ALL modified rare item slots (rebalanced resistances, repaired attributes, live affix swaps) for 0.00% drift!
+    for it_fin in gear.items:
+        sl_fin = str(it_fin.get("slot", ""))
+        raw_fin = str(it_fin.get("raw", ""))
+        if not sl_fin or "Swap" in sl_fin or "Rarity: UNIQUE" in raw_fin:
+            continue
+        if raw_fin and raw_fin != base_synth_slot_raws.get(sl_fin, ""):
+            saved_custom_rare_items[sl_fin] = raw_fin
 
     # 5b. Set-2 Dedicated Map Clear Skill for heavy channelling / boss-nuke skills (e.g. Plasma Blast -> Galvanic Shards)
     clear_gem = resolve_clear_skill(gem, game_data, one_button=one_button) if enable_weapon_sets else None
@@ -2546,12 +2766,14 @@ def _execute_episode_core(
         map_runs=6,
         seed=1000 + ep_idx,
         map_evaluation=map_eval_for_sim,
-        combo_rotation_mult=combo_rot_mult,
+        combo_rotation_mult=eff_combo_mult,
         clear_gem=active_clear_gem,
         playstyle=playstyle,
     )
 
     joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
+    if not ver_rep.valid:
+        joint_fitness = round(min(joint_fitness * 0.15, 5.0), 2)
     cell = _behavior_cell(sim_rep)
     st = tree_sol.evaluation.stats
     ks_names = [
@@ -2643,6 +2865,10 @@ def _execute_episode_core(
             if getattr(gear, "skill_minion_id", "") in game_data.captured_minions_by_id
             else ""
         ),
+        verified=bool(ver_rep.valid),
+        verification_violations=list(ver_rep.hard_violations),
+        partner_lift_pct=ver_rep.partner_lift_pct,
+        freeze_duty_cycle_mult=round(float(eff_combo_mult), 4),
     )
 
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
@@ -2651,7 +2877,104 @@ def _execute_episode_core(
         "sim": sim_rep.to_dict(),
         "label": f"[{mode}] {cls.name}/{asc.name} — {gem.name}{bp_tag}",
         "blueprint_id": str(blueprint.get("id") or "") if blueprint else "",
+        "verification": {
+            "valid": bool(ver_rep.valid),
+            "hard_violations": list(ver_rep.hard_violations),
+            "warnings": list(ver_rep.warnings),
+            "repair_hints": list(ver_rep.repair_hints),
+            "partner_lift_pct": ver_rep.partner_lift_pct,
+            "duty_cycle_mult": float(eff_combo_mult),
+            "pruned_partner": pruned_partner_name,
+            "requested_uniques": list(bp_locked_uniques),
+            "requested_keystones": list(bp_locked_keystones),
+        },
     }
+
+
+def _process_episode_verifier_feedback(
+    entry: ArchiveEntry,
+    ver_meta: dict[str, Any] | None,
+    bp_id: str,
+    prev_arch_entry: ArchiveEntry | None,
+    cache_dir: Path,
+) -> None:
+    """Bidirectional Verifier <-> Mechanics Learner feedback executed in the coordinator process."""
+    if not ver_meta:
+        return
+    try:
+        from poe2_engine.mechanism_engine import harvest_verified_exploit_seed, record_verifier_conflict
+
+        is_valid = bool(ver_meta.get("valid", True))
+        violations = [str(v) for v in (ver_meta.get("hard_violations") or ()) if v]
+        pruned_p = str(ver_meta.get("pruned_partner") or "").strip()
+        if not is_valid:
+            pieces = [str(u.get("name", "")) for u in entry.equipped_uniques if u.get("name")]
+            for req_u in ver_meta.get("requested_uniques") or ():
+                if req_u and req_u not in pieces:
+                    pieces.append(str(req_u))
+            if any(k in v for v in violations for k in ("keystone", "hollow_palm", "ci_mom")):
+                for ks in entry.keystones:
+                    if ks and ks not in pieces:
+                        pieces.append(ks)
+                for req_k in ver_meta.get("requested_keystones") or ():
+                    if req_k and req_k not in pieces:
+                        pieces.append(str(req_k))
+            if bp_id or pieces:
+                record_verifier_conflict(
+                    entry.ascendancy_name,
+                    entry.main_skill,
+                    pieces,
+                    violations,
+                    seed_id=bp_id,
+                    cache_dir=cache_dir,
+                )
+            return
+
+        if pruned_p and bp_id:
+            record_verifier_conflict(
+                entry.ascendancy_name,
+                entry.main_skill,
+                [pruned_p],
+                ["low_partner_synergy_lift"],
+                seed_id=bp_id,
+                cache_dir=cache_dir,
+            )
+            return
+
+        if (
+            not bp_id
+            and prev_arch_entry is not None
+            and (entry.equipped_uniques or entry.keystones)
+            and entry.fitness >= 65.0
+            and entry.fitness >= prev_arch_entry.fitness + 1.5
+        ):
+            prev_dps = max(
+                1.0,
+                float(prev_arch_entry.effective_dps) * float(getattr(prev_arch_entry, "freeze_duty_cycle_mult", 1.0) or 1.0),
+            )
+            cur_dps = float(entry.effective_dps) * float(getattr(entry, "freeze_duty_cycle_mult", 1.0) or 1.0)
+            dps_lift = cur_dps / prev_dps
+            if dps_lift >= 1.35:
+                prev_ehp = max(1.0, float(prev_arch_entry.total_ehp))
+                harvest_verified_exploit_seed(
+                    entry.class_name,
+                    entry.ascendancy_name,
+                    entry.main_skill,
+                    partner_skill=entry.combo_partner,
+                    locked_uniques=[str(u.get("name", "")) for u in entry.equipped_uniques if u.get("name")],
+                    locked_keystones=list(entry.keystones),
+                    locked_supports=list(entry.supports[:2]),
+                    locked_spirit_gems=list(entry.spirit_gems[:2]),
+                    offense_profile=entry.offense_profile,
+                    defense_profile=entry.defense_profile,
+                    stat_axis=entry.stat_axis,
+                    dps_lift=round(dps_lift, 3),
+                    ehp_lift=round(float(entry.total_ehp) / prev_ehp, 3),
+                    estimated_divines=entry.estimated_divines,
+                    cache_dir=cache_dir,
+                )
+    except Exception:
+        pass
 
 
 def _parallel_episode_entrypoint(task: dict[str, Any]) -> dict[str, Any]:
@@ -3372,7 +3695,11 @@ def train_on_simulator(
                 )
                 completed += 1
                 entry = ArchiveEntry.from_dict(res["entry"])
+                prev_arch = archive.archetypes.get(entry.archetype_key)
                 improved_cell, improved_arch = archive.record(entry)
+                _process_episode_verifier_feedback(
+                    entry, res.get("verification"), str(res.get("blueprint_id") or ""), prev_arch, cache_dir
+                )
                 if tourn is not None:
                     tourn.on_episode_done(entry, was_finals=is_finals)
                 _append_experience(entry, res["sim"], path=experience_path)
@@ -3472,7 +3799,11 @@ def train_on_simulator(
                         continue
                     completed += 1
                     entry = ArchiveEntry.from_dict(res["entry"])
+                    prev_arch = archive.archetypes.get(entry.archetype_key)
                     improved_cell, improved_arch = archive.record(entry)
+                    _process_episode_verifier_feedback(
+                        entry, res.get("verification"), str(res.get("blueprint_id") or ""), prev_arch, cache_dir
+                    )
                     if tourn is not None:
                         tourn.on_episode_done(entry, was_finals=was_fin)
                     _append_experience(entry, res["sim"], path=experience_path)
@@ -3678,7 +4009,11 @@ def run_discovered_combo_promotion(
             return
         entry = ArchiveEntry.from_dict(res["entry"])
         bp_id = str(res.get("blueprint_id") or (entry.discovered_combo or {}).get("id") or entry.archetype_key)
+        prev_arch = archive.archetypes.get(entry.archetype_key)
         improved_cell, improved_arch = archive.record(entry)
+        _process_episode_verifier_feedback(
+            entry, res.get("verification"), str(res.get("blueprint_id") or ""), prev_arch, cache_dir
+        )
         _append_experience(entry, res.get("sim") or {}, path=experience_path)
 
         # Check whether this blueprint currently holds its (ascendancy, main_skill) MAP-Elites cell
@@ -3837,6 +4172,18 @@ def _export_elites(
             game_data, base_gear, e.equipped_uniques,
             main_skill=gem.name, tier_name=eff_tier.name,
         )
+        c_jewel_ex = str(getattr(e, "custom_jewel_raw", "") or "")
+        if c_jewel_ex:
+            gear.jewel_raw = c_jewel_ex
+        c_rares_ex = getattr(e, "custom_rare_items", None) or {}
+        if isinstance(c_rares_ex, dict) and c_rares_ex:
+            for it_ex in gear.items:
+                sl_ex = str(it_ex.get("slot", ""))
+                if sl_ex in c_rares_ex and c_rares_ex[sl_ex]:
+                    it_ex["raw"] = str(c_rares_ex[sl_ex])
+        s_jewel_ex = str(getattr(e, "spatial_jewel_raw", "") or "")
+        if s_jewel_ex and not gear.unique_jewel_raw:
+            gear.unique_jewel_raw = s_jewel_ex
 
         ws_map: dict[str, int] = {}
         for nid in e.weapon_set1_nodes:
@@ -3845,8 +4192,13 @@ def _export_elites(
             ws_map[str(nid)] = 2
 
         is_1b = bool(one_button or e.one_button)
-        combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=is_1b)
-        combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
+        was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
+        combo_pair = None if was_partner_pruned else get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=is_1b)
+        combo_rot_mult = (
+            float(getattr(e, "freeze_duty_cycle_mult", 0.0) or 0.0)
+            if getattr(e, "freeze_duty_cycle_mult", None)
+            else (combo_pair.rotation_dps_mult if combo_pair is not None else 1.0)
+        )
         tag_prefix = "[1-Button] " if is_1b else ""
         title = f"#{idx + 1} {tag_prefix}{niche_name} - {asc.name} {gem.name}"
         utility_groups = _pick_utility_skill_groups(
@@ -3880,7 +4232,11 @@ def _export_elites(
             main_count=main_count,
             one_button=is_1b,
         )
-        # Pass 1 live evaluation -> unique rebalance -> totem/minion count parity -> off-attribute gem fitting -> Pass 2!
+        s_sock_ex = getattr(e, "spatial_jewel_socket", None)
+        if s_jewel_ex and s_sock_ex is not None:
+            spec["uniqueJewelSocketNodeId"] = int(s_sock_ex)
+        spec["includeGroupWitness"] = True
+        # Pass 1 live evaluation -> unique rebalance -> totem/minion count parity -> off-attribute gem/rare fitting -> Pass 2!
         ev1 = worker.evaluate_spec(spec)
         if gear.equipped_uniques and ev1.ok:
             u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}
@@ -3905,8 +4261,11 @@ def _export_elites(
                 _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
                 if ev_army is not None and ev_army.ok:
                     ev1 = ev_army
+            all_non_asc_nodes_ex = list(
+                dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes])
+            )
             rep_attr_ex, rep_ev_ex = repair_attribute_choices(
-                worker, game_data, cls, asc, gem, e.main_nodes, e.ascendancy_nodes,
+                worker, game_data, cls, asc, gem, all_non_asc_nodes_ex, e.ascendancy_nodes,
                 current_choices=e.attribute_choices, eval_result=ev1,
                 weapon_sets=ws_map or None, active_weapon_set=1,
                 stat_axis=str(getattr(e, "stat_axis", "") or ""),
@@ -3914,13 +4273,31 @@ def _export_elites(
             if rep_ev_ex.ok and rep_attr_ex != e.attribute_choices:
                 spec["attributeChoices"] = rep_attr_ex
                 ev1 = rep_ev_ex
+            spec, ev1, _ = repair_rare_item_attributes(
+                worker, game_data, spec, ev1, rare_tier=eff_tier.rare_tier, target_ele_res=tier.target_min_ele_res
+            )
+            gear.items = list(spec.get("items") or gear.items)
             spec, ev1, _ = fit_off_attribute_gem_levels(worker, game_data, spec, ev1)
+        if not ev1.group_witnesses:
+            spec["includeGroupWitness"] = True
+            ev_gw_ex = worker.evaluate_spec(spec)
+            if ev_gw_ex.ok:
+                ev1 = ev_gw_ex
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, sp_gems, spec.get("skills", [])[1:],
             eval_stats=ev1.stats if ev1.ok else None,
             main_count=main_count, one_button=is_1b, combo_pair=combo_pair,
-            supports=sup_gems, gear=gear,
+            supports=sup_gems, gear=gear, group_witnesses=ev1.group_witnesses,
         )
+        pruned_rest = prune_unwitnessed_utility_groups(
+            spec.get("skills", [])[1:],
+            earned_cfg,
+            damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
+            game_data=game_data,
+            has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in sup_gems),
+        )
+        if spec.get("skills"):
+            spec["skills"] = [spec["skills"][0], *pruned_rest]
         spec["config"] = earned_cfg
         sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=game_data)
         spec["includeExports"] = True

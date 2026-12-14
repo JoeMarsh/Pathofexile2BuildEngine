@@ -57,6 +57,7 @@ from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_g
 from poe2_engine.uniques import _slot_compatible, format_unique_for_pob
 
 MECHANISMS_V2_FILENAME = "discovered_mechanisms_v2.json"
+VERIFIER_FEEDBACK_V2_FILENAME = "mechanism_verifier_feedback_v2.json"
 
 # Mutual-exclusion algebra across PoE2 Keystones
 KEYSTONE_CONFLICTS: dict[str, frozenset[str]] = {
@@ -130,6 +131,9 @@ class ResourceFootprint:
     empty_offhand: bool = False
     giants_blood_shield: bool = False
     stat_axis: str = ""
+    enables_mechanics: tuple[str, ...] = ()
+    disables_mechanics: tuple[str, ...] = ()
+    requires_mechanics: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -145,6 +149,9 @@ class ResourceFootprint:
             "empty_offhand": bool(self.empty_offhand),
             "giants_blood_shield": bool(self.giants_blood_shield),
             "stat_axis": self.stat_axis,
+            "enables_mechanics": list(self.enables_mechanics),
+            "disables_mechanics": list(self.disables_mechanics),
+            "requires_mechanics": list(self.requires_mechanics),
         }
 
     @classmethod
@@ -162,7 +169,36 @@ class ResourceFootprint:
             empty_offhand=bool(d.get("empty_offhand", False)),
             giants_blood_shield=bool(d.get("giants_blood_shield", False)),
             stat_axis=str(d.get("stat_axis", "") or ""),
+            enables_mechanics=tuple(str(x) for x in (d.get("enables_mechanics") or ())),
+            disables_mechanics=tuple(str(x) for x in (d.get("disables_mechanics") or ())),
+            requires_mechanics=tuple(str(x) for x in (d.get("requires_mechanics") or ())),
         )
+
+
+def infer_unique_footprint_contracts(unique_name: str, raw_text: str = "", slot: str = "") -> dict[str, tuple[str, ...]]:
+    """Derive PoB2 mechanical contracts (`occupied_slots`, `enables_mechanics`, `disables_mechanics`) from item text."""
+    low = f"{unique_name}\n{raw_text}".lower()
+    slots: list[str] = [slot] if slot else []
+    enables: list[str] = []
+    disables: list[str] = []
+
+    if ("can't use body armour" in low or "cannot use body armour" in low or "the bringer of rain" in low) and "Body Armour" not in slots:
+        slots.append("Body Armour")
+        disables.append("body_armour_spirit")
+    if "cold damage from hits contributes to flammability" in low or "the three dragons" in low:
+        disables.extend(["cold_freeze", "cold_chill", "lightning_shock", "fire_ignite"])
+        enables.extend(["lightning_freeze", "cold_ignite", "fire_shock"])
+    if "all damage from hits contributes to poison" in low or "plaguefinger" in low:
+        enables.append("all_damage_poison")
+    if "fire damage from hits contributes to poison" in low:
+        enables.append("fire_poison")
+    if "enemies ignited by you take chaos damage instead of fire" in low or "blackflame" in low:
+        enables.append("chaos_ignite")
+    return {
+        "occupied_slots": tuple(dict.fromkeys(slots)),
+        "enables_mechanics": tuple(dict.fromkeys(enables)),
+        "disables_mechanics": tuple(dict.fromkeys(disables)),
+    }
 
 
 @dataclass
@@ -472,9 +508,32 @@ def are_bricks_composable(
     has_shield_slot = False
     stat_axes: set[str] = set()
     lineage_supports: set[str] = set()
+    enabled_mechs: set[str] = set()
+    disabled_mechs: set[str] = set()
+    required_mechs: set[str] = set()
+    cold_freeze_primers = {"permafrost bolts", "glacial bolt", "frost bomb", "freezing trap", "ice nova", "glacial cascade", "ice shot", "frostbolt"}
 
     for b in bricks:
         fp = b.footprint
+        enabled_mechs.update(m.strip().lower() for m in fp.enables_mechanics if m.strip())
+        disabled_mechs.update(m.strip().lower() for m in fp.disables_mechanics if m.strip())
+        required_mechs.update(m.strip().lower() for m in fp.requires_mechanics if m.strip())
+        for u_nm in (b.locked_uniques or ()):
+            u_contracts = infer_unique_footprint_contracts(u_nm)
+            enabled_mechs.update(u_contracts["enables_mechanics"])
+            disabled_mechs.update(u_contracts["disables_mechanics"])
+            if "Body Armour" in u_contracts["occupied_slots"] and "Body Armour" not in fp.occupied_slots:
+                prev_ba = used_slots.get("Body Armour")
+                if prev_ba is not None and prev_ba.lower() != u_nm.lower():
+                    return False, "slot_collision:Body Armour"
+                used_slots["Body Armour"] = u_nm
+        if b.partner_skill and b.partner_skill.strip().lower() in cold_freeze_primers:
+            required_mechs.add("cold_freeze")
+        if any("biting frost" in s.lower() for s in (b.locked_supports or ())):
+            if not (skill_effective_tags and "lightning" in skill_effective_tags and "lightning_freeze" in enabled_mechs):
+                required_mechs.add("cold_freeze")
+        if b.required_ascendancy_notable.strip().lower() == "lead me through grace...":
+            required_mechs.add("body_armour_spirit")
         if b.main_skill:
             if locked_main_skill and locked_main_skill != b.main_skill.lower():
                 return False, "conflicting_main_skills"
@@ -570,6 +629,11 @@ def are_bricks_composable(
         return False, "empty_offhand_vs_offhand_item"
     if len(stat_axes) > 1:
         return False, "conflicting_stat_axes"
+    if required_mechs & disabled_mechs:
+        clash = sorted(required_mechs & disabled_mechs)[0]
+        return False, f"mechanic_contract_conflict:{clash}"
+    if "hollow palm technique" in req_ks and allowed_weapons and allowed_weapons != {"unarmed"}:
+        return False, "hollow_palm_requires_unarmed"
 
     return True, "ok"
 
@@ -2534,14 +2598,32 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
         )
         if not ev_pkg.ok or ev_pkg.stats.spirit_unreserved < 0:
             continue
+        if ev_pkg.stats.disabled_item_slots:
+            continue
         is_ci_pkg = any(k.lower() == "chaos inoculation" for k in sd.locked_keystones)
         if not is_ci_pkg and ev_pkg.stats.life <= 1.0:
             continue
         if is_ci_pkg and ev_pkg.stats.energy_shield < 600.0:
             continue
 
-        rot_m = float(cpair.rotation_dps_mult) if cpair is not None else 1.0
-        d_pkg = float(ev_pkg.stats.effective_dps) * max(0.80, rot_m)
+        from poe2_engine.verifier import FREEZE_CONSUME_SUPPORTS, SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS, compute_freeze_duty_cycle
+
+        pkg_witnesses = worker.witness_groups()
+        sup_name_list = [s.name for s in sup_objs]
+        freeze_dc = compute_freeze_duty_cycle(gem, sup_name_list, ev_pkg.stats, pkg_witnesses)
+        needs_freeze_witness = (
+            gem.name.strip().lower() in SINGLE_CONSUME_FREEZE_PAYOFF_SKILLS
+            or bool({s.lower() for s in sup_name_list} & FREEZE_CONSUME_SUPPORTS)
+        )
+        if needs_freeze_witness and not freeze_dc.can_freeze_pinnacle:
+            continue
+
+        rot_m = (
+            freeze_dc.duty_cycle_mult
+            if freeze_dc.is_consume_payoff
+            else (float(cpair.rotation_dps_mult) if cpair is not None else 1.0)
+        )
+        d_pkg = float(ev_pkg.stats.effective_dps) * max(0.10, rot_m)
         e_pkg = float(ev_pkg.stats.total_ehp)
         raw_dps_lift = d_pkg / d0
         real_ehp_lift = e_pkg / e0
@@ -3443,10 +3525,40 @@ def load_or_discover_mechanism_seeds(
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["endgame"])
     eff_max_div = tier.max_divines if max_divines_override is None else float(max_divines_override)
     is_ssf_tier = bool(tier.is_ssf or not tier.allow_uniques)
+    feedback = load_verifier_feedback(cache_dir=cache_dir)
+    bad_seed_ids = set(feedback.get("blocked_seed_ids") or ())
+    bad_triples = {tuple(x) for x in (feedback.get("conflict_triples") or ()) if isinstance(x, list) and len(x) == 3}
+
+    def _seed_conflicts_with_feedback(sd_obj: ComposedBuildSeed) -> bool:
+        if sd_obj.id in bad_seed_ids:
+            return True
+        a_low = sd_obj.ascendancy_name.strip().lower()
+        m_low = sd_obj.main_skill.strip().lower()
+        for piece in (*sd_obj.locked_uniques, *sd_obj.locked_keystones, sd_obj.partner_skill):
+            p_low = str(piece or "").strip().lower()
+            if p_low and (a_low, m_low, p_low) in bad_triples:
+                return True
+            if p_low and ("*", m_low, p_low) in bad_triples:
+                return True
+        # Also block cold-freeze primer + Three Dragons if loaded from an older pre-contract cache
+        u_lows = {u.lower() for u in sd_obj.locked_uniques}
+        if "the three dragons" in u_lows and sd_obj.partner_skill.strip().lower() in {
+            "permafrost bolts", "glacial bolt", "frost bomb", "freezing trap", "ice shot", "frostbolt",
+        }:
+            return True
+        return False
+
+    raw_seed_dicts = list(payload.get("composed_seeds") or ())
+    for harvested_sd in (feedback.get("harvested_seeds") or ()):
+        if isinstance(harvested_sd, dict):
+            raw_seed_dicts.append(harvested_sd)
 
     seeds: list[ComposedBuildSeed] = []
-    for raw_sd in payload.get("composed_seeds") or ():
+    seen_ids: set[str] = set()
+    for raw_sd in raw_seed_dicts:
         sd = ComposedBuildSeed.from_dict(raw_sd)
+        if sd.id in seen_ids or _seed_conflicts_with_feedback(sd):
+            continue
         if is_ssf_tier and not sd.ssf_legal:
             continue
         if not is_ssf_tier and sd.estimated_divines > eff_max_div * 1.05:
@@ -3454,4 +3566,155 @@ def load_or_discover_mechanism_seeds(
         if len(sd.locked_uniques) > max(0, tier.max_uniques):
             continue
         seeds.append(sd)
+        seen_ids.add(sd.id)
     return seeds
+
+
+def load_verifier_feedback(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
+    """Load persisted verifier -> Mechanics Learner feedback ledger (`learned_conflicts` & `harvested_seeds`)."""
+    fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
+    if not fpath.exists():
+        return {"blocked_seed_ids": [], "conflict_triples": [], "harvested_seeds": [], "events": []}
+    try:
+        raw = json.loads(fpath.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "blocked_seed_ids": list(raw.get("blocked_seed_ids") or []),
+                "conflict_triples": list(raw.get("conflict_triples") or []),
+                "harvested_seeds": list(raw.get("harvested_seeds") or []),
+                "events": list(raw.get("events") or []),
+            }
+    except Exception:
+        pass
+    return {"blocked_seed_ids": [], "conflict_triples": [], "harvested_seeds": [], "events": []}
+
+
+def record_verifier_conflict(
+    ascendancy_name: str,
+    main_skill: str,
+    offending_pieces: list[str] | tuple[str, ...],
+    violations: list[str] | tuple[str, ...],
+    *,
+    seed_id: str = "",
+    global_skill_conflict: bool = False,
+    cache_dir: Path = CACHE_DIR,
+) -> None:
+    """Persist negative verifier feedback so the Mechanics Learner & trainer prune broken combinations."""
+    fb = load_verifier_feedback(cache_dir=cache_dir)
+    blocked = set(str(x) for x in fb["blocked_seed_ids"] if x)
+    if seed_id:
+        blocked.add(str(seed_id))
+    triples = {tuple(str(v).strip().lower() for v in t) for t in fb["conflict_triples"] if len(t) == 3}
+    asc_key = "*" if global_skill_conflict else ascendancy_name.strip().lower()
+    sk_key = main_skill.strip().lower()
+    for p in offending_pieces:
+        p_low = str(p or "").strip().lower()
+        if p_low and sk_key:
+            triples.add((asc_key, sk_key, p_low))
+    events = list(fb["events"])[-199:]
+    events.append({
+        "ts": round(time.time(), 2),
+        "kind": "conflict",
+        "seed_id": seed_id,
+        "ascendancy": ascendancy_name,
+        "main_skill": main_skill,
+        "pieces": list(offending_pieces),
+        "violations": list(violations),
+    })
+    out = {
+        "blocked_seed_ids": sorted(blocked),
+        "conflict_triples": [list(t) for t in sorted(triples)],
+        "harvested_seeds": fb["harvested_seeds"],
+        "events": events,
+    }
+    fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
+    fpath.parent.mkdir(parents=True, exist_ok=True)
+    fpath.write_text(json.dumps(out, indent=2), encoding="utf-8")
+
+
+def harvest_verified_exploit_seed(
+    class_name: str,
+    ascendancy_name: str,
+    main_skill: str,
+    *,
+    partner_skill: str = "",
+    locked_uniques: list[str] | None = None,
+    locked_keystones: list[str] | None = None,
+    locked_supports: list[str] | None = None,
+    locked_spirit_gems: list[str] | None = None,
+    offense_profile: str = "",
+    defense_profile: str = "",
+    stat_axis: str = "",
+    dps_lift: float = 1.4,
+    ehp_lift: float = 1.0,
+    estimated_divines: float = 0.0,
+    cache_dir: Path = CACHE_DIR,
+) -> str | None:
+    """Promote a verifier-certified mid-training breakout combination back into the Mechanics Learner seed atlas."""
+    uniques = [str(u).strip() for u in (locked_uniques or ()) if str(u).strip()]
+    keystones = [str(k).strip() for k in (locked_keystones or ()) if str(k).strip()]
+    if not uniques and not keystones and not partner_skill:
+        return None
+    seed_id = _short_id(
+        "harvest_v2",
+        ascendancy_name,
+        main_skill,
+        partner_skill,
+        ",".join(sorted(u.lower() for u in uniques)),
+        ",".join(sorted(k.lower() for k in keystones)),
+    )
+    fb = load_verifier_feedback(cache_dir=cache_dir)
+    if seed_id in set(fb["blocked_seed_ids"]):
+        return None
+    existing_ids = {str(s.get("id", "")) for s in fb["harvested_seeds"] if isinstance(s, dict)}
+    if seed_id in existing_ids:
+        return seed_id
+
+    pieces = [x for x in [main_skill, partner_skill, *uniques, *keystones] if x]
+    sd = ComposedBuildSeed(
+        id=seed_id,
+        label=f"Harvested: {main_skill} + {' + '.join(uniques or keystones or [partner_skill])}",
+        class_name=class_name,
+        ascendancy_name=ascendancy_name,
+        main_skill=main_skill,
+        offense_brick_id=seed_id,
+        partner_skill=partner_skill,
+        locked_uniques=uniques,
+        locked_keystones=keystones,
+        locked_supports=list(locked_supports or ())[:2],
+        locked_spirit_gems=list(locked_spirit_gems or ())[:2],
+        stat_axis=stat_axis,
+        offense_profile=offense_profile,
+        defense_profile=defense_profile,
+        package_dps_lift=max(1.2, float(dps_lift)),
+        package_ehp_lift=max(0.8, float(ehp_lift)),
+        synergy_ratio=max(1.15, float(dps_lift)),
+        package_score=round(math.log(max(1.05, float(dps_lift))) * 85.0, 2),
+        estimated_divines=max(0.0, float(estimated_divines)),
+        ssf_legal=(len(uniques) == 0 and float(estimated_divines) <= 0.0),
+        pob_verified=True,
+        pieces=pieces,
+        summary=f"Runtime verifier-certified breakout synergy ({dps_lift:.2f}x verified lift on {ascendancy_name}).",
+    )
+    harvested = list(fb["harvested_seeds"])[-119:]
+    harvested.append(sd.to_blueprint_dict())
+    events = list(fb["events"])[-199:]
+    events.append({
+        "ts": round(time.time(), 2),
+        "kind": "harvest",
+        "seed_id": seed_id,
+        "ascendancy": ascendancy_name,
+        "main_skill": main_skill,
+        "pieces": pieces,
+        "dps_lift": round(float(dps_lift), 3),
+    })
+    out = {
+        "blocked_seed_ids": fb["blocked_seed_ids"],
+        "conflict_triples": fb["conflict_triples"],
+        "harvested_seeds": harvested,
+        "events": events,
+    }
+    fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
+    fpath.parent.mkdir(parents=True, exist_ok=True)
+    fpath.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    return seed_id

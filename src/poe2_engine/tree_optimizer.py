@@ -761,6 +761,37 @@ def _asc_candidate_targets(game_data: GameData, asc: AscendancyInfo) -> list[int
     return targets
 
 
+def _asc_granted_skill_weapon_compatible(
+    game_data: GameData,
+    node_meta: dict[str, Any],
+    weapon_type: str = "",
+    main_gem: GemInfo | None = None,
+) -> bool:
+    """Return False when an Ascendancy node grants a weapon-restricted skill incompatible with the build's weapon."""
+    import re
+    from poe2_engine.verifier import _normalize_weapon_classes
+
+    stats = node_meta.get("stats") or ()
+    if not stats:
+        return True
+    w_classes: set[str] = _normalize_weapon_classes(weapon_type)
+    if not w_classes and main_gem is not None and main_gem.weapon_types:
+        for wt in main_gem.weapon_types:
+            w_classes |= _normalize_weapon_classes(wt)
+    if not w_classes:
+        return True
+    for ln in stats:
+        m = re.search(r"Grants Skill:\s*(.+)$", str(ln).strip(), re.I)
+        if not m:
+            continue
+        gname = m.group(1).strip()
+        ggem = game_data.gems_by_name.get(gname)
+        if ggem and ggem.weapon_types:
+            if not (set(ggem.weapon_types) & w_classes):
+                return False
+    return True
+
+
 def choose_ascendancy_nodes(
     game_data: GameData,
     asc: AscendancyInfo,
@@ -768,6 +799,8 @@ def choose_ascendancy_nodes(
     keywords: list[tuple[str, float]],
     required_node_id: int | None = None,
     exclude_phrases: tuple[str, ...] = (),
+    weapon_type: str = "",
+    main_gem: GemInfo | None = None,
 ) -> list[int]:
     """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree.
 
@@ -834,7 +867,9 @@ def choose_ascendancy_nodes(
                 for x in new_nodes:
                     xmeta = _asc_node_meta_for(game_data, x, asc.name)
                     xstats = " ".join(xmeta.get("stats", [])).lower()
-                    if exclude_phrases and any(ph in xstats for ph in exclude_phrases):
+                    if not _asc_granted_skill_weapon_compatible(game_data, xmeta, weapon_type=weapon_type, main_gem=main_gem):
+                        path_val -= 25.0
+                    elif exclude_phrases and any(ph in xstats for ph in exclude_phrases):
                         path_val -= 8.0
                     else:
                         path_val += score_node_relevance(xmeta, keywords, exclude_phrases)
@@ -868,6 +903,7 @@ def optimize_ascendancy_nodes_live(
     defense_profile: str = "",
     has_shield: bool = False,
     giants_blood_shield: bool = False,
+    weapon_type: str = "",
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
 
@@ -936,6 +972,8 @@ def optimize_ascendancy_nodes_live(
             meta = _asc_node_meta_for(game_data, nid, asc.name)
             nlow = str(meta.get("name", "")).lower()
             txt = " ".join(meta.get("stats", [])).lower()
+            if not _asc_granted_skill_weapon_compatible(game_data, meta, weapon_type=weapon_type, main_gem=main_gem):
+                bonus -= 25.0
             if kw_list:
                 kw_score += score_node_relevance(meta, kw_list)
             if is_minion:
@@ -2393,7 +2431,14 @@ def optimize_passive_tree(
             26282,
         )
     asc_nodes = choose_ascendancy_nodes(
-        game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid, exclude_phrases=exclude_phrases
+        game_data,
+        asc,
+        ascendancy_points,
+        keywords,
+        required_node_id=req_asc_nid,
+        exclude_phrases=exclude_phrases,
+        weapon_type=weapon_type,
+        main_gem=main_gem,
     )
     g = game_data.main_graph_for(asc.name, asc_nodes)
 
@@ -2525,6 +2570,7 @@ def optimize_passive_tree(
             defense_profile=defense_profile,
             has_shield=has_shield,
             giants_blood_shield=giants_blood_shield,
+            weapon_type=weapon_type,
         )
         best_attr, best_eval, best_score, best_obj = optimize_variant_choices_live(
             game_data=game_data,
@@ -2816,9 +2862,10 @@ def _eligible_keystones(
     )
 
     allowed: set[str] = set()
+    min_ci_mom_mana = max(1400.0, 0.35 * float(getattr(st, "energy_shield", 0.0) or 0.0))
     if defense_profile == "ci_es":
         allowed.add("Chaos Inoculation")
-        if st.mana >= 700:
+        if st.mana_unreserved >= min_ci_mom_mana:
             allowed.add("Mind Over Matter")
         if st.life_regen >= 35:
             allowed.add("Zealot's Oath")
@@ -2826,22 +2873,23 @@ def _eligible_keystones(
         allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana >= 800:
+        if st.mana_unreserved >= min_ci_mom_mana:
             allowed.add("Mind Over Matter")
     elif defense_profile == "es_hybrid":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
-        if st.mana >= 700:
+        if st.mana_unreserved >= (min_ci_mom_mana if st.chaos_immune else 1200.0):
             allowed.add("Mind Over Matter")
         if st.life_regen >= 35:
             allowed.add("Zealot's Oath")
-        allowed.add("Eldritch Battery")
+        if not st.chaos_immune:
+            allowed.add("Eldritch Battery")
     elif defense_profile == "evasion_es":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana >= 800:
+        if st.mana_unreserved >= (min_ci_mom_mana if st.chaos_immune else 1200.0):
             allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
         if can_glancing_blows:
