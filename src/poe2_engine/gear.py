@@ -436,15 +436,74 @@ _EXCLUDED_SPECIAL_BASES: set[str] = {
 
 
 def _is_excluded_special_base(b: dict[str, Any]) -> bool:
+    if b.get("hidden") or "unique" in str(b.get("id", "")).lower():
+        return True
     name_low = str(b.get("name", "")).strip().lower()
     if name_low in _EXCLUDED_SPECIAL_BASES:
         return True
-    if "runemastered" in name_low:
+    if "runemastered" in name_low or "runeforged" in name_low:
+        return True
+    b_tags = {str(t).lower() for t in (b.get("tags") or ())}
+    if "runeforged" in b_tags:
         return True
     imp = str(b.get("implicit") or "")
     if "Modifier allowed" in imp or "Modifiers allowed" in imp or "as though it was" in imp:
         return True
     return False
+
+
+def _base_allows_explicit_mods(base_rec: dict[str, Any], explicit_text: str) -> bool:
+    """Enforce PoE2 `no_<elem>_spell_mods` base-tag locks on element-restricted Wands & Staves."""
+    tags = {str(t).lower() for t in (base_rec.get("tags") or ())}
+    no_spell_tags = {t for t in tags if t.startswith("no_") and t.endswith("_spell_mods")}
+    if not no_spell_tags:
+        return True
+    low = explicit_text.lower()
+    if "level of all spell skills" in low:
+        return False
+    for elem in ("fire", "cold", "lightning", "chaos", "physical"):
+        if f"no_{elem}_spell_mods" in no_spell_tags and (f"{elem} spell" in low or f"{elem} damage" in low):
+            return False
+    return True
+
+
+def swap_rare_item_base_raw(
+    game_data: GameData,
+    old_raw: str,
+    new_base_name: str,
+    base_type: str,
+    tier_name: str = "endgame",
+) -> str | None:
+    """Swap a RARE item's base type & resolved implicits while preserving enchants, runes, catalysts & explicit mods."""
+    lines = old_raw.splitlines()
+    if len(lines) < 4 or not lines[0].startswith("Rarity: RARE"):
+        return None
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+    if imp_idx is None:
+        return None
+    try:
+        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+    except Exception:
+        old_imp_cnt = 0
+    old_imp_block = lines[imp_idx + 1 : imp_idx + 1 + max(0, old_imp_cnt)]
+    enchant_lines = [ln for ln in old_imp_block if ln.strip().startswith("{enchant}")]
+    explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
+
+    rec = _find_base_record(game_data, new_base_name, base_type=base_type)
+    if rec is not None and not _base_allows_explicit_mods(rec, "\n".join(explicit_mods)):
+        return None
+
+    new_imps = _resolve_base_implicits(game_data, new_base_name, tier_name, base_type=base_type)
+    new_imp_block = [*enchant_lines, *new_imps]
+    return "\n".join([
+        lines[0],
+        lines[1],
+        new_base_name,
+        *lines[3:imp_idx],
+        f"Implicits: {len(new_imp_block)}",
+        *new_imp_block,
+        *explicit_mods,
+    ])
 
 
 def _find_base_record(game_data: GameData, base_name: str, base_type: str | None = None) -> dict[str, Any] | None:
@@ -698,6 +757,58 @@ def _pick_weapon_base(
     offense_profile: str = "hit_crit",
     main_gem: GemInfo | None = None,
 ) -> str:
+    # Consult once-per-patch Headless PoB2 Good Base Finder (`optimal_bases` in discovered_mechanisms_v2.json) for Lv 65+ builds!
+    if max_req_level >= 65 and weapon_type not in ("Unarmed", "None", ""):
+        try:
+            from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+            is_grenade_q = bool(main_gem and ("grenade" in main_gem.name.lower() or "grenade" in set(main_gem.tags)))
+            is_rain_q = bool(
+                main_gem
+                and (
+                    "rain" in (main_gem.description or "").lower()
+                    or main_gem.name.lower() in ("siege cascade", "hailstorm rounds", "rain of arrows", "arrow rain")
+                )
+            )
+            elem_q = _element_for_skill(main_gem, game_data).lower() if main_gem is not None else "any"
+            sub_key = "grenade" if is_grenade_q else ("rain" if is_rain_q else f"{offense_profile}_{elem_q}")
+            disc_names = get_discovered_optimal_bases("weapons", weapon_type, sub_key, offense_profile)
+            if disc_names:
+                lookup_btype = (
+                    "Staff"
+                    if weapon_type in ("Quarterstaff", "Staff")
+                    else (("Trap" if "Trap" in game_data.bases_by_type else "TrapTool") if weapon_type in ("Trap", "TrapTool") else weapon_type)
+                )
+                pool_b = [
+                    b for b in game_data.bases_by_type.get(lookup_btype, [])
+                    if not _is_excluded_special_base(b)
+                    and int(b.get("reqLevel", 1)) <= max_req_level
+                    and (
+                        (b.get("subType") == "Warstaff" or "quarterstaff" in str(b.get("name", "")).lower())
+                        if weapon_type == "Quarterstaff"
+                        else (
+                            (b.get("subType") != "Warstaff" and "quarterstaff" not in str(b.get("name", "")).lower())
+                            if weapon_type == "Staff"
+                            else True
+                        )
+                    )
+                ]
+                by_low = {str(b.get("name", "")).strip().lower(): b for b in pool_b}
+                for dname in disc_names:
+                    b_hit = by_low.get(dname.strip().lower())
+                    if b_hit is None:
+                        continue
+                    if not is_grenade_q and "cannot load or fire ammunition" in str(b_hit.get("implicit", "")).lower():
+                        continue
+                    if weapon_type in ("Wand", "Staff") and main_gem is not None:
+                        # Respect no_<elem>_spell_mods on element-specific Wands/Staves
+                        b_tags = {str(t).lower() for t in (b_hit.get("tags") or ())}
+                        if elem_q in ("fire", "cold", "lightning", "chaos", "physical") and f"no_{elem_q}_spell_mods" in b_tags:
+                            continue
+                    return str(b_hit["name"])
+        except Exception:
+            pass
+
     if weapon_type == "Quarterstaff":
         all_qs = [
             b
@@ -2542,7 +2653,17 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
     elif weapon_type == "Bow":
         # Quiver: strict 3P/3S, NO +maximum Life (cannot roll on Quiver in PoE2 0.5!)
-        q_base = _pick_best_base(game_data, "Quiver", max_lvl)
+        disc_quivers: tuple[str, ...] | None = None
+        if max_lvl >= 65:
+            try:
+                from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+                dq = get_discovered_optimal_bases("offhands", "Quiver", off_profile)
+                if dq:
+                    disc_quivers = tuple(dq)
+            except Exception:
+                disc_quivers = None
+        q_base = _pick_best_base(game_data, "Quiver", max_lvl, prefer_names=disc_quivers)
         q_imps = _resolve_base_implicits(game_data, q_base, tier_name, base_type="Quiver")
         q_bow_cap = 45 if is_1_0 else 59
         q_pspd_cap = 40 if is_1_0 else 46
@@ -2603,7 +2724,17 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Quiver", q_base, _flatten_affixes(q_pre, q_suf), quality=0, implicits=q_imps)
     elif weapon_type in ("Wand", "Sceptre") or (weapon_type == "Staff" and asc_low == "disciple of varashta"):
         # Focus: strict 3P/3S with ceilings live-clamped from game_data.constants['modItemCaps']
-        f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es")
+        disc_foci: tuple[str, ...] | None = None
+        if max_lvl >= 65:
+            try:
+                from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+                df = get_discovered_optimal_bases("offhands", "Focus", off_profile)
+                if df:
+                    disc_foci = tuple(df)
+            except Exception:
+                disc_foci = None
+        f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es", prefer_names=disc_foci)
         f_imps = _resolve_base_implicits(game_data, f_base, tier_name, base_type="Focus")
         if is_minion:
             if is_1_0:
@@ -3920,24 +4051,20 @@ def optimize_weapon_base_pob(
     header_mid = lines[3:imp_idx]  # sockets / runes / quality lines
     explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
 
+    lookup_btype = (
+        "Staff"
+        if wtype in ("Quarterstaff", "Staff")
+        else (("Trap" if "Trap" in game_data.bases_by_type else "TrapTool") if wtype in ("Trap", "TrapTool") else wtype)
+    )
     cands_payload: list[dict[str, Any]] = []
     raw_by_base: dict[str, str] = {}
     for b in chosen_bases:
         bname = str(b.get("name", "")).strip()
         if not bname or bname == cur_base_name:
             continue
-        imp_str = str(b.get("implicit", "") or "").strip()
-        imp_lines = [ln.strip() for ln in imp_str.splitlines() if ln.strip()]
-        new_lines = [
-            lines[0],
-            lines[1],
-            bname,
-            *header_mid,
-            f"Implicits: {len(imp_lines)}",
-            *imp_lines,
-            *explicit_mods,
-        ]
-        cand_raw = "\n".join(new_lines)
+        cand_raw = swap_rare_item_base_raw(game_data, w1_raw, bname, lookup_btype, tier_name="endgame")
+        if not cand_raw:
+            continue
         raw_by_base[bname] = cand_raw
         cands_payload.append({"id": bname, "slot": "Weapon 1", "raw": cand_raw})
 

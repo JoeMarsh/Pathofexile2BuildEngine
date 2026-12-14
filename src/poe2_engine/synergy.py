@@ -258,8 +258,11 @@ class ProducerConsumerGraph:
         self.consumers_by_mech: dict[str, list[GemInfo]] = {}
         self._build()
 
-    @staticmethod
-    def _extract_mechanics(gem: GemInfo) -> SkillMechanics:
+    def _extract_mechanics(self, gem: GemInfo) -> SkillMechanics:
+        from poe2_engine.skill_profiles import get_skill_profile
+
+        prof = get_skill_profile(self.game_data, gem)
+        eff_tags = set(gem.tags) | prof.effective_element_tags(gem)
         name_low = gem.name.lower()
         desc_low = (gem.description or "").lower()
         tags = set(gem.tags)
@@ -341,22 +344,22 @@ class ProducerConsumerGraph:
             if "fire" in tags:
                 produces.add("ignite")
                 produces.add("fire_infusion")
-        if "lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low):
+        if ("lightning" in eff_tags and ("shock" in desc_low or "electrocute" in desc_low)) or float(prof.best.shock_chance or 0.0) >= 8.0:
             produces.add("shock")
-        if "cold" in tags and (
-            "freeze" in desc_low
-            or "freezing" in desc_low
-            or "chill" in desc_low
-            or name_low in ("permafrost bolts", "ice shot", "glacial bolt", "ice nova", "frostbolt", "freezing shards")
-        ):
+        if (
+            float(prof.best.freeze_buildup_avg or 0.0) > 0.0
+            or ("cold" in eff_tags and ("freeze" in desc_low or "freezing" in desc_low or "chill" in desc_low or "icy" in desc_low))
+        ) and prof.payoff_condition != "freeze":
             produces.add("freeze")
-        if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low or name_low == "oil grenade"):
+        if ("fire" in eff_tags and ("ignite" in desc_low or "burning" in desc_low or "oil" in desc_low)) or float(prof.best.ignite_chance or 0.0) >= 15.0:
             produces.add("ignite")
 
-        if any(p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
+        if prof.payoff_condition == "shock" or any(
+            p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")
+        ):
             consumes.add("shock")
         if (
-            name_low == "fragmentation rounds"
+            prof.payoff_condition == "freeze"
             or any(p in desc_low for p in ("consumes freeze", "consume freeze", "consume the freeze", "frozen enemies", "frozen enemy", "chilled or frozen"))
             or ("shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill")))
         ):
@@ -408,10 +411,10 @@ class ProducerConsumerGraph:
         if "detonator" in tags and ("fire" in tags or "ignite" in desc_low):
             consumes.add("poison_gas")
 
-        # Detonator skills (Explosive Shot, Explosive Grenade, Explosive Spear, etc.) -> Detonate-triggered payloads (Stormblast Bolts, Rapid Assault)
+        # Detonator skills -> Detonate-triggered payloads (auto-detected via PoB2 payoff_condition == "detonator" or description)
         if "detonator" in tags:
             produces.add("detonator")
-        if name_low == "stormblast bolts" or (
+        if prof.payoff_condition == "detonator" or (
             "detonator skill" in desc_low and "poison" not in desc_low and "oil" not in name_low
         ):
             consumes.add("detonator")
@@ -594,19 +597,32 @@ class ProducerConsumerGraph:
             if not candidates:
                 continue
 
-            # Prefer dedicated fast enablers / same-weapon skills / ground orbs over heavy main skills
-            def _rank_producer(g: GemInfo) -> tuple[int, int, float]:
+            # Prefer PoB2-measured ailment buildup / merging shotgun multipliers / same-weapon / ground-orb enablers
+            from poe2_engine.skill_profiles import get_skill_profile as _get_prof
+
+            def _rank_producer(g: GemInfo) -> tuple[int, float, int, float]:
                 nm = g.name.lower()
                 gtags = set(g.tags)
+                gd_low = (g.description or "").lower()
+                g_prof = _get_prof(self.game_data, g)
+                same_weap = 1 if (wtypes_low and bool({w.lower() for w in (g.weapon_types or ())} & wtypes_low)) else 0
+                passive_acc_pen = 0.25 if "passively generate" in gd_low else 1.0
+                merge_mult = 5.0 if g_prof.flags.get("merging") else 1.0
+                if mech == "freeze":
+                    buildup_score = round(float(g_prof.best.freeze_buildup_avg or 0.0) * merge_mult * passive_acc_pen, 4)
+                    is_orb_or_same = 1 if (same_weap or bool(gtags & {"orb", "duration", "storm", "hazard"})) else 0
+                    return (is_orb_or_same + same_weap, buildup_score, -int(g.tier or 1), -float(g.cast_time or 0.75))
+                if mech == "shock":
+                    s_score = round(float(g_prof.best.shock_chance or 0.0) * merge_mult * passive_acc_pen, 3)
+                    is_orb = 2 if bool(gtags & {"orb", "duration", "storm", "hazard"}) else same_weap
+                    return (is_orb, s_score, -int(g.tier or 1), -float(g.cast_time or 0.75))
                 if main_gem.name.lower() == "shield wall" and nm == "fortifying cry":
-                    return (3, 1, -float(g.cast_time or 0.75))
-                if mech == "freeze" and nm == "permafrost bolts" and ("crossbow" in wtypes_low or "ammunition" in main_tags):
-                    return (3, 1, -float(g.cast_time or 0.75))
+                    return (3, 1.0, 1, -float(g.cast_time or 0.75))
                 preferred = 2 if nm in (
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
                     "sniper's mark", "seismic cry", "infernal cry", "fortifying cry", "rolling slam", "flash grenade", "rake",
-                    "permafrost bolts", "ice shot", "oil grenade", "explosive shot",
+                    "oil grenade", "explosive shot",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
                     "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
@@ -614,7 +630,7 @@ class ProducerConsumerGraph:
                 ) else 0)
                 is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard", "warcry", "curse"}) else 0
                 ct = float(g.cast_time or 0.75)
-                return (preferred, is_orb_or_dur, -ct)
+                return (preferred, float(same_weap), is_orb_or_dur, -ct)
 
             candidates.sort(key=_rank_producer, reverse=True)
             partner = candidates[0]
@@ -679,8 +695,10 @@ class ProducerConsumerGraph:
             elif mech == "freeze":
                 earned["conditionEnemyChilled"] = True
                 desc_m = (main_gem.description or "").lower()
+                m_prof_f = _get_prof(self.game_data, main_gem)
                 if (
-                    main_gem.name.lower() in ("snipe", "fragmentation rounds")
+                    m_prof_f.payoff_condition == "freeze"
+                    or main_gem.name.lower() == "snipe"
                     or "consume freeze" in desc_m
                     or "consumes freeze" in desc_m
                     or "consume the freeze" in desc_m

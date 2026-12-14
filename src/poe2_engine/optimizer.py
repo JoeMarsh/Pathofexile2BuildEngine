@@ -4352,6 +4352,15 @@ def optimize_partner_supports(
             return
         if "caltrops" in clow and not is_spear:
             return
+        # PoE2 1.0 Exposure supports only trigger when the supported skill inflicts their specific ailment!
+        if clow == "fire exposure" and "fire" not in p_tags:
+            return
+        if clow == "cold exposure" and "cold" not in p_tags:
+            return
+        if clow == "lightning exposure" and "lightning" not in p_tags:
+            return
+        if clow == "corrosion" and "chaos" not in p_tags and "poison" not in (partner_gem.description or "").lower() and gear.offense_profile != "poison":
+            return
         if clow in ("minion instability", "hourglass", "lifetap", "extraction"):
             return
         candidates.append(sg)

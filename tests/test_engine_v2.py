@@ -11,12 +11,14 @@ from poe2_engine.audit import run_engine_mechanical_audit, scan_config_options_c
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.economy import load_economy_snapshot
-from poe2_engine.gear import optimize_weapon_base_pob, synthesize_gear_plan
+from poe2_engine.gear import _pick_weapon_base, optimize_weapon_base_pob, synthesize_gear_plan
 from poe2_engine.mechanism_engine import (
     MechanismBrick,
     ResourceFootprint,
     are_bricks_composable,
     compose_and_project_seeds,
+    get_discovered_optimal_bases,
+    load_optimal_bases,
     load_or_discover_mechanism_seeds,
     mine_mechanism_bricks,
     validate_brick_reality,
@@ -245,11 +247,23 @@ def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path)
     ok_slot, reason_slot = are_bricks_composable([b_am1, b_am2])
     assert not ok_slot and reason_slot == "slot_collision:Amulet"
 
-    # 3. Live Headless PoB2 mechanism brick mining + cross-ascendancy composition + 1-episode trainer smoke run
-    seeds_end = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name="endgame", auto_discover=True)
+    # 3. Good Base Finder (`optimal_bases`) & precomputed seed cache (`auto_discover=False`)
+    opt_bases = load_optimal_bases(cache_dir=CACHE_DIR)
+    assert "weapons" in opt_bases and "offhands" in opt_bases and "armour" in opt_bases
+    xbow_grenade_bases = get_discovered_optimal_bases("weapons", "Crossbow", "grenade", cache_dir=CACHE_DIR)
+    xbow_bolt_bases = get_discovered_optimal_bases("weapons", "Crossbow", "hit_crit_cold", "hit_crit", cache_dir=CACHE_DIR)
+    assert xbow_grenade_bases and xbow_grenade_bases[0] == "Trarthan Cannon"
+    assert xbow_bolt_bases and "Trarthan Cannon" not in xbow_bolt_bases
+    assert all("runeforged" not in b.lower() for b in (*xbow_grenade_bases, *xbow_bolt_bases))
+    picked_bolt_base = _pick_weapon_base(gd, "Crossbow", 65, "hit_crit", gd.find_gem("Fragmentation Rounds"))
+    assert picked_bolt_base != "Trarthan Cannon" and "runeforged" not in picked_bolt_base.lower()
+
+    # 4. Precomputed mechanism seeds load cleanly for both Trade and SSF + 2-episode trainer smoke run
+    seeds_end = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name="endgame", auto_discover=False)
     seeds_ssf = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name="ssf", auto_discover=False)
-    assert len(seeds_end) >= 20
-    assert len(seeds_ssf) >= 5
+    assert len(seeds_end) >= 30
+    assert len(seeds_ssf) >= 15
+    assert all(s.pob_verified for s in seeds_end)
     assert all(s.ssf_legal and not s.locked_uniques for s in seeds_ssf)
 
     summary = train_on_simulator(

@@ -1596,28 +1596,68 @@ def export_site(
 
 @app.command("discover-mechanisms")
 def discover_mechanisms(
-    max_seeds: int = typer.Option(96, "--max-seeds", help="Maximum composed `(Offense + Utility + Defense)` build seeds to emit."),
+    max_seeds: int = typer.Option(120, "--max-seeds", help="Maximum composed `(Offense + Utility + Defense)` build seeds to emit."),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
     promote_budget: Optional[str] = typer.Option(None, "--promote-budget", help="Optionally run immediate MAP-Elites promotion for this budget tier."),
-    workers: int = typer.Option(8, "--workers", help="Parallel Headless PoB2 workers if promoting."),
+    workers: int = typer.Option(8, "--workers", help="Parallel Headless PoB2 workers for blind discovery and optional promotion."),
+    thorough: bool = typer.Option(False, "--thorough/--standard", help="Run thorough pairwise superadditive unique sweep (K=14 vs K=6)."),
 ) -> None:
-    """Mine PoB2-verified Offense, Defense & Utility mechanism bricks and compose cross-ascendancy build seeds."""
+    """Blindly sweep 100% of PoE2 skills, mechanics, combos & rare bases once per patch and compose verified build seeds."""
     from poe2_engine.mechanism_engine import MECHANISMS_V2_FILENAME, discover_and_cache_mechanisms, load_or_discover_mechanism_seeds
 
     gd = load_game_data()
     econ = load_economy_snapshot(league=league, allow_network=False)
-    with console.status("Mining PoB2-verified Offensive, Defensive & Utility Mechanism Bricks..."):
-        res = discover_and_cache_mechanisms(gd, econ, cache_dir=CACHE_DIR, max_seeds=max_seeds)
+    with console.status("Mining blind full-catalog PoB2 Mechanics, Combos & Rare Bases...") as status:
+        res = discover_and_cache_mechanisms(
+            gd,
+            econ,
+            cache_dir=CACHE_DIR,
+            max_seeds=max_seeds,
+            workers=workers,
+            thorough=thorough,
+            progress_cb=lambda msg: status.update(f"[cyan]{msg}[/cyan]"),
+        )
 
     counts = res.get("counts", {})
     console.print(
-        f"[bold green]Mechanism Discovery v2 complete in {res['elapsed_seconds']}s![/bold green] "
+        f"[bold green]Blind Full-Catalog Discovery v2 complete in {res['elapsed_seconds']}s![/bold green] "
         f"([cyan]{CACHE_DIR / MECHANISMS_V2_FILENAME}[/cyan])\n"
+        f"  Skills Swept: [bold]{counts.get('skills_swept')}[/bold] | "
+        f"Optimal Base Profiles: [bold]{counts.get('optimal_base_profiles')}[/bold]\n"
         f"  Bricks: [bold]{counts.get('total_bricks')}[/bold] "
         f"(Offense: {counts.get('offense_bricks')} | Utility: {counts.get('utility_bricks')} | Defense: {counts.get('defense_bricks')})\n"
         f"  Composed Cross-Ascendancy Seeds: [bold]{counts.get('composed_seeds')}[/bold] "
-        f"(SSF-Legal: {counts.get('ssf_legal_seeds')})"
+        f"(PoB2-Verified: {counts.get('pob_verified_seeds')} | SSF-Legal: {counts.get('ssf_legal_seeds')})"
     )
+
+    opt_bases = (res.get("optimal_bases") or {}).get("weapons") or {}
+    if opt_bases:
+        base_tbl = Table(title="Top Blind-Discovered Rare Weapon Bases (Headless PoB2)")
+        base_tbl.add_column("Weapon :: Profile", style="magenta")
+        base_tbl.add_column("#1 Rare Base", style="bold green")
+        base_tbl.add_column("Lv", justify="right")
+        base_tbl.add_column("Implicit", style="dim")
+        shown_w: set[str] = set()
+        for wkey in sorted(opt_bases.keys()):
+            if wkey.endswith("::default") and any(k.startswith(wkey.split("::")[0] + "::") and not k.endswith("::default") for k in opt_bases):
+                continue
+            rows = opt_bases.get(wkey) or []
+            if not rows:
+                continue
+            top_r = rows[0]
+            sig = f"{wkey.split('::')[0]}::{top_r.get('name')}"
+            if sig in shown_w and len(shown_w) >= 12:
+                continue
+            shown_w.add(sig)
+            base_tbl.add_row(
+                wkey,
+                str(top_r.get("name")),
+                str(top_r.get("req_level")),
+                str(top_r.get("implicit", "") or "—"),
+            )
+            if len(shown_w) >= 16:
+                break
+        console.print(base_tbl)
 
     b_table = Table(title="Top Discovered Mechanism & Legal-Exploit Bricks")
     b_table.add_column("Cat", style="magenta")
@@ -1627,7 +1667,7 @@ def discover_mechanisms(
     b_table.add_column("EHP x", justify="right")
     b_table.add_column("Synergy", justify="right", style="yellow")
     b_table.add_column("Host", style="dim")
-    for b in (res.get("bricks") or [])[:18]:
+    for b in (res.get("bricks") or [])[:22]:
         b_table.add_row(
             str(b.get("category")),
             str(b.get("kind")),

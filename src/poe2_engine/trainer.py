@@ -3220,7 +3220,7 @@ def train_on_simulator(
                 cache_dir=cache_dir,
                 budget_name=budget_name,
                 max_divines_override=max_divines_override,
-                auto_discover=True,
+                auto_discover=False,
             )
             combined_raw_bps.extend(s.to_blueprint_dict() for s in v2_seeds)
         except Exception:
