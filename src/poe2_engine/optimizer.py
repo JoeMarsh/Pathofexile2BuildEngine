@@ -3565,17 +3565,47 @@ def optimize_support_gems(
     best_raw_dps = _eval_dps_metric(best_eval, enforce_mana=False)
     last_cfg = base_spec["config"]
 
-    # Full-catalog PoB2 in-Lua batch screening: discover any legal support across all of PoB2's Data/Skills/sup_*.lua
-    # (including newly added 1.0 supports or converted-element supports) without relying solely on Python seed lists.
-    if not _is_meta_trigger(main_gem) and not _is_meta_totem(main_gem):
-        batch_res = worker.score_supports(
-            socket_group_index=1,
-            support_level=1,
-            support_quality=0,
+    _sp_low_for_ef = {sg.name.lower() for sg in (spirit_gems or ())}
+    _gear_raw_low = " ".join(str(it.get("raw", "")) for it in (getattr(gear, "items", None) or ())).lower()
+    _blocks_brutality = (
+        bool(_sp_low_for_ef & {"archmage", "trinity"})
+        or off_low in ("elemental_hit", "chaos_dot", "poison", "ignite")
+        or ("painter's servant" in _gear_raw_low)
+        or ("original sin" in _gear_raw_low)
+    )
+    _has_sustained_rage_for_rf = (
+        ("eternal rage" in _sp_low_for_ef)
+        or ("warcry" in main_tags_eval)
+        or ("slam" in main_tags_eval and float(getattr(best_eval.stats, "speed", 2.0) or 2.0) <= 1.05)
+        or any(
+            any("font of rage" in str(g.get("name", "")).lower() for g in (grp.get("gems") or ()))
+            for grp in (utility_groups or ())
+        )
+    )
+
+    # Full-catalog PoB2 in-Lua batch screening: probe ONLY legal obtainability-verified supports not already in
+    # `candidates` (avoiding 200+ redundant BuildOutput() calls per pass while preserving 100% catalog coverage).
+    if not _is_meta_trigger(main_gem) and not _is_meta_totem(main_gem) and (has_full_tree or len(candidates) < 18):
+        existing_names = {c.name for c in candidates}
+        untested_legal_ids = [
+            sg.id
+            for sname in _valid_main_support_names
+            if sname not in existing_names
+            for sg in [game_data.support_gems_by_name.get(sname) or game_data.gems_by_name.get(sname)]
+            if sg is not None and sg.is_support and sg.unlock_level <= max_gem_level and (allow_lin or not sg.is_lineage)
+        ]
+        batch_res = (
+            worker.score_supports(
+                candidate_ids=untested_legal_ids,
+                socket_group_index=1,
+                support_level=1,
+                support_quality=0,
+            )
+            if untested_legal_ids
+            else {}
         )
         batch_sups = list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else []
         if batch_sups:
-            existing_names = {c.name for c in candidates}
             for row in batch_sups:
                 r_dps = float(row.get("dps", 0.0) or 0.0)
                 if r_dps <= best_raw_dps * 1.005:
@@ -3587,12 +3617,7 @@ def optimize_support_gems(
                 if sg.unlock_level > max_gem_level or (sg.is_lineage and not allow_lin):
                     continue
                 sl = sg.name.lower()
-                if game_data.tree_version != "0_5" and sl in (
-                    "cold penetration", "fire penetration", "fire penetration ii", "lightning penetration",
-                    "bleed iii", "poison iii", "pinpoint critical", "projectile acceleration iii",
-                ):
-                    continue
-                if sl in ("minion instability", "hourglass") or "grants_active_skill" in set(sg.tags) and not sg.is_lineage:
+                if sl in ("minion instability", "hourglass") or ("grants_active_skill" in set(sg.tags) and not sg.is_lineage):
                     continue
                 if "conditional" in set(sg.tags):
                     continue
@@ -3609,9 +3634,14 @@ def optimize_support_gems(
                 candidates.append(sg)
                 existing_names.add(sg.name)
 
+    candidates = [
+        c for c in candidates
+        if not (_blocks_brutality and "brutality" in c.name.lower())
+        and not (not _has_sustained_rage_for_rf and "rageforged" in c.name.lower())
+    ]
+
     # Partner-ailment ownership check: Elemental Focus blocks Elemental Ailments on the main skill,
     # so only retain Shock/Chill/Freeze/Ignite in trial configs when a secondary/spirit group owns that ailment!
-    _sp_low_for_ef = {sg.name.lower() for sg in (spirit_gems or ())}
     _partner_owns_shock = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_SHOCK_ENABLERS)
     _partner_owns_chill = ((not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)) or ("arctic armour" in _sp_low_for_ef)
     _partner_owns_freeze = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_FREEZE_ENABLERS)

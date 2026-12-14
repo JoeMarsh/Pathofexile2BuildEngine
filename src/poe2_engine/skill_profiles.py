@@ -135,6 +135,10 @@ class SkillProfile:
     def damage_shares(self, **kwargs: bool) -> dict[str, float]:
         return dict(self.active_record(**kwargs).damage_shares)
 
+    @property
+    def flags(self) -> dict[str, bool]:
+        return dict(self.best.skill_flags) if self.best is not None else {}
+
     def primary_element(self, **kwargs: bool) -> str | None:
         shares = self.damage_shares(**kwargs)
         best_elem = None
