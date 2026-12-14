@@ -45,6 +45,7 @@ from poe2_engine.optimizer import (
     _compute_main_skill_count,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
+    default_captured_minion,
     infer_earned_config,
     strip_rakiata_conflicting_utilities,
 )
@@ -2226,6 +2227,11 @@ def export_static_site(
                 )
             ).encode("ascii")
         )
+        raw_sm_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
+        if not raw_sm_id and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+            def_cm_sig = default_captured_minion(gd, gd.find_gem(e.main_skill), e.ascendancy_name)
+            if def_cm_sig is not None:
+                raw_sm_id = def_cm_sig.id
         sig = (
             f"v10|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
@@ -2234,7 +2240,7 @@ def export_static_site(
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
             f"|{int(bool(getattr(e, 'spatial_jewel_raw', '')))}"
             f"|{len(getattr(e, 'custom_rare_items', None) or {})}"
-            f"|{gd.resolve_captured_minion_id(str(getattr(e, 'skill_minion_id', '') or ''))}"
+            f"|{raw_sm_id}"
         )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
@@ -2404,6 +2410,11 @@ def export_static_site(
         )
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
+        if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+            def_cm_rec = default_captured_minion(gd, target_gem, asc.name)
+            if def_cm_rec is not None:
+                cap_minion_id = def_cm_rec.id
+                cap_minion_name = def_cm_rec.name
         cap_minion = gd.captured_minions_by_id.get(cap_minion_id) if cap_minion_id else None
         if cap_minion is None and cap_minion_name:
             pool_cap = gd.spectres if e.main_skill == "Summon Spectre" else gd.beasts
