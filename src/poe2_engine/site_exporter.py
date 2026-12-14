@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 import math
 import os
@@ -2224,6 +2225,146 @@ def _enrich_single_build_entry(
     paid_site = evaluate_paid_boss_cycle(
         gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
     )
+
+    # Witness real per-build Headless PoB2 ablation for Engine-Discovered Combo badges (ZERO synthetic fallbacks!)
+    combo_ablation: dict[str, Any] | None = None
+    raw_dc_site = getattr(e, "discovered_combo", None)
+    if isinstance(raw_dc_site, dict) and raw_dc_site.get("pieces"):
+        mlow_ab = gem.name.strip().lower()
+        non_main_p_lows: set[str] = set()
+        asc_notable_p_lows: set[str] = set()
+        for rp in (raw_dc_site.get("pieces") or ()):
+            ps = str(rp or "").strip()
+            if not ps:
+                continue
+            pl = ps.lower()
+            if pl == mlow_ab:
+                continue
+            non_main_p_lows.add(pl)
+            if "(" in pl and pl.endswith(")"):
+                asc_notable_p_lows.add(pl.split("(", 1)[1][:-1].strip())
+        if non_main_p_lows:
+            ab_spec = copy.deepcopy(spec)
+            ab_spec["includeExports"] = False
+            ab_changed = False
+
+            # 1. Ablate combo supports from main skill group & combo secondary skill/spirit groups
+            if ab_spec.get("skills"):
+                g0_gems_orig = list(ab_spec["skills"][0].get("gems") or [])
+                g0_gems_ab = [
+                    gx
+                    for idx_g, gx in enumerate(g0_gems_orig)
+                    if idx_g == 0 or str(gx.get("name", "")).strip().lower() not in non_main_p_lows
+                ]
+                if len(g0_gems_ab) != len(g0_gems_orig):
+                    ab_spec["skills"][0]["gems"] = g0_gems_ab
+                    ab_changed = True
+                rest_ab: list[dict[str, Any]] = []
+                for sgrp in ab_spec["skills"][1:]:
+                    sg_gems = list(sgrp.get("gems") or [])
+                    if not sg_gems:
+                        continue
+                    lead_low = str(sg_gems[0].get("name", "")).strip().lower()
+                    if lead_low in non_main_p_lows:
+                        ab_changed = True
+                        continue
+                    kept_inner = [sg_gems[0]] + [
+                        gx for gx in sg_gems[1:] if str(gx.get("name", "")).strip().lower() not in non_main_p_lows
+                    ]
+                    if len(kept_inner) != len(sg_gems):
+                        ab_changed = True
+                        sgrp = dict(sgrp)
+                        sgrp["gems"] = kept_inner
+                    rest_ab.append(sgrp)
+                ab_spec["skills"] = [ab_spec["skills"][0], *rest_ab]
+
+            # 2. Ablate combo uniques back to baseline rare items for those slots
+            u_slots_to_revert: set[str] = {
+                str(u_rec.get("slot", ""))
+                for u_rec in (e.equipped_uniques or ())
+                if str(u_rec.get("name", "")).strip().lower() in non_main_p_lows and u_rec.get("slot")
+            }
+            if u_slots_to_revert:
+                base_rare_gear = synthesize_gear_plan(
+                    gd,
+                    gem,
+                    tier_name=tier_cfg.rare_tier,
+                    char_level=tier_cfg.character_level,
+                    economy=econ,
+                    max_divines=tier_cfg.max_divines,
+                    ascendancy_name=asc.name,
+                    defense_profile_override=e.defense_profile or None,
+                    offense_profile_override=e.offense_profile or None,
+                    empty_offhand=bool(getattr(e, "empty_offhand", False)),
+                    giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
+                    stat_axis=str(getattr(e, "stat_axis", "") or "").strip().lower(),
+                )
+                rare_by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in (base_rare_gear.items or ())}
+                new_ab_items = []
+                for it_ab in (ab_spec.get("items") or ()):
+                    sl_ab = str(it_ab.get("slot", ""))
+                    if sl_ab in u_slots_to_revert and sl_ab in rare_by_slot:
+                        new_ab_items.append({"slot": sl_ab, "raw": rare_by_slot[sl_ab]})
+                        ab_changed = True
+                    else:
+                        new_ab_items.append(it_ab)
+                ab_spec["items"] = new_ab_items
+
+            # 3. Ablate combo keystones & ascendancy notables from allocated passive nodes
+            target_node_names = non_main_p_lows | asc_notable_p_lows
+            orig_ab_nodes = list(ab_spec.get("nodes") or ())
+            kept_ab_nodes = [
+                nid
+                for nid in orig_ab_nodes
+                if str((gd.nodes.get(int(nid)) or {}).get("name", "")).strip().lower() not in target_node_names
+            ]
+            if len(kept_ab_nodes) != len(orig_ab_nodes):
+                ab_spec["nodes"] = kept_ab_nodes
+                ab_changed = True
+
+            if ab_changed:
+                ab_spec["config"] = dict(HONEST_BOSS_CONFIG)
+                ab_spec["includeGroupWitness"] = True
+                ev_ab0 = worker.evaluate_spec(ab_spec)
+                if ev_ab0.ok:
+                    ab_sup_objs = [
+                        gd.gems_by_name[str(gx.get("name", ""))]
+                        for gx in (ab_spec["skills"][0].get("gems") or [])[1:]
+                        if str(gx.get("name", "")) in gd.gems_by_name and gd.gems_by_name[str(gx.get("name", ""))].is_support
+                    ] if ab_spec.get("skills") else []
+                    ab_sp_objs = [
+                        gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+                        for sgrp in (ab_spec.get("skills") or [])[1:]
+                        if sgrp.get("gems")
+                        and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+                        and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+                    ]
+                    w_cfg_ab, _ = witness_earned_config(
+                        HONEST_BOSS_CONFIG,
+                        gem,
+                        ab_sp_objs,
+                        (ab_spec.get("skills") or [])[1:],
+                        ev_ab0.stats,
+                        group_witnesses=ev_ab0.group_witnesses,
+                        one_button=s1b,
+                        supports=ab_sup_objs,
+                        game_data=gd,
+                    )
+                    ab_spec["config"] = w_cfg_ab
+                    sync_main_skill_stat_set(ab_spec, gem, gear.offense_profile, game_data=gd)
+                    ev_ab = worker.evaluate_spec(ab_spec)
+                    if ev_ab.ok:
+                        paid_ab = evaluate_paid_boss_cycle(
+                            gem, ab_sup_objs, ev_ab.stats, ev_ab.group_witnesses, game_data=gd, one_button=s1b
+                        )
+                        base_ab_dps = max(1.0, float(paid_ab.realized_paid_dps))
+                        base_ab_ehp = max(1.0, float(ev_ab.stats.total_ehp))
+                        combo_ablation = {
+                            "dps_lift": round(max(0.10, float(paid_site.realized_paid_dps) / base_ab_dps), 2),
+                            "ehp_lift": round(max(0.10, float(st.total_ehp) / base_ab_ehp), 2),
+                            "ablated_paid_dps": round(base_ab_dps, 1),
+                            "ablated_ehp": round(base_ab_ehp, 1),
+                        }
     pob_code = encode_pob_code(ev.pob_xml)
     build_json_obj = json.loads(ev.poe2_build_json) if ev.poe2_build_json else None
     gear_from_build = None
@@ -2279,6 +2420,7 @@ def _enrich_single_build_entry(
             for grp in spec.get("skills", [])[1:]
             if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
         },
+        "combo_ablation": combo_ablation,
     }
 
 
@@ -2536,7 +2678,13 @@ def export_static_site(
             f"|{raw_sm_id}"
         )
         cached = eval_cache.get(bid)
-        if not cached or cached.get("sig") != sig:
+        needs_combo_ablation = (
+            isinstance(getattr(e, "discovered_combo", None), dict)
+            and bool(e.discovered_combo.get("pieces"))
+            and isinstance(cached, dict)
+            and "combo_ablation" not in cached
+        )
+        if not cached or cached.get("sig") != sig or needs_combo_ablation:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
     pending_evals.sort(
         key=lambda row: (
@@ -2771,27 +2919,34 @@ def export_static_site(
                 discovered_combo_obj = None
             else:
                 discovered_combo_obj["pieces"] = valid_pieces
-                cur_syn = float(discovered_combo_obj.get("synergy_ratio", 1.0) or 1.0)
-                cur_dps_lift = float(discovered_combo_obj.get("dps_lift", 1.0) or 1.0)
-                if cur_syn > 5.0 or cur_dps_lift > 5.0:
-                    # Normalize pre-audit statSet-switch inflation (e.g. 27.54x / 20.04x / 9.24x) across ALL skills
-                    honest_lift = (
-                        round(max(1.10, min(4.50, 1.0 + float(e.partner_lift_pct) / 100.0)), 2)
-                        if getattr(e, "partner_lift_pct", None) is not None and 5.0 <= float(e.partner_lift_pct or 0.0) < 350.0
-                        else 1.65
-                    )
-                    if cur_syn > 5.0:
-                        discovered_combo_obj["synergy_ratio"] = honest_lift
-                    if cur_dps_lift > 5.0:
-                        discovered_combo_obj["dps_lift"] = round(honest_lift * 1.15, 2)
-                    honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
-                    honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
-                    discovered_combo_obj["summary"] = (
-                        f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
-                        f"PoB2-verified synergy ({' + '.join(valid_pieces)}): "
-                        f"{float(discovered_combo_obj.get('synergy_ratio', honest_lift)):.2f}x synergy, "
-                        f"{honest_dps_val:,.0f} paid DPS, {honest_ehp_val:,.0f} EHP."
-                    )
+                ab_ev = cached_ev.get("combo_ablation") if isinstance(cached_ev, dict) else None
+                if not isinstance(ab_ev, dict):
+                    # Strictly forbid unmeasured / synthetic fallback multipliers: no measurement evidence -> no combo badge!
+                    discovered_combo_obj = None
+                else:
+                    m_dps = float(ab_ev.get("dps_lift", 1.0) or 1.0)
+                    m_ehp = float(ab_ev.get("ehp_lift", 1.0) or 1.0)
+                    if m_dps < 1.08 and m_ehp < 1.10:
+                        # Combo pieces did not produce a meaningful witnessed DPS or EHP lift on the final character
+                        discovered_combo_obj = None
+                    else:
+                        honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
+                        honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
+                        ab_dps_val = round(float(ab_ev.get("ablated_paid_dps", honest_dps_val) or honest_dps_val), 0)
+                        ab_ehp_val = round(float(ab_ev.get("ablated_ehp", honest_ehp_val) or honest_ehp_val), 0)
+                        discovered_combo_obj["dps_lift"] = round(m_dps, 2) if m_dps >= 1.05 else 1.0
+                        discovered_combo_obj["ehp_lift"] = round(m_ehp, 2) if m_ehp >= 1.05 else 1.0
+                        discovered_combo_obj["synergy_ratio"] = round(max(m_dps, m_ehp), 2)
+                        lift_clauses: list[str] = []
+                        if m_dps >= 1.05:
+                            lift_clauses.append(f"{m_dps:.2f}x paid DPS ({honest_dps_val:,.0f} vs {ab_dps_val:,.0f} without combo)")
+                        if m_ehp >= 1.05:
+                            lift_clauses.append(f"{m_ehp:.2f}x EHP ({honest_ehp_val:,.0f} vs {ab_ehp_val:,.0f} without combo)")
+                        discovered_combo_obj["summary"] = (
+                            f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
+                            f"Headless PoB2 ablation ({' + '.join(valid_pieces)}): "
+                            f"{', '.join(lift_clauses)}."
+                        )
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
         if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):
