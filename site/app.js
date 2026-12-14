@@ -1561,14 +1561,26 @@ function formatBoundMinionSuffix(b, includeCost = true) {
   return `: ${b.skillMinionName} (${costTxt})`;
 }
 
-function gemChipHtml(g, isMain = false, buildCtx = null) {
+function gemChipHtml(g, isMain = false, buildCtx = null, showCount = true) {
   const gm = state.catalog.gems[g.n] || {};
   const col = gm.color || "white";
-  const countPrefix = g.c && g.c > 1 ? `${g.c}× ` : "";
+  let countTag = "";
+  if (showCount && g.c && g.c > 1) {
+    const gTags = Array.isArray(gm.tags) ? gm.tags : [];
+    const isTotem = gm.type === "Totem" || gTags.includes("totem");
+    const isMinion = gm.type === "Minion" || gTags.includes("minion");
+    const unitLbl = isTotem ? `${g.c} Totems` : isMinion ? `${g.c} Minions` : `${g.c}× Active`;
+    const unitTip = isTotem
+      ? `Summons up to ${g.c} active totems simultaneously (socket 1 gem)`
+      : isMinion
+      ? `Summons ${g.c} active minions simultaneously (socket 1 gem)`
+      : `${g.c} active instances simultaneously (socket 1 gem)`;
+    countTag = `<em class="gem-count-tag" title="${esc(unitTip)}">${esc(unitLbl)}</em>`;
+  }
   const isBoundGem = isMain && buildCtx && buildCtx.skillMinionName && (g.n === "Summon Spectre" || g.n === "Tamed Companion");
   const minionSuffix = isBoundGem ? formatBoundMinionSuffix(buildCtx, true) : "";
   const n10Tag = isNew10Gem(g.n) ? `<em class="gem-10-tag" title="New Gem in PoE2 1.0.0">1.0</em>` : "";
-  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${countPrefix}${esc(g.n + minionSuffix)}${n10Tag}</span>`;
+  return `<span class="gem-chip g-${col} ${isMain ? "main-gem" : ""}" data-gem-tip="${esc(g.n)}">${esc(g.n + minionSuffix)}${countTag}${n10Tag}</span>`;
 }
 
 function icon(name) {
@@ -2008,7 +2020,7 @@ async function openInspector(buildId, opts = {}) {
       const chips = grp.gems
         .map((g, gi) => {
           const isAct = gi === 0 || Boolean(state.catalog.gems[g.n] && !state.catalog.gems[g.n].isSup);
-          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? b : null);
+          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? b : null, gi === 0);
         })
         .join("");
       return `<div class="gem-group-row">
@@ -2604,7 +2616,7 @@ function openComparator() {
   const renderSlotSkills = (b) =>
     (b.skillGroups || [])
       .slice(0, 4)
-      .map((grp) => `<div style="margin-bottom:5px"><small style="color:var(--muted)">${esc(grp.label)}:</small> ${grp.gems.map((g, gi) => gemChipHtml(g, gi === 0)).join(" ")}</div>`)
+      .map((grp) => `<div style="margin-bottom:5px"><small style="color:var(--muted)">${esc(grp.label)}:</small> ${grp.gems.map((g, gi) => gemChipHtml(g, gi === 0, null, gi === 0)).join(" ")}</div>`)
       .join("");
 
   const body = document.getElementById("compareBody");
