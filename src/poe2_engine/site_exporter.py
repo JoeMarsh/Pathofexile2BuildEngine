@@ -895,7 +895,8 @@ def _resolve_early_stage_companions(
     tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
     is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
-    max_picks = 2 if is_trap else 1
+    is_minion_stage = "minion" in tags
+    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 14)) else 1
 
     cand_names: list[str] = []
     if is_trap:
@@ -925,7 +926,10 @@ def _resolve_early_stage_companions(
     elif wt == "Talisman" or "shapeshift" in tags:
         cand_names = ["Furious Slam", "Pounce", "Lunar Assault"]
     elif "minion" in tags:
-        cand_names = ["Unearth", "Flame Wall", "Contagion"]
+        if active_gem.name.strip().lower() == "skeletal sniper":
+            cand_names = ["Unearth", "Flame Wall", "Contagion"]
+        else:
+            cand_names = ["Unearth", "Contagion", "Flame Wall"]
     elif "spell" in tags:
         if "chaos" in tags:
             cand_names = ["Contagion", "Essence Drain"]
@@ -1185,6 +1189,31 @@ def _build_leveling_roadmap(
                             break
                 return best_cand
 
+            _rage_word_re = re.compile(r"\brage\b", re.IGNORECASE)
+            active_tags_early = {t.lower() for t in active_gem.tags}
+            stage_has_rage_source = bool(
+                active_tags_early & {"melee", "bear"}
+                or _rage_word_re.search(active_gem.description or "")
+            )
+            if not stage_has_rage_source:
+                for grp_r in final_skills[1:]:
+                    glist_r = grp_r.get("gems") or []
+                    for gi_r in glist_r:
+                        gn_r = str(gi_r.get("n") or "")
+                        go_r = gd.gems_by_name.get(gn_r)
+                        if go_r is not None and not go_r.is_support and gd.is_skill_unlocked(
+                            go_r,
+                            cp.level,
+                            ascendancy_name=asc.name,
+                            allocated_asc_nodes=asc_nodes,
+                            max_asc_points=cp.ascendancy_points,
+                        ):
+                            if _rage_word_re.search(go_r.name) or _rage_word_re.search(go_r.description or ""):
+                                stage_has_rage_source = True
+                                break
+                    if stage_has_rage_source:
+                        break
+
             main_local_fams: set[str] = set()
             chosen_sups: list[str] = []
             compat_main_names = {s.name for s in compat}
@@ -1200,6 +1229,10 @@ def _build_leveling_roadmap(
                     sobj = _downtier_support_for_level(sname, cp.level)
                     if sobj is None:
                         continue
+                    if "rageforged" in sobj.name.lower() and not stage_has_rage_source:
+                        continue
+                    if not gd.can_support_gem(active_gem, sobj):
+                        continue
                     if sobj.name not in compat_main_names and _fam(sobj.name) not in compat_all_fams:
                         continue
                     if _is_lineage_gem(sobj) and sobj.name.lower() in stage_lineage_used:
@@ -1214,6 +1247,8 @@ def _build_leveling_roadmap(
             for s in compat:
                 if len(chosen_sups) >= cp.support_slots:
                     break
+                if "rageforged" in s.name.lower() and not stage_has_rage_source:
+                    continue
                 if _is_lineage_gem(s) and s.name.lower() in stage_lineage_used:
                     continue
                 sfams = _fams_for(s)
@@ -1246,10 +1281,38 @@ def _build_leveling_roadmap(
             )
             used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
             # In PoE2, every Uncut Skill Gem and Uncut Spirit Gem has 2 support sockets (3-Link) natively from Act 1!
+            active_tags_low = {t.lower() for t in active_gem.tags}
+            is_trap_or_minion_stage = (
+                stage_wtype in ("TrapTool", "Trap")
+                or "trap" in active_tags_low
+                or "minion" in active_tags_low
+            )
             active_sec_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
             herald_spirit_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
             util_sup_cap = 1 if cp.level < 28 else (2 if cp.level < 65 else 3)
-            max_non_spirit_sec = 2 if cp.level < 28 else (3 if cp.level < 45 else 99)
+            max_non_spirit_sec = (3 if is_trap_or_minion_stage else 2) if cp.level < 28 else (3 if cp.level < 45 else 99)
+
+            st_creates_minion = gd.skill_type_map.get("CreatesMinion")
+            st_buff = gd.skill_type_map.get("Buff")
+            st_offering = gd.skill_type_map.get("Offering")
+
+            def _is_damaging_spirit_or_minion_army(g_obj: GemInfo | None) -> bool:
+                if g_obj is None:
+                    return False
+                gt = {t.lower() for t in g_obj.tags}
+                if "herald" in gt:
+                    return True
+                if "minion" in gt and g_obj.spirit_cost > 0:
+                    if "buff" in gt:
+                        return False
+                    if st_buff and st_buff in g_obj.skill_types:
+                        return False
+                    if st_offering and st_offering in g_obj.skill_types:
+                        return False
+                    if st_creates_minion and st_creates_minion not in g_obj.skill_types:
+                        return False
+                    return True
+                return False
 
             def _is_flat_spirit_aura_sup(sn: str) -> bool:
                 sl = sn.strip().lower()
@@ -1267,11 +1330,14 @@ def _build_leveling_roadmap(
                 nonlocal used_spirit
                 sec_low = sec_gem.name.lower()
                 sec_tags = {t.lower() for t in sec_gem.tags} | get_skill_profile(gd, sec_gem).effective_element_tags(sec_gem)
-                is_herald_or_dmg_spirit = ("herald" in sec_tags) or ("minion" in sec_tags and sec_gem.spirit_cost > 0)
+                is_herald_or_dmg_spirit = _is_damaging_spirit_or_minion_army(sec_gem)
                 is_passive_buff_spirit = (role_hint == "spirit" or sec_gem.spirit_cost > 0) and not is_herald_or_dmg_spirit
+                is_offering_skill = bool(st_offering and st_offering in sec_gem.skill_types) or "offering" in sec_low
                 is_pure_util_button = (
                     role_hint in ("curse", "mark", "empower")
+                    or is_offering_skill
                     or bool(sec_tags & {"curse", "mark", "guard", "banner"})
+                    or ("buff" in sec_tags and "herald" not in sec_tags and not bool(sec_tags & {"attack"}))
                     or (role_hint == "utility" and not bool(sec_tags & {"attack", "spell", "minion", "totem", "trap"}))
                 )
                 is_ele_primer = sec_low in _ALL_SECONDARY_ELE_AILMENT_ENABLERS
@@ -1309,6 +1375,10 @@ def _build_leveling_roadmap(
                             break
                         sobj = _downtier_support_for_level(raw_sn, cp.level)
                         if sobj is None:
+                            continue
+                        if not gd.can_support_gem(sec_gem, sobj):
+                            continue
+                        if "concentrated area" in sobj.name.lower():
                             continue
                         # Scale down flat Spirit cost for Tier-I aura supports (~half of Tier-II)
                         eff_extra = (extra_sp // 2 if sobj.name.endswith(" I") and extra_sp >= 20 else extra_sp) if is_passive_buff_spirit else 0
@@ -1372,6 +1442,10 @@ def _build_leveling_roadmap(
                     if sobj is None:
                         continue
                     slow = sobj.name.lower()
+                    if "rageforged" in slow and not stage_has_rage_source:
+                        continue
+                    if not gd.can_support_gem(sec_gem, sobj):
+                        continue
                     if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
                         continue
                     if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(sobj.name):
@@ -1392,6 +1466,8 @@ def _build_leveling_roadmap(
                     if len(out_s) >= cap:
                         break
                     slow = s.name.lower()
+                    if "rageforged" in slow and not stage_has_rage_source:
+                        continue
                     if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
                         continue
                     if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(s.name):
@@ -1414,14 +1490,15 @@ def _build_leveling_roadmap(
                     "level": cp.gem_level,
                     "quality": 0,
                     "role": "main",
+                    "unlockLevel": gd.skill_unlock_info(active_gem, ascendancy_name=asc.name).min_level,
                 }
             ]
             spirit_gems: list[str] = []
             seen_group_names: set[str] = {active_gem.name.lower()}
             non_spirit_sec_cnt = 0
+            early_clear_sec_cnt = 0
 
             # Attach free innate weapon skill during early campaign (Stages 1-2, plus Stage 3 for Traps & Sceptre Warriors)
-            active_tags_low = {t.lower() for t in active_gem.tags}
             keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
             if keep_innate:
                 innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
@@ -1440,8 +1517,40 @@ def _build_leveling_roadmap(
                         "quality": 0,
                         "role": "innate",
                         "innate": True,
+                        "unlockLevel": 1,
                     })
                     seen_group_names.add(innate_gem.name.lower())
+
+            # For Minion builds in Act 1 (Stage 1, Lv 1-14), seed Lv-1 clear openers (Unearth + Flame Wall / Contagion)
+            # BEFORE Lv 14 boss buffs (Pain Offering) so Lv 1-13 campaign clear is always present!
+            is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
+            is_minion_act1 = "minion" in active_tags_low and cp.level <= 14
+            if is_minion_act1:
+                for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
+                    if non_spirit_sec_cnt >= 2 or comp_gem.name.lower() in seen_group_names:
+                        continue
+                    pref_comp = (
+                        ["Magnified Area I"]
+                        if comp_gem.name in ("Flame Wall", "Contagion")
+                        else ["Concentrated Area", "Controlled Destruction"]
+                    )
+                    comp_sups = _pick_sec_supports(
+                        comp_gem,
+                        1 if comp_gem.name in ("Flame Wall", "Contagion") else active_sec_sup_cap,
+                        preferred=pref_comp,
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": comp_gem.name,
+                        "supports": comp_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(comp_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(comp_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
 
             ordered_sec_groups = list(final_skills[1:])
             if cp.level < 45 and normalize_playstyle(getattr(entry, "playstyle", "balanced")) != "hardcore":
@@ -1529,9 +1638,11 @@ def _build_leveling_roadmap(
                             payload_actives.append(sn_sub)
                     else:
                         pref_sups.append(sn_sub)
-                pg_tags_low = {t.lower() for t in pg.tags} if pg is not None else set()
+                pg_unlock_lvl = gd.skill_unlock_info(pg, ascendancy_name=asc.name).min_level if pg is not None else 1
+                if not is_spirit_grp and pg_unlock_lvl <= 10 and role in ("combo", "co_dps"):
+                    early_clear_sec_cnt += 1
                 if is_spirit_grp:
-                    is_herald_sp = ("herald" in pg_tags_low) or ("minion" in pg_tags_low)
+                    is_herald_sp = _is_damaging_spirit_or_minion_army(pg)
                     cap_here = herald_spirit_sup_cap if is_herald_sp else util_sup_cap
                 elif role in ("combo", "co_dps", "trigger"):
                     cap_here = active_sec_sup_cap
@@ -1554,15 +1665,15 @@ def _build_leveling_roadmap(
                     "level": cp.gem_level,
                     "quality": 0,
                     "role": "spirit" if is_spirit_grp else role,
+                    "unlockLevel": pg_unlock_lvl,
                 })
                 seen_group_names.add(pname.lower())
 
             # Fill early Act 1/2 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
-            is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
-            min_early_companions = 2 if (is_trap_stage and cp.level <= 28) else (1 if cp.level <= 28 else 0)
-            if non_spirit_sec_cnt < min_early_companions:
+            min_early_companions = 2 if ((is_trap_stage or is_minion_act1) and cp.level <= 28) else (1 if cp.level <= 28 else 0)
+            if early_clear_sec_cnt < min_early_companions and non_spirit_sec_cnt < max_non_spirit_sec:
                 for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
-                    if non_spirit_sec_cnt >= min_early_companions:
+                    if early_clear_sec_cnt >= min_early_companions or non_spirit_sec_cnt >= max_non_spirit_sec:
                         break
                     if comp_gem.name.lower() in seen_group_names:
                         continue
@@ -1573,9 +1684,11 @@ def _build_leveling_roadmap(
                         "level": cp.gem_level,
                         "quality": 0,
                         "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(comp_gem, ascendancy_name=asc.name).min_level,
                     })
                     seen_group_names.add(comp_gem.name.lower())
                     non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
 
             # Fill Freythorn Act 1/2 30-Spirit buff when endgame Spirit buffs haven't unlocked yet
             if not spirit_gems and stage_max_spirit - used_spirit >= 30:
@@ -1590,8 +1703,7 @@ def _build_leveling_roadmap(
                 if fb_sp is not None and fb_sp.name.lower() not in seen_group_names:
                     used_spirit += fb_sp.spirit_cost
                     spirit_gems.append(fb_sp.name)
-                    fb_tags_low = {t.lower() for t in fb_sp.tags}
-                    fb_cap = herald_spirit_sup_cap if ("herald" in fb_tags_low or "minion" in fb_tags_low) else util_sup_cap
+                    fb_cap = herald_spirit_sup_cap if _is_damaging_spirit_or_minion_army(fb_sp) else util_sup_cap
                     skill_groups.append({
                         "name": fb_sp.name,
                         "supports": _pick_sec_supports(
@@ -1603,6 +1715,7 @@ def _build_leveling_roadmap(
                         "level": cp.gem_level,
                         "quality": 0,
                         "role": "spirit",
+                        "unlockLevel": max(11, gd.skill_unlock_info(fb_sp, ascendancy_name=asc.name).min_level),
                     })
                     seen_group_names.add(fb_sp.name.lower())
 
@@ -2289,6 +2402,45 @@ def export_static_site(
             if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
             else None
         )
+        cap_minion_id = str(getattr(e, "skill_minion_id", "") or "")
+        cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
+        cap_minion = gd.captured_minions_by_id.get(cap_minion_id) if cap_minion_id else None
+        if cap_minion is None and cap_minion_name:
+            pool_cap = gd.spectres if e.main_skill == "Summon Spectre" else gd.beasts
+            matches_cap = [m for m in pool_cap if m.name.lower() == cap_minion_name.lower()]
+            if matches_cap:
+                cap_minion = min(
+                    matches_cap,
+                    key=lambda m: m.spectre_reservation if m.kind == "spectre" else m.companion_reservation,
+                )
+        skill_minion_spirit: int | float | None = None
+        skill_minion_kind = ""
+        skill_minion_hint = ""
+        if cap_minion is not None:
+            cap_minion_name = cap_minion.name
+            skill_minion_kind = cap_minion.kind
+            if cap_minion.kind == "spectre":
+                sp_ea = int(round(cap_minion.spectre_reservation))
+                skill_minion_spirit = sp_ea
+                if "TerracottaGuardianSceptreAmbush" in cap_minion.id:
+                    skill_minion_hint = (
+                        f"Bind '{cap_minion.name}' in Act 2 (The Lost City — ambush variant that wakes near chests/triggers): "
+                        f"reserves only {sp_ea} Spirit each (do NOT bind the 53-Spirit dormant statue variant; "
+                        f"50 Spirit on generic gem pages is only an unbound placeholder)."
+                    )
+                else:
+                    skill_minion_hint = (
+                        f"Bind '{cap_minion.name}' using Bind Spectre (Uncut Lv 7 · Character Lv 22+) — "
+                        f"base reservation {sp_ea} Spirit per Spectre."
+                    )
+            else:
+                pct_ea = round(cap_minion.companion_reservation, 1)
+                skill_minion_spirit = pct_ea
+                skill_minion_hint = (
+                    f"Capture '{cap_minion.name}' using Tame Beast (Uncut Lv 7 · Character Lv 22+) — "
+                    f"reserves {pct_ea}% of Maximum Spirit."
+                )
+
         build_record: dict[str, Any] = {
             "id": bid,
             "archetypeKey": e.archetype_key,
@@ -2334,7 +2486,10 @@ def export_static_site(
             "radar": _radar_scores(e, ev_stats),
             "comboPartner": live_cp,
             "comboMechanic": live_cm,
-            "skillMinionName": str(getattr(e, "skill_minion_name", "") or ""),
+            "skillMinionName": cap_minion_name,
+            "skillMinionKind": skill_minion_kind,
+            "skillMinionSpirit": skill_minion_spirit,
+            "skillMinionHint": skill_minion_hint,
             "clearSkill": e.clear_skill or "",
             "oneButton": bool(e.one_button),
             "skillGroups": skill_groups,

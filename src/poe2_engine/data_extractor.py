@@ -269,6 +269,15 @@ class GemInfo:
     gem_families: tuple[str, ...] = ()
     is_lineage: bool = False
     cooldown: float = 0.0
+    skill_types: frozenset[int] = frozenset()
+    minion_skill_types: frozenset[int] = frozenset()
+    extra_effects: tuple[tuple[frozenset[int], frozenset[int], bool], ...] = ()
+    require_skill_types: tuple[int, ...] = ()
+    exclude_skill_types: tuple[int, ...] = ()
+    ignore_minion_types: bool = False
+    support_gems_only: bool = False
+    from_item: bool = False
+    cannot_be_supported: bool = False
 
     @property
     def unlock_level(self) -> int:
@@ -352,7 +361,68 @@ class GameData:
     spectres: list[CapturedMinionInfo] = field(default_factory=list)
     captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
     oracle_unseen_graph: nx.Graph = field(default_factory=nx.Graph)
+    skill_type_map: dict[str, int] = field(default_factory=dict)
     _tier0_unlock_cache: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    def _does_type_expression_match(
+        self,
+        expr: tuple[int, ...],
+        skill_types: frozenset[int],
+        minion_types: frozenset[int] | None = None,
+    ) -> bool:
+        """Evaluate PoB2 RPN postfix `SkillType` expression (`CalcTools.doesTypeExpressionMatch`)."""
+        if not expr:
+            return False
+        op_or = self.skill_type_map.get("OR")
+        op_and = self.skill_type_map.get("AND")
+        op_not = self.skill_type_map.get("NOT")
+        stack: list[bool] = []
+        for st in expr:
+            if op_or is not None and st == op_or:
+                if len(stack) >= 2:
+                    rhs = stack.pop()
+                    stack[-1] = stack[-1] or rhs
+            elif op_and is not None and st == op_and:
+                if len(stack) >= 2:
+                    rhs = stack.pop()
+                    stack[-1] = stack[-1] and rhs
+            elif op_not is not None and st == op_not:
+                if stack:
+                    stack[-1] = not stack[-1]
+            else:
+                matched = (st in skill_types) or bool(minion_types and st in minion_types)
+                stack.append(matched)
+        return any(stack)
+
+    def can_support_gem(self, active_gem: GemInfo, support_gem: GemInfo) -> bool:
+        """Exact mirror of PoB2 `CalcTools.canGrantedEffectSupportActiveSkill`."""
+        if not support_gem.is_support:
+            return False
+        # Meta container gems (Spell Totem, Cast on Crit, Hand of Chayula, Weaver's Trap) forward supports to socketed payloads
+        if "meta" in active_gem.tags:
+            return True
+        if not self.skill_type_map or not active_gem.skill_types:
+            return True
+        if support_gem.support_gems_only and active_gem.from_item:
+            return False
+
+        effects: list[tuple[frozenset[int], frozenset[int], bool]] = [
+            (active_gem.skill_types, active_gem.minion_skill_types, active_gem.cannot_be_supported),
+            *active_gem.extra_effects,
+        ]
+        for eff_st, eff_mst, eff_no_sup in effects:
+            if eff_no_sup or not eff_st:
+                continue
+            eff_minion = None if support_gem.ignore_minion_types else eff_mst
+            if support_gem.exclude_skill_types and self._does_type_expression_match(
+                support_gem.exclude_skill_types, eff_st
+            ):
+                continue
+            if not support_gem.require_skill_types or self._does_type_expression_match(
+                support_gem.require_skill_types, eff_st, eff_minion
+            ):
+                return True
+        return False
 
     def _ensure_tier0_unlock_index(self) -> dict[str, Any]:
         if self._tier0_unlock_cache:
@@ -611,7 +681,8 @@ class GameData:
         """
         from poe2_engine.skill_profiles import get_skill_profile
 
-        active_tags = set(active_gem.tags) | get_skill_profile(self, active_gem).effective_element_tags(active_gem)
+        skill_prof = get_skill_profile(self, active_gem)
+        active_tags = set(active_gem.tags) | skill_prof.effective_element_tags(active_gem)
         active_name_low = active_gem.name.lower()
         active_desc_low = (active_gem.description or "").lower()
         is_attack = "attack" in active_tags
@@ -622,6 +693,34 @@ class GameData:
         is_warcry = "warcry" in active_tags or active_gem.gem_type.lower() == "warcry"
         is_slam = "slam" in active_tags
         is_grenade = "grenade" in active_tags
+        st_buff = self.skill_type_map.get("Buff")
+        st_offering = self.skill_type_map.get("Offering")
+        st_creates_minion = self.skill_type_map.get("CreatesMinion")
+        st_hit = self.skill_type_map.get("Hit")
+        st_dmg = self.skill_type_map.get("Damage")
+        st_dot = self.skill_type_map.get("DamageOverTime")
+        st_attack = self.skill_type_map.get("Attack")
+        has_direct_dmg_st = bool(
+            active_gem.skill_types
+            & {x for x in (st_hit, st_dmg, st_dot, st_attack) if x is not None}
+        )
+        is_offering_or_buff_only = (
+            (
+                "buff" in active_tags
+                or bool(st_buff and st_buff in active_gem.skill_types)
+                or bool(st_offering and st_offering in active_gem.skill_types)
+                or bool(active_tags & {"curse", "mark"})
+            )
+            and "herald" not in active_tags
+            and "meta" not in active_tags
+            and not is_attack
+            and not has_direct_dmg_st
+            and not (
+                bool(st_creates_minion and st_creates_minion in active_gem.skill_types)
+                and not bool(st_offering and st_offering in active_gem.skill_types)
+                and "buff" not in active_tags
+            )
+        )
         # Minion gem tags omit projectile/area/spell even when the minion casts AoE projectile spells
         # (e.g. Skeletal Frost Mage, Storm Mage, Arsonist, Sniper, Djinn).
         is_caster_minion = is_minion and (
@@ -693,6 +792,9 @@ class GameData:
                 continue
 
             sup_tags = set(sup.tags)
+            # Enforce exact PoB2 grantedEffect support legality (requireSkillTypes / excludeSkillTypes / ignoreMinionTypes)
+            if not self.can_support_gem(active_gem, sup):
+                continue
             # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers,
             # while allowing verified PoE2 0.5 Lineage supports (Paquate's Pact for Warcries, Trickster's Shard for Spells).
             if "grants_active_skill" in sup_tags and not (
@@ -707,12 +809,39 @@ class GameData:
                 continue
             if name_low in ("uhtred's exodus", "uhtred's omen", "uhtred's augury", "varashta's blessing"):
                 continue
+            # Never put area-shrinking or pure-DPS supports onto 0-damage Buff / Offering / Curse / Mark utility skills
+            # (e.g. Concentrated Area on Pain Offering, or Minion DPS / Spell DPS supports on Grim Feast)!
+            if is_offering_or_buff_only and (
+                "concentrated area" in name_low
+                or any(
+                    bad_u in name_low
+                    for bad_u in (
+                        "controlled destruction",
+                        "considered casting",
+                        "brutality",
+                        "elemental focus",
+                        "elemental army",
+                        "crazed minions",
+                        "hulking minions",
+                        "feeding frenzy",
+                        "minion instability",
+                        "minion pact",
+                        "minion mastery",
+                        "muster",
+                    )
+                )
+            ):
+                continue
             # Filter obvious incompatibilities
             if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
                 continue
             if is_spell and "attack" in sup_tags and "spell" not in sup_tags:
                 continue
+            # Note: Minion Pact has `"minion" in sup_tags` + `ignore_minion_types=True` (drains a nearby minion to boost YOUR self-cast hit/DoT).
+            # `can_support_gem` blocks Minion Pact on persistent minions; keep it off non-minion archetypes that lack minions to drain.
             if not is_minion and "minion" in sup_tags:
+                continue
+            if is_minion and sup.ignore_minion_types and not has_direct_dmg_st:
                 continue
             if "melee" in sup_tags and "melee" not in active_tags:
                 continue
@@ -769,6 +898,7 @@ class GameData:
                         "sacrifice a portion of your life",
                         "lose life, mana, and energy shield",
                         "lose life based on your rage",
+                        "explode when reduced to low life",
                     )
                 )
             ):
@@ -779,13 +909,13 @@ class GameData:
             # Skip obvious wrong-element damage supports (e.g. Fire Penetration / Chaos Attunement on pure Lightning,
             # or Physical Mastery on pure elemental spells, or Fire/Cold/Lightning Mastery on pure Physical attacks)
             ele_tags = active_tags & {"fire", "cold", "lightning", "chaos"}
-            is_pure_phys = is_attack and not ele_tags
+            is_pure_phys = (is_attack or is_minion) and not ele_tags
             sup_eles = {e for e in ("fire", "cold", "lightning", "chaos") if e in name_low}
             if sup_eles and ele_tags and not (sup_eles & ele_tags):
                 continue
             if "physical" in name_low and ele_tags and "physical" not in active_tags:
                 continue
-            if "brutality" in name_low and ele_tags and "physical" not in active_tags:
+            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed"):
                 continue
             if is_pure_phys and sup_eles and any(k in name_low for k in ("mastery", "penetration", "attunement")):
                 continue
@@ -927,10 +1057,27 @@ class GameData:
                 for kw in ("scouring flame", "searing flame", "immolate", "fire attunement", "fire penetration", "eternal flame", "swift affliction", "wildfire"):
                     if kw in name_low:
                         score += 6.0
-            if is_minion:
-                for kw in ("minion", "feeding", "elemental army", "rapid attacks", "brutality", "muster"):
+            if is_offering_or_buff_only:
+                for kw in ("prolonged duration", "magnified area", "danse macabre", "cooldown recovery", "inspiration", "heightened curse", "focused curse", "hex bloom"):
+                    if kw in name_low:
+                        score += 6.5
+            elif is_minion:
+                for kw in (
+                    "minion mastery",
+                    "crazed minions",
+                    "hulking minions",
+                    "feeding",
+                    "rapid attacks",
+                    "muster",
+                    "deathmarch",
+                    "meat shield",
+                ):
                     if kw in name_low:
                         score += 5.0
+                if ele_tags and "elemental army" in name_low:
+                    score += 5.0
+                if is_pure_phys and "brutality" in name_low:
+                    score += 5.0
                 if is_area_minion and "concentrated area" in name_low:
                     score += 6.0
                 if is_caster_minion:
@@ -986,6 +1133,10 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
 
     tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
     gems_raw = json.loads(gems_path.read_text(encoding="utf-8"))
+    if auto_extract and "skillTypes" not in gems_raw:
+        extract_all_data(cache_dir)
+        tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
+        gems_raw = json.loads(gems_path.read_text(encoding="utf-8"))
     bases_raw = json.loads(bases_path.read_text(encoding="utf-8"))
     uniques_raw = json.loads(uniques_path.read_text(encoding="utf-8"))
 
@@ -1073,6 +1224,16 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         raw_families = raw.get("gemFamily") or []
         gem_families = tuple(str(f) for f in raw_families if f)
         is_lineage = bool(raw.get("isLineage", False)) or ("lineage" in tags_list)
+        raw_extra = raw.get("extraEffects") or []
+        extra_effects = tuple(
+            (
+                frozenset(int(x) for x in (ef.get("skillTypes") or ())),
+                frozenset(int(x) for x in (ef.get("minionSkillTypes") or ())),
+                bool(ef.get("cannotBeSupported", False)),
+            )
+            for ef in raw_extra
+            if isinstance(ef, dict)
+        )
         return GemInfo(
             id=str(raw["id"]),
             game_id=str(raw.get("gameId", raw["id"])),
@@ -1098,6 +1259,15 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             gem_families=gem_families,
             is_lineage=is_lineage,
             cooldown=float(raw.get("cooldown", 0.0) or 0.0),
+            skill_types=frozenset(int(x) for x in (raw.get("skillTypes") or ())),
+            minion_skill_types=frozenset(int(x) for x in (raw.get("minionSkillTypes") or ())),
+            extra_effects=extra_effects,
+            require_skill_types=tuple(int(x) for x in (raw.get("requireSkillTypes") or ())),
+            exclude_skill_types=tuple(int(x) for x in (raw.get("excludeSkillTypes") or ())),
+            ignore_minion_types=bool(raw.get("ignoreMinionTypes", False)),
+            support_gems_only=bool(raw.get("supportGemsOnly", False)),
+            from_item=bool(raw.get("fromItem", False)),
+            cannot_be_supported=bool(raw.get("cannotBeSupported", False)),
         )
 
     def _gem_canonical_key(g: GemInfo) -> tuple[int, int, int, int, str]:
@@ -1216,4 +1386,5 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         spectres=spectres_list,
         captured_minions_by_id=captured_by_id,
         oracle_unseen_graph=oracle_unseen_graph,
+        skill_type_map={str(k): int(v) for k, v in (gems_raw.get("skillTypes") or {}).items()},
     )

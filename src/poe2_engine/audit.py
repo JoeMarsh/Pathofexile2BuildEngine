@@ -396,14 +396,20 @@ def run_engine_mechanical_audit(
             "chakra_runes": len(gear_ma.character_runes),
             "earned_cfg_keys": sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG),
         }
+        has_snipers_mark = any(
+            any(str(g.get("name", "")).lower() == "sniper's mark" for g in (grp.get("gems") or ()))
+            for grp in ut_ma
+        )
         checks.append(AuditCheck(
             "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
             "PASS" if (
-                bool(cfg_ma.get("useFrenzyCharges")) == snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
+                bool(cfg_ma.get("useFrenzyCharges")) == (
+                    has_snipers_mark and snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
+                )
                 and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
             ) else "PARTIAL",
             f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))} | "
-            f"Sniper's Mark crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",
+            f"Sniper's Mark ({has_snipers_mark}) crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",
         ))
         checks.append(AuditCheck(
             "Ascendancy-Specific & Unarmed Hollow Palm (Ring 3, Chakra Runes, Hollow Palm + Form)",

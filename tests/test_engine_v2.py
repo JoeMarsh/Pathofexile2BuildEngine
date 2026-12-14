@@ -151,7 +151,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             "main_skill": fg.name,
             "defense_profile": "life_evasion",
             "offense_profile": gear.offense_profile,
-            "supports": ["Elemental Focus", "Elemental Armament II", "Double Barrel II", "Concentrated Area", "Rageforged II"],
+            "supports": ["Elemental Focus", "Rageforged II", "Double Barrel II", "Concentrated Area", "Elemental Armament II"],
             "spirit_gems": ["Eternal Rage", "Shard Scavenger"],
             "partner_supports": p_sups,
             "main_nodes": [cls.start_node_id],
@@ -177,6 +177,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             {"role": "main", "gems": [{"n": fg.name, "l": 20, "q": 20}, {"n": "Elemental Armament II", "l": 1, "q": 0}, {"n": "Double Barrel II", "l": 1, "q": 0}]},
             {"role": "combo", "gems": [{"n": "Permafrost Bolts", "l": 20, "q": 20}, *[{"n": ps, "l": 1, "q": 0} for ps in p_sups]]},
             {"role": "spirit", "gems": [{"n": "Eternal Rage", "l": 20, "q": 20}]},
+            {"role": "utility", "gems": [{"n": "Mirage Deadeye", "l": 20, "q": 20}, {"n": "Shockburst Shards", "l": 20, "q": 20}]},
         ]
         stages = _build_leveling_roadmap(gd, cls, asc, fg, dummy_entry, "endgame", final_skills, [])
         st1_groups = {g["name"]: g["supports"] for g in stages[0]["skillGroups"]}
@@ -185,8 +186,114 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         assert "Permafrost Bolts" in st1_groups
         assert len(st1_groups["Permafrost Bolts"]) == 2
         assert "Elemental Armament I" in st1_groups["Fragmentation Rounds"]
+        # Stage 3 (Lv 45) must NOT attach Rageforged before Eternal Rage unlocks at Lv 58 (even with "Mirage" substring!)
+        assert all("rageforged" not in s.lower() for s in stages[2]["supports"])
+        # Stage 4 (Lv 65) unlocks Eternal Rage (Lv 58) and activates Rageforged II
+        assert any("rageforged" in s.lower() for s in stages[3]["supports"])
     finally:
         w.close()
+
+
+def test_minion_support_legality_act1_openers_and_spectre_metadata() -> None:
+    from poe2_engine.trainer import ArchiveEntry
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    mp1 = gd.find_gem("Minion Pact I")
+    mp2 = gd.find_gem("Minion Pact II")
+    ca = gd.find_gem("Concentrated Area")
+
+    # 1. PoB2 SkillType legality: Minion Pact is strictly forbidden on persistent minions & buffs, allowed on self-cast hits/DoTs
+    for minion_name in ("Skeletal Warrior", "Skeletal Sniper", "Summon Spectre", "Pain Offering", "Grim Feast"):
+        mg = gd.find_gem(minion_name)
+        assert not gd.can_support_gem(mg, mp1), f"Minion Pact I must not support {minion_name}"
+        assert not gd.can_support_gem(mg, mp2), f"Minion Pact II must not support {minion_name}"
+        compat_names = {s.name for s in gd.get_compatible_supports(mg, max_level=90, limit=50)}
+        assert "Minion Pact I" not in compat_names and "Minion Pact II" not in compat_names
+        assert "Minion Instability" not in compat_names
+
+    for self_cast in ("Unearth", "Essence Drain"):
+        sg = gd.find_gem(self_cast)
+        assert gd.can_support_gem(sg, mp1)
+    assert not gd.can_support_gem(gd.find_gem("Essence Drain"), ca)
+
+    # 2. Pain Offering & Grim Feast never get Concentrated Area or minion/spell DPS filler supports;
+    #    Skeletal Sniper never gets Brutality (which bricks Gas Arrow Fire/Chaos damage)
+    po_compat = {s.name for s in gd.get_compatible_supports(gd.find_gem("Pain Offering"), max_level=90, limit=30)}
+    assert "Concentrated Area" not in po_compat
+    assert {"Magnified Area II", "Prolonged Duration II", "Danse Macabre"} <= po_compat
+
+    sniper_compat_14 = {s.name for s in gd.get_compatible_supports(gd.find_gem("Skeletal Sniper"), max_level=14, limit=20)}
+    assert "Brutality I" not in sniper_compat_14
+
+    # 3. Summon Spectre (Terracotta Soldier 16-Spirit ambush variant) leveling roadmap:
+    #    Stage 1 (Lv 14) pivots from Skeletal Sniper WITH Lv-1 Act 1 clear openers (Unearth + Flame Wall),
+    #    clean Grim Feast / Pain Offering supports, and pivots to Summon Spectre at Stage 2 (Lv 28).
+    cls = gd.find_class("Witch")
+    asc = gd.find_ascendancy(cls, "Infernalist")
+    spec_gem = gd.find_gem("Summon Spectre")
+    terracotta = next(s for s in gd.spectres if "TerracottaGuardianSceptreAmbush" in s.id)
+    assert int(round(terracotta.spectre_reservation)) == 16
+
+    spectre_entry = ArchiveEntry.from_dict({
+        "archetype_key": "Infernalist__Summon Spectre",
+        "behavior_cell": "boss_fast|map_fast|tank_mid",
+        "budget_tier": "mid_game",
+        "class_id": cls.id,
+        "class_name": cls.name,
+        "ascendancy_id": asc.id,
+        "ascendancy_name": asc.name,
+        "main_skill": "Summon Spectre",
+        "skill_minion_id": terracotta.id,
+        "skill_minion_name": terracotta.name,
+        "defense_profile": "es",
+        "offense_profile": "minion",
+        "supports": ["Feeding Frenzy II", "Pure Brutality", "Controlled Destruction", "Hulking Minions"],
+        "spirit_gems": ["Grim Feast"],
+        "main_nodes": [cls.start_node_id],
+        "ascendancy_nodes": [],
+        "attribute_choices": {},
+        "character_level": 92,
+        "effective_dps": 650_000.0,
+        "total_ehp": 45_000.0,
+        "pob_score": 80.0,
+        "sim_combined": 82.0,
+        "sim_bosser": 84.0,
+        "sim_mapper": 80.0,
+        "sim_tank": 82.0,
+        "fitness": 82.0,
+        "maps_per_hour": 20.0,
+        "map_survival_rate": 1.0,
+        "pinnacle_kill_rate": 1.0,
+        "pinnacle_ttk": 10.0,
+        "mana_uptime": 1.0,
+        "estimated_divines": 10.0,
+    })
+    final_skills = [
+        {"role": "main", "gems": [{"n": "Summon Spectre", "l": 20, "q": 20, "c": 16}, {"n": "Feeding Frenzy II", "l": 1, "q": 0}, {"n": "Pure Brutality", "l": 1, "q": 0}]},
+        {"role": "spirit", "gems": [{"n": "Grim Feast", "l": 20, "q": 20}]},
+        {"role": "curse", "gems": [{"n": "Vulnerability", "l": 20, "q": 20}, {"n": "Heightened Curse", "l": 1, "q": 0}]},
+        {"role": "empower", "gems": [{"n": "Pain Offering", "l": 20, "q": 20}, {"n": "Danse Macabre", "l": 1, "q": 0}, {"n": "Prolonged Duration II", "l": 1, "q": 0}, {"n": "Magnified Area II", "l": 1, "q": 0}]},
+    ]
+    stages = _build_leveling_roadmap(gd, cls, asc, spec_gem, spectre_entry, "mid_game", final_skills, [])
+    st1 = stages[0]
+    st2 = stages[1]
+    assert st1["skill"] != "Summon Spectre"
+    assert st2["skill"] == "Summon Spectre"
+    st1_map = {g["name"]: g for g in st1["skillGroups"]}
+    assert "Unearth" in st1_map, "Stage 1 Minion leveling must include Lv-1 Unearth clear opener"
+    assert ("Flame Wall" in st1_map or "Contagion" in st1_map), "Stage 1 Minion leveling must include Flame Wall or Contagion"
+    assert "Pain Offering" in st1_map and st1_map["Pain Offering"]["unlockLevel"] == 14
+    for stg in stages:
+        for grp in stg["skillGroups"]:
+            sups_low = {s.lower() for s in grp["supports"]}
+            assert "minion pact i" not in sups_low and "minion pact ii" not in sups_low
+            assert "minion instability" not in sups_low
+            if grp["name"] == "Pain Offering":
+                assert "concentrated area" not in sups_low
+            if grp["name"] == "Grim Feast":
+                assert not (sups_low & {"controlled destruction", "considered casting", "crazed minions", "hulking minions"})
+            if grp["name"] == "Skeletal Sniper":
+                assert "brutality i" not in sups_low and "brutality ii" not in sups_low
 
 
 def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path) -> None:

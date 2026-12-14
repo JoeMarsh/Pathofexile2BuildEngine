@@ -398,6 +398,41 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 					end
 				end
 			end
+			local function setToSortedInts(tbl)
+				local out = {}
+				if type(tbl) == "table" then
+					for k, v in pairs(tbl) do
+						if v and type(k) == "number" then
+							table.insert(out, k)
+						end
+					end
+					table.sort(out)
+				end
+				return out
+			end
+			local function listToInts(tbl)
+				local out = {}
+				if type(tbl) == "table" then
+					for i = 1, #tbl do
+						if type(tbl[i]) == "number" then
+							table.insert(out, tbl[i])
+						end
+					end
+				end
+				return out
+			end
+			local extraEffectsOut = {}
+			for _, addField in ipairs({ "additionalGrantedEffectId1", "additionalGrantedEffectId2" }) do
+				local addId = gem[addField]
+				if addId and data.skills and data.skills[addId] and not data.skills[addId].support then
+					local age = data.skills[addId]
+					table.insert(extraEffectsOut, {
+						skillTypes = setToSortedInts(age.skillTypes),
+						minionSkillTypes = setToSortedInts(age.minionSkillTypes),
+						cannotBeSupported = age.cannotBeSupported == true,
+					})
+				end
+			end
 			local entry = {
 				id = gid,
 				gameId = gem.gameId or gid,
@@ -424,6 +459,15 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				cooldown = gemCooldown,
 				gemFamily = gemFamily,
 				isLineage = isLineage,
+				skillTypes = setToSortedInts(ge.skillTypes),
+				minionSkillTypes = setToSortedInts(ge.minionSkillTypes),
+				extraEffects = extraEffectsOut,
+				requireSkillTypes = listToInts(ge.requireSkillTypes),
+				excludeSkillTypes = listToInts(ge.excludeSkillTypes),
+				ignoreMinionTypes = ge.ignoreMinionTypes == true,
+				supportGemsOnly = ge.supportGemsOnly == true,
+				fromItem = ge.fromItem == true,
+				cannotBeSupported = ge.cannotBeSupported == true,
 			}
 			if ge.support then
 				table.insert(supportGems, entry)
@@ -441,7 +485,17 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 		return (a.id or "") < (b.id or "")
 	end)
 
+	local skillTypeMap = {}
+	if type(SkillType) == "table" then
+		for k, v in pairs(SkillType) do
+			if type(k) == "string" and type(v) == "number" then
+				skillTypeMap[k] = v
+			end
+		end
+	end
+
 	local ok2, err2 = writeJsonFile(cacheDir .. "/gems.json", {
+		skillTypes = skillTypeMap,
 		active = activeGems,
 		support = supportGems,
 	})
@@ -3127,8 +3181,17 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 					for _, ae in ipairs(activeEffects) do
 						local st = {}
 						for k, v in pairs(ae.skillTypes or {}) do st[k] = v end
-						for k, v in pairs(ae.minionSkillTypes or {}) do st[k] = v end
-						local ask = { activeEffect = { grantedEffect = ae }, skillTypes = st, skillFlags = {} }
+						local mst = {}
+						for k, v in pairs(ae.minionSkillTypes or {}) do mst[k] = v end
+						local actorStub = {}
+						actorStub.enemy = { player = actorStub }
+						local ask = {
+							activeEffect = { grantedEffect = ae, gemData = (not ae.fromItem) and true or nil },
+							skillTypes = st,
+							minionSkillTypes = mst,
+							skillFlags = {},
+							actor = actorStub,
+						}
 						if calcLib.canGrantedEffectSupportActiveSkill(gd.grantedEffect, ask) then
 							canSup = true
 							break
