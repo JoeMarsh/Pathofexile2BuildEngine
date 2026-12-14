@@ -33,6 +33,7 @@ local _currentUniqueJewel = nil
 local _currentUniqueJewelSocket = nil
 local _autoJewelPool = {}
 local _autoUniqueJewelId = nil
+local _pristineDefaultConfig = nil
 
 local function safeNum(v)
 	if type(v) == "number" then
@@ -2339,6 +2340,12 @@ end
 
 local function applyBuildSpec(spec)
 	newBuild()
+	if not _pristineDefaultConfig and build and build.configTab and build.configTab.input then
+		_pristineDefaultConfig = {}
+		for k, v in pairs(build.configTab.input) do
+			_pristineDefaultConfig[k] = v
+		end
+	end
 	_currentJewelTemplate = spec.jewelTemplate
 	_currentUniqueJewel = spec.uniqueJewel
 	_currentUniqueJewelSocket = tonumber(spec.uniqueJewelSocketNodeId)
@@ -2549,6 +2556,11 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			local cfgInput = (build.configTab.configSets and build.configTab.activeConfigSetId and build.configTab.configSets[build.configTab.activeConfigSetId] and build.configTab.configSets[build.configTab.activeConfigSetId].input) or build.configTab.input
 			for k in pairs(cfgInput) do
 				cfgInput[k] = nil
+			end
+			if _pristineDefaultConfig then
+				for k, v in pairs(_pristineDefaultConfig) do
+					cfgInput[k] = v
+				end
 			end
 			for k, v in pairs(patch.config) do
 				cfgInput[k] = v

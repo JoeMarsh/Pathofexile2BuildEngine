@@ -1968,9 +1968,8 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
                 req_t = ("spell",)
                 forb_t = ("channelling", "minion", "totem", "trap")
             elif {"fire", "cold", "lightning"} <= sp_tags:
-                elem_hit = tuple(sorted(eff_tags & {"fire", "cold", "lightning"}))[:1]
-                req_t = elem_hit if elem_hit else ("attack",)
-                forb_t = ("minion", "totem", "trap")
+                req_t = ("attack",) if "attack" in eff_tags else tuple(sorted(eff_tags & {"fire", "cold", "lightning"}))[:1]
+                forb_t = ("channelling", "minion", "totem", "trap")
             else:
                 req_t = tuple(sorted(eff_tags & {"attack", "spell", "melee", "projectile"}))[:1]
                 if "rage" in sp_desc_low:
