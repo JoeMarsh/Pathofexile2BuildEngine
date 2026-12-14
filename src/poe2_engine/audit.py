@@ -935,6 +935,8 @@ def audit_site_exports(
             all_items_low_aud = " ".join(items_by_id.values()).lower()
             if ("herald of ash" in all_gems or "elemental weakness" in all_gems) and "plaguefinger" not in all_items_low_aud:
                 violations["poison_trap_mismatched_herald_or_curse"].append(f"{bid}: Herald of Ash / Elemental Weakness on pure Poison Trap")
+        if mlow == "ancestral warrior totem" and "lingering illusion" in all_gems:
+            violations["lingering_illusion_on_endurance_totem"].append(f"{bid}: Lingering Illusion on Endurance-only Ancestral Warrior Totem")
 
         # 9. Wrong-ascendancy config flags
         if cfg.get("Unbound") and asc != "Invoker":

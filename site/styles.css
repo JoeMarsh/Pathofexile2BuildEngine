@@ -1308,6 +1308,19 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   background: rgba(16, 185, 129, 0.22);
   border: 1px solid rgba(52, 211, 153, 0.45);
 }
+.gem-count-tag {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 3px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.20);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  cursor: help;
+}
 
 /* Engine-Discovered Combo Glowing Badge & Modal Callout */
 .engine-combo-badge {

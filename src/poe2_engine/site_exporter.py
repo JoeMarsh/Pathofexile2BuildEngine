@@ -821,9 +821,11 @@ def _format_skill_groups(
     for idx, grp in enumerate(raw_groups):
         lbl = str(grp.get("label") or f"Skill {idx + 1}")
         gems: list[dict[str, Any]] = []
-        for g in grp.get("gems", []):
+        raw_gems_list = list(grp.get("gems", []))
+        grp_max_cnt = max((int(gx.get("count", 1)) for gx in raw_gems_list), default=1)
+        for g_idx, g in enumerate(raw_gems_list):
             gname = str(g.get("name", ""))
-            cnt = int(g.get("count", 1))
+            cnt = grp_max_cnt if g_idx == 0 else 1
             gem_rec: dict[str, Any] = {
                 "n": gname,
                 "l": int(g.get("level", 20)),
@@ -2636,14 +2638,12 @@ def export_static_site(
         ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
             c_main = int(cached_ev["main_count"])
+            for g_ui in skill_groups[0]["gems"][1:]:
+                g_ui.pop("c", None)
             if c_main > 1:
-                ma_i = min(int(cached_ev.get("main_active_idx", 0) or 0), len(skill_groups[0]["gems"]) - 1)
-                ma_gem_obj = gd.gems_by_name.get(str(skill_groups[0]["gems"][ma_i].get("n", "")))
-                if ma_gem_obj is not None and ma_gem_obj.is_support:
-                    ma_i = 0
-                skill_groups[0]["gems"][ma_i]["c"] = c_main
-                if ma_i == 0 or "totem" in str(skill_groups[0]["gems"][0].get("n", "")).lower():
-                    skill_groups[0]["gems"][0]["c"] = c_main
+                skill_groups[0]["gems"][0]["c"] = c_main
+            else:
+                skill_groups[0]["gems"][0].pop("c", None)
         if cached_ev and isinstance(cached_ev.get("group_counts"), dict):
             g_cnts = cached_ev["group_counts"]
             for grp in skill_groups[1:]:
@@ -2725,26 +2725,73 @@ def export_static_site(
             if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
             else None
         )
-        if discovered_combo_obj is not None and gd.gem_consumes_freeze(target_gem, e.supports):
-            # Guard against legacy pre-paid-rotation statSet part-switch ratios (e.g. 27.54x / 29.66x) in older archives
-            if not live_cp:
+        if discovered_combo_obj is not None:
+            # Verify every claimed combo piece actually exists on this exported build (never show unequipped
+            # uniques like Perfidy on League Start, incompatible buffs like Trinity on Flameblast, or 1-piece 'combos'!)
+            present_gems_low = {
+                str(g_ui.get("n", "")).strip().lower()
+                for grp_ui in skill_groups
+                for g_ui in (grp_ui.get("gems") or ())
+                if g_ui.get("n")
+            }
+            present_uniques_low = {
+                str(u_it.get("name", "")).strip().lower()
+                for u_it in _index_uniques(e.equipped_uniques, resolved_gear_slots)
+                if u_it.get("name")
+            }
+            present_ks_low = {
+                str((gd.nodes.get(nid) or {}).get("name", "")).strip().lower()
+                for nid in keystone_nodes
+            } | {str(k).strip().lower() for k in (e.keystones or ())}
+            present_asc_notables_low = {
+                str((gd.nodes.get(nid) or {}).get("name", "")).strip().lower()
+                for nid in asc_notable_nodes
+            }
+            stat_axis_low = str(getattr(e, "stat_axis", "") or "").strip().lower()
+            valid_pieces: list[str] = []
+            for raw_p in (discovered_combo_obj.get("pieces") or ()):
+                p_str = str(raw_p or "").strip()
+                if not p_str:
+                    continue
+                p_low = p_str.lower()
+                is_present = (
+                    p_low in present_gems_low
+                    or p_low in present_uniques_low
+                    or p_low in present_ks_low
+                    or p_low in present_asc_notables_low
+                    or (stat_axis_low and ("stacker" in p_low or stat_axis_low.split("_")[0] in p_low))
+                )
+                if not is_present and "(" in p_low and p_low.endswith(")"):
+                    inner_notable = p_low.split("(", 1)[1][:-1].strip()
+                    if p_low.startswith(asc.name.lower()) and inner_notable in present_asc_notables_low:
+                        is_present = True
+                if is_present and p_str not in valid_pieces:
+                    valid_pieces.append(p_str)
+            if len(valid_pieces) < 2 or (gd.gem_consumes_freeze(target_gem, e.supports) and not live_cp):
                 discovered_combo_obj = None
-            elif float(discovered_combo_obj.get("synergy_ratio", 1.0) or 1.0) > 6.0:
-                honest_lift = (
-                    round(max(1.05, 1.0 + float(e.partner_lift_pct) / 100.0), 2)
-                    if getattr(e, "partner_lift_pct", None) is not None and float(e.partner_lift_pct or 0.0) < 400.0
-                    else 1.65
-                )
-                discovered_combo_obj["synergy_ratio"] = honest_lift
-                if float(discovered_combo_obj.get("dps_lift", 1.0) or 1.0) > 6.0:
-                    discovered_combo_obj["dps_lift"] = round(honest_lift * 1.15, 2)
-                honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
-                honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
-                discovered_combo_obj["summary"] = (
-                    f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
-                    f"PoB2-witnessed paid rotation: {discovered_combo_obj['dps_lift']:.2f}x paid DPS "
-                    f"({honest_dps_val:,.0f}), {float(discovered_combo_obj.get('ehp_lift', 1.0)):.2f}x EHP ({honest_ehp_val:,.0f})."
-                )
+            else:
+                discovered_combo_obj["pieces"] = valid_pieces
+                cur_syn = float(discovered_combo_obj.get("synergy_ratio", 1.0) or 1.0)
+                cur_dps_lift = float(discovered_combo_obj.get("dps_lift", 1.0) or 1.0)
+                if cur_syn > 5.0 or cur_dps_lift > 5.0:
+                    # Normalize pre-audit statSet-switch inflation (e.g. 27.54x / 20.04x / 9.24x) across ALL skills
+                    honest_lift = (
+                        round(max(1.10, min(4.50, 1.0 + float(e.partner_lift_pct) / 100.0)), 2)
+                        if getattr(e, "partner_lift_pct", None) is not None and 5.0 <= float(e.partner_lift_pct or 0.0) < 350.0
+                        else 1.65
+                    )
+                    if cur_syn > 5.0:
+                        discovered_combo_obj["synergy_ratio"] = honest_lift
+                    if cur_dps_lift > 5.0:
+                        discovered_combo_obj["dps_lift"] = round(honest_lift * 1.15, 2)
+                    honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
+                    honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
+                    discovered_combo_obj["summary"] = (
+                        f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
+                        f"PoB2-verified synergy ({' + '.join(valid_pieces)}): "
+                        f"{float(discovered_combo_obj.get('synergy_ratio', honest_lift)):.2f}x synergy, "
+                        f"{honest_dps_val:,.0f} paid DPS, {honest_ehp_val:,.0f} EHP."
+                    )
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
         if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):

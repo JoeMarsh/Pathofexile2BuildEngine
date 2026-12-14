@@ -1491,7 +1491,9 @@ def _spirit_buff_compatible(
         # Stormblast Bolts auto-sockets Explosive Shot inside Mirage Archer / Projected Mirage as its Detonator!
         return mlow == "stormblast bolts"
     if b == "lingering illusion":
-        return mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder", "oil barrage") or ("totem" in tags and "conditional" in tags)
+        return mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder", "oil barrage") or (
+            "totem" in tags and "conditional" in tags and "power" in desc_low
+        )
     if b == "combat frenzy":
         return is_attack and not is_minion and bool(
             "cold" in tags or "pin" in tags or "freeze" in desc_low or "electrocute" in desc_low
