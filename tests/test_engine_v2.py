@@ -225,14 +225,19 @@ def test_minion_support_legality_act1_openers_and_spectre_metadata() -> None:
     sniper_compat_14 = {s.name for s in gd.get_compatible_supports(gd.find_gem("Skeletal Sniper"), max_level=14, limit=20)}
     assert "Brutality I" not in sniper_compat_14
 
-    # 3. Summon Spectre (Terracotta Soldier 16-Spirit ambush variant) leveling roadmap:
+    # 3. Summon Spectre (SpectreOverrides.dat resolves pre-capture 16-Spirit Ambush wrapper -> true 53-Spirit TerracottaGuardianSceptre):
     #    Stage 1 (Lv 14) pivots from Skeletal Sniper WITH Lv-1 Act 1 clear openers (Unearth + Flame Wall),
     #    clean Grim Feast / Pain Offering supports, and pivots to Summon Spectre at Stage 2 (Lv 28).
     cls = gd.find_class("Witch")
     asc = gd.find_ascendancy(cls, "Infernalist")
     spec_gem = gd.find_gem("Summon Spectre")
-    terracotta = next(s for s in gd.spectres if "TerracottaGuardianSceptreAmbush" in s.id)
-    assert int(round(terracotta.spectre_reservation)) == 16
+    assert all("TerracottaGuardianSceptreAmbush" not in s.id for s in gd.spectres)
+    assert gd.resolve_captured_minion_id(
+        "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptreAmbush__"
+    ) == "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptre"
+    terracotta = next(s for s in gd.spectres if s.name == "Terracotta Soldier")
+    assert terracotta.id == "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptre"
+    assert int(round(terracotta.spectre_reservation)) == 53
 
     spectre_entry = ArchiveEntry.from_dict({
         "archetype_key": "Infernalist__Summon Spectre",

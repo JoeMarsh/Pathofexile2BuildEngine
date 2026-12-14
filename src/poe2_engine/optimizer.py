@@ -2315,6 +2315,8 @@ def _build_spec_dict(
             "count": eff_main_count,
         }
         resolved_skill_minion = str(skill_minion_id or getattr(gear, "skill_minion_id", "") or "").strip()
+        if resolved_skill_minion and game_data is not None:
+            resolved_skill_minion = game_data.resolve_captured_minion_id(resolved_skill_minion)
         if not resolved_skill_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
             def_cm = default_captured_minion(game_data, main_gem, asc.name)
             if def_cm is not None:
@@ -2829,6 +2831,8 @@ def _build_spec_dict(
     if gear.character_runes:
         spec_dict["characterRunes"] = gear.character_runes
     eff_spec_minion = str(skill_minion_id or getattr(gear, "skill_minion_id", "") or "").strip()
+    if eff_spec_minion and game_data is not None:
+        eff_spec_minion = game_data.resolve_captured_minion_id(eff_spec_minion)
     if not eff_spec_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
         def_cm_end = default_captured_minion(game_data, main_gem, asc.name)
         if def_cm_end is not None:

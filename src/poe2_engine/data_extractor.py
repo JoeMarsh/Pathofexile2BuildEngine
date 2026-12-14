@@ -360,7 +360,15 @@ class GameData:
     beasts: list[CapturedMinionInfo] = field(default_factory=list)
     spectres: list[CapturedMinionInfo] = field(default_factory=list)
     captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
+    spectre_overrides: dict[str, str] = field(default_factory=dict)
     oracle_unseen_graph: nx.Graph = field(default_factory=nx.Graph)
+
+    def resolve_captured_minion_id(self, minion_id: str) -> str:
+        """Resolve any pre-capture Ambush/wrapper monster ID through PoB2's `SpectreOverrides.dat` mapping."""
+        mid = (minion_id or "").strip()
+        if not mid:
+            return ""
+        return self.spectre_overrides.get(mid, mid)
     skill_type_map: dict[str, int] = field(default_factory=dict)
     _tier0_unlock_cache: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -1333,10 +1341,20 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     beasts_list: list[CapturedMinionInfo] = []
     spectres_list: list[CapturedMinionInfo] = []
     captured_by_id: dict[str, CapturedMinionInfo] = {}
+    spectre_overrides: dict[str, str] = {}
     bs_path = cache_dir / "beasts_spectres.json"
+    if auto_extract and bs_path.exists():
+        try:
+            if "spectreOverrides" not in json.loads(bs_path.read_text(encoding="utf-8")):
+                extract_all_data(cache_dir)
+        except Exception:
+            pass
     if bs_path.exists():
         try:
             bs_raw = json.loads(bs_path.read_text(encoding="utf-8"))
+            raw_ov = bs_raw.get("spectreOverrides")
+            if isinstance(raw_ov, dict):
+                spectre_overrides = {str(k): str(v) for k, v in raw_ov.items() if k and v}
             for kind_key, kind_lbl, target_list in (
                 ("beasts", "beast", beasts_list),
                 ("spectres", "spectre", spectres_list),
@@ -1385,6 +1403,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         beasts=beasts_list,
         spectres=spectres_list,
         captured_minions_by_id=captured_by_id,
+        spectre_overrides=spectre_overrides,
         oracle_unseen_graph=oracle_unseen_graph,
         skill_type_map={str(k): int(v) for k, v in (gems_raw.get("skillTypes") or {}).items()},
     )

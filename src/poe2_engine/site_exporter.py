@@ -655,7 +655,7 @@ def _reconstruct_spec_and_gear(
     s_jewel = str(getattr(entry, "spatial_jewel_raw", "") or "")
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
-    sm_id = str(getattr(entry, "skill_minion_id", "") or "")
+    sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
     if sm_id:
         gear.skill_minion_id = sm_id
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
@@ -2234,7 +2234,7 @@ def export_static_site(
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
             f"|{int(bool(getattr(e, 'spatial_jewel_raw', '')))}"
             f"|{len(getattr(e, 'custom_rare_items', None) or {})}"
-            f"|{str(getattr(e, 'skill_minion_id', '') or '')}"
+            f"|{gd.resolve_captured_minion_id(str(getattr(e, 'skill_minion_id', '') or ''))}"
         )
         cached = eval_cache.get(bid)
         if not cached or cached.get("sig") != sig:
@@ -2402,7 +2402,7 @@ def export_static_site(
             if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
             else None
         )
-        cap_minion_id = str(getattr(e, "skill_minion_id", "") or "")
+        cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
         cap_minion = gd.captured_minions_by_id.get(cap_minion_id) if cap_minion_id else None
         if cap_minion is None and cap_minion_name:
@@ -2422,17 +2422,10 @@ def export_static_site(
             if cap_minion.kind == "spectre":
                 sp_ea = int(round(cap_minion.spectre_reservation))
                 skill_minion_spirit = sp_ea
-                if "TerracottaGuardianSceptreAmbush" in cap_minion.id:
-                    skill_minion_hint = (
-                        f"Bind '{cap_minion.name}' in Act 2 (The Lost City — ambush variant that wakes near chests/triggers): "
-                        f"reserves only {sp_ea} Spirit each (do NOT bind the 53-Spirit dormant statue variant; "
-                        f"50 Spirit on generic gem pages is only an unbound placeholder)."
-                    )
-                else:
-                    skill_minion_hint = (
-                        f"Bind '{cap_minion.name}' using Bind Spectre (Uncut Lv 7 · Character Lv 22+) — "
-                        f"base reservation {sp_ea} Spirit per Spectre."
-                    )
+                skill_minion_hint = (
+                    f"Bind '{cap_minion.name}' using Bind Spectre (Uncut Lv 7 · Character Lv 22+) — "
+                    f"true post-capture reservation is {sp_ea} Spirit per Spectre."
+                )
             else:
                 pct_ea = round(cap_minion.companion_reservation, 1)
                 skill_minion_spirit = pct_ea
