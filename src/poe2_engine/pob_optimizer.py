@@ -20,7 +20,12 @@ from typing import Any, Callable
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_data
 from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
+from poe2_engine.gear import synthesize_gear_plan
 from poe2_engine.optimizer import (
+    _build_spec_dict,
+    _compute_main_skill_count,
+    _pick_spirit_gems,
+    _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
     is_lineage_allowed_for_tier,
@@ -153,10 +158,41 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         else:
             skill_groups = skills_el.findall("Skill")
 
+    enabled_skill_count = 0
+    for grp in skill_groups:
+        if str(grp.attrib.get("enabled", "true")).lower() == "false":
+            continue
+        if any(
+            str(g.attrib.get("enabled", "true")).lower() != "false" and str(g.attrib.get("nameSpec", "") or "").strip()
+            for g in grp.findall("Gem")
+        ):
+            enabled_skill_count += 1
+
+    # Count equipped combat gear slots in active ItemSet
+    equipped_item_count = 0
+    items_el = root.find("Items")
+    if items_el is not None:
+        active_iset = items_el.attrib.get("activeItemSet", "1")
+        item_sets = items_el.findall("ItemSet")
+        chosen_iset = next((s for s in item_sets if s.attrib.get("id") == active_iset), item_sets[0] if item_sets else None)
+        slot_els = chosen_iset.findall("Slot") if chosen_iset is not None else items_el.findall("Slot")
+        combat_slots = {
+            "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap",
+            "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt",
+        }
+        for sl in slot_els:
+            sname = str(sl.attrib.get("name", "") or "")
+            iid = str(sl.attrib.get("itemId", "") or "").strip()
+            if sname in combat_slots and iid and iid != "0":
+                equipped_item_count += 1
+
+    spec_title = str(spec_el.attrib.get("title", "") or "").strip() if spec_el is not None else ""
+
     return {
         "root": root,
         "main_group_idx": main_group_idx,
         "spec_el": spec_el,
+        "spec_title": spec_title,
         "all_nodes": all_nodes,
         "main_nodes": main_nodes,
         "active_main_nodes": active_main_nodes,
@@ -168,7 +204,34 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         "notables": sorted(set(notables)),
         "keystones": sorted(set(keystones)),
         "skill_groups": skill_groups,
+        "enabled_skill_count": enabled_skill_count,
+        "equipped_item_count": equipped_item_count,
     }
+
+
+def _suggest_skill_from_title(title: str, gd: GameData) -> str:
+    """Best-effort guess of a PoE2 active skill gem from a PoB2 spec title (e.g. 'Moba Permafrost 85')."""
+    import re as _re
+
+    t_low = (title or "").strip().lower()
+    if not t_low:
+        return ""
+    # 1. Exact full gem name substring (longest wins)
+    full_hits = [g.name for g in gd.active_gems if g.name.lower() in t_low]
+    if full_hits:
+        return max(full_hits, key=len)
+    # 2. Distinctive word match (>= 5 chars, ignoring generic guide words)
+    stop = {"moba", "mobalytics", "pohx", "build", "level", "leveling", "early", "endgame", "starter", "respec", "final", "guide", "setup", "shatter"}
+    tokens = [w for w in _re.findall(r"[a-z]{5,}", t_low) if w not in stop]
+    best_name = ""
+    best_score = 0
+    for g in gd.active_gems:
+        g_low = g.name.lower()
+        sc = sum(len(tok) for tok in tokens if tok in g_low)
+        if sc > best_score:
+            best_score = sc
+            best_name = g.name
+    return best_name
 
 
 def _find_main_skill_group(
@@ -591,6 +654,9 @@ def optimize_pob_xml(
     use_node_power: bool = False,
     two_round: bool = False,
     respec_penalty: float = 0.0,
+    override_main_skill: str | None = None,
+    override_ascendancy: str | None = None,
+    auto_fill_missing: bool = True,
     full_episodes: int = 60,
     workers: int = 4,
     game_data: GameData | None = None,
@@ -625,16 +691,57 @@ def optimize_pob_xml(
         insp_orig = w.inspect_xml(orig_xml)
         orig_lists = _extract_inspection_lists(insp_orig, gd)
 
-        # Resolve Class, Ascendancy, and Main Gem
+        # Resolve Class, Ascendancy, and detect missing skills / gear / ascendancy
         cls = next((c for c in gd.classes.values() if c.name.lower() == ev_orig.class_name.lower()), None)
         if cls is None:
             return {"ok": False, "error": f"Unknown PoE2 class '{ev_orig.class_name}' in imported PoB2."}
-        asc = next((a for a in cls.ascendancies if a.name.lower() == ev_orig.ascendancy_name.lower()), None)
+
+        missing_skills = orig_parsed["enabled_skill_count"] == 0
+        missing_gear = orig_parsed["equipped_item_count"] == 0
+        missing_asc = orig_parsed["spent_asc_points"] == 0 or ev_orig.ascendancy_name.strip().lower() in ("", "none")
+        auto_filled_notes: list[str] = []
+
+        if eff_mode == "keep_gear" and missing_skills and not (override_main_skill or "").strip():
+            asc_names = [a.name for a in cls.ascendancies]
+            suggested_skill = _suggest_skill_from_title(orig_parsed.get("spec_title", ""), gd)
+            suggested_asc = (
+                ev_orig.ascendancy_name
+                if ev_orig.ascendancy_name and ev_orig.ascendancy_name.strip().lower() != "none"
+                else (asc_names[0] if asc_names else "")
+            )
+            parts_txt = "0 skill gems and 0 equipped items" if missing_gear else "0 skill gems"
+            return {
+                "ok": False,
+                "needs_setup": True,
+                "missing": {"skills": True, "gear": missing_gear, "ascendancy": missing_asc},
+                "class_name": cls.name,
+                "level": int(ev_orig.character_level or 85),
+                "spec_title": orig_parsed.get("spec_title", ""),
+                "ascendancies": asc_names,
+                "suggested_skill": suggested_skill,
+                "suggested_ascendancy": suggested_asc,
+                "error": (
+                    f"This PoB2 export only contains a passive tree ({parts_txt} — common with Mobalytics tree-only links). "
+                    f"Pick a Main Skill & Ascendancy below and M.E.T.A. will auto-fill budget gear, supports, Spirit gems & ascendancy for you!"
+                ),
+            }
+
+        asc = None
+        if override_ascendancy:
+            asc = next((a for a in cls.ascendancies if a.name.lower() == override_ascendancy.strip().lower()), None)
+        if asc is None:
+            asc = next((a for a in cls.ascendancies if a.name.lower() == ev_orig.ascendancy_name.lower()), None)
         if asc is None and cls.ascendancies:
             asc = cls.ascendancies[0]
         if asc is None:
             return {"ok": False, "error": f"Could not resolve ascendancy for class '{cls.name}'."}
-        main_gem = gd.gems_by_name.get(ev_orig.main_skill_name)
+
+        main_gem = None
+        if override_main_skill:
+            ov_s = override_main_skill.strip()
+            main_gem = gd.gems_by_name.get(ov_s) or next((g for g in gd.active_gems if g.name.lower() == ov_s.lower()), None)
+        if main_gem is None:
+            main_gem = gd.gems_by_name.get(ev_orig.main_skill_name)
         if main_gem is None:
             low = ev_orig.main_skill_name.strip().lower()
             main_gem = next((g for g in gd.active_gems if g.name.lower() == low), None)
@@ -708,6 +815,104 @@ def optimize_pob_xml(
         if main_gem is None:
             return {"ok": False, "error": f"Main skill '{ev_orig.main_skill_name}' was not found in extracted PoB2 gems."}
 
+        # Auto-fill missing skills / gear / ascendancy on incomplete (e.g. tree-only Mobalytics) PoB2 exports
+        hydrated_baseline = False
+        if eff_mode == "keep_gear" and auto_fill_missing and (missing_skills or missing_gear):
+            char_lvl = max(20, min(100, int(ev_orig.character_level or tier.character_level)))
+            eff_tier = _resolve_tier_with_level(tier, char_lvl)
+            _emit(f"Auto-filling missing {'skills & ' if missing_skills else ''}gear ({eff_tier.name}, Lv {char_lvl}) for {asc.name} — {main_gem.name}…")
+            gear_plan = synthesize_gear_plan(
+                gd,
+                main_gem,
+                tier_name=eff_tier.rare_tier,
+                char_level=char_lvl,
+                economy=econ,
+                max_divines=eff_tier.max_divines,
+                ascendancy_name=asc.name,
+            )
+            spirit_cap = 100
+            spirit_gems = _pick_spirit_gems(
+                gd, main_gem, max_spirit=spirit_cap, defense_profile=gear_plan.defense_profile,
+                weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile, gear=gear_plan,
+            )
+            utility_groups = _pick_utility_skill_groups(
+                gd, main_gem, gem_level=eff_tier.gem_level, gem_quality=eff_tier.gem_quality,
+                weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile,
+                ascendancy_name=asc.name,
+            )
+            main_count = _compute_main_skill_count(
+                main_gem, spirit_gems, estimated_spirit=spirit_cap,
+                ascendancy_name=asc.name, tree_version=gd.tree_version,
+            )
+            if not missing_skills:
+                _, _, _, ex_sup_els = _find_main_skill_group(
+                    orig_parsed["skill_groups"], orig_parsed["main_group_idx"], main_gem.name, gd
+                )
+                init_sups = [
+                    gd.gems_by_name[str(g.attrib.get("nameSpec", "")).strip()]
+                    for g in ex_sup_els
+                    if str(g.attrib.get("nameSpec", "")).strip() in gd.gems_by_name
+                ]
+                if not init_sups:
+                    init_sups = gd.get_compatible_supports(main_gem, limit=8)[: eff_tier.support_slots]
+            else:
+                init_sups = gd.get_compatible_supports(main_gem, limit=8)[: eff_tier.support_slots]
+
+            earned_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count, gear=gear_plan,
+            )
+            hyd_nodes = list(dict.fromkeys([*orig_parsed["active_main_nodes"], *orig_parsed["asc_nodes"]]))
+            hyd_spec = _build_spec_dict(
+                cls, asc, char_lvl, main_gem, init_sups, spirit_gems, gear_plan,
+                hyd_nodes, dict(orig_parsed["attribute_choices"]),
+                eff_tier.gem_level, eff_tier.gem_quality, earned_cfg,
+                utility_groups=utility_groups, game_data=gd, main_count=main_count,
+            )
+            ev_hyd_probe = w.evaluate_spec(hyd_spec)
+            if ev_hyd_probe.ok:
+                live_sp = max(60, int(round(ev_hyd_probe.stats.spirit or 100)))
+                if live_sp != spirit_cap:
+                    spirit_gems = _pick_spirit_gems(
+                        gd, main_gem, max_spirit=live_sp, defense_profile=gear_plan.defense_profile,
+                        weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile, gear=gear_plan,
+                    )
+                    earned_cfg = infer_earned_config(
+                        HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count, gear=gear_plan,
+                    )
+                    hyd_spec = _build_spec_dict(
+                        cls, asc, char_lvl, main_gem, init_sups, spirit_gems, gear_plan,
+                        hyd_nodes, dict(orig_parsed["attribute_choices"]),
+                        eff_tier.gem_level, eff_tier.gem_quality, earned_cfg,
+                        utility_groups=utility_groups, game_data=gd, main_count=main_count,
+                    )
+                    ev_hyd_probe = w.evaluate_spec(hyd_spec)
+                if ev_hyd_probe.ok:
+                    rep_h_attr, rep_h_ev = repair_attribute_choices(
+                        w, gd, cls, asc, main_gem,
+                        list(orig_parsed["active_main_nodes"]), list(orig_parsed["asc_nodes"]),
+                        current_choices=hyd_spec.get("attributeChoices"),
+                        eval_result=ev_hyd_probe,
+                    )
+                    if rep_h_ev.ok:
+                        hyd_spec["attributeChoices"] = rep_h_attr
+                        ev_hyd_probe = rep_h_ev
+                    hyd_spec, ev_hyd_probe, _ = fit_off_attribute_gem_levels(w, gd, hyd_spec, ev_hyd_probe)
+            hyd_spec["includeExports"] = True
+            ev_hyd = w.evaluate_spec(hyd_spec)
+            if ev_hyd.ok and ev_hyd.pob_xml:
+                orig_xml = ev_hyd.pob_xml
+                ev_orig = w.evaluate_xml(orig_xml)
+                insp_orig = w.inspect_xml(orig_xml)
+                orig_lists = _extract_inspection_lists(insp_orig, gd)
+                orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
+                hydrated_baseline = True
+                if missing_skills:
+                    auto_filled_notes.append(f"Added {main_gem.name} + supports & Spirit gems")
+                if missing_gear:
+                    auto_filled_notes.append(f"Auto-equipped {eff_tier.name} rare gear (Lv {char_lvl})")
+        if eff_mode == "keep_gear" and auto_fill_missing and missing_asc:
+            auto_filled_notes.append(f"Auto-optimizing {asc.name} ascendancy (8 pts)")
+
         g_idx, _, _, orig_sup_els = _find_main_skill_group(
             orig_parsed["skill_groups"], orig_parsed["main_group_idx"], main_gem.name, gd
         )
@@ -719,7 +924,7 @@ def optimize_pob_xml(
         score_orig = score_evaluation(ev_orig, tier, main_gem, est_div, playstyle=eff_ps).overall
 
         orig_snap = _serialize_build_snapshot(
-            label="Original Build",
+            label="Your Tree + Auto-Filled Gear" if hydrated_baseline else "Original Build",
             xml_text=orig_xml,
             ev=ev_orig,
             sim_dict=sim_orig,
@@ -892,7 +1097,11 @@ def optimize_pob_xml(
                 if ev_pre_tree.ok:
                     pre_tree_score = score_evaluation(ev_pre_tree, tier, main_gem, est_div, playstyle=eff_ps).overall
                     def_prof = _infer_defense_profile(ev_pre_tree, orig_parsed["keystones"])
-                    asc_pts = max(2, min(8, _asc_point_cost(gd, orig_parsed["asc_nodes"]) or 8))
+                    asc_pts = (
+                        8
+                        if (auto_fill_missing and missing_asc)
+                        else max(2, min(8, _asc_point_cost(gd, orig_parsed["asc_nodes"]) or 8))
+                    )
                     # Exact legal spent passive point budget (excludes 0-cost class root and inactive WS2 branch!)
                     max_passives = max(10, len(orig_parsed["active_main_nodes"]))
                     orig_not_set_live = set(orig_parsed["notables"]) | set(orig_parsed["keystones"])
@@ -928,7 +1137,11 @@ def optimize_pob_xml(
                         ascendancy_points=asc_pts,
                         iterations=max(8, min(80, int(tree_iterations))),
                         seed_nodes=list(orig_parsed["active_main_nodes"]),
-                        seed_asc_nodes=list(orig_parsed["asc_nodes"]) if orig_parsed["asc_nodes"] else None,
+                        seed_asc_nodes=(
+                            None
+                            if (auto_fill_missing and missing_asc)
+                            else (list(orig_parsed["asc_nodes"]) if orig_parsed["asc_nodes"] else None)
+                        ),
                         seed_attr_choices=dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None,
                         preserve_seed_start=True,
                         respec_penalty_per_node=max(0.0, float(respec_penalty)),
@@ -1100,9 +1313,12 @@ def optimize_pob_xml(
             opt_xml = orig_xml
             ev_opt = ev_orig
         score_opt = score_evaluation(ev_opt, tier, main_gem, est_div, playstyle=eff_ps).overall
-        # Never return a downgrade relative to the original build
+        # Never return a downgrade relative to the original build (allow DPS trade-offs when fixing
+        # broken negative-score builds or achieving a major +5.0 overall Engine Score gain)
+        major_score_upgrade = (score_orig < 0.0 and score_opt > score_orig + 1.0) or (score_opt >= score_orig + 5.0)
         dps_dropped_too_much = (
-            ev_opt.stats.effective_dps < ev_orig.stats.effective_dps * (0.90 if eff_ps == "hardcore" else 0.97)
+            not major_score_upgrade
+            and ev_opt.stats.effective_dps < ev_orig.stats.effective_dps * (0.90 if eff_ps == "hardcore" else 0.97)
             and (eff_ps != "hardcore" or ev_opt.stats.total_ehp < ev_orig.stats.total_ehp * 1.10)
         )
         if opt_xml != orig_xml and (score_opt < score_orig + 0.05 or dps_dropped_too_much):
@@ -1168,6 +1384,7 @@ def optimize_pob_xml(
             "budget": eff_budget,
             "improved": improved,
             "elapsed_seconds": round(time.perf_counter() - t0, 1),
+            "notices": auto_filled_notes,
             "original": orig_snap,
             "optimized": opt_snap,
             "deltas": deltas,

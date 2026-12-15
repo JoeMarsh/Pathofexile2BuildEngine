@@ -9,7 +9,7 @@ import {
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=4";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=10";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=11";
 
 const PAGE_SIZE = 12;
 
@@ -4274,6 +4274,13 @@ function bindEvents() {
     closeModal,
     showToast,
     copyText,
+    getActiveSkills: () => {
+      const gems = state.catalog?.gems || {};
+      return Object.entries(gems)
+        .filter(([, g]) => g && !g.isSup && !g.isSpirit)
+        .map(([name]) => name)
+        .sort();
+    },
     onImportOptimized: async (pobCode, title, existingSavedId = null) => {
       try {
         if (existingSavedId && state.savedMap.has(existingSavedId)) {
@@ -4366,7 +4373,8 @@ function bindEvents() {
     const errEl = document.getElementById("pobImportError");
     errEl.hidden = true;
     try {
-      const rec = await importPob2CodeToSnapshot(inp.value, state.topo, nameInp.value);
+      const resolved = await metaOptimizer.resolvePobSource(inp.value);
+      const rec = await importPob2CodeToSnapshot(resolved.code, state.topo, nameInp.value);
       const saved = await putSavedBuild(rec);
       state.savedMap.set(saved.savedId, saved);
       updateSavedCountUi();

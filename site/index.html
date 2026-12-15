@@ -19,7 +19,7 @@
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=37" />
+  <link rel="stylesheet" href="./styles.css?v=38" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -133,10 +133,10 @@
             <strong>Live PoB2 Build Optimizer</strong>
             <span class="meta-pill meta-pill-gold">Beta · In-Browser</span>
           </div>
-          <p>Paste any Path of Building 2 code — M.E.T.A. keeps your exact gear and optimizes your passive tree, support gems &amp; amulet anoint using real Headless PoB2.</p>
+          <p>Paste any Path of Building 2 code or <code>pobb.in</code> link — M.E.T.A. keeps your exact gear (or fills missing gear on tree-only links) and optimizes your tree, supports &amp; anoint live in your browser.</p>
         </div>
         <div class="opt-promo-form">
-          <input type="text" id="promoPobInput" class="opt-promo-input" placeholder="Paste PoB2 share code (eNr…)…" aria-label="Path of Building 2 share code" autocomplete="off" spellcheck="false" />
+          <input type="text" id="promoPobInput" class="opt-promo-input" placeholder="Paste PoB2 code (eNr…) or pobb.in URL…" aria-label="Path of Building 2 share code or pobb.in URL" autocomplete="off" spellcheck="false" />
           <button type="button" class="btn btn-gold" id="btnPromoOptimize"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Optimize Live</button>
           <button type="button" class="opt-promo-sample" id="btnPromoSample" title="Load a sample PoE2 build and watch the live optimizer run">Try a sample build →</button>
         </div>
@@ -520,8 +520,8 @@
         <button type="button" class="modal-close" data-close-modal="importModal" aria-label="Close import">✕</button>
       </div>
       <div class="insp-body">
-        <label class="control-group">PoB2 share code or XML
-          <textarea id="pobImportInput" class="pob-import-textarea" rows="5" placeholder="Paste a share code or XML here"></textarea>
+        <label class="control-group">PoB2 share code, XML, or pobb.in URL
+          <textarea id="pobImportInput" class="pob-import-textarea" rows="5" placeholder="Paste a PoB2 share code, XML, or https://pobb.in/… link here"></textarea>
         </label>
         <label class="control-group">Build name (optional)
           <input type="text" id="pobImportName" class="pob-import-name" placeholder="My league starter" />
@@ -648,8 +648,8 @@
 
         <div class="meta-opt-controls">
           <label class="control-group" style="margin:0;">
-            <span class="ctrl-label">PoB2 Share Code or XML (your exact gear is preserved)</span>
-            <textarea id="optPobInput" class="pob-import-textarea" rows="3" placeholder="Paste any Path of Building 2 share code (eNr…) or XML here…"></textarea>
+            <span class="ctrl-label">PoB2 Share Code, XML, or pobb.in URL (your exact gear is preserved; missing gear/ascendancy auto-filled)</span>
+            <textarea id="optPobInput" class="pob-import-textarea" rows="3" placeholder="Paste any Path of Building 2 share code (eNr…), raw XML, or https://pobb.in/… link here…"></textarea>
           </label>
           <div class="meta-opt-row">
             <label class="control-group">
@@ -688,6 +688,21 @@
               <button type="button" class="btn btn-sm" id="btnClearBrowserOpt" title="Clear input and previous results">Clear</button>
               <button type="button" class="btn btn-gold" id="btnStartBrowserOpt">Start Live Optimization</button>
               <button type="button" class="btn btn-sm" id="btnStopBrowserOpt" hidden>Stop</button>
+            </div>
+          </div>
+          <div id="optSetupBox" class="meta-setup-box" hidden>
+            <div class="meta-setup-msg" id="optSetupMsg"></div>
+            <div class="meta-setup-row">
+              <label class="control-group">
+                <span class="ctrl-label">Main Skill</span>
+                <input type="text" id="optOverrideSkill" class="meta-setup-input" list="optSkillList" placeholder="Type a PoE2 skill (e.g. Permafrost Bolts)…" autocomplete="off" />
+                <datalist id="optSkillList"></datalist>
+              </label>
+              <label class="control-group">
+                <span class="ctrl-label">Ascendancy</span>
+                <select id="optOverrideAsc"></select>
+              </label>
+              <button type="button" class="btn btn-gold" id="btnOptAutoFillRun">Auto-Fill Gear &amp; Optimize →</button>
             </div>
           </div>
           <div id="optError" class="pob-import-err" role="alert" hidden></div>
@@ -743,6 +758,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=42"></script>
+  <script type="module" src="./app.js?v=43"></script>
 </body>
 </html>

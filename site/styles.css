@@ -3218,6 +3218,65 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .meta-opt-checks input { accent-color: var(--gold); }
 .meta-opt-btns { display: flex; gap: 8px; align-items: center; }
 
+.meta-setup-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(234, 190, 121, 0.08);
+  border: 1px solid var(--border-gold);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.meta-setup-msg { font-size: 12.5px; color: #fce9c5; line-height: 1.45; }
+.meta-setup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.meta-setup-input, .meta-setup-row select {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background-color: var(--panel);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.meta-setup-row select {
+  padding-right: 34px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239da2ae' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 16px 16px;
+  line-height: 36px;
+  cursor: pointer;
+}
+.meta-setup-input:focus, .meta-setup-row select:focus {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(234, 190, 121, 0.16);
+}
+.meta-setup-row .btn-gold { height: 38px; padding-inline: 16px; }
+.meta-notice-bar {
+  margin-bottom: 12px;
+  padding: 9px 13px;
+  border-radius: var(--radius-sm);
+  background: rgba(125, 191, 246, 0.08);
+  border: 1px solid rgba(125, 191, 246, 0.32);
+  color: #dbeafe;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.meta-notice-bar strong { color: var(--cyan); }
+@media (max-width: 780px) {
+  .meta-setup-row { grid-template-columns: 1fr; }
+}
+
 .meta-live-arena {
   padding: 14px; border-radius: var(--radius-sm);
   background: linear-gradient(155deg, rgba(234, 190, 121, 0.06), var(--bg-elev) 60%);

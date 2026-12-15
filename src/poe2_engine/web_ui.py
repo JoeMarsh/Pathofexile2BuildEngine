@@ -1114,6 +1114,9 @@ async def api_pob_optimize(request: Request) -> JSONResponse:
     two_round = bool(body.get("two_round", False))
     respec_penalty = max(0.0, min(5.0, float(body.get("respec_penalty", 0.0))))
     full_episodes = max(12, min(400, int(body.get("full_episodes", 60))))
+    override_main_skill = str(body.get("override_main_skill") or "").strip() or None
+    override_ascendancy = str(body.get("override_ascendancy") or "").strip() or None
+    auto_fill_missing = bool(body.get("auto_fill_missing", True))
     workers = max(1, min(12, int(body.get("workers", min(8, max(1, (os.cpu_count() or 4) // 2))))))
     if not source:
         return JSONResponse({"ok": False, "error": "Paste a PoB2 share code/XML or pick a generated build first."}, status_code=400)
@@ -1133,6 +1136,9 @@ async def api_pob_optimize(request: Request) -> JSONResponse:
             use_node_power=use_node_power,
             two_round=two_round,
             respec_penalty=respec_penalty,
+            override_main_skill=override_main_skill,
+            override_ascendancy=override_ascendancy,
+            auto_fill_missing=auto_fill_missing,
             full_episodes=full_episodes,
             workers=workers,
             game_data=gd,
@@ -1146,6 +1152,31 @@ async def api_pob_optimize(request: Request) -> JSONResponse:
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
+
+
+async def api_pobb_fetch(request: Request) -> JSONResponse:
+    import re as _re
+    import urllib.request as _ureq
+
+    raw_id = str(request.query_params.get("id", "")).strip()
+    pid = _re.sub(r"^https?://(?:www\.)?pobb\.in/", "", raw_id, flags=_re.I)
+    pid = _re.sub(r"/raw/?$", "", pid, flags=_re.I).split("/")[0].split("?")[0].split("#")[0]
+    if not _re.match(r"^[A-Za-z0-9_-]{4,32}$", pid):
+        return JSONResponse({"ok": False, "error": "Invalid pobb.in ID."}, status_code=400)
+
+    def _fetch() -> dict[str, Any]:
+        req = _ureq.Request(f"https://pobb.in/{pid}/raw", headers={"User-Agent": "PoE-Engine/2.0"})
+        with _ureq.urlopen(req, timeout=15) as resp:
+            code = resp.read().decode("utf-8", errors="replace").strip()
+        if not code or len(code) < 40 or code.startswith("<html") or code.startswith("<!DOCTYPE"):
+            return {"ok": False, "error": "pobb.in did not return a valid PoB2 share code."}
+        return {"ok": True, "id": pid, "code": code}
+
+    try:
+        res = await asyncio.to_thread(_fetch)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 502)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Failed to fetch pobb.in/{pid}: {exc}"}, status_code=502)
 
 
 async def api_engine_audit(request: Request) -> JSONResponse:
@@ -1524,6 +1555,7 @@ def create_web_app() -> Starlette:
         Route("/api/pob/simulate", api_pob_simulate, methods=["POST"]),
         Route("/api/pob/audit", api_pob_audit, methods=["POST"]),
         Route("/api/pob/optimize", api_pob_optimize, methods=["POST"]),
+        Route("/api/pobb", api_pobb_fetch, methods=["GET"]),
         Route("/api/engine/audit", api_engine_audit, methods=["POST"]),
         Route("/api/engine/update", api_engine_update, methods=["POST"]),
         Route("/api/economy/refresh", api_economy_refresh, methods=["POST"]),

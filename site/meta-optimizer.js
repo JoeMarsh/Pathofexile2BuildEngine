@@ -23,7 +23,7 @@ function fmtDelta(obj, invertGood = false) {
   return `<span class="${good ? "meta-delta-pos" : "meta-delta-neg"}">${sign}${pct.toFixed(1)}%</span>`;
 }
 
-export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, onImportOptimized }) {
+export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, onImportOptimized, getActiveSkills }) {
   let worker = null;
   let workerReady = false;
   let running = false;
@@ -38,12 +38,57 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
 
   const $ = (id) => document.getElementById(id);
 
+  function extractPobbId(raw) {
+    const s = String(raw || "").trim();
+    const m = /^(?:https?:\/\/)?(?:www\.)?pobb\.in\/([A-Za-z0-9_-]{4,32})(?:\/raw)?\/?(?:[?#].*)?$/i.exec(s);
+    return m ? m[1] : null;
+  }
+
+  async function resolvePobSource(raw) {
+    const pobbId = extractPobbId(raw);
+    if (!pobbId) return { code: String(raw || "").trim(), pobbId: null };
+    const resp = await fetch(`/api/pobb?id=${encodeURIComponent(pobbId)}`);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok || !data?.code) {
+      throw new Error(data?.error || `Could not fetch pobb.in/${pobbId}. Try copying the raw PoB code from pobb.in.`);
+    }
+    return { code: data.code.trim(), pobbId };
+  }
+
+  function hideSetupBox() {
+    const box = $("optSetupBox");
+    if (box) box.hidden = true;
+  }
+
+  function showSetupBox(res) {
+    const box = $("optSetupBox");
+    const msg = $("optSetupMsg");
+    const skInp = $("optOverrideSkill");
+    const skList = $("optSkillList");
+    const ascSel = $("optOverrideAsc");
+    if (!box) return;
+    if (msg) msg.textContent = res.error || "This PoB2 export is missing skills/gear. Pick a Main Skill & Ascendancy to auto-fill.";
+    if (skList && typeof getActiveSkills === "function") {
+      const skills = getActiveSkills() || [];
+      skList.innerHTML = skills.map((n) => `<option value="${esc(n)}"></option>`).join("");
+    }
+    if (skInp) skInp.value = res.suggested_skill || "";
+    if (ascSel) {
+      const ascs = Array.isArray(res.ascendancies) && res.ascendancies.length ? res.ascendancies : ["Tactician"];
+      ascSel.innerHTML = ascs
+        .map((a) => `<option value="${esc(a)}" ${a === res.suggested_ascendancy ? "selected" : ""}>${esc(a)}</option>`)
+        .join("");
+    }
+    box.hidden = false;
+    skInp?.focus();
+  }
+
   function spawnWorker() {
     if (worker) {
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=3", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=4", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -237,9 +282,11 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       return out.length ? out.join("") : `<span class="meta-chip-empty">${empty}</span>`;
     };
 
+    const notices = Array.isArray(d.notices) ? d.notices.filter(Boolean) : [];
     const resultEl = $("optComparison");
     resultEl.hidden = false;
     resultEl.innerHTML = `
+      ${notices.length ? `<div class="meta-notice-bar"><strong>Auto-Filled Missing Parts:</strong> ${esc(notices.join(" · "))}</div>` : ""}
       <div class="meta-cmp-banner">
         <div>
           <div class="meta-cmp-headline">
@@ -263,7 +310,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
           <thead>
             <tr>
               <th>Metric</th>
-              <th class="num">Original</th>
+              <th class="num">${esc(o.label || "Original")}</th>
               <th class="num">M.E.T.A. Optimized</th>
               <th class="num">Delta</th>
             </tr>
@@ -388,9 +435,15 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       const res = msg.result;
       if (!res || !res.ok) {
         if (!liveCurve.length && $("optLiveArena")) $("optLiveArena").hidden = true;
+        if (res?.needs_setup) {
+          clearError();
+          showSetupBox(res);
+          return;
+        }
         showError(res?.error || "Optimization failed.");
         return;
       }
+      hideSetupBox();
       lastResult = res;
       if ($("optLiveStatus")) {
         $("optLiveStatus").textContent = res.improved
@@ -412,13 +465,35 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     }
   }
 
-  function startOptimize() {
+  async function startOptimize(overrides = null) {
     clearError();
-    const source = ($("optPobInput")?.value || "").trim();
-    if (!source) {
-      showError("Paste a Path of Building 2 share code or XML first.");
+    if (!overrides) hideSetupBox();
+    const rawSource = ($("optPobInput")?.value || "").trim();
+    if (!rawSource) {
+      showError("Paste a Path of Building 2 share code, XML, or pobb.in link first.");
       return;
     }
+    let source = rawSource;
+    if (extractPobbId(rawSource)) {
+      const liveArena = $("optLiveArena");
+      if (liveArena) liveArena.hidden = false;
+      if ($("optLiveStatus")) $("optLiveStatus").textContent = "Fetching PoB2 build from pobb.in…";
+      setRunning(true);
+      try {
+        const fetched = await resolvePobSource(rawSource);
+        source = fetched.code;
+        if ($("optPobInput")) $("optPobInput").value = source;
+        if ($("optSubtitle") && fetched.pobbId) {
+          $("optSubtitle").textContent = `Loaded from pobb.in/${fetched.pobbId} · Optimizes your exact gear (or auto-fills missing gear/ascendancy) 100% in your browser.`;
+        }
+      } catch (err) {
+        setRunning(false);
+        if ($("optLiveArena")) $("optLiveArena").hidden = true;
+        showError(err?.message || "Failed to fetch pobb.in link.");
+        return;
+      }
+    }
+
     if (!worker) spawnWorker();
     liveCurve = [];
     liveFeed = [];
@@ -459,6 +534,9 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         optimize_tree: $("optTreeChk")?.checked !== false,
         optimize_anoint: $("optAnointChk")?.checked !== false,
         respec_penalty: $("optMinRespec")?.checked ? 0.35 : 0.0,
+        auto_fill_missing: true,
+        override_main_skill: overrides?.mainSkill || "",
+        override_ascendancy: overrides?.ascendancy || "",
       },
     });
   }
@@ -474,6 +552,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   function clearOptimizer(focusInput = false) {
     if (running) stopOptimize();
     clearError();
+    hideSetupBox();
     if ($("optPobInput")) $("optPobInput").value = "";
     liveCurve = [];
     liveFeed = [];
@@ -513,8 +592,19 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   }
 
   $("btnClearBrowserOpt")?.addEventListener("click", () => clearOptimizer(true));
-  $("btnStartBrowserOpt")?.addEventListener("click", startOptimize);
+  $("btnStartBrowserOpt")?.addEventListener("click", () => startOptimize());
   $("btnStopBrowserOpt")?.addEventListener("click", stopOptimize);
+  $("btnOptAutoFillRun")?.addEventListener("click", () => {
+    const sk = ($("optOverrideSkill")?.value || "").trim();
+    if (!sk) {
+      showError("Pick or type a Main Skill name first (e.g. Permafrost Bolts).");
+      $("optOverrideSkill")?.focus();
+      return;
+    }
+    const asc = ($("optOverrideAsc")?.value || "").trim();
+    hideSetupBox();
+    startOptimize({ mainSkill: sk, ascendancy: asc });
+  });
 
-  return { openWithCode, startOptimize, clearOptimizer };
+  return { openWithCode, startOptimize, clearOptimizer, resolvePobSource };
 }
