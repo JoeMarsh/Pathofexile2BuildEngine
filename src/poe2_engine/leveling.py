@@ -140,6 +140,8 @@ def _candidate_leveling_skills(
     prev_skill_name: str | None = None,
     ascendancy_name: str = "",
     allocated_asc_nodes: list[int] | set[int] | None = None,
+    skill_minion_id: str = "",
+    skill_minion_name: str = "",
 ) -> list[GemInfo]:
     """Return skills legally unlocked at this checkpoint (target if unlocked + best early weapon/tag & class skills).
 
@@ -151,12 +153,15 @@ def _candidate_leveling_skills(
     seen: set[str] = set()
 
     def _is_unlocked(g: GemInfo) -> bool:
+        is_tgt = g.name == target_gem.name
         return game_data.is_skill_unlocked(
             g,
             checkpoint.max_gem_req_level,
             ascendancy_name=ascendancy_name,
             allocated_asc_nodes=allocated_asc_nodes,
             max_asc_points=checkpoint.ascendancy_points,
+            skill_minion_id=(skill_minion_id if is_tgt else ""),
+            skill_minion_name=(skill_minion_name if is_tgt else ""),
         )
 
     def _add(g: GemInfo | None) -> None:

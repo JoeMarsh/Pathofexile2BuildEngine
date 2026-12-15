@@ -1033,3 +1033,56 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     st_vb = BuildStats.from_dict({"effectiveDPS": 5_000_000.0, "totalDPS": 150_000.0, "poisonDPS": 4_850_000.0, "speed": 2.4})
     paid_vb = evaluate_paid_boss_cycle(vb_gem, [], st_vb, [], game_data=gd, one_button=True)
     assert 0.24 <= paid_vb.duty_cycle_mult <= 0.60
+
+
+def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates() -> None:
+    """Verify PoE2 1.0 [Detonator] tag integrity (Issue #11) and Spectre/Beast campaign Act spawn gating."""
+    from poe2_engine.optimizer import _pick_utility_skill_groups
+    from poe2_engine.synergy import get_synergy_graph
+
+    gd = load_game_data(CACHE_DIR, auto_extract=True)
+
+    # 1. Flame Wall lacks [Detonator] in PoE2 1.0; Skeletal Sniper, Gas Arrow, and Gas Grenade must pair with real [Detonator] skills
+    fw = gd.find_gem("Flame Wall")
+    assert "detonator" not in {t.lower() for t in fw.tags}
+
+    sniper = gd.find_gem("Skeletal Sniper")
+    sniper_utils = _pick_utility_skill_groups(
+        gd,
+        sniper,
+        gem_level=20,
+        gem_quality=20,
+        ascendancy_name="Lich",
+    )
+    det_grps = [g for g in sniper_utils if str(g.get("label", "")).startswith("Detonator (")]
+    assert det_grps, "Expected a [Detonator] utility group on non-Infernalist Skeletal Sniper"
+    for dg in det_grps:
+        lead_nm = dg["gems"][0]["name"]
+        assert lead_nm != "Flame Wall"
+        assert "detonator" in {t.lower() for t in gd.gems_by_name[lead_nm].tags}
+
+    sg = get_synergy_graph(gd)
+    for gas_skill in ("Gas Arrow", "Gas Grenade"):
+        cp = sg.resolve_combo_partner(gd.find_gem(gas_skill), one_button=False)
+        assert cp is not None
+        assert cp.partner_skill != "Flame Wall"
+        assert "detonator" in {t.lower() for t in gd.gems_by_name[cp.partner_skill].tags}
+
+    # 2. Zealous Excavator (The Excavation, Act 4 Lv 52) & Nymph Wasp (Arastas, Act 4 Lv 52) must not unlock in Act 2/3
+    spec_gem = gd.find_gem("Summon Spectre")
+    zealous = gd.resolve_captured_minion(skill_minion_name="Zealous Excavator", kind="spectre")
+    assert zealous is not None
+    assert zealous.min_spawn_act == 4
+    assert zealous.min_spawn_level == 52
+    assert "Act 4" in zealous.min_spawn_zone
+    assert not gd.is_skill_unlocked(spec_gem, 26, skill_minion_id=zealous.id, skill_minion_name=zealous.name)
+    assert not gd.is_skill_unlocked(spec_gem, 41, skill_minion_id=zealous.id, skill_minion_name=zealous.name)
+    assert gd.is_skill_unlocked(spec_gem, 52, skill_minion_id=zealous.id, skill_minion_name=zealous.name)
+
+    comp_gem = gd.find_gem("Tamed Companion")
+    wasp = gd.resolve_captured_minion(skill_minion_name="Nymph Wasp", kind="beast")
+    assert wasp is not None
+    assert wasp.min_spawn_act == 4
+    assert wasp.min_spawn_level == 52
+    assert not gd.is_skill_unlocked(comp_gem, 26, skill_minion_id=wasp.id, skill_minion_name=wasp.name)
+    assert gd.is_skill_unlocked(comp_gem, 52, skill_minion_id=wasp.id, skill_minion_name=wasp.name)

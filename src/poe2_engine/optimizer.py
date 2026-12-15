@@ -1056,6 +1056,8 @@ def _pick_utility_skill_groups(
         "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Cold Exposure"),
         "whirling slash": ("Magnified Area II", "Rapid Attacks II", "Rage III"),
         "explosive shot": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
+        "detonating arrow": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
+        "rolling magma": ("Magnified Area II", "Rapid Casting II"),
         "unearth": ("Prolonged Duration II",),
         "ball lightning": ("Multishot II", "Magnified Area II"),
         "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
@@ -1362,16 +1364,21 @@ def _pick_utility_skill_groups(
                         "gems": fb_gems,
                     })
                     added_gem_names.add("frost bomb")
-        if mlow == "skeletal sniper" and ascendancy_name.strip().lower() != "infernalist" and "flame wall" not in added_gem_names:
-            fw_gems = _attach_supports("Flame Wall", ("Magnified Area II", "Prolonged Duration II"), max_sups=2)
-            if fw_gems:
+        if (
+            mlow == "skeletal sniper"
+            and ascendancy_name.strip().lower() != "infernalist"
+            and not ({"rolling magma", "skeletal arsonist", "detonate dead", "detonate minion"} & added_gem_names)
+        ):
+            # PoE2 1.0: Gas Arrow clouds require a genuine [Detonator]-tagged skill (Flame Wall no longer detonates gas clouds).
+            rm_gems = _attach_supports("Rolling Magma", ("Magnified Area II", "Rapid Casting II"), max_sups=2)
+            if rm_gems:
                 groups.append({
-                    "label": "Detonator (Flame Wall)",
+                    "label": "Detonator (Rolling Magma)",
                     "enabled": True,
                     "includeInFullDPS": False,
-                    "gems": fw_gems,
+                    "gems": rm_gems,
                 })
-                added_gem_names.add("flame wall")
+                added_gem_names.add("rolling magma")
         po_gems = _attach_supports("Pain Offering", ("Danse Macabre", "Prolonged Duration II", "Magnified Area II"), max_sups=3)
         if po_gems and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
@@ -3222,7 +3229,7 @@ def _build_spec_dict(
     # - Oil Barrage: ONLY allow statSet=3 (Empowered) when a real Power Charge generator is socketed!
     if skills and skills[0].get("gems"):
         mlow_spec = main_gem.name.lower()
-        if mlow_spec in ("stormblast bolts", "poison trap"):
+        if mlow_spec in ("stormblast bolts", "poison trap", "gas arrow", "gas grenade", "toxic growth"):
             has_det = (not one_button) and _has_socketed_detonator(skills[1:], game_data)
             sb_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_detonator=has_det)
             if sb_ss:

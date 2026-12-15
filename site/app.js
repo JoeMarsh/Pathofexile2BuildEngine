@@ -2371,7 +2371,12 @@ async function openInspector(rawBuildId, opts = {}) {
     : (state.exportsCache.get(state.activeBuildId) || null);
   const explicitStage = Number.isFinite(opts.stageIdx) ? opts.stageIdx : resolvedRef.stageIdx;
   const sharedStage = Number.isFinite(explicitStage);
-  const lensDefaultStage = (state.tier === "league_start" || state.tier === "ssf") ? 4 : (state.tier === "mid_game" ? 5 : 0);
+  const stgCountHint = state.activeExport?.levelingStages?.length || 9;
+  const starterIdxDef = stgCountHint >= 9 ? 6 : 4;
+  const midIdxDef = stgCountHint >= 9 ? 7 : 5;
+  const lensDefaultStage = (state.tier === "league_start" || state.tier === "ssf")
+    ? starterIdxDef
+    : (state.tier === "mid_game" ? midIdxDef : 0);
   state.activeLevelingStageIdx = sharedStage
     ? Math.max(0, explicitStage)
     : (savedRec?.activeStageIdx ?? lensDefaultStage);

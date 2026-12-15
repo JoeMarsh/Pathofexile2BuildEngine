@@ -541,7 +541,7 @@ class ProducerConsumerGraph:
 
         # Producer -> Detonator: Poison Trap -> Fire Trap (both use TrapTool + unlocks Leave No Trace & Dread Engineer's Concoction!)
         if main_gem.name.lower() == "poison trap":
-            ft = self.game_data.gems_by_name.get("Fire Trap") or self.game_data.gems_by_name.get("Flame Wall")
+            ft = self.game_data.gems_by_name.get("Fire Trap") or self.game_data.gems_by_name.get("Rolling Magma")
             if ft:
                 return ComboPair(
                     main_skill=main_gem.name,
@@ -553,9 +553,18 @@ class ProducerConsumerGraph:
                     earned_config={"conditionEnemyIgnited": True, "conditionEnemyPoisoned": True},
                 )
 
-        # Producer -> Detonator: Gas Arrow / Gas Grenade -> Flame Wall / Explosive Shot
+        # Producer -> Detonator: Gas Arrow / Gas Grenade -> weapon-compatible [Detonator] skill (Flame Wall is NOT a Detonator in PoE2 1.0!)
         if "poison_gas" in sm.produces and main_gem.name.lower() in ("gas arrow", "gas grenade"):
-            det = self.game_data.gems_by_name.get("Flame Wall") or self.game_data.gems_by_name.get("Explosive Shot")
+            if main_gem.name.lower() == "gas arrow":
+                det = (
+                    self.game_data.gems_by_name.get("Detonating Arrow")
+                    or self.game_data.gems_by_name.get("Rolling Magma")
+                )
+            else:
+                det = (
+                    self.game_data.gems_by_name.get("Explosive Shot")
+                    or self.game_data.gems_by_name.get("Explosive Grenade")
+                )
             if det:
                 return ComboPair(
                     main_skill=main_gem.name,
@@ -564,7 +573,7 @@ class ProducerConsumerGraph:
                     role="producer",
                     include_partner_in_full_dps=False,
                     rotation_dps_mult=0.86,
-                    earned_config={"conditionEnemyIgnited": True, "flameWallAddedDamage": True},
+                    earned_config={"conditionEnemyIgnited": True},
                 )
 
         # Special producer -> persistent co-DPS ground payoff: Melee Strike -> Tempest Bell

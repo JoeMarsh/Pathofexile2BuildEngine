@@ -382,6 +382,9 @@ class CapturedMinionInfo:
     spectre_reservation: float = 50.0   # flat Spirit
     skill_count: int = 1
     recommended: bool = False
+    min_spawn_act: int = 0
+    min_spawn_level: int = 0
+    min_spawn_zone: str = ""
 
 
 @dataclass(frozen=True)
@@ -433,6 +436,35 @@ class GameData:
         if not mid:
             return ""
         return self.spectre_overrides.get(mid, mid)
+
+    def resolve_captured_minion(
+        self,
+        skill_minion_id: str = "",
+        skill_minion_name: str = "",
+        kind: str = "",
+    ) -> CapturedMinionInfo | None:
+        """Look up a `CapturedMinionInfo` by monster ID or display name (for Spectre/Companion Act spawn gates)."""
+        mid = self.resolve_captured_minion_id(skill_minion_id)
+        if mid and mid in self.captured_minions_by_id:
+            return self.captured_minions_by_id[mid]
+        nm_low = (skill_minion_name or "").strip().lower()
+        if not nm_low:
+            return None
+        pool = (
+            self.spectres
+            if kind == "spectre"
+            else (self.beasts if kind == "beast" else [*self.spectres, *self.beasts])
+        )
+        matches = [m for m in pool if m.name.strip().lower() == nm_low]
+        if not matches:
+            return None
+        return min(
+            matches,
+            key=lambda m: (
+                m.min_spawn_level if m.min_spawn_level > 0 else 999,
+                m.spectre_reservation if m.kind == "spectre" else m.companion_reservation,
+            ),
+        )
     skill_type_map: dict[str, int] = field(default_factory=dict)
     _tier0_unlock_cache: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -623,7 +655,13 @@ class GameData:
         }
         return self._tier0_unlock_cache
 
-    def skill_unlock_info(self, gem: GemInfo, ascendancy_name: str = "") -> SkillUnlockInfo:
+    def skill_unlock_info(
+        self,
+        gem: GemInfo,
+        ascendancy_name: str = "",
+        skill_minion_id: str = "",
+        skill_minion_name: str = "",
+    ) -> SkillUnlockInfo:
         """Resolve true campaign unlock level, required Ascendancy notable, and UI source badge for `gem`."""
         if gem.tier >= 1:
             return SkillUnlockInfo(min_level=gem.unlock_level, label=f"Uncut Lv {gem.tier}")
@@ -631,14 +669,25 @@ class GameData:
         low = gem.name.strip().lower()
         gid_low = gem.id.strip().lower()
 
-        # 1. Bound / Captured companion & spectre gems (tier=0 transformed gems created by Tier-7 Lv-22 skills)
+        # 1. Bound / Captured companion & spectre gems (tier=0 transformed gems created by Tier-7 Lv-22 skills,
+        #    additionally gated by the earliest campaign Act/area level where the specific monster actually spawns!)
         if low == "summon spectre" or gid_low.endswith("skillgemsummonspectre"):
             bind_gem = self.gems_by_name.get("Bind Spectre")
             lvl = bind_gem.unlock_level if bind_gem is not None and bind_gem.tier >= 1 else UNCUT_TIER_MIN_LEVEL.get(7, 22)
+            cm = self.resolve_captured_minion(skill_minion_id, skill_minion_name, kind="spectre")
+            if cm is not None and cm.min_spawn_level > 0:
+                eff_lvl = max(lvl, int(cm.min_spawn_level))
+                z_lbl = cm.min_spawn_zone or (f"Act {cm.min_spawn_act}" if 1 <= cm.min_spawn_act <= 6 else "Maps")
+                return SkillUnlockInfo(min_level=eff_lvl, label=f"{z_lbl} · Lv {eff_lvl}")
             return SkillUnlockInfo(min_level=lvl, label=f"Bind Spectre · Lv {lvl}")
         if low == "tamed companion" or gid_low.endswith("skillgemsummonbeast"):
             tame_gem = self.gems_by_name.get("Tame Beast")
             lvl = tame_gem.unlock_level if tame_gem is not None and tame_gem.tier >= 1 else UNCUT_TIER_MIN_LEVEL.get(7, 22)
+            cm = self.resolve_captured_minion(skill_minion_id, skill_minion_name, kind="beast")
+            if cm is not None and cm.min_spawn_level > 0:
+                eff_lvl = max(lvl, int(cm.min_spawn_level))
+                z_lbl = cm.min_spawn_zone or (f"Act {cm.min_spawn_act}" if 1 <= cm.min_spawn_act <= 6 else "Maps")
+                return SkillUnlockInfo(min_level=eff_lvl, label=f"{z_lbl} · Lv {eff_lvl}")
             return SkillUnlockInfo(min_level=lvl, label=f"Tame Beast · Lv {lvl}")
 
         # 1b. Innate Lv-1 Talisman form basic strikes (Bear Maul, Wolf Shred, Wyvern Rend on Lv 1 Changeling Talisman)
@@ -697,9 +746,16 @@ class GameData:
         ascendancy_name: str = "",
         allocated_asc_nodes: set[int] | list[int] | tuple[int, ...] | None = None,
         max_asc_points: int | None = None,
+        skill_minion_id: str = "",
+        skill_minion_name: str = "",
     ) -> bool:
         """Return True iff `gem` can legally be obtained and equipped at `max_level` and current Ascendancy progress."""
-        info = self.skill_unlock_info(gem, ascendancy_name=ascendancy_name)
+        info = self.skill_unlock_info(
+            gem,
+            ascendancy_name=ascendancy_name,
+            skill_minion_id=skill_minion_id,
+            skill_minion_name=skill_minion_name,
+        )
         if info.req_asc_node is not None:
             asc_ok = max_level >= info.min_level
             if asc_ok:
@@ -1464,7 +1520,8 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     if auto_extract and bs_path.exists():
         try:
             bs_probe = json.loads(bs_path.read_text(encoding="utf-8"))
-            if "spectreOverrides" not in bs_probe or len(bs_probe.get("spectres") or ()) < 200:
+            probe_specs = bs_probe.get("spectres") or ()
+            if "spectreOverrides" not in bs_probe or len(probe_specs) < 200 or "minSpawnLevel" not in (probe_specs[0] or {}):
                 extract_all_data(cache_dir)
         except Exception:
             pass
@@ -1499,6 +1556,9 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                         spectre_reservation=float(row.get("spectreReservation", 50.0) or 50.0),
                         skill_count=int(row.get("skillCount", 1) or 1),
                         recommended=bool(row.get("recommended", False)),
+                        min_spawn_act=int(row.get("minSpawnAct", 0) or 0),
+                        min_spawn_level=int(row.get("minSpawnLevel", 0) or 0),
+                        min_spawn_zone=str(row.get("minSpawnZone") or ""),
                     )
                     target_list.append(info)
                     captured_by_id.setdefault(mid, info)

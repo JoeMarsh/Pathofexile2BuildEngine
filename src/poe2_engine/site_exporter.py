@@ -1071,7 +1071,7 @@ def _resolve_early_stage_companions(
         cand_names = ["Furious Slam", "Pounce", "Lunar Assault"]
     elif "minion" in tags:
         if active_gem.name.strip().lower() == "skeletal sniper":
-            cand_names = ["Unearth", "Flame Wall", "Contagion"]
+            cand_names = ["Rolling Magma", "Unearth", "Contagion"]
         else:
             cand_names = ["Unearth", "Contagion", "Flame Wall"]
     elif "spell" in tags:
@@ -1109,6 +1109,8 @@ def _build_stage_play_tip(
     skill_groups: list[dict[str, Any]],
     pivoted_from: str | None,
     stage_lvl: int,
+    target_gem: GemInfo | None = None,
+    cap_minion: Any = None,
 ) -> str:
     """Generate a concise, mechanically accurate per-stage gameplay & trigger explanation."""
     desc_low = (active_gem.description or "").lower()
@@ -1126,6 +1128,28 @@ def _build_stage_play_tip(
     spirit_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") == "spirit" and g.get("name")]
     spirit_low_set = {n.lower() for n in spirit_names}
     pivot_prefix = f"Pivot from {pivoted_from} to {active_gem.name}: " if pivoted_from else ""
+
+    # Captured Spectre / Beast Act-spawn-aware tips
+    if cap_minion is not None and target_gem is not None:
+        cm_lvl = int(getattr(cap_minion, "min_spawn_level", 0) or 0)
+        cm_zone = str(getattr(cap_minion, "min_spawn_zone", "") or "")
+        cm_name = str(getattr(cap_minion, "name", "") or "")
+        cm_kind = str(getattr(cap_minion, "kind", "") or "")
+        if pivoted_from and active_gem.name == target_gem.name and cm_name:
+            verb = "Capture" if cm_kind == "beast" else "Bind"
+            gem_tool = "Tame Beast" if cm_kind == "beast" else "Bind Spectre"
+            where_clause = f" in {cm_zone}" if cm_zone else ""
+            return (
+                f"{pivot_prefix}{verb} {cm_name}{where_clause} using {gem_tool}, "
+                f"then sustain {active_gem.name} through packs and bosses."
+            )
+        if active_gem.name != target_gem.name and cm_lvl > stage_lvl and stage_lvl >= 22 and cm_name:
+            where_txt = f"{cm_zone} (Lv {cm_lvl})" if cm_zone else f"Lv {cm_lvl}"
+            det_hint = " (detonate Sniper Gas Arrow clouds with Rolling Magma)" if "rolling magma" in sec_low_set else ""
+            return (
+                f"Stay on {active_gem.name}{det_hint} through Lv {stage_lvl} — "
+                f"{cm_name} first spawns in {where_txt}."
+            )
 
     if "jagged ground" in desc_low and "cannot create jagged ground" in desc_low:
         has_eq = "earthquake" in sec_low_set
@@ -1161,8 +1185,25 @@ def _build_stage_play_tip(
             )
         return f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s link group so your totems automatically fire {p_skill}."
 
+    if active_gem.name.strip().lower() == "skeletal sniper":
+        det_skill = (
+            "Rolling Magma"
+            if "rolling magma" in sec_low_set
+            else ("Skeletal Arsonist" if "skeletal arsonist" in (sec_low_set | spirit_low_set) else "")
+        )
+        if det_skill:
+            unearth_txt = " and weave Unearth for extra Bone Constructs" if ("unearth" in sec_low_set and stage_lvl <= 28) else ""
+            return (
+                f"{pivot_prefix}Command Skeletal Snipers' Gas Arrow onto packs/bosses and detonate the gas clouds "
+                f"with {det_skill} ([Detonator]){unearth_txt}."
+            )
+
     if "minion" in tags and "unearth" in sec_low_set and stage_lvl <= 28:
-        extra = " + Flame Wall" if "flame wall" in sec_low_set else (" + Contagion" if "contagion" in sec_low_set else "")
+        extra = (
+            " + Rolling Magma"
+            if "rolling magma" in sec_low_set
+            else (" + Flame Wall" if "flame wall" in sec_low_set else (" + Contagion" if "contagion" in sec_low_set else ""))
+        )
         return (
             f"{pivot_prefix}Cast Unearth{extra} into packs to deal immediate AoE damage and raise temporary Bone Construct minions alongside {active_gem.name}."
         )
@@ -1265,6 +1306,22 @@ def _build_leveling_roadmap(
     )
     asc_graph = gd.ascendancy_graphs.get(asc.name)
     asc_start = asc.start_node_id
+    entry_sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
+    entry_sm_name = str(getattr(entry, "skill_minion_name", "") or "")
+    if not entry_sm_id and not entry_sm_name and target_gem.name in ("Summon Spectre", "Tamed Companion"):
+        def_cm_rd = default_captured_minion(gd, target_gem, asc.name)
+        if def_cm_rd is not None:
+            entry_sm_id = def_cm_rd.id
+            entry_sm_name = def_cm_rd.name
+    entry_cap_minion = (
+        gd.resolve_captured_minion(
+            entry_sm_id,
+            entry_sm_name,
+            kind=("spectre" if target_gem.name == "Summon Spectre" else "beast"),
+        )
+        if target_gem.name in ("Summon Spectre", "Tamed Companion")
+        else None
+    )
 
     stages: list[dict[str, Any]] = []
     prev_skill_name: str | None = None
@@ -1320,7 +1377,12 @@ def _build_leveling_roadmap(
             stage_lvl = cp.level
             stage_label = cp.label
             stage_gear_tier = cp.gear_tier
-            t_unlock_meta = gd.skill_unlock_info(target_gem, ascendancy_name=asc.name)
+            t_unlock_meta = gd.skill_unlock_info(
+                target_gem,
+                ascendancy_name=asc.name,
+                skill_minion_id=entry_sm_id,
+                skill_minion_name=entry_sm_name,
+            )
             if asc_graph is not None and asc_start is not None and cp.ascendancy_points > 0:
                 # If the build's main skill is granted by an Ascendancy notable, route the first Ascendancy points
                 # directly to that notable so it unlocks as early as legally possible!
@@ -1372,6 +1434,8 @@ def _build_leveling_roadmap(
                 ascendancy_name=asc.name,
                 allocated_asc_nodes=asc_nodes,
                 max_asc_points=cp.ascendancy_points,
+                skill_minion_id=entry_sm_id,
+                skill_minion_name=entry_sm_name,
             ):
                 active_gem = target_gem
             else:
@@ -1383,6 +1447,8 @@ def _build_leveling_roadmap(
                     prev_skill_name=prev_skill_name,
                     ascendancy_name=asc.name,
                     allocated_asc_nodes=asc_nodes,
+                    skill_minion_id=entry_sm_id,
+                    skill_minion_name=entry_sm_name,
                 )
                 active_gem = cands[0] if cands else target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
@@ -1835,7 +1901,10 @@ def _build_leveling_roadmap(
                 and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
             )
             is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
-            is_minion_act1 = "minion" in active_tags_low and cp.level <= 16
+            is_minion_act1 = "minion" in active_tags_low and (
+                cp.level <= 16
+                or (active_gem.name.strip().lower() == "skeletal sniper" and not bool(entry.one_button) and cp.level <= 45)
+            )
             if needs_jagged_ground_partner:
                 eq_gem = gd.gems_by_name.get("Earthquake")
                 if (
@@ -1867,7 +1936,7 @@ def _build_leveling_roadmap(
                         continue
                     pref_comp = (
                         ["Magnified Area I"]
-                        if comp_gem.name in ("Flame Wall", "Contagion")
+                        if comp_gem.name in ("Flame Wall", "Contagion", "Rolling Magma")
                         else ["Concentrated Area", "Controlled Destruction"]
                     )
                     comp_sups = _pick_sec_supports(
@@ -2149,8 +2218,21 @@ def _build_leveling_roadmap(
                     "role": "combo",
                 })
 
-        active_unlock_meta = gd.skill_unlock_info(active_gem, ascendancy_name=asc.name)
-        play_tip = _build_stage_play_tip(gd, active_gem, skill_groups, pivoted_from, stage_lvl)
+        active_unlock_meta = gd.skill_unlock_info(
+            active_gem,
+            ascendancy_name=asc.name,
+            skill_minion_id=(entry_sm_id if active_gem.name == target_gem.name else ""),
+            skill_minion_name=(entry_sm_name if active_gem.name == target_gem.name else ""),
+        )
+        play_tip = _build_stage_play_tip(
+            gd,
+            active_gem,
+            skill_groups,
+            pivoted_from,
+            stage_lvl,
+            target_gem=target_gem,
+            cap_minion=entry_cap_minion,
+        )
         stages.append({
             "stage": idx + 1,
             "level": stage_lvl,
@@ -3560,25 +3642,41 @@ def export_static_site(
         skill_minion_spirit: int | float | None = None
         skill_minion_kind = ""
         skill_minion_hint = ""
+        skill_minion_zone = ""
+        skill_minion_level = 0
         if cap_minion is not None:
             cap_minion_name = cap_minion.name
             skill_minion_kind = cap_minion.kind
+            skill_minion_zone = str(getattr(cap_minion, "min_spawn_zone", "") or "")
+            skill_minion_level = int(getattr(cap_minion, "min_spawn_level", 0) or 0)
+            where_hint = (
+                f" in {skill_minion_zone} (Lv {skill_minion_level}+)"
+                if skill_minion_zone and skill_minion_level > 0
+                else (f" in {skill_minion_zone}" if skill_minion_zone else "")
+            )
             if cap_minion.kind == "spectre":
                 sp_ea = int(round(cap_minion.spectre_reservation))
                 skill_minion_spirit = sp_ea
                 skill_minion_hint = (
-                    f"Bind '{cap_minion.name}' using Bind Spectre (Uncut Lv 7 · Character Lv 22+) — "
+                    f"Bind '{cap_minion.name}'{where_hint} using Bind Spectre — "
                     f"true post-capture reservation is {sp_ea} Spirit per Spectre."
                 )
             else:
                 pct_ea = round(cap_minion.companion_reservation, 1)
                 skill_minion_spirit = pct_ea
                 skill_minion_hint = (
-                    f"Capture '{cap_minion.name}' using Tame Beast (Uncut Lv 7 · Character Lv 22+) — "
+                    f"Capture '{cap_minion.name}'{where_hint} using Tame Beast — "
                     f"reserves {pct_ea}% of Maximum Spirit."
                 )
 
-        target_unlock_lvl = int(gd.skill_unlock_info(target_gem, ascendancy_name=asc.name).min_level)
+        target_unlock_lvl = int(
+            gd.skill_unlock_info(
+                target_gem,
+                ascendancy_name=asc.name,
+                skill_minion_id=cap_minion_id,
+                skill_minion_name=cap_minion_name,
+            ).min_level
+        )
         pivot_count = sum(1 for stg in leveling_stages if stg.get("pivotedFrom"))
         start_skill = str(leveling_stages[0].get("skill") or e.main_skill) if leveling_stages else e.main_skill
         same_skill_start_to_end = bool(
@@ -3779,6 +3877,8 @@ def export_static_site(
             "skillMinionKind": skill_minion_kind,
             "skillMinionSpirit": skill_minion_spirit,
             "skillMinionHint": skill_minion_hint,
+            "skillMinionZone": skill_minion_zone,
+            "skillMinionLevel": skill_minion_level,
             "clearSkill": (
                 ""
                 if s1b
@@ -3842,6 +3942,13 @@ def export_static_site(
             "nodeImpacts": (cached_ev.get("node_impacts") or {}) if cached_ev else {},
             "variants": variants_obj,
         }
+        if cap_minion_name:
+            export_payload["skillMinionName"] = cap_minion_name
+            export_payload["skillMinionKind"] = skill_minion_kind
+            export_payload["skillMinionSpirit"] = skill_minion_spirit
+            export_payload["skillMinionHint"] = skill_minion_hint
+            export_payload["skillMinionZone"] = skill_minion_zone
+            export_payload["skillMinionLevel"] = skill_minion_level
         if discovered_combo_obj is not None:
             export_payload["discovered_combo"] = discovered_combo_obj
         exports_by_bid[bid] = export_payload

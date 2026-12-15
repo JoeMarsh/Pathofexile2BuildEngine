@@ -1100,5 +1100,43 @@ def audit_site_exports(
             if g_m_obj is not None and is_unmodeled_dead_support(g_m_obj):
                 violations["dead_unmodeled_channel_support"].append(f"{bid}: {g_m_obj.name} in Main Skill")
 
+        # 16. PoE2 1.0 [Detonator] tag integrity (Flame Wall is NOT a Gas Cloud detonator!) +
+        #     Captured Spectre / Tamed Companion Act & area-level campaign spawn gate
+        has_leave_no_trace = 52001 in alloc_node_ids_aud
+        for lbl_d, gs_d in groups:
+            if not gs_d:
+                continue
+            lbl_d_low = lbl_d.strip().lower()
+            lead_low = gs_d[0].strip().lower()
+            if lbl_d_low.startswith("detonator (") and not has_leave_no_trace:
+                g_det = next((gx for gx in game_data.gems_by_name.values() if gx.name.lower() == lead_low), None)
+                if g_det is None or "detonator" not in {t.lower() for t in g_det.tags}:
+                    violations["non_detonator_labeled_detonator"].append(f"{bid}: {lbl_d} -> {gs_d[0]}")
+            if (
+                mlow in ("gas arrow", "gas grenade")
+                and lbl_d_low.startswith("combo (")
+                and lead_low == "flame wall"
+                and not has_leave_no_trace
+            ):
+                violations["flame_wall_gas_combo_partner"].append(f"{bid}: {main_name} paired with {lbl_d}")
+
+        if mlow in ("summon spectre", "tamed companion"):
+            sm_nm_aud = str(data.get("skillMinionName") or "")
+            if not sm_nm_aud and idx_fp.exists() and "idx_data" in locals():
+                sm_nm_aud = str(((idx_data.get("builds") or {}).get(bid) or {}).get("skillMinionName") or "")
+            cm_aud = game_data.resolve_captured_minion(
+                skill_minion_name=sm_nm_aud,
+                kind=("spectre" if mlow == "summon spectre" else "beast"),
+            )
+            if cm_aud is not None and cm_aud.min_spawn_level > 0:
+                for stg_cm in (data.get("levelingStages") or ()):
+                    st_lvl_cm = int(stg_cm.get("level") or 0)
+                    st_sk_cm = str(stg_cm.get("skill") or "").strip().lower()
+                    # Stage max_gem_req_level is up to 1 level below boss stage level (e.g. Act 4 Lv 53 stage covers Lv 52 areas)
+                    if st_sk_cm == mlow and st_lvl_cm + 1 < cm_aud.min_spawn_level:
+                        violations["premature_spectre_or_beast_stage"].append(
+                            f"{bid} Stage {stg_cm.get('stage')} (Lv {st_lvl_cm}): {cm_aud.name} requires {cm_aud.min_spawn_zone} (Lv {cm_aud.min_spawn_level})"
+                        )
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

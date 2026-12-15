@@ -808,6 +808,10 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 		slFile:close()
 	end
 
+	local areaLevelByKey = {}
+	local earliestMonsterSpawn = {}
+	local spawnsByName = {}
+
 	local function buildMinionEntry(mid, mObj)
 		local isUniqueBoss = false
 		if tostring(mid):find("BossMinion", 1, true) or tostring(mid):match("Minion%d?_?$") then
@@ -820,9 +824,59 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				end
 			end
 		end
+		local mName = mObj.name or mid
+		local locs = {}
+		local seenLoc = {}
+		for _, sl in ipairs(mObj.spawnLocation or {}) do
+			local sStr = tostring(sl or "")
+			if sStr ~= "" and not seenLoc[sStr] then
+				seenLoc[sStr] = true
+				table.insert(locs, sStr)
+			end
+		end
+		for _, sl in ipairs(spawnsByName[mName] or {}) do
+			if not seenLoc[sl] then
+				seenLoc[sl] = true
+				table.insert(locs, sl)
+			end
+		end
+		local bestIsMap = nil
+		local bestAct = 0
+		local bestLvl = 0
+		local bestZone = ""
+		local function considerSpawn(isMapFlag, actNum, lvlNum, zoneStr)
+			if lvlNum <= 0 then return end
+			if bestIsMap == nil
+				or (bestIsMap and not isMapFlag)
+				or (bestIsMap == isMapFlag and (actNum < bestAct or (actNum == bestAct and lvlNum < bestLvl)))
+			then
+				bestIsMap = isMapFlag
+				bestAct = actNum
+				bestLvl = lvlNum
+				bestZone = zoneStr
+			end
+		end
+		local actDefaultLvl = { [1] = 2, [2] = 16, [3] = 33, [4] = 47, [5] = 55, [6] = 61 }
+		for _, loc in ipairs(locs) do
+			local zBase, aStr = loc:match("^(.-)%s*%(Act%s*(%d+)%)$")
+			if zBase and aStr then
+				local aNum = tonumber(aStr) or 0
+				if aNum >= 1 and aNum <= 6 then
+					local kArea = string.lower(zBase) .. "|" .. tostring(aNum)
+					local zLvl = areaLevelByKey[kArea] or actDefaultLvl[aNum] or 65
+					considerSpawn(false, aNum, zLvl, zBase .. " (Act " .. tostring(aNum) .. ")")
+				end
+			elseif string.lower(loc):find("map", 1, true) then
+				considerSpawn(true, 7, 65, loc)
+			end
+		end
+		local waHit = earliestMonsterSpawn[mName]
+		if waHit then
+			considerSpawn(waHit.isMap, waHit.act, waHit.level, waHit.zone)
+		end
 		return {
 			id = mid,
-			name = mObj.name or mid,
+			name = mName,
 			monsterCategory = mObj.monsterCategory or "",
 			isUniqueBoss = isUniqueBoss,
 			damage = safeNum(mObj.damage),
@@ -833,7 +887,66 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			spectreReservation = safeNum(mObj.spectreReservation),
 			skillCount = #(mObj.skillList or {}),
 			recommended = false,
+			minSpawnAct = bestAct,
+			minSpawnLevel = bestLvl,
+			minSpawnZone = bestZone,
+			spawnLocations = locs,
 		}
+	end
+
+	local worldAreas = data.worldAreas
+	if not worldAreas and LoadModule then
+		local okWA, waTbl = pcall(LoadModule, "Data/WorldAreas")
+		if okWA and type(waTbl) == "table" then
+			worldAreas = waTbl
+		end
+	end
+	areaLevelByKey = {}
+	earliestMonsterSpawn = {}
+	for _, wa in pairs(worldAreas or {}) do
+		local actNum = tonumber(wa.act) or 0
+		local lvlNum = tonumber(wa.level) or 0
+		local isHo = wa.isHideout == true
+		local isMap = (wa.isMap == true) or (actNum > 6)
+		local bName = tostring(wa.baseName or wa.name or "")
+		if not isHo and lvlNum > 0 and bName ~= "" then
+			if not isMap and actNum >= 1 and actNum <= 6 then
+				local kArea = string.lower(bName) .. "|" .. tostring(actNum)
+				if not areaLevelByKey[kArea] or lvlNum < areaLevelByKey[kArea] then
+					areaLevelByKey[kArea] = lvlNum
+				end
+			end
+			local effAct = (not isMap and actNum >= 1 and actNum <= 6) and actNum or 7
+			local zLbl = (not isMap and actNum >= 1 and actNum <= 6)
+				and (bName .. " (Act " .. tostring(actNum) .. ")")
+				or (bName .. " (Maps)")
+			for _, monNm in ipairs(wa.monsterVarieties or {}) do
+				local prev = earliestMonsterSpawn[monNm]
+				if not prev
+					or (prev.isMap and not isMap)
+					or (prev.isMap == isMap and (effAct < prev.act or (effAct == prev.act and lvlNum < prev.level)))
+				then
+					earliestMonsterSpawn[monNm] = { isMap = isMap, act = effAct, level = lvlNum, zone = zLbl }
+				end
+			end
+		end
+	end
+	spawnsByName = {}
+	for id in pairs(data.spectres or {}) do
+		local m = data.minions and data.minions[id]
+		if m and m.name and m.spawnLocation then
+			local bucket = spawnsByName[m.name]
+			if not bucket then
+				bucket = {}
+				spawnsByName[m.name] = bucket
+			end
+			for _, sl in ipairs(m.spawnLocation) do
+				local sStr = tostring(sl or "")
+				if sStr ~= "" then
+					table.insert(bucket, sStr)
+				end
+			end
+		end
 	end
 
 	local beastsOut = {}

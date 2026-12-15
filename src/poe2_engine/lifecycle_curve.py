@@ -597,6 +597,10 @@ def evaluate_lifecycle_stages_in_pob(
                 gear_stg = _apply_saved_uniques(gd, gear_stg, mid_uniques, main_skill=active_gem.name, tier_name="mid_game")
                 applied_uniques_div = running_div
         gear_stg.items = cap_charms_to_belt(gear_stg.items)
+        if active_gem.name == target_gem.name:
+            sm_id_stg = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
+            if sm_id_stg:
+                gear_stg.skill_minion_id = sm_id_stg
 
         sup_objs = [gd.gems_by_name[sn] for sn in (stg.get("supports") or []) if sn in gd.gems_by_name and gd.gems_by_name[sn].is_support]
         sp_objs = [gd.gems_by_name[sn] for sn in (stg.get("spiritGems") or []) if sn in gd.gems_by_name]
