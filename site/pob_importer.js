@@ -468,16 +468,17 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
   };
 
   const savedId = `pob_import_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const displaySkill = customName.trim() || mainSkill;
+  const customTitle = customName.trim();
   const anointNodeId = anoint && topo?.notablesByName ? topo.notablesByName[anoint.toLowerCase()] || null : null;
 
   const buildObj = {
     id: savedId,
     isImportedPob: true,
-    archetypeKey: `${ascendancy}::${displaySkill}`,
+    archetypeKey: `${ascendancy}::${mainSkill}`,
     className,
     ascendancy,
-    mainSkill: displaySkill,
+    mainSkill,
+    customTitle,
     budgetTier: "imported",
     charLevel,
     defenseProfile: es > life * 0.8 ? "es_hybrid" : (statMap.Armour || 0) > (statMap.Evasion || 0) ? "life_armour" : "life_evasion",
@@ -538,7 +539,7 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     level: charLevel,
     label: "Imported PoB2 Snapshot",
     gearTier: "imported",
-    skill: displaySkill,
+    skill: mainSkill,
     uncutTier: 13,
     pivotedFrom: null,
     supports: skillGroups[0] ? skillGroups[0].gems.slice(1).map((g) => g.n) : [],

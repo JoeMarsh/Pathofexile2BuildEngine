@@ -918,6 +918,12 @@
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" id="optTreeWrap">
             <input type="checkbox" id="optTreeChk" checked /> Optimize Passive Tree
           </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" id="optAnointWrap">
+            <input type="checkbox" id="optAnointChk" checked /> Optimize Amulet Anoint
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" id="optNodePowerWrap" title="Scores all ~3,500 passive nodes in Headless PoB2 + runs Steiner 2-Opt + 2-Round Supports">
+            <input type="checkbox" id="optNodePowerChk" /> Max Out (3,500-Node Scan + 2-Round)
+          </label>
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" id="optMinRespecWrap">
             <input type="checkbox" id="optMinRespec" /> Prefer Fewer Respecs
           </label>
@@ -1658,6 +1664,8 @@
         : "Runs focused M.E.T.A. optimization for your Ascendancy + Main Skill (optimizing passive tree, supports, spirit gems & gear at the selected budget).";
       document.getElementById("optSupWrap").style.display = isKeep ? "inline-flex" : "none";
       document.getElementById("optTreeWrap").style.display = isKeep ? "inline-flex" : "none";
+      document.getElementById("optAnointWrap").style.display = isKeep ? "inline-flex" : "none";
+      document.getElementById("optNodePowerWrap").style.display = isKeep ? "inline-flex" : "none";
       document.getElementById("optMinRespecWrap").style.display = isKeep ? "inline-flex" : "none";
       document.getElementById("optFullEpsWrap").style.display = isKeep ? "none" : "inline-flex";
     }
@@ -1742,6 +1750,9 @@
             tree_iterations: Number(document.getElementById("optTreeSteps").value || 30),
             optimize_supports: document.getElementById("optSupportsChk").checked,
             optimize_tree: document.getElementById("optTreeChk").checked,
+            optimize_anoint: document.getElementById("optAnointChk").checked,
+            use_node_power: document.getElementById("optNodePowerChk").checked,
+            two_round: document.getElementById("optNodePowerChk").checked,
             respec_penalty: document.getElementById("optMinRespec").checked ? 0.35 : 0.0,
             full_episodes: Number(document.getElementById("optFullEpisodes").value || 60),
           }),
@@ -1863,6 +1874,17 @@
             <h4>Passive Tree Diff (${ch.respec_points || 0} Respec Pts · +${ch.nodes_added_count || 0} / −${ch.nodes_removed_count || 0} Nodes)</h4>
             <div class="diff-chips">${chipList([...(ch.keystones_added || []), ...(ch.notables_added || [])], [...(ch.keystones_removed || []), ...(ch.notables_removed || [])], "No notable/keystone changes — original tree kept.")}</div>
           </div>
+          ${(ch.anoint_before || ch.anoint_after) ? `
+            <div class="diff-box" style="grid-column:1/-1;">
+              <h4>Amulet Anoint Diff</h4>
+              <div class="diff-chips">
+                ${ch.anoint_after && ch.anoint_after !== ch.anoint_before
+                  ? `${ch.anoint_before ? `<span class="badge badge-red" style="text-decoration:line-through;">− Allocates ${esc(ch.anoint_before)}</span>` : ""}<span class="badge badge-green">+ Allocates ${esc(ch.anoint_after)}</span>`
+                  : `<span style="color:var(--muted);font-size:12px;">Kept current anoint: Allocates ${esc(ch.anoint_after || ch.anoint_before)}</span>`
+                }
+              </div>
+            </div>
+          ` : ""}
           ${(ch.spirit_added?.length || ch.spirit_removed?.length || ch.uniques_added?.length || ch.uniques_removed?.length) ? `
             <div class="diff-box">
               <h4>Spirit Gems Diff</h4>
@@ -2001,7 +2023,7 @@
       });
       const d = await r.json();
       if (!d.ok) { out.innerHTML = `<div style="color:var(--red);">${esc(d.error)}</div>`; return; }
-      const st = d.stats || {}, sim = d.sim || {}, boss = sim.pinnacle_boss || {}, map = sim.waystone_t15 || {};
+      const st = d.stats || {}, sim = d.sim || {}, boss = sim.pinnacle_boss || {}, map = sim.t15_map || sim.waystone_t15 || {};
       out.innerHTML = `
         <div style="font-weight:650;font-size:15px;color:#fff8ec;margin-bottom:8px;">
           ${esc(d.ascendancy_name || d.class_name)} — ${esc(d.main_skill_name)}
@@ -2011,7 +2033,7 @@
           <div class="stat-tile"><span>Total EHP</span><strong>${fmtNum(st.ehp)}</strong></div>
           <div class="stat-tile"><span>Life / ES</span><strong>${fmtNum(st.life)} / ${fmtNum(st.es)}</strong></div>
           <div class="stat-tile"><span>Phys / Ele Max Hit</span><strong>${fmtNum(st.phys_max_hit)} / ${fmtNum(st.ele_max_hit)}</strong></div>
-          <div class="stat-tile"><span>Pinnacle Boss</span><strong style="color:var(--gold-bright);">${Math.round((boss.kill_rate || 0) * 100)}% (${Number(boss.avg_ttk || 0).toFixed(1)}s)</strong></div>
+          <div class="stat-tile"><span>Pinnacle Boss</span><strong style="color:var(--gold-bright);">${Math.round((boss.kill_rate || 0) * 100)}% (${Number(boss.avg_ttk_s ?? boss.avg_ttk ?? 0).toFixed(1)}s)</strong></div>
           <div class="stat-tile"><span>T15 Maps / hr</span><strong style="color:var(--cyan);">${Number(map.maps_per_hour || 0).toFixed(1)}</strong></div>
           <div class="stat-tile"><span>Resists (F/C/L/Ch)</span><strong>${st.fire_res}/${st.cold_res}/${st.lightning_res}/${st.chaos_res}</strong></div>
           <div class="stat-tile"><span>Evade / Deflect</span><strong>${st.evade}% / ${st.deflect}%</strong></div>

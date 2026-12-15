@@ -24,7 +24,11 @@ import os
 import re
 import time
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor, as_completed
+try:
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+except Exception:  # pragma: no cover - Pyodide / Emscripten has no _multiprocessing
+    ProcessPoolExecutor = None  # type: ignore[assignment,misc]
+    as_completed = None  # type: ignore[assignment]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable

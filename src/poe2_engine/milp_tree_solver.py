@@ -307,6 +307,9 @@ def optimize_passive_tree_node_power(
     bfs_radius: int = 26,
     pareto_def_scales: tuple[float, ...] = (0.30, 0.70, 1.20, 2.10, 3.50),
     exclude_phrases: tuple[str, ...] = (),
+    progress_cb: Any | None = None,
+    step_cb: Any | None = None,
+    cancel_fn: Any | None = None,
 ) -> NodePowerTreeResult:
     """Run Iterative PoB2-Grounded Node-Power Steiner-2Opt + Live Pareto Sweep.
 
@@ -385,7 +388,10 @@ def optimize_passive_tree_node_power(
     cached_raw_scores: dict[str, list[float]] = {}
     positive_notables: set[int] = set(nots_and_sockets)
 
-    for rnd in range(1, max(1, rounds) + 1):
+    total_rounds = max(1, rounds)
+    for rnd in range(1, total_rounds + 1):
+        if cancel_fn is not None and cancel_fn():
+            break
         if rnd == 1:
             score_ids = sorted(set(nots_and_sockets) | set(common_smalls) | set(cur_main) - {root})
             scales = list(pareto_def_scales)
@@ -397,6 +403,29 @@ def optimize_passive_tree_node_power(
                 max(0.25, round(best_def_scale * m, 2))
                 for m in (0.75, 1.0, 1.40, 2.00, 2.80)
             })
+
+        if progress_cb is not None:
+            try:
+                progress_cb(f"Max Out (Round {rnd}/{total_rounds}): Scoring {len(score_ids):,} passive nodes in Headless PoB2…")
+            except Exception:
+                pass
+        if step_cb is not None:
+            try:
+                step_cb({
+                    "phase": "node_scan",
+                    "step": rnd,
+                    "total": total_rounds,
+                    "cand_score": round(float(best_sc.overall), 1),
+                    "best_score": round(float(best_sc.overall), 1),
+                    "cand_dps": round(float(best_ev.stats.effective_dps or 0.0), 0),
+                    "cand_ehp": round(float(best_ev.stats.total_ehp or 0.0), 0),
+                    "dps": round(float(best_ev.stats.effective_dps or 0.0), 0),
+                    "ehp": round(float(best_ev.stats.total_ehp or 0.0), 0),
+                    "improved": False,
+                    "message": "",
+                })
+            except Exception:
+                pass
 
         ts0 = time.perf_counter()
         raw_res = worker.score_passive_nodes(
@@ -439,7 +468,14 @@ def optimize_passive_tree_node_power(
         round_best_scale = best_def_scale
         round_graph_ms = 0.0
 
-        for ds in scales:
+        for ds_idx, ds in enumerate(scales, start=1):
+            if cancel_fn is not None and cancel_fn():
+                break
+            if progress_cb is not None:
+                try:
+                    progress_cb(f"Max Out (Round {rnd}/{total_rounds}): Solving global tree Pareto balance {ds_idx}/{len(scales)}…")
+                except Exception:
+                    pass
             weights = _scalarize_node_vectors(
                 merged_raw, cur_ev, tier, playstyle, game_data, def_scale=ds, stat_axis=stat_axis,
             )
@@ -477,10 +513,30 @@ def optimize_passive_tree_node_power(
                         )
                         obj_c = sc_c.overall
 
+                improved_global = obj_c > best_obj + 0.05
                 if obj_c > round_best_obj:
                     round_best_obj = obj_c
                     round_best_tuple = (cand_main, cand_attr, ev_c, sc_c, obj_c)
                     round_best_scale = ds
+                if improved_global:
+                    best_main, best_attr, best_ev, best_sc, best_obj = cand_main, cand_attr, ev_c, sc_c, obj_c
+                if step_cb is not None:
+                    try:
+                        step_cb({
+                            "phase": "pareto",
+                            "step": (rnd - 1) * len(scales) + ds_idx,
+                            "total": total_rounds * len(scales),
+                            "cand_score": round(float(sc_c.overall), 1),
+                            "best_score": round(float(best_sc.overall), 1),
+                            "cand_dps": round(float(ev_c.stats.effective_dps or 0.0), 0),
+                            "cand_ehp": round(float(ev_c.stats.total_ehp or 0.0), 0),
+                            "dps": round(float(best_ev.stats.effective_dps or 0.0), 0),
+                            "ehp": round(float(best_ev.stats.total_ehp or 0.0), 0),
+                            "improved": improved_global,
+                            "best_nodes": list(best_main) if improved_global else None,
+                        })
+                    except Exception:
+                        pass
 
         if round_best_tuple is None:
             break

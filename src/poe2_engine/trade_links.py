@@ -19,7 +19,10 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+try:
+    import httpx
+except Exception:  # pragma: no cover - optional in offline browser WASM (Pyodide)
+    httpx = None  # type: ignore[assignment]
 
 from poe2_engine.data_extractor import GameData
 

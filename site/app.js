@@ -7,8 +7,9 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=3";
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
-import { importPob2CodeToSnapshot } from "./pob_importer.js?v=3";
+import { importPob2CodeToSnapshot } from "./pob_importer.js?v=4";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=9";
 
 const PAGE_SIZE = 12;
 
@@ -875,6 +876,7 @@ function getViewRows(ignoreClassAndSearch = false) {
       });
     }
   }
+  state.lastPreDedupeCount = filtered.length;
   if (state.dedupe === "unique") filtered = dedupeBySkill(filtered);
   filtered.forEach((build, index) => {
     build.viewRank = index + 1;
@@ -1476,12 +1478,16 @@ const _MANDATORY_TWO_BTN_SKILLS = new Set([
 ]);
 
 function describeBuildPlaystyle(b) {
-  const gMeta = (state.catalog && state.catalog.gems && state.catalog.gems[b.mainSkill]) || {};
+  const grps = b.skillGroups || [];
+  const primarySkill =
+    b.isImportedPob && !(state.catalog && state.catalog.gems && state.catalog.gems[b.mainSkill]) && grps[0]?.gems?.[0]?.n
+      ? grps[0].gems[0].n
+      : b.mainSkill;
+  const gMeta = (state.catalog && state.catalog.gems && state.catalog.gems[primarySkill]) || {};
   const tags = new Set((gMeta.tags || []).map((t) => String(t).toLowerCase()));
   const desc = String(gMeta.desc || "").toLowerCase();
-  const mlow = String(b.mainSkill || "").toLowerCase();
+  const mlow = String(primarySkill || "").toLowerCase();
   const cp = String(b.comboPartner || "").trim();
-  const grps = b.skillGroups || [];
 
   const spiritNames = [];
   const debuffNames = [];
@@ -1550,7 +1556,7 @@ function describeBuildPlaystyle(b) {
   }
 
   const bTag = (s) => `<b>${esc(s)}</b>`;
-  const mainDisplay = b.skillMinionName ? `${b.mainSkill} (${b.skillMinionName})` : b.mainSkill;
+  const mainDisplay = b.skillMinionName ? `${primarySkill} (${b.skillMinionName})` : primarySkill;
   const payloadGem = (grps[0] && grps[0].gems ? grps[0].gems.slice(1) : []).find(
     (gm) => state.catalog && state.catalog.gems && state.catalog.gems[gm.n] && !state.catalog.gems[gm.n].isSup
   );
@@ -1565,35 +1571,35 @@ function describeBuildPlaystyle(b) {
   } else if (tags.has("totem")) {
     if (payloadGem && desc.includes("endurance charge") && desc.includes("consume")) {
       const chargeSrc = comboGrp && comboGrp.gems && comboGrp.gems[0] ? bTag(comboGrp.gems[0].n) : "Heavy Stun / Magma Barrier";
-      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(b.mainSkill)}; build 3 Endurance Charges (${chargeSrc}) to raise totems whose spirit warriors slam packs with ${bTag(payloadGem.n)}.`;
+      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(primarySkill)}; build 3 Endurance Charges (${chargeSrc}) to raise totems whose spirit warriors slam packs with ${bTag(payloadGem.n)}.`;
     } else if (payloadGem) {
-      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(b.mainSkill)} and place totems ahead of packs — totems automatically fire ${bTag(payloadGem.n)}.`;
+      clearLine = `Socket ${bTag(payloadGem.n)} inside ${bTag(primarySkill)} and place totems ahead of packs — totems automatically fire ${bTag(payloadGem.n)}.`;
     } else if (desc.includes("jagged ground") && desc.includes("cannot create jagged ground")) {
-      clearLine = `Drop ${bTag(b.mainSkill)} onto Jagged Ground (created by ${comboGrp && comboGrp.gems && comboGrp.gems[0] ? bTag(comboGrp.gems[0].n) : bTag("Earthquake")}) so every totem slam triggers Jagged Ground eruptions.`;
+      clearLine = `Drop ${bTag(primarySkill)} onto Jagged Ground (created by ${comboGrp && comboGrp.gems && comboGrp.gems[0] ? bTag(comboGrp.gems[0].n) : bTag("Earthquake")}) so every totem slam triggers Jagged Ground eruptions.`;
     } else {
-      clearLine = `Place ${bTag(b.mainSkill)} ahead of packs — totems clear while you keep moving.`;
+      clearLine = `Place ${bTag(primarySkill)} ahead of packs — totems clear while you keep moving.`;
     }
   } else if (isMetaTrig && triggerGrp && triggerGrp.gems[0]) {
-    clearLine = `Spam ${bTag(triggerGrp.gems[0].n)} to build energy and auto-trigger ${bTag(b.mainSkill)}.`;
+    clearLine = `Spam ${bTag(triggerGrp.gems[0].n)} to build energy and auto-trigger ${bTag(primarySkill)}.`;
   } else if (mlow === "twister" && cp && !b.oneButton) {
-    clearLine = `2-step loop: drop ${bTag(cp)} to spawn a whirlwind, then fire ${bTag(b.mainSkill)} through it.`;
+    clearLine = `2-step loop: drop ${bTag(cp)} to spawn a whirlwind, then fire ${bTag(primarySkill)} through it.`;
   } else if ((mlow === "detonate dead" || mlow === "lightning warp" || mlow === "hexblast" || mlow === "living bomb") && cp && !b.oneButton) {
-    clearLine = `2-step loop: cast ${bTag(cp)} first to prime targets/corpses, then detonate with ${bTag(b.mainSkill)}.`;
+    clearLine = `2-step loop: cast ${bTag(cp)} first to prime targets/corpses, then detonate with ${bTag(primarySkill)}.`;
   } else if ((mlow === "essence drain" || mlow === "contagion" || mlow === "dark effigy") && cp && !b.oneButton) {
-    clearLine = `Pair ${bTag(cp)} + ${bTag(b.mainSkill)} so Chaos DoTs spread/amplify across packs.`;
+    clearLine = `Pair ${bTag(cp)} + ${bTag(primarySkill)} so Chaos DoTs spread/amplify across packs.`;
   } else if (tags.has("trap")) {
-    clearLine = `1-button clear — throw ${bTag(b.mainSkill)} into packs; traps trigger automatically when enemies step near${mlow === "poison trap" ? " and coat the area in Poison Gas" : ""}.`;
+    clearLine = `1-button clear — throw ${bTag(primarySkill)} into packs; traps trigger automatically when enemies step near${mlow === "poison trap" ? " and coat the area in Poison Gas" : ""}.`;
   } else if (isChargeRelease) {
-    clearLine = `Channel/charge ${bTag(b.mainSkill)} to max stages, then release to wipe packs.`;
+    clearLine = `Channel/charge ${bTag(primarySkill)} to max stages, then release to wipe packs.`;
   } else if (isMandatory2Btn && cp) {
-    clearLine = `Weave ${bTag(cp)} (setup/charges) → ${bTag(b.mainSkill)} (payoff).`;
+    clearLine = `Weave ${bTag(cp)} (setup/charges) → ${bTag(primarySkill)} (payoff).`;
   } else {
-    clearLine = `1-button clear — just use ${bTag(b.mainSkill)} pack-to-pack (no setup buttons needed on normal mobs).`;
+    clearLine = `1-button clear — just use ${bTag(primarySkill)} pack-to-pack (no setup buttons needed on normal mobs).`;
   }
 
   let bossLine = "";
   if (b.oneButton || (!comboGrp && !debuffNames.length && !empowerNames.length)) {
-    bossLine = `Same 1 button — keep ${bTag(b.mainSkill)} on the boss while focusing on dodging slams.`;
+    bossLine = `Same 1 button — keep ${bTag(primarySkill)} on the boss while focusing on dodging slams.`;
   } else {
     const steps = [];
     if (debuffNames.length) steps.push(`apply ${debuffNames.map(bTag).join(" + ")}`);
@@ -1619,12 +1625,12 @@ function describeBuildPlaystyle(b) {
       }
     }
     const mainVerb = tags.has("minion")
-      ? `while ${bTag(b.mainSkill)} attacks`
+      ? `while ${bTag(primarySkill)} attacks`
       : tags.has("totem")
-        ? `while keeping ${bTag(b.mainSkill)} totems active`
-        : `then sustain ${bTag(b.mainSkill)}`;
+        ? `while keeping ${bTag(primarySkill)} totems active`
+        : `then sustain ${bTag(primarySkill)}`;
     const joined = steps.join(" → ");
-    bossLine = joined ? `${joined.charAt(0).toUpperCase() + joined.slice(1)} → ${mainVerb}.` : `Sustain ${bTag(b.mainSkill)} between boss mechanics.`;
+    bossLine = joined ? `${joined.charAt(0).toUpperCase() + joined.slice(1)} → ${mainVerb}.` : `Sustain ${bTag(primarySkill)} between boss mechanics.`;
   }
 
   const passiveLine = spiritNames.length
@@ -1689,8 +1695,13 @@ function curveTagMeta(pc) {
 function renderBuildsList(rows) {
   const cards = state.viewMode === "cards";
   const resultCount = document.getElementById("buildsCountPill");
-  resultCount.textContent = `${fmtInt(rows.length)} ${rows.length === 1 ? "match" : "matches"}`;
-  resultCount.title = state.dedupe === "unique" ? "Best build for each main skill. Use More Filters to show every variant." : "All matching builds";
+  const totalMatches = state.lastPreDedupeCount ?? rows.length;
+  if (state.dedupe === "unique" && totalMatches > rows.length) {
+    resultCount.textContent = `${fmtInt(rows.length)} ${rows.length === 1 ? "skill" : "skills"} (of ${fmtInt(totalMatches)} builds)`;
+  } else {
+    resultCount.textContent = `${fmtInt(rows.length)} ${rows.length === 1 ? "build" : "builds"}`;
+  }
+  resultCount.title = state.dedupe === "unique" ? "Showing best build per main skill. Open More Filters → All builds to see every variant." : "All matching builds";
   document.getElementById("btnViewCards").setAttribute("aria-pressed", String(cards));
   document.getElementById("btnViewTable").setAttribute("aria-pressed", String(!cards));
   document.getElementById("btnMoreBuilds").hidden = !cards || rows.length <= state.visibleBuilds;
@@ -2369,7 +2380,7 @@ async function openInspector(rawBuildId, opts = {}) {
 
   const isLive = Boolean(state.index && state.index.builds && state.index.builds[state.activeBuildId]);
   const col = classColor(b.className);
-  const titleSkill = b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill;
+  const titleSkill = b.customTitle || (b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill);
   document.getElementById("inspTitle").innerHTML =
     `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
   const tier = b.isImportedPob ? "Imported from PoB2" : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
@@ -3533,7 +3544,7 @@ function renderSavedModal() {
         <div class="saved-card-top">
           <div>
             <div class="saved-card-title">
-              <span style="color:${classColor(b.className)}">${esc(b.ascendancy)}</span> — ${esc(b.mainSkill)}
+              <span style="color:${classColor(b.className)}">${esc(b.ascendancy)}</span> — ${esc(b.customTitle || b.mainSkill)}
             </div>
             <div class="saved-card-meta">
               ${esc(b.className)} · Lv ${b.charLevel} · <strong class="text-green">${fmtCompact(b.dps)} DPS</strong> · <strong class="text-cyan">${fmtCompact(b.ehp)} EHP</strong> · Stage ${stageNum}${checkedCnt ? ` · ${checkedCnt} gear ✓` : ""} · Saved ${esc(savedDate)}
@@ -3966,6 +3977,26 @@ function bindEvents() {
   document.getElementById("btnInspCopyPob").addEventListener("click", () => {
     if (state.activeBuildId) handleCopyPob(state.activeBuildId);
   });
+  document.getElementById("btnInspOptimize")?.addEventListener("click", async () => {
+    if (!state.activeBuildId || !metaOptimizer) return;
+    try {
+      const canonicalId = resolveLegacyBuildRef(state.activeBuildId).id;
+      const exp = await loadBuildExport(canonicalId, state.activePreferSaved);
+      const code = resolveExportPobCode(canonicalId, exp);
+      if (!code) {
+        showToast("PoB2 code unavailable for this build.");
+        return;
+      }
+      const b = (state.activePreferSaved && state.savedMap.get(canonicalId)?.build)
+        || state.index?.builds?.[canonicalId]
+        || state.savedMap.get(canonicalId)?.build;
+      const lbl = b ? `${b.ascendancy} — ${b.mainSkill}` : canonicalId;
+      closeModal("inspectorModal");
+      metaOptimizer.openWithCode(code, lbl, false);
+    } catch (err) {
+      showToast(`Failed to load build into optimizer: ${err.message}`);
+    }
+  });
   document.getElementById("btnInspNinja").addEventListener("click", () => {
     if (state.activeBuildId) handleOpenNinja(state.activeBuildId);
   });
@@ -4231,6 +4262,97 @@ function bindEvents() {
   document.getElementById("btnOpenSaved").addEventListener("click", () => {
     renderSavedModal();
     openModal("savedModal");
+  });
+
+  const metaOptimizer = initMetaOptimizer({
+    openModal,
+    closeModal,
+    showToast,
+    copyText,
+    onImportOptimized: async (pobCode, title, existingSavedId = null) => {
+      try {
+        if (existingSavedId && state.savedMap.has(existingSavedId)) {
+          openInspector(existingSavedId, { preferSaved: true });
+          return existingSavedId;
+        }
+        const rec = await importPob2CodeToSnapshot(pobCode, state.topo, title);
+        const saved = await putSavedBuild(rec);
+        state.savedMap.set(saved.savedId, saved);
+        updateSavedCountUi();
+        showToast(`Saved "${title}" to your browser builds!`);
+        openInspector(saved.savedId, { preferSaved: true });
+        return saved.savedId;
+      } catch (err) {
+        showToast(`Could not open optimized build: ${err.message}`);
+        return null;
+      }
+    },
+  });
+
+  document.getElementById("btnImportOptimize")?.addEventListener("click", () => {
+    const inp = document.getElementById("pobImportInput");
+    const errEl = document.getElementById("pobImportError");
+    const code = (inp?.value || "").trim();
+    if (!code) {
+      if (errEl) { errEl.textContent = "Paste a PoB2 share code or XML first."; errEl.hidden = false; }
+      return;
+    }
+    if (errEl) errEl.hidden = true;
+    const customName = (document.getElementById("pobImportName")?.value || "").trim();
+    closeModal("importModal");
+    metaOptimizer.openWithCode(code, customName || "Imported PoB2 Build", true);
+  });
+
+  const openBlankOptimizer = () => {
+    document.getElementById("workspaceTabSwitcher")?.classList.remove("open");
+    document.getElementById("btnMenu")?.setAttribute("aria-expanded", "false");
+    metaOptimizer.openWithCode("", "", false);
+    setTimeout(() => document.getElementById("optPobInput")?.focus(), 60);
+  };
+  document.getElementById("btnNavOptimizer")?.addEventListener("click", openBlankOptimizer);
+  document.getElementById("btnHeroOptimize")?.addEventListener("click", openBlankOptimizer);
+
+  const launchPromoOptimize = () => {
+    const inp = document.getElementById("promoPobInput");
+    const code = (inp?.value || "").trim();
+    if (code) {
+      inp.value = "";
+      metaOptimizer.openWithCode(code, "Your PoB2 Build", true);
+    } else {
+      openBlankOptimizer();
+    }
+  };
+  document.getElementById("btnPromoOptimize")?.addEventListener("click", launchPromoOptimize);
+  document.getElementById("promoPobInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      launchPromoOptimize();
+    }
+  });
+  document.getElementById("btnPromoSample")?.addEventListener("click", async () => {
+    try {
+      const buildsMap = state.index?.builds || {};
+      const preferredIds = ["1b_abyssal_lich_gathering_storm", "abyssal_lich_gathering_storm"];
+      const sampleId =
+        preferredIds.find((id) => buildsMap[id]) ||
+        Object.keys(buildsMap).find((id) => buildsMap[id]?.budgetTier === "endgame") ||
+        Object.keys(buildsMap)[0];
+      if (!sampleId) {
+        openBlankOptimizer();
+        return;
+      }
+      const b = buildsMap[sampleId];
+      const exp = await loadBuildExport(sampleId, false);
+      const code = resolveExportPobCode(sampleId, exp);
+      if (!code) {
+        showToast("Sample build has no PoB2 export yet — paste any PoB2 code to start!");
+        openBlankOptimizer();
+        return;
+      }
+      metaOptimizer.openWithCode(code, `Sample: ${b.ascendancy} — ${b.mainSkill}`, true);
+    } catch (err) {
+      showToast(`Could not load sample build: ${err.message}`);
+    }
   });
 
   document.getElementById("btnRunPobImport").addEventListener("click", async () => {

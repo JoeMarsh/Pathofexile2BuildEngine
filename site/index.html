@@ -3,23 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Path of Exile 2 Builds &amp; Leveling Guides | PoE Engine</title>
+  <title>Path of Exile 2 Builds, Leveling Guides &amp; Live PoB2 Optimizer | PoE Engine</title>
   <link rel="canonical" href="https://poeengine.com/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://poeengine.com/" />
   <meta property="og:site_name" content="PoE Engine" />
-  <meta property="og:title" content="Path of Exile 2 Builds &amp; Leveling Guides | PoE Engine" />
-  <meta property="og:description" content="Compare PoE 2 builds by class, skill and playstyle. Explore passive trees, gear, leveling guides and Path of Building 2 exports." />
+  <meta property="og:title" content="Path of Exile 2 Builds, Leveling Guides &amp; Live PoB2 Optimizer | PoE Engine" />
+  <meta property="og:description" content="Explore PoE 2 builds &amp; leveling guides, or paste any Path of Building 2 code to optimize your passive tree, support gems &amp; amulet anoint live in your browser." />
   <meta property="og:image" content="https://poeengine.com/assets/hooded-mentor.webp" />
   <meta property="og:image:alt" content="The Hooded Mentor from Path of Exile 2" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="./assets/crest.svg" />
-  <meta name="description" content="Compare Path of Exile 2 builds by class, skill and playstyle. Find league starters, endgame and SSF builds with leveling guides, passive trees and PoB 2 exports." />
+  <meta name="description" content="Explore Path of Exile 2 builds &amp; leveling guides, or paste any Path of Building 2 share code to optimize your passive tree, support gems and amulet anoint live in your browser." />
   <link rel="preload" href="./assets/fonts/crimson-pro.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=30" />
+  <link rel="stylesheet" href="./styles.css?v=37" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -40,7 +40,7 @@
           "operatingSystem": "Web",
           "isAccessibleForFree": true,
           "publisher": { "@id": "https://digitalmarsh.com/#organization" },
-          "description": "Compare Path of Exile 2 builds by class and skill, explore leveling guides and passive trees, and export builds to Path of Building 2."
+          "description": "Compare Path of Exile 2 builds by class and skill, explore leveling guides and passive trees, and optimize any Path of Building 2 build live in your browser."
         },
         {
           "@type": "Organization",
@@ -77,6 +77,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8Z"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -87,6 +88,7 @@
       </a>
       <nav class="main-nav" id="workspaceTabSwitcher" aria-label="Main navigation">
         <button type="button" class="nav-btn active" data-ws-tab="builds" aria-current="page" aria-controls="buildsSection"><svg class="icon" aria-hidden="true"><use href="#i-builds"/></svg>Builds</button>
+        <button type="button" class="nav-btn nav-optimizer" id="btnNavOptimizer"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Optimizer<span class="nav-pill-live">BETA</span></button>
         <button type="button" class="nav-btn" data-ws-tab="analytics" aria-controls="analyticsSection"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Meta Analytics</button>
         <button type="button" class="nav-btn" id="btnOpenCompare"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>Compare<span class="nav-badge" id="compareCountBadge" hidden></span></button>
         <button type="button" class="nav-btn" id="btnOpenSaved"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Saved<span class="nav-badge" id="savedCountBadge" hidden></span></button>
@@ -107,9 +109,10 @@
             <span class="hero-eyebrow">Path of Exile 2<span aria-hidden="true"></span></span>
             Find your next <em>build.</em>
           </h1>
-          <p>Compare <strong id="corpusSummary"></strong> PoE 2 builds verified in Path of Building 2. Explore interactive passive trees, leveling guides and gear lists.</p>
+          <p>Explore <strong id="corpusSummary"></strong> PoE 2 builds verified in Path of Building 2 — or paste your own PoB2 code to optimize your passive tree, supports &amp; anoint live in your browser.</p>
           <div class="hero-actions">
             <button type="button" class="btn btn-gold" id="btnOpenMatcher"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg>Find My Build</button>
+            <button type="button" class="btn btn-outline-gold btn-hero-opt" id="btnHeroOptimize"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Optimize My Build</button>
             <button type="button" class="btn btn-how" id="btnMethodology"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>How It Works</button>
           </div>
           <a class="hero-meta" href="https://github.com/JoeMarsh/Pathofexile2BuildEngine" target="_blank" rel="noopener noreferrer">
@@ -123,6 +126,22 @@
     </section>
 
     <div class="shell page-width" id="explorer">
+      <section class="opt-promo-bar" aria-label="Live PoB2 Build Optimizer">
+        <div class="opt-promo-copy">
+          <div class="opt-promo-title">
+            <span class="meta-live-dot" aria-hidden="true"></span>
+            <strong>Live PoB2 Build Optimizer</strong>
+            <span class="meta-pill meta-pill-gold">Beta · In-Browser</span>
+          </div>
+          <p>Paste any Path of Building 2 code — M.E.T.A. keeps your exact gear and optimizes your passive tree, support gems &amp; amulet anoint using real Headless PoB2.</p>
+        </div>
+        <div class="opt-promo-form">
+          <input type="text" id="promoPobInput" class="opt-promo-input" placeholder="Paste PoB2 share code (eNr…)…" aria-label="Path of Building 2 share code" autocomplete="off" spellcheck="false" />
+          <button type="button" class="btn btn-gold" id="btnPromoOptimize"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Optimize Live</button>
+          <button type="button" class="opt-promo-sample" id="btnPromoSample" title="Load a sample PoE2 build and watch the live optimizer run">Try a sample build →</button>
+        </div>
+      </section>
+
       <section class="control-panel" aria-label="Build filters">
         <div class="explorer-heading">
           <div class="section-title-group">
@@ -352,6 +371,7 @@
           <button type="button" class="btn btn-sm btn-saved" id="btnInspSave">Save</button>
           <button type="button" class="btn btn-sm" id="btnInspShare" title="Copy direct link to this build">Share</button>
           <button type="button" class="btn btn-sm" id="btnInspPin">Compare</button>
+          <button type="button" class="btn btn-sm btn-cyan" id="btnInspOptimize" title="Optimize this build live in your browser with M.E.T.A.">Optimize</button>
           <button type="button" class="btn btn-sm btn-gold" id="btnInspCopyPob">Copy PoB</button>
           <button type="button" class="modal-close" data-close-modal="inspectorModal" aria-label="Close inspector">✕</button>
         </div>
@@ -509,7 +529,10 @@
         <div id="pobImportError" class="pob-import-err" role="alert" hidden></div>
         <div class="pob-import-actions">
           <span>Your build is saved in this browser.</span>
-          <button type="button" class="btn btn-gold" id="btnRunPobImport">Import build →</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-cyan" id="btnImportOptimize">Optimize in Browser</button>
+            <button type="button" class="btn btn-gold" id="btnRunPobImport">Import build →</button>
+          </div>
         </div>
       </div>
     </div>
@@ -601,12 +624,125 @@
     </div>
   </div>
 
+  <!-- Client-Side Live M.E.T.A. Browser Optimizer Modal -->
+  <div class="modal-backdrop" id="optimizerModal" aria-hidden="true">
+    <div class="modal-dialog modal-xl" role="dialog" aria-modal="true" aria-labelledby="optTitle">
+      <div class="modal-sticky-head">
+        <div>
+          <h2 id="optTitle" class="meta-opt-title">M.E.T.A. Live Browser Optimizer <span class="nav-pill-live">BETA</span></h2>
+          <div class="insp-subtitle" id="optSubtitle">Runs Headless Path of Building 2 + M.E.T.A. 100% client-side in WebAssembly (zero install).</div>
+        </div>
+        <div class="insp-actions">
+          <span class="meta-pill meta-pill-gold" id="optRuntimeBadge">Client-Side WASM</span>
+          <button type="button" class="modal-close" data-close-modal="optimizerModal" aria-label="Close optimizer">✕</button>
+        </div>
+      </div>
+      <div class="insp-body meta-opt-body">
+        <div class="meta-boot-wrap" id="optBootWrap" hidden>
+          <div class="meta-boot-top">
+            <strong id="optBootLabel">Loading M.E.T.A. Engine…</strong>
+            <span id="optBootDetail">Cached in browser after first run</span>
+          </div>
+          <div class="meta-boot-track"><div class="meta-boot-fill" id="optBootFill"></div></div>
+        </div>
+
+        <div class="meta-opt-controls">
+          <label class="control-group" style="margin:0;">
+            <span class="ctrl-label">PoB2 Share Code or XML (your exact gear is preserved)</span>
+            <textarea id="optPobInput" class="pob-import-textarea" rows="3" placeholder="Paste any Path of Building 2 share code (eNr…) or XML here…"></textarea>
+          </label>
+          <div class="meta-opt-row">
+            <label class="control-group">
+              <span class="ctrl-label">Playstyle</span>
+              <select id="optPlaystyle">
+                <option value="balanced" selected>Balanced</option>
+                <option value="softcore">Softcore (1 Portal)</option>
+                <option value="hardcore">Hardcore (Zero-Death)</option>
+              </select>
+            </label>
+            <label class="control-group">
+              <span class="ctrl-label">Budget Rules</span>
+              <select id="optBudget">
+                <option value="endgame" selected>Endgame</option>
+                <option value="mid_game">Mid-Game</option>
+                <option value="league_start">League Start</option>
+                <option value="ssf">SSF</option>
+              </select>
+            </label>
+            <label class="control-group">
+              <span class="ctrl-label">Depth</span>
+              <select id="optDepth">
+                <option value="max_out" selected>Max Out (Recommended · 3,500-Node Scan)</option>
+                <option value="quick">Quick Tune (Fast incremental · 15 steps)</option>
+              </select>
+            </label>
+          </div>
+          <div class="meta-opt-footer">
+            <div class="meta-opt-checks">
+              <label><input type="checkbox" id="optSupportsChk" checked /> Optimize Supports</label>
+              <label><input type="checkbox" id="optTreeChk" checked /> Optimize Passive Tree</label>
+              <label><input type="checkbox" id="optAnointChk" checked /> Optimize Amulet Anoint</label>
+              <label><input type="checkbox" id="optMinRespec" /> Prefer Fewer Respecs</label>
+            </div>
+            <div class="meta-opt-btns">
+              <button type="button" class="btn btn-sm" id="btnClearBrowserOpt" title="Clear input and previous results">Clear</button>
+              <button type="button" class="btn btn-gold" id="btnStartBrowserOpt">Start Live Optimization</button>
+              <button type="button" class="btn btn-sm" id="btnStopBrowserOpt" hidden>Stop</button>
+            </div>
+          </div>
+          <div id="optError" class="pob-import-err" role="alert" hidden></div>
+        </div>
+
+        <div class="meta-live-arena" id="optLiveArena" hidden>
+          <div class="meta-live-head">
+            <span class="meta-live-dot" id="optLiveDot"></span>
+            <strong id="optLiveStatus">Starting live optimization…</strong>
+            <span class="meta-live-elapsed" id="optLiveElapsed">0.0s</span>
+          </div>
+          <div class="meta-live-bar" id="optLiveBar" hidden><div class="meta-live-bar-fill"></div></div>
+          <div class="meta-live-tiles">
+            <div class="meta-live-tile" id="optTileDps">
+              <span>Live DPS</span>
+              <strong id="optLiveDps">—</strong>
+              <small id="optLiveDpsDelta">—</small>
+            </div>
+            <div class="meta-live-tile" id="optTileEhp">
+              <span>Live EHP</span>
+              <strong id="optLiveEhp">—</strong>
+              <small id="optLiveEhpDelta">—</small>
+            </div>
+            <div class="meta-live-tile" id="optTileScore">
+              <span>Engine Score</span>
+              <strong id="optLiveScore">—</strong>
+              <small>Real PoB2 Math</small>
+            </div>
+            <div class="meta-live-tile">
+              <span>Current Step</span>
+              <strong id="optLiveStep">—</strong>
+              <small>Client-Side WASM</small>
+            </div>
+          </div>
+          <div class="meta-live-viz">
+            <div class="meta-spark-wrap">
+              <svg id="optSparkSvg" class="meta-spark-svg" viewBox="0 0 540 124" preserveAspectRatio="none">
+                <text x="270" y="66" text-anchor="middle" fill="#8892a4" font-size="12">Live evolution curve appears as PoB2 evaluates steps…</text>
+              </svg>
+            </div>
+            <div class="meta-live-feed" id="optLiveFeed"></div>
+          </div>
+        </div>
+
+        <div id="optComparison" hidden></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Tooltip for Gems & Uniques -->
   <div class="rich-tooltip" id="richTooltip" hidden></div>
 
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=30"></script>
+  <script type="module" src="./app.js?v=41"></script>
 </body>
 </html>

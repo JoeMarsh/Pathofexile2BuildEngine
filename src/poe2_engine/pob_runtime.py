@@ -7,7 +7,11 @@ import ctypes.util
 import json
 import os
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
+try:
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+except Exception:  # pragma: no cover - Pyodide / Emscripten has no _multiprocessing
+    ProcessPoolExecutor = None  # type: ignore[assignment,misc]
+    as_completed = None  # type: ignore[assignment]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
@@ -519,9 +523,18 @@ def find_luajit_library(pob_runtime: Path = POB_RUNTIME) -> Path:
 
 LUA_GLOBALSINDEX = -10002
 
+# Optional in-browser WASM bridge callable: `(fn_name: str, arg: str | None) -> str`
+_WASM_BRIDGE: Any = None
+
+
+def register_wasm_bridge(fn: Any) -> None:
+    """Register a synchronous JS/WASM Lua bridge for running `PoBWorker` inside Pyodide."""
+    global _WASM_BRIDGE
+    _WASM_BRIDGE = fn
+
 
 class PoBWorker:
-    """In-process warm Path of Building 2 LuaJIT evaluator."""
+    """In-process warm Path of Building 2 LuaJIT (or browser WASM) evaluator."""
 
     def __init__(
         self,
@@ -535,9 +548,17 @@ class PoBWorker:
         self._dll: ctypes.CDLL | None = None
         self._L: int | None = None
         self._dll_dir_handle: Any = None
+        self._use_wasm: bool = _WASM_BRIDGE is not None
         self._boot()
 
     def _boot(self) -> None:
+        if self._use_wasm:
+            init_res = self._call_json("ENGINE_INIT")
+            if not init_res.get("ok"):
+                raise PoBRuntimeError(f"PoB2 WASM init failed: {init_res.get('error')}")
+            self.tree_version = str(init_res.get("treeVersion", "1_0"))
+            self.pob_version = str(init_res.get("pobVersion", "wasm"))
+            return
         if not self.pob_src.exists():
             raise PoBRuntimeError(f"PathOfBuilding-PoE2 src directory not found: {self.pob_src}")
         dll_path = find_luajit_library(self.pob_runtime)
@@ -608,6 +629,11 @@ class PoBWorker:
         return val
 
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
+        if self._use_wasm:
+            if _WASM_BRIDGE is None:
+                raise PoBRuntimeError("WASM Lua bridge is not registered")
+            raw_str = str(_WASM_BRIDGE(fn_name, arg))
+            return json.loads(raw_str)
         assert self._dll is not None and self._L is not None
         dll = self._dll
         L = self._L

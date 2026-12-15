@@ -2392,6 +2392,12 @@ def optimize_passive_tree(
     locked_keystones: list[str] | None = None,
     jewel_raw: str | None = None,
     use_node_power: bool = True,
+    progress_cb: Any | None = None,
+    step_cb: Any | None = None,
+    cancel_fn: Any | None = None,
+    seed_asc_nodes: list[int] | None = None,
+    seed_attr_choices: dict[str, int] | None = None,
+    preserve_seed_start: bool = False,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2431,16 +2437,19 @@ def optimize_passive_tree(
             ),
             26282,
         )
-    asc_nodes = choose_ascendancy_nodes(
-        game_data,
-        asc,
-        ascendancy_points,
-        keywords,
-        required_node_id=req_asc_nid,
-        exclude_phrases=exclude_phrases,
-        weapon_type=weapon_type,
-        main_gem=main_gem,
-    )
+    if seed_asc_nodes:
+        asc_nodes = list(seed_asc_nodes)
+    else:
+        asc_nodes = choose_ascendancy_nodes(
+            game_data,
+            asc,
+            ascendancy_points,
+            keywords,
+            required_node_id=req_asc_nid,
+            exclude_phrases=exclude_phrases,
+            weapon_type=weapon_type,
+            main_gem=main_gem,
+        )
     g = game_data.main_graph_for(asc.name, asc_nodes)
 
     # Mandatory Keystone seeds: Unarmed Hollow Palm (64601), Giant's Blood + Shield (32349), and CI (56349)
@@ -2512,8 +2521,17 @@ def optimize_passive_tree(
             except Exception:
                 pass
 
-    init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed, graph=g)
-    attr_choices = auto_attribute_choices(game_data, init_main, main_gem, stat_axis=stat_axis)
+    if preserve_seed_start and seed_nodes:
+        init_main = list(seed_nodes)[:max_passives]
+    else:
+        init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed, graph=g)
+    attr_choices = auto_attribute_choices(
+        game_data,
+        init_main,
+        main_gem,
+        existing_choices=seed_attr_choices,
+        stat_axis=stat_axis,
+    )
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + a_nodes, a_choices)
@@ -2688,6 +2706,9 @@ def optimize_passive_tree(
                 rounds=np_rounds,
                 bfs_radius=np_radius,
                 exclude_phrases=exclude_phrases,
+                progress_cb=progress_cb,
+                step_cb=step_cb,
+                cancel_fn=cancel_fn,
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)
@@ -2699,6 +2720,11 @@ def optimize_passive_tree(
                 best_obj = np_res.objective
             # With global Steiner-2Opt already converged, only a short live SA polish is needed!
             sa_iterations = min(iterations, 12 if iterations >= 30 else 6)
+            if progress_cb is not None:
+                try:
+                    progress_cb(f"Polishing winning global tree ({sa_iterations} SA steps)…")
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -2709,6 +2735,8 @@ def optimize_passive_tree(
     cur_obj = best_obj
 
     for step in range(sa_iterations):
+        if cancel_fn is not None and cancel_fn():
+            break
         temp = max(0.3, 4.5 * (1.0 - step / max(1, sa_iterations)))
         # Deeper SA performs periodic cross-tree branch jumps (larger prune + longer re-expansion hops)
         is_long_jump = deep_mode and (step % 4 == 0)
@@ -2751,6 +2779,7 @@ def optimize_passive_tree(
         ev, sc, obj = _eval_nodes(cand_main, asc_nodes, cand_attr)
 
         delta = obj - cur_obj
+        step_improved = False
         if delta > 0 or rng.random() < math.exp(delta / temp):
             cur_set = {root} | set(cand_main)
             cur_obj = obj
@@ -2760,6 +2789,21 @@ def optimize_passive_tree(
                 best_eval = ev
                 best_score = sc
                 best_obj = obj
+                step_improved = True
+        if step_cb is not None and ev.ok:
+            step_cb({
+                "phase": "tree",
+                "step": step + 1,
+                "total": sa_iterations,
+                "cand_score": round(float(sc.overall), 1),
+                "best_score": round(float(best_score.overall), 1),
+                "cand_dps": round(float(ev.stats.effective_dps), 0),
+                "cand_ehp": round(float(ev.stats.total_ehp), 0),
+                "dps": round(float(best_eval.stats.effective_dps), 0),
+                "ehp": round(float(best_eval.stats.total_ehp), 0),
+                "improved": step_improved,
+                "best_nodes": list(best_main),
+            })
 
     # PoB2-verified Keystone Exploration (CI, MoM, Glancing Blows, Iron Reflexes, Dance with Death, Blood Magic, etc.)
     if not campaign_mode and best_eval.ok and max_passives >= 40:

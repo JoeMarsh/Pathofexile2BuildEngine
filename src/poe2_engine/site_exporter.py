@@ -3986,6 +3986,15 @@ def export_static_site(
     }
     _write_text_resilient(data_dir / "manifest.json", json.dumps(manifest, indent=2))
 
+    # 9. Pack client-side browser WASM bundles (Headless PoB2 + Python M.E.T.A. optimizer)
+    wasm_res: dict[str, Any] | None = None
+    try:
+        from poe2_engine.wasm_packager import build_wasm_bundles
+
+        wasm_res = build_wasm_bundles(out_dir=out_dir, cache_dir=cache_dir)
+    except Exception:
+        wasm_res = None
+
     elapsed = round(time.perf_counter() - t0, 2)
     return {
         "ok": True,
@@ -3995,5 +4004,6 @@ def export_static_site(
         "pob_enriched": sum(1 for b in builds_out.values() if b["pobVerified"]),
         "new_pob_evals": new_evals_done,
         "views": len(views_out),
+        "wasm_bundle": wasm_res,
         "elapsed_seconds": elapsed,
     }

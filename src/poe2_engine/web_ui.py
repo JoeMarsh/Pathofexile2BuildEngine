@@ -1109,6 +1109,9 @@ async def api_pob_optimize(request: Request) -> JSONResponse:
     tree_iterations = max(8, min(80, int(body.get("tree_iterations", 30))))
     optimize_supports = bool(body.get("optimize_supports", True))
     optimize_tree = bool(body.get("optimize_tree", True))
+    optimize_anoint = bool(body.get("optimize_anoint", True))
+    use_node_power = bool(body.get("use_node_power", False))
+    two_round = bool(body.get("two_round", False))
     respec_penalty = max(0.0, min(5.0, float(body.get("respec_penalty", 0.0))))
     full_episodes = max(12, min(400, int(body.get("full_episodes", 60))))
     workers = max(1, min(12, int(body.get("workers", min(8, max(1, (os.cpu_count() or 4) // 2))))))
@@ -1126,6 +1129,9 @@ async def api_pob_optimize(request: Request) -> JSONResponse:
             tree_iterations=tree_iterations,
             optimize_supports=optimize_supports,
             optimize_tree=optimize_tree,
+            optimize_anoint=optimize_anoint,
+            use_node_power=use_node_power,
+            two_round=two_round,
             respec_penalty=respec_penalty,
             full_episodes=full_episodes,
             workers=workers,

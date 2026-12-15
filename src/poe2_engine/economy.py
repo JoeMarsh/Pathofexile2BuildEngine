@@ -8,7 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import httpx
+try:
+    import httpx
+except Exception:  # pragma: no cover - optional in offline browser WASM (Pyodide)
+    httpx = None  # type: ignore[assignment]
 
 from poe2_engine.config import CACHE_DIR
 

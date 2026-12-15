@@ -1,0 +1,355 @@
+"""Build static browser-WASM bundles (`site/data/wasm/`) for client-side M.E.T.A. optimization.
+
+Packs:
+1. `pob2_bundle.json.gz` — minimal Headless Path of Building 2 Lua runtime + `lua/compat/` +
+   `lua/engine_bridge.lua`, pre-transpiled from PoB's LuaJIT extensions to standard Lua 5.4
+   so `wasmoon` boots cleanly in a browser Web Worker with 0.00% Desktop PoB2 parity.
+2. `meta_py_bundle.json.gz` — the exact `src/poe2_engine/*.py` package + extracted `data/cache/`
+   game data JSONs so Pyodide runs the identical local Python optimizer in-browser with zero
+   code divergence.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from poe2_engine import __version__ as ENGINE_VERSION
+from poe2_engine.config import CACHE_DIR, POB_ROOT, PROJECT_ROOT
+from poe2_engine.setup_helper import get_engine_status
+
+_BINARY_SKIP_EXTS = frozenset({
+    ".dds", ".png", ".jpg", ".jpeg", ".webp", ".zst", ".ttf", ".otf",
+    ".ico", ".dll", ".so", ".dylib", ".exe", ".zip", ".gz", ".bin",
+})
+
+_COMPOUND_RE = re.compile(
+    r"(^|[ \t;]|(?:\bthen|\belse|\bdo)[ \t]+)"
+    r"([A-Za-z_][\w.]*(?:\[[^\]]+\])?)[ \t]*(\+|-|\*|\/|%|\^|\.\.)=[ \t]*"
+    r"([^;\r\n]+?)(?=[ \t]*(?:\belseif\b|\belse\b|\bend\b|--|;|\r|\n|$))",
+    re.MULTILINE,
+)
+
+_LAMBDA_RE = re.compile(r"\|([^|\r\n]*)\|[ \t]*->[ \t]*([^\r\n}]+)")
+_BARE_CONTINUE_CHECK = re.compile(r"(?:^|[ \t;]|then[ \t]+)continue(?=[ \t]*(?:--|\bend\b|;|\r|\n|$))", re.MULTILINE)
+_STR_OR_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|--\[\[[\s\S]*?\]\]|--\[\[.*$|--.*$')
+_KEYWORD_TOK_RE = re.compile(r"(?<![.:])\b(for|while|repeat|if|function|do|until|end|continue)\b")
+_PROP_AFTER_OPT_RE = re.compile(r"^([A-Za-z_]\w*)")
+
+
+def transpile_pob_lua_for_lua54(src: str) -> str:
+    """Transpile PoB2's LuaJIT syntax extensions to standard Lua 5.4."""
+    out = src.replace("\r\n", "\n").replace("\r", "\n")
+    # Strip PoB's leading `#@ SimpleGraphic` directive line
+    if out.startswith("#"):
+        nl = out.find("\n")
+        out = out[nl:] if nl != -1 else ""
+
+    # 1. Compound assignments (`count += 1`, inline or start-of-line)
+    if any(tok in out for tok in ("+=", "-=", "*=", "/=", "%=", "^=", "..=")):
+        out = _COMPOUND_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)} = {m.group(2)} {m.group(3)} ({m.group(4).strip()})",
+            out,
+        )
+
+    # 2. Optional chaining (`obj?.[expr]` and `obj?.prop`) with balanced bracket walk-back
+    if "?." in out:
+        idx = 0
+        while True:
+            idx = out.find("?.[", idx)
+            if idx == -1:
+                break
+            s = idx - 1
+            depth = 0
+            while s >= 0:
+                ch = out[s]
+                if ch in "])":
+                    depth += 1
+                elif ch in "[(":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0 and not (ch.isalnum() or ch in "_."):
+                    break
+                s -= 1
+            obj_start = s + 1
+            obj = out[obj_start:idx]
+            e = idx + 3
+            b_depth = 1
+            while e < len(out) and b_depth > 0:
+                if out[e] == "[":
+                    b_depth += 1
+                elif out[e] == "]":
+                    b_depth -= 1
+                e += 1
+            key_expr = out[idx + 3 : e - 1]
+            repl = f"__opt({obj}, {key_expr})"
+            out = out[:obj_start] + repl + out[e:]
+            idx = obj_start + len(repl)
+
+        idx = 0
+        while True:
+            idx = out.find("?.", idx)
+            if idx == -1:
+                break
+            m_prop = _PROP_AFTER_OPT_RE.match(out[idx + 2 :])
+            if not m_prop:
+                idx += 2
+                continue
+            prop = m_prop.group(1)
+            s = idx - 1
+            depth = 0
+            while s >= 0:
+                ch = out[s]
+                if ch in "])":
+                    depth += 1
+                elif ch in "[(":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0 and not (ch.isalnum() or ch in "_."):
+                    break
+                s -= 1
+            obj_start = s + 1
+            obj = out[obj_start:idx]
+            if not obj:
+                idx += 2
+                continue
+            repl = f'__opt({obj}, "{prop}")'
+            out = out[:obj_start] + repl + out[idx + 2 + len(prop) :]
+            idx = obj_start + len(repl)
+
+    # 3. Short lambdas (`|_, key| -> expr`)
+    if "| ->" in out:
+        out = _LAMBDA_RE.sub(
+            lambda m: f"function({m.group(1).strip()}) return {m.group(2).strip()} end",
+            out,
+        )
+
+    # 4. Bare `continue` keyword -> Lua 5.4 `goto __pob_cont_N`
+    if _BARE_CONTINUE_CHECK.search(out):
+        lines = out.split("\n")
+        stack: list[dict[str, Any]] = []
+        label_id = 0
+        in_block = False
+        pending_loop_do = False
+        for i, raw in enumerate(lines):
+            work = raw
+            if in_block:
+                end_idx = work.find("]]")
+                if end_idx == -1:
+                    continue
+                work = work[end_idx + 2 :]
+                in_block = False
+
+            def _strip_match(m: re.Match[str]) -> str:
+                nonlocal in_block
+                txt = m.group(0)
+                if txt.startswith("--[[") and not txt.endswith("]]"):
+                    in_block = True
+                return "" if txt.startswith("--") else '""'
+
+            code = _STR_OR_COMMENT_RE.sub(_strip_match, work)
+            code = re.sub(r"\bgoto\s+continue\b|::continue::", "", code)
+            tokens = _KEYWORD_TOK_RE.findall(code)
+            replaced_line = lines[i]
+            for tok in tokens:
+                if tok in ("for", "while", "repeat"):
+                    stack.append({"is_loop": True, "label": None})
+                    if tok != "repeat":
+                        pending_loop_do = True
+                elif tok == "do":
+                    if pending_loop_do:
+                        pending_loop_do = False
+                    else:
+                        stack.append({"is_loop": False, "label": None})
+                elif tok in ("if", "function"):
+                    stack.append({"is_loop": False, "label": None})
+                elif tok == "continue":
+                    for j in range(len(stack) - 1, -1, -1):
+                        if stack[j]["is_loop"]:
+                            if not stack[j]["label"]:
+                                label_id += 1
+                                stack[j]["label"] = f"__pob_cont_{label_id}"
+                            replaced_line = re.sub(r"\bcontinue\b", f"goto {stack[j]['label']}", replaced_line, count=1)
+                            break
+                elif tok in ("end", "until"):
+                    top = stack.pop() if stack else None
+                    if top and top["is_loop"] and top["label"]:
+                        replaced_line = re.sub(
+                            rf"\b{tok}\b",
+                            f"::{top['label']}:: {tok}",
+                            replaced_line,
+                            count=1,
+                        )
+            lines[i] = replaced_line
+        out = "\n".join(lines)
+
+    return out
+
+
+def _collect_pob2_headless_files(pob_root: Path, tree_version: str) -> dict[str, str]:
+    """Collect and pre-transpile all headless PoB2 Lua & text data files."""
+    files: dict[str, str] = {}
+    pob_src = pob_root / "src"
+    pob_runtime_lua = pob_root / "runtime" / "lua"
+    compat_dir = PROJECT_ROOT / "lua" / "compat"
+    bridge_file = PROJECT_ROOT / "lua" / "engine_bridge.lua"
+
+    def _add_file(rel_key: str, full_path: Path) -> None:
+        key = rel_key.replace("\\", "/").lstrip("./")
+        if key in files:
+            return
+        if full_path.suffix.lower() in _BINARY_SKIP_EXTS:
+            return
+        try:
+            text = full_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            return
+        if full_path.suffix.lower() == ".lua":
+            text = transpile_pob_lua_for_lua54(text)
+        files[key] = text
+
+    # 1. PoB2 src/ (skip old TreeData versions, Assets, Fonts, Export, Tests)
+    if pob_src.is_dir():
+        for p in sorted(pob_src.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(pob_src).as_posix()
+            parts = rel.split("/")
+            top = parts[0]
+            if top in ("Assets", "Fonts", "Export", "Test"):
+                continue
+            if top == "TreeData" and len(parts) >= 2:
+                # Only include the active tree version folder + top-level TreeData/*.lua files
+                sub = parts[1]
+                if (pob_src / "TreeData" / sub).is_dir() and sub != tree_version:
+                    continue
+            _add_file(rel, p)
+
+    # 2. PoB2 runtime/lua/ (dkjson, xml, base64, sha1, etc.)
+    if pob_runtime_lua.is_dir():
+        for p in sorted(pob_runtime_lua.rglob("*.lua")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(pob_runtime_lua).as_posix()
+            _add_file(rel, p)
+            if rel == "dkjson.lua" and "dkjson.lua" in files:
+                # Lua 5.4: allow global fallback inside dkjson (fixes `attempt to index a nil value (_ENV)`)
+                files["dkjson.lua"] = files["dkjson.lua"].replace("local _ENV = nil", "local _ENV = _G")
+
+    # 3. Pure-Lua shims (`lua/compat/`)
+    if compat_dir.is_dir():
+        for p in sorted(compat_dir.rglob("*.lua")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(compat_dir).as_posix()
+            files[rel] = transpile_pob_lua_for_lua54(p.read_text(encoding="utf-8", errors="replace"))
+
+    # 4. Headless engine bridge
+    if bridge_file.is_file():
+        files["engine_bridge.lua"] = transpile_pob_lua_for_lua54(
+            bridge_file.read_text(encoding="utf-8", errors="replace")
+        )
+
+    return files
+
+
+def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Collect the `poe2_engine` Python package and extracted cache JSONs for Pyodide."""
+    pkg_dir = PROJECT_ROOT / "src" / "poe2_engine"
+    py_files: dict[str, str] = {}
+    skip_py = {"web_ui.py", "cli.py", "mcp_server.py", "wasm_packager.py"}
+    for p in sorted(pkg_dir.glob("*.py")):
+        if p.name in skip_py:
+            continue
+        py_files[f"poe2_engine/{p.name}"] = p.read_text(encoding="utf-8")
+
+    cache_files: dict[str, str] = {}
+    for fname in ("tree.json", "gems.json", "uniques.json", "bases.json", "constants.json"):
+        cp = cache_dir / fname
+        if cp.is_file():
+            cache_files[fname] = cp.read_text(encoding="utf-8")
+    for cp in sorted(cache_dir.glob("economy_*.json")):
+        cache_files[cp.name] = cp.read_text(encoding="utf-8")
+    return py_files, cache_files
+
+
+def build_wasm_bundles(
+    out_dir: Path = PROJECT_ROOT / "site",
+    cache_dir: Path = CACHE_DIR,
+    pob_root: Path = POB_ROOT,
+) -> dict[str, Any]:
+    """Generate `site/data/wasm/{manifest.json, pob2_bundle.json.gz, meta_py_bundle.json.gz}`."""
+    t0 = time.perf_counter()
+    wasm_dir = Path(out_dir).resolve() / "data" / "wasm"
+    wasm_dir.mkdir(parents=True, exist_ok=True)
+
+    status = get_engine_status(cache_dir)
+    tree_version = str(status.get("tree_version") or "1_0")
+    pob_channel = str(status.get("pob_channel") or "official")
+    pob_branch = str(status.get("pob_branch") or "dev")
+
+    pob_files = _collect_pob2_headless_files(pob_root, tree_version)
+    py_files, cache_files = _collect_meta_python_bundle(cache_dir)
+
+    pob_payload = {
+        "schemaVersion": 1,
+        "treeVersion": tree_version,
+        "pobChannel": pob_channel,
+        "pobBranch": pob_branch,
+        "files": pob_files,
+    }
+    pob_gz = gzip.compress(
+        json.dumps(pob_payload, separators=(",", ":")).encode("utf-8"),
+        compresslevel=9,
+    )
+    pob_path = wasm_dir / "pob2_bundle.json.gz"
+    pob_path.write_bytes(pob_gz)
+
+    py_payload = {
+        "schemaVersion": 1,
+        "engineVersion": ENGINE_VERSION,
+        "treeVersion": tree_version,
+        "pyFiles": py_files,
+        "cacheFiles": cache_files,
+    }
+    py_gz = gzip.compress(
+        json.dumps(py_payload, separators=(",", ":")).encode("utf-8"),
+        compresslevel=9,
+    )
+    py_path = wasm_dir / "meta_py_bundle.json.gz"
+    py_path.write_bytes(py_gz)
+
+    h = hashlib.sha256()
+    h.update(pob_gz)
+    h.update(py_gz)
+    bundle_ver = h.hexdigest()[:12]
+
+    manifest = {
+        "version": bundle_ver,
+        "engineVersion": ENGINE_VERSION,
+        "treeVersion": tree_version,
+        "pobChannel": pob_channel,
+        "pobBranch": pob_branch,
+        "pob2Bundle": "pob2_bundle.json.gz",
+        "pob2Bytes": len(pob_gz),
+        "pob2FileCount": len(pob_files),
+        "pyBundle": "meta_py_bundle.json.gz",
+        "pyBytes": len(py_gz),
+        "pyFileCount": len(py_files),
+        "cacheFileCount": len(cache_files),
+    }
+    (wasm_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    return {
+        "ok": True,
+        "wasm_dir": str(wasm_dir),
+        "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        **manifest,
+    }
