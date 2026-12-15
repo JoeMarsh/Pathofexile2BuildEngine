@@ -1679,7 +1679,9 @@ function curveTagMeta(pc) {
   if (!pc || !pc.tag) return null;
   const t = String(pc.tag);
   if (t.includes("Smooth")) return { cls: "smooth", short: "Smooth 1→95" };
+  if (t.includes("Early Cruiser")) return { cls: "early", short: "Early Cruiser" };
   if (t.includes("Early")) return { cls: "early", short: "Fast Starter" };
+  if (t.includes("Late Bloomer")) return { cls: "spike", short: "Late Bloomer" };
   if (t.includes("Spike") || t.includes("Scaler")) return { cls: "spike", short: "Gear Scaler" };
   return { cls: "steady", short: "Steady Curve" };
 }
@@ -2067,8 +2069,8 @@ function renderPowerCurveHtml(b, exp, activeStageIdx = -1, inLevelingTab = false
   if (pts.length < 3) return "";
 
   const cm = curveTagMeta(pc) || { cls: "steady", short: "Progression" };
-  const w = 360;
-  const h = 152;
+  const w = pts.length >= 9 ? 396 : 360;
+  const h = 154;
   const pad = { l: 34, r: 16, t: 18, b: 28 };
   const pw = w - pad.l - pad.r;
   const ph = h - pad.t - pad.b;
@@ -2092,35 +2094,66 @@ function renderPowerCurveHtml(b, exp, activeStageIdx = -1, inLevelingTab = false
     );
   }
 
-  const xLabels = ["Lv14", "Lv28", "Lv45", "Lv65", "0-Uniq", "≤25D", "BiS"];
+  const fallbackXLabels = pts.length === 9
+    ? ["A1", "A2", "A3", "A4", "A5", "A6", "0-Uniq", "≤25D", "BiS"]
+    : ["Lv14", "Lv28", "Lv45", "Lv65", "0-Uniq", "≤25D", "BiS"];
   const dotsHtml = pts
     .map((p, i) => {
       const cx = xAt(i).toFixed(1);
       const cyOff = yAt(p.off).toFixed(1);
       const cyDef = yAt(p.def).toFixed(1);
       const isSel = activeStageIdx === i;
-      const hasPivot = String(p.note || "").includes("Pivot");
-      const hasSpike = String(p.note || "").includes("Spike");
-      const hasTrough = String(p.note || "").includes("trough");
+      const noteStr = String(p.note || "");
+      const hasPivot = noteStr.includes("Pivot");
+      const hasSpike = noteStr.includes("Spike");
+      const hasTrough = noteStr.includes("trough") || noteStr.includes("dip");
       const dotCol = hasPivot ? "#c084fc" : hasSpike ? "#fcd34d" : hasTrough ? "#fb923c" : "#e5b962";
-      const tip = `Stage ${p.stage} (${p.short}, Lv ${p.level}) · ${p.skill}${p.isCarry ? " [Leveling Carry]" : ""}\nPoB2 DPS: ${fmtCompact(p.dps)} (${Number(p.off).toFixed(2)}× Par)\nPoB2 EHP: ${fmtCompact(p.ehp)} (${Number(p.def).toFixed(2)}× Par)\nOverall: ${Number(p.par).toFixed(2)}× Par${p.note ? `\n${p.note}` : ""}\nClick to inspect Stage ${p.stage} tree & gear`;
+      const bossLines = [];
+      if (p.boss && p.boss.name) {
+        const paceLbl = p.boss.pass60 ? "Clears @ 60% busy" : p.boss.pass100 ? "Clears @ 100% contact" : "Below schedule pace";
+        bossLines.push(`Boss Check: ${p.boss.name} (Area Lv ${p.boss.lvl}) · ${Number(p.boss.pace || 0).toFixed(2)}× pace (${paceLbl})`);
+        if (p.boss.slam && p.boss.slamMit != null) {
+          const survLbl = p.boss.survives === false ? "1-SHOT RISK" : `${Number(p.boss.slamPct || 0).toFixed(0)}% of pool`;
+          bossLines.push(`Worst Sampled Hit: ${p.boss.slam} (${fmtCompact(p.boss.slamMit)} mitigated · ${survLbl})`);
+        }
+        if (Array.isArray(p.boss.unk) && p.boss.unk.length) {
+          bossLines.push(`Unsampled phases: ${p.boss.unk.join(", ")}`);
+        }
+        bossLines.push(`[Provisional · Steam ${pc.steamBuild || "27379638"}]`);
+      }
+      if (p.waystone && p.waystone.label) {
+        const jDelta = p.waystone.juicedPct != null ? ` (+${Number(p.waystone.juicedPct).toFixed(0)}% vs neutral T15)` : "";
+        bossLines.push(`Waystone Route: ${p.waystone.label} (Lv ${p.waystone.lvl}) · ${Number(p.waystone.objSec || 0).toFixed(0)}s objective · ${Number(p.waystone.rawMph || 0).toFixed(1)} raw maps/hr${jDelta}`);
+        if (p.waystone.boss && p.waystone.mit != null) {
+          const wsSurv = p.waystone.survives === false ? "1-SHOT RISK" : `${Number(p.waystone.poolPct || 0).toFixed(0)}% pool`;
+          bossLines.push(`Map Boss Slam: ${p.waystone.boss} · ${p.waystone.skill} (${fmtCompact(p.waystone.mit)} dmg · ${wsSurv})`);
+        }
+        if (!(p.boss && p.boss.name)) {
+          bossLines.push(`[Provisional · Steam ${pc.steamBuild || "27379638"}]`);
+        }
+      }
+      const tip = `Stage ${p.stage} (${p.short}, Lv ${p.level}) · ${p.skill}${p.isCarry ? " [Leveling Carry]" : ""}\nPoB2 DPS: ${fmtCompact(p.dps)} (${Number(p.off).toFixed(2)}× Par)\nPoB2 EHP: ${fmtCompact(p.ehp)} (${Number(p.def).toFixed(2)}× Par)\nOverall: ${Number(p.par).toFixed(2)}× Par${bossLines.length ? `\n${bossLines.join("\n")}` : ""}${p.note ? `\n${p.note}` : ""}\nClick to inspect Stage ${p.stage} tree & gear`;
       const markerSym = hasPivot ? "★" : hasSpike ? "⚡" : hasTrough ? "!" : "";
+      const xLbl = p.code || fallbackXLabels[i] || `S${p.stage}`;
       return `<g class="pc-dot-hit" data-curve-stage="${i}" tabindex="0" role="button" aria-label="Inspect Stage ${p.stage} Lv ${p.level}">
         <title>${esc(tip)}</title>
         <line x1="${cx}" y1="${pad.t}" x2="${cx}" y2="${pad.t + ph}" stroke="${isSel ? "rgba(229,185,98,0.45)" : "rgba(148,163,184,0.08)"}" stroke-width="${isSel ? "1.6" : "1"}" />
-        <circle cx="${cx}" cy="${cyDef}" r="2.8" fill="#38bdf8" />
-        ${isSel ? `<circle cx="${cx}" cy="${cyOff}" r="7.5" fill="none" stroke="#fef08a" stroke-width="1.6" />` : ""}
-        <circle class="pc-dot-main" cx="${cx}" cy="${cyOff}" r="${isSel ? "5.2" : "4.2"}" fill="${dotCol}" stroke="#090c14" stroke-width="1.6" />
+        <circle cx="${cx}" cy="${cyDef}" r="2.7" fill="#38bdf8" />
+        ${isSel ? `<circle cx="${cx}" cy="${cyOff}" r="7.2" fill="none" stroke="#fef08a" stroke-width="1.6" />` : ""}
+        <circle class="pc-dot-main" cx="${cx}" cy="${cyOff}" r="${isSel ? "5.0" : "4.0"}" fill="${dotCol}" stroke="#090c14" stroke-width="1.6" />
         ${markerSym ? `<text x="${cx}" y="${Math.max(11, Number(cyOff) - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="${dotCol}" font-weight="700">${markerSym}</text>` : ""}
-        <text x="${cx}" y="${h - 8}" text-anchor="middle" font-size="9.2" fill="${isSel ? "#fef08a" : "#8b9ab3"}" font-weight="${isSel ? "700" : "500"}">${esc(xLabels[i] || `S${p.stage}`)}</text>
+        <text x="${cx}" y="${h - 8}" text-anchor="middle" font-size="${pts.length >= 9 ? "8.6" : "9.2"}" fill="${isSel ? "#fef08a" : "#8b9ab3"}" font-weight="${isSel ? "700" : "500"}">${esc(xLbl)}</text>
       </g>`;
     })
     .join("");
 
   const spikes = Array.isArray(pc.spikes) ? pc.spikes.filter(Boolean).slice(0, 2) : [];
+  const provBadge = pc.provisionalBosses
+    ? `<span class="pc-prov-pill" title="Acts 1–6 &amp; Lv 82 Xesht boss pace and single-slam checks use offline Steam ${esc(pc.steamBuild || "27379638")} snapshot data and are kept separate from leaderboard ranking scores.">Provisional Boss Sim</span>`
+    : "";
   return `
     <div class="pc-head">
-      <span class="pc-title">PoB2 Power Curve (Lv 14 → 95 BiS)</span>
+      <span class="pc-title">PoB2 Power Curve (${pts.length >= 9 ? "Acts 1–6 → BiS" : "Lv 14 → 95 BiS"}) ${provBadge}</span>
       <span class="pc-tag ${cm.cls}">${esc(pc.tag || cm.short)}</span>
     </div>
     ${pc.summary ? `<p class="pc-summary">${esc(pc.summary)}</p>` : ""}
@@ -2498,7 +2531,7 @@ function renderTreeStageBar(b, exp) {
     <button type="button" class="tree-stage-pill ${activeTreeIdx === -1 ? "active" : ""}" data-tree-stage="-1">Full Tree</button>
     ${stages
       .map(
-        (s, idx) => `<button type="button" class="tree-stage-pill ${activeTreeIdx === idx ? "active" : ""}" data-tree-stage="${idx}" title="${esc(s.label)} — ${s.passiveCount} passives (+${s.newNodesCount}), ${s.ascPoints} asc pts">S${s.stage} <small>Lv ${s.level}</small></button>`
+        (s, idx) => `<button type="button" class="tree-stage-pill ${activeTreeIdx === idx ? "active" : ""}" data-tree-stage="${idx}" title="${esc(s.label)} (Lv ${s.level}) — ${s.passiveCount} passives (+${s.newNodesCount}), ${s.ascPoints} asc pts">${esc(s.shortCode || `S${s.stage}`)} <small>${s.shortCode && !s.shortCode.startsWith("A") ? "" : `Lv ${s.level}`}</small></button>`
       )
       .join("")}
   `;
@@ -2800,6 +2833,25 @@ function renderInspectorBottom(b, exp) {
       : 0;
 
     const curveCardInLvl = renderPowerCurveHtml(b, exp, activeIdx, true);
+    const bcAct = activeStage && activeStage.bossCheck ? activeStage.bossCheck : null;
+    const wcAct = activeStage && activeStage.waystoneCheck ? activeStage.waystoneCheck : null;
+    const bossCheckBannerHtml = bcAct
+      ? `<div class="stage-boss-check-bar">
+          <span class="sbc-lead"><strong>${esc(bcAct.boss)}</strong> <small class="mono">(Area Lv ${bcAct.areaLvl})</small></span>
+          <span>Pace: <strong class="${bcAct.pass60 ? "text-green" : bcAct.pass100 ? "text-gold" : "text-warn"}">${Number(bcAct.paceMult || 0).toFixed(2)}×</strong> <small class="mono">(${fmtCompact(bcAct.dps)} vs ${fmtCompact(bcAct.reqDps70 || bcAct.reqDps60 || bcAct.reqDps100)} req · ${bcAct.pass60 ? "Clears @ 60% busy" : bcAct.pass100 ? "Clears @ 100% contact" : "Slow carry"})</small></span>
+          ${bcAct.worstSkill && bcAct.worstMit != null ? `<span>·</span><span>Worst Slam: <strong>${esc(bcAct.worstSkill)}</strong> <small class="mono">(${fmtCompact(bcAct.worstMit)} dmg · <strong class="${bcAct.survivesAllSampled === false ? "text-warn" : Number(bcAct.worstPoolPct) >= 80 ? "text-gold" : "text-cyan"}">${bcAct.survivesAllSampled === false ? "1-Shot Risk" : `${Number(bcAct.worstPoolPct || 0).toFixed(0)}% pool`}</strong>)</small></span>` : ""}
+          ${Array.isArray(bcAct.unknownForms) && bcAct.unknownForms.length ? `<span class="sbc-unk" title="Missing extracted attack profiles on: ${esc(bcAct.unknownForms.join(", "))}">* partial slam coverage</span>` : ""}
+          <span class="pc-prov-pill" title="Offline Steam ${esc(bcAct.steamBuild || "27379638")} boss check (separate from build ranking scores)">Provisional</span>
+        </div>`
+      : "";
+    const waystoneCheckBannerHtml = wcAct
+      ? `<div class="stage-boss-check-bar">
+          <span class="sbc-lead"><strong>${esc(wcAct.label)}</strong> <small class="mono">(Lv ${wcAct.areaLvl} · Acc ${wcAct.accuracyBase})</small></span>
+          <span>Route Pace: <strong class="text-green">${Number(wcAct.objectiveSec || 0).toFixed(0)}s</strong> <small class="mono">(${Number(wcAct.completedMapsPerHour || 0).toFixed(1)} raw maps/hr${wcAct.juicedSlowdownPct != null ? ` · +${Number(wcAct.juicedSlowdownPct).toFixed(0)}% vs T15` : ""}${wcAct.cleanupAfterBoss ? " · incl. post-boss rare" : ""})</small></span>
+          ${wcAct.worstBoss && wcAct.worstMit != null ? `<span>·</span><span>Map Boss Slam: <strong>${esc(wcAct.worstBoss)}</strong> <small class="mono">(${esc(wcAct.worstSkill)} · ${fmtCompact(wcAct.worstMit)} dmg · <strong class="${wcAct.survivesAllSampled === false ? "text-warn" : Number(wcAct.worstPoolPct) >= 80 ? "text-gold" : "text-cyan"}">${wcAct.survivesAllSampled === false ? "1-Shot Risk" : `${Number(wcAct.worstPoolPct || 0).toFixed(0)}% pool`}</strong>)</small></span>` : ""}
+          <span class="pc-prov-pill" title="Offline Steam ${esc(wcAct.steamBuild || "27379638")} synthetic Waystone route check (separate from build ranking scores)">Provisional</span>
+        </div>`
+      : "";
     const stageMetricsHtml = activeStage && activeStage.pobDps != null
       ? `<div class="stage-pob-metrics">
           <span>PoB2 DPS: <strong class="text-green">${fmtCompact(activeStage.pobDps)}</strong></span>
@@ -2810,6 +2862,8 @@ function renderInspectorBottom(b, exp) {
           ${activeStage.bossKillPct != null ? `<span>·</span><span>Boss Kill: <strong>${Number(activeStage.bossKillPct).toFixed(0)}%</strong> · Map Surv: <strong>${Number(activeStage.mapSurvivalPct || 0).toFixed(0)}%</strong></span>` : ""}
           ${activeStage.curveNote ? `<span class="pc-spike-chip">${esc(activeStage.curveNote)}</span>` : ""}
         </div>
+        ${bossCheckBannerHtml}
+        ${waystoneCheckBannerHtml}
         ${activeStage.ciDeferredNote ? `<div class="stage-play-tip" style="margin-bottom:8px;border-color:rgba(56,189,248,0.4)"><strong style="color:#38bdf8">CI Transition Note:</strong> ${esc(activeStage.ciDeferredNote)}</div>` : ""}
         ${activeStage.gateNote ? `<div class="stage-play-tip" style="margin-bottom:8px;border-color:rgba(245,158,11,0.45)"><strong style="color:#fbbf24">Budget Scaling Note:</strong> ${esc(activeStage.gateNote)}</div>` : ""}`
       : "";
@@ -2817,7 +2871,7 @@ function renderInspectorBottom(b, exp) {
     wrap.innerHTML = `
       ${curveCardInLvl ? `<div class="power-curve-card in-leveling">${curveCardInLvl}</div>` : ""}
       <details class="stage-comparison">
-        <summary>Compare all 7 progression &amp; budget stages</summary>
+        <summary>Compare all ${stages.length} progression &amp; budget stages</summary>
         <div style="overflow-x:auto">
         <table class="leveling-table">
           <thead>
@@ -2886,7 +2940,7 @@ function renderInspectorBottom(b, exp) {
                 ${stages
                   .map(
                     (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" aria-pressed="${idx === activeIdx}" data-select-stage="${idx}">
-                      Stage ${s.stage} <small>Lv ${s.level}${idx === 4 ? " · 0-Uniq" : idx === 5 ? " · ≤25D" : idx === 6 ? " · BiS" : ""}</small>
+                      ${esc(s.shortCode || `Stage ${s.stage}`)} <small>Lv ${s.level}</small>
                     </button>`
                   )
                   .join("")}
@@ -3511,11 +3565,14 @@ function renderSavedModal() {
 function resolveExportPobCode(buildId, exp) {
   if (!exp) return "";
   const isCurrentInsp = state.activeBuildId === buildId && document.getElementById("inspectorModal")?.classList.contains("open");
-  if (!isCurrentInsp && (state.tier === "league_start" || state.tier === "ssf") && exp.levelingStages?.[4]?.pobCode) {
-    return exp.levelingStages[4].pobCode;
+  const stgs = Array.isArray(exp.levelingStages) ? exp.levelingStages : [];
+  if (!isCurrentInsp && (state.tier === "league_start" || state.tier === "ssf")) {
+    const sStarter = stgs.find((s) => s && s.budgetKey === "starter") || stgs[stgs.length - 3];
+    if (sStarter && sStarter.pobCode) return sStarter.pobCode;
   }
-  if (!isCurrentInsp && state.tier === "mid_game" && exp.levelingStages?.[5]?.pobCode) {
-    return exp.levelingStages[5].pobCode;
+  if (!isCurrentInsp && state.tier === "mid_game") {
+    const sMid = stgs.find((s) => s && s.budgetKey === "mid_game") || stgs[stgs.length - 2];
+    if (sMid && sMid.pobCode) return sMid.pobCode;
   }
   const vKey = isCurrentInsp ? (state.activeVariant || "balanced") : (state.playstyle || "balanced");
   return exp.variants?.[vKey]?.pobCode || exp.pobCode || "";
