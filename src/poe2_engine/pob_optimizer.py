@@ -144,8 +144,11 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         else:
             skill_groups = skills_el.findall("Skill")
 
-    # Detect which Weapon Set (1, 2, or 3) is active for the main skill group / ItemSet
+    # Detect which Weapon Set (1, 2, or 3) is active for the main skill group / ItemSet.
+    # If the main skill is explicitly locked to Weapon Set 1 (set1=true, set2=false), do NOT let
+    # ItemSet[@weaponSet="2"] (e.g. holding a warcry swap weapon on export) override it!
     active_weapon_set = 1
+    skill_ws_locked = False
     if 1 <= main_group_idx <= len(skill_groups):
         mg = skill_groups[main_group_idx - 1]
         s1 = str(mg.attrib.get("set1", "true")).lower() != "false"
@@ -153,10 +156,15 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         s3 = str(mg.attrib.get("set3", "true")).lower() != "false"
         if not s1 and s2:
             active_weapon_set = 2
+            skill_ws_locked = True
         elif not s1 and not s2 and s3:
             active_weapon_set = 3
+            skill_ws_locked = True
+        elif s1 and not s2:
+            active_weapon_set = 1
+            skill_ws_locked = True
     items_el_ws = root.find("Items")
-    if items_el_ws is not None and active_weapon_set == 1:
+    if items_el_ws is not None and not skill_ws_locked and active_weapon_set == 1:
         active_iset_ws = items_el_ws.attrib.get("activeItemSet", "1")
         isets_ws = items_el_ws.findall("ItemSet")
         chosen_iset_ws = next((s for s in isets_ws if s.attrib.get("id") == active_iset_ws), isets_ws[0] if isets_ws else None)
@@ -1136,7 +1144,14 @@ def optimize_pob_xml(
                         "embitter", "ice bite", "ice bite ii", "innervate", "wildfire",
                         "lightning conduit", "snap",
                     ))
-                    or any("blackflame" in u or "call of the brotherhood" in u or "blueflame" in u or "yoke of suffering" in u for u in all_uni_low)
+                    or any(
+                        u_kw in u
+                        for u in all_uni_low
+                        for u_kw in (
+                            "blackflame", "call of the brotherhood", "blueflame",
+                            "yoke of suffering", "the flame of hope", "beira's anguish", "birth of fury",
+                        )
+                    )
                     or any(k in all_not_low for k in (
                         "biting frost", "heart of ice", "flamekeeper", "burn away",
                         "strike twice", "shocking limit", "breath of lightning",
@@ -1193,7 +1208,7 @@ def optimize_pob_xml(
                     {"keepOriginalIndex": gi_idx + 1} for gi_idx in range(len(main_grp_gems))
                 ]
                 cur_sup_names = [str(main_grp_gems[idx]["name"]) for idx in sup_gem_indices]
-                base_fast_ev = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
+                base_fast_ev = w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                 ref_dps = float(cur_ev.stats.effective_dps or 0.0)
                 fast_dps = float(base_fast_ev.stats.effective_dps or 0.0) if base_fast_ev.ok else 0.0
                 fast_base_score = (
@@ -1215,29 +1230,33 @@ def optimize_pob_xml(
                 best_fast_ehp = float(base_fast_ev.stats.total_ehp or 0.0)
 
                 # Measure each current support's marginal DPS contribution so we:
-                #   1. Preserve known mechanical / unmodeled-in-PoB2 supports (e.g. Window of Opportunity,
-                #      Burgeon, Momentum, Aftershock, Ahn's Citadel, Kaom's Madness, Salvo, Fork, Ricochet)
-                #      when PoB2 reports <= 0.5% DPS contribution for them.
+                #   1. Preserve known mechanical / unmodeled-in-PoB2 supports (matching base name without
+                #      trailing Roman tier I/II/III/IV!) when PoB2 reports <= 0.5% DPS contribution for them.
                 #   2. Optimize weakest slots FIRST (fixes greedy slot-0 locking out dead +0% slots!).
-                _mech_unmodeled = {
-                    "window of opportunity", "window of opportunity ii", "burgeon", "burgeon ii",
-                    "momentum", "aftershock", "aftershock ii", "ahn's citadel", "kaom's madness",
-                    "salvo", "fork", "ricochet", "ricochet ii", "nova projectiles",
-                    "chain", "chain ii", "chain iii", "multishot", "kurgal's leash",
-                    "escalating poison", "excision",
+                import re as _re_sup
+                _mech_unmodeled_bases = {
+                    "window of opportunity", "burgeon", "momentum", "aftershock",
+                    "ahn's citadel", "kaom's madness", "salvo", "fork", "ricochet",
+                    "nova projectiles", "chain", "multishot", "kurgal's leash",
+                    "escalating poison", "excision", "muster", "armour explosion",
+                    "armour demolisher", "overabundance", "durability", "zenith",
+                    "trickster's shard", "vorana's siege", "arakaali's lust",
+                    "tacati's ire", "spectral twinshot", "mobility", "prolonged duration",
+                    "projectile acceleration", "searing flame", "rapid clip",
+                    "elemental confluence", "dominus' grasp", "rising tempest",
                 }
                 slot_contrib: list[tuple[float, int, int]] = []
                 for pos_i, g_pos in enumerate(sup_gem_indices):
-                    sn_low = cur_sup_names[pos_i].strip().lower()
+                    sn_base = _re_sup.sub(r"\s+(?:i|ii|iii|iv|v)$", "", cur_sup_names[pos_i].strip().lower())
                     without_gems = [g for k_i, g in enumerate(group_gems_live) if k_i != g_pos]
-                    ev_wo = w.evaluate_group_gems_fast(g_i + 1, without_gems)
+                    ev_wo = w.evaluate_group_gems_fast(g_i + 1, without_gems, main_skill_name=main_gem.name)
                     wo_dps = float(ev_wo.stats.effective_dps or 0.0) if ev_wo.ok else best_fast_dps
                     contrib_pct = (best_fast_dps - wo_dps) / max(1.0, best_fast_dps)
-                    if sn_low in _mech_unmodeled and contrib_pct <= 0.005:
+                    if sn_base in _mech_unmodeled_bases and contrib_pct <= 0.005:
                         continue
                     slot_contrib.append((contrib_pct, pos_i, g_pos))
                 # Restore original group after leave-one-out probe
-                w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
+                w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                 if not slot_contrib:
                     return cur_xml, cur_ev, cur_score
                 slot_contrib.sort(key=lambda x: x[0])  # weakest slot first!
@@ -1251,7 +1270,7 @@ def optimize_pob_xml(
                     if cand.name.lower() in used_all_low:
                         continue
                     group_gems_live[probe_g_pos] = {**orig_slot0, "name": cand.name, "id": cand.id or None, "isSupport": True}
-                    ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
+                    ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                     if ev_c.ok:
                         sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                         ranked_cands.append((sc_c, cand))
@@ -1268,10 +1287,14 @@ def optimize_pob_xml(
                     best_slot_ehp = best_fast_ehp
                     used_other = {cur_sup_names[j].lower() for j in range(len(cur_sup_names)) if j != pos_i}
                     for cand in top_cands:
-                        if cand.name.lower() in used_other or cand.name.lower() == cur_sup_names[pos_i].lower():
+                        cand_low = cand.name.lower()
+                        if cand_low in used_other or cand_low == cur_sup_names[pos_i].lower():
+                            continue
+                        # Never pair Elemental Focus ("cannot inflict ailments") with Immolate ("vs Ignited")!
+                        if (cand_low == "immolate" and "elemental focus" in used_other) or (cand_low == "elemental focus" and "immolate" in used_other):
                             continue
                         group_gems_live[g_pos] = {**orig_slot, "name": cand.name, "id": cand.id or None, "isSupport": True}
-                        ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
+                        ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                         if ev_c.ok:
                             sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                             c_dps = float(ev_c.stats.effective_dps or 0.0)

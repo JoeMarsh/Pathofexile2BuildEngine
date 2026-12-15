@@ -1677,6 +1677,38 @@ local function collectBuildMetrics(includeExports, exportMeta)
 				end
 			end
 
+			-- Detect Knight's Cultural Banner Meta skills (e.g. Ezomyte Standard) whose socketed curses
+			-- shouldn't impose 116+ INT requirements on a 20-INT Knight, plus The Coming Calamity's
+			-- free Lv 18 Heralds (0 attr reqs).
+			local bannerExemptGems = {}
+			local hasComingCalamity = false
+			for _, eqItem in pairs(activeItemList or {}) do
+				local rawTxt = eqItem and eqItem.raw
+				if type(rawTxt) == "string" then
+					local lowRaw = rawTxt:lower()
+					if lowRaw:find("the coming calamity", 1, true) or lowRaw:find("herald skills have no reservation", 1, true) then
+						hasComingCalamity = true
+					end
+				end
+			end
+			if build.skillsTab and build.skillsTab.socketGroupList then
+				for _, sg in ipairs(build.skillsTab.socketGroupList) do
+					local hasBanner = false
+					for _, gm in ipairs(sg.gemList or {}) do
+						local skId = tostring(gm.skillId or (gm.gemData and gm.gemData.grantedEffectId) or "")
+						if skId:find("CulturalBanner", 1, true) then
+							hasBanner = true
+							break
+						end
+					end
+					if hasBanner then
+						for _, gm in ipairs(sg.gemList or {}) do
+							bannerExemptGems[gm] = true
+						end
+					end
+				end
+			end
+
 			local casterWeaponTypes = { Wand = true, Staff = true, Sceptre = true }
 			local effReq = { Str = 0, Dex = 0, Int = 0 }
 			for _, attr in ipairs({ "Str", "Dex", "Int" }) do
@@ -1704,7 +1736,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 								end
 							end
 						elseif rSrc.source == "Gem" then
-							if ignoreGemAttr then
+							local sgGem = rSrc.sourceGem
+							local sgNameLow = tostring((sgGem and sgGem.nameSpec) or ""):lower()
+							if ignoreGemAttr or (sgGem and bannerExemptGems[sgGem]) or (hasComingCalamity and (sgNameLow == "herald of ash" or sgNameLow == "herald of ice" or sgNameLow == "herald of thunder")) then
 								skipReq = true
 							else
 								req = math.floor(rawR * reqMultGem)
@@ -2718,12 +2752,25 @@ local function applyBuildSpec(spec)
 		end
 	end
 	syncAllocatedTreeJewels()
-	-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed,
-	-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
-	if _currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true) then
-		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
-		syncAllocatedTreeJewels()
-	end
+		-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed
+		-- (either via generated _currentUniqueJewel OR on an imported XML build's sockets),
+		-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
+		local hasRadiusLeapJewel = (_currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true)) ~= nil
+		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
+			for nidSock, sock in pairs(build.itemsTab.sockets) do
+				if sock.selItemId and sock.selItemId > 0 and build.spec.allocNodes and build.spec.allocNodes[nidSock] ~= nil then
+					local jit = build.itemsTab.items[sock.selItemId]
+					if jit and type(jit.raw) == "string" and jit.raw:lower():find("without being connected", 1, true) then
+						hasRadiusLeapJewel = true
+						break
+					end
+				end
+			end
+		end
+		if hasRadiusLeapJewel then
+			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+			syncAllocatedTreeJewels()
+		end
 	if build.itemsTab and build.itemsTab.activeItemSet then
 		build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(spec.activeWeaponSet) == 2)
 	end
@@ -2802,12 +2849,25 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
 		end
 		syncAllocatedTreeJewels()
-	-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed,
-	-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
-	if _currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true) then
-		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
-		syncAllocatedTreeJewels()
-	end
+		-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed
+		-- (either via generated _currentUniqueJewel OR on an imported XML build's sockets),
+		-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
+		local hasRadiusLeapJewel = (_currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true)) ~= nil
+		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
+			for nidSock, sock in pairs(build.itemsTab.sockets) do
+				if sock.selItemId and sock.selItemId > 0 and build.spec.allocNodes and build.spec.allocNodes[nidSock] ~= nil then
+					local jit = build.itemsTab.items[sock.selItemId]
+					if jit and type(jit.raw) == "string" and jit.raw:lower():find("without being connected", 1, true) then
+						hasRadiusLeapJewel = true
+						break
+					end
+				end
+			end
+		end
+		if hasRadiusLeapJewel then
+			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+			syncAllocatedTreeJewels()
+		end
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
 	end)
@@ -2877,8 +2937,35 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			-- Ultra-safe in-place single-group gem swap: leaves all other socket groups
 			-- (tree/item-granted skills, Leylines, Spear Throw, Sigil of Power, etc.) 100% untouched!
 			local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
+			local sgList = activeSkillSet and activeSkillSet.socketGroupList or nil
 			local grpIdx = tonumber(patch.replaceGroupIndex)
-			local grpObj = activeSkillSet and activeSkillSet.socketGroupList and activeSkillSet.socketGroupList[grpIdx]
+			-- Guard against PoB2 stripping/re-indexing item-granted Weapon groups (e.g. Crossbow Shot at Group 1):
+			-- if replaceMainSkillName is provided, verify the group contains it or locate the true socketGroupList index!
+			if sgList and type(patch.replaceMainSkillName) == "string" and #patch.replaceMainSkillName > 0 then
+				local wantLow = patch.replaceMainSkillName:lower()
+				local function groupHasSkill(gObj)
+					if not gObj then return false end
+					local gl = gObj._origGemList or gObj.gemList or {}
+					for _, gm in ipairs(gl) do
+						local nm = tostring(gm.nameSpec or (gm.gemData and gm.gemData.name) or ""):lower()
+						if nm == wantLow then return true end
+					end
+					return false
+				end
+				if not groupHasSkill(sgList[grpIdx]) then
+					if build.mainSocketGroup and groupHasSkill(sgList[build.mainSocketGroup]) then
+						grpIdx = build.mainSocketGroup
+					else
+						for candI, candGrp in ipairs(sgList) do
+							if groupHasSkill(candGrp) then
+								grpIdx = candI
+								break
+							end
+						end
+					end
+				end
+			end
+			local grpObj = sgList and sgList[grpIdx]
 			if grpObj then
 				-- Snapshot pristine XML gemList once so keepOriginalIndex stays 100% immutable across probes!
 				if not grpObj._origGemList then

@@ -482,7 +482,7 @@ def score_evaluation(
                 "life remnants" in buffs_low_sc
                 or (result.ascendancy_name or "").strip().lower() == "blood mage"
             )
-            life_rem_credit = (s.life * 0.22) if has_life_remnants else 0.0
+            life_rem_credit = (s.life * 0.12) if has_life_remnants else 0.0
             life_rec = (
                 max(0.0, s.life_regen)
                 + max(0.0, s.life_leech_rate)

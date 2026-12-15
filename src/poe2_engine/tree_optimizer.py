@@ -3160,7 +3160,12 @@ def _explore_beneficial_keystones(
             # +18% EHP from Blasphemy Temporal Chains -> +2.15 defense_score, +7.5 QoL automation -> ~+1.9..+2.8 overall obj
             obj += 2.6 if ev.stats.spirit_unreserved >= 120.0 else 1.8
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
-        if ev.ok and ev.stats.effective_dps >= best_eval.stats.effective_dps * 0.85 and obj > best_obj + 0.5:
+        # (and never let Iron Reflexes / Mind Over Matter gut total EHP!)
+        ehp_ok_ks = (
+            ks_nm_cand not in ("Iron Reflexes", "Mind Over Matter")
+            or ev.stats.total_ehp >= best_eval.stats.total_ehp * 0.85
+        )
+        if ev.ok and ehp_ok_ks and ev.stats.effective_dps >= best_eval.stats.effective_dps * 0.85 and obj > best_obj + 0.5:
             best_main = cand_main
             best_attr = cand_attr
             best_eval = ev
