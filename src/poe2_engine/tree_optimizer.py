@@ -1613,7 +1613,7 @@ def optimize_variant_choices_live(
 
     cur_ev, cur_sc, cur_obj = eval_fn(main_nodes, asc_nodes, cur_choices)
     for nid in variant_nids:
-        v_opts = game_data.nodes[nid].get("variantOptions") or []
+        v_opts = game_data.nodes.get(nid, {}).get("variantOptions") or []
         if not v_opts:
             continue
         if nid == 635 and locked_warband_eff is not None:
@@ -2158,7 +2158,7 @@ def build_initial_connected_tree(
     for nid, d in dist_from_root.items():
         if d == 0:
             continue
-        node = game_data.nodes[nid]
+        node = game_data.nodes.get(nid, {})
         if not (node.get("isNotable") or node.get("isJewelSocket")):
             continue
         val = score_node_relevance(node, keywords)
@@ -2215,7 +2215,7 @@ def build_initial_connected_tree(
                 path.append(cur)
                 cur = parent[cur]
             path.reverse()
-            path_val = sum(score_node_relevance(game_data.nodes[x], keywords) for x in path)
+            path_val = sum(score_node_relevance(game_data.nodes.get(x, {}), keywords) for x in path)
             eff = path_val / len(path)
             if eff > best_eff:
                 best_eff = eff
@@ -2255,7 +2255,7 @@ def _prune_leaves(
         if not leaves:
             break
         # Bias pruning toward lower-relevance leaves while keeping exploration stochastic
-        leaves.sort(key=lambda n: score_node_relevance(nodes_meta[n], keywords) + rng.uniform(0, 4.0))
+        leaves.sort(key=lambda n: score_node_relevance(nodes_meta.get(n, {}), keywords) + rng.uniform(0, 4.0))
         cur.remove(leaves[0])
     return cur
 
@@ -2714,7 +2714,7 @@ def optimize_passive_tree(
     for nid, d in dist_map.items():
         if d == 0:
             continue
-        meta = game_data.nodes[nid]
+        meta = game_data.nodes.get(nid, {})
         if meta.get("isNotable") or meta.get("isJewelSocket"):
             v = score_node_relevance(meta, keywords, exclude_phrases)
             if v > 0.2:
@@ -3158,7 +3158,7 @@ def _explore_beneficial_keystones(
             if not leaves:
                 pruned_ok = False
                 break
-            leaves.sort(key=lambda n: score_node_relevance(game_data.nodes[n], keywords))
+            leaves.sort(key=lambda n: score_node_relevance(game_data.nodes.get(n, {}), keywords))
             trial_set.remove(leaves[0])
         if not pruned_ok:
             continue
@@ -3290,8 +3290,8 @@ def optimize_weapon_set_split(
         # Peel leaves that contribute least to mapping/AoE/movement speed (so core keeps universal defense/routing)
         leaves.sort(
             key=lambda n: (
-                score_node_relevance(game_data.nodes[n], map_kws)
-                - 0.55 * score_node_relevance(game_data.nodes[n], boss_kws)
+                score_node_relevance(game_data.nodes.get(n, {}), map_kws)
+                - 0.55 * score_node_relevance(game_data.nodes.get(n, {}), boss_kws)
             )
         )
         pick = leaves[0]
@@ -3310,7 +3310,7 @@ def optimize_weapon_set_split(
     for nid, d in dist_from_root.items():
         if d == 0 or nid in core_set or nid in ws1_set or nid in es_bypass_nids:
             continue
-        meta = game_data.nodes[nid]
+        meta = game_data.nodes.get(nid, {})
         if meta.get("isNotable") or meta.get("isJewelSocket"):
             v = score_node_relevance(meta, map_kws)
             if v > 1.0:

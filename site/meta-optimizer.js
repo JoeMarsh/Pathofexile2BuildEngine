@@ -424,6 +424,14 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       const info = msg.info || {};
       const arena = $("optLiveArena");
       if (arena) arena.hidden = false;
+      if (info.phase === "baseline" && info.original) {
+        const sub = $("optSubtitle");
+        const ascNm = info.original.ascendancy_name || info.original.class_name || "";
+        const skNm = info.original.main_skill || "";
+        if (sub && ascNm && skNm) {
+          sub.textContent = `Optimizing: ${ascNm} — ${skNm} · Keeps your exact gear (Supports + Passive Tree + Anoint) 100% locally in your browser.`;
+        }
+      }
       updateLiveTiles(info);
       if (info.phase !== "node_scan") {
         const monotonicBest = bestSoFar ? bestSoFar.score : Number(info.best_score || 0);
@@ -604,6 +612,12 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   }
 
   $("btnClearBrowserOpt")?.addEventListener("click", () => clearOptimizer(true));
+  $("optPobInput")?.addEventListener("input", () => {
+    const sub = $("optSubtitle");
+    if (sub && sub.textContent?.startsWith("Loaded:")) {
+      sub.textContent = "Custom PoB2 import · Optimizes your exact gear (Supports + Passive Tree + Anoint) 100% locally in your browser.";
+    }
+  });
   $("btnStartBrowserOpt")?.addEventListener("click", () => startOptimize());
   $("btnStopBrowserOpt")?.addEventListener("click", stopOptimize);
   $("btnOptAutoFillRun")?.addEventListener("click", () => {

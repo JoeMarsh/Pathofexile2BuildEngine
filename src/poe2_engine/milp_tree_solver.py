@@ -411,9 +411,9 @@ def optimize_passive_tree_node_power(
         if nid != root and nid not in nots_and_sockets
     ]
     # Top 55 most frequent small-node stat signatures cover ~85% of all small wheel/travel nodes in ~0.3s!
-    stat_counts = Counter(tuple(game_data.nodes[n].get("stats") or ()) for n in smalls if game_data.nodes[n].get("stats"))
+    stat_counts = Counter(tuple(game_data.nodes.get(n, {}).get("stats") or ()) for n in smalls if game_data.nodes.get(n, {}).get("stats"))
     common_stats = {s for s, _ in stat_counts.most_common(55)}
-    common_smalls = [n for n in smalls if tuple(game_data.nodes[n].get("stats") or ()) in common_stats]
+    common_smalls = [n for n in smalls if tuple(game_data.nodes.get(n, {}).get("stats") or ()) in common_stats]
 
     best_def_scale = 1.20
     cached_raw_scores: dict[str, list[float]] = {}

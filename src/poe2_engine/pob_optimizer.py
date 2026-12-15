@@ -186,6 +186,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     class_start_ids = {c.start_node_id for c in gd.classes.values()}
     main_nodes: list[int] = []
     active_main_nodes: list[int] = []
+    unknown_nodes: list[int] = []
     asc_nodes: list[int] = []
     spent_asc_points = 0
     notables: list[str] = []
@@ -194,9 +195,10 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     for nid in all_nodes:
         nd = gd.nodes.get(nid)
         if not nd:
-            main_nodes.append(nid)
+            # Skip removed/outdated passive node IDs from pre-1.0 trees (e.g. PoE2 0.5 node 13823)
+            # so they never enter tree optimization or trigger KeyError in _prune_leaves!
             if nid not in class_start_ids and nid not in inactive_ws_nodes:
-                active_main_nodes.append(nid)
+                unknown_nodes.append(nid)
             continue
         if nd.get("ascendancyName"):
             if nid not in inactive_ws_nodes:
@@ -254,6 +256,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         "all_nodes": all_nodes,
         "main_nodes": main_nodes,
         "active_main_nodes": active_main_nodes,
+        "unknown_nodes": unknown_nodes,
         "ws1_nodes": sorted(ws1_nodes),
         "ws2_nodes": sorted(ws2_nodes),
         "ws3_nodes": sorted(ws3_nodes),
@@ -1570,8 +1573,15 @@ def optimize_pob_xml(
                         if (auto_fill_missing and missing_asc)
                         else max(2, min(8, _asc_point_cost(gd, orig_parsed["asc_nodes"]) or 8))
                     )
-                    # Exact legal spent passive point budget (excludes 0-cost class root and inactive WS2 branch!)
-                    max_passives = max(10, len(orig_parsed["active_main_nodes"]))
+                    # Exact legal spent passive point budget (excludes 0-cost class root and inactive WS2 branch;
+                    # preserves point budget for any removed pre-1.0 nodes up to legal level cap!)
+                    unknown_cnt = len(orig_parsed.get("unknown_nodes") or ())
+                    legal_lvl_cap = max(10, int(ev_pre_tree.character_level or 90) + 23)
+                    max_passives = min(legal_lvl_cap, max(10, len(orig_parsed["active_main_nodes"]) + unknown_cnt))
+                    if unknown_cnt > 0:
+                        auto_filled_notes.append(
+                            f"Dropped {unknown_cnt} outdated pre-1.0 passive node(s) removed in PoE2 1.0 (re-allocating on the 1.0 tree)"
+                        )
                     orig_not_set_live = set(orig_parsed["notables"]) | set(orig_parsed["keystones"])
 
                     def _on_tree_step(info: dict[str, Any]) -> None:
