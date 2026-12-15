@@ -1,8 +1,10 @@
 # Path of Exile 2 Build Engine
 
-**Browse 3,900+ pre-trained PoE2 1.0 PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+> Powered by **M.E.T.A.** — *Mathematical Evolution of Theorycrafted Archetypes*
 
-An honest, patch-agnostic **Path of Exile 2** build discovery, combat simulation, and in-game leveling guide engine powered directly by **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
+**Browse pre-trained PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+
+A patch-agnostic **Path of Exile 2** build discovery engine, Boss/Map encounter evaluator, and in-game `.build` leveling guide generator built on **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
 ![PoE2 Build Engine Live Web GUI](docs/web-ui-foundry.jpg)
 
@@ -27,17 +29,17 @@ PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the 
 
 > **Instant Pre-Trained Builds:** Download the latest `trained-archives.zip` from [Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases) and extract it into `data/cache/` to browse builds immediately without waiting for a sweep.
 >
-> **Official PoB2 vs. Opt-In 1.0 Preview Channel (`--pob-channel`):** By default, `poe2-engine setup` and `poe2-engine update` track official [`PathOfBuildingCommunity/PathOfBuilding-PoE2@dev`](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) for 1:1 parity with vanilla Desktop PoB2. If you want early 1.0 community PRs (new 1.0 Uniques, Assassin `Necrotic Poison`, `Impale`, `Ambushing`) plus temporary Shadow `Trap` DPS/cooldown calc shims before they merge upstream, pass `--pob-channel preview` (`poe2-engine update --pob-channel preview`), which pulls [`JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0`](https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0). *Disclaimer: Preview-channel numbers (especially 1.0 Shadow Traps) may differ in stock Desktop PoB2 until those PRs merge upstream; switch back anytime with `poe2-engine update --pob-channel official`.*
+> **Official PoB2 vs. Opt-In Preview Channel (`--pob-channel`):** By default, `poe2-engine setup` and `poe2-engine update` track official [`PathOfBuildingCommunity/PathOfBuilding-PoE2@dev`](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) for 1:1 parity with vanilla Desktop PoB2. If you want early community PRs (new Uniques, Assassin `Necrotic Poison`, `Impale`, `Ambushing`) plus temporary Shadow `Trap` DPS/cooldown calc shims before they merge upstream, pass `--pob-channel preview` (`poe2-engine update --pob-channel preview`), which pulls [`JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0`](https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0). *Disclaimer: Preview-channel numbers (especially Shadow Traps) may differ in stock Desktop PoB2 until those PRs merge upstream; switch back anytime with `poe2-engine update --pob-channel official`.*
 
 ---
 
 ## What It Does
 
 - **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, worker ticker, 1-click **Improve This Build**, **Copy PoB2 Share Code**, and **Install `.build` Guide to PoE2**.
-- **Day-0 Patch / 1.0 Ready (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches **6 Defense Profiles** (`es_hybrid`, `evasion_es`, `ci_es`, `ci_evasion_es`, `life_evasion`, `life_armour`), **Offense Axes** (`hit_crit`, `elemental_hit`, `bleed`, `ignite`, `poison`, `chaos_dot`, `minion_spirit`), and **Stat-Stacker Axes** (`str_stack`, `dex_stack`, `int_stack`, `mana_stack`).
+- **Patch-Agnostic (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches **6 Defense Profiles** (`es_hybrid`, `evasion_es`, `ci_es`, `ci_evasion_es`, `life_evasion`, `life_armour`), **Offense Axes** (`hit_crit`, `elemental_hit`, `bleed`, `ignite`, `poison`, `chaos_dot`, `minion_spirit`), and **Stat-Stacker Axes** (`str_stack`, `dex_stack`, `int_stack`, `mana_stack`).
 - **Fast Black-Box Combo Discovery (`poe2-engine discover-combos`):** Screens unique, keystone, ascendancy, support, and stat-stacker interactions in parallel LuaJIT PoB2 workers for superadditive synergy spikes, then locks winning blueprints into full MAP-Elites + Pinnacle/T15 combat verification.
 - **Focused Modes:** Search all skills × all ascendancies, compare ascendancies for a **single Class**, find the best build for a **single Ascendancy or Skill**, toggle **One-Button / Lazy Build** mode (passive `Blasphemy` aura, zero manual curses/marks), or deep-polish one build from your Top 10.
-- **Zero PoB-Warrior Padding:** Lv 82 Pinnacle Boss + Juiced T15 Waystone Map combat simulator with strictly earned combat conditions (`infer_earned_config`), `0.00%` desktop PoB2 parity, real skill cadence windows, Deflection-aware Max Hit, and honest trade/SSF tiers (`League Start` 2 Div → `Mid-Game` 25 Div → `Endgame` 150 Div, plus `SSF` 0 trade uniques).
+- **Zero PoB-Warrior Padding:** Lv 82 Pinnacle Boss + Juiced T15 Waystone Map encounter model with strictly earned combat conditions (`infer_earned_config`), `0.00%` desktop PoB2 parity, real skill cadence windows, Deflection-aware Max Hit, and realistic trade/SSF tiers (`League Start` 2 Div → `Mid-Game` 25 Div → `Endgame` 150 Div, plus `SSF` 0 trade uniques).
 - **In-Game Leveling Guides & PoB2 Auditor:** Generates Act 1 → Endgame roadmaps with 6 annotated PoE2 BuildPlanner `.build` files (`--install-poe2`) + 1 unified multi-stage PoB2 share code, and audits external streamer/poe.ninja share codes for config padding.
 
 ---
@@ -57,13 +59,13 @@ Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 ---
 
 <details>
-<summary><b>CLI Cheat Sheet &amp; Day-0 Patch Playbook</b></summary>
+<summary><b>CLI Cheat Sheet &amp; Patch Playbook</b></summary>
 
 ```powershell
 # Launch local Web GUI (auto-opens http://127.0.0.1:8765)
 .\.venv\Scripts\poe2-engine ui
 
-# Day-0 new patch / PoE2 1.0 update + verification
+# Sync latest PoB2 patch + verify
 .\.venv\Scripts\poe2-engine update
 .\.venv\Scripts\poe2-engine audit
 
@@ -95,7 +97,7 @@ Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 <details>
 <summary><b>Static Build Showcase Website (GitHub Pages / Vercel)</b></summary>
 
-The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, real PoE2 `1.0` passive tree constellation renderer (all 10 classes & 27 ascendancies including Duelist & Shadow), side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
+The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, interactive PoE2 passive tree constellation renderer (all classes & ascendancies), side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
 
 1. **Refresh `site/data/` after any training sweep or PoE2 patch:**
    ```powershell

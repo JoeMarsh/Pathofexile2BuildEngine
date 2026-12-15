@@ -391,6 +391,38 @@ code {
 .hero-actions .icon { width: 20px; height: 20px; }
 .btn-how { background: #15181e99; border-color: #ffffff3b; color: #ececee; }
 .btn-how:hover { background: #26272c; }
+.hero-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 16px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-decoration: none;
+  transition: color .15s;
+}
+.hero-copy .hero-meta strong {
+  color: var(--gold);
+  font-weight: 650;
+  letter-spacing: .06em;
+}
+.hero-meta-sep { opacity: .55; }
+.hero-meta-arrow {
+  color: var(--gold);
+  opacity: .75;
+  transition: transform .15s, opacity .15s;
+}
+.hero-meta:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+.hero-copy .hero-meta:hover strong { color: var(--gold-bright); }
+.hero-meta:hover .hero-meta-arrow {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
 .patch-info {
   position: absolute;
   right: 0;
@@ -2529,6 +2561,7 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   .hero-copy p { max-width: 34em; font-size: 14px; line-height: 1.55; }
   .hero-actions { margin-top: 19px; }
   .hero-actions .btn { flex: 1; font-size: 14px; padding-inline: 6px; }
+  .hero-meta { margin-top: 13px; font-size: 11.5px; gap: 4px; }
   .patch-info { right: auto; top: 14px; bottom: auto; font-size: 11px; gap: 7px; }
   .league-name { display: none; }
   .shell { padding-top: 18px; }
