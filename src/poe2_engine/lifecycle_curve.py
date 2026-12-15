@@ -183,6 +183,17 @@ def _swap_leaf_passives_for_defense(
     return [n for n in cur_nodes if n not in drop_ids] + add_ids
 
 
+def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
+    """Return a shallow EvaluationResult copy whose `stats.effective_dps` reflects honest paid-rotation DPS."""
+    if ev is None or not getattr(ev, "ok", False):
+        return ev
+    ev_c = copy.copy(ev)
+    st_c = copy.copy(ev.stats)
+    st_c.effective_dps = max(1.0, float(paid_dps))
+    ev_c.stats = st_c
+    return ev_c
+
+
 def evaluate_playstyle_variants(
     worker: PoBWorker,
     gd: GameData,
@@ -203,12 +214,13 @@ def evaluate_playstyle_variants(
 ) -> dict[str, Any]:
     """Evaluate Balanced, Softcore, and Hardcore Endgame variants + honest hcViable status."""
     st_bal = base_ev.stats
+    base_ev_paid = _ev_with_paid_dps(base_ev, base_paid_dps)
     clear_gem_bal = gd.gems_by_name.get(base_entry.clear_skill) if (base_entry.clear_skill and not s1b) else None
     sim_bal = simulate_build_suite(
-        base_ev, main_gem=gem, boss_runs=8, map_runs=5, playstyle="balanced", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="balanced", tier_name="endgame", clear_gem=clear_gem_bal
     )
     sc_bal = score_evaluation(
-        base_ev, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="balanced"
+        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="balanced"
     )
     bal_pob_code = encode_pob_code(base_ev.pob_xml) if base_ev.pob_xml else ""
     bal_skills_ui = format_skills_fn(gd, base_spec.get("skills") or [], base_entry)
@@ -227,6 +239,7 @@ def evaluate_playstyle_variants(
         main_nids = [n for n in nodes_v if n not in set(asc_nids)]
         return {
             "dps": round(paid_dps_v, 0),
+            "pobDps": round(stv.effective_dps, 0),
             "ehp": round(stv.total_ehp, 0),
             "physMaxHit": round(stv.phys_max_hit, 0),
             "eleMaxHit": round(stv.min_ele_max_hit, 0),
@@ -305,6 +318,7 @@ def evaluate_playstyle_variants(
             c_spec["nodes"] = _swap_leaf_passives_for_defense(worker, gd, cls, c_spec, node_impacts, max_swaps=5)
 
         c_spec["config"] = dict(HONEST_BOSS_CONFIG)
+        sync_main_skill_stat_set(c_spec, gem, c_gear.offense_profile, game_data=gd)
         c_spec["includeGroupWitness"] = True
         c_spec["includeExports"] = False
         ev0 = worker.evaluate_spec(c_spec)
@@ -374,11 +388,12 @@ def evaluate_playstyle_variants(
             return bal_variant
 
         paid_v = evaluate_paid_boss_cycle(gem, sup_objs, ev_fin.stats, ev_fin.group_witnesses, game_data=gd, one_button=s1b)
+        ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v.realized_paid_dps)
         sim_v = simulate_build_suite(
-            ev_fin, main_gem=gem, boss_runs=8, map_runs=5, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
+            ev_fin_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
         )
         sc_v = score_evaluation(
-            ev_fin, BUDGET_TIERS["endgame"], gem, estimated_divines=cand_entry.estimated_divines, playstyle=ps
+            ev_fin_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=cand_entry.estimated_divines, playstyle=ps
         )
         return _pack_variant(
             ev_fin,
@@ -392,10 +407,10 @@ def evaluate_playstyle_variants(
 
     # Softcore: evaluate balanced under SC rules, adapted SC from base, and optional dedicated SC entry
     sim_bal_sc = simulate_build_suite(
-        base_ev, main_gem=gem, boss_runs=8, map_runs=5, playstyle="softcore", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="softcore", tier_name="endgame", clear_gem=clear_gem_bal
     )
     sc_bal_sc = score_evaluation(
-        base_ev, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
+        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
     )
     best_sc = _pack_variant(
         base_ev, base_paid_dps, sim_bal_sc, sc_bal_sc.overall, bal_pob_code, bal_skills_ui,
@@ -412,10 +427,10 @@ def evaluate_playstyle_variants(
 
     # Hardcore: evaluate balanced under HC rules, defensively re-tuned base, and optional dedicated HC entry
     sim_bal_hc = simulate_build_suite(
-        base_ev, main_gem=gem, boss_runs=8, map_runs=5, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
     )
     sc_bal_hc = score_evaluation(
-        base_ev, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
+        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
     )
     best_hc = _pack_variant(
         base_ev, base_paid_dps, sim_bal_hc, sc_bal_hc.overall, bal_pob_code, bal_skills_ui,

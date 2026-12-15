@@ -19,7 +19,7 @@ from poe2_engine.data_extractor import GameData, GemInfo
 from poe2_engine.pob_runtime import PoBWorker
 
 SKILL_PROFILES_FILENAME = "skill_profiles_v2.json"
-SKILL_PROFILES_VERSION = 1
+SKILL_PROFILES_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -95,10 +95,28 @@ def classify_part_condition(stat_set_label: str, part_name: str, gem_desc: str =
     dlow = (gem_desc or "").lower()
     if any(k in lbl for k in ("frozen", "icy blast", "shatter")):
         return "freeze"
+    if ("explosion" in lbl or "improved bolt" in lbl) and ("consumes the freeze" in dlow or "freeze on enemies" in dlow):
+        return "freeze"
     if "shock" in lbl and ("consum" in dlow or "vs shocked" in lbl or "shocked enemy" in lbl):
         return "shock"
     if "empowered" in lbl and "power charge" in dlow:
         return "power_charges"
+    if ("frenzy" in lbl or "explosion" in lbl) and "consumes a frenzy charge" in dlow:
+        return "frenzy_charges"
+    if any(k in lbl for k in ("fire-infused", "cold-infused", "lightning-infused", "ignited ground", "firebolts", "lightning bolts")) and "infusion" in dlow:
+        return "infusion"
+    if "vs armour broken" in lbl:
+        return "armour_break"
+    if "enraged" in lbl and "rage" in dlow:
+        return "rage"
+    if "blood-enhanced" in lbl:
+        return "blood_ground"
+    if ("explosion" in lbl or "shockwave" in lbl) and "parried" in dlow:
+        return "parried"
+    if "explosion" in lbl and ("blood loss" in dlow or "suffered blood loss" in dlow):
+        return "bleed"
+    if "serpent" in lbl and ("heavily poisoned" in dlow or "poisoned" in dlow):
+        return "poison_proc"
     if "explosion" in lbl and any(k in dlow for k in ("detonator", "ignited", "ignite", "detonate")):
         return "detonator"
     return ""
@@ -119,16 +137,32 @@ class SkillProfile:
         has_detonator: bool = False,
         has_power_charges: bool = False,
         has_shock_enabler: bool = True,
+        has_frenzy_charges: bool = False,
+        has_infusion: bool = False,
+        has_armour_break: bool = False,
+        has_rage: bool = False,
+        has_bleed: bool = False,
+        has_blood_ground: bool = False,
+        has_parried: bool = False,
+        has_poison_enabler: bool = False,
     ) -> SubSkillRecord:
         if not self.payoff_condition:
             return self.best
-        if self.payoff_condition == "freeze" and has_freeze_enabler:
-            return self.best
-        if self.payoff_condition == "detonator" and has_detonator:
-            return self.best
-        if self.payoff_condition == "power_charges" and has_power_charges:
-            return self.best
-        if self.payoff_condition == "shock" and has_shock_enabler:
+        cond_map = {
+            "freeze": has_freeze_enabler,
+            "detonator": has_detonator,
+            "power_charges": has_power_charges,
+            "shock": has_shock_enabler,
+            "frenzy_charges": has_frenzy_charges,
+            "infusion": has_infusion,
+            "armour_break": has_armour_break,
+            "rage": has_rage,
+            "bleed": has_bleed,
+            "blood_ground": has_blood_ground,
+            "parried": has_parried,
+            "poison_proc": has_poison_enabler,
+        }
+        if cond_map.get(self.payoff_condition, False):
             return self.best
         return self.base
 

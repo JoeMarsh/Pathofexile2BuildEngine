@@ -1051,5 +1051,54 @@ def audit_site_exports(
             except Exception:
                 violations["corrupt_variant_or_stage_pob_xml"].append(f"{bid} ({sub_lbl})")
 
+        # 14. Per-node PoB2 impact sanity (prevent FullDPS vs CombinedDPS multi-count mismatch or dropped item-Spirit baseline)
+        ni_map = data.get("nodeImpacts")
+        if isinstance(ni_map, dict) and ni_map:
+            from collections import Counter
+
+            extreme_dps_counts: Counter[float] = Counter()
+            large_spirit_counts: Counter[int] = Counter()
+            for vec_ni in ni_map.values():
+                if not isinstance(vec_ni, list) or len(vec_ni) < 2:
+                    continue
+                dps_ni = round(float(vec_ni[0] or 0.0), 1)
+                if dps_ni >= 300.0:
+                    extreme_dps_counts[dps_ni] += 1
+                if len(vec_ni) >= 3:
+                    sp_ni = int(round(float(vec_ni[2] or 0.0)))
+                    if abs(sp_ni) >= 130:
+                        large_spirit_counts[sp_ni] += 1
+            for val_d, cnt_d in extreme_dps_counts.items():
+                if cnt_d >= 4:
+                    violations["spurious_identical_node_dps_impact"].append(f"{bid}: {cnt_d} nodes report +{val_d}% DPS")
+            for val_s, cnt_s in large_spirit_counts.items():
+                if cnt_s >= 4:
+                    violations["spurious_identical_node_spirit_impact"].append(f"{bid}: {cnt_s} nodes report {val_s:+d} Spirit")
+
+        # 15. PoE2 1.0 Runic Ward resource gate, Fuel-gated 1-Button guard, and 1.00x dead support check
+        from poe2_engine.data_extractor import (
+            is_unmodeled_dead_support,
+            items_grant_runic_ward,
+            requires_mana_fuel_spending,
+            requires_runic_ward_pool,
+        )
+
+        has_ward_xml = items_grant_runic_ward(
+            [{"raw": txt_it} for txt_it in items_by_id.values()],
+            game_data=game_data,
+            allocated_nodes=alloc_node_ids_aud,
+        )
+        if not has_ward_xml:
+            for g_low in sorted(all_gems):
+                g_obj_aud = next((gx for gx in game_data.gems_by_name.values() if gx.name.lower() == g_low), None)
+                if g_obj_aud is not None and requires_runic_ward_pool(g_obj_aud):
+                    violations["unpayable_runic_ward_gem"].append(f"{bid}: {g_obj_aud.name} with 0 Runic Ward")
+        if is_1b_export and mg is not None and requires_mana_fuel_spending(mg):
+            violations["one_button_fuel_gated_skill"].append(f"{bid}: {main_name} requires spending Mana on other skills for Fuel")
+        for g_m_low in sorted(main_gems):
+            g_m_obj = next((gx for gx in game_data.gems_by_name.values() if gx.name.lower() == g_m_low), None)
+            if g_m_obj is not None and is_unmodeled_dead_support(g_m_obj):
+                violations["dead_unmodeled_channel_support"].append(f"{bid}: {g_m_obj.name} in Main Skill")
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

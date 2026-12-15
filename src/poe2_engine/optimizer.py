@@ -101,12 +101,16 @@ def _is_meta_totem(gem: GemInfo) -> bool:
     return ("meta" in tags and "totem" in tags) or gem.name.lower() in ("mortar cannon", "ancestral warrior totem", "spell totem")
 
 
-def is_viable_main_skill(gem: GemInfo, granted: bool = False) -> bool:
+def is_viable_main_skill(gem: GemInfo, granted: bool = False, allow_runic_ward: bool = False) -> bool:
     """Patch-agnostic filter for all real player-buildable main skills in PoE2 (0.5, 1.0, and beyond).
 
     `granted=True` is for ascendancy-granted skills, which have no gem tier or gem type.
     """
+    from poe2_engine.data_extractor import requires_runic_ward_pool
+
     if gem.is_support:
+        return False
+    if not allow_runic_ward and requires_runic_ward_pool(gem):
         return False
     low = gem.name.lower()
     if low in _NON_MAIN_SKILL_NAMES:
@@ -1738,14 +1742,82 @@ def _compute_main_skill_count(
     return MULTI_HIT_SKILL_COUNTS.get(mlow, 1)
 
 
+_INFUSION_GENERATOR_SKILLS: frozenset[str] = frozenset({
+    "living bomb",
+    "frost bomb",
+    "orb of storms",
+    "siphon elements",
+    "snap",
+    "solar orb",
+})
+
+
+def resolve_stat_set_conditions_from_groups(
+    config: dict[str, Any] | None,
+    other_groups: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    spirit_gems: list[GemInfo] | tuple[GemInfo, ...] | None = None,
+    one_button: bool = False,
+    game_data: GameData | None = None,
+) -> dict[str, bool]:
+    """Derive active multi-statSet payoff unlock flags strictly from earned config & witnessed utility groups."""
+    cfg = config or {}
+    other_gem_names: set[str] = {sg.name.strip().lower() for sg in (spirit_gems or ())}
+    has_det = False
+    for grp in (other_groups or ()):
+        if grp.get("enabled") is False:
+            continue
+        lbl_low = str(grp.get("label", "")).strip().lower()
+        if lbl_low.startswith(("clear", "set-2 clear")):
+            continue
+        for gm in (grp.get("gems") or ()):
+            if gm.get("enabled") is False:
+                continue
+            gn = str(gm.get("name", "")).strip()
+            if not gn:
+                continue
+            glow = gn.lower()
+            other_gem_names.add(glow)
+            if not one_button and game_data is not None:
+                gobj = game_data.gems_by_name.get(gn)
+                if gobj is not None and not gobj.is_support and "detonator" in set(gobj.tags):
+                    has_det = True
+    has_infusion = ("siphon elements" in other_gem_names) or (
+        (not one_button) and bool(other_gem_names & _INFUSION_GENERATOR_SKILLS)
+    )
+    has_parried = (not one_button) and ("parry" in other_gem_names)
+    return {
+        "has_freeze_enabler": bool(cfg.get("conditionEnemyFrozen")),
+        "has_shock_enabler": bool(cfg.get("conditionEnemyShocked")),
+        "has_power_charges": bool(cfg.get("usePowerCharges")),
+        "has_frenzy_charges": bool(cfg.get("useFrenzyCharges")),
+        "has_armour_break": bool(cfg.get("conditionEnemyArmourBroken")),
+        "has_rage": float(cfg.get("multiplierRage") or 0.0) > 0.0,
+        "has_bleed": bool(cfg.get("conditionEnemyBleeding")),
+        "has_blood_ground": False,
+        "has_parried": has_parried,
+        "has_poison_enabler": bool(cfg.get("conditionEnemyPoisoned")),
+        "has_detonator": has_det,
+        "has_infusion": has_infusion,
+    }
+
+
 def _default_stat_set_for_gem(
     gem: GemInfo,
     offense_profile: str = "",
-    has_freeze_enabler: bool = True,
-    has_detonator: bool = True,
+    has_freeze_enabler: bool = False,
+    has_detonator: bool = False,
     has_power_charges: bool = False,
+    has_shock_enabler: bool = False,
+    has_frenzy_charges: bool = False,
+    has_infusion: bool = False,
+    has_armour_break: bool = False,
+    has_rage: bool = False,
+    has_bleed: bool = False,
+    has_blood_ground: bool = False,
+    has_parried: bool = False,
+    has_poison_enabler: bool = False,
 ) -> int | None:
-    """Pick the primary damaging statSet index for PoE2 multi-statSet skills (Essence Drain DoT, Gas Cloud, Snipe, Totems)."""
+    """Pick the primary damaging statSet index for PoE2 multi-statSet skills strictly from earned combat conditions."""
     ss = gem.stat_sets or []
     if len(ss) < 2:
         return None
@@ -1777,13 +1849,11 @@ def _default_stat_set_for_gem(
                 return idx
         return 1
     if low in ("gas arrow", "gas grenade", "toxic growth"):
-        want = "poison cloud" if offense_profile == "poison" else "explosion"
+        want = "explosion" if (has_detonator and offense_profile != "poison") else "cloud"
         for idx, lbl in labels:
-            if want in lbl or (offense_profile == "poison" and "gas cloud" in lbl):
+            if want in lbl:
                 return idx
-        for idx, lbl in labels:
-            if "cloud" in lbl or "explosion" in lbl:
-                return idx
+        return 1
     if low == "cluster trap":
         for idx, lbl in labels:
             if lbl == "trap":
@@ -1822,11 +1892,17 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "explosion" in lbl or "eruption" in lbl:
                 return idx
-    if low in ("galvanic shards", "shockburst shards"):
+    if low in ("galvanic rounds",):
         for idx, lbl in labels:
-            if "beam" in lbl or "pulse" in lbl:
+            if "beam" in lbl:
                 return idx
-    # PoB2-native profile fallback for any multi-statSet skill (incl. Freeze/Detonator/PowerCharge payoffs!)
+    if low in ("galvanic shards", "shockburst shards"):
+        if has_shock_enabler:
+            for idx, lbl in labels:
+                if "pulse" in lbl or "beam" in lbl:
+                    return idx
+        return 1
+    # PoB2-native profile fallback for any multi-statSet skill (strictly gated by witnessed conditions!)
     from poe2_engine.skill_profiles import get_skill_profile
 
     prof = get_skill_profile(None, gem)
@@ -1834,8 +1910,17 @@ def _default_stat_set_for_gem(
         has_freeze_enabler=has_freeze_enabler,
         has_detonator=has_detonator,
         has_power_charges=has_power_charges,
+        has_shock_enabler=has_shock_enabler,
+        has_frenzy_charges=has_frenzy_charges,
+        has_infusion=has_infusion,
+        has_armour_break=has_armour_break,
+        has_rage=has_rage,
+        has_bleed=has_bleed,
+        has_blood_ground=has_blood_ground,
+        has_parried=has_parried,
+        has_poison_enabler=has_poison_enabler,
     )
-    return rec.stat_set if rec.stat_set >= 1 else None
+    return rec.stat_set if rec.stat_set >= 1 else 1
 
 
 def _default_stage_count_for_gem(gem: GemInfo) -> int | None:
@@ -2677,14 +2762,15 @@ def _build_spec_dict(
                 resolved_skill_minion = def_cm.id
         if resolved_skill_minion and main_gem.name.lower() in ("tamed companion", "summon spectre"):
             main_entry["skillMinion"] = resolved_skill_minion
-        # Freeze-payoff statSets (Fragmentation Rounds Vs Frozen, Snipe Icy Blast) are ONLY selected when
-        # conditionEnemyFrozen is genuinely earned in config (never by static gem names when Three Dragons blocks Freeze!).
-        has_freeze_src = bool((config or {}).get("conditionEnemyFrozen"))
+        # Payoff statSets (Fragmentation Rounds Vs Frozen, Viper's Bite Serpent, Incinerate Ignited Ground, etc.)
+        # are ONLY selected when their combat condition is genuinely earned in config/utility groups!
+        ss_conds = resolve_stat_set_conditions_from_groups(
+            config, utility_groups, spirit_gems=spirit_gems, one_button=one_button, game_data=game_data
+        )
         ss_idx = _default_stat_set_for_gem(
             main_gem,
             gear.offense_profile,
-            has_freeze_enabler=has_freeze_src,
-            has_power_charges=bool((config or {}).get("usePowerCharges")),
+            **ss_conds,
         )
         if ss_idx:
             main_entry["statSet"] = ss_idx

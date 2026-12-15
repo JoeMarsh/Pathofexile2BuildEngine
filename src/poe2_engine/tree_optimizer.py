@@ -3067,10 +3067,11 @@ def _explore_beneficial_keystones(
         if ks_id in cur_set:
             continue
         ks_nm_cand = str((game_data.nodes.get(ks_id) or {}).get("name", ""))
-        # Never pair Chaos Inoculation (56349) with Mind Over Matter (45918) unless Eldritch Battery (57513) is allocated
+        # Never pair Chaos Inoculation (56349) with Mind Over Matter (45918) unless Eldritch Battery (57513) is allocated,
+        # and never allocate Chaos Inoculation onto a tree containing Heavy Buffer (27491, 5% ES bypass)
         if ks_nm_cand == "Mind Over Matter" and 56349 in cur_set and 57513 not in cur_set:
             continue
-        if ks_nm_cand == "Chaos Inoculation" and 45918 in cur_set and 57513 not in cur_set:
+        if ks_nm_cand == "Chaos Inoculation" and (27491 in cur_set or (45918 in cur_set and 57513 not in cur_set)):
             continue
         path: list[int] = []
         node = ks_id
@@ -3202,11 +3203,25 @@ def optimize_weapon_set_split(
     ws1_list: list[int] = []
     target_ws = min(ws_points, max(4, len(base_solution.main_nodes) // 4))
 
+    has_ci_core = 56349 in core_set
+    es_bypass_nids: set[int] = (
+        {
+            int(nid)
+            for nid, nd in game_data.nodes.items()
+            if "bypasses energy shield" in " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+        }
+        if has_ci_core
+        else set()
+    )
+
     for _ in range(target_ws):
         leaves = [
             n
             for n in core_set
-            if n != root and sum(1 for nb in g.neighbors(n) if nb in core_set) <= 1
+            if n != root
+            and not game_data.nodes.get(n, {}).get("isKeystone")
+            and not game_data.nodes.get(n, {}).get("isJewelSocket")
+            and sum(1 for nb in g.neighbors(n) if nb in core_set) <= 1
         ]
         if not leaves:
             break
@@ -3231,7 +3246,7 @@ def optimize_weapon_set_split(
     dist_from_root = nx.single_source_shortest_path_length(g, root, cutoff=28)
     map_cands: list[tuple[float, int]] = []
     for nid, d in dist_from_root.items():
-        if d == 0 or nid in core_set or nid in ws1_set:
+        if d == 0 or nid in core_set or nid in ws1_set or nid in es_bypass_nids:
             continue
         meta = game_data.nodes[nid]
         if meta.get("isNotable") or meta.get("isJewelSocket"):
@@ -3255,7 +3270,7 @@ def optimize_weapon_set_split(
                 nxt: list[int] = []
                 for u in frontier:
                     for v in g.neighbors(u):
-                        if v not in dists and v not in ws1_set:
+                        if v not in dists and v not in ws1_set and v not in es_bypass_nids:
                             dists[v] = depth
                             parent[v] = u
                             nxt.append(v)
@@ -3364,3 +3379,144 @@ def optimize_weapon_set_split(
         weapon_set2_nodes=ws2_list,
         ws2_evaluation=best_ev2,
     )
+
+
+def sanitize_ci_es_bypass_nodes(
+    game_data: GameData,
+    start_node_id: int,
+    asc_name: str,
+    asc_nodes: list[int] | tuple[int, ...],
+    main_nodes: list[int] | tuple[int, ...],
+    ws1_nodes: list[int] | tuple[int, ...],
+    ws2_nodes: list[int] | tuple[int, ...],
+) -> tuple[list[int], list[int], list[int]]:
+    """Ensure Chaos Inoculation (56349) trees never include Heavy Buffer (27491, 5% ES bypass)
+    or place Keystones/Jewel Sockets inside Weapon Set 1/2 split lists.
+    """
+    m_list = [int(x) for x in (main_nodes or ())]
+    w1_list = [int(x) for x in (ws1_nodes or ())]
+    w2_list = [int(x) for x in (ws2_nodes or ())]
+    union_all = set(m_list) | set(w1_list) | set(w2_list)
+
+    # Un-split any keystone or jewel socket accidentally placed in ws1/ws2, and ensure core (allocMode=0) is 100% self-connected!
+    if w1_list or w2_list:
+        g_ws = game_data.main_graph_for(asc_name, list(asc_nodes or ()))
+        bad_w1 = {
+            n
+            for n in w1_list
+            if game_data.nodes.get(n, {}).get("isKeystone") or game_data.nodes.get(n, {}).get("isJewelSocket")
+        }
+        w1_set = set(w1_list) - bad_w1
+        m_sub = g_ws.subgraph({start_node_id} | set(m_list))
+        # Move any ws1 ancestors needed to connect all allocMode=0 core nodes directly to start_node_id
+        changed_w1 = bool(bad_w1)
+        while start_node_id in m_sub:
+            core_ws = ({start_node_id} | set(m_list)) - w1_set
+            core_sub = g_ws.subgraph(core_ws)
+            reach_core = nx.node_connected_component(core_sub, start_node_id)
+            stranded = core_ws - reach_core
+            if not stranded:
+                break
+            progressed = False
+            for st_nid in list(stranded):
+                try:
+                    sp_core = nx.shortest_path(m_sub, start_node_id, st_nid)
+                    for p_nid in sp_core:
+                        if p_nid in w1_set:
+                            w1_set.remove(p_nid)
+                            progressed = True
+                            changed_w1 = True
+                except nx.NetworkXNoPath:
+                    pass
+            if not progressed:
+                break
+        if changed_w1 or len(w2_list) > len(w1_set):
+            w1_list = [n for n in w1_list if n in w1_set]
+            core_ws = ({start_node_id} | set(m_list)) - set(w1_list)
+            w2_set = set(w2_list)
+            while len(w2_set) > len(w1_list):
+                occ = core_ws | w2_set
+                leaves_w2 = [n for n in w2_list if n in w2_set and sum(1 for nb in g_ws.neighbors(n) if nb in occ) <= 1]
+                if not leaves_w2:
+                    break
+                w2_set.remove(leaves_w2[-1])
+            w2_list = [n for n in w2_list if n in w2_set]
+
+    if 56349 not in union_all or 27491 not in (set(m_list) | set(w1_list) | set(w2_list)):
+        return m_list, w1_list, w2_list
+
+    g = game_data.main_graph_for(asc_name, list(asc_nodes or ()))
+
+    # 1. Remove 27491 from ws1/ws2 and keep ws2 connected to core
+    if 27491 in w1_list:
+        w1_list = [n for n in w1_list if n != 27491]
+    if 27491 in w2_list:
+        w2_list = [n for n in w2_list if n != 27491]
+        core_ws = ({start_node_id} | (set(m_list) - {27491})) - set(w1_list)
+        sub_ws2 = g.subgraph(core_ws | set(w2_list))
+        if start_node_id in sub_ws2:
+            reach_ws2 = nx.node_connected_component(sub_ws2, start_node_id)
+            w2_list = [n for n in w2_list if n in reach_ws2]
+
+    # 2. Remove 27491 from main_nodes; if 27491 bridged 4061 -> 36994 -> 7424 -> 1823, reroute via safe 44098 -> 25363
+    if 27491 in m_list:
+        orig_cap = len(m_list)
+        m_set = set(m_list) - {27491}
+        sub_m = g.subgraph(m_set | {start_node_id})
+        if start_node_id in sub_m and not nx.is_connected(sub_m):
+            # Drop the 2-node travel tail on the Heavy Buffer half of the Illuminated Crown wheel
+            for tail_nid in (36994, 7424):
+                if tail_nid in m_set and sum(1 for nb in g.neighbors(tail_nid) if nb in (m_set | {start_node_id})) <= 1:
+                    m_set.remove(tail_nid)
+            g_safe = g.copy()
+            if 27491 in g_safe:
+                g_safe.remove_node(27491)
+            while True:
+                sub_chk = g_safe.subgraph(m_set | {start_node_id})
+                main_comp = nx.node_connected_component(sub_chk, start_node_id)
+                orphans = (m_set | {start_node_id}) - main_comp
+                if not orphans:
+                    break
+                # Reconnect any orphaned notable/keystone component via shortest safe path; drop tiny dead-end travel stubs
+                has_imp = any(
+                    game_data.nodes.get(o, {}).get("isNotable")
+                    or game_data.nodes.get(o, {}).get("isKeystone")
+                    or game_data.nodes.get(o, {}).get("isJewelSocket")
+                    for o in orphans
+                )
+                if not has_imp and len(orphans) <= 2:
+                    m_set -= orphans
+                    break
+                best_bridge: list[int] | None = None
+                for o in orphans:
+                    for c_u in main_comp:
+                        if abs(int(game_data.nodes.get(o, {}).get("x", 0)) - int(game_data.nodes.get(c_u, {}).get("x", 0))) > 2500:
+                            continue
+                        try:
+                            sp_b = nx.shortest_path(g_safe, c_u, o)
+                        except nx.NetworkXNoPath:
+                            continue
+                        if best_bridge is None or len(sp_b) < len(best_bridge):
+                            best_bridge = sp_b
+                if best_bridge is None:
+                    m_set -= orphans
+                    break
+                for bn in best_bridge[1:-1]:
+                    m_set.add(bn)
+            # Trim non-keystone leaves if reconnecting ever exceeded original passive count
+            while len(m_set) > orig_cap:
+                sub_trim = g.subgraph(m_set | {start_node_id})
+                leaves_trim = [
+                    n
+                    for n in m_set
+                    if not game_data.nodes.get(n, {}).get("isKeystone")
+                    and not game_data.nodes.get(n, {}).get("isNotable")
+                    and sum(1 for nb in sub_trim.neighbors(n)) <= 1
+                ]
+                if not leaves_trim:
+                    break
+                m_set.remove(leaves_trim[0])
+        m_list = [n for n in m_list if n in m_set] + [n for n in sorted(m_set) if n not in set(m_list)]
+        w1_list = [n for n in w1_list if n in m_set]
+
+    return m_list, w1_list, w2_list

@@ -790,7 +790,9 @@ def sync_main_skill_stat_set(
     offense_profile: str = "",
     game_data: GameData | None = None,
 ) -> None:
-    """Ensure the active main gem's `statSet` stays synchronized with final Pass-2 config & utility skills."""
+    """Ensure the active main gem's `statSet` stays synchronized with current config & utility skills."""
+    from poe2_engine.optimizer import resolve_stat_set_conditions_from_groups
+
     skills = spec.get("skills") or []
     if not skills or not skills[0].get("gems"):
         return
@@ -801,23 +803,21 @@ def sync_main_skill_stat_set(
     if str(target_entry.get("name", "")).strip().lower() != main_gem.name.strip().lower():
         return
     cfg = spec.get("config") or {}
-    has_freeze_src = bool(cfg.get("conditionEnemyFrozen"))
-    has_power_chg = bool(cfg.get("usePowerCharges"))
-    has_det_src = bool(
-        (not spec.get("one_button"))
-        and _has_socketed_detonator(skills[1:], game_data)
-    ) if game_data is not None else False
+    ss_conds = resolve_stat_set_conditions_from_groups(
+        cfg,
+        skills[1:],
+        one_button=bool(spec.get("one_button")),
+        game_data=game_data,
+    )
     ss_idx = _default_stat_set_for_gem(
         main_gem,
         offense_profile,
-        has_detonator=has_det_src,
-        has_freeze_enabler=has_freeze_src,
-        has_power_charges=has_power_chg,
+        **ss_conds,
     )
     if ss_idx:
         target_entry["statSet"] = ss_idx
-    elif main_gem.name.strip().lower() in ("fragmentation rounds", "snipe"):
-        target_entry.pop("statSet", None)
+    else:
+        target_entry["statSet"] = 1
 
 
 def resolve_totem_limit(
@@ -3729,10 +3729,26 @@ def train_on_simulator(
                     seen_bp_ids.add(bp_id)
 
             if legal_seed_pool:
-                target_seed_eps = max(0, min(episodes - max(1, episodes // 4), int(round(episodes * min(0.90, mechanism_seed_ratio)))))
-                # Cycle through diverse mechanism packages if target_seed_eps > len(legal_seed_pool) so multiple tree mutations refine top seeds
-                for idx_sd in range(target_seed_eps):
-                    injected_blueprints.append(legal_seed_pool[idx_sd % len(legal_seed_pool)])
+                # Prioritize unvisited / lightly-visited blueprint arms first when resuming an archive,
+                # and cap up-front blueprint queue to unvisited/single-pull blueprints so resumed slices
+                # never re-loop the same seeded arms instead of advancing Tournament breadth & sleeper stages!
+                prioritized_pool = [
+                    pair
+                    for _, pair in sorted(
+                        enumerate(legal_seed_pool),
+                        key=lambda iv: (archive.arm_pulls.get(iv[1][0], 0), iv[0]),
+                    )
+                    if archive.arm_pulls.get(pair[0], 0) < 2
+                ]
+                target_seed_eps = max(
+                    0,
+                    min(
+                        len(prioritized_pool),
+                        episodes - max(1, episodes // 4),
+                        int(round(episodes * min(0.90, mechanism_seed_ratio))),
+                    ),
+                )
+                injected_blueprints.extend(prioritized_pool[:target_seed_eps])
 
     # Engage Elastic 3-Stage Tournament for full/broad runs (>=40 arms and >=100 episodes)
     tourn: TournamentController | None = None
@@ -3867,9 +3883,8 @@ def train_on_simulator(
 
         ep_submitted = 0
         consecutive_pool_crashes = 0
+        bp_queue: deque[tuple[str, dict[str, Any]]] = deque(injected_blueprints)
         pending_specs: deque[tuple[str, int, bool, bool, dict[str, Any] | None]] = deque()
-        for bp_key, bp_dict in injected_blueprints:
-            pending_specs.append((bp_key, max(tree_iterations, 45), False, False, bp_dict))
 
         def _refill_pending() -> None:
             rem = episodes - ep_submitted - len(pending_specs)
@@ -3877,14 +3892,25 @@ def train_on_simulator(
                 return
             chunk_n = min(eff_workers, rem)
             active_arms: set[str] = {ak for ak, _ in in_flight.values()} | {spec[0] for spec in pending_specs}
+
+            # Interleave remaining unvisited mechanism blueprints with Tournament breadth waves
+            bp_quota = min(len(bp_queue), max(1, int(round(chunk_n * min(0.75, mechanism_seed_ratio))))) if bp_queue else 0
+            for _ in range(bp_quota):
+                bp_k, bp_d = bp_queue.popleft()
+                pending_specs.append((bp_k, max(tree_iterations, 45), False, False, bp_d))
+                active_arms.add(bp_k)
+
+            tourn_n = chunk_n - bp_quota
+            if tourn_n <= 0:
+                return
             if tourn is not None:
                 arms, w_iters, w_fin = tourn.select_wave(
-                    ep_submitted + len(pending_specs), chunk_n, rng, exclude_keys=active_arms
+                    ep_submitted + len(pending_specs), tourn_n, rng, exclude_keys=active_arms
                 )
                 w_s1 = (tourn.current_stage == 1 and not w_fin)
             else:
                 arms = archive.select_batch_ucb1(
-                    candidate_keys, batch_size=chunk_n, rng=rng, exclude_keys=active_arms
+                    candidate_keys, batch_size=tourn_n, rng=rng, exclude_keys=active_arms
                 )
                 w_iters, w_fin, w_s1 = tree_iterations, False, False
             for a_k in arms:

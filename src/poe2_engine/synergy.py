@@ -829,10 +829,16 @@ def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
     spells, persistent minions, totems, shapeshift attacks, and auto-trigger Meta skills
     (Cast on Critical / Cast on Elemental Ailment).
     """
+    from poe2_engine.data_extractor import requires_mana_fuel_spending, requires_runic_ward_pool
+
     name_low = gem.name.lower()
     tags = set(gem.tags)
     desc_low = (gem.description or "").lower()
 
+    if requires_mana_fuel_spending(gem):
+        return False, "requires spending Mana on other skills to build Fuel"
+    if requires_runic_ward_pool(gem):
+        return False, "requires Runic Ward pool and generator"
     if name_low in _MANDATORY_TWO_BUTTON_NAMES:
         return False, "requires mandatory setup skill"
     if "conditional" in tags:
