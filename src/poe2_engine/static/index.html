@@ -67,8 +67,8 @@
     }
     .topbar-inner {
       max-width: 1520px; margin: 0 auto; height: 100%;
-      padding: 0 22px;
-      display: flex; align-items: center; gap: 24px;
+      padding: 0 20px;
+      display: flex; align-items: center; gap: 16px;
     }
     .brand {
       display: flex; align-items: center; gap: 11px; white-space: nowrap;
@@ -90,12 +90,12 @@
       background: var(--gold-dim); border: 1px solid var(--border-gold); color: var(--gold-bright);
     }
 
-    .nav-tabs { display: flex; align-items: center; gap: 6px; height: 100%; }
+    .nav-tabs { display: flex; align-items: center; gap: 2px; height: 100%; }
     .tab-btn {
-      position: relative; height: 100%; padding: 0 14px;
+      position: relative; height: 100%; padding: 0 11px;
       background: none; border: 0; color: var(--text-soft);
-      font-size: 13.5px; font-weight: 500; cursor: pointer;
-      display: inline-flex; align-items: center; gap: 7px;
+      font-size: 13px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
       transition: color 0.15s; white-space: nowrap;
     }
     .tab-btn:hover { color: var(--text); }
@@ -439,7 +439,7 @@
         <img src="/assets/crest.svg" alt="" onerror="this.style.display='none'" />
         <div class="brand-text">
           <div class="brand-title">PoE <b>Engine</b> <span class="meta-ver" id="hdrVer">M.E.T.A.</span></div>
-          <div class="brand-sub">PoE2 Build Engine · Powered by <strong>M.E.T.A.</strong> — Mathematical Evolution of Theorycrafted Archetypes</div>
+          <div class="brand-sub">Powered by <strong>M.E.T.A.</strong> · PoE2 Build Engine</div>
         </div>
       </div>
 
@@ -1245,15 +1245,27 @@
         mSub.textContent = m.cached ? "Stale for current patch — auto-refreshes on Start" : "Not cached yet — auto-runs once on Start";
       }
 
-      const archs = (boot.status && boot.status.archives) || [];
-      const totalEps = archs.reduce((a, x) => a + Number(x.episodes || 0), 0);
-      const totalBuilds = archs.reduce((a, x) => a + Number(x.archetypes || 0), 0);
+      const rawArchs = (boot.status && (boot.status.trained_archives || boot.status.archives)) || {};
+      const archs = Array.isArray(rawArchs) ? rawArchs : Object.values(rawArchs);
+      const totalEps = archs.reduce((a, x) => a + Number(x.total_episodes || x.episodes || 0), 0);
+      const totalBuilds = archs.reduce((a, x) => a + Number(x.archetypes_explored || x.archetypes || 0), 0);
       const aNum = document.getElementById("pipeArchNum");
       const aSub = document.getElementById("pipeArchSub");
       if (totalBuilds > 0) {
         aNum.classList.add("ok");
         aNum.textContent = "✓";
-        aSub.textContent = `${archs.length} archives · ${totalBuilds.toLocaleString()} builds · ${totalEps.toLocaleString()} eps`;
+        aSub.textContent = `${archs.length} tiers · ${totalBuilds.toLocaleString()} builds · ${totalEps.toLocaleString()} eps`;
+        const egArch = rawArchs.endgame || archs[0] || {};
+        if (!STATE.running) {
+          const archEl = document.getElementById("kpiArch");
+          const epsEl = document.getElementById("kpiArchiveEps");
+          const cellsEl = document.getElementById("kpiCells");
+          const nicheLbl = document.getElementById("nicheCountLbl");
+          if (archEl) archEl.textContent = Number(egArch.archetypes_explored || totalBuilds).toLocaleString();
+          if (epsEl) epsEl.textContent = `${Number(egArch.total_episodes || totalEps).toLocaleString()} endgame eps`;
+          if (cellsEl) cellsEl.textContent = `${Number(egArch.cells_filled || 0)} niche cells`;
+          if (nicheLbl) nicheLbl.textContent = `${Number(egArch.cells_filled || 0)} cells`;
+        }
       } else {
         aNum.classList.remove("ok");
         aNum.textContent = "2";
@@ -1267,8 +1279,9 @@
       if (ss.exported) {
         sNum.classList.add("ok");
         sNum.textContent = "✓";
-        sSub.textContent = `${(ss.build_count || 0).toLocaleString()} exported builds · Tree ${ss.tree_version || ""}`;
-        if (siteBox) siteBox.innerHTML = `<span class="badge badge-green">Ready</span> <b>${(ss.build_count || 0).toLocaleString()}</b> builds exported to <code>/explore/</code> (Tree ${esc(ss.tree_version || "?")}).`;
+        const tvFmt = String(ss.tree_version || "").replace("_", ".");
+        sSub.textContent = `${(ss.build_count || 0).toLocaleString()} exported builds · Tree ${tvFmt}`;
+        if (siteBox) siteBox.innerHTML = `<span class="badge badge-green">Ready</span> <b>${(ss.build_count || 0).toLocaleString()}</b> builds exported to <code>/explore/</code> (Tree ${esc(tvFmt || "?")}).`;
       } else {
         sNum.classList.remove("ok");
         sNum.textContent = "3";
@@ -1646,7 +1659,8 @@
       const stopBtn = document.getElementById("btnStopRun");
       stopBtn.disabled = true;
       stopBtn.textContent = "Stopping…";
-      document.getElementById("phaseDetail").textContent = "Stopping workers & saving archive progress…";
+      const phaseTxt = document.getElementById("phaseText");
+      if (phaseTxt) phaseTxt.textContent = "Stopping workers & saving archive progress…";
       await fetch("/api/train/stop", { method: "POST" });
       showToast("Stopping workers and saving progress…");
     }

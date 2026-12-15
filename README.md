@@ -2,7 +2,7 @@
 
 > Powered by **M.E.T.A.** — *Mathematical Evolution of Theorycrafted Archetypes*
 
-**Browse pre-trained PoB2-verified builds online:** **[poeengine.com](https://poeengine.com)** (free, no ads, 1-click PoB2 codes, leveling roadmaps, trade links & `.build` exports)
+**Browse builds & optimize your own PoB2 live in-browser:** **[poeengine.com](https://poeengine.com)** (free, no ads — 100% client-side Headless PoB2 WASM optimizer, `pobb.in` paste support, leveling roadmaps, trade links & `.build` exports)
 
 A patch-agnostic **Path of Exile 2** build discovery engine, Boss/Map encounter evaluator, and in-game `.build` leveling guide generator built on **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
@@ -35,7 +35,7 @@ PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the 
 
 ## What It Does
 
-- **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, worker ticker, 1-click **Improve This Build**, **Copy PoB2 Share Code**, and **Install `.build` Guide to PoE2**.
+- **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Zero-CLI Engine v2 dashboard with real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, **Single-Build Optimize & Compare** (Keep Gear 3,500-Node Scan + Amulet Anoint or Full M.E.T.A. Upgrade), mounted Local Build Explorer (`/explore/`), 1-click **Copy PoB2**, and **Install `.build` Guide to PoE2**.
 - **Patch-Agnostic (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches **6 Defense Profiles** (`es_hybrid`, `evasion_es`, `ci_es`, `ci_evasion_es`, `life_evasion`, `life_armour`), **Offense Axes** (`hit_crit`, `elemental_hit`, `bleed`, `ignite`, `poison`, `chaos_dot`, `minion_spirit`), and **Stat-Stacker Axes** (`str_stack`, `dex_stack`, `int_stack`, `mana_stack`).
 - **Fast Black-Box Combo Discovery (`poe2-engine discover-combos`):** Screens unique, keystone, ascendancy, support, and stat-stacker interactions in parallel LuaJIT PoB2 workers for superadditive synergy spikes, then locks winning blueprints into full MAP-Elites + Pinnacle/T15 combat verification.
 - **Focused Modes:** Search all skills × all ascendancies, compare ascendancies for a **single Class**, find the best build for a **single Ascendancy or Skill**, toggle **One-Button / Lazy Build** mode (passive `Blasphemy` aura, zero manual curses/marks), or deep-polish one build from your Top 10.

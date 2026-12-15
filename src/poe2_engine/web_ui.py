@@ -150,7 +150,7 @@ def _get_site_status() -> dict[str, Any]:
         try:
             m = json.loads(manifest_path.read_text(encoding="utf-8"))
             info["exported"] = True
-            info["build_count"] = int(m.get("totalBuilds") or m.get("uniqueBuilds") or 0)
+            info["build_count"] = int(m.get("exportedBuildsCount") or m.get("totalBuilds") or m.get("uniqueBuilds") or 0)
             info["tree_version"] = str(m.get("treeVersion", "") or "")
             info["generated_at"] = m.get("generatedAt") or round(manifest_path.stat().st_mtime, 1)
             info["total_episodes"] = int(m.get("totalArchiveEpisodes") or 0)
