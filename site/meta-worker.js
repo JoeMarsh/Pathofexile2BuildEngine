@@ -6,12 +6,18 @@ import pako from "https://cdn.jsdelivr.net/npm/pako@2.1.0/+esm";
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.mjs";
 
 const CACHE_NAME = "poe-engine-meta-wasm-v1";
+const PYODIDE_INDEX_URLS = [
+  "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/",
+  "https://fastly.jsdelivr.net/pyodide/v0.27.5/full/",
+  "https://gcore.jsdelivr.net/pyodide/v0.27.5/full/",
+];
 
 let ready = false;
 let booting = null;
 let luaEngine = null;
 let pyodide = null;
 let wasmManifest = null;
+let cachedPyBundle = null;
 
 function post(type, payload = {}) {
   self.postMessage({ type, ...payload });
@@ -361,11 +367,26 @@ async function initLuaPoB2(pobBundle) {
   return lua;
 }
 
+async function loadPyodideWithFallback() {
+  let lastErr = null;
+  for (let i = 0; i < PYODIDE_INDEX_URLS.length; i++) {
+    const indexURL = PYODIDE_INDEX_URLS[i];
+    try {
+      const mirrorLabel = i === 0 ? "One-time browser runtime load" : `Retrying via backup CDN mirror (${i + 1}/${PYODIDE_INDEX_URLS.length})…`;
+      setBootProgress(66 + i * 3, "Loading Python WASM (Pyodide)…", mirrorLabel);
+      return await loadPyodide({ indexURL });
+    } catch (err) {
+      lastErr = err;
+      if (i < PYODIDE_INDEX_URLS.length - 1) {
+        await new Promise((r) => setTimeout(r, 450 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr || new Error("Failed to load Python WASM runtime from CDN.");
+}
+
 async function initPyodideEngine(pyBundle, lua) {
-  setBootProgress(66, "Loading Python WASM (Pyodide)…", "One-time browser runtime load");
-  const py = await loadPyodide({
-    indexURL: "https://cdn.jsdelivr.net/pyodide/v0.27.5/full/",
-  });
+  const py = await loadPyodideWithFallback();
 
   setBootProgress(80, "Installing NetworkX graph solver…", "Mounting M.E.T.A. optimizer modules");
   await py.loadPackage("networkx");
@@ -463,21 +484,24 @@ async function ensureReady() {
     wasmManifest = await mfResp.json();
     const v = encodeURIComponent(wasmManifest.version || "1");
 
-    const pobBundle = await fetchGzipJsonCached(
-      `./data/wasm/${wasmManifest.pob2Bundle}?v=${v}`,
-      wasmManifest.pob2Bytes,
-      8, 30,
-      "Loading Headless PoB2 bundle…"
-    );
-    const pyBundle = await fetchGzipJsonCached(
-      `./data/wasm/${wasmManifest.pyBundle}?v=${v}`,
-      wasmManifest.pyBytes,
-      30, 40,
-      "Loading M.E.T.A. Python optimizer…"
-    );
-
-    luaEngine = await initLuaPoB2(pobBundle);
-    pyodide = await initPyodideEngine(pyBundle, luaEngine);
+    if (!luaEngine || !cachedPyBundle) {
+      const pobBundle = await fetchGzipJsonCached(
+        `./data/wasm/${wasmManifest.pob2Bundle}?v=${v}`,
+        wasmManifest.pob2Bytes,
+        8, 30,
+        "Loading Headless PoB2 bundle…"
+      );
+      cachedPyBundle = await fetchGzipJsonCached(
+        `./data/wasm/${wasmManifest.pyBundle}?v=${v}`,
+        wasmManifest.pyBytes,
+        30, 40,
+        "Loading M.E.T.A. Python optimizer…"
+      );
+      if (!luaEngine) {
+        luaEngine = await initLuaPoB2(pobBundle);
+      }
+    }
+    pyodide = await initPyodideEngine(cachedPyBundle, luaEngine);
     ready = true;
     post("ready", { manifest: wasmManifest });
   })();

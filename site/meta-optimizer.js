@@ -88,7 +88,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=4", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=5", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -464,8 +464,16 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       showToast(res.improved ? `Optimized in ${res.elapsed_seconds}s!` : `Check complete (${res.elapsed_seconds}s)`);
     } else if (msg.type === "error") {
       setRunning(false);
+      const wrap = $("optBootWrap");
+      if (wrap) wrap.hidden = true;
       if (!liveCurve.length && $("optLiveArena")) $("optLiveArena").hidden = true;
-      showError(msg.error || "Unknown browser optimizer error.");
+      const rawErr = String(msg.error || "Unknown browser optimizer error.");
+      const isCdnErr = /dynamically imported module|failed to fetch|networkerror|load failed/i.test(rawErr);
+      showError(
+        isCdnErr
+          ? `Could not download the Python WASM runtime from CDN (tried 3 mirrors). Tap Start Live Optimization to retry, or switch off strict ad/script blockers / try another browser. (${rawErr})`
+          : rawErr
+      );
     }
   }
 
