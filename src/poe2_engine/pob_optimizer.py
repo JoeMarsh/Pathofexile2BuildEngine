@@ -440,21 +440,37 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
                 cnt = int(g.attrib.get("count", "1"))
             except ValueError:
                 cnt = 1
-            gems.append({
+            g_dict: dict[str, Any] = {
                 "name": gname,
                 "id": gid or None,
                 "level": lvl,
                 "quality": qual,
                 "enabled": str(g.attrib.get("enabled", "true")).lower() != "false",
+                "enableGlobal1": str(g.attrib.get("enableGlobal1", "true")).lower() != "false",
+                "enableGlobal2": str(g.attrib.get("enableGlobal2", "true")).lower() != "false",
                 "count": max(1, cnt),
-            })
-        out.append({
+            }
+            ss_raw = g.attrib.get("statSetIndex") or g.attrib.get("statSet")
+            if not ss_raw or not str(ss_raw).strip().isdigit():
+                for tag_nm in ("StatSetIndex", "StatSetCalcsIndex", "StatSet"):
+                    ss_el = g.find(tag_nm)
+                    if ss_el is not None and str(ss_el.attrib.get("index", "")).strip().isdigit():
+                        ss_raw = ss_el.attrib.get("index")
+                        break
+            if ss_raw and str(ss_raw).strip().isdigit():
+                g_dict["statSet"] = int(str(ss_raw).strip())
+            gems.append(g_dict)
+        grp_dict: dict[str, Any] = {
             "label": str(grp.attrib.get("label", "") or ""),
             "slot": str(grp.attrib.get("slot", "") or "") or None,
             "enabled": str(grp.attrib.get("enabled", "true")).lower() != "false",
             "includeInFullDPS": str(grp.attrib.get("includeInFullDPS", "false")).lower() == "true",
             "gems": gems,
-        })
+        }
+        sp_raw = grp.attrib.get("mainActiveSkillPart") or grp.attrib.get("skillPart")
+        if sp_raw and str(sp_raw).strip().isdigit():
+            grp_dict["skillPart"] = int(str(sp_raw).strip())
+        out.append(grp_dict)
     return out
 
 
@@ -901,6 +917,7 @@ def optimize_pob_xml(
                         hyd_spec["attributeChoices"] = rep_h_attr
                         ev_hyd_probe = rep_h_ev
                     hyd_spec, ev_hyd_probe, _ = fit_off_attribute_gem_levels(w, gd, hyd_spec, ev_hyd_probe)
+            sync_main_skill_stat_set(hyd_spec, main_gem, gear_plan.offense_profile, game_data=gd)
             hyd_spec["includeExports"] = True
             ev_hyd = w.evaluate_spec(hyd_spec)
             if ev_hyd.ok and ev_hyd.pob_xml:
