@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-15T01:16:20Z",
+  "generatedAt": "2026-12-15T02:34:33Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -9,9 +9,9 @@
     "Hardcore"
   ],
   "totalArchiveEpisodes": 2222,
-  "totalArchiveEntries": 1991,
-  "exportedBuildsCount": 1767,
-  "pobEnrichedCount": 1767,
+  "totalArchiveEntries": 1986,
+  "exportedBuildsCount": 494,
+  "pobEnrichedCount": 494,
   "tiers": [
     {
       "key": "league_start",
@@ -336,7 +336,7 @@
       "playstyle": "balanced",
       "oneButton": true,
       "episodes": 29,
-      "archetypes": 239,
+      "archetypes": 234,
       "cells": 18
     },
     "map_elites_endgame_sc.json": {
