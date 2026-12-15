@@ -1427,7 +1427,9 @@
 
     function setRunningUI(running, text, indet) {
       document.getElementById("btnStartRun").disabled = running;
-      document.getElementById("btnStopRun").disabled = !running;
+      const stopBtn = document.getElementById("btnStopRun");
+      stopBtn.disabled = !running;
+      if (!running) stopBtn.textContent = "Stop";
       document.getElementById("phaseBanner").classList.toggle("active", running);
       document.getElementById("phaseDot").className = "dot " + (running ? "running" : "");
       document.getElementById("hdrDot").className = "dot " + (running ? "running" : "");
@@ -1546,15 +1548,15 @@
         };
         const actions = compact
           ? `<div style="display:flex;gap:4px;">
-              <button class="btn btn-xs btn-outline-gold" onclick="rowAction('${rowId}','pob')">PoB</button>
-              <button class="btn btn-xs btn-cyan" onclick="rowAction('${rowId}','opt')" title="Optimize &amp; compare side-by-side">Opt</button>
-              <button class="btn btn-xs" onclick="rowAction('${rowId}','polish')">Polish</button>
+              <button class="btn btn-xs btn-outline-gold" onclick="rowAction('${rowId}','pob')" title="Copy Desktop PoB2 share code">PoB</button>
+              <button class="btn btn-xs btn-cyan" onclick="rowAction('${rowId}','opt')" title="Optimize &amp; compare this single build side-by-side in Tab 3 (does not modify your archive)">Opt</button>
+              <button class="btn btn-xs" onclick="rowAction('${rowId}','polish')" title="Re-train this Ascendancy + Skill (120 episodes) and save any upgrades back into your local archive">Polish</button>
              </div>`
           : `<div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn btn-xs btn-outline-gold" onclick="rowAction('${rowId}','pob')">Copy PoB</button>
-              <button class="btn btn-xs btn-gold" onclick="rowAction('${rowId}','opt')" title="Load into Optimize &amp; Compare workbench">Optimize</button>
-              <button class="btn btn-xs" onclick="rowAction('${rowId}','polish')">Polish</button>
-              <button class="btn btn-xs btn-cyan" onclick="rowAction('${rowId}','guide')">Guide</button>
+              <button class="btn btn-xs btn-outline-gold" onclick="rowAction('${rowId}','pob')" title="Copy Desktop PoB2 share code">Copy PoB</button>
+              <button class="btn btn-xs btn-gold" onclick="rowAction('${rowId}','opt')" title="Optimize &amp; compare this single build side-by-side in Tab 3 (does not modify your archive)">Optimize</button>
+              <button class="btn btn-xs" onclick="rowAction('${rowId}','polish')" title="Run a focused 120-episode M.E.T.A. re-training run on this Ascendancy + Skill and save upgrades to your archive">Polish</button>
+              <button class="btn btn-xs btn-cyan" onclick="rowAction('${rowId}','guide')" title="Preview the Act 1–6 → Endgame .build leveling guide">Guide</button>
               <button class="btn btn-xs" onclick="rowAction('${rowId}','install')" title="Install 6-stage .build pack directly to PoE2 folder">Install .build</button>
              </div>`;
         return `
@@ -1641,8 +1643,12 @@
     }
 
     async function stopTraining() {
+      const stopBtn = document.getElementById("btnStopRun");
+      stopBtn.disabled = true;
+      stopBtn.textContent = "Stopping…";
+      document.getElementById("phaseDetail").textContent = "Stopping workers & saving archive progress…";
       await fetch("/api/train/stop", { method: "POST" });
-      showToast("Stopping after active workers finish…");
+      showToast("Stopping workers and saving progress…");
     }
 
     function rowAction(rowId, action) {

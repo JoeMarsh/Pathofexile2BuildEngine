@@ -881,6 +881,27 @@ class PoBWorkerPool:
             self._single.close()
             self._single = None
 
+    def terminate(self) -> None:
+        """Immediately cancel queued work and terminate active worker processes."""
+        if self._executor is not None:
+            ex = self._executor
+            self._executor = None
+            try:
+                ex.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            for proc in list((getattr(ex, "_processes", None) or {}).values()):
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        if self._single is not None:
+            try:
+                self._single.close()
+            except Exception:
+                pass
+            self._single = None
+
     def evaluate_one(self, spec: dict[str, Any]) -> EvaluationResult:
         if self._single is not None:
             return self._single.evaluate_spec(spec)

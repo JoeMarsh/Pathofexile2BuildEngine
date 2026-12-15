@@ -3939,7 +3939,9 @@ def train_on_simulator(
                 if not in_flight:
                     break
 
-                done_set, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                done_set, _ = wait(in_flight.keys(), timeout=0.4, return_when=FIRST_COMPLETED)
+                if not done_set:
+                    continue
                 pool_crashed = False
                 for fut in done_set:
                     _done_arm, was_fin = in_flight.pop(fut, ("", False))
@@ -3996,8 +3998,12 @@ def train_on_simulator(
                 else:
                     consecutive_pool_crashes = 0
         finally:
+            was_cancelled = cancel_event is not None and cancel_event.is_set()
             try:
-                pool.__exit__(None, None, None)
+                if was_cancelled:
+                    pool.terminate()
+                else:
+                    pool.__exit__(None, None, None)
             except Exception:
                 pass
 
@@ -4010,15 +4016,18 @@ def train_on_simulator(
             skill_filter=skill_filter,
         )
 
-        # Final export pass using a single warm PoBWorker (fast: only top_n builds)
-        export_worker = PoBWorker()
-        try:
-            export_dir = _export_elites(
-                export_worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
-                strict_single_hit=strict_single_hit, one_button=one_button, playstyle=ps,
-            )
-        finally:
-            export_worker.close()
+        # Final export pass using a single warm PoBWorker (fast: only top_n builds; skip if user cancelled)
+        if was_cancelled:
+            export_dir = out_dir / budget_name
+        else:
+            export_worker = PoBWorker()
+            try:
+                export_dir = _export_elites(
+                    export_worker, game_data, economy, tier, budget_name, eff_max_div, top_elites, out_dir,
+                    strict_single_hit=strict_single_hit, one_button=one_button, playstyle=ps,
+                )
+            finally:
+                export_worker.close()
 
     return TrainingSummary(
         episodes_run=completed,
@@ -4242,7 +4251,9 @@ def run_discovered_combo_promotion(
                     in_flight[fut] = t
                 if not in_flight:
                     break
-                done_set, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                done_set, _ = wait(in_flight.keys(), timeout=0.4, return_when=FIRST_COMPLETED)
+                if not done_set:
+                    continue
                 for fut in done_set:
                     in_flight.pop(fut, None)
                     try:
