@@ -387,6 +387,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       setRunning(false);
       const res = msg.result;
       if (!res || !res.ok) {
+        if (!liveCurve.length && $("optLiveArena")) $("optLiveArena").hidden = true;
         showError(res?.error || "Optimization failed.");
         return;
       }
@@ -406,6 +407,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       showToast(res.improved ? `Optimized in ${res.elapsed_seconds}s!` : `Check complete (${res.elapsed_seconds}s)`);
     } else if (msg.type === "error") {
       setRunning(false);
+      if (!liveCurve.length && $("optLiveArena")) $("optLiveArena").hidden = true;
       showError(msg.error || "Unknown browser optimizer error.");
     }
   }
@@ -423,6 +425,15 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     baselineStats = null;
     bestSoFar = null;
     lastSavedId = null;
+    if ($("optLiveDps")) $("optLiveDps").textContent = "—";
+    if ($("optLiveEhp")) $("optLiveEhp").textContent = "—";
+    if ($("optLiveScore")) $("optLiveScore").textContent = "—";
+    if ($("optLiveStep")) $("optLiveStep").textContent = "Starting…";
+    if ($("optLiveDpsDelta")) $("optLiveDpsDelta").textContent = "—";
+    if ($("optLiveEhpDelta")) $("optLiveEhpDelta").textContent = "—";
+    if ($("optSparkSvg")) {
+      $("optSparkSvg").innerHTML = `<text x="270" y="66" text-anchor="middle" fill="#8892a4" font-size="12">Live evolution curve appears as PoB2 evaluates steps…</text>`;
+    }
     $("optComparison").hidden = true;
     $("optLiveArena").hidden = false;
     $("optLiveStatus").textContent = workerReady ? "Evaluating original PoB2 build…" : "Loading M.E.T.A. Browser Engine (cached locally after first run)…";

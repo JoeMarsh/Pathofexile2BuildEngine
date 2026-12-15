@@ -666,6 +666,45 @@ def optimize_pob_xml(
             prefix_hits = [g for g in gd.active_gems if low.startswith(g.name.lower() + " ")]
             if prefix_hits:
                 main_gem = max(prefix_hits, key=lambda g: len(g.name))
+        if main_gem is None and eff_mode == "keep_gear":
+            # Support item-granted, weapon-default, unarmed (e.g. "Punch" / Hollow Palm),
+            # and ascendancy-granted skills directly in keep_gear mode via a synthetic GemInfo.
+            sk_name = (ev_orig.main_skill_name or "").strip() or "Main Skill"
+            sk_low = sk_name.lower()
+            inferred_tags: list[str] = []
+            if any(k in sk_low for k in ("minion", "skeletal", "zombie", "spectre", "hound", "companion", "spirit")):
+                inferred_tags.extend(["minion", "spell"])
+            elif any(k in sk_low for k in ("bolt", "nova", "blast", "storm", "curse", "mark", "orb", "flame", "fire", "ice", "cold", "lightning", "chaos", "spark", "arc", "comet")):
+                inferred_tags.extend(["spell", "projectile"])
+            else:
+                inferred_tags.extend(["attack", "melee"])
+            if "fire" in sk_low or "flame" in sk_low or "ignite" in sk_low:
+                inferred_tags.append("fire")
+            if "cold" in sk_low or "ice" in sk_low or "frost" in sk_low:
+                inferred_tags.append("cold")
+            if "lightning" in sk_low or "shock" in sk_low or "storm" in sk_low:
+                inferred_tags.append("lightning")
+            if "chaos" in sk_low or "poison" in sk_low:
+                inferred_tags.append("chaos")
+            main_gem = GemInfo(
+                id="",
+                game_id="",
+                name=sk_name,
+                granted_effect_id="",
+                gem_type="Active",
+                tier=1,
+                req_level=1,
+                req_str=0,
+                req_dex=0,
+                req_int=0,
+                natural_max_level=20,
+                tags=inferred_tags,
+                weapon_types=[],
+                cast_time=max(0.2, 1.0 / max(0.5, float(ev_orig.stats.speed or 1.5))),
+                is_support=False,
+                is_spirit=False,
+                spirit_cost=0,
+            )
         if main_gem is None:
             return {"ok": False, "error": f"Main skill '{ev_orig.main_skill_name}' was not found in extracted PoB2 gems."}
 
