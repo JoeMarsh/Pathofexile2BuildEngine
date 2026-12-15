@@ -790,7 +790,9 @@ def sync_main_skill_stat_set(
     offense_profile: str = "",
     game_data: GameData | None = None,
 ) -> None:
-    """Ensure the active main gem's `statSet` stays synchronized with final Pass-2 config & utility skills."""
+    """Ensure the active main gem's `statSet` stays synchronized with current config & utility skills."""
+    from poe2_engine.optimizer import resolve_stat_set_conditions_from_groups
+
     skills = spec.get("skills") or []
     if not skills or not skills[0].get("gems"):
         return
@@ -801,23 +803,21 @@ def sync_main_skill_stat_set(
     if str(target_entry.get("name", "")).strip().lower() != main_gem.name.strip().lower():
         return
     cfg = spec.get("config") or {}
-    has_freeze_src = bool(cfg.get("conditionEnemyFrozen"))
-    has_power_chg = bool(cfg.get("usePowerCharges"))
-    has_det_src = bool(
-        (not spec.get("one_button"))
-        and _has_socketed_detonator(skills[1:], game_data)
-    ) if game_data is not None else False
+    ss_conds = resolve_stat_set_conditions_from_groups(
+        cfg,
+        skills[1:],
+        one_button=bool(spec.get("one_button")),
+        game_data=game_data,
+    )
     ss_idx = _default_stat_set_for_gem(
         main_gem,
         offense_profile,
-        has_detonator=has_det_src,
-        has_freeze_enabler=has_freeze_src,
-        has_power_charges=has_power_chg,
+        **ss_conds,
     )
     if ss_idx:
         target_entry["statSet"] = ss_idx
-    elif main_gem.name.strip().lower() in ("fragmentation rounds", "snipe"):
-        target_entry.pop("statSet", None)
+    else:
+        target_entry["statSet"] = 1
 
 
 def resolve_totem_limit(

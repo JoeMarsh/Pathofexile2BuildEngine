@@ -973,3 +973,63 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
             a_dps, _a_ehp, a_sp = _imp(shaman_by_name[non_sp_asc])
             assert a_dps < 50.0, f"{non_sp_asc} falsely reported {a_dps}% DPS"
             assert a_sp == 0, f"{non_sp_asc} falsely reported {a_sp:+d} Spirit"
+
+
+def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
+    """Verify Runic Ward resource gates, Incinerate Fuel 1-button/duty-cycle gates, and Viper's Bite statSet witness gates."""
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.data_extractor import (
+        is_unmodeled_dead_support,
+        requires_mana_fuel_spending,
+        requires_runic_ward_pool,
+    )
+    from poe2_engine.optimizer import _default_stat_set_for_gem, is_viable_main_skill
+    from poe2_engine.pob_runtime import BuildStats, GroupWitness
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.synergy import is_one_button_skill
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+
+    # 1. Runic Ward spenders & cost-adding supports are gated on 0-Ward builds; generators & non-Runic Wards are allowed
+    for rw_name in ("Scouring Flame", "Runic Infusion", "Olroth's Hubris", "Conductive Runes", "Bitter Dead"):
+        if rw_name in gd.gems_by_name:
+            g_rw = gd.gems_by_name[rw_name]
+            assert requires_runic_ward_pool(g_rw), f"{rw_name} must require Runic Ward pool"
+            if not g_rw.is_support:
+                is_gr = g_rw.tier == 0
+                assert not is_viable_main_skill(g_rw, granted=is_gr, allow_runic_ward=False)
+                assert is_viable_main_skill(g_rw, granted=is_gr, allow_runic_ward=True)
+    for ok_name in ("Animus Exchange", "Iron Ward", "Sorcery Ward", "Flameblast"):
+        if ok_name in gd.gems_by_name:
+            assert not requires_runic_ward_pool(gd.gems_by_name[ok_name])
+
+    # 2. Scouring Flame & Burgeon I/II are excluded from 0-Ward get_compatible_supports
+    inc_gem = gd.find_gem("Incinerate")
+    comp_sups = {s.name for s in gd.get_compatible_supports(inc_gem, allow_runic_ward=False)}
+    assert "Scouring Flame" not in comp_sups
+    assert "Burgeon I" not in comp_sups and "Burgeon II" not in comp_sups
+    if "Burgeon II" in gd.gems_by_name:
+        assert is_unmodeled_dead_support(gd.gems_by_name["Burgeon II"])
+
+    # 3. Incinerate requires Mana-to-Fuel spending: excluded from 1-Button mode and discounted by Fuel refill cycle
+    assert requires_mana_fuel_spending(inc_gem)
+    ok_1b_inc, reason_inc = is_one_button_skill(inc_gem)
+    assert not ok_1b_inc and "fuel" in reason_inc.lower()
+    assert _default_stat_set_for_gem(inc_gem, "ignite", has_infusion=False) == 1
+    assert _default_stat_set_for_gem(inc_gem, "ignite", has_infusion=True) == 2
+
+    st_inc = BuildStats.from_dict({"effectiveDPS": 4_000_000.0, "totalDotDPS": 4_000_000.0, "igniteDPS": 4_000_000.0, "speed": 5.0})
+    gw_inc = [
+        GroupWitness(index=1, label="Main Skill", gem_name="Incinerate", gems=["Incinerate"], speed=5.0),
+        GroupWitness(index=2, label="Exposure (Flame Wall)", gem_name="Flame Wall", gems=["Flame Wall"], speed=1.4, mana_cost=65.0),
+    ]
+    paid_inc = evaluate_paid_boss_cycle(inc_gem, [], st_inc, gw_inc, game_data=gd, one_button=False)
+    assert 0.20 <= paid_inc.duty_cycle_mult <= 0.70
+
+    # 4. Viper's Bite defaults to statSet=1 (Strike) unless conditionEnemyPoisoned is earned, and applies Serpent duty cycle
+    vb_gem = gd.find_gem("Viper's Bite")
+    assert _default_stat_set_for_gem(vb_gem, "poison", has_poison_enabler=False) == 1
+    assert _default_stat_set_for_gem(vb_gem, "poison", has_poison_enabler=True) == 2
+    st_vb = BuildStats.from_dict({"effectiveDPS": 5_000_000.0, "totalDPS": 150_000.0, "poisonDPS": 4_850_000.0, "speed": 2.4})
+    paid_vb = evaluate_paid_boss_cycle(vb_gem, [], st_vb, [], game_data=gd, one_button=True)
+    assert 0.24 <= paid_vb.duty_cycle_mult <= 0.60

@@ -60,6 +60,68 @@ RENAMED_GEMS_1_0: dict[str, str] = {
     "inhibitor": "Charge Inhibitor",
 }
 
+_WARD_COST_ONLY_IN_LUA_GEMS: frozenset[str] = frozenset({
+    "olroth's conviction",
+    "runic extraction",
+})
+
+# Supports whose PoB2 `Condition:Channelling` + `SecondsChannelled` multiplier stays 0 (`1.00x`) under honest evaluation
+_UNMODELED_DEAD_CHANNEL_SUPPORTS: frozenset[str] = frozenset({
+    "burgeon i",
+    "burgeon ii",
+})
+
+
+def requires_runic_ward_pool(gem: "GemInfo | None") -> bool:
+    """Return True if an active or support gem spends, drains, or adds a Runic Ward cost in PoE2 1.0."""
+    if gem is None:
+        return False
+    nlow = gem.name.strip().lower()
+    if nlow in _WARD_COST_ONLY_IN_LUA_GEMS:
+        return True
+    dlow = (gem.description or "").lower()
+    if "runic ward" not in dlow:
+        return False
+    # Runic Ward generators (Animus Exchange, Remnants of Kalguur) create Ward rather than spending pre-existing Ward
+    if "recover runic ward" in dlow or "generate a runic ward remnant" in dlow:
+        return False
+    return True
+
+
+def requires_mana_fuel_spending(gem: "GemInfo | None") -> bool:
+    """Return True if a skill requires spending Mana on *other* skills to generate Fuel (e.g. PoE2 1.0 Incinerate)."""
+    if gem is None:
+        return False
+    dlow = (gem.description or "").lower()
+    return "gain fuel by spending mana" in dlow or "cannot gain fuel while using this skill" in dlow
+
+
+def is_unmodeled_dead_support(gem: "GemInfo | None") -> bool:
+    """Return True if a support gem evaluates to a 1.00x no-op in Headless PoB2 under honest boss config."""
+    if gem is None or not gem.is_support:
+        return False
+    return gem.name.strip().lower() in _UNMODELED_DEAD_CHANNEL_SUPPORTS
+
+
+def items_grant_runic_ward(
+    items: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    game_data: "GameData | None" = None,
+    allocated_nodes: list[int] | tuple[int, ...] | set[int] | None = None,
+) -> bool:
+    """Return True if equipped items or allocated passives/ascendancy notables (e.g. Target: Cadigan's Forge) grant Maximum Runic Ward."""
+    for it in (items or ()):
+        raw_low = str(it.get("raw", "") if isinstance(it, dict) else it).lower()
+        if "to maximum runic ward" in raw_low or "extra maximum runic ward" in raw_low:
+            return True
+    if game_data is not None and allocated_nodes:
+        for nid in allocated_nodes:
+            nd = game_data.nodes.get(int(nid))
+            if isinstance(nd, dict):
+                st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+                if "to maximum runic ward" in st_low or "extra maximum runic ward" in st_low:
+                    return True
+    return False
+
 # PoE2 1.0 Patch Notes Section F: supports removed or no longer obtainable in 1.0
 _UNOBTAINABLE_1_0_SUPPORTS: frozenset[str] = frozenset({
     "volatility",
@@ -733,6 +795,7 @@ class GameData:
         limit: int = 55,
         offense_profile: str = "",
         allow_lineage: bool = True,
+        allow_runic_ward: bool = False,
     ) -> list[GemInfo]:
         """Rank likely compatible support gems for an active skill by PoE2 0_5 tag, profile & multiplier synergy.
 
@@ -814,10 +877,8 @@ class GameData:
             "elemental discharge",
             "spell echo",
         )
-        # Verified PoE2 0.5 non-Lineage tier-0 supports (keep other tier-0 internal/placeholder gems excluded)
-        allowed_tier0_non_lineage = frozenset({
-            "scouring flame",
-        })
+        # Verified PoE2 non-Lineage tier-0 supports without Runic Ward resource costs
+        allowed_tier0_non_lineage: frozenset[str] = frozenset()
         # Signature PoE2 0.5 Lineage supports whose grants_active_skill is a core scaling mechanic
         allowed_grants_active_lineage = frozenset({
             "paquate's pact",
@@ -849,6 +910,10 @@ class GameData:
             if any(bad in name_low for bad in skip_substrings):
                 continue
             if self.tree_version != "0_5" and name_low in _UNOBTAINABLE_1_0_SUPPORTS:
+                continue
+            if is_unmodeled_dead_support(sup):
+                continue
+            if not allow_runic_ward and requires_runic_ward_pool(sup):
                 continue
 
             sup_tags = set(sup.tags)

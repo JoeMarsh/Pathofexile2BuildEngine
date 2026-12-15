@@ -2269,8 +2269,13 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
   const resStr = effB.fireRes !== null ? `${effB.fireRes}/${effB.coldRes}/${effB.lightningRes}/${effB.chaosRes}%` : "—";
   const mitStr = effB.evadePct !== null ? `${effB.evadePct}% / ${effB.deflectPct}% / ${effB.blockPct}%` : `Deflect ${effB.deflectPct}%`;
 
+  const rawPobDps = Number(effB.pobDps || b.pobDps || 0);
+  const effDpsLabel = (rawPobDps > effB.dps * 1.06)
+    ? `${fmtCompact(effB.dps)} (${fmtCompact(rawPobDps)} PoB)`
+    : fmtCompact(effB.dps);
+
   const statItems = [
-    ["Effective DPS", fmtCompact(effB.dps), "text-green"],
+    ["Effective DPS", effDpsLabel, "text-green"],
     ["Total EHP", fmtCompact(effB.ehp), "text-cyan"],
     ["Boss Kill / TTK", `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${Number(effB.bossTtk || 0).toFixed(1)}s`, "text-gold"],
     ["T15 Maps / hr", `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(0)}% surv)`, "text-cyan"],

@@ -42,7 +42,7 @@ def shotgun_overlap_factor(
         return 1.0
     sigma = float(spread_std_dev) if float(spread_std_dev or 0.0) > 0.0 else 11.0
     theta = 22.0 if target == "pack" else 14.0
-    hit_frac = min(0.85, max(0.25, 0.72 * (1.0 - math.exp(-math.pow(theta / max(1.0, sigma), 1.35)))))
+    hit_frac = min(0.85, max(0.18, 0.72 * (1.0 - math.exp(-math.pow(theta / max(1.0, sigma), 1.35)))))
     return max(1.0, min(n_proj, n_proj * hit_frac))
 
 
@@ -119,6 +119,13 @@ def evaluate_paid_boss_cycle(
     spread_main = stats.spread_std_dev
     if spread_main <= 0.0 and game_data is not None:
         spread_main = game_data.gem_stat_set_spread_std_dev(main_gem, 1)
+    if can_shotgun_main and spread_main <= 0.0:
+        dlow_sg = (main_gem.description or "").lower()
+        spread_main = (
+            34.0
+            if ("flip backwards" in dlow_sg or "jump back" in dlow_sg or "leap backward" in dlow_sg)
+            else 22.0
+        )
 
     overlap_main = shotgun_overlap_factor(
         stats.projectile_count,
@@ -213,6 +220,8 @@ def evaluate_paid_boss_cycle(
     )
 
     if not is_consume_payoff:
+        from poe2_engine.data_extractor import requires_mana_fuel_spending
+
         # Non-consuming skill: check if a separate manual Combo partner requires periodic refresh casts
         partner_mult = 1.0
         if not one_button:
@@ -222,7 +231,42 @@ def evaluate_paid_boss_cycle(
                     # Periodic 4.0s debuff/infusion/rod refresh overhead
                     partner_mult = min(1.0, 4.0 / (4.0 + p_dt))
                     break
-        realized = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * partner_mult
+
+        # PoE2 1.0 Mana-to-Fuel refill duty cycle (e.g. Incinerate: 7 Fuel per Mana spent on *other* skills,
+        # min 1,000 Fuel to start channelling, cannot gain Fuel while channelling).
+        fuel_mult = 1.0
+        if requires_mana_fuel_spending(main_gem):
+            if one_button:
+                fuel_mult = 0.05
+            else:
+                fuel_rate_per_sec = 0.0
+                for gw in group_witnesses or ():
+                    if gw.index == 1 or gw.is_reservation or gw.is_herald or gw.is_minion:
+                        continue
+                    lbl_low = str(gw.label or "").strip().lower()
+                    if lbl_low.startswith(("clear", "set-2 clear")):
+                        continue
+                    mc_u = max(25.0, float(gw.mana_cost or 45.0))
+                    spd_u = max(0.45, min(3.0, float(gw.speed or 1.2)))
+                    fuel_rate_per_sec = max(fuel_rate_per_sec, 7.0 * mc_u * spd_u)
+                if fuel_rate_per_sec <= 1e-3:
+                    fuel_mult = 0.08
+                else:
+                    # Time to spend enough Mana for a 2,100-Fuel channel (~3.0s channel + lingering Ignite overlap)
+                    t_refill = 2100.0 / fuel_rate_per_sec
+                    fuel_mult = min(0.68, max(0.20, 3.6 / (3.6 + t_refill)))
+
+        # Threshold-highlighted proc sub-part duty cycle (e.g. Viper's Bite Serpent: 2.0s ViperBiteIndicatorDelayMs
+        # + Strike buildup threshold, rather than PoB2's assumption that 100% of attacks spawn a Serpent).
+        proc_part_mult = 1.0
+        dlow_m = (main_gem.description or "").lower()
+        if "heavily poisoned" in dlow_m and "serpent" in dlow_m and float(stats.poison_dps or 0.0) > float(stats.total_dps or 0.0):
+            eff_spd = max(0.8, float(stats.speed or 1.5))
+            # 1 Serpent attack sequence per max(2.0s indicator delay, 3 Strike stabs)
+            serpents_per_sec = 1.0 / max(2.0, 3.0 / eff_spd)
+            proc_part_mult = min(0.60, max(0.24, (serpents_per_sec * 1.85) / eff_spd))
+
+        realized = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * partner_mult * fuel_mult * proc_part_mult
         base_unthrottled = max(1.0, stats.effective_dps * overlap_main)
         mult = min(1.0, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(

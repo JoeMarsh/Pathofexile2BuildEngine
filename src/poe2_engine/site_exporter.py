@@ -29,7 +29,11 @@ from poe2_engine.data_extractor import (
     GameData,
     GemInfo,
     RENAMED_GEMS_1_0,
+    is_unmodeled_dead_support,
+    items_grant_runic_ward,
     load_game_data,
+    requires_mana_fuel_spending,
+    requires_runic_ward_pool,
     support_family_keys,
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
@@ -732,6 +736,39 @@ def _reconstruct_spec_and_gear(
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
     gear.items = cap_charms_to_belt(gear.items)
+    has_ward_gear = items_grant_runic_ward(gear.items, game_data=gd, allocated_nodes=all_nodes)
+    # Replace any unpayable 0-Runic-Ward support (e.g. Scouring Flame) or 1.00x dead support (Burgeon I/II)
+    if any(is_unmodeled_dead_support(s) or (not has_ward_gear and requires_runic_ward_pool(s)) for s in sup_gems):
+        kept_sups: list[GemInfo] = [
+            s for s in sup_gems if not (is_unmodeled_dead_support(s) or (not has_ward_gear and requires_runic_ward_pool(s)))
+        ]
+        need_sups = len(sup_gems) - len(kept_sups)
+        used_fams: set[str] = set()
+        for ks in kept_sups:
+            used_fams.update(support_family_keys(ks))
+        has_lin_kept = any(ks.is_lineage for ks in kept_sups)
+        cand_repl = gd.get_compatible_supports(
+            gem,
+            max_level=tier_cfg.character_level,
+            limit=35,
+            offense_profile=gear.offense_profile,
+            allow_lineage=(not tier_cfg.is_ssf) and not has_lin_kept,
+            allow_runic_ward=has_ward_gear,
+        )
+        for cs in cand_repl:
+            if need_sups <= 0:
+                break
+            if cs.is_lineage and has_lin_kept:
+                continue
+            cfams = support_family_keys(cs)
+            if cfams & used_fams:
+                continue
+            kept_sups.append(cs)
+            used_fams.update(cfams)
+            if cs.is_lineage:
+                has_lin_kept = True
+            need_sups -= 1
+        sup_gems = kept_sups
     sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
     if sm_id:
         gear.skill_minion_id = sm_id
@@ -2437,6 +2474,7 @@ def _enrich_single_build_entry(
         and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
     ]
     spec["config"] = dict(HONEST_BOSS_CONFIG)
+    sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
     spec["includeGroupWitness"] = True
     ev_gw = worker.evaluate_spec(spec)
     if ev_gw.ok:
@@ -2941,6 +2979,11 @@ def export_static_site(
             e_cand = primary_map.get(akey) or bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
             if e_cand is None or e_cand.effective_dps <= 1.0:
                 continue
+            g_cand = gd.gems_by_name.get(e_cand.main_skill)
+            if g_cand is not None and requires_runic_ward_pool(g_cand):
+                c_rares_cand = getattr(e_cand, "custom_rare_items", None) or {}
+                if not any("maximum runic ward" in str(v).lower() for v in (c_rares_cand.values() if isinstance(c_rares_cand, dict) else ())):
+                    continue
             vs_c = e_cand.fitness if (akey in primary_map) else score_entry_for_playstyle(e_cand, ps_sel)
             scored_sel.append((round(vs_c, 2), e_cand.effective_dps, akey, e_cand))
         scored_sel.sort(reverse=True)
@@ -3154,7 +3197,7 @@ def export_static_site(
             ).encode("utf-8", errors="replace")
         )
         sig = (
-            f"v17|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"v18|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
             f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -3598,7 +3641,7 @@ def export_static_site(
             ps_k: {
                 k_num: variants_obj[ps_k].get(k_num)
                 for k_num in (
-                    "dps", "ehp", "physMaxHit", "eleMaxHit", "chaosMaxHit",
+                    "dps", "pobDps", "ehp", "physMaxHit", "eleMaxHit", "chaosMaxHit",
                     "bossKillPct", "bossTtk", "mapsPerHour", "mapSurvivalPct",
                     "oneShotDeaths", "score", "spiritUnreserved",
                 )
@@ -3644,6 +3687,14 @@ def export_static_site(
         starter_viable = bool(starter_sum.get("viable", True))
         mid_viable = bool(mid_sum.get("viable", True))
         live_dps = round(float(bal_v["dps"] if cached_ev else (ev_stats["effective_dps"] if ev_stats else e.effective_dps)), 0)
+        live_pob_dps = round(
+            float(
+                (bal_v.get("pobDps") if cached_ev else None)
+                or (ev_stats.get("pob_configured_dps") if ev_stats else None)
+                or live_dps
+            ),
+            0,
+        )
         live_ehp = round(float(bal_v["ehp"] if cached_ev else (ev_stats["total_ehp"] if ev_stats else e.total_ehp)), 0)
         live_fit = round(float(bal_v["score"] if cached_ev else e.fitness), 2)
 
@@ -3693,6 +3744,7 @@ def export_static_site(
             "divines": round(e.estimated_divines, 1),
             "fitness": live_fit,
             "dps": live_dps,
+            "pobDps": live_pob_dps,
             "ehp": live_ehp,
             "bossKillPct": bal_v["bossKillPct"] if cached_ev else round(e.pinnacle_kill_rate * 100.0, 0),
             "bossTtk": bal_v["bossTtk"] if cached_ev else round(e.pinnacle_ttk, 1),
