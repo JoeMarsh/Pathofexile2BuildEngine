@@ -145,7 +145,7 @@ def evaluate_paid_boss_cycle(
             continue
         gw_low = str(gw.gem_name or "").strip().lower()
         lbl_low = str(gw.label or "").strip().lower()
-        if lbl_low.startswith("clear"):
+        if lbl_low.startswith(("clear", "set-2 clear")):
             continue
         if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
             if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit"):

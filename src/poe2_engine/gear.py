@@ -959,6 +959,78 @@ def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
     return "life_evasion"
 
 
+def resolve_belt_charm_slots(belt_raw: str) -> int:
+    """Resolve exact active Charm slot count (1..3) from a PoB2 raw Belt item text block."""
+    if not belt_raw:
+        return 1
+    lines = [ln.strip() for ln in belt_raw.splitlines() if ln.strip()]
+    for ln in lines:
+        m_hdr = re.match(r"^Charm Slots:\s*(\d+)\b", ln, re.I)
+        if m_hdr:
+            return max(1, min(3, int(m_hdr.group(1))))
+
+    selected_var: str | None = None
+    for ln in lines:
+        m_sv = re.match(r"^Selected Variant:\s*(\S+)", ln, re.I)
+        if m_sv:
+            selected_var = m_sv.group(1).strip()
+            break
+
+    base_slots: int | None = None
+    extra_slots = 0
+    for ln in lines:
+        m_v = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
+        if m_v:
+            v_toks = {p.strip() for p in m_v.group(1).split(",")}
+            if selected_var is not None and selected_var not in v_toks:
+                continue
+            ln = m_v.group(2).strip()
+        m_r = re.search(r"\{range:([0-9.]+)\}", ln)
+        r_val = float(m_r.group(1)) if m_r else 0.5
+        clean = re.sub(r"\{[^}]+\}", "", ln).strip()
+
+        m_base_rng = re.search(r"\bHas\s+\((\d+)-(\d+)\)\s+Charm\s+Slots?\b", clean, re.I)
+        if m_base_rng:
+            lo, hi = int(m_base_rng.group(1)), int(m_base_rng.group(2))
+            base_slots = int(lo + r_val * (hi - lo) + 0.5)
+            continue
+        m_base_fix = re.search(r"\bHas\s+(\d+)\s+Charm\s+Slots?\b", clean, re.I)
+        if m_base_fix:
+            base_slots = int(m_base_fix.group(1))
+            continue
+        m_plus_rng = re.search(r"(?:Has\s+)?\+\((\d+)-(\d+)\)\s+(?:to\s+)?Charm\s+Slots?\b", clean, re.I)
+        if m_plus_rng:
+            lo, hi = int(m_plus_rng.group(1)), int(m_plus_rng.group(2))
+            extra_slots += int(lo + r_val * (hi - lo) + 0.5)
+            continue
+        m_plus_fix = re.search(r"(?:Has\s+)?\+(\d+)\s+(?:to\s+)?Charm\s+Slots?\b", clean, re.I)
+        if m_plus_fix:
+            extra_slots += int(m_plus_fix.group(1))
+
+    resolved = (base_slots if base_slots is not None else 1) + extra_slots
+    return max(1, min(3, resolved))
+
+
+def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop any Charm slot (Charm 2 / Charm 3) exceeding the equipped Belt's actual Charm Slots."""
+    belt_raw = next((str(it.get("raw", "")) for it in items if str(it.get("slot", "")) == "Belt"), "")
+    if not belt_raw:
+        return items
+    allowed = resolve_belt_charm_slots(belt_raw)
+    out: list[dict[str, Any]] = []
+    for it in items:
+        sl = str(it.get("slot", ""))
+        if sl.startswith("Charm "):
+            try:
+                c_idx = int(sl.split(" ", 1)[1])
+                if c_idx > allowed:
+                    continue
+            except ValueError:
+                pass
+        out.append(it)
+    return out
+
+
 def _make_raw_item(
     title: str,
     base_name: str,
@@ -3887,6 +3959,7 @@ def synthesize_gear_plan(
                 "slot": "Charm 3",
                 "raw": "Rarity: MAGIC\nExperimenter's Staunching Charm of the Brewer\nStaunching Charm\nImplicits: 1\nUsed when you start Bleeding\n38% increased Duration\n28% reduced Charges per use",
             })
+        items = cap_charms_to_belt(items)
 
     # Martial Artist ascendancy unlocks 5 Character Chakra Rune slots (ALL must have canSocketInChakraSlots=true & respect limit=1!)
     character_runes: dict[str, str] = {}

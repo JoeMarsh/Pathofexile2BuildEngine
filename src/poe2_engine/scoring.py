@@ -311,6 +311,10 @@ def score_evaluation(
         penalty += 38.0
     else:
         mom_mana = unreserved_mana * mom_frac
+    # Lethal CI + ES-Bypass check (e.g. Heavy Buffer '5% of Damage taken bypasses Energy Shield' with 1 Life -> PhysMaxHit = 20, TotalEHP = 54!)
+    if is_chaos_immune and s.life <= 1.5 and s.energy_shield >= 1000.0 and s.phys_max_hit < 250.0:
+        violations.append(f"Lethal ES-bypass with Chaos Inoculation (PhysMaxHit {s.phys_max_hit:.0f} with 1 Life)")
+        penalty += 180.0
     pool = s.life + s.energy_shield + mom_mana
     min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
     if pool < min_pool:

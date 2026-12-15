@@ -27,6 +27,7 @@ const state = {
   oneButton: false,
   onlyEngineCombos: false,
   onlySameSkill: false,
+  onlyStarterViable: false,
   onlyNew10: false,
   dedupe: "unique", // "unique" | "all"
   classFilter: "",
@@ -45,6 +46,7 @@ const state = {
   pinnedIds: [],
   activeBuildId: null,
   activePreferSaved: false,
+  activeVariant: "balanced",
   inspectorTab: "overview",
   activeLevelingStageIdx: 0,
   treeStageIdx: -1, // -1 = full endgame tree, 0..N-1 = leveling stage preview
@@ -455,9 +457,29 @@ function gearCardHtml(it, checkKey = "", isChecked = false) {
   </div>`;
 }
 
+function resolveLegacyBuildRef(rawId) {
+  if (!rawId) return { id: rawId, stageIdx: undefined, variant: undefined };
+  if (state.index?.builds?.[rawId] || state.savedMap.has(rawId)) {
+    return { id: rawId, stageIdx: undefined, variant: undefined };
+  }
+  const mapped = state.index?.legacyAliases?.[rawId];
+  if (!mapped) return { id: rawId, stageIdx: undefined, variant: undefined };
+  const low = String(rawId).toLowerCase();
+  let stageIdx;
+  if (low.startsWith("league_start_") || low.startsWith("ssf_")) stageIdx = 4;
+  else if (low.startsWith("mid_game_")) stageIdx = 5;
+  let variant;
+  if (low.includes("_softcore_")) variant = "softcore";
+  else if (low.includes("_hardcore_")) variant = "hardcore";
+  return { id: mapped, stageIdx, variant };
+}
+
 function resolveBuild(buildId, preferSaved = false) {
   const saved = state.savedMap.get(buildId);
-  const live = state.index && state.index.builds ? state.index.builds[buildId] : null;
+  let live = state.index && state.index.builds ? state.index.builds[buildId] : null;
+  if (!live && state.index?.legacyAliases?.[buildId]) {
+    live = state.index.builds[state.index.legacyAliases[buildId]] || null;
+  }
   if (preferSaved && saved && saved.build) return saved.build;
   return live || (saved && saved.build) || null;
 }
@@ -730,12 +752,49 @@ function getCurrentViewMeta() {
   return (state.index && state.index.views && state.index.views[currentViewKey()]) || null;
 }
 
+function applyActiveLensToBuild(b, tierKey = state.tier, playstyleKey = state.playstyle) {
+  if (!b || !b.unified) return b;
+  const vSum = (b.variantsSummary && (b.variantsSummary[playstyleKey] || b.variantsSummary.balanced)) || null;
+  const cpKey = (tierKey === "league_start" || tierKey === "ssf") ? "starter" : (tierKey === "mid_game" ? "mid_game" : "endgame");
+  const cp = (b.checkpoints && b.checkpoints[cpKey]) || null;
+  const out = {
+    ...b,
+    budgetTier: tierKey,
+    endgameDps: b.endgameDps || b.dps,
+    endgameEhp: b.endgameEhp || b.ehp,
+  };
+  if (cpKey === "endgame" && vSum) {
+    if (vSum.dps != null) out.dps = vSum.dps;
+    if (vSum.ehp != null) out.ehp = vSum.ehp;
+    if (vSum.physMaxHit != null) out.physMaxHit = vSum.physMaxHit;
+    if (vSum.eleMaxHit != null) out.eleMaxHit = vSum.eleMaxHit;
+    if (vSum.chaosMaxHit != null) out.chaosMaxHit = vSum.chaosMaxHit;
+    if (vSum.bossKillPct != null) out.bossKillPct = vSum.bossKillPct;
+    if (vSum.bossTtk != null) out.bossTtk = vSum.bossTtk;
+    if (vSum.mapsPerHour != null) out.mapsPerHour = vSum.mapsPerHour;
+    if (vSum.mapSurvivalPct != null) out.mapSurvivalPct = vSum.mapSurvivalPct;
+  } else if (cp) {
+    if (cp.dps != null) out.dps = cp.dps;
+    if (cp.ehp != null) out.ehp = cp.ehp;
+    if (cp.physMaxHit != null) out.physMaxHit = cp.physMaxHit;
+    if (cp.eleMaxHit != null) out.eleMaxHit = cp.eleMaxHit;
+    if (cp.bossKillPct != null) out.bossKillPct = cp.bossKillPct;
+    if (cp.bossTtk != null) out.bossTtk = cp.bossTtk;
+    if (cp.mapsPerHour != null) out.mapsPerHour = cp.mapsPerHour;
+    if (cp.mapSurvivalPct != null) out.mapSurvivalPct = cp.mapSurvivalPct;
+    if (cp.divines != null) out.divines = cp.divines;
+    out.charLevel = cpKey === "starter" ? 88 : 92;
+  }
+  return out;
+}
+
 function getAllPoolRows(view) {
   if (!view) return [];
   const rows = [];
   for (const ent of view.entries) {
-    const b = state.index.builds[ent.id];
-    if (!b) continue;
+    const bRaw = state.index.builds[ent.id];
+    if (!bRaw) continue;
+    const b = applyActiveLensToBuild(bRaw);
     rows.push({
       ...b,
       rankAll: ent.rankAll || null,
@@ -772,6 +831,7 @@ function getViewRows(ignoreClassAndSearch = false) {
   if (!ignoreClassAndSearch) {
     if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
     if (state.onlySameSkill) filtered = filtered.filter((r) => Boolean(r.sameSkillStartToEnd));
+    if (state.onlyStarterViable) filtered = filtered.filter((r) => r.starterViable !== false);
     if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
     if (state.classFilter) filtered = filtered.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) filtered = filtered.filter((r) => r.ascendancy === state.ascFilter);
@@ -823,6 +883,10 @@ function getViewRows(ignoreClassAndSearch = false) {
 
   const sorters = {
     score: (a, b) => b.viewScore - a.viewScore || b.dps - a.dps,
+    starter: (a, b) =>
+      (Number(b.starterViable !== false) - Number(a.starterViable !== false)) ||
+      (((b.powerCurve?.minPar || 0) + (b.powerCurve?.earlyPar || 0)) - ((a.powerCurve?.minPar || 0) + (a.powerCurve?.earlyPar || 0))) ||
+      (b.viewScore - a.viewScore),
     dps: (a, b) => b.dps - a.dps,
     ehp: (a, b) => b.ehp - a.ehp,
     maps: (a, b) => b.mapsPerHour - a.mapsPerHour || b.viewScore - a.viewScore,
@@ -884,6 +948,9 @@ function renderTopBarAndControls() {
 
   const ssBtn = document.getElementById("btnSameSkillToggle");
   if (ssBtn) ssBtn.setAttribute("aria-pressed", String(state.onlySameSkill));
+
+  const svBtn = document.getElementById("btnStarterViableToggle");
+  if (svBtn) svBtn.setAttribute("aria-pressed", String(state.onlyStarterViable));
 
   const n10Btn = document.getElementById("btnNew10Toggle");
   if (n10Btn) {
@@ -953,9 +1020,9 @@ function renderFiltersAndProvenance() {
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlySameSkill || state.onlyNew10 || state.dedupe !== "unique"
+    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10 || state.dedupe !== "unique"
   );
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlySameSkill || state.onlyNew10);
+  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
 
@@ -980,6 +1047,16 @@ function renderFiltersAndProvenance() {
     ssCountEl.hidden = ssCnt <= 0;
   }
 
+  const svCountEl = document.getElementById("starterViableCount");
+  if (svCountEl) {
+    let svScope = poolRows.filter((r) => r.starterViable !== false);
+    if (state.classFilter) svScope = svScope.filter((r) => r.className === state.classFilter);
+    if (state.ascFilter) svScope = svScope.filter((r) => r.ascendancy === state.ascFilter);
+    const svCnt = state.dedupe === "unique" ? dedupeBySkill(svScope).length : svScope.length;
+    svCountEl.textContent = String(svCnt);
+    svCountEl.hidden = svCnt <= 0;
+  }
+
   const n10CountEl = document.getElementById("new10Count");
   if (n10CountEl) {
     let n10Scope = poolRows.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
@@ -996,6 +1073,7 @@ function renderFiltersAndProvenance() {
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "Engine Combos" });
   if (state.onlySameSkill) drawerActiveItems.push({ key: "sameskill", label: "Same Skill Act 1→End" });
+  if (state.onlyStarterViable) drawerActiveItems.push({ key: "starter", label: "Starter / SSF Viable" });
   if (state.onlyNew10) drawerActiveItems.push({ key: "new10", label: "New in 1.0" });
   if (state.dedupe === "all") drawerActiveItems.push({ key: "dedupe", label: "All builds" });
 
@@ -1590,8 +1668,20 @@ function icon(name) {
 }
 
 function uniqueItemSummary(build) {
+  if (build && build.unified && (state.tier === "league_start" || state.tier === "ssf")) {
+    return "0 uniques";
+  }
   const count = build.uniques?.length || 0;
   return count === 0 ? "No uniques" : `${count} unique${count === 1 ? "" : "s"}`;
+}
+
+function curveTagMeta(pc) {
+  if (!pc || !pc.tag) return null;
+  const t = String(pc.tag);
+  if (t.includes("Smooth")) return { cls: "smooth", short: "Smooth 1→95" };
+  if (t.includes("Early")) return { cls: "early", short: "Fast Starter" };
+  if (t.includes("Spike") || t.includes("Scaler")) return { cls: "spike", short: "Gear Scaler" };
+  return { cls: "steady", short: "Steady Curve" };
 }
 
 function renderBuildsList(rows) {
@@ -1646,7 +1736,7 @@ function renderBuildsList(rows) {
             </div>
             <div class="bc-banner-title">
               <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</a></h3>
-              <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}${b.sameSkillStartToEnd ? ` <span class="bc-same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}${b.budgetTier !== "endgame" && b.endgameDps ? ` · Scales to ${fmtCompact(b.endgameDps)} DPS in Endgame` : ""}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}</div>
+              <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}${b.sameSkillStartToEnd ? ` <span class="bc-same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}${b.budgetTier !== "endgame" && b.endgameDps ? ` · Scales to ${fmtCompact(b.endgameDps)} DPS in Endgame` : ""}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}${(() => { const cm = curveTagMeta(b.powerCurve); return cm && (cm.cls === "smooth" || cm.cls === "spike") ? ` <span class="bc-curve-tag ${cm.cls}" title="${esc(b.powerCurve.summary || b.powerCurve.tag)}">${esc(cm.short)}</span>` : ""; })()}</div>
             </div>
           </div>
           <div class="bc-body">
@@ -1971,37 +2061,285 @@ function renderInspectorHighlights(b, exp = null) {
   }
 }
 
-async function openInspector(buildId, opts = {}) {
+function renderPowerCurveHtml(b, exp, activeStageIdx = -1, inLevelingTab = false) {
+  const pc = (exp && exp.powerCurve) || (b && b.powerCurve) || null;
+  const pts = (pc && Array.isArray(pc.points)) ? pc.points : [];
+  if (pts.length < 3) return "";
+
+  const cm = curveTagMeta(pc) || { cls: "steady", short: "Progression" };
+  const w = 360;
+  const h = 152;
+  const pad = { l: 34, r: 16, t: 18, b: 28 };
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+  const yMin = 0.25;
+  const yMax = 2.45;
+  const xAt = (i) => pad.l + (i / Math.max(1, pts.length - 1)) * pw;
+  const yAt = (v) => pad.t + ph - ((Math.max(yMin, Math.min(yMax, Number(v || 1))) - yMin) / (yMax - yMin)) * ph;
+  const yPar1 = yAt(1.0);
+
+  // Survivability polyline (cyan)
+  const defPtsStr = pts.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p.def).toFixed(1)}`).join(" ");
+
+  // Offense segments (gold; dashed when carrying with an early skill before pivot!)
+  const offSegs = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const isCarrySeg = Boolean(p0.isCarry);
+    offSegs.push(
+      `<line x1="${xAt(i).toFixed(1)}" y1="${yAt(p0.off).toFixed(1)}" x2="${xAt(i + 1).toFixed(1)}" y2="${yAt(p1.off).toFixed(1)}" stroke="#e5b962" stroke-width="2.2" ${isCarrySeg ? 'stroke-dasharray="4 3" opacity="0.88"' : ""} stroke-linecap="round" />`
+    );
+  }
+
+  const xLabels = ["Lv14", "Lv28", "Lv45", "Lv65", "0-Uniq", "≤25D", "BiS"];
+  const dotsHtml = pts
+    .map((p, i) => {
+      const cx = xAt(i).toFixed(1);
+      const cyOff = yAt(p.off).toFixed(1);
+      const cyDef = yAt(p.def).toFixed(1);
+      const isSel = activeStageIdx === i;
+      const hasPivot = String(p.note || "").includes("Pivot");
+      const hasSpike = String(p.note || "").includes("Spike");
+      const hasTrough = String(p.note || "").includes("trough");
+      const dotCol = hasPivot ? "#c084fc" : hasSpike ? "#fcd34d" : hasTrough ? "#fb923c" : "#e5b962";
+      const tip = `Stage ${p.stage} (${p.short}, Lv ${p.level}) · ${p.skill}${p.isCarry ? " [Leveling Carry]" : ""}\nPoB2 DPS: ${fmtCompact(p.dps)} (${Number(p.off).toFixed(2)}× Par)\nPoB2 EHP: ${fmtCompact(p.ehp)} (${Number(p.def).toFixed(2)}× Par)\nOverall: ${Number(p.par).toFixed(2)}× Par${p.note ? `\n${p.note}` : ""}\nClick to inspect Stage ${p.stage} tree & gear`;
+      const markerSym = hasPivot ? "★" : hasSpike ? "⚡" : hasTrough ? "!" : "";
+      return `<g class="pc-dot-hit" data-curve-stage="${i}" tabindex="0" role="button" aria-label="Inspect Stage ${p.stage} Lv ${p.level}">
+        <title>${esc(tip)}</title>
+        <line x1="${cx}" y1="${pad.t}" x2="${cx}" y2="${pad.t + ph}" stroke="${isSel ? "rgba(229,185,98,0.45)" : "rgba(148,163,184,0.08)"}" stroke-width="${isSel ? "1.6" : "1"}" />
+        <circle cx="${cx}" cy="${cyDef}" r="2.8" fill="#38bdf8" />
+        ${isSel ? `<circle cx="${cx}" cy="${cyOff}" r="7.5" fill="none" stroke="#fef08a" stroke-width="1.6" />` : ""}
+        <circle class="pc-dot-main" cx="${cx}" cy="${cyOff}" r="${isSel ? "5.2" : "4.2"}" fill="${dotCol}" stroke="#090c14" stroke-width="1.6" />
+        ${markerSym ? `<text x="${cx}" y="${Math.max(11, Number(cyOff) - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="${dotCol}" font-weight="700">${markerSym}</text>` : ""}
+        <text x="${cx}" y="${h - 8}" text-anchor="middle" font-size="9.2" fill="${isSel ? "#fef08a" : "#8b9ab3"}" font-weight="${isSel ? "700" : "500"}">${esc(xLabels[i] || `S${p.stage}`)}</text>
+      </g>`;
+    })
+    .join("");
+
+  const spikes = Array.isArray(pc.spikes) ? pc.spikes.filter(Boolean).slice(0, 2) : [];
+  return `
+    <div class="pc-head">
+      <span class="pc-title">PoB2 Power Curve (Lv 14 → 95 BiS)</span>
+      <span class="pc-tag ${cm.cls}">${esc(pc.tag || cm.short)}</span>
+    </div>
+    ${pc.summary ? `<p class="pc-summary">${esc(pc.summary)}</p>` : ""}
+    <div class="pc-svg-wrap">
+      <svg class="pc-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="7-stage Headless PoB2 progression power curve">
+        <rect x="${pad.l}" y="${pad.t}" width="${pw}" height="${Math.max(0, yPar1 - pad.t).toFixed(1)}" fill="rgba(61, 220, 151, 0.05)" />
+        <line x1="${pad.l}" y1="${yAt(2.0).toFixed(1)}" x2="${pad.l + pw}" y2="${yAt(2.0).toFixed(1)}" stroke="rgba(148,163,184,0.11)" stroke-width="1" />
+        <line x1="${pad.l}" y1="${yPar1.toFixed(1)}" x2="${pad.l + pw}" y2="${yPar1.toFixed(1)}" stroke="rgba(61, 220, 151, 0.48)" stroke-width="1.2" stroke-dasharray="4 3" />
+        <line x1="${pad.l}" y1="${yAt(0.5).toFixed(1)}" x2="${pad.l + pw}" y2="${yAt(0.5).toFixed(1)}" stroke="rgba(251, 146, 60, 0.16)" stroke-width="1" />
+        <text x="${pad.l - 5}" y="${yAt(2.0).toFixed(1)}" text-anchor="end" dominant-baseline="middle" font-size="9" fill="#7c8aa3">2.0×</text>
+        <text x="${pad.l - 5}" y="${yPar1.toFixed(1)}" text-anchor="end" dominant-baseline="middle" font-size="9.5" fill="#6ee7b7" font-weight="700">Par</text>
+        <text x="${pad.l - 5}" y="${yAt(0.5).toFixed(1)}" text-anchor="end" dominant-baseline="middle" font-size="9" fill="#7c8aa3">0.5×</text>
+        <polyline points="${defPtsStr}" fill="none" stroke="#38bdf8" stroke-width="1.7" opacity="0.82" stroke-linejoin="round" />
+        ${offSegs.join("")}
+        ${dotsHtml}
+      </svg>
+    </div>
+    <div class="pc-legend">
+      <div class="pc-legend-items">
+        <span><strong style="color:#e5b962">●</strong> Offense vs Par <small>(dashed = carry skill)</small></span>
+        <span><strong style="color:#38bdf8">●</strong> EHP vs Par</span>
+      </div>
+      ${!inLevelingTab ? `<button type="button" class="btn-link" data-open-curve-tab="leveling" style="font-size:11px">Click any dot for stage gear →</button>` : `<span>Click any milestone dot to inspect stage</span>`}
+    </div>
+    ${spikes.length ? `<div class="pc-spikes">${spikes.map((sp) => `<span class="pc-spike-chip">${esc(sp)}</span>`).join("")}</div>` : ""}
+  `;
+}
+
+function renderOverviewPowerCurve(b, exp) {
+  const card = document.getElementById("inspPowerCurveCard");
+  if (!card) return;
+  const html = renderPowerCurveHtml(b, exp, state.treeStageIdx, false);
+  if (!html) {
+    card.hidden = true;
+    card.innerHTML = "";
+    return;
+  }
+  card.innerHTML = html;
+  card.hidden = false;
+}
+
+function getActiveVariantRecord(b, exp, variantKey = state.activeVariant) {
+  if (exp && exp.variants && exp.variants[variantKey]) return exp.variants[variantKey];
+  if (b && b.variantsSummary && b.variantsSummary[variantKey]) return b.variantsSummary[variantKey];
+  return null;
+}
+
+function renderInspectorVariantBar(b, exp) {
+  const bar = document.getElementById("inspVariantBar");
+  if (!bar) return;
+  const hasVariants = Boolean((exp && exp.variants) || (b && b.variantsSummary));
+  if (!hasVariants || b.isImportedPob) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  const cur = state.activeVariant || "balanced";
+  const hcOk = b.hcViable !== false;
+  const hcPill = hcOk
+    ? `<span class="variant-hc-flag ok" title="0 Pinnacle one-shots &amp; passes strict Hardcore EHP/Max-Hit floors">HC ✓</span>`
+    : `<span class="variant-hc-flag warn" title="Softcore/Balanced shell — does not meet strict zero-death Hardcore Max-Hit floors">SC Only</span>`;
+  const starterNote = b.starterViable === false
+    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Budget for early carry stages">Item-Gated Endgame</span>`
+    : `<span class="micro-tag same-skill" title="Verified viable on 0-unique Starter / SSF gear (Stage 5)">Starter / SSF Viable ✓</span>`;
+
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="insp-variant-left">
+      <span class="insp-variant-lbl">Playstyle Variant</span>
+      <div class="variant-seg" role="group" aria-label="Choose playstyle variant">
+        <button type="button" class="variant-btn ${cur === "balanced" ? "active" : ""}" data-insp-variant="balanced">Balanced</button>
+        <button type="button" class="variant-btn ${cur === "softcore" ? "active" : ""}" data-insp-variant="softcore">Softcore</button>
+        <button type="button" class="variant-btn ${cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore">Hardcore ${hcPill}</button>
+      </div>
+    </div>
+    <div class="insp-variant-meta">
+      ${starterNote}
+    </div>
+  `;
+}
+
+function renderInspectorStatsAndSkillsForVariant(b, exp) {
+  const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
+  const effB = vRec
+    ? {
+        ...b,
+        dps: vRec.dps ?? b.dps,
+        ehp: vRec.ehp ?? b.ehp,
+        physMaxHit: vRec.physMaxHit ?? b.physMaxHit,
+        eleMaxHit: vRec.eleMaxHit ?? b.eleMaxHit,
+        chaosMaxHit: vRec.chaosMaxHit ?? b.chaosMaxHit,
+        life: vRec.life ?? b.life,
+        es: vRec.es ?? b.es,
+        fireRes: vRec.fireRes ?? b.fireRes,
+        coldRes: vRec.coldRes ?? b.coldRes,
+        lightningRes: vRec.lightningRes ?? b.lightningRes,
+        chaosRes: vRec.chaosRes ?? b.chaosRes,
+        spirit: vRec.spirit ?? b.spirit,
+        spiritUnreserved: vRec.spiritUnreserved ?? b.spiritUnreserved,
+        bossKillPct: vRec.bossKillPct ?? b.bossKillPct,
+        bossTtk: vRec.bossTtk ?? b.bossTtk,
+        mapsPerHour: vRec.mapsPerHour ?? b.mapsPerHour,
+        mapSurvivalPct: vRec.mapSurvivalPct ?? b.mapSurvivalPct,
+        manaPct: vRec.manaPct ?? b.manaPct,
+        skillGroups: Array.isArray(vRec.skillGroups) && vRec.skillGroups.length ? vRec.skillGroups : b.skillGroups,
+        mainNodes: Array.isArray(vRec.mainNodes) && vRec.mainNodes.length ? vRec.mainNodes : b.mainNodes,
+        ascNodes: Array.isArray(vRec.ascNodes) && vRec.ascNodes.length ? vRec.ascNodes : b.ascNodes,
+      }
+    : b;
+
+  const maxHitStr = effB.physMaxHit !== null ? `${fmtCompact(effB.physMaxHit)} / ${fmtCompact(effB.eleMaxHit)} / ${fmtCompact(effB.chaosMaxHit)}` : "Run PoB2 export";
+  const poolStr = effB.life !== null ? `${fmtInt(effB.life)} / ${fmtInt(effB.es)}` : "—";
+  const resStr = effB.fireRes !== null ? `${effB.fireRes}/${effB.coldRes}/${effB.lightningRes}/${effB.chaosRes}%` : "—";
+  const mitStr = effB.evadePct !== null ? `${effB.evadePct}% / ${effB.deflectPct}% / ${effB.blockPct}%` : `Deflect ${effB.deflectPct}%`;
+
+  const statItems = [
+    ["Effective DPS", fmtCompact(effB.dps), "text-green"],
+    ["Total EHP", fmtCompact(effB.ehp), "text-cyan"],
+    ["Boss Kill / TTK", `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${Number(effB.bossTtk || 0).toFixed(1)}s`, "text-gold"],
+    ["T15 Maps / hr", `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(0)}% surv)`, "text-cyan"],
+    ["Max Hit (P/E/C)", maxHitStr, ""],
+    ["Life / ES", poolStr, ""],
+    ["Res (F/C/L/Ch)", resStr, ""],
+    ["Ev / Defl / Blk", mitStr, ""],
+    ["Mana Uptime", `${Number(effB.manaPct || 0).toFixed(0)}%`, "text-green"],
+    ["Crit / Speed", effB.critChance !== null ? `${effB.critChance}% (x${effB.critMult}) · ${effB.speed}/s` : "—", ""],
+    ["Regen (Life/Mana)", effB.lifeRegen !== null ? `${effB.lifeRegen}/s · ${effB.manaRegen}/s` : "—", ""],
+    ["Move Spd / Spirit", effB.moveSpeedPct !== null ? `+${effB.moveSpeedPct}% · ${effB.spiritUnreserved}/${effB.spirit}` : "—", ""],
+  ];
+  document.getElementById("inspStatGrid").innerHTML = statItems
+    .map(([lbl, val, cls]) => `<div class="stat-cell"><div class="stat-lbl">${esc(lbl)}</div><div class="stat-val ${cls}">${esc(val)}</div></div>`)
+    .join("");
+
+  const pgEl = document.getElementById("inspPlayguide");
+  if (pgEl) {
+    const pg = describeBuildPlaystyle(effB);
+    pgEl.innerHTML = `
+      <div class="insp-pg-head">
+        <span class="insp-pg-title">Rotation &amp; Button Feel</span>
+        <span class="micro-tag ${pg.feelClass}" title="${esc(pg.feelTip)}">${esc(pg.feelLabel)}</span>
+      </div>
+      <div class="insp-pg-rows">
+        <div class="insp-pg-row"><strong class="pg-k">Map Clear:</strong> ${pg.clearLine}</div>
+        <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
+        ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
+      </div>
+    `;
+    pgEl.hidden = false;
+  }
+
+  document.getElementById("inspGemGroups").innerHTML = (effB.skillGroups || [])
+    .map((grp) => {
+      const roleBadges = {
+        main: "Main DPS",
+        combo: "Combo Partner",
+        co_dps: "Co-DPS",
+        spirit: "Spirit Buff",
+        curse: "Curse",
+        mark: "Mark",
+        empower: "Empower / Buff",
+        trigger: "Trigger",
+        clear: "Set-2 Clear",
+      };
+      const chips = grp.gems
+        .map((g, gi) => {
+          const isAct = gi === 0 || Boolean(state.catalog.gems[g.n] && !state.catalog.gems[g.n].isSup);
+          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? effB : null, gi === 0);
+        })
+        .join("");
+      return `<div class="gem-group-row">
+        <div class="gem-group-hdr">
+          <span>${esc(grp.label)}</span>
+          <span>${esc(roleBadges[grp.role] || grp.role)}</span>
+        </div>
+        <div class="gem-chain">${chips}</div>
+      </div>`;
+    })
+    .join("");
+
+  return effB;
+}
+
+async function openInspector(rawBuildId, opts = {}) {
+  const resolvedRef = resolveLegacyBuildRef(rawBuildId);
+  const buildId = resolvedRef.id;
   const preferSaved = Boolean(opts.preferSaved) || !Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   const b = resolveBuild(buildId, preferSaved);
   if (!b) {
     showToast("Build not found in current archive or Saved Builds.");
     return;
   }
-  state.activeBuildId = buildId;
+  state.activeBuildId = b.id || buildId;
   state.activePreferSaved = preferSaved;
+  state.activeVariant = opts.variant || resolvedRef.variant || state.playstyle || "balanced";
 
-  const savedRec = state.savedMap.get(buildId);
+  const savedRec = state.savedMap.get(state.activeBuildId);
   state.activeExport = (preferSaved && savedRec?.exportData)
     ? savedRec.exportData
-    : (state.exportsCache.get(buildId) || null);
-  const sharedStage = Number.isFinite(opts.stageIdx);
-  state.activeLevelingStageIdx = sharedStage ? Math.max(0, opts.stageIdx) : savedRec?.activeStageIdx || 0;
+    : (state.exportsCache.get(state.activeBuildId) || null);
+  const explicitStage = Number.isFinite(opts.stageIdx) ? opts.stageIdx : resolvedRef.stageIdx;
+  const sharedStage = Number.isFinite(explicitStage);
+  const lensDefaultStage = (state.tier === "league_start" || state.tier === "ssf") ? 4 : (state.tier === "mid_game" ? 5 : 0);
+  state.activeLevelingStageIdx = sharedStage
+    ? Math.max(0, explicitStage)
+    : (savedRec?.activeStageIdx ?? lensDefaultStage);
   showInspectorTab(opts.tab || (sharedStage ? "leveling" : "overview"));
   refreshUpdateBanner();
   if (preferSaved && needsExportCheck(savedRec)) {
-    loadLiveExport(buildId).then(refreshUpdateBanner).catch(() => {
+    loadLiveExport(state.activeBuildId).then(refreshUpdateBanner).catch(() => {
       // The offline snapshot remains usable even if the update check fails.
     });
   }
 
-  const isLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
-  const tMeta = state.manifest.tiers.find((t) => t.key === b.budgetTier);
+  const isLive = Boolean(state.index && state.index.builds && state.index.builds[state.activeBuildId]);
   const col = classColor(b.className);
   const titleSkill = b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill;
   document.getElementById("inspTitle").innerHTML =
     `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
-  const tier = b.isImportedPob ? "Imported from PoB2" : tMeta?.label || b.budgetTier;
+  const tier = b.isImportedPob ? "Imported from PoB2" : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
   document.getElementById("inspSubtitle").textContent =
     `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
 
@@ -2068,81 +2406,12 @@ async function openInspector(buildId, opts = {}) {
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Compare";
   updateSavedCountUi();
 
-  // Radar
+  // Radar, Variant Switcher, Power Curve & Variant Combat Metrics / Skills
   document.getElementById("inspRadarWrap").innerHTML = buildRadarSvg(b.radar);
-
-  // PoB Flag & Combat Metrics
   document.getElementById("inspPobFlag").textContent = b.pobVerified ? "PoB2 Verified ✓" : b.isImportedPob ? "Imported" : "Simulated";
-  const maxHitStr = b.physMaxHit !== null ? `${fmtCompact(b.physMaxHit)} / ${fmtCompact(b.eleMaxHit)} / ${fmtCompact(b.chaosMaxHit)}` : "Run PoB2 export";
-  const poolStr = b.life !== null ? `${fmtInt(b.life)} / ${fmtInt(b.es)}` : "—";
-  const resStr = b.fireRes !== null ? `${b.fireRes}/${b.coldRes}/${b.lightningRes}/${b.chaosRes}%` : "—";
-  const mitStr = b.evadePct !== null ? `${b.evadePct}% / ${b.deflectPct}% / ${b.blockPct}%` : `Deflect ${b.deflectPct}%`;
-
-  const statItems = [
-    ["Effective DPS", fmtCompact(b.dps), "text-green"],
-    ["Total EHP", fmtCompact(b.ehp), "text-cyan"],
-    ["Boss Kill / TTK", `${b.bossKillPct.toFixed(0)}% · ${b.bossTtk.toFixed(1)}s`, "text-gold"],
-    ["T15 Maps / hr", `${b.mapsPerHour.toFixed(1)} (${b.mapSurvivalPct.toFixed(0)}% surv)`, "text-cyan"],
-    ["Max Hit (P/E/C)", maxHitStr, ""],
-    ["Life / ES", poolStr, ""],
-    ["Res (F/C/L/Ch)", resStr, ""],
-    ["Ev / Defl / Blk", mitStr, ""],
-    ["Mana Uptime", `${b.manaPct.toFixed(0)}%`, "text-green"],
-    ["Crit / Speed", b.critChance !== null ? `${b.critChance}% (x${b.critMult}) · ${b.speed}/s` : "—", ""],
-    ["Regen (Life/Mana)", b.lifeRegen !== null ? `${b.lifeRegen}/s · ${b.manaRegen}/s` : "—", ""],
-    ["Move Spd / Spirit", b.moveSpeedPct !== null ? `+${b.moveSpeedPct}% · ${b.spiritUnreserved}/${b.spirit}` : "—", ""],
-  ];
-  document.getElementById("inspStatGrid").innerHTML = statItems
-    .map(([lbl, val, cls]) => `<div class="stat-cell"><div class="stat-lbl">${esc(lbl)}</div><div class="stat-val ${cls}">${esc(val)}</div></div>`)
-    .join("");
-
-  // Playstyle Feel & Clear vs Boss Rotation Summary
-  const pgEl = document.getElementById("inspPlayguide");
-  if (pgEl) {
-    const pg = describeBuildPlaystyle(b);
-    pgEl.innerHTML = `
-      <div class="insp-pg-head">
-        <span class="insp-pg-title">Rotation &amp; Button Feel</span>
-        <span class="micro-tag ${pg.feelClass}" title="${esc(pg.feelTip)}">${esc(pg.feelLabel)}</span>
-      </div>
-      <div class="insp-pg-rows">
-        <div class="insp-pg-row"><strong class="pg-k">Map Clear:</strong> ${pg.clearLine}</div>
-        <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
-        ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
-      </div>
-    `;
-    pgEl.hidden = false;
-  }
-
-  // Skill Gem Groups
-  document.getElementById("inspGemGroups").innerHTML = (b.skillGroups || [])
-    .map((grp) => {
-      const roleBadges = {
-        main: "Main DPS",
-        combo: "Combo Partner",
-        co_dps: "Co-DPS",
-        spirit: "Spirit Buff",
-        curse: "Curse",
-        mark: "Mark",
-        empower: "Empower / Buff",
-        trigger: "Trigger",
-        clear: "Set-2 Clear",
-      };
-      const chips = grp.gems
-        .map((g, gi) => {
-          const isAct = gi === 0 || Boolean(state.catalog.gems[g.n] && !state.catalog.gems[g.n].isSup);
-          return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? b : null, gi === 0);
-        })
-        .join("");
-      return `<div class="gem-group-row">
-        <div class="gem-group-hdr">
-          <span>${esc(grp.label)}</span>
-          <span>${esc(roleBadges[grp.role] || grp.role)}</span>
-        </div>
-        <div class="gem-chain">${chips}</div>
-      </div>`;
-    })
-    .join("");
+  renderInspectorVariantBar(b, state.activeExport);
+  renderOverviewPowerCurve(b, state.activeExport);
+  const effB = renderInspectorStatsAndSkillsForVariant(b, state.activeExport);
 
   // Keystones, Ascendancy Notables, Anoint, Uniques
   renderInspectorHighlights(b, state.activeExport);
@@ -2156,8 +2425,8 @@ async function openInspector(buildId, opts = {}) {
 
   // Passive Tree HUD & Canvas
   document.getElementById("treeStatsHud").textContent =
-    `${(b.mainNodes || []).length} Main · ${ascPointCount(b)} Asc` +
-    (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
+    `${(effB.mainNodes || []).length} Main · ${ascPointCount(effB)} Asc` +
+    (effB.ws2Nodes && effB.ws2Nodes.length ? ` · WS1 ${effB.ws1Nodes.length} / WS2 ${effB.ws2Nodes.length}` : "");
 
   openModal("inspectorModal");
 
@@ -2171,7 +2440,7 @@ async function openInspector(buildId, opts = {}) {
   inspectorTree.showLabels = document.getElementById("chkShowLabels").checked;
   inspectorTree.searchQuery = document.getElementById("treeNodeSearch").value;
   document.querySelectorAll("#treeCamMode .seg-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.cam === "fit"));
-  inspectorTree.setBuild(b, "fit");
+  inspectorTree.setBuild(effB, "fit");
 
   // Load heavy export payload lazily (or directly from saved IndexedDB snapshot if archived/preferred)
   document.getElementById("inspBottomContent").innerHTML = `<div style="padding:14px;color:var(--muted)">Loading leveling roadmap, gear blueprint &amp; PoB2 code...</div>`;
@@ -2179,12 +2448,18 @@ async function openInspector(buildId, opts = {}) {
     const exp = await loadBuildExport(b.id, preferSaved);
     if (state.activeBuildId === b.id && state.activePreferSaved === preferSaved) {
       state.activeExport = exp;
+      renderInspectorVariantBar(b, exp);
+      renderOverviewPowerCurve(b, exp);
+      const effLoaded = renderInspectorStatsAndSkillsForVariant(b, exp);
       renderInspectorHighlights(b, exp);
       refreshUpdateBanner();
       if (sharedStage && exp.levelingStages?.length) {
         applyInspectorTreeStage(b, exp, Math.min(state.activeLevelingStageIdx, exp.levelingStages.length - 1));
       } else {
         renderTreeStageBar(b, exp);
+        if (state.treeStageIdx === -1 && inspectorTree) {
+          inspectorTree.setBuild(effLoaded, "fit");
+        }
       }
       renderInspectorBottom(b, exp);
     }
@@ -2237,10 +2512,15 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
   const camMode = (camBtn && camBtn.dataset.cam) || "fit";
 
   if (stageIdx < 0 || stageIdx >= stages.length) {
+    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
+    const fullB = vRec && Array.isArray(vRec.mainNodes) && vRec.mainNodes.length
+      ? { ...b, mainNodes: vRec.mainNodes, ascNodes: vRec.ascNodes || b.ascNodes }
+      : b;
     document.getElementById("treeStatsHud").textContent =
-      `${(b.mainNodes || []).length} Main · ${ascPointCount(b)} Asc` +
-      (b.ws2Nodes && b.ws2Nodes.length ? ` · WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}` : "");
-    if (inspectorTree) inspectorTree.setBuild(b, camMode);
+      `${(fullB.mainNodes || []).length} Main · ${ascPointCount(fullB)} Asc` +
+      (fullB.ws2Nodes && fullB.ws2Nodes.length ? ` · WS1 ${fullB.ws1Nodes.length} / WS2 ${fullB.ws2Nodes.length}` : "");
+    if (inspectorTree) inspectorTree.setBuild(fullB, camMode);
+    renderOverviewPowerCurve(b, exp);
     return;
   }
 
@@ -2277,6 +2557,7 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
     `Stage ${stg.stage} (Lv ${stg.level}) · ${finalMain.length} Main${prev ? ` (+${stg.newNodesCount})` : ""} · ${stg.ascPoints} Asc` +
     (ws2Nodes.length ? ` · WS1 ${ws1Nodes.length} / WS2 ${ws2Nodes.length}` : "");
   if (inspectorTree) inspectorTree.setBuild(stageBuild, camMode);
+  renderOverviewPowerCurve(b, exp);
 }
 
 function renderStageSkillsHtml(b, stages, activeIdx) {
@@ -2518,9 +2799,25 @@ function renderInspectorBottom(b, exp) {
       ? stageGear.filter((it) => Boolean(checkedGear[`s${activeStage.stage}:${it.slot}`])).length
       : 0;
 
+    const curveCardInLvl = renderPowerCurveHtml(b, exp, activeIdx, true);
+    const stageMetricsHtml = activeStage && activeStage.pobDps != null
+      ? `<div class="stage-pob-metrics">
+          <span>PoB2 DPS: <strong class="text-green">${fmtCompact(activeStage.pobDps)}</strong></span>
+          <span>·</span>
+          <span>PoB2 EHP: <strong class="text-cyan">${fmtCompact(activeStage.pobEhp)}</strong></span>
+          ${activeStage.overallPar != null ? `<span>·</span><span>Curve: <strong class="text-gold">${Number(activeStage.overallPar).toFixed(2)}× Par</strong></span>` : ""}
+          ${activeStage.benchmarkLabel ? `<span>·</span><span style="color:var(--muted)">Benchmark: ${esc(activeStage.benchmarkLabel)}</span>` : ""}
+          ${activeStage.bossKillPct != null ? `<span>·</span><span>Boss Kill: <strong>${Number(activeStage.bossKillPct).toFixed(0)}%</strong> · Map Surv: <strong>${Number(activeStage.mapSurvivalPct || 0).toFixed(0)}%</strong></span>` : ""}
+          ${activeStage.curveNote ? `<span class="pc-spike-chip">${esc(activeStage.curveNote)}</span>` : ""}
+        </div>
+        ${activeStage.ciDeferredNote ? `<div class="stage-play-tip" style="margin-bottom:8px;border-color:rgba(56,189,248,0.4)"><strong style="color:#38bdf8">CI Transition Note:</strong> ${esc(activeStage.ciDeferredNote)}</div>` : ""}
+        ${activeStage.gateNote ? `<div class="stage-play-tip" style="margin-bottom:8px;border-color:rgba(245,158,11,0.45)"><strong style="color:#fbbf24">Budget Scaling Note:</strong> ${esc(activeStage.gateNote)}</div>` : ""}`
+      : "";
+
     wrap.innerHTML = `
+      ${curveCardInLvl ? `<div class="power-curve-card in-leveling">${curveCardInLvl}</div>` : ""}
       <details class="stage-comparison">
-        <summary>Compare all leveling stages</summary>
+        <summary>Compare all 7 progression &amp; budget stages</summary>
         <div style="overflow-x:auto">
         <table class="leveling-table">
           <thead>
@@ -2528,11 +2825,11 @@ function renderInspectorBottom(b, exp) {
               <th>Stage</th>
               <th>Lv</th>
               <th>Milestone</th>
+              <th class="num">PoB2 DPS / EHP</th>
               <th>Active Skill &amp; Supports</th>
               <th>Spirit</th>
               <th>Passives (0 Respecs)</th>
-              <th>Keystones</th>
-              <th>Stage Gear &amp; .build</th>
+              <th>Stage Gear &amp; Export</th>
             </tr>
           </thead>
           <tbody>
@@ -2542,7 +2839,13 @@ function renderInspectorBottom(b, exp) {
                 return `<tr class="${idx === activeIdx ? "stage-row-active" : ""}">
                   <td class="mono"><strong>${s.stage}</strong></td>
                   <td class="mono">Lv ${s.level}</td>
-                  <td><strong>${esc(s.label)}</strong></td>
+                  <td>
+                    <strong>${esc(s.label)}</strong>
+                    ${s.overallPar != null ? `<div class="mono" style="font-size:11px;color:var(--gold-bright)">${Number(s.overallPar).toFixed(2)}× Par${s.curveNote ? ` · ${esc(s.curveNote)}` : ""}</div>` : ""}
+                  </td>
+                  <td class="num mono">
+                    ${s.pobDps != null ? `<span class="text-green">${fmtCompact(s.pobDps)}</span> / <span class="text-cyan">${fmtCompact(s.pobEhp)}</span>` : "—"}
+                  </td>
                   <td>
                     <strong>${esc(s.skill)}</strong> <small class="mono text-gold" title="${s.uncutTier > 0 ? `Unlocked with a Level ${s.uncutTier} Uncut Skill Gem in PoE2` : esc(s.unlockLabel && s.unlockLabel !== "Innate" ? `Unlocked via ${s.unlockLabel}` : "Innate / weapon-granted skill (no Uncut Gem required)")}">(${esc(s.unlockLabel || (s.uncutTier > 0 ? `Uncut Lv ${s.uncutTier}` : "Innate"))})</small>
                     ${s.skillGroups && s.skillGroups[0] && s.skillGroups[0].level ? `<small class="mono" style="color:var(--muted);margin-left:4px">Gem Lv ${s.skillGroups[0].level} · ${(s.supports || []).length + 1}L</small>` : ""}
@@ -2551,10 +2854,10 @@ function renderInspectorBottom(b, exp) {
                   </td>
                   <td style="font-size:11.5px;color:var(--cyan)">${(s.spiritGems || []).map(esc).join(", ") || "—"}</td>
                   <td class="mono">${s.passiveCount} pts <small style="color:var(--green)">(+${s.newNodesCount})</small> · ${s.ascPoints} asc</td>
-                  <td style="font-size:11.5px;color:var(--gold-bright)">${(s.keystones || []).map(esc).join(", ") || "—"}</td>
                   <td>
                     <div style="display:flex;gap:5px;flex-wrap:wrap">
                       <button type="button" class="btn btn-sm ${idx === activeIdx ? "btn-gold" : ""}" data-select-stage="${idx}">Gear (${gCnt})</button>
+                      ${s.pobCode ? `<button type="button" class="btn btn-sm" data-copy-stage-pob="${idx}" title="Copy Stage ${s.stage} PoB2 share code">PoB2</button>` : ""}
                       <button type="button" class="btn btn-sm" data-dl-stage="${idx}">.build</button>
                     </div>
                   </td>
@@ -2574,17 +2877,21 @@ function renderInspectorBottom(b, exp) {
                   <span class="stage-lvl-badge">${esc(stageCapNote)}</span>
                   ${stageGear.length ? `<span class="stage-lvl-badge" style="color:var(--green);border-color:rgba(61,220,151,0.4);background:rgba(61,220,151,0.12)">${stageCheckedCnt}/${stageGear.length} Equipped</span>` : ""}
                 </div>
-                <button type="button" class="btn btn-sm" data-dl-stage="${activeIdx}">Download stage ${activeStage.stage} (.build)</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  ${activeStage.pobCode ? `<button type="button" class="btn btn-sm btn-gold" data-copy-stage-pob="${activeIdx}">Copy Stage PoB</button>` : ""}
+                  <button type="button" class="btn btn-sm" data-dl-stage="${activeIdx}">Download stage ${activeStage.stage} (.build)</button>
+                </div>
               </div>
-              <div class="stage-pills" role="group" aria-label="Choose a leveling stage">
+              <div class="stage-pills" role="group" aria-label="Choose a progression or budget stage">
                 ${stages
                   .map(
                     (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" aria-pressed="${idx === activeIdx}" data-select-stage="${idx}">
-                      Stage ${s.stage} <small>Lv ${s.level}</small>
+                      Stage ${s.stage} <small>Lv ${s.level}${idx === 4 ? " · 0-Uniq" : idx === 5 ? " · ≤25D" : idx === 6 ? " · BiS" : ""}</small>
                     </button>`
                   )
                   .join("")}
               </div>
+              ${stageMetricsHtml}
               ${renderStageSkillsHtml(b, stages, activeIdx)}
               ${
                 stageGear.length
@@ -2628,10 +2935,12 @@ function renderInspectorBottom(b, exp) {
           .join("")}
       </div>`;
   } else {
-    const code = exp.pobCode || "";
+    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
+    const code = (vRec && vRec.pobCode) || exp.pobCode || "";
+    const varLbl = (state.activeVariant || "balanced").charAt(0).toUpperCase() + (state.activeVariant || "balanced").slice(1);
     wrap.innerHTML = code
       ? `<textarea class="pob-code-area" readonly onclick="this.select()">${esc(code)}</textarea>
-         <div class="insp-subtitle">Use Copy PoB to paste this code into Path of Building 2, or download a .build file for the in-game planner.</div>`
+         <div class="insp-subtitle">Showing <strong>${esc(varLbl)}</strong> Endgame PoB2 code. Use Copy PoB to paste into Path of Building 2, switch variants above, or copy Stage 5 (0-Unique Starter) / Stage 6 (Mid-Game) codes in Progression &amp; Budget.</div>`
       : `<div style="padding:12px;color:var(--muted)">PoB2 share code not yet enriched for this build. Run <code>poe2-engine export-site</code> (without <code>--no-pob</code>) to populate full PoB2 share codes.</div>`;
   }
 }
@@ -2814,8 +3123,10 @@ function scoreMatcherCandidates() {
 
   let pool = view.entries
     .map((e) => {
-      const b = state.index.builds[e.id];
-      return b ? { ...b, viewScore: e.viewScore } : null;
+      const bRaw = state.index.builds[e.id];
+      if (!bRaw) return null;
+      const b = applyActiveLensToBuild(bRaw, tier, ps);
+      return { ...b, viewScore: e.viewScore };
     })
     .filter(Boolean);
 
@@ -3197,14 +3508,29 @@ function renderSavedModal() {
 // Event Wiring & Actions
 // ---------------------------------------------------------------------------
 
+function resolveExportPobCode(buildId, exp) {
+  if (!exp) return "";
+  const isCurrentInsp = state.activeBuildId === buildId && document.getElementById("inspectorModal")?.classList.contains("open");
+  if (!isCurrentInsp && (state.tier === "league_start" || state.tier === "ssf") && exp.levelingStages?.[4]?.pobCode) {
+    return exp.levelingStages[4].pobCode;
+  }
+  if (!isCurrentInsp && state.tier === "mid_game" && exp.levelingStages?.[5]?.pobCode) {
+    return exp.levelingStages[5].pobCode;
+  }
+  const vKey = isCurrentInsp ? (state.activeVariant || "balanced") : (state.playstyle || "balanced");
+  return exp.variants?.[vKey]?.pobCode || exp.pobCode || "";
+}
+
 async function handleCopyPob(buildId) {
   try {
-    const exp = await loadBuildExport(buildId, state.activeBuildId === buildId && state.activePreferSaved);
-    if (!exp.pobCode) {
+    const canonicalId = resolveLegacyBuildRef(buildId).id;
+    const exp = await loadBuildExport(canonicalId, state.activeBuildId === canonicalId && state.activePreferSaved);
+    const code = resolveExportPobCode(canonicalId, exp);
+    if (!code) {
       showToast("PoB2 code unavailable for this snapshot.");
       return;
     }
-    await copyText(exp.pobCode);
+    await copyText(code);
     showToast("Copied PoB2 share code to clipboard!");
   } catch (err) {
     showToast(`Failed to copy PoB2 code: ${err.message}`);
@@ -3213,9 +3539,11 @@ async function handleCopyPob(buildId) {
 
 async function handleOpenNinja(buildId) {
   try {
-    const exp = await loadBuildExport(buildId, state.activeBuildId === buildId && state.activePreferSaved);
-    if (exp.pobCode) {
-      await copyText(exp.pobCode);
+    const canonicalId = resolveLegacyBuildRef(buildId).id;
+    const exp = await loadBuildExport(canonicalId, state.activeBuildId === canonicalId && state.activePreferSaved);
+    const code = resolveExportPobCode(canonicalId, exp);
+    if (code) {
+      await copyText(code);
       showToast("PoB2 code copied! Paste into poe.ninja/poe2/pob.");
     }
     window.open("https://poe.ninja/poe2/pob", "_blank", "noopener,noreferrer");
@@ -3290,6 +3618,11 @@ function bindEvents() {
     renderAll();
   });
 
+  document.getElementById("btnStarterViableToggle")?.addEventListener("click", () => {
+    state.onlyStarterViable = !state.onlyStarterViable;
+    renderAll();
+  });
+
   document.getElementById("btnNew10Toggle")?.addEventListener("click", () => {
     state.onlyNew10 = !state.onlyNew10;
     renderAll();
@@ -3349,6 +3682,7 @@ function bindEvents() {
     state.oneButton = false;
     state.onlyEngineCombos = false;
     state.onlySameSkill = false;
+    state.onlyStarterViable = false;
     state.onlyNew10 = false;
     state.dedupe = "unique";
     const sInp = document.getElementById("searchInput");
@@ -3498,6 +3832,8 @@ function bindEvents() {
         state.onlyEngineCombos = false;
       } else if (k === "sameskill") {
         state.onlySameSkill = false;
+      } else if (k === "starter") {
+        state.onlyStarterViable = false;
       } else if (k === "dedupe") {
         state.dedupe = "unique";
       }
@@ -3637,6 +3973,56 @@ function bindEvents() {
       if (state.activeBuildId === b.id) renderInspectorBottom(b, exp);
     } catch (err) {
       wrap.textContent = `Could not load build details. ${err.message}`;
+    }
+  });
+
+  document.getElementById("inspVariantBar")?.addEventListener("click", async (e) => {
+    const vBtn = e.target.closest("[data-insp-variant]");
+    if (!vBtn || !state.activeBuildId) return;
+    state.activeVariant = vBtn.dataset.inspVariant;
+    const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+    const exp = state.activeExport || (await loadBuildExport(state.activeBuildId, state.activePreferSaved).catch(() => null));
+    if (!b) return;
+    renderInspectorVariantBar(b, exp);
+    const effB = renderInspectorStatsAndSkillsForVariant(b, exp);
+    if (state.treeStageIdx === -1 && inspectorTree) {
+      const camBtn = document.querySelector("#treeCamMode .seg-btn.active");
+      inspectorTree.setBuild(effB, (camBtn && camBtn.dataset.cam) || "fit");
+    }
+    if (exp && state.inspectorTab === "pobcode") renderInspectorBottom(b, exp);
+  });
+
+  document.getElementById("inspectorModal")?.addEventListener("click", async (e) => {
+    const openTabBtn = e.target.closest("[data-open-curve-tab]");
+    if (openTabBtn && state.activeBuildId) {
+      showInspectorTab("leveling");
+      const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+      const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+      if (b && exp) renderInspectorBottom(b, exp);
+      return;
+    }
+    const curveDot = e.target.closest("[data-curve-stage]");
+    if (curveDot && state.activeBuildId) {
+      const idx = Number(curveDot.dataset.curveStage);
+      state.activeLevelingStageIdx = idx;
+      const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
+      const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+      if (b && exp) {
+        applyInspectorTreeStage(b, exp, idx);
+        if (state.inspectorTab === "leveling") renderInspectorBottom(b, exp);
+        else showToast(`Previewing Stage ${idx + 1} (Lv ${exp.levelingStages?.[idx]?.level || ""}) on tree — open Progression & Budget for stage gear`);
+      }
+      return;
+    }
+    const copyStgBtn = e.target.closest("[data-copy-stage-pob]");
+    if (copyStgBtn && state.activeBuildId) {
+      const idx = Number(copyStgBtn.dataset.copyStagePob);
+      const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
+      const stg = exp?.levelingStages?.[idx];
+      if (stg?.pobCode) {
+        await copyText(stg.pobCode);
+        showToast(`Copied Stage ${stg.stage} (${stg.label}) PoB2 share code!`);
+      }
     }
   });
 

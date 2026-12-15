@@ -77,6 +77,22 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         enemy_accuracy=800.0,
         enemy_level=45,
     ),
+    "map_boss_t10": BossProfile(
+        name="T10 Waystone Boss",
+        hp=950_000.0,
+        hit_interval=1.35,
+        base_phys_hit=1_150.0,
+        base_ele_hit=1_850.0,
+        base_chaos_hit=500.0,
+        slam_interval=6.2,
+        slam_phys=3_100.0,
+        slam_ele=6_200.0,
+        slam_chaos=1_250.0,
+        timeout_seconds=90.0,
+        phases=1,
+        enemy_accuracy=_monster_accuracy(74, 1580.0),
+        enemy_level=74,
+    ),
     "map_boss_t15": BossProfile(
         name="T15 Waystone Boss",
         hp=1_800_000.0,
@@ -139,6 +155,30 @@ MAP_PROFILES: dict[str, MapProfile] = {
             enemy_accuracy=_monster_accuracy(65, 1114.0),
             enemy_level=65,
         ),
+    ),
+    "waystone_t10": MapProfile(
+        name="T10 Mid Waystone",
+        num_packs=45,
+        mobs_per_pack=8,
+        mob_hp=19_500.0,
+        num_rares=4,
+        rare_hp=175_000.0,
+        distance_between_packs=13.0,
+        pack_dps_incoming=880.0,
+        rare_burst_hit=3_400.0,
+        boss_profile=BOSS_PROFILES["map_boss_t10"],
+    ),
+    "waystone_t15": MapProfile(
+        name="T15 Waystone",
+        num_packs=50,
+        mobs_per_pack=8,
+        mob_hp=29_000.0,
+        num_rares=5,
+        rare_hp=260_000.0,
+        distance_between_packs=13.0,
+        pack_dps_incoming=1_180.0,
+        rare_burst_hit=4_300.0,
+        boss_profile=BOSS_PROFILES["map_boss_t15"],
     ),
     "waystone_t15_juiced": MapProfile(
         name="Juiced T15 Waystone",
@@ -1463,6 +1503,17 @@ def simulate_map_run(
     )
 
 
+TIER_SIM_BENCHMARKS: dict[str, tuple[str, str]] = {
+    "ssf": ("map_boss_t10", "waystone_t10"),
+    "super_budget": ("map_boss_t10", "waystone_t10"),
+    "starter": ("map_boss_t10", "waystone_t10"),
+    "league_start": ("map_boss_t10", "waystone_t10"),
+    "mid": ("map_boss_t15", "waystone_t15"),
+    "mid_game": ("map_boss_t15", "waystone_t15"),
+    "endgame": ("pinnacle_boss", "waystone_t15_juiced"),
+}
+
+
 def simulate_build_suite(
     evaluation: EvaluationResult,
     main_gem: GemInfo | None = None,
@@ -1473,17 +1524,19 @@ def simulate_build_suite(
     combo_rotation_mult: float = 1.0,
     clear_gem: GemInfo | None = None,
     playstyle: str = "balanced",
+    tier_name: str = "endgame",
 ) -> SimSuiteReport:
-    """Run Pinnacle Boss (Weapon Set 1) & Juiced T15 Map (Weapon Set 2 / Clear Skill if present) simulations."""
+    """Run tier-matched Boss (Weapon Set 1) & Waystone Map (Weapon Set 2 / Clear Skill if present) simulations."""
     ps = normalize_playstyle(playstyle)
+    boss_prof_key, map_prof_key = TIER_SIM_BENCHMARKS.get(str(tier_name or "endgame").lower(), ("pinnacle_boss", "waystone_t15_juiced"))
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
     pinnacle = simulate_boss_encounter(
-        boss_s, "pinnacle_boss", runs=boss_runs, seed=seed, main_gem=main_gem,
+        boss_s, boss_prof_key, runs=boss_runs, seed=seed, main_gem=main_gem,
         combo_rotation_mult=combo_rotation_mult, playstyle=ps,
     )
     t15_map = simulate_map_run(
-        map_s, main_gem=main_gem, profile="waystone_t15_juiced", runs=map_runs,
+        map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
         seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
         clear_gem=clear_gem, playstyle=ps,
     )

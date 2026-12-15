@@ -798,6 +798,7 @@ def _pick_utility_skill_groups(
     exact_unreserved_spirit: int = 0,
     allocated_keystones: set[str] | None = None,
     allow_lineage: bool = False,
+    gear: GearPlan | None = None,
 ) -> list[dict[str, Any]]:
     """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
 
@@ -1219,7 +1220,19 @@ def _pick_utility_skill_groups(
             if mt_gems:
                 groups.append({"label": "Empower (Mana Tempest)", "enabled": True, "includeInFullDPS": False, "gems": mt_gems})
                 added_gem_names.add("mana tempest")
-        if (mlow == "flameblast" or ("channelling" in eff_tags and "fire" in eff_tags)) and "sigil of power" not in added_gem_names:
+        has_chiming_staff = bool(
+            gear is not None
+            and any(
+                "chiming staff" in str(it.get("raw", "")).lower()
+                for it in (gear.items or ())
+                if str(it.get("slot", "")) in ("Weapon 1", "Weapon 1 Swap")
+            )
+        )
+        if (
+            has_chiming_staff
+            and (mlow == "flameblast" or ("channelling" in eff_tags and "fire" in eff_tags))
+            and "sigil of power" not in added_gem_names
+        ):
             sp_gems = _attach_supports("Sigil of Power", ("Magnified Area II", "Prolonged Duration II", "Rapid Casting II"), max_sups=3)
             if sp_gems:
                 groups.append({"label": "Sigil (Sigil of Power)", "enabled": True, "includeInFullDPS": False, "gems": sp_gems})
@@ -2300,21 +2313,35 @@ def infer_earned_config(
         cfg["multiplierWitheredStackCount"] = 8
     if eval_stats and getattr(eval_stats, "can_armour_break", False):
         cfg["conditionEnemyArmourBroken"] = True
-    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked AND continuous mana recovery >= drain!
+    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked, MoM is off, AND continuous mana recovery >= drain!
     if eval_stats and any(sn in ("zenith ii", "zenith i") for sn in support_names):
-        m_cost_z = max(0.0, float(getattr(eval_stats, "mana_cost", 0.0) or 0.0))
-        m_rec_z = (
-            max(0.0, float(getattr(eval_stats, "mana_regen", 0.0) or 0.0))
-            + max(0.0, float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0))
-            + max(0.0, float(getattr(eval_stats, "mana_on_hit_rate", 0.0) or 0.0))
-        )
-        is_ref_z = ("totem" in tags) or (
-            float(getattr(eval_stats, "total_dot_dps", 0.0) or 0.0) > float(getattr(eval_stats, "effective_dps", 0.0) or 0.0) * 0.55
-            and "duration" in tags
-        )
-        eff_z_spd = min(0.45, hit_speed) if is_ref_z else hit_speed
-        if m_cost_z <= 0.0 or m_rec_z >= (m_cost_z * eff_z_spd * 1.05):
-            cfg["conditionFullMana"] = True
+        mom_z = float(getattr(eval_stats, "mind_over_matter_pct", 0.0) or 0.0)
+        m_max_z = float(getattr(eval_stats, "mana", 0.0) or 0.0)
+        m_unres_z = float(getattr(eval_stats, "mana_unreserved", m_max_z) or 0.0)
+        if mom_z <= 0.0 and not getattr(eval_stats, "blood_magic", False) and (m_max_z <= 0.0 or m_unres_z >= m_max_z * 0.90):
+            m_cost_z = max(0.0, float(getattr(eval_stats, "mana_cost", 0.0) or 0.0))
+            m_rec_z = (
+                max(0.0, float(getattr(eval_stats, "mana_regen", 0.0) or 0.0))
+                + max(0.0, float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0))
+                + max(0.0, float(getattr(eval_stats, "mana_on_hit_rate", 0.0) or 0.0))
+            )
+            is_chan_z = (
+                "channelling" in tags
+                or "sustained" in tags
+                or mname in ("soul extraction", "incinerate", "bonestorm")
+            )
+            is_ref_z = (not is_chan_z) and (
+                ("totem" in tags)
+                or (
+                    float(getattr(eval_stats, "total_dot_dps", 0.0) or 0.0)
+                    > float(getattr(eval_stats, "effective_dps", 0.0) or 0.0) * 0.55
+                    and "duration" in tags
+                    and "repeatable" not in tags
+                )
+            )
+            eff_z_spd = min(0.45, hit_speed) if is_ref_z else hit_speed
+            if m_cost_z <= 0.0 or m_rec_z >= (m_cost_z * eff_z_spd * 1.05):
+                cfg["conditionFullMana"] = True
 
     # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set; respects Resonance keystone!)
     has_resonance = bool(eval_stats and getattr(eval_stats, "resonance_keystone", False))
@@ -2522,6 +2549,7 @@ def _build_spec_dict(
     main_count: int = 1,
     one_button: bool = False,
     skill_minion_id: str = "",
+    clear_skill: str = "",
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
     spec_cfg.setdefault("purpleFlameStacks", 0)
@@ -2838,7 +2866,39 @@ def _build_spec_dict(
             }
         )
     if eff_utility_groups:
-        skills.extend(eff_utility_groups)
+        has_chiming_wep = any(
+            "chiming staff" in str(it.get("raw", "")).lower()
+            for it in (gear.items or ())
+            if str(it.get("slot", "")) in ("Weapon 1", "Weapon 1 Swap")
+        )
+        for u_grp in eff_utility_groups:
+            u_gms = u_grp.get("gems") or []
+            if u_gms and str(u_gms[0].get("name", "")).strip().lower() == "sigil of power" and not has_chiming_wep:
+                continue
+            skills.append(u_grp)
+
+    # Inject Set-2 Clear skill directly into spec["skills"] for multi-button builds so PoB2 XML & .build JSON match UI 1:1
+    if clear_skill and not one_button and game_data is not None:
+        cg = game_data.gems_by_name.get(clear_skill)
+        if cg is not None and not cg.is_support and cg.name.lower() != main_gem.name.lower():
+            existing_names_low = {
+                str(gx.get("name", "")).strip().lower()
+                for grp_x in skills
+                for gx in (grp_x.get("gems") or ())
+            }
+            if cg.name.lower() not in existing_names_low:
+                clear_sups = game_data.get_compatible_supports(cg, limit=3, allow_lineage=False)
+                skills.append(
+                    {
+                        "label": f"Set-2 Clear ({cg.name})",
+                        "enabled": True,
+                        "includeInFullDPS": False,
+                        "gems": [
+                            {"id": cg.id, "name": cg.name, "level": gem_level, "quality": gem_quality},
+                            *[{"id": s.id, "name": s.name, "level": 1, "quality": 0} for s in clear_sups],
+                        ],
+                    }
+                )
 
     # Data-driven Ascendancy-Granted Meta-Container & Companion Auto-Linker (100% honest: ONLY if node is allocated!)
     asc_granted_groups: set[int] = set()
@@ -3055,6 +3115,8 @@ def _build_spec_dict(
             return 0
         if lbl.startswith("combo (") or lbl.startswith("mirage archer") or lbl.startswith("detonator ("):
             return 5
+        if lbl.startswith("set-2 clear"):
+            return 10
         if lbl.startswith("muster minion ("):
             return 12
         return 15
@@ -4085,12 +4147,18 @@ def optimize_support_gems(
             + max(0.0, float(_bs.mana_on_hit_rate or 0.0))
         )
         _b_spd = max(0.25, float(_bs.speed or 1.0))
-        _b_ref = ("totem" in main_tags_eval) or (
-            float(getattr(_bs, "total_dot_dps", 0.0) or 0.0) > float(_bs.effective_dps or 0.0) * 0.55
-            and "duration" in main_tags_eval
+        _b_mom = float(getattr(_bs, "mind_over_matter_pct", 0.0) or 0.0)
+        _b_chan = "channelling" in main_tags_eval or "sustained" in main_tags_eval
+        _b_ref = (not _b_chan) and (
+            ("totem" in main_tags_eval)
+            or (
+                float(getattr(_bs, "total_dot_dps", 0.0) or 0.0) > float(_bs.effective_dps or 0.0) * 0.55
+                and "duration" in main_tags_eval
+                and "repeatable" not in main_tags_eval
+            )
         )
         _b_drain = max(0.0, float(_bs.mana_cost or 0.0)) * (min(0.45, _b_spd) if _b_ref else _b_spd)
-        base_mana_healthy = (_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05)
+        base_mana_healthy = (_b_mom <= 0.0) and ((_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05))
     marginal: list[tuple[float, GemInfo]] = []
     for sup in damage_candidates:
         sup_cfg = _cfg_for_support_trial([sup])

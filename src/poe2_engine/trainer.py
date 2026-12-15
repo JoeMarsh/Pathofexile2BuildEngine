@@ -636,6 +636,9 @@ def _apply_saved_uniques(
                 items = [it for it in items if str(it.get("slot", "")) != "Body Armour"]
         applied.append(dict(u))
         extra_div += float(u.get("divines", 0.0)) - slot_savings
+    from poe2_engine.gear import cap_charms_to_belt
+
+    items = cap_charms_to_belt(items)
     return replace(
         gear,
         items=items,

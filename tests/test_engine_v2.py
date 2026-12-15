@@ -707,3 +707,164 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
         assert ev_fixed.ok and ev_fixed.stats.spirit_unreserved >= 0
     finally:
         w_sp.close()
+
+
+def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
+    from poe2_engine.gear import cap_charms_to_belt, resolve_belt_charm_slots
+    from poe2_engine.lifecycle_curve import UNIFIED_LIFECYCLE_CHECKPOINTS
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.sim import TIER_SIM_BENCHMARKS
+    from poe2_engine.site_exporter import _parse_item_summary
+    from poe2_engine.synergy import is_one_button_skill
+    from poe2_engine.verifier import witness_earned_config
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+
+    # 1. Dark Effigy is mandatory 2-button & cannot self-bootstrap conditionEnemyPoisoned without an active Chaos DoT opener
+    de_gem = gd.find_gem("Dark Effigy")
+    ok_de, _ = is_one_button_skill(de_gem)
+    assert not ok_de
+    w_de, _ = witness_earned_config(
+        {},
+        de_gem,
+        spirit_gems=[],
+        utility_groups=[],
+        stats=BuildStats.from_dict({"effectiveDPS": 50_000.0, "poisonDPS": 1_200.0}),
+        one_button=False,
+        game_data=gd,
+    )
+    assert not w_de.get("conditionEnemyPoisoned")
+
+    # 2. Zenith II never discounts channelling/sustained skills (Soul Extraction) to 0.45/s and never grants FullMana on MoM
+    se_gem = gd.find_gem("Soul Extraction")
+    zen2 = gd.find_gem("Zenith II")
+    w_se, _ = witness_earned_config(
+        {},
+        se_gem,
+        spirit_gems=[],
+        utility_groups=[],
+        stats=BuildStats.from_dict({
+            "effectiveDPS": 50_000.0, "totalDotDPS": 40_000.0,
+            "mana": 2000.0, "manaUnreserved": 2000.0, "manaRegen": 35.0, "manaCost": 45.0, "speed": 4.0,
+        }),
+        supports=[zen2],
+        game_data=gd,
+    )
+    assert not w_se.get("conditionFullMana")
+
+    arc_gem = gd.find_gem("Arc")
+    w_mom, _ = witness_earned_config(
+        {},
+        arc_gem,
+        spirit_gems=[],
+        utility_groups=[],
+        stats=BuildStats.from_dict({
+            "mana": 3000.0, "manaUnreserved": 3000.0, "manaRegen": 600.0,
+            "manaCost": 40.0, "speed": 2.0, "mindOverMatterPct": 100.0,
+        }),
+        supports=[zen2],
+        game_data=gd,
+    )
+    assert not w_mom.get("conditionFullMana")
+
+    # 3. Chaos Inoculation + Heavy Buffer (ES bypass -> PhysMaxHit < 250) rejected by scorer
+    ev_ci_bypass = EvaluationResult(
+        ok=True, character_level=94, class_name="Shadow", ascendancy_name="Assassin",
+        main_skill_name="Poison Trap", used_passives=100, used_ascendancy=8,
+        stats=BuildStats.from_dict({
+            "effectiveDPS": 400_000.0, "life": 1.0, "energyShield": 10_000.0,
+            "physMaxHit": 20.0, "minEleMaxHit": 20.0, "chaosMaxHit": 1e9, "totalEHP": 54.0,
+            "chaosImmune": True, "fireRes": 75.0, "coldRes": 75.0, "lightningRes": 75.0, "chaosRes": 100.0,
+        }),
+    )
+    sc_bypass = score_evaluation(ev_ci_bypass, BUDGET_TIERS["endgame"], gd.find_gem("Poison Trap"), estimated_divines=10.0)
+    assert not sc_bypass.feasible
+    assert any("es-bypass" in v.lower() or "phys max hit" in v.lower() for v in sc_bypass.violations)
+
+    # 4. Belt Charm Slots cap & Selected Variant filtering (Ingenuity)
+    ing_raw = (
+        "Rarity: UNIQUE\nIngenuity\nUtility Belt\nSelected Variant: 2\n"
+        "Charm Slots: 2\nImplicits: 1\n20% increased Charm Charges gained\n"
+        "{variant:1}(40-80)% increased bonuses gained from Equipped Rings\n"
+        "{variant:2}(20-30)% increased bonuses gained from Equipped Rings"
+    )
+    assert resolve_belt_charm_slots(ing_raw) == 2
+    parsed_ing = _parse_item_summary(ing_raw, "Belt")
+    assert all("40-80" not in m for m in parsed_ing["mods"])
+    assert any("20-30" in m for m in parsed_ing["mods"])
+    capped = cap_charms_to_belt([
+        {"slot": "Belt", "raw": ing_raw},
+        {"slot": "Charm 1", "raw": "Charm A"},
+        {"slot": "Charm 2", "raw": "Charm B"},
+        {"slot": "Charm 3", "raw": "Charm C"},
+    ])
+    assert [it["slot"] for it in capped] == ["Belt", "Charm 1", "Charm 2"]
+
+    # 5. Unified 7-stage lifecycle checkpoints, tier-matched sim benchmarks, Set-2 Clear XML parity, & innate wand spell parity
+    assert len(UNIFIED_LIFECYCLE_CHECKPOINTS) == 7
+    assert TIER_SIM_BENCHMARKS["starter"] == ("map_boss_t10", "waystone_t10")
+    assert TIER_SIM_BENCHMARKS["mid_game"] == ("map_boss_t15", "waystone_t15")
+    assert TIER_SIM_BENCHMARKS["endgame"] == ("pinnacle_boss", "waystone_t15_juiced")
+
+    cls_s = gd.find_class("Sorceress")
+    asc_c = gd.find_ascendancy(cls_s, "Chronomancer")
+    fb_gem = gd.find_gem("Flameblast")
+    fb_gear = synthesize_gear_plan(gd, fb_gem, tier_name="endgame", char_level=94, economy=econ)
+    spec_fb = _build_spec_dict(
+        cls_s, asc_c, 94, fb_gem, [], [], fb_gear, [cls_s.start_node_id], {},
+        20, 20, {}, game_data=gd, clear_skill="Fireball", one_button=False,
+    )
+    skill_leads = [grp["gems"][0]["name"] for grp in spec_fb["skills"] if grp.get("gems")]
+    assert "Fireball" in skill_leads
+    w1_fb = next((str(it["raw"]).lower() for it in fb_gear.items if it.get("slot") == "Weapon 1"), "")
+    if "chiming staff" not in w1_fb:
+        assert "Sigil of Power" not in skill_leads
+
+    fb_entry = ArchiveEntry.from_dict({
+        "archetype_key": "Chronomancer::Flameblast",
+        "behavior_cell": "boss_fast|map_mid|tank_mid",
+        "budget_tier": "endgame",
+        "class_id": cls_s.id,
+        "class_name": cls_s.name,
+        "ascendancy_id": asc_c.id,
+        "ascendancy_name": asc_c.name,
+        "main_skill": "Flameblast",
+        "defense_profile": "es_hybrid",
+        "offense_profile": "hit_crit",
+        "supports": ["Controlled Destruction", "Concentrated Area"],
+        "spirit_gems": ["Blasphemy"],
+        "main_nodes": [cls_s.start_node_id],
+        "ascendancy_nodes": [],
+        "attribute_choices": {},
+        "character_level": 95,
+        "effective_dps": 300_000.0,
+        "total_ehp": 35_000.0,
+        "pob_score": 78.0,
+        "sim_combined": 78.0,
+        "sim_bosser": 80.0,
+        "sim_mapper": 75.0,
+        "sim_tank": 78.0,
+        "fitness": 78.0,
+        "maps_per_hour": 18.0,
+        "map_survival_rate": 1.0,
+        "pinnacle_kill_rate": 1.0,
+        "pinnacle_ttk": 9.0,
+        "mana_uptime": 1.0,
+        "estimated_divines": 15.0,
+    })
+    # Include a late-unlock curse inside Blasphemy to verify Stage 1-2 omit empty Blasphemy
+    fb_ui_skills = [
+        {"role": "main", "gems": [{"n": "Flameblast", "l": 20, "q": 20}, {"n": "Controlled Destruction", "l": 1, "q": 0}]},
+        {"role": "spirit", "gems": [{"n": "Blasphemy", "l": 20, "q": 20}, {"n": "Despair", "l": 20, "q": 20}, {"n": "Focused Curse", "l": 1, "q": 0}]},
+    ]
+    fb_stages = _build_leveling_roadmap(gd, cls_s, asc_c, fb_gem, fb_entry, "endgame", fb_ui_skills, [], econ=econ)
+    assert len(fb_stages) == 7
+    for stg in fb_stages[:2]:
+        w1_s = next((it for it in stg["gearSlots"] if it["slot"] == "Weapon 1"), {})
+        w1_mods_s = " ".join(w1_s.get("mods") or ())
+        for grp in stg["skillGroups"]:
+            if grp["name"] in ("Firebolt", "Freezing Shards", "Lightning Bolt", "Chaos Bolt") and "Grants Skill:" in w1_mods_s:
+                assert grp["name"] in w1_mods_s
+            if grp["name"] == "Blasphemy":
+                assert any(not gd.gems_by_name[sn].is_support for sn in grp["supports"] if sn in gd.gems_by_name)

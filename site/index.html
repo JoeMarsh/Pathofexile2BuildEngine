@@ -19,7 +19,7 @@
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=27" />
+  <link rel="stylesheet" href="./styles.css?v=28" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -131,6 +131,7 @@
               <span>Sort by</span>
               <select id="sortSelect" aria-label="Sort builds">
                 <option value="score">Engine Score</option>
+                <option value="starter">Starter Smoothness (Lv 1→95)</option>
                 <option value="dps">Effective DPS</option>
                 <option value="ehp">Total EHP</option>
                 <option value="maps">T15 Maps / hr</option>
@@ -189,6 +190,10 @@
             <button type="button" class="pill-toggle" id="btnSameSkillToggle" aria-pressed="false" title="Only show builds that play their endgame main skill from Act 1 straight through Endgame without transitioning skills">
               <span class="toggle-indicator"></span>Same Skill Act 1→End
               <span id="sameSkillCount" hidden>0</span>
+            </button>
+            <button type="button" class="pill-toggle" id="btnStarterViableToggle" aria-pressed="false" title="Only show builds verified in PoB2 on 0-unique Starter / SSF gear">
+              <span class="toggle-indicator"></span>Starter / SSF Viable
+              <span id="starterViableCount" hidden>0</span>
             </button>
             <button type="button" class="pill-toggle" id="btnNew10Toggle" aria-pressed="false" hidden>
               <span class="toggle-indicator"></span>New in 1.0
@@ -352,7 +357,7 @@
       <nav class="inspector-nav" id="inspectorNav" aria-label="Build details">
         <button type="button" data-btab="overview">Overview</button>
         <button type="button" data-btab="skills">Skills</button>
-        <button type="button" data-btab="leveling">Leveling</button>
+        <button type="button" data-btab="leveling">Progression &amp; Budget</button>
         <button type="button" data-btab="gear">Gear &amp; Trade</button>
         <button type="button" data-btab="pobcode">Export</button>
       </nav>
@@ -361,6 +366,7 @@
           <div><strong>Update available</strong> <span id="savedUpdateMessage"></span></div>
           <button type="button" class="btn btn-sm" id="btnReviewUpdate">Review update</button>
         </div>
+        <div class="insp-variant-bar" id="inspVariantBar" hidden></div>
         <div class="combo-callout" id="inspComboCallout" hidden></div>
 
         <div class="insp-hero-grid" id="inspOverview">
@@ -400,16 +406,17 @@
           </div>
 
           <div class="metrics-col">
-            <div class="radar-card">
-              <div class="sub-hdr">Performance Profile (0–100)</div>
-              <div class="radar-wrap" id="inspRadarWrap"></div>
-            </div>
+            <div class="power-curve-card" id="inspPowerCurveCard" hidden></div>
             <div class="combat-grid-card">
               <div class="sub-hdr">
                 <span>Combat stats</span>
                 <span class="pob-flag" id="inspPobFlag"></span>
               </div>
               <div class="stat-grid" id="inspStatGrid"></div>
+            </div>
+            <div class="radar-card">
+              <div class="sub-hdr">Performance Profile (0–100)</div>
+              <div class="radar-wrap" id="inspRadarWrap"></div>
             </div>
           </div>
         </div>
@@ -597,6 +604,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=26"></script>
+  <script type="module" src="./app.js?v=27"></script>
 </body>
 </html>

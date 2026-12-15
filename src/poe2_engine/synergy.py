@@ -816,6 +816,7 @@ _MANDATORY_TWO_BUTTON_NAMES = {
     "galvanic rounds",
     "snipe",
     "flameblast",
+    "dark effigy",     # Totem only fires at enemies already afflicted by a Chaos DoT debuff
     "fortifying cry",  # Triggers Shield Wave only when subsequent Shield Attacks deal damage
 }
 

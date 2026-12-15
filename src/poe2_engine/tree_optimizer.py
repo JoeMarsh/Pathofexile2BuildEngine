@@ -553,7 +553,8 @@ def _excluded_node_phrases(
     wt = weapon_type.lower()
     excl: list[str] = ["while dual wielding", "dual wielding"]
     if defense_profile in ("ci_es", "ci_evasion_es"):
-        excl.append("mana costs converted to life costs")
+        # Chaos Inoculation sets Maximum Life to 1 -> ANY "bypasses Energy Shield" passive (e.g. Heavy Buffer 5% bypass) causes 20-dmg instant death!
+        excl.extend(["mana costs converted to life costs", "bypasses energy shield"])
     if "spell" in tags and "attack" not in tags:
         # Block Sanguimantic Rituals (diverts Arcane Surge off Mana Regen) & Overzealous/Raw Mana (+% Mana Cost) on spells!
         excl.extend(["instead of mana regeneration", "increased mana cost of skills"])

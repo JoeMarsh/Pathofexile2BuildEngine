@@ -775,7 +775,7 @@ def audit_site_exports(
             continue
         scanned += 1
         bid = str(data.get("id") or fp.stem)
-        is_1b_export = "_1b_" in bid.lower()
+        is_1b_export = "_1b_" in bid.lower() or bid.lower().startswith("1b_")
         try:
             xml_str = zlib.decompress(base64.urlsafe_b64decode(pob_code + "===")).decode("utf-8", errors="replace")
             root = ET.fromstring(xml_str)
@@ -895,7 +895,7 @@ def audit_site_exports(
             sec_labeled = [
                 (lbl, gs)
                 for lbl, gs in groups
-                if lbl != "Main Skill" and lbl != "" and not lbl.lower().startswith("clear")
+                if lbl != "Main Skill" and lbl != "" and not lbl.lower().startswith(("clear", "set-2 clear"))
             ]
             sec_groups = [gs for _lbl, gs in sec_labeled]
             def _has_sec(enablers: frozenset[str]) -> bool:
@@ -983,6 +983,73 @@ def audit_site_exports(
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with usePowerCharges=True")
         if mlow in ("spiral volley",) and cfg.get("useFrenzyCharges") is True:
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with useFrenzyCharges=True")
+
+        # 12. Belt Charm Slots cap, Chaos Inoculation + ES-Bypass lethality, Sigil of Power without Chiming Staff,
+        #     Set-2 Clear XML parity, and non-empty leveling Blasphemy / innate spells
+        slots_by_name_aud: dict[str, str] = {}
+        for sl in root.findall(".//Items//Slot"):
+            snm = sl.attrib.get("name", "")
+            iid = sl.attrib.get("itemId", "")
+            if snm and iid and iid != "0" and snm not in slots_by_name_aud:
+                slots_by_name_aud[snm] = items_by_id.get(iid, "")
+        eq_charms = sum(1 for ck in ("Charm 1", "Charm 2", "Charm 3") if ck in slots_by_name_aud)
+        m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", slots_by_name_aud.get("Belt", ""))
+        if m_belt_cs and eq_charms > int(m_belt_cs.group(1)):
+            violations["charm_slots_exceeded"].append(f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)}")
+
+        if "chaos inoculation" in ks_names and 27491 in alloc_node_ids_aud:
+            violations["ci_es_bypass_lethal"].append(f"{bid}: Chaos Inoculation + Heavy Buffer (27491)")
+
+        if "sigil of power" in all_gems:
+            w1_swap_low = slots_by_name_aud.get("Weapon 1 Swap", "").lower()
+            if "chiming staff" not in w1_low and "chiming staff" not in w1_swap_low:
+                violations["sigil_without_chiming_staff"].append(f"{bid}: Sigil of Power without Chiming Staff")
+
+        for stg_aud in (data.get("levelingStages") or ()):
+            w1_stg = next((it for it in (stg_aud.get("gearSlots") or ()) if it.get("slot") == "Weapon 1"), None)
+            w1_stg_mods = " | ".join(str(x) for x in ((w1_stg or {}).get("mods") or ()))
+            for sgrp_aud in (stg_aud.get("skillGroups") or ()):
+                gn_aud = str(sgrp_aud.get("name") or "")
+                if gn_aud in ("Firebolt", "Freezing Shards", "Lightning Bolt", "Chaos Bolt"):
+                    if "Grants Skill:" in w1_stg_mods and gn_aud not in w1_stg_mods:
+                        violations["innate_spell_mismatch"].append(f"{bid} Lv{stg_aud.get('level')}: {gn_aud} vs {w1_stg_mods[:60]}")
+                if gn_aud == "Blasphemy":
+                    sups_aud = sgrp_aud.get("supports") or []
+                    has_cu_aud = any(
+                        (game_data.gems_by_name.get(str(sn)) is not None and not game_data.gems_by_name[str(sn)].is_support)
+                        for sn in sups_aud
+                    )
+                    if not has_cu_aud:
+                        violations["blasphemy_without_active_curse"].append(f"{bid} Lv{stg_aud.get('level')}: {sups_aud}")
+
+        if idx_fp.exists() and "idx_data" in locals():
+            b_idx_rec = (idx_data.get("builds") or {}).get(bid) or {}
+            cs_nm = str(b_idx_rec.get("clearSkill") or "").strip()
+            if cs_nm:
+                if bool(b_idx_rec.get("oneButton")):
+                    violations["one_button_has_clear_skill"].append(f"{bid}: {cs_nm}")
+                if cs_nm.lower() not in all_gems:
+                    violations["clear_skill_missing_from_xml"].append(f"{bid}: {cs_nm}")
+
+        # 13. Check variant & stage PoB2 codes for negative SpiritUnreserved + 7-stage Power Curve presence
+        for sub_lbl, sub_pob in [
+            *[(f"variant:{vk}", str((vd or {}).get("pobCode") or "")) for vk, vd in ((data.get("variants") or {}).items()) if isinstance(vd, dict)],
+            *[(f"stage:{st_d.get('stage')}", str(st_d.get("pobCode") or "")) for st_d in (data.get("levelingStages") or ()) if isinstance(st_d, dict)],
+        ]:
+            if not sub_pob:
+                continue
+            try:
+                sub_xml = zlib.decompress(base64.urlsafe_b64decode(sub_pob + "===")).decode("utf-8", errors="replace")
+                sub_root = ET.fromstring(sub_xml)
+                sub_b = sub_root.find(".//Build")
+                if sub_b is not None:
+                    for pst_s in sub_b.findall("PlayerStat"):
+                        if pst_s.attrib.get("stat") == "SpiritUnreserved":
+                            if float(pst_s.attrib.get("value") or 0.0) < -1e-4:
+                                violations["negative_variant_or_stage_spirit"].append(f"{bid} ({sub_lbl}): {pst_s.attrib.get('value')} Spirit")
+                            break
+            except Exception:
+                violations["corrupt_variant_or_stage_pob_xml"].append(f"{bid} ({sub_lbl})")
 
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

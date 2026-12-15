@@ -1561,8 +1561,8 @@ def export_site(
     out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
     top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
     no_pob: bool = typer.Option(False, "--no-pob", help="Skip single-worker PoB2 enrichment for uncached builds (instant pure-JSON refresh)."),
-    promote: bool = typer.Option(True, "--promote/--no-promote", help="Run monotonic upward tier promotion before exporting."),
-    max_new_evals: int = typer.Option(800, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
+    promote: bool = typer.Option(False, "--promote/--no-promote", help="Run legacy upward tier promotion before exporting."),
+    max_new_evals: int = typer.Option(2500, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
 ) -> None:
     """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
     if promote:

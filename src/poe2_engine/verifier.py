@@ -222,6 +222,9 @@ def witness_earned_config(
         for grp in (utility_groups or ()):
             if grp.get("enabled", True) is False:
                 continue
+            grp_lbl_low = str(grp.get("label") or "").strip().lower()
+            if grp_lbl_low.startswith(("clear", "set-2 clear")):
+                continue
             for g in grp.get("gems", ()):
                 gn = str(g.get("name", "")).strip().lower()
                 if gn:
@@ -241,12 +244,15 @@ def witness_earned_config(
     if is_melee_or_close:
         cfg["enemyDistance"] = 10
 
-    witnesses = list(group_witnesses or ())
+    witnesses = [
+        gw
+        for gw in (group_witnesses or ())
+        if not str(gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
+    ]
     active_witnesses = [
         gw
         for gw in witnesses
         if not gw.is_herald
-        and not str(gw.label or "").strip().lower().startswith("clear")
         and (not gw.is_reservation or gw.is_minion or gw.is_meta)
         and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
     ]
@@ -301,11 +307,27 @@ def witness_earned_config(
         if stats.can_aggravate_bleed:
             cfg["conditionBleedAggravated"] = True
 
-    poison_up = _probabilistic_uptime(stats.poison_chance, max(0.25, stats.speed), 2.0)
-    for gw in active_witnesses:
-        poison_up = max(poison_up, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0))
-    if poison_up >= 0.70 or stats.poison_dps > 100.0:
-        cfg["conditionEnemyPoisoned"] = True
+    # Dark Effigy totems cannot fire their first projectile unless the target ALREADY has a Chaos DoT debuff,
+    # so Dark Effigy's own on-hit Poison (e.g. Snakebite) cannot self-bootstrap conditionEnemyPoisoned!
+    has_chaos_dot_opener = bool(
+        equipped_names & {"essence drain", "contagion", "decompose", "vine arrow", "toxic growth", "poison trap", "gas arrow", "gas grenade"}
+    ) or any(
+        _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) >= 0.70
+        for gw in active_witnesses
+    )
+    if mlow == "dark effigy":
+        if has_chaos_dot_opener:
+            poison_up_eff = max(
+                [_probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) for gw in active_witnesses] or [0.0]
+            )
+            if poison_up_eff >= 0.70:
+                cfg["conditionEnemyPoisoned"] = True
+    else:
+        poison_up = _probabilistic_uptime(stats.poison_chance, max(0.25, stats.speed), 2.0)
+        for gw in active_witnesses:
+            poison_up = max(poison_up, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0))
+        if poison_up >= 0.70 or stats.poison_dps > 100.0:
+            cfg["conditionEnemyPoisoned"] = True
 
     # Wither & Armour Break & Corrosion
     if "withering presence" in equipped_names:
@@ -317,13 +339,23 @@ def witness_earned_config(
     if stats.can_corrode:
         cfg["multiplierCorrosionStackCount"] = 4
 
-    # 3. Full Mana (`Zenith I/II`) — amortizing Crossbow magazine reloads!
+    # 3. Full Mana (`Zenith I/II`) — amortizing Crossbow magazine reloads, excluding channelling/MoM drains!
     hit_speed = max(0.25, stats.speed)
-    if any(sn in ("zenith i", "zenith ii") for sn in sup_set) and not stats.blood_magic:
+    mom_pct_v = float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0)
+    mana_pool_ok = stats.mana <= 0.0 or stats.mana_unreserved >= stats.mana * 0.90
+    if any(sn in ("zenith i", "zenith ii") for sn in sup_set) and not stats.blood_magic and mom_pct_v <= 0.0 and mana_pool_ok:
         is_xbow = bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0
         clip = max(1.0, stats.bolt_count) if is_xbow else 1.0
         eff_cost = max(0.0, stats.mana_cost) / clip
-        is_ref = ("totem" in tags) or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in tags)
+        is_channelling_or_sustained = (
+            "channelling" in tags
+            or "sustained" in tags
+            or mlow in ("soul extraction", "incinerate", "bonestorm")
+        )
+        is_ref = (not is_channelling_or_sustained) and (
+            ("totem" in tags)
+            or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in tags and "repeatable" not in tags)
+        )
         eff_spd = min(0.45, hit_speed) if is_ref else hit_speed
         m_rec = max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)
         if eff_cost <= 0.0 or m_rec >= eff_cost * eff_spd * 1.05:
