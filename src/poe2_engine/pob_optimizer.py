@@ -596,6 +596,70 @@ def _extract_amulet_anoint(xml_text: str) -> tuple[str | None, str]:
     return amulet_id, ""
 
 
+def _is_amulet_corrupted(xml_text: str, amulet_id: str | None) -> bool:
+    """Return True if the equipped Amulet item is Corrupted (cannot be re-anointed in PoE2)."""
+    if not amulet_id:
+        return False
+    try:
+        root = ET.fromstring(xml_text)
+        items_el = root.find("Items")
+        if items_el is None:
+            return False
+        for item_el in items_el.findall("Item"):
+            if item_el.attrib.get("id") == amulet_id:
+                txt = item_el.text or ""
+                return any(ln.strip().lower() == "corrupted" for ln in txt.splitlines())
+    except Exception:
+        return False
+    return False
+
+
+def _set_main_gem_stat_set_index(xml_text: str, main_group_idx: int, stat_set_idx: int) -> str:
+    """Return a copy of `xml_text` with the main socket group's active gem statSetIndex updated."""
+    try:
+        root = ET.fromstring(xml_text)
+        skills_el = root.find("Skills")
+        if skills_el is None:
+            return xml_text
+        active_set = skills_el.attrib.get("activeSkillSet", "1")
+        skill_sets = skills_el.findall("SkillSet")
+        chosen = next((s for s in skill_sets if s.attrib.get("id") == active_set), skill_sets[0] if skill_sets else skills_el)
+        groups = chosen.findall("Skill")
+        if not (1 <= main_group_idx <= len(groups)):
+            return xml_text
+        grp = groups[main_group_idx - 1]
+        mas = int(grp.attrib.get("mainActiveSkill", "1") or "1")
+        active_gems = [
+            g for g in grp.findall("Gem")
+            if str(g.attrib.get("enabled", "true")).lower() != "false"
+            and not str(g.attrib.get("skillId", "")).startswith("Support")
+            and "SupportGem" not in str(g.attrib.get("gemId", ""))
+        ]
+        if not active_gems:
+            return xml_text
+        target = active_gems[min(max(0, mas - 1), len(active_gems) - 1)]
+        target.attrib["statSetIndex"] = str(stat_set_idx)
+        target.attrib["statSetIndexCalcs"] = str(stat_set_idx)
+        found_ss = False
+        found_ssc = False
+        for ch in list(target):
+            if ch.tag == "StatSetIndex":
+                ch.attrib["index"] = str(stat_set_idx)
+                found_ss = True
+            elif ch.tag == "StatSetCalcsIndex":
+                ch.attrib["index"] = str(stat_set_idx)
+                found_ssc = True
+        sk_id = str(target.attrib.get("skillId", "") or "").strip()
+        if sk_id:
+            if not found_ss:
+                ET.SubElement(target, "StatSetIndex", {"grantedEffect": sk_id, "index": str(stat_set_idx)})
+            if not found_ssc:
+                ET.SubElement(target, "StatSetCalcsIndex", {"grantedEffect": sk_id, "index": str(stat_set_idx)})
+        return ET.tostring(root, encoding="unicode")
+    except Exception:
+        return xml_text
+
+
 def _replace_amulet_anoint_in_xml(xml_text: str, amulet_id: str, notable_name: str) -> str:
     """Return a copy of `xml_text` with the equipped Amulet's anoint set to `Allocates notable_name`."""
     import re as _re
@@ -821,11 +885,65 @@ def optimize_pob_xml(
 
     orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
 
+    # Auto-enable `conditionHaveTotem` when a build runs an active Totem skill (e.g. Shockwave Totem,
+    # Ballista, Dark Effigy) alongside "while you have a Totem" notables or Warbringer totem ascendancies
+    # (PoB2 only auto-sets HaveTotem when the main skill itself has skillFlags.totem).
+    try:
+        _has_totem_skill = any(
+            any(
+                tk in str(ge.attrib.get("nameSpec", "") or "").lower()
+                for tk in ("totem", "ballista", "dark effigy")
+            )
+            for sg in orig_parsed["skill_groups"]
+            if str(sg.attrib.get("enabled", "true")).lower() != "false"
+            for ge in sg.findall("Gem")
+            if str(ge.attrib.get("enabled", "true")).lower() != "false"
+        )
+        if _has_totem_skill:
+            _has_totem_node = any(
+                "while you have a totem" in " ".join(str(s) for s in (gd.nodes.get(nid, {}).get("stats") or ())).lower()
+                or str(gd.nodes.get(nid, {}).get("name", "")).lower() in ("answered call", "wooden wall")
+                for nid in (*orig_parsed["active_main_nodes"], *orig_parsed["asc_nodes"])
+            )
+            if _has_totem_node:
+                _t_root = ET.fromstring(orig_xml)
+                _t_cfg = _t_root.find("Config")
+                if _t_cfg is not None:
+                    _t_aid = _t_cfg.attrib.get("activeConfigSet", "1")
+                    _t_sets = _t_cfg.findall("ConfigSet")
+                    _t_cset = next((cs for cs in _t_sets if cs.attrib.get("id") == _t_aid), _t_sets[0] if _t_sets else _t_cfg)
+                    if not any(inp.attrib.get("name") == "conditionHaveTotem" for inp in _t_cset.findall("Input")):
+                        ET.SubElement(_t_cset, "Input", {"name": "conditionHaveTotem", "boolean": "true"})
+                        orig_xml = ET.tostring(_t_root, encoding="unicode")
+                        auto_filled_notes.append("Enabled 'Have a Totem' config (active Totem skill + Totem notables detected)")
+    except Exception:
+        pass
+
     w = PoBWorker()
     try:
         ev_orig = w.evaluate_xml(orig_xml)
         if not ev_orig.ok:
             return {"ok": False, "error": f"Original PoB2 evaluation failed: {ev_orig.error}"}
+        # Resolve multi-statSet skills whose default statSet 1 has `base_deal_no_damage` (e.g. Tempest Bell Impact = statSet 2)
+        if eff_mode == "keep_gear" and ev_orig.stats.effective_dps <= 1.0 and orig_parsed["enabled_skill_count"] > 0:
+            best_ss_xml = None
+            best_ss_ev = ev_orig
+            for _ss_idx in (2, 3):
+                _cand_ss_xml = _set_main_gem_stat_set_index(orig_xml, orig_parsed["main_group_idx"], _ss_idx)
+                if _cand_ss_xml == orig_xml:
+                    continue
+                _ev_ss = w.evaluate_xml(_cand_ss_xml)
+                if _ev_ss.ok and _ev_ss.stats.effective_dps > best_ss_ev.stats.effective_dps + 1.0:
+                    best_ss_xml = _cand_ss_xml
+                    best_ss_ev = _ev_ss
+            if best_ss_xml is not None:
+                orig_xml = best_ss_xml
+                ev_orig = best_ss_ev
+                orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
+                auto_filled_notes.append(f"Switched main skill to its damaging calculation part ({ev_orig.main_skill_name})")
+            else:
+                # Re-sync worker back to orig_xml after probing
+                ev_orig = w.evaluate_xml(orig_xml)
         insp_orig = w.inspect_xml(orig_xml)
         orig_lists = _extract_inspection_lists(insp_orig, gd)
 
@@ -1102,7 +1220,7 @@ def optimize_pob_xml(
                 "dps": round(float(ev_orig.stats.effective_dps), 0),
                 "ehp": round(float(ev_orig.stats.total_ehp), 0),
                 "improved": False,
-                "message": f"Baseline: {asc.name} — {main_gem.name}",
+                "message": f"Baseline: {asc.name} — {ev_orig.main_skill_name or main_gem.name}",
                 "original": orig_snap,
             })
 
@@ -1112,7 +1230,66 @@ def optimize_pob_xml(
         best_score = score_orig
         best_ev = ev_orig
 
-        if eff_mode == "keep_gear":
+        was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills))
+        orig_warn_cnt = len(orig_snap.get("warnings") or [])
+
+        def _passes_regression_guardrails(cand_ev: EvaluationResult, _cand_score: float = 0.0) -> bool:
+            if not cand_ev.ok:
+                return False
+            if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
+                return True
+            c_dps = float(cand_ev.stats.effective_dps or 0.0)
+            o_dps = float(ev_orig.stats.effective_dps or 0.0)
+            c_ehp = float(cand_ev.stats.total_ehp or 0.0)
+            o_ehp = float(ev_orig.stats.total_ehp or 0.0)
+            # Never accept a candidate that regresses BOTH DPS and EHP!
+            if c_dps < o_dps * 0.995 and c_ehp < o_ehp * 0.995:
+                return False
+            # Count remaining warnings on candidate
+            st_c = cand_ev.stats
+            c_warns = 0
+            if st_c.req_str > st_c.str_val + 0.5 or st_c.req_dex > st_c.dex_val + 0.5 or st_c.req_int > st_c.int_val + 0.5:
+                c_warns += 1
+            if st_c.spirit_unreserved < -0.5:
+                c_warns += 1
+            if min(st_c.fire_res, st_c.cold_res, st_c.lightning_res) < 70.0:
+                c_warns += 1
+            cured_warning = c_warns < orig_warn_cnt
+            # Any >3% DPS drop requires either curing a real warning OR a major >=20% EHP upgrade (max 15% DPS trade-off)
+            if c_dps < o_dps * 0.97:
+                if c_dps < o_dps * 0.85:
+                    return False
+                if not cured_warning and c_ehp < o_ehp * 1.20:
+                    return False
+            # Never worsen an existing Spirit overflow warning by >5 Spirit (e.g. dropping reservation efficiency)
+            if ev_orig.stats.spirit_unreserved < -0.5 and st_c.spirit_unreserved < ev_orig.stats.spirit_unreserved - 5.0:
+                return False
+            # Hard EHP / Max-Hit floors even when curing a warning (prevents 2-pt attr fix from nuking -20% EHP/MaxHit)
+            st_o = ev_orig.stats
+            o_ele = float(min(st_o.fire_max_hit, st_o.cold_max_hit, st_o.lightning_max_hit) or 0.0)
+            c_ele = float(min(st_c.fire_max_hit, st_c.cold_max_hit, st_c.lightning_max_hit) or 0.0)
+            o_phy = float(st_o.phys_max_hit or 0.0)
+            c_phy = float(st_c.phys_max_hit or 0.0)
+            if o_ehp > 1000.0 and c_ehp < o_ehp * (0.86 if cured_warning else 0.90):
+                return False
+            if (o_ele > 1000.0 and c_ele < o_ele * (0.84 if cured_warning else 0.88)) or (
+                o_phy > 1000.0 and c_phy < o_phy * (0.84 if cured_warning else 0.88)
+            ):
+                return False
+            return True
+
+        def _is_acceptable_upgrade(cand_ev: EvaluationResult, cand_score: float) -> bool:
+            if not cand_ev.ok or cand_score < score_orig + 0.05:
+                return False
+            return _passes_regression_guardrails(cand_ev, cand_score)
+
+        zero_dps_unmodeled = bool(eff_mode == "keep_gear" and not hydrated_baseline and ev_orig.stats.effective_dps <= 1.0)
+        if zero_dps_unmodeled:
+            auto_filled_notes.append(
+                f"Main skill '{ev_orig.main_skill_name or main_gem.name}' reports 0 DPS in PoB2 (unmodeled mechanic) — skipped destructive optimization to preserve your build"
+            )
+
+        if eff_mode == "keep_gear" and not zero_dps_unmodeled:
             def _run_support_pass(cur_xml: str, cur_ev: EvaluationResult, cur_score: float, round_label: str) -> tuple[str, EvaluationResult, float]:
                 p_cur = _parse_xml_tree_and_skills(cur_xml, gd)
                 g_i, _, _, sup_els = _find_main_skill_group(
@@ -1149,17 +1326,32 @@ def optimize_pob_xml(
                         for u in all_uni_low
                         for u_kw in (
                             "blackflame", "call of the brotherhood", "blueflame",
-                            "yoke of suffering", "the flame of hope", "beira's anguish", "birth of fury",
+                            "yoke of suffering", "the taming", "the flame of hope",
+                            "beira's anguish", "birth of fury",
                         )
                     )
                     or any(k in all_not_low for k in (
                         "biting frost", "heart of ice", "flamekeeper", "burn away",
                         "strike twice", "shocking limit", "breath of lightning",
+                        "harness the elements",
                     ))
                     or float(getattr(cur_ev.stats, "shock_chance", 0.0) or 0.0) >= 25.0
                     or cur_ev.stats.total_dot_dps > cur_ev.stats.effective_dps * 0.25
                 )
                 has_yoke = any("yoke of suffering" in u for u in all_uni_low)
+                has_original_sin = any("original sin" in u for u in all_uni_low)
+                chaos_heavy = float(getattr(cur_ev.stats, "chaos_dps", 0.0) or 0.0) > float(cur_ev.stats.effective_dps or 0.0) * 0.20
+                low_life_recovery = bool(
+                    not is_ci
+                    and (asc.name.strip().lower() != "blood mage")
+                    and not getattr(cur_ev.stats, "eternal_life", False)
+                    and float(getattr(cur_ev.stats, "life_cost", 0.0) or 0.0) <= 0.5
+                    and (
+                        max(0.0, cur_ev.stats.life_regen)
+                        + max(0.0, cur_ev.stats.life_leech_rate)
+                        + max(0.0, cur_ev.stats.life_on_hit_rate)
+                    ) < max(40.0, cur_ev.stats.life * 0.03)
+                )
                 mg_tags_low = {str(t).lower() for t in (getattr(main_gem, "tags", None) or ())}
                 is_ranged_main = bool(
                     ("bow" in mg_tags_low or "crossbow" in mg_tags_low or "spell" in mg_tags_low or "projectile" in mg_tags_low)
@@ -1179,12 +1371,12 @@ def optimize_pob_xml(
                         limit=28,
                         allow_lineage=allow_lin,
                     )
-                    if s.name.lower() != "hourglass"
-                    and not (is_ci and _is_ci_banned_support(s))
+                    if s.name.lower() not in ("hourglass", "atziri's allure")
+                    and not ((is_ci or low_life_recovery) and _is_ci_banned_support(s))
                     and not (ailment_dependent and s.name.lower() == "elemental focus")
                     and not (has_yoke and s.name.lower() == "immolate")
                     and not (is_ranged_main and s.name.lower().startswith("close combat"))
-                    and not (is_minion_main and s.name.lower().startswith("brutality"))
+                    and not ((is_minion_main or has_original_sin or chaos_heavy or ailment_dependent) and s.name.lower().startswith("brutality"))
                 ]
                 skills_payload = _xml_skills_to_payload(p_cur["skill_groups"])
                 main_grp_gems = skills_payload[g_i]["gems"] if g_i < len(skills_payload) else []
@@ -1244,6 +1436,10 @@ def optimize_pob_xml(
                     "tacati's ire", "spectral twinshot", "mobility", "prolonged duration",
                     "projectile acceleration", "searing flame", "rapid clip",
                     "elemental confluence", "dominus' grasp", "rising tempest",
+                    "uruk's smelting", "living lightning", "frost nexus",
+                    "encroaching ground", "imminent doom", "rakiata's flow",
+                    "defy", "abundant remnants", "perpetual charge",
+                    "fist of war", "sione's temper", "compressed duration", "ice bite",
                 }
                 slot_contrib: list[tuple[float, int, int]] = []
                 for pos_i, g_pos in enumerate(sup_gem_indices):
@@ -1299,7 +1495,16 @@ def optimize_pob_xml(
                             sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                             c_dps = float(ev_c.stats.effective_dps or 0.0)
                             c_ehp = float(ev_c.stats.total_ehp or 0.0)
-                            if sc_c > fast_best_score + 0.15 and (c_dps >= best_fast_dps * 0.98 or c_ehp >= best_fast_ehp * 1.05):
+                            real_gain = (
+                                c_dps > best_fast_dps * 1.005
+                                or c_ehp > best_fast_ehp * 1.005
+                                or any(ck in cand_low for ck in ("efficiency", "inspiration", "lifetap", "conservation"))
+                            )
+                            if (
+                                real_gain
+                                and sc_c > fast_best_score + 0.15
+                                and (c_dps >= best_fast_dps * 0.98 or c_ehp >= best_fast_ehp * 1.05)
+                            ):
                                 fast_best_score = sc_c
                                 best_slot_gem = cand
                                 best_slot_dps = c_dps
@@ -1430,6 +1635,7 @@ def optimize_pob_xml(
                         min_dps_floor=tree_dps_floor,
                         extra_ws_nodes=inactive_ws_list,
                         extra_ws_map=inactive_ws_map,
+                        accept_fn=_passes_regression_guardrails,
                         respec_penalty_per_node=max(0.0, float(respec_penalty)),
                         playstyle=eff_ps,
                         use_node_power=bool(use_node_power),
@@ -1545,28 +1751,40 @@ def optimize_pob_xml(
             pre_anoint_xml = opt_xml
             if optimize_anoint and not (cancel_fn and cancel_fn()):
                 amulet_id, cur_anoint = _extract_amulet_anoint(opt_xml)
-                if amulet_id:
+                if amulet_id and not _is_amulet_corrupted(opt_xml, amulet_id):
                     _emit("Screening top Amulet Anoint notables on your exact Amulet…")
-                    p_an = _parse_xml_tree_and_skills(opt_xml, gd)
-                    alloc_nots_low = {n.lower() for n in p_an["notables"]}
-                    if cur_anoint:
-                        alloc_nots_low.add(cur_anoint.lower())
-                    kw = _keywords_for_skill(main_gem, weapon_type, def_prof)
-                    cand_nots: list[tuple[float, str]] = []
-                    seen_nm: set[str] = set()
-                    for nid, nd in gd.nodes.items():
-                        if not nd.get("isNotable") or nd.get("ascendancyName") or nd.get("isKeystone"):
-                            continue
-                        nm = str(nd.get("name", "") or "").strip()
-                        if not nm or nm.lower() in alloc_nots_low or nm.lower() in seen_nm:
-                            continue
-                        seen_nm.add(nm.lower())
-                        rel_sc = score_node_relevance(nd, kw)
-                        if rel_sc > 0:
-                            cand_nots.append((rel_sc, nm))
-                    cand_nots.sort(key=lambda x: x[0], reverse=True)
                     ev_pre_an = w.evaluate_xml(opt_xml)
                     if ev_pre_an.ok:
+                        p_an = _parse_xml_tree_and_skills(opt_xml, gd)
+                        alloc_nots_low = {n.lower() for n in p_an["notables"]}
+                        if cur_anoint:
+                            alloc_nots_low.add(cur_anoint.lower())
+                        kw = _keywords_for_skill(main_gem, weapon_type, def_prof)
+                        if float(ev_pre_an.stats.armour or 0.0) < 1500.0:
+                            kw = [(k, wt) for (k, wt) in kw if "armour" not in k.lower()]
+                        is_ci_an = _infer_defense_profile(ev_pre_an, p_an["keystones"]).startswith("ci_")
+                        cand_nots: list[tuple[float, str]] = []
+                        seen_nm: set[str] = set()
+                        for nid, nd in gd.nodes.items():
+                            if (
+                                not nd.get("isNotable")
+                                or nd.get("ascendancyName")
+                                or nd.get("isKeystone")
+                                or nd.get("unlockConstraint")
+                                or nd.get("isSwitchable")
+                                or not nd.get("recipe")
+                            ):
+                                continue
+                            if is_ci_an and any("bypasses energy shield" in str(st).lower() for st in (nd.get("stats") or ())):
+                                continue
+                            nm = str(nd.get("name", "") or "").strip()
+                            if not nm or nm.lower() in alloc_nots_low or nm.lower() in seen_nm:
+                                continue
+                            seen_nm.add(nm.lower())
+                            rel_sc = score_node_relevance(nd, kw)
+                            if rel_sc > 0:
+                                cand_nots.append((rel_sc, nm))
+                        cand_nots.sort(key=lambda x: x[0], reverse=True)
                         an_best_score = score_evaluation(ev_pre_an, tier, main_gem, est_div, playstyle=eff_ps).overall
                         an_best_dps = float(ev_pre_an.stats.effective_dps or 0.0)
                         an_best_ehp = float(ev_pre_an.stats.total_ehp or 0.0)
@@ -1617,7 +1835,7 @@ def optimize_pob_xml(
                         if an_best_xml != opt_xml:
                             opt_xml = an_best_xml
                             best_score = an_best_score
-        else:
+        elif eff_mode == "full_upgrade":
             # Mode B: Full M.E.T.A. Upgrade (Tree + Supports + Spirit + Gear/Uniques)
             w.close()
             _emit(f"Running Full M.E.T.A. Upgrade for {asc.name} — {main_gem.name} ({eff_budget}, {eff_ps})...")
@@ -1670,39 +1888,6 @@ def optimize_pob_xml(
 
         # Final apples-to-apples evaluation of Optimized XML + strict no-regression guarantee
         _emit("Running final Boss & T15 Map benchmark on optimized build...")
-        was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills))
-        orig_warn_cnt = len(orig_snap.get("warnings") or [])
-
-        def _is_acceptable_upgrade(cand_ev: EvaluationResult, cand_score: float) -> bool:
-            if not cand_ev.ok or cand_score < score_orig + 0.05:
-                return False
-            if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
-                return True
-            c_dps = float(cand_ev.stats.effective_dps or 0.0)
-            o_dps = float(ev_orig.stats.effective_dps or 0.0)
-            c_ehp = float(cand_ev.stats.total_ehp or 0.0)
-            o_ehp = float(ev_orig.stats.total_ehp or 0.0)
-            # Never accept a candidate that regresses BOTH DPS and EHP!
-            if c_dps < o_dps * 0.995 and c_ehp < o_ehp * 0.995:
-                return False
-            # Count remaining warnings on candidate
-            st_c = cand_ev.stats
-            c_warns = 0
-            if st_c.req_str > st_c.str_val + 0.5 or st_c.req_dex > st_c.dex_val + 0.5 or st_c.req_int > st_c.int_val + 0.5:
-                c_warns += 1
-            if st_c.spirit_unreserved < -0.5:
-                c_warns += 1
-            if min(st_c.fire_res, st_c.cold_res, st_c.lightning_res) < 70.0:
-                c_warns += 1
-            cured_warning = c_warns < orig_warn_cnt
-            # Any >3% DPS drop requires either curing a real warning OR a major >=20% EHP upgrade (max 15% DPS trade-off)
-            if c_dps < o_dps * 0.97:
-                if c_dps < o_dps * 0.85:
-                    return False
-                if not cured_warning and c_ehp < o_ehp * 1.20:
-                    return False
-            return True
-
         ev_opt = w.evaluate_xml(opt_xml)
         score_opt = score_evaluation(ev_opt, tier, main_gem, est_div, playstyle=eff_ps).overall if ev_opt.ok else -1e9
         if opt_xml != orig_xml and not _is_acceptable_upgrade(ev_opt, score_opt):

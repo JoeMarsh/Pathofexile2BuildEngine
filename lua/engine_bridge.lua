@@ -127,6 +127,23 @@ function ENGINE_INIT()
 			end
 		end
 	end)
+	-- Allow Daggers alongside Trap/TrapTool on PoE2 1.0 Shadow Trap skills (e.g. dual-Dagger Cluster Trap Infiltrator)
+	pcall(function()
+		if data and data.skills then
+			local trapBases = {
+				"FreezingTrap", "ConcussiveTrap", "FireTrap", "PoisonTrap",
+				"ElectrocutionTrap", "NullTrap", "ClusterTrap", "ShrapnelTrap",
+			}
+			for _, baseId in ipairs(trapBases) do
+				for _, suf in ipairs({ "ThrowPlayer", "Player" }) do
+					local sk = data.skills[baseId .. suf]
+					if sk and type(sk.weaponTypes) == "table" and (sk.weaponTypes["Trap"] or sk.weaponTypes["TrapTool"]) then
+						sk.weaponTypes["Dagger"] = true
+					end
+				end
+			end
+		end
+	end)
 	local okExp, modExp = pcall(require, "Modules.BuildExportPoE2")
 	if okExp then
 		_BuildExportPoE2 = modExp

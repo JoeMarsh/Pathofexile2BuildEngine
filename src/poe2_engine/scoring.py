@@ -490,7 +490,14 @@ def score_evaluation(
                 + life_rem_credit
             )
             net_life_drain = life_burn - life_rec
-            if net_life_drain > max(25.0, s.life * 0.10):
+            # Tighten free pass when life recovery covers <50% of life burn (blocks Atalui's Bloodletting
+            # mana-deficit loophole on 0-regen / 0-leech builds like Lv95 Amazon Ice Shot!)
+            free_life_drain = (
+                max(15.0, s.life * 0.025)
+                if life_rec < life_burn * 0.50
+                else max(25.0, s.life * 0.10)
+            )
+            if net_life_drain > free_life_drain:
                 drain_frac = net_life_drain / max(100.0, s.life)
                 penalty += min(140.0, 15.0 + drain_frac * 220.0)
                 if drain_frac >= 0.22:

@@ -604,8 +604,9 @@ def score_node_relevance(
     if node.get("isClassStart") or node.get("isAscendancyStart"):
         return 0.0
     if node.get("isKeystone"):
-        # Keystones have major downsides; let PoB2 evaluate them selectively rather than blindly grabbing
-        return 0.5
+        # Keystones have major downsides and are explored selectively in `_explore_beneficial_keystones`;
+        # never allocate irrelevant keystones (e.g. Whispers of Doom on 0-curse builds) as spare-point filler!
+        return 0.0
     v_opts = node.get("variantOptions")
     if isinstance(v_opts, list) and v_opts:
         best_opt_val = 0.0
@@ -2126,7 +2127,11 @@ def prune_and_replace_dead_leaves(
         cur_ev, cur_sc, cur_obj, cur_attr = best_add_res
 
     final_main = [n for n in cur_set if n != root][:max_passives]
-    if cur_ev.ok and cur_obj >= best_obj - 0.05:
+    # Never throw away live passive points without a strict objective improvement from reinvestment!
+    if cur_ev.ok and (
+        cur_obj > best_obj + 0.05
+        or (len(final_main) >= len(best_main) and cur_obj >= best_obj - 0.01)
+    ):
         return final_main, cur_attr, cur_ev, cur_sc, cur_obj
     return best_main, best_attr, best_eval, best_score, best_obj
 
@@ -2402,6 +2407,7 @@ def optimize_passive_tree(
     min_dps_floor: float = 0.0,
     extra_ws_nodes: list[int] | None = None,
     extra_ws_map: dict[int, int] | None = None,
+    accept_fn: Callable[[EvaluationResult, float], bool] | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2572,6 +2578,8 @@ def optimize_passive_tree(
         if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
             short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
             adj -= 250.0 + short_frac * 200.0
+        if accept_fn is not None and ev.ok and not accept_fn(ev, sc.overall):
+            adj -= 250.0
         return ev, sc, adj
 
     best_main = list(init_main)
@@ -2594,7 +2602,24 @@ def optimize_passive_tree(
             if seed_nodes and respec_penalty_per_node > 0:
                 obj_rep -= len(set(seed_nodes) - set(best_main)) * respec_penalty_per_node
             if obj_rep >= best_obj - 0.5:
+                prev_obj_rep = best_obj
                 best_attr, best_eval, best_score, best_obj = repaired_attr, ev_rep, sc_rep, obj_rep
+                if step_cb is not None and obj_rep > prev_obj_rep + 0.5:
+                    try:
+                        step_cb({
+                            "phase": "tree",
+                            "step": 0,
+                            "total": max(1, int(iterations)),
+                            "cand_score": round(float(sc_rep.overall), 1),
+                            "best_score": round(float(sc_rep.overall), 1),
+                            "dps": round(float(ev_rep.stats.effective_dps), 0),
+                            "ehp": round(float(ev_rep.stats.total_ehp), 0),
+                            "improved": True,
+                            "nodes": list(best_main),
+                            "message": "Repaired attribute travel nodes to meet gem/gear requirements",
+                        })
+                    except Exception:
+                        pass
 
     if iterations <= 0 or max_passives <= 4:
         return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
@@ -2740,6 +2765,7 @@ def optimize_passive_tree(
                 min_dps_floor=min_dps_floor,
                 extra_ws_nodes=extra_ws_nodes,
                 extra_ws_map=extra_ws_map,
+                accept_fn=accept_fn,
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)

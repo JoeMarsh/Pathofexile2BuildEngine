@@ -313,6 +313,7 @@ def optimize_passive_tree_node_power(
     min_dps_floor: float = 0.0,
     extra_ws_nodes: list[int] | None = None,
     extra_ws_map: dict[int, int] | None = None,
+    accept_fn: Any | None = None,
 ) -> NodePowerTreeResult:
     """Run Iterative PoB2-Grounded Node-Power Steiner-2Opt + Live Pareto Sweep.
 
@@ -356,6 +357,8 @@ def optimize_passive_tree_node_power(
         if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
             short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
             obj -= 250.0 + short_frac * 200.0
+        if accept_fn is not None and ev.ok and not accept_fn(ev, sc.overall):
+            obj -= 250.0
         return ev, sc, obj
 
     cur_main = list(init_main)
@@ -372,6 +375,12 @@ def optimize_passive_tree_node_power(
     sub_g = g.subgraph(reachable_set)
 
     excl_low = tuple(p.lower() for p in (exclude_phrases or ()) if p)
+    _hard_poison_phrases = (
+        "bypasses energy shield",
+        "mana costs converted to life costs",
+        "instead of mana regeneration",
+        "increased mana cost of skills",
+    )
 
     def _is_mechanically_excluded(nid: int) -> bool:
         if not excl_low:
@@ -382,7 +391,13 @@ def optimize_passive_tree_node_power(
         stats = nd.get("stats") or ()
         if not stats:
             return False
-        # Skip notable only when ALL of its stat lines belong to excluded weapon/minion/totem classes
+        # Hard-ban / poison stats (e.g. Heavy Buffer "5% of Damage taken bypasses Energy Shield" on CI!)
+        # must match via ANY stat line, never ALL, because multi-line notables also carry "+40% inc ES"!
+        for s in stats:
+            sl = str(s).lower()
+            if any(hp in sl and any(hp in ep or ep in hp for ep in excl_low) for hp in _hard_poison_phrases):
+                return True
+        # Skip notable for weapon/minion/totem class mismatch only when ALL of its stat lines belong to excluded classes
         return all(any(ep in str(s).lower() for ep in excl_low) for s in stats)
 
     nots_and_sockets = [
