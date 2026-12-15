@@ -643,6 +643,8 @@ class PoBWorker:
         attribute_choices: dict[str, int] | None = None,
         weapon_sets: dict[str, int] | None = None,
         active_weapon_set: int | None = None,
+        include_exports: bool = False,
+        export_name: str | None = None,
     ) -> EvaluationResult:
         payload: dict[str, Any] = {
             "classId": class_id,
@@ -654,6 +656,10 @@ class PoBWorker:
             payload["weaponSets"] = weapon_sets
         if active_weapon_set is not None:
             payload["activeWeaponSet"] = active_weapon_set
+        if include_exports:
+            payload["includeExports"] = True
+            if export_name:
+                payload["exportName"] = export_name
         raw = self._call_json("ENGINE_EVAL_TREE_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 

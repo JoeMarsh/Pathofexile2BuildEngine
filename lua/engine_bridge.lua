@@ -2536,7 +2536,15 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
 	end
-	local result = collectBuildMetrics(false, nil)
+	local exportMeta = nil
+	if patch.includeExports == true then
+		exportMeta = {
+			name = patch.exportName or "PoE2 Engine Optimized Build",
+			author = "PoE Engine (M.E.T.A.)",
+			description = patch.exportDescription or "",
+		}
+	end
+	local result = collectBuildMetrics(patch.includeExports == true, exportMeta)
 	if patch.includeGroupWitness == true then
 		result.groupWitnesses = collectGroupWitnesses()
 	end
@@ -2596,7 +2604,15 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast skills eval failed: " .. tostring(runErr) })
 	end
-	local result = collectBuildMetrics(false, nil)
+	local exportMeta = nil
+	if patch.includeExports == true then
+		exportMeta = {
+			name = patch.exportName or "PoE2 Engine Optimized Build",
+			author = "PoE Engine (M.E.T.A.)",
+			description = patch.exportDescription or "",
+		}
+	end
+	local result = collectBuildMetrics(patch.includeExports == true, exportMeta)
 	if patch.includeGroupWitness == true then
 		result.groupWitnesses = collectGroupWitnesses()
 	end
