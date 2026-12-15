@@ -261,18 +261,22 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   function renderComparison(d) {
     const o = d.original, n = d.optimized, dl = d.deltas || {}, ch = d.changes || {};
     const os = o.stats || {}, ns = n.stats || {};
+    const fmtWarn = (ws) =>
+      Array.isArray(ws) && ws.length
+        ? `<div class="meta-score-warns">${ws.map((w) => `<span class="meta-warn-pill">${esc(w)}</span>`).join("")}</div>`
+        : "";
     const metrics = [
-      ["Engine Score", Number(o.score).toFixed(1), Number(n.score).toFixed(1), dl.score, false],
-      ["Effective DPS", fmtNum(os.dps), fmtNum(ns.dps), dl.dps, false],
-      ["Total EHP", fmtNum(os.ehp), fmtNum(ns.ehp), dl.ehp, false],
-      ["Life / ES", `${fmtNum(os.life)} / ${fmtNum(os.es)}`, `${fmtNum(ns.life)} / ${fmtNum(ns.es)}`, dl.ehp, false],
-      ["Phys Max Hit", fmtNum(os.phys_max_hit), fmtNum(ns.phys_max_hit), dl.phys_max_hit, false],
-      ["Ele Max Hit", fmtNum(os.ele_max_hit), fmtNum(ns.ele_max_hit), dl.ele_max_hit, false],
-      ["Pinnacle Boss Kill %", `${os.boss_kill_pct}%`, `${ns.boss_kill_pct}%`, dl.boss_kill_pct, false],
-      ["Pinnacle Boss TTK", `${os.boss_ttk}s`, `${ns.boss_ttk}s`, dl.boss_ttk, true],
-      ["T15 Maps / hr", `${os.maps_per_hour}`, `${ns.maps_per_hour}`, dl.maps_per_hour, false],
-      ["Resists (F/C/L/Ch)", `${os.fire_res}/${os.cold_res}/${os.lightning_res}/${os.chaos_res}`, `${ns.fire_res}/${ns.cold_res}/${ns.lightning_res}/${ns.chaos_res}`, null, false],
-      ["Passives Used", `${o.passives_used} (+${o.asc_nodes_used} asc)`, `${n.passives_used} (+${n.asc_nodes_used} asc)`, null, false],
+      ["Engine Score", `${Number(o.score).toFixed(1)}${fmtWarn(o.warnings)}`, `${Number(n.score).toFixed(1)}${fmtWarn(n.warnings)}`, dl.score, false, true],
+      ["Effective DPS", fmtNum(os.dps), fmtNum(ns.dps), dl.dps, false, false],
+      ["Total EHP", fmtNum(os.ehp), fmtNum(ns.ehp), dl.ehp, false, false],
+      ["Life / ES", `${fmtNum(os.life)} / ${fmtNum(os.es)}`, `${fmtNum(ns.life)} / ${fmtNum(ns.es)}`, dl.ehp, false, false],
+      ["Phys Max Hit", fmtNum(os.phys_max_hit), fmtNum(ns.phys_max_hit), dl.phys_max_hit, false, false],
+      ["Ele Max Hit", fmtNum(os.ele_max_hit), fmtNum(ns.ele_max_hit), dl.ele_max_hit, false, false],
+      ["Pinnacle Boss Kill %", `${os.boss_kill_pct}%`, `${ns.boss_kill_pct}%`, dl.boss_kill_pct, false, false],
+      ["Pinnacle Boss TTK", `${os.boss_ttk}s`, `${ns.boss_ttk}s`, dl.boss_ttk, true, false],
+      ["T15 Maps / hr", `${os.maps_per_hour}`, `${ns.maps_per_hour}`, dl.maps_per_hour, false, false],
+      ["Resists (F/C/L/Ch)", `${os.fire_res}/${os.cold_res}/${os.lightning_res}/${os.chaos_res}`, `${ns.fire_res}/${ns.cold_res}/${ns.lightning_res}/${ns.chaos_res}`, null, false, false],
+      ["Passives Used", `${o.passives_used} (+${o.asc_nodes_used} asc)`, `${n.passives_used} (+${n.asc_nodes_used} asc)`, null, false, false],
     ];
 
     const chips = (added, removed, empty) => {
@@ -316,11 +320,11 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
             </tr>
           </thead>
           <tbody>
-            ${metrics.map(([lbl, a, b, dlObj, inv]) => `
+            ${metrics.map(([lbl, a, b, dlObj, inv, isHtml]) => `
               <tr>
                 <td><b>${esc(lbl)}</b></td>
-                <td class="num muted">${esc(a)}</td>
-                <td class="num strong">${esc(b)}</td>
+                <td class="num muted">${isHtml ? a : esc(a)}</td>
+                <td class="num strong">${isHtml ? b : esc(b)}</td>
                 <td class="num">${dlObj ? fmtDelta(dlObj, inv) : '<span class="meta-delta-flat">—</span>'}</td>
               </tr>
             `).join("")}

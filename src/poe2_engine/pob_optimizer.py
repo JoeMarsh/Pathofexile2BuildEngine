@@ -355,6 +355,20 @@ def _serialize_build_snapshot(
     st = ev.stats
     boss = sim_dict.get("pinnacle_boss") or {}
     wmap = sim_dict.get("t15_map") or sim_dict.get("waystone_t15") or {}
+    warnings: list[str] = []
+    missing_attrs: list[str] = []
+    if st.req_str > st.str_val + 0.5:
+        missing_attrs.append(f"STR {int(round(st.str_val))}/{int(round(st.req_str))}")
+    if st.req_dex > st.dex_val + 0.5:
+        missing_attrs.append(f"DEX {int(round(st.dex_val))}/{int(round(st.req_dex))}")
+    if st.req_int > st.int_val + 0.5:
+        missing_attrs.append(f"INT {int(round(st.int_val))}/{int(round(st.req_int))}")
+    if missing_attrs:
+        warnings.append("Unmet " + ", ".join(missing_attrs))
+    if st.spirit_unreserved < -0.5:
+        warnings.append(f"Spirit overflow ({int(round(st.spirit_unreserved))})")
+    if min(st.fire_res, st.cold_res, st.lightning_res) < 70:
+        warnings.append("Uncapped ele resists")
     return {
         "label": label,
         "class_name": ev.class_name,
@@ -364,6 +378,7 @@ def _serialize_build_snapshot(
         "pob_code": encode_pob_code(xml_text),
         "has_build_json": has_build_json,
         "score": round(float(score_overall), 1),
+        "warnings": warnings,
         "passives_used": len(parsed["active_main_nodes"]),
         "asc_nodes_used": int(parsed.get("spent_asc_points", len(parsed["asc_nodes"]))),
         "ws2_nodes_used": len(parsed.get("ws2_nodes") or ()),

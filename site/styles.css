@@ -3273,6 +3273,17 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   line-height: 1.45;
 }
 .meta-notice-bar strong { color: var(--cyan); }
+.meta-score-warns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 4px; }
+.meta-warn-pill {
+  display: inline-flex;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font: 600 10px/1.4 var(--font-sans);
+  background: rgba(251, 146, 60, 0.14);
+  border: 1px solid rgba(251, 146, 60, 0.4);
+  color: #fdba74;
+  white-space: nowrap;
+}
 @media (max-width: 780px) {
   .meta-setup-row { grid-template-columns: 1fr; }
 }
