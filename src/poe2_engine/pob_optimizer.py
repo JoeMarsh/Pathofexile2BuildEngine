@@ -362,7 +362,7 @@ def _extract_inspection_lists(insp_raw: dict[str, Any], gd: GameData) -> dict[st
             if not gname or gname.lower() == main_name_low:
                 continue
             gi = gd.gems_by_name.get(gname)
-            if gi and not gi.is_support and gi.spirit_cost > 0:
+            if (gi and not gi.is_support and gi.spirit_cost > 0) or gname.lower() == "blasphemy":
                 spirit_gems.append(gname)
 
     return {
@@ -1134,11 +1134,23 @@ def optimize_pob_xml(
                         "cast on elemental ailment", "cast on freeze", "cast on shock", "cast on ignite",
                         "herald of ice", "herald of thunder", "herald of ash", "combat frenzy",
                         "embitter", "ice bite", "ice bite ii", "innervate", "wildfire",
+                        "lightning conduit", "snap",
                     ))
-                    or any("blackflame" in u or "call of the brotherhood" in u or "blueflame" in u for u in all_uni_low)
-                    or any(k in all_not_low for k in ("biting frost", "heart of ice", "flamekeeper", "burn away"))
+                    or any("blackflame" in u or "call of the brotherhood" in u or "blueflame" in u or "yoke of suffering" in u for u in all_uni_low)
+                    or any(k in all_not_low for k in (
+                        "biting frost", "heart of ice", "flamekeeper", "burn away",
+                        "strike twice", "shocking limit", "breath of lightning",
+                    ))
+                    or float(getattr(cur_ev.stats, "shock_chance", 0.0) or 0.0) >= 25.0
                     or cur_ev.stats.total_dot_dps > cur_ev.stats.effective_dps * 0.25
                 )
+                has_yoke = any("yoke of suffering" in u for u in all_uni_low)
+                mg_tags_low = {str(t).lower() for t in (getattr(main_gem, "tags", None) or ())}
+                is_ranged_main = bool(
+                    ("bow" in mg_tags_low or "crossbow" in mg_tags_low or "spell" in mg_tags_low or "projectile" in mg_tags_low)
+                    and "melee" not in mg_tags_low
+                )
+                is_minion_main = "minion" in mg_tags_low
 
                 def _is_ci_banned_support(sup: GemInfo) -> bool:
                     sn = sup.name.lower()
@@ -1155,6 +1167,9 @@ def optimize_pob_xml(
                     if s.name.lower() != "hourglass"
                     and not (is_ci and _is_ci_banned_support(s))
                     and not (ailment_dependent and s.name.lower() == "elemental focus")
+                    and not (has_yoke and s.name.lower() == "immolate")
+                    and not (is_ranged_main and s.name.lower().startswith("close combat"))
+                    and not (is_minion_main and s.name.lower().startswith("brutality"))
                 ]
                 skills_payload = _xml_skills_to_payload(p_cur["skill_groups"])
                 main_grp_gems = skills_payload[g_i]["gems"] if g_i < len(skills_payload) else []
@@ -1196,26 +1211,56 @@ def optimize_pob_xml(
                     return cur_xml, cur_ev, cur_score
 
                 fast_best_score = fast_base_score
+                best_fast_dps = float(base_fast_ev.stats.effective_dps or 0.0)
+                best_fast_ehp = float(base_fast_ev.stats.total_ehp or 0.0)
+
+                # Measure each current support's marginal DPS contribution so we:
+                #   1. Preserve known mechanical / unmodeled-in-PoB2 supports (e.g. Window of Opportunity,
+                #      Burgeon, Momentum, Aftershock, Ahn's Citadel, Kaom's Madness, Salvo, Fork, Ricochet)
+                #      when PoB2 reports <= 0.5% DPS contribution for them.
+                #   2. Optimize weakest slots FIRST (fixes greedy slot-0 locking out dead +0% slots!).
+                _mech_unmodeled = {
+                    "window of opportunity", "window of opportunity ii", "burgeon", "burgeon ii",
+                    "momentum", "aftershock", "aftershock ii", "ahn's citadel", "kaom's madness",
+                    "salvo", "fork", "ricochet", "ricochet ii", "nova projectiles",
+                    "chain", "chain ii", "chain iii", "multishot", "kurgal's leash",
+                    "escalating poison", "excision",
+                }
+                slot_contrib: list[tuple[float, int, int]] = []
+                for pos_i, g_pos in enumerate(sup_gem_indices):
+                    sn_low = cur_sup_names[pos_i].strip().lower()
+                    without_gems = [g for k_i, g in enumerate(group_gems_live) if k_i != g_pos]
+                    ev_wo = w.evaluate_group_gems_fast(g_i + 1, without_gems)
+                    wo_dps = float(ev_wo.stats.effective_dps or 0.0) if ev_wo.ok else best_fast_dps
+                    contrib_pct = (best_fast_dps - wo_dps) / max(1.0, best_fast_dps)
+                    if sn_low in _mech_unmodeled and contrib_pct <= 0.005:
+                        continue
+                    slot_contrib.append((contrib_pct, pos_i, g_pos))
+                # Restore original group after leave-one-out probe
+                w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
+                if not slot_contrib:
+                    return cur_xml, cur_ev, cur_score
+                slot_contrib.sort(key=lambda x: x[0])  # weakest slot first!
+
+                probe_g_pos = slot_contrib[0][2]
                 ranked_cands: list[tuple[float, GemInfo]] = []
-                orig_slot0_live = dict(group_gems_live[sup_gem_indices[0]])
-                orig_slot0 = dict(main_grp_gems[sup_gem_indices[0]])
+                orig_slot0_live = dict(group_gems_live[probe_g_pos])
+                orig_slot0 = dict(main_grp_gems[probe_g_pos])
                 used_all_low = {n.lower() for n in cur_sup_names}
                 for cand in cand_sups:
                     if cand.name.lower() in used_all_low:
                         continue
-                    group_gems_live[sup_gem_indices[0]] = {**orig_slot0, "name": cand.name, "id": cand.id or None, "isSupport": True}
+                    group_gems_live[probe_g_pos] = {**orig_slot0, "name": cand.name, "id": cand.id or None, "isSupport": True}
                     ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
                     if ev_c.ok:
                         sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                         ranked_cands.append((sc_c, cand))
-                group_gems_live[sup_gem_indices[0]] = orig_slot0_live
+                group_gems_live[probe_g_pos] = orig_slot0_live
                 ranked_cands.sort(key=lambda x: x[0], reverse=True)
                 top_cands = [c for _, c in ranked_cands[:10]]
 
                 changed_slots: dict[int, GemInfo] = {}
-                best_fast_dps = float(base_fast_ev.stats.effective_dps or 0.0)
-                best_fast_ehp = float(base_fast_ev.stats.total_ehp or 0.0)
-                for pos_i, g_pos in enumerate(sup_gem_indices):
+                for step_num, (_, pos_i, g_pos) in enumerate(slot_contrib, start=1):
                     orig_slot_live = dict(group_gems_live[g_pos])
                     orig_slot = dict(main_grp_gems[g_pos])
                     best_slot_gem: GemInfo | None = None
@@ -1246,8 +1291,8 @@ def optimize_pob_xml(
                         if step_cb is not None:
                             step_cb({
                                 "phase": "supports",
-                                "step": pos_i + 1,
-                                "total": len(sup_gem_indices),
+                                "step": step_num,
+                                "total": len(slot_contrib),
                                 "cand_score": round(float(fast_best_score), 1),
                                 "best_score": round(float(fast_best_score), 1),
                                 "dps": round(float(best_fast_dps), 0),
@@ -1376,11 +1421,69 @@ def optimize_pob_xml(
                     cand_nodes = list(dict.fromkeys([*sol_main, *tree_sol.ascendancy_nodes]))
                     export_ws_payload: dict[str, int] | None = None
                     if inactive_ws_list and inactive_ws_map:
-                        export_ws_payload = {}
-                        for wn in inactive_ws_list:
-                            if wn not in sol_set and wn in inactive_ws_map:
-                                cand_nodes.append(wn)
-                                export_ws_payload[str(wn)] = inactive_ws_map[wn]
+                        active_ws_idx = int(orig_parsed.get("active_weapon_set", 1))
+                        orig_active_ws_set = set(orig_parsed.get(f"ws{active_ws_idx}_nodes") or [])
+                        # Keep only inactive WS nodes still reachable from sol_main via the tree graph
+                        g_exp = gd.main_graph_for(asc.name, tree_sol.ascendancy_nodes, extra_nodes=sol_main)
+                        sol_global_core = {cls.start_node_id} | set(sol_main)
+                        inact_candidates = [wn for wn in inactive_ws_list if wn not in sol_set and wn in inactive_ws_map]
+                        # Iteratively keep inactive WS nodes connected to global core (or another kept inactive WS node)
+                        kept_inact: set[int] = set()
+                        changed_k = True
+                        while changed_k:
+                            changed_k = False
+                            for wn in inact_candidates:
+                                if wn in kept_inact:
+                                    continue
+                                nbs = gd.nodes.get(wn, {}).get("linked") or []
+                                if any(int(nb) in sol_global_core or int(nb) in kept_inact for nb in nbs):
+                                    kept_inact.add(wn)
+                                    changed_k = True
+                        if kept_inact:
+                            # Peel leaf-side non-keystone/non-socket nodes from sol_main into active_ws_idx
+                            # so total legal points = global + max(ws1, ws2, ws3) <= max_passives!
+                            max_ws_inact = max(
+                                sum(1 for wn in kept_inact if inactive_ws_map.get(wn) == wsi)
+                                for wsi in (1, 2, 3)
+                                if wsi != active_ws_idx
+                            )
+                            # Anchor nodes that directly bridge to kept_inact must remain global (allocMode=0)
+                            bridge_anchors: set[int] = set()
+                            for wn in kept_inact:
+                                for nb in (gd.nodes.get(wn, {}).get("linked") or []):
+                                    if int(nb) in sol_global_core:
+                                        bridge_anchors.add(int(nb))
+                            peeled_active_ws: set[int] = set()
+                            rem_global = set(sol_global_core)
+                            for _ in range(max_ws_inact):
+                                leaves = [
+                                    n for n in rem_global
+                                    if n != cls.start_node_id
+                                    and n not in bridge_anchors
+                                    and not (gd.nodes.get(n) or {}).get("isKeystone")
+                                    and not (gd.nodes.get(n) or {}).get("isJewelSocket")
+                                    and not (gd.nodes.get(n) or {}).get("containJewelSocket")
+                                    and (n not in g_exp or sum(1 for nb in g_exp.neighbors(n) if nb in rem_global) <= 1)
+                                ]
+                                if not leaves:
+                                    break
+                                # Prefer peeling nodes that were originally in active_ws_set
+                                leaves.sort(key=lambda n: (0 if n in orig_active_ws_set else 1, n))
+                                pick = leaves[0]
+                                rem_global.remove(pick)
+                                peeled_active_ws.add(pick)
+                            # Only re-attach up to len(peeled_active_ws) inactive WS nodes per inactive set so budget is 100% legal!
+                            ws_budget_cap = len(peeled_active_ws)
+                            if ws_budget_cap > 0:
+                                export_ws_payload = {str(n): active_ws_idx for n in peeled_active_ws}
+                                counts_by_ws: dict[int, int] = {}
+                                for wn in inactive_ws_list:
+                                    if wn in kept_inact:
+                                        wsi = inactive_ws_map[wn]
+                                        if counts_by_ws.get(wsi, 0) < ws_budget_cap:
+                                            counts_by_ws[wsi] = counts_by_ws.get(wsi, 0) + 1
+                                            cand_nodes.append(wn)
+                                            export_ws_payload[str(wn)] = wsi
                     rep_attr, rep_ev = repair_attribute_choices(
                         w, gd, cls, asc, main_gem,
                         list(sol_main), list(tree_sol.ascendancy_nodes),
@@ -1416,6 +1519,7 @@ def optimize_pob_xml(
                     opt_xml, best_ev, best_score = _run_support_pass(opt_xml, ev_r2, sc_r2, "Round 2")
 
             # 4. Amulet Anoint Optimizer (tests top unallocated notables directly on your exact Amulet!)
+            pre_anoint_xml = opt_xml
             if optimize_anoint and not (cancel_fn and cancel_fn()):
                 amulet_id, cur_anoint = _extract_amulet_anoint(opt_xml)
                 if amulet_id:
@@ -1445,6 +1549,12 @@ def optimize_pob_xml(
                         an_best_ehp = float(ev_pre_an.stats.total_ehp or 0.0)
                         an_best_xml = opt_xml
                         an_best_name = cur_anoint
+                        was_hyd_an = bool(auto_fill_missing and (missing_gear or missing_skills))
+                        an_dps_floor = (
+                            0.0
+                            if (was_hyd_an or ev_orig.stats.effective_dps < 5000.0)
+                            else float(ev_orig.stats.effective_dps) * (0.86 if (score_orig < 0.0 or eff_ps == "hardcore") else 0.97)
+                        )
                         an_limit = 10 if (use_node_power or two_round) else 6
                         for idx_a, (_, nm) in enumerate(cand_nots[:an_limit], start=1):
                             if cancel_fn and cancel_fn():
@@ -1458,7 +1568,8 @@ def optimize_pob_xml(
                             a_ehp = float(ev_a.stats.total_ehp or 0.0)
                             improved_an = bool(
                                 sc_a > an_best_score + 0.15
-                                and (a_dps >= an_best_dps * 0.98 or a_ehp >= an_best_ehp * 1.05)
+                                and (an_dps_floor <= 0.0 or a_dps >= an_dps_floor)
+                                and (a_dps >= an_best_dps * 0.98 or a_ehp >= an_best_ehp * 1.08)
                             )
                             if improved_an:
                                 an_best_score = sc_a
@@ -1536,41 +1647,62 @@ def optimize_pob_xml(
 
         # Final apples-to-apples evaluation of Optimized XML + strict no-regression guarantee
         _emit("Running final Boss & T15 Map benchmark on optimized build...")
-        ev_opt = w.evaluate_xml(opt_xml)
-        if not ev_opt.ok:
-            opt_xml = orig_xml
-            ev_opt = ev_orig
-        score_opt = score_evaluation(ev_opt, tier, main_gem, est_div, playstyle=eff_ps).overall
-        # Never return a downgrade relative to the original build.
-        # Allow a modest DPS trade-off (up to 15%) when fixing a negative-score penalty or achieving a
-        # major +5.0 overall Engine Score gain — but NEVER gut a working build's DPS!
         was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills))
-        major_score_upgrade = (score_orig < 0.0 and score_opt > score_orig + 1.0) or (score_opt >= score_orig + 5.0)
-        if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
-            min_dps_ratio = 0.0
-        elif major_score_upgrade:
-            min_dps_ratio = 0.85
-        else:
-            min_dps_ratio = 0.90 if eff_ps == "hardcore" else 0.97
-        dps_dropped_too_much = (
-            min_dps_ratio > 0.0
-            and ev_opt.stats.effective_dps < ev_orig.stats.effective_dps * min_dps_ratio
-            and (eff_ps != "hardcore" or ev_opt.stats.total_ehp < ev_orig.stats.total_ehp * 1.15)
-        )
-        if opt_xml != orig_xml and (score_opt < score_orig + 0.05 or dps_dropped_too_much):
-            # Fall back to Round-1 support-upgraded working_xml before discarding everything to orig_xml!
-            fell_back_to_working = False
-            if working_xml != orig_xml and working_xml != opt_xml:
-                ev_wk = w.evaluate_xml(working_xml)
-                if ev_wk.ok:
-                    sc_wk = score_evaluation(ev_wk, tier, main_gem, est_div, playstyle=eff_ps).overall
-                    if sc_wk >= score_orig + 0.05 and ev_wk.stats.effective_dps >= ev_orig.stats.effective_dps * 0.97:
-                        opt_xml = working_xml
-                        ev_opt = ev_wk
-                        score_opt = sc_wk
+        orig_warn_cnt = len(orig_snap.get("warnings") or [])
+
+        def _is_acceptable_upgrade(cand_ev: EvaluationResult, cand_score: float) -> bool:
+            if not cand_ev.ok or cand_score < score_orig + 0.05:
+                return False
+            if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
+                return True
+            c_dps = float(cand_ev.stats.effective_dps or 0.0)
+            o_dps = float(ev_orig.stats.effective_dps or 0.0)
+            c_ehp = float(cand_ev.stats.total_ehp or 0.0)
+            o_ehp = float(ev_orig.stats.total_ehp or 0.0)
+            # Never accept a candidate that regresses BOTH DPS and EHP!
+            if c_dps < o_dps * 0.995 and c_ehp < o_ehp * 0.995:
+                return False
+            # Count remaining warnings on candidate
+            st_c = cand_ev.stats
+            c_warns = 0
+            if st_c.req_str > st_c.str_val + 0.5 or st_c.req_dex > st_c.dex_val + 0.5 or st_c.req_int > st_c.int_val + 0.5:
+                c_warns += 1
+            if st_c.spirit_unreserved < -0.5:
+                c_warns += 1
+            if min(st_c.fire_res, st_c.cold_res, st_c.lightning_res) < 70.0:
+                c_warns += 1
+            cured_warning = c_warns < orig_warn_cnt
+            # Any >3% DPS drop requires either curing a real warning OR a major >=20% EHP upgrade (max 15% DPS trade-off)
+            if c_dps < o_dps * 0.97:
+                if c_dps < o_dps * 0.85:
+                    return False
+                if not cured_warning and c_ehp < o_ehp * 1.20:
+                    return False
+            return True
+
+        ev_opt = w.evaluate_xml(opt_xml)
+        score_opt = score_evaluation(ev_opt, tier, main_gem, est_div, playstyle=eff_ps).overall if ev_opt.ok else -1e9
+        if opt_xml != orig_xml and not _is_acceptable_upgrade(ev_opt, score_opt):
+            # Cascade fallbacks: pre_anoint_xml -> working_xml (Round-1 supports) -> orig_xml
+            fallback_ok = False
+            fallback_cands = []
+            if eff_mode == "keep_gear":
+                if locals().get("pre_anoint_xml") and pre_anoint_xml not in (opt_xml, orig_xml):
+                    fallback_cands.append(pre_anoint_xml)
+                if working_xml not in (opt_xml, orig_xml) and working_xml not in fallback_cands:
+                    fallback_cands.append(working_xml)
+            for fb_xml in fallback_cands:
+                ev_fb = w.evaluate_xml(fb_xml)
+                if ev_fb.ok:
+                    sc_fb = score_evaluation(ev_fb, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    if _is_acceptable_upgrade(ev_fb, sc_fb):
+                        opt_xml = fb_xml
+                        ev_opt = ev_fb
+                        score_opt = sc_fb
                         opt_build_json = ""
-                        fell_back_to_working = True
-            if not fell_back_to_working:
+                        fallback_ok = True
+                        break
+            if not fallback_ok:
                 opt_xml = orig_xml
                 ev_opt = ev_orig
                 score_opt = score_orig

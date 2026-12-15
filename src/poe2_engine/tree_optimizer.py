@@ -2245,7 +2245,7 @@ def _prune_leaves(
         leaves = [
             n
             for n in cur
-            if n != root and n not in prot and sum(1 for nb in g.neighbors(n) if nb in cur) <= 1
+            if n != root and n not in prot and (n not in g or sum(1 for nb in g.neighbors(n) if nb in cur) <= 1)
         ]
         if not leaves:
             break
@@ -2327,7 +2327,7 @@ def crossover_passive_trees(
         leaves = [
             n
             for n in cur
-            if n != root and n not in prot and sum(1 for nb in g.neighbors(n) if nb in cur) <= 1
+            if n != root and n not in prot and (n not in g or sum(1 for nb in g.neighbors(n) if nb in cur) <= 1)
         ]
         if not leaves:
             break
@@ -2454,7 +2454,7 @@ def optimize_passive_tree(
             weapon_type=weapon_type,
             main_gem=main_gem,
         )
-    g = game_data.main_graph_for(asc.name, asc_nodes)
+    g = game_data.main_graph_for(asc.name, asc_nodes, extra_nodes=seed_nodes or ())
 
     # Mandatory Keystone seeds: Unarmed Hollow Palm (64601), Giant's Blood + Shield (32349), and CI (56349)
     protected_nodes: set[int] = set()
@@ -2628,7 +2628,7 @@ def optimize_passive_tree(
             main_gem=main_gem,
             keywords=keywords,
         )
-        g = game_data.main_graph_for(asc.name, asc_nodes)
+        g = game_data.main_graph_for(asc.name, asc_nodes, extra_nodes=seed_nodes or ())
 
     # Dynamic live mana-deficit & attribute-deficit boost: if the build is burning more mana/sec than
     # it recovers OR still has unmet STR/DEX/INT requirements after initial travel-node repair, inject
@@ -2949,7 +2949,7 @@ def _eligible_keystones(
     elif defense_profile == "es_hybrid":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
-        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
+        if not st.chaos_immune and not getattr(st, "eternal_life", False) and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
         if st.life_regen >= 35 and not st.chaos_immune:
             allowed.add("Zealot's Oath")
@@ -2960,7 +2960,7 @@ def _eligible_keystones(
             allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
+        if not st.chaos_immune and not getattr(st, "eternal_life", False) and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
         if can_glancing_blows:

@@ -326,7 +326,7 @@ def optimize_passive_tree_node_power(
     from poe2_engine.tree_optimizer import auto_attribute_choices, repair_attribute_choices
 
     t_start = time.perf_counter()
-    g = game_data.main_graph_for(asc.name, asc_nodes)
+    g = game_data.main_graph_for(asc.name, asc_nodes, extra_nodes=init_main)
     root = cls.start_node_id
     prot = set(protected_nodes or ()) | {root}
     pob_evals = 0

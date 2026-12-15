@@ -1537,9 +1537,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			lightningCanFreeze = hasFlag("LightningCanFreeze"),
 			fireCanShock = hasFlag("FireCanShock"),
 			coldCanIgnite = hasFlag("ColdCanIgnite"),
-			cannotFreeze = hasFlag("CannotFreeze"),
-			cannotShock = hasFlag("CannotShock"),
-			cannotIgnite = hasFlag("CannotIgnite"),
+			cannotFreeze = hasSkillOrGlobalFlag("CannotFreeze"),
+			cannotShock = hasSkillOrGlobalFlag("CannotShock"),
+			cannotIgnite = hasSkillOrGlobalFlag("CannotIgnite"),
 			dealNoPhysical = hasSkillOrGlobalFlag("DealNoPhysical"),
 			dealNoElemental = hasSkillOrGlobalFlag("DealNoElemental"),
 			dealNoChaos = hasSkillOrGlobalFlag("DealNoChaos"),
@@ -1627,13 +1627,53 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			end
 			local martialMult = math.max(0, 1 - martialRedPct / 100)
 
-			-- Scan equipped items for unparsed "Ignore Strength Requirements of main hand Weapon" (Treefingers)
+			-- Scan equipped items for unparsed 1.0 attribute-requirement mods:
+			--   - Treefingers: "Ignore Strength Requirements of main hand Weapon"
+			--   - The Vertex: "Equipment has no Attribute Requirements" / "Skill Gems have no Attribute Requirements"
 			local ignoreMainHandStr = false
+			local ignoreEquipAttr = false
+			local ignoreGemAttr = false
+			local hasCowardsLegacy = false
 			for _, eqItem in pairs(activeItemList or {}) do
 				local rawTxt = eqItem and eqItem.raw
-				if type(rawTxt) == "string" and rawTxt:lower():find("ignore strength requirements of main hand weapon", 1, true) then
-					ignoreMainHandStr = true
-					break
+				if type(rawTxt) == "string" then
+					local lowRaw = rawTxt:lower()
+					if lowRaw:find("ignore strength requirements of main hand weapon", 1, true) then
+						ignoreMainHandStr = true
+					end
+					if lowRaw:find("equipment has no attribute requirements", 1, true) then
+						ignoreEquipAttr = true
+					end
+					if lowRaw:find("skill gems have no attribute requirements", 1, true) then
+						ignoreGemAttr = true
+					end
+					if lowRaw:find("you count as on low life", 1, true) then
+						hasCowardsLegacy = true
+					end
+				end
+			end
+
+			-- Coward's Legacy ("You count as on Low Life") + poe.ninja's conditionLowLife=true makes PoB2 CalcDefence
+			-- evaluate EHP/MaxHit at 35% of Max Life even when the character is at 100% Life! Scale back to true 100% Life pool.
+			if hasCowardsLegacy and mainEnv.configInput and mainEnv.configInput["conditionLowLife"] then
+				local lifeMax = safeNum(out.Life)
+				local lifeUnres = safeNum(out.LifeUnreserved)
+				local lifeRec = safeNum(out.LifeRecoverable)
+				if lifeMax > 10 and lifeUnres >= lifeMax * 0.65 and lifeRec > 0 and lifeRec < lifeUnres * 0.90 then
+					local esPool = safeNum(out.EnergyShield)
+					local momFrac = math.min(1, math.max(0, safeNum(mindOverMatterPct) / 100))
+					local momPool = safeNum(manaUnreserved) * momFrac
+					local curPool = lifeRec + esPool + momPool
+					local fullPool = lifeUnres + esPool + momPool
+					local llScale = math.min(3.0, math.max(1.0, fullPool / math.max(1, curPool)))
+					if res.stats.totalEHP then res.stats.totalEHP = res.stats.totalEHP * llScale end
+					if res.stats.physMaxHit then res.stats.physMaxHit = res.stats.physMaxHit * llScale end
+					if res.stats.fireMaxHit then res.stats.fireMaxHit = res.stats.fireMaxHit * llScale end
+					if res.stats.coldMaxHit then res.stats.coldMaxHit = res.stats.coldMaxHit * llScale end
+					if res.stats.lightningMaxHit then res.stats.lightningMaxHit = res.stats.lightningMaxHit * llScale end
+					if not chaosImmune and res.stats.chaosMaxHit then
+						res.stats.chaosMaxHit = res.stats.chaosMaxHit * llScale
+					end
 				end
 			end
 
@@ -1647,20 +1687,28 @@ local function collectBuildMetrics(includeExports, exportMeta)
 						local req = 0
 						local skipReq = false
 						if rSrc.source == "Item" then
-							local base = rSrc.sourceItem and rSrc.sourceItem.base
-							local isWep = base and base.weapon
-							if isWep then
-								local wType = base.type or ""
-								local extraMult = (martialRedPct > 0 and not casterWeaponTypes[wType]) and martialMult or 1
-								req = math.floor(rawR * reqMultWeapon * extraMult)
-								if ignoreMainHandStr and attr == "Str" and (rSrc.sourceSlot == "Weapon 1" or rSrc.sourceSlot == "Weapon 1 Swap") then
-									skipReq = true
-								end
+							if ignoreEquipAttr then
+								skipReq = true
 							else
-								req = math.floor(rawR * reqMultItem)
+								local base = rSrc.sourceItem and rSrc.sourceItem.base
+								local isWep = base and base.weapon
+								if isWep then
+									local wType = base.type or ""
+									local extraMult = (martialRedPct > 0 and not casterWeaponTypes[wType]) and martialMult or 1
+									req = math.floor(rawR * reqMultWeapon * extraMult)
+									if ignoreMainHandStr and attr == "Str" and (rSrc.sourceSlot == "Weapon 1" or rSrc.sourceSlot == "Weapon 1 Swap") then
+										skipReq = true
+									end
+								else
+									req = math.floor(rawR * reqMultItem)
+								end
 							end
 						elseif rSrc.source == "Gem" then
-							req = math.floor(rawR * reqMultGem)
+							if ignoreGemAttr then
+								skipReq = true
+							else
+								req = math.floor(rawR * reqMultGem)
+							end
 						else
 							req = math.floor(rawR)
 						end
@@ -2832,10 +2880,17 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			local grpIdx = tonumber(patch.replaceGroupIndex)
 			local grpObj = activeSkillSet and activeSkillSet.socketGroupList and activeSkillSet.socketGroupList[grpIdx]
 			if grpObj then
+				-- Snapshot pristine XML gemList once so keepOriginalIndex stays 100% immutable across probes!
+				if not grpObj._origGemList then
+					grpObj._origGemList = {}
+					for origI, origG in ipairs(grpObj.gemList or {}) do
+						grpObj._origGemList[origI] = origG
+					end
+				end
 				local newGemList = {}
 				for i, g in ipairs(patch.replaceGroupGems) do
-					if g.keepOriginalIndex and grpObj.gemList and grpObj.gemList[tonumber(g.keepOriginalIndex)] then
-						table.insert(newGemList, grpObj.gemList[tonumber(g.keepOriginalIndex)])
+					if g.keepOriginalIndex and grpObj._origGemList[tonumber(g.keepOriginalIndex)] then
+						table.insert(newGemList, grpObj._origGemList[tonumber(g.keepOriginalIndex)])
 					else
 						local gemData, gemId = resolveGemDataDeterministic(g)
 						if gemData then

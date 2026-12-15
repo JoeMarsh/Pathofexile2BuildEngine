@@ -797,19 +797,44 @@ class GameData:
         self,
         asc_name: str = "",
         asc_nodes: set[int] | list[int] | tuple[int, ...] = (),
+        extra_nodes: set[int] | list[int] | tuple[int, ...] = (),
     ) -> nx.Graph:
         """Return the legal main passive tree graph for `(asc_name, asc_nodes)`.
 
         Oracle builds that have allocated `The Unseen Path` (5571) receive `oracle_unseen_graph`;
-        all other builds receive `main_graph` (free of locked `unlockConstraint` passives).
+        all other builds receive `main_graph`. If `extra_nodes` includes legally unlocked
+        non-ascendancy `unlockConstraint` nodes (e.g. PoE2 1.0 `The Hollowkeeper` or
+        `Master of the Arena`), returns a copy with those nodes & their tree edges attached.
         """
         if (
             (asc_name or "").strip().lower() == "oracle"
             and 5571 in (asc_nodes if isinstance(asc_nodes, set) else set(asc_nodes))
             and self.oracle_unseen_graph.number_of_nodes() > 0
         ):
-            return self.oracle_unseen_graph
-        return self.main_graph
+            base_g = self.oracle_unseen_graph
+        else:
+            base_g = self.main_graph
+        if not extra_nodes:
+            return base_g
+        missing = [
+            int(nid)
+            for nid in extra_nodes
+            if int(nid) not in base_g
+            and int(nid) in self.nodes
+            and not self.nodes[int(nid)].get("ascendancyName")
+        ]
+        if not missing:
+            return base_g
+        g = base_g.copy()
+        for nid in missing:
+            g.add_node(nid)
+        for nid in missing:
+            nd = self.nodes.get(nid) or {}
+            for lid in nd.get("linked", []):
+                lid_i = int(lid)
+                if lid_i in g:
+                    g.add_edge(nid, lid_i)
+        return g
 
     def find_class(self, name_or_id: str | int) -> ClassInfo:
         if isinstance(name_or_id, int):
