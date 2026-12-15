@@ -721,7 +721,7 @@ def optimize_pob_xml(
                 "suggested_skill": suggested_skill,
                 "suggested_ascendancy": suggested_asc,
                 "error": (
-                    f"This PoB2 export only contains a passive tree ({parts_txt} — common with Mobalytics tree-only links). "
+                    f"This PoB2 export only contains a passive tree ({parts_txt}). "
                     f"Pick a Main Skill & Ascendancy below and M.E.T.A. will auto-fill budget gear, supports, Spirit gems & ascendancy for you!"
                 ),
             }
