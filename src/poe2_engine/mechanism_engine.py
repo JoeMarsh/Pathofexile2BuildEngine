@@ -1519,7 +1519,7 @@ def _phase2_mine_basis_host(payload: dict[str, Any]) -> dict[str, Any]:
             reverse=True,
         )[:12]
         is_perm_spirit_minion_host = ("minion" in eff_tags and "persistent" in eff_tags and gem.spirit_cost > 0)
-        base_sp_unres = float(getattr(ev_base.stats, "spirit_unreserved", 0.0) or 0.0)
+        base_sp_unres = float(getattr(probe_ev.stats, "spirit_unreserved", 0.0) or 0.0)
         top_by_spirit = (
             sorted(
                 (
@@ -3433,22 +3433,25 @@ def compose_and_project_seeds(
 
 
 def _select_diverse_seeds(all_seeds: list[ComposedBuildSeed], max_seeds: int = 120) -> list[ComposedBuildSeed]:
-    """Select diverse Trade + SSF seeds with per-skill, per-arm, and per-unique diversity caps + guaranteed SSF quota."""
+    """Select diverse Trade + SSF seeds with per-skill, per-arm, per-unique, and per-utility/spirit caps + Ascendancy breadth."""
     min_ssf_quota = max(24, int(round(max_seeds * 0.35)))
     trade_cap = max(1, max_seeds - min_ssf_quota)
-    max_per_unique = max(10, max_seeds // 7)
-    max_per_asc = max(8, max_seeds // 8)
+    max_per_unique = max(10, max_seeds // 9)
+    max_per_spirit_or_sup = max(12, max_seeds // 8)
+    max_per_asc = max(8, max_seeds // 12)
 
     selected: list[ComposedBuildSeed] = []
     seen_build_sigs: set[str] = set()
     per_arm_count: dict[tuple[str, str, bool], int] = {}
     per_skill_count: dict[tuple[str, bool], int] = {}
     per_unique_count: dict[str, int] = {}
+    per_spirit_sup_count: dict[str, int] = {}
     per_asc_count: dict[str, int] = {}
     ssf_added = 0
     trade_added = 0
 
-    for pass_mode in ("quota", "fill"):
+    # Pass 0 ("breadth"): guarantee every Ascendancy with at least one high-scoring seed gets represented first!
+    for pass_mode in ("asc_breadth", "quota", "fill"):
         for sd in all_seeds:
             if len(selected) >= max_seeds:
                 break
@@ -3464,7 +3467,10 @@ def _select_diverse_seeds(all_seeds: list[ComposedBuildSeed], max_seeds: int = 1
             ])
             if build_sig in seen_build_sigs:
                 continue
-            if pass_mode == "quota":
+            if pass_mode == "asc_breadth":
+                if per_asc_count.get(sd.ascendancy_name, 0) >= 3:
+                    continue
+            elif pass_mode == "quota":
                 if sd.ssf_legal and ssf_added >= min_ssf_quota:
                     continue
                 if not sd.ssf_legal and trade_added >= trade_cap:
@@ -3479,6 +3485,12 @@ def _select_diverse_seeds(all_seeds: list[ComposedBuildSeed], max_seeds: int = 1
                 continue
             if any(per_unique_count.get(u.lower(), 0) >= max_per_unique for u in sd.locked_uniques):
                 continue
+            if pass_mode != "fill" and any(
+                per_spirit_sup_count.get(sp.lower(), 0) >= max_per_spirit_or_sup
+                for sp in (*sd.locked_spirit_gems, *sd.locked_supports)
+                if sp.lower() != "blasphemy"
+            ):
+                continue
 
             selected.append(sd)
             seen_build_sigs.add(build_sig)
@@ -3487,6 +3499,8 @@ def _select_diverse_seeds(all_seeds: list[ComposedBuildSeed], max_seeds: int = 1
             per_skill_count[sk_k] = per_skill_count.get(sk_k, 0) + 1
             for u in sd.locked_uniques:
                 per_unique_count[u.lower()] = per_unique_count.get(u.lower(), 0) + 1
+            for sp in (*sd.locked_spirit_gems, *sd.locked_supports):
+                per_spirit_sup_count[sp.lower()] = per_spirit_sup_count.get(sp.lower(), 0) + 1
             if sd.ssf_legal:
                 ssf_added += 1
             else:

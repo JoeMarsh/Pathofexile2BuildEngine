@@ -2399,11 +2399,12 @@ def discover_combos(
     if top_pair_blueprints and max_probes >= 200:
         if progress_cb:
             progress_cb(total_probes, total_probes, "Stage 3: Running Sparse Mobius 3-piece triple expansion...")
+        pair_cap = 36 if max_probes >= 3000 else 12
         triple_bps = _expand_mobius_triples(
             game_data=game_data,
             economy=econ,
             tier=tier,
-            pair_blueprints=top_pair_blueprints[:12],
+            pair_blueprints=top_pair_blueprints[:pair_cap],
             workers=eff_workers,
             min_synergy=float(min_synergy),
         )

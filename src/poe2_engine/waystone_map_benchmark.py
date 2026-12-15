@@ -88,6 +88,10 @@ class WaystoneMapPack:
     markers_rows: list[dict[str, str]]
     observations_rows: list[dict[str, str]]
     markdown_doc: str = ""
+    second_pass_markdown_doc: str = ""
+    runs_doc: dict[str, Any] = field(default_factory=dict)
+    supplement_doc: dict[str, Any] = field(default_factory=dict)
+    run_events_rows: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def scenarios(self) -> list[dict[str, Any]]:
@@ -164,7 +168,8 @@ def load_waystone_map_pack(pack_path: Path | str | None = None, use_cache: bool 
         def _read_text(name: str) -> str:
             return (chosen / name).read_text(encoding="utf-8-sig")
 
-        has_md = (chosen / "MAPPING.md").exists()
+        def _has_file(name: str) -> bool:
+            return (chosen / name).exists()
     else:
         source_kind = "zip"
         zf = zipfile.ZipFile(chosen, "r")
@@ -176,11 +181,20 @@ def load_waystone_map_pack(pack_path: Path | str | None = None, use_cache: bool 
                 raise FileNotFoundError(f"Missing {name} inside {chosen}")
             return zf.read(member).decode("utf-8-sig")
 
-        has_md = "MAPPING.md" in names_by_base
+        def _has_file(name: str) -> bool:
+            return name in names_by_base
 
     json_docs = {name: json.loads(_read_text(name)) for name in required_json}
     csv_docs = {name: list(csv.DictReader(io.StringIO(_read_text(name)))) for name in required_csv}
-    md_text = _read_text("MAPPING.md") if has_md else ""
+    md_text = _read_text("MAPPING.md") if _has_file("MAPPING.md") else ""
+    md_pass2 = _read_text("MAPPING-SECOND-PASS.md") if _has_file("MAPPING-SECOND-PASS.md") else ""
+    runs_doc = json.loads(_read_text("map-runs.json")) if _has_file("map-runs.json") else {}
+    supp_doc = json.loads(_read_text("map-supplement.json")) if _has_file("map-supplement.json") else {}
+    run_events = (
+        list(csv.DictReader(io.StringIO(_read_text("map-run-events.csv"))))
+        if _has_file("map-run-events.csv")
+        else []
+    )
     if source_kind == "zip":
         zf.close()
 
@@ -198,6 +212,10 @@ def load_waystone_map_pack(pack_path: Path | str | None = None, use_cache: bool 
         markers_rows=csv_docs["map-markers.csv"],
         observations_rows=csv_docs["map-observations.csv"],
         markdown_doc=md_text,
+        second_pass_markdown_doc=md_pass2,
+        runs_doc=runs_doc,
+        supplement_doc=supp_doc,
+        run_events_rows=run_events,
     )
     if pack_path is None and use_cache:
         _CACHED_WAYSTONE_PACK = pack
@@ -419,17 +437,103 @@ def validate_waystone_map_pack(pack: WaystoneMapPack) -> dict[str, Any]:
             if twin_path != juiced_path:
                 raise ValueError(f"Paired T15 geometry mismatch on {row['id']}")
 
+    pass2_events_count = 0
+    pass2_matched_counts: dict[str, int] = {}
+    if pack.runs_doc and pack.supplement_doc:
+        supp = pack.supplement_doc
+        runs_ds = pack.runs_doc
+        if not (runs_ds["steam_build"] == cat["steam_build"] == supp["steam_build"] == spec_doc["steam_build"]):
+            raise ValueError("Second-pass steam_build mismatch")
+        if set(supp["effects"]).intersection(cat["effects"]):
+            raise ValueError("Overlap between map-catalog.json and map-supplement.json effects")
+        merged_mods = dict(cat["modifier_candidates"]) | dict(supp["default_weight_modifiers"])
+        merged_effects = dict(cat["effects"]) | dict(supp["effects"])
+        runs_list = list(runs_ds.get("runs") or [])
+        by_run_id = {r["id"]: r for r in runs_list}
+        if len(by_run_id) != len(runs_list):
+            raise ValueError("Duplicate run ID in map-runs.json")
+        refs_by_scen = {s["id"]: s for s in spec_doc["scenarios"]}
+        matched_cnt: Counter[str] = Counter()
+        flat_ev: list[dict[str, Any]] = []
+        for r in runs_list:
+            rk, rs, revents = r["id"], r["scenario"], r["events"]
+            if rk not in (refs_by_scen[rs].get("pass2_references") or ()):
+                raise ValueError(f"Run {rk} missing from pass2_references of {rs}")
+            if r["exact_hotfix"] is not None:
+                raise ValueError(f"Run {rk} must keep exact_hotfix=None")
+            a, b = r["entry_window_s"] or (None, None)
+            c, d = r["completion_window_s"] or (None, None)
+            times = [e["video_s"] for e in revents]
+            if sorted(set(times)) != times:
+                raise ValueError(f"Non-monotonic video_s in run {rk}")
+            if b is not None and d is not None:
+                if not (a <= b < c <= d and r["elapsed_video_range_s"] == [c - b, d - a]):
+                    raise ValueError(f"Invalid elapsed bounds on {rk}")
+            if r["in_scenario_count"]:
+                matched_cnt[rs] += 1
+            cand_bosses: set[int] = set()
+            for cand_area in r["area_candidates"]:
+                a_obj = areas[cand_area]
+                if a_obj["label"] != r["area"]:
+                    raise ValueError(f"Area label mismatch on {rk}:{cand_area}")
+                cand_bosses.update(a_obj["bosses"])
+            if sorted(cand_bosses) != r["boss_actor_candidates"]:
+                raise ValueError(f"Boss candidate mismatch on {rk}")
+            for b_act in cand_bosses:
+                if not all(ef in merged_effects for ef in actors[str(b_act)]["effects"]):
+                    raise ValueError(f"Missing boss effect in merged catalog+supplement on {rk}")
+            for ev_row in revents:
+                flat_ev.append({"run": rk, "scenario": rs, "area": r["area"], **ev_row})
+            item_tt = r.get("tooltip")
+            if item_tt is not None:
+                t_grps = item_tt["groups"]
+                if len({g["family"] for g in t_grps}) != len(t_grps):
+                    raise ValueError(f"Duplicate modifier family on {rk}")
+                t_totals: Counter[str] = Counter()
+                for grp in t_grps:
+                    if grp["example_id"] not in grp["possible_ids"]:
+                        raise ValueError(f"example_id outside possible_ids on {rk}")
+                    for line in merged_mods[grp["example_id"]]["values"]:
+                        if line["min"] == line["max"]:
+                            t_totals[line["stat"]] += line["min"]
+                if t_totals["map_map_item_drop_chance_+%_final_from_map"] != item_tt["derived_drop_pct"]:
+                    raise ValueError(f"Derived Waystone drop % mismatch on {rk}")
+                if t_totals["map_pack_size_+%_final_from_map"] != item_tt["derived_pack_size_pct"]:
+                    raise ValueError(f"Derived pack size % mismatch on {rk}")
+        if len(pack.run_events_rows) != len(flat_ev):
+            raise ValueError(f"map-run-events.csv count {len(pack.run_events_rows)} != {len(flat_ev)}")
+        if len(by_run_id["arid"]["boss_actor_candidates"]) != 2:
+            raise ValueError("Expected twin boss candidates on Arid Plains")
+        pass2_events_count = len(flat_ev)
+        pass2_matched_counts = dict(runs_ds.get("matched_counts") or {})
+
     return {
         "ok": True,
         "steam_build": str(spec_doc.get("steam_build", "27379638")),
         "scenarios": len(spec_doc["scenarios"]),
         "routes": len(pack.routes),
         "video_samples": len(pack.observations_rows),
+        "pass2_run_events": pass2_events_count,
+        "pass2_matched_counts": pass2_matched_counts,
         "areas": len(areas),
         "markers": len(pack.markers_rows),
         "hit_tests": len(pack.hits_rows),
         "level_accuracies": dict(EXPECTED_LEVEL_ACCURACIES),
     }
+
+
+# Transcribed 6-mod Headland Dread Control Waystone (`ice` run, MAPPING-SECOND-PASS.md line 80).
+# Apply to a neutral `t15` Headland route only — NEVER stack on top of `t15_juiced`.
+HEADLAND_DREAD_CONTROL_MODS: dict[str, Any] = {
+    "monster_damage_pct": 18,
+    "monster_reduced_extra_crit_damage_pct": 30,
+    "monster_attack_cast_move_pct": 15,
+    "monster_poison_on_hit_chance_pct": 31,
+    "monster_extra_es_pct_of_life": 14,
+    "player_flask_charges_gained_pct": -35,
+    "pack_size_pct": 23,
+    "zero_revives": True,
+}
 
 
 def evaluate_route_synthetic_pace(
