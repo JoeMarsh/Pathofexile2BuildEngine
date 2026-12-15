@@ -835,8 +835,10 @@ def optimize_pob_xml(
                 gd, main_gem, max_spirit=spirit_cap, defense_profile=gear_plan.defense_profile,
                 weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile, gear=gear_plan,
             )
+            combo_pair = get_synergy_graph(gd).resolve_combo_partner(main_gem, one_button=False)
             utility_groups = _pick_utility_skill_groups(
                 gd, main_gem, gem_level=eff_tier.gem_level, gem_quality=eff_tier.gem_quality,
+                combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
                 weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile,
                 ascendancy_name=asc.name,
             )
@@ -859,7 +861,8 @@ def optimize_pob_xml(
                 init_sups = gd.get_compatible_supports(main_gem, limit=8)[: eff_tier.support_slots]
 
             earned_cfg = infer_earned_config(
-                HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count, gear=gear_plan,
+                HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count,
+                combo_pair=combo_pair, supports=init_sups, gear=gear_plan,
             )
             hyd_nodes = list(dict.fromkeys([*orig_parsed["active_main_nodes"], *orig_parsed["asc_nodes"]]))
             hyd_spec = _build_spec_dict(
@@ -877,7 +880,8 @@ def optimize_pob_xml(
                         weapon_type=gear_plan.weapon_type, offense_profile=gear_plan.offense_profile, gear=gear_plan,
                     )
                     earned_cfg = infer_earned_config(
-                        HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count, gear=gear_plan,
+                        HONEST_BOSS_CONFIG, main_gem, spirit_gems, utility_groups, main_count=main_count,
+                        combo_pair=combo_pair, supports=init_sups, gear=gear_plan,
                     )
                     hyd_spec = _build_spec_dict(
                         cls, asc, char_lvl, main_gem, init_sups, spirit_gems, gear_plan,
@@ -907,7 +911,8 @@ def optimize_pob_xml(
                 orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
                 hydrated_baseline = True
                 if missing_skills:
-                    auto_filled_notes.append(f"Added {main_gem.name} + supports & Spirit gems")
+                    partner_txt = f" + {combo_pair.partner_skill}" if combo_pair and combo_pair.partner_skill else ""
+                    auto_filled_notes.append(f"Added {main_gem.name}{partner_txt} + supports & Spirit gems")
                 if missing_gear:
                     auto_filled_notes.append(f"Auto-equipped {eff_tier.name} rare gear (Lv {char_lvl})")
         if eff_mode == "keep_gear" and auto_fill_missing and missing_asc:
