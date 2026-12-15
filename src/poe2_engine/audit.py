@@ -1051,5 +1051,29 @@ def audit_site_exports(
             except Exception:
                 violations["corrupt_variant_or_stage_pob_xml"].append(f"{bid} ({sub_lbl})")
 
+        # 14. Per-node PoB2 impact sanity (prevent FullDPS vs CombinedDPS multi-count mismatch or dropped item-Spirit baseline)
+        ni_map = data.get("nodeImpacts")
+        if isinstance(ni_map, dict) and ni_map:
+            from collections import Counter
+
+            extreme_dps_counts: Counter[float] = Counter()
+            large_spirit_counts: Counter[int] = Counter()
+            for vec_ni in ni_map.values():
+                if not isinstance(vec_ni, list) or len(vec_ni) < 2:
+                    continue
+                dps_ni = round(float(vec_ni[0] or 0.0), 1)
+                if dps_ni >= 300.0:
+                    extreme_dps_counts[dps_ni] += 1
+                if len(vec_ni) >= 3:
+                    sp_ni = int(round(float(vec_ni[2] or 0.0)))
+                    if abs(sp_ni) >= 130:
+                        large_spirit_counts[sp_ni] += 1
+            for val_d, cnt_d in extreme_dps_counts.items():
+                if cnt_d >= 4:
+                    violations["spurious_identical_node_dps_impact"].append(f"{bid}: {cnt_d} nodes report +{val_d}% DPS")
+            for val_s, cnt_s in large_spirit_counts.items():
+                if cnt_s >= 4:
+                    violations["spurious_identical_node_spirit_impact"].append(f"{bid}: {cnt_s} nodes report {val_s:+d} Spirit")
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

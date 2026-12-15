@@ -869,3 +869,107 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
                 assert grp["name"] in w1_mods_s
             if grp["name"] == "Blasphemy":
                 assert any(not gd.gems_by_name[sn].is_support for sn in grp["supports"] if sn in gd.gems_by_name)
+
+
+def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
+    """Regression test for multi-count skills (9x Summon Spectre) + item-granted Spirit in ENGINE_SCORE_NODES."""
+    import math
+    import networkx as nx
+
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    druid = gd.find_class("Druid")
+    shaman = gd.find_ascendancy(druid, "Shaman")
+    spec_gem = gd.find_gem("Summon Spectre")
+    gear = synthesize_gear_plan(
+        gd,
+        spec_gem,
+        tier_name="endgame",
+        char_level=95,
+        economy=econ,
+        ascendancy_name="Shaman",
+        defense_profile_override="es_hybrid",
+    )
+
+    mom_nid = next(
+        int(nid)
+        for nid, nd in gd.nodes.items()
+        if nd.get("isKeystone") and str(nd.get("name", "")).strip() == "Mind Over Matter"
+    )
+    shaman_by_name = {
+        str(nd.get("name", "")).strip(): int(nid)
+        for nid, nd in gd.nodes.items()
+        if str(nd.get("ascendancyName", "")) == "Shaman" and nd.get("name")
+    }
+    asc_start = next(
+        int(nid)
+        for nid, nd in gd.nodes.items()
+        if str(nd.get("ascendancyName", "")) == "Shaman" and nd.get("isAscendancyStart")
+    )
+    asc_g = gd.ascendancy_graphs["Shaman"]
+    alloc_nodes: set[int] = set(nx.shortest_path(gd.main_graph, druid.start_node_id, mom_nid)) - {druid.start_node_id}
+    for asc_nm in ("Sacred Flow", "Wisdom of the Maji", "Reactive Growth"):
+        if asc_nm in shaman_by_name:
+            alloc_nodes |= set(nx.shortest_path(asc_g, asc_start, shaman_by_name[asc_nm])) - {asc_start}
+
+    sups = gd.get_compatible_supports(spec_gem, limit=4)[:4]
+    spec = _build_spec_dict(
+        druid,
+        shaman,
+        95,
+        spec_gem,
+        sups,
+        [],
+        gear,
+        sorted(alloc_nodes),
+        {},
+        20,
+        20,
+        dict(HONEST_BOSS_CONFIG),
+        game_data=gd,
+        main_count=9,
+    )
+
+    w = PoBWorker()
+    try:
+        ev = w.evaluate_spec(spec)
+        assert ev.ok
+        res = w.score_passive_nodes(
+            node_ids=sorted(alloc_nodes),
+            include_allocated=True,
+            include_keystones=True,
+            fast=False,
+        )
+    finally:
+        w.close()
+
+    assert res.get("ok")
+    scores = res["scores"]
+
+    def _imp(nid: int) -> tuple[float, float, int]:
+        vec = scores[str(nid)]
+        dps_p = round((math.exp(float(vec[0] or 0.0)) - 1.0) * 100.0, 1)
+        ehp_p = round((math.exp(float(vec[1] or 0.0)) - 1.0) * 100.0, 1)
+        sp_d = int(round(float(vec[4] or 0.0)))
+        return dps_p, ehp_p, sp_d
+
+    mom_dps, mom_ehp, mom_sp = _imp(mom_nid)
+    assert abs(mom_dps) < 1.0, f"Mind Over Matter falsely reported {mom_dps}% DPS (9x Spectre FullDPS mismatch)"
+    assert mom_ehp > 5.0
+    assert mom_sp == 0, f"Mind Over Matter falsely reported {mom_sp:+d} Spirit (dropped item Spirit)"
+
+    if "Sacred Flow" in shaman_by_name:
+        sf_dps, _sf_ehp, sf_sp = _imp(shaman_by_name["Sacred Flow"])
+        assert abs(sf_dps) < 1.0, f"Sacred Flow falsely reported {sf_dps}% DPS"
+        assert 0 <= sf_sp <= 160 and sf_sp != 295, f"Sacred Flow reported unexpected {sf_sp:+d} Spirit"
+
+    for non_sp_asc in ("Wisdom of the Maji", "Reactive Growth"):
+        if non_sp_asc in shaman_by_name:
+            a_dps, _a_ehp, a_sp = _imp(shaman_by_name[non_sp_asc])
+            assert a_dps < 50.0, f"{non_sp_asc} falsely reported {a_dps}% DPS"
+            assert a_sp == 0, f"{non_sp_asc} falsely reported {a_sp:+d} Spirit"

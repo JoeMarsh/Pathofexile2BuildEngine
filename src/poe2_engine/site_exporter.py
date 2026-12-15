@@ -79,7 +79,7 @@ from poe2_engine.trainer import (
     solve_companion_minion_army_count,
     sync_main_skill_stat_set,
 )
-from poe2_engine.tree_optimizer import repair_attribute_choices
+from poe2_engine.tree_optimizer import repair_attribute_choices, sanitize_ci_es_bypass_nodes
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
 from poe2_engine.uniques import rebalance_spec_for_uniques, repair_rare_item_attributes
 
@@ -671,9 +671,18 @@ def _reconstruct_spec_and_gear(
     sup_gems = [gd.gems_by_name[n] for n in entry.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in entry.spirit_gems if n in gd.gems_by_name]
 
-    ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
-    ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
-    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set1_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
+    ws_clean_m, ws_clean_w1, ws_clean_w2 = sanitize_ci_es_bypass_nodes(
+        gd,
+        cls.start_node_id,
+        asc.name,
+        entry.ascendancy_nodes,
+        entry.main_nodes,
+        entry.weapon_set1_nodes,
+        entry.weapon_set2_nodes,
+    )
+    ws_map = {str(n): 1 for n in ws_clean_w1}
+    ws_map.update({str(n): 2 for n in ws_clean_w2})
+    all_nodes = list(dict.fromkeys([*ws_clean_m, *ws_clean_w1, *ws_clean_w2, *entry.ascendancy_nodes]))
     alloc_notables = _alloc_notable_names(gd, all_nodes)
 
     stat_axis = str(getattr(entry, "stat_axis", "") or "").strip().lower()
@@ -2521,7 +2530,7 @@ def _enrich_single_build_entry(
                 node_ids=score_nids,
                 include_allocated=True,
                 include_keystones=True,
-                fast=True,
+                fast=False,
                 jewel_raw=str(gear.unique_jewel_raw or gear.jewel_raw or ""),
             )
             if np_res.get("ok") and isinstance(np_res.get("scores"), dict):
@@ -2875,6 +2884,22 @@ def export_static_site(
                 if ap.exists():
                     arch = _load_archive_resilient(ap)
                     if arch.archetypes:
+                        for _ak_s, _ent_s in arch.archetypes.items():
+                            _cls_s = gd.classes_by_name.get(_ent_s.class_name)
+                            if _cls_s is not None:
+                                (
+                                    _ent_s.main_nodes,
+                                    _ent_s.weapon_set1_nodes,
+                                    _ent_s.weapon_set2_nodes,
+                                ) = sanitize_ci_es_bypass_nodes(
+                                    gd,
+                                    _cls_s.start_node_id,
+                                    _ent_s.ascendancy_name,
+                                    _ent_s.ascendancy_nodes,
+                                    _ent_s.main_nodes,
+                                    _ent_s.weapon_set1_nodes,
+                                    _ent_s.weapon_set2_nodes,
+                                )
                         raw_archives[(tier_name, ps, is_1b)] = arch
                         archive_stats[ap.name] = {
                             "tier": tier_name,
@@ -3129,7 +3154,7 @@ def export_static_site(
             ).encode("utf-8", errors="replace")
         )
         sig = (
-            f"v16|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"v17|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
             f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"

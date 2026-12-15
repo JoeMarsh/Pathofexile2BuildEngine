@@ -2832,16 +2832,32 @@ function ENGINE_SCORE_NODES(jsonParams)
 		local mainOut = build.calcsTab.mainOutput or calcBase
 		local useFullDps = params.useFullDps
 		if useFullDps == nil then
-			-- Only pay for the second calcFullDPS() pass when multiple skills contribute to FullDPS (e.g. CoC/CoEA)!
+			-- Enable calcFullDPS() when multiple socket groups contribute OR when a single group has count > 1 (e.g. 9x Summon Spectre / 3x Totems)!
 			local fullCnt = 0
+			local hasMultiCount = false
 			if build.skillsTab and build.skillsTab.socketGroupList then
 				for _, grp in ipairs(build.skillsTab.socketGroupList) do
 					if grp.enabled ~= false and grp.includeInFullDPS == true then
 						fullCnt = fullCnt + 1
+						if grp.gemList then
+							for _, gm in ipairs(grp.gemList) do
+								if gm.enabled ~= false and (tonumber(gm.count) or 1) > 1 then
+									hasMultiCount = true
+								end
+							end
+						end
 					end
 				end
 			end
-			useFullDps = (fullCnt > 1) and (safeNum(mainOut.FullDPS) > 0)
+			local singlePeak = math.max(
+				safeNum(mainOut.CombinedDPS),
+				safeNum(mainOut.TotalDPS) + safeNum(mainOut.TotalDot),
+				(mainOut.Minion and safeNum(mainOut.Minion.CombinedDPS)) or 0
+			)
+			if safeNum(mainOut.FullDPS) > singlePeak * 1.01 then
+				hasMultiCount = true
+			end
+			useFullDps = (fullCnt > 1 or hasMultiCount) and (safeNum(mainOut.FullDPS) > 0)
 		end
 		local includeAllocated = (params.includeAllocated ~= false)
 		local includeKeystones = (params.includeKeystones == true)
@@ -2897,7 +2913,9 @@ function ENGINE_SCORE_NODES(jsonParams)
 			return math.max(1, dps), math.max(1, ehp), math.max(1, pMax), math.max(1, eMax), sp, mr
 		end
 
-		local bDps, bEhp, bPMax, bEMax, bSp, bMr = extractMetrics(calcBase)
+		-- Evaluate baseline through calcFunc({}, useFullDps, nodeFastOpts) so baseline & node perturbations are 100% apples-to-apples!
+		local baseEvalOut = calcFunc({}, useFullDps, nodeFastOpts) or calcBase
+		local bDps, bEhp, bPMax, bEMax, bSp, bMr = extractMetrics(baseEvalOut)
 		baseDpsVal = bDps
 		baseEhpVal = bEhp
 
@@ -3006,7 +3024,7 @@ function ENGINE_SCORE_NODES(jsonParams)
 							uniqueCalls = uniqueCalls + 1
 							local mWithout = { extractMetrics(o) }
 							if pureOff then
-								mWithout[2], mWithout[3], mWithout[4] = bEhp, bPMax, bEMax
+								mWithout[2], mWithout[3], mWithout[4], mWithout[5], mWithout[6] = bEhp, bPMax, bEMax, bSp, bMr
 							end
 							vec = diffVec(baseM, mWithout)
 							remCache[mk] = vec
@@ -3022,7 +3040,7 @@ function ENGINE_SCORE_NODES(jsonParams)
 						uniqueCalls = uniqueCalls + 1
 						local mWith = { extractMetrics(o) }
 						if pureOff then
-							mWith[2], mWith[3], mWith[4] = bEhp, bPMax, bEMax
+							mWith[2], mWith[3], mWith[4], mWith[5], mWith[6] = bEhp, bPMax, bEMax, bSp, bMr
 						end
 						vec = diffVec(mWith, baseM)
 						addCache[mk] = vec
@@ -3068,16 +3086,32 @@ function ENGINE_SCORE_MODS(jsonParams)
 		local mainOut = build.calcsTab.mainOutput or calcBase
 		local useFullDps = params.useFullDps
 		if useFullDps == nil then
-			-- Only pay for the second calcFullDPS() pass when multiple skills contribute to FullDPS (e.g. CoC/CoEA)!
+			-- Enable calcFullDPS() when multiple socket groups contribute OR when a single group has count > 1 (e.g. 9x Summon Spectre / 3x Totems)!
 			local fullCnt = 0
+			local hasMultiCount = false
 			if build.skillsTab and build.skillsTab.socketGroupList then
 				for _, grp in ipairs(build.skillsTab.socketGroupList) do
 					if grp.enabled ~= false and grp.includeInFullDPS == true then
 						fullCnt = fullCnt + 1
+						if grp.gemList then
+							for _, gm in ipairs(grp.gemList) do
+								if gm.enabled ~= false and (tonumber(gm.count) or 1) > 1 then
+									hasMultiCount = true
+								end
+							end
+						end
 					end
 				end
 			end
-			useFullDps = (fullCnt > 1) and (safeNum(mainOut.FullDPS) > 0)
+			local singlePeak = math.max(
+				safeNum(mainOut.CombinedDPS),
+				safeNum(mainOut.TotalDPS) + safeNum(mainOut.TotalDot),
+				(mainOut.Minion and safeNum(mainOut.Minion.CombinedDPS)) or 0
+			)
+			if safeNum(mainOut.FullDPS) > singlePeak * 1.01 then
+				hasMultiCount = true
+			end
+			useFullDps = (fullCnt > 1 or hasMultiCount) and (safeNum(mainOut.FullDPS) > 0)
 		end
 
 		local function extractM(o)
@@ -3121,8 +3155,8 @@ function ENGINE_SCORE_MODS(jsonParams)
 			error("No equipped accessory slot available for mod probing")
 		end
 
-		local baseM = { extractM(calcBase) }
 		local modFastOpts = (params.fast ~= false) and { nodeAlloc = true, requirementsGems = true, skills = true } or nil
+		local baseM = { extractM(calcFunc({}, useFullDps, modFastOpts) or calcBase) }
 		for idx, line in ipairs(modLines) do
 			if type(line) == "string" and line ~= "" and new then
 				local rawItem = probeBaseRaw .. "\n" .. line
