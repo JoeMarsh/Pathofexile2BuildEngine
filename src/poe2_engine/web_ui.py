@@ -18,12 +18,13 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
-from starlette.routing import Route
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from poe2_engine.audit import audit_reference_pob, run_engine_mechanical_audit, scan_patch_special_cases
 from poe2_engine.combo_discovery import discover_combos, load_discovered_combos
-from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR
+from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, OUTPUT_DIR, PROJECT_ROOT
 from poe2_engine.data_extractor import GameData, load_game_data
 from poe2_engine.economy import fetch_economy_snapshot, load_economy_snapshot
 from poe2_engine.leveling import (
@@ -31,17 +32,19 @@ from poe2_engine.leveling import (
     save_leveling_report,
     solve_leveling_progression,
 )
+from poe2_engine.mechanism_engine import MECHANISMS_V2_FILENAME, discover_and_cache_mechanisms
 from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     infer_earned_config,
     is_viable_main_skill,
 )
+from poe2_engine.pob_optimizer import optimize_pob_xml
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
 from poe2_engine.setup_helper import bootstrap_pob2, get_engine_status
 from poe2_engine.sim import simulate_build_suite
-from poe2_engine.site_exporter import _reconstruct_spec_and_gear
+from poe2_engine.site_exporter import _reconstruct_spec_and_gear, export_static_site
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
     ArchiveEntry,
@@ -63,6 +66,109 @@ from poe2_engine.uniques import rebalance_spec_for_uniques
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+SITE_DIR = PROJECT_ROOT / "site"
+
+
+def _get_mechanisms_v2_summary(tree_version: str | None = None) -> dict[str, Any]:
+    """Read cached Engine v2 mechanism discovery payload without running discovery."""
+    cpath = CACHE_DIR / MECHANISMS_V2_FILENAME
+    if not cpath.is_file():
+        return {
+            "cached": False,
+            "fresh": False,
+            "path": str(cpath),
+            "tree_version": "",
+            "counts": {},
+            "bricks": [],
+            "seeds": [],
+            "optimal_weapons": [],
+        }
+    try:
+        raw = json.loads(cpath.read_text(encoding="utf-8"))
+        cached_tv = str(raw.get("tree_version", "") or "")
+        fresh = bool(raw.get("schema_version") == 2 and (not tree_version or cached_tv == str(tree_version)))
+        counts = dict(raw.get("counts") or {})
+        bricks = list(raw.get("bricks") or [])
+        seeds = list(raw.get("seeds") or [])
+        opt_weapons_map = (raw.get("optimal_bases") or {}).get("weapons") or {}
+        opt_weapons: list[dict[str, Any]] = []
+        for wkey in sorted(opt_weapons_map.keys()):
+            if wkey.endswith("::default") and any(
+                k.startswith(wkey.split("::")[0] + "::") and not k.endswith("::default")
+                for k in opt_weapons_map
+            ):
+                continue
+            rows = opt_weapons_map.get(wkey) or []
+            if rows:
+                top_r = rows[0]
+                opt_weapons.append({
+                    "profile": wkey,
+                    "name": str(top_r.get("name", "")),
+                    "req_level": top_r.get("req_level"),
+                    "implicit": str(top_r.get("implicit", "") or ""),
+                })
+            if len(opt_weapons) >= 24:
+                break
+        return {
+            "cached": True,
+            "fresh": fresh,
+            "schema_version": raw.get("schema_version"),
+            "tree_version": cached_tv,
+            "updated_at": round(cpath.stat().st_mtime, 1),
+            "elapsed_seconds": raw.get("elapsed_seconds"),
+            "counts": counts,
+            "bricks": bricks[:50],
+            "seeds": seeds[:50],
+            "optimal_weapons": opt_weapons,
+        }
+    except Exception as exc:
+        return {
+            "cached": False,
+            "fresh": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "counts": {},
+            "bricks": [],
+            "seeds": [],
+            "optimal_weapons": [],
+        }
+
+
+def _get_site_status() -> dict[str, Any]:
+    """Inspect mounted local Build Explorer (site/) availability and last export manifest."""
+    has_site = (SITE_DIR / "index.html").is_file()
+    manifest_path = SITE_DIR / "data" / "manifest.json"
+    info: dict[str, Any] = {
+        "available": has_site,
+        "exported": False,
+        "explore_url": "/explore/",
+        "site_dir": str(SITE_DIR),
+        "build_count": 0,
+        "tree_version": "",
+        "generated_at": None,
+    }
+    if manifest_path.is_file():
+        try:
+            m = json.loads(manifest_path.read_text(encoding="utf-8"))
+            info["exported"] = True
+            info["build_count"] = int(m.get("totalBuilds") or m.get("uniqueBuilds") or 0)
+            info["tree_version"] = str(m.get("treeVersion", "") or "")
+            info["generated_at"] = m.get("generatedAt") or round(manifest_path.stat().st_mtime, 1)
+            info["total_episodes"] = int(m.get("totalArchiveEpisodes") or 0)
+        except Exception:
+            pass
+    return info
+
+
+def _build_mcp_config(status: dict[str, Any]) -> dict[str, Any]:
+    exe = status.get("mcp_entrypoint") or "poe2-engine-mcp"
+    return {
+        "mcpServers": {
+            "poe2-build-engine": {
+                "command": exe,
+                "args": [],
+            }
+        }
+    }
 
 
 class _LiveRunHub:
@@ -74,6 +180,8 @@ class _LiveRunHub:
         self._thread: threading.Thread | None = None
         self._cancel_event: threading.Event | None = None
         self.running: bool = False
+        self.phase: str = "idle"
+        self.phase_detail: str = ""
         self.run_meta: dict[str, Any] = {}
         self.recent_feed: list[dict[str, Any]] = []
         self.curve: list[dict[str, Any]] = []
@@ -118,6 +226,8 @@ class _LiveRunHub:
             if self.running:
                 return {"ok": False, "error": "A training or polish run is already active. Stop it first or wait for it to finish."}
             self.running = True
+            self.phase = "starting"
+            self.phase_detail = "Initializing Engine v2..."
             self._cancel_event = threading.Event()
             self.recent_feed = []
             self.curve = []
@@ -125,24 +235,43 @@ class _LiveRunHub:
             self.run_meta = dict(params, started_at=time.time())
             cancel_ev = self._cancel_event
 
+        def _set_phase(phase: str, detail: str) -> None:
+            with self._lock:
+                self.phase = phase
+                self.phase_detail = detail
+            self.broadcast("phase", {"phase": phase, "detail": detail})
+
         def _worker() -> None:
             t0 = time.perf_counter()
             try:
                 gd = load_game_data(CACHE_DIR, auto_extract=True)
                 econ = load_economy_snapshot(allow_network=False)
                 budget_name = str(params.get("budget", "endgame"))
-                episodes = max(1, min(5000, int(params.get("episodes", 500))))
+                episodes = max(1, min(5000, int(params.get("episodes", 800))))
                 iterations = max(5, min(100, int(params.get("iterations", 40))))
                 workers = max(1, min(32, int(params.get("workers", min(16, max(1, (os.cpu_count() or 4) // 2))))))
                 class_filter = params.get("class_name") or None
                 asc_filter = params.get("ascendancy") or None
                 skill_filter = params.get("skill") or None
+                tag_filter = (str(params.get("tag_filter", "")).strip() or None)
                 one_button = bool(params.get("one_button", False))
                 playstyle = normalize_playstyle(params.get("playstyle", "balanced"))
                 raw_lvl = params.get("char_level")
                 char_level_override = max(50, min(100, int(raw_lvl))) if raw_lvl not in (None, "", 0) else None
+                raw_div = params.get("max_divines")
+                max_divines_override = max(0.0, float(raw_div)) if raw_div not in (None, "") else None
+                enable_uniques = bool(params.get("enable_uniques", True)) and budget_name != "ssf"
+                enable_weapon_sets = bool(params.get("enable_weapon_sets", True))
+                enable_crossover = bool(params.get("enable_crossover", True))
+                tournament = bool(params.get("tournament", True))
                 strict_single_hit = bool(params.get("strict_single_hit", False))
                 use_discovered_combos = bool(params.get("use_discovered_combos", True))
+                raw_seed_ratio = params.get("mechanism_seed_ratio", 0.75)
+                mechanism_seed_ratio = max(0.0, min(1.0, float(raw_seed_ratio))) if use_discovered_combos else 0.0
+                auto_discover_mechanisms = bool(params.get("auto_discover_mechanisms", True))
+                force_discover_mechanisms = bool(params.get("force_discover_mechanisms", False))
+                thorough_mechanisms = bool(params.get("thorough_mechanisms", False))
+                auto_export_site = bool(params.get("auto_export_site", False))
                 reset = bool(params.get("reset", False))
                 mode = "from_zero" if params.get("mode") == "from_zero" else "seeded"
                 all_skills = bool(params.get("all_skills", True))
@@ -161,8 +290,35 @@ class _LiveRunHub:
                     "ascendancy": asc_filter,
                     "skill": skill_filter,
                     "use_discovered_combos": use_discovered_combos,
+                    "mechanism_seed_ratio": mechanism_seed_ratio,
+                    "auto_export_site": auto_export_site,
                     "reset": reset,
                 })
+
+                # Smart automatic Mechanism v2 discovery: run once if cache is missing/stale for current patch
+                if use_discovered_combos and mechanism_seed_ratio > 0.0 and kind != "polish":
+                    mech_stat = _get_mechanisms_v2_summary(gd.tree_version)
+                    if force_discover_mechanisms or (auto_discover_mechanisms and not mech_stat.get("fresh")):
+                        _set_phase("discovering_mechanisms", "Mining PoB2 skills, mechanics & rare bases (cached once per patch)...")
+                        discover_and_cache_mechanisms(
+                            gd,
+                            econ,
+                            cache_dir=CACHE_DIR,
+                            max_seeds=120,
+                            workers=workers,
+                            thorough=thorough_mechanisms,
+                            progress_cb=lambda msg: _set_phase("discovering_mechanisms", str(msg)),
+                        )
+                        if cancel_ev.is_set():
+                            self.broadcast("run_stopped", {
+                                "ok": True,
+                                "cancelled": True,
+                                "episodes_run": 0,
+                                "elapsed_seconds": round(time.perf_counter() - t0, 1),
+                            })
+                            return
+
+                _set_phase("training", f"Booting {workers} Headless PoB2 workers ({budget_name} / {playstyle})...")
 
                 prev_ranks_unique: dict[str, int] = {}
                 prev_leader_fit = -1e9
@@ -322,21 +478,35 @@ class _LiveRunHub:
                     class_filter=class_filter,
                     ascendancy_filter=asc_filter,
                     skill_filter=skill_filter,
+                    tag_filter=tag_filter,
                     all_skills=all_skills,
                     reset_archive=reset,
                     workers=workers,
-                    enable_uniques=budget_name != "ssf",
-                    enable_weapon_sets=True,
-                    enable_crossover=True,
+                    max_divines_override=max_divines_override,
+                    enable_uniques=enable_uniques,
+                    enable_weapon_sets=enable_weapon_sets,
+                    enable_crossover=enable_crossover,
                     strict_single_hit=strict_single_hit,
                     one_button=one_button,
                     playstyle=playstyle,
                     char_level_override=char_level_override,
                     episode_cb=_on_episode,
                     cancel_event=cancel_ev,
+                    tournament=tournament,
                     use_discovered_combos=use_discovered_combos,
+                    mechanism_seed_ratio=mechanism_seed_ratio,
                 )
                 was_cancelled = cancel_ev.is_set()
+                site_export_res: dict[str, Any] | None = None
+                if auto_export_site and not was_cancelled and SITE_DIR.is_dir():
+                    _set_phase("exporting_site", "Exporting unified lifecycle builds to Local Build Explorer (/explore)...")
+                    site_export_res = export_static_site(
+                        out_dir=SITE_DIR,
+                        cache_dir=CACHE_DIR,
+                        top_per_view=20,
+                        enrich_pob=True,
+                        progress_cb=lambda cur, tot, lbl: _set_phase("exporting_site", f"Exporting [{cur}/{tot}] {lbl}"),
+                    )
                 done_payload = {
                     "ok": True,
                     "cancelled": was_cancelled,
@@ -346,6 +516,7 @@ class _LiveRunHub:
                     "cells_filled": summary.cells_filled,
                     "elapsed_seconds": summary.elapsed_seconds,
                     "export_dir": str(summary.export_dir) if summary.export_dir else None,
+                    "site_export": site_export_res,
                     "tournament": summary.tournament_status,
                 }
                 self.broadcast("run_stopped" if was_cancelled else "run_completed", done_payload)
@@ -363,6 +534,8 @@ class _LiveRunHub:
             finally:
                 with self._lock:
                     self.running = False
+                    self.phase = "idle"
+                    self.phase_detail = ""
                     if self.last_snapshot:
                         self.last_snapshot["running"] = False
 
@@ -396,7 +569,20 @@ async def index_page(request: Request) -> HTMLResponse:
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
 
+async def crest_asset(request: Request) -> Response:
+    crest = SITE_DIR / "assets" / "crest.svg"
+    if crest.is_file():
+        return FileResponse(crest, media_type="image/svg+xml")
+    return Response(status_code=404)
+
+
+async def explore_redirect(request: Request) -> Response:
+    return RedirectResponse(url="/explore/")
+
+
 async def api_bootstrap(request: Request) -> JSONResponse:
+    from poe2_engine import __version__ as engine_version
+
     gd = await asyncio.to_thread(_get_gd)
     status = await asyncio.to_thread(get_engine_status, CACHE_DIR)
     classes = [
@@ -412,10 +598,15 @@ async def api_bootstrap(request: Request) -> JSONResponse:
         | {sn for _, sn in granted.keys() if sn in gd.gems_by_name and is_viable_main_skill(gd.gems_by_name[sn], granted=True)}
     )
     discovered = await asyncio.to_thread(load_discovered_combos, CACHE_DIR)
+    mech_summary = await asyncio.to_thread(_get_mechanisms_v2_summary, gd.tree_version)
+    site_status = await asyncio.to_thread(_get_site_status)
+    mcp_cfg = _build_mcp_config(status)
     cores = os.cpu_count() or 4
     with _HUB._lock:
         live_state = {
             "running": _HUB.running,
+            "phase": _HUB.phase,
+            "phase_detail": _HUB.phase_detail,
             "meta": _HUB.run_meta,
             "snapshot": _HUB.last_snapshot,
             "feed": _HUB.recent_feed[:25],
@@ -423,10 +614,20 @@ async def api_bootstrap(request: Request) -> JSONResponse:
         }
     return JSONResponse({
         "ok": True,
+        "engine_version": engine_version,
         "status": status,
         "cpu_cores": cores,
         "default_workers": min(16, max(1, cores // 2)),
         "discovered_combos_count": len(discovered),
+        "mechanisms_v2": {
+            "cached": mech_summary.get("cached", False),
+            "fresh": mech_summary.get("fresh", False),
+            "tree_version": mech_summary.get("tree_version", ""),
+            "updated_at": mech_summary.get("updated_at"),
+            "counts": mech_summary.get("counts", {}),
+        },
+        "site_status": site_status,
+        "mcp_config": mcp_cfg,
         "budgets": [
             {
                 "key": k,
@@ -583,6 +784,8 @@ async def api_events(request: Request) -> StreamingResponse:
             with _HUB._lock:
                 init_payload = {
                     "running": _HUB.running,
+                    "phase": _HUB.phase,
+                    "phase_detail": _HUB.phase_detail,
                     "meta": _HUB.run_meta,
                     "snapshot": _HUB.last_snapshot,
                     "feed": _HUB.recent_feed[:25],
@@ -892,6 +1095,53 @@ async def api_pob_audit(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
 
 
+async def api_pob_optimize(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse(
+            {"ok": False, "error": "Stop the active training run before running Single-Build Optimization."},
+            status_code=409,
+        )
+    body = await request.json()
+    source = str(body.get("source", "")).strip()
+    mode = str(body.get("mode", "keep_gear")).strip().lower()
+    playstyle = normalize_playstyle(body.get("playstyle", "balanced"))
+    budget = str(body.get("budget", "endgame")).strip()
+    tree_iterations = max(8, min(80, int(body.get("tree_iterations", 30))))
+    optimize_supports = bool(body.get("optimize_supports", True))
+    optimize_tree = bool(body.get("optimize_tree", True))
+    respec_penalty = max(0.0, min(5.0, float(body.get("respec_penalty", 0.0))))
+    full_episodes = max(12, min(400, int(body.get("full_episodes", 60))))
+    workers = max(1, min(12, int(body.get("workers", min(8, max(1, (os.cpu_count() or 4) // 2))))))
+    if not source:
+        return JSONResponse({"ok": False, "error": "Paste a PoB2 share code/XML or pick a generated build first."}, status_code=400)
+
+    def _run() -> dict[str, Any]:
+        gd = _get_gd()
+        econ = load_economy_snapshot(allow_network=False)
+        return optimize_pob_xml(
+            source,
+            mode=mode,
+            playstyle=playstyle,
+            budget_name=budget,
+            tree_iterations=tree_iterations,
+            optimize_supports=optimize_supports,
+            optimize_tree=optimize_tree,
+            respec_penalty=respec_penalty,
+            full_episodes=full_episodes,
+            workers=workers,
+            game_data=gd,
+            economy=econ,
+            cache_dir=CACHE_DIR,
+            progress_cb=lambda msg: _HUB.broadcast("job_progress", {"job": "pob_optimize", "message": str(msg)}),
+        )
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
+
+
 async def api_engine_audit(request: Request) -> JSONResponse:
     def _run() -> dict[str, Any]:
         gd = _get_gd()
@@ -910,11 +1160,24 @@ async def api_engine_audit(request: Request) -> JSONResponse:
 
 
 async def api_engine_update(request: Request) -> JSONResponse:
+    channel: str | None = None
+    try:
+        body = await request.json()
+        if body and body.get("channel"):
+            channel = str(body["channel"]).strip().lower()
+    except Exception:
+        pass
+
     def _upd() -> dict[str, Any]:
-        res = bootstrap_pob2(update=True, extract_cache=True)
+        eff_channel = channel
+        if not eff_channel:
+            st = get_engine_status(CACHE_DIR)
+            eff_channel = str(st.get("pob_channel") or "official")
+        res = bootstrap_pob2(update=True, extract_cache=True, channel=eff_channel)
         gd = _get_gd(force_reload=True)
         if res.get("ok"):
             res["patch_special_cases"] = scan_patch_special_cases(gd)
+            res["status"] = get_engine_status(CACHE_DIR)
         return res
     res = await asyncio.to_thread(_upd)
     return JSONResponse(res)
@@ -1035,15 +1298,218 @@ async def api_discovered_combos_run(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
 
+async def api_mechanisms(request: Request) -> JSONResponse:
+    gd = await asyncio.to_thread(_get_gd)
+    summary = await asyncio.to_thread(_get_mechanisms_v2_summary, gd.tree_version)
+    return JSONResponse({"ok": True, **summary})
+
+
+async def api_mechanisms_run(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse(
+            {"ok": False, "error": "Stop the active training run before running Mechanism Discovery."},
+            status_code=409,
+        )
+    max_seeds = 120
+    thorough = False
+    workers = min(16, max(1, (os.cpu_count() or 4) // 2))
+    try:
+        body = await request.json()
+        if body:
+            max_seeds = max(20, min(300, int(body.get("max_seeds", 120))))
+            thorough = bool(body.get("thorough", False))
+            workers = max(1, min(32, int(body.get("workers", workers))))
+    except Exception:
+        pass
+
+    def _run() -> dict[str, Any]:
+        gd = _get_gd()
+        econ = load_economy_snapshot(allow_network=False)
+        res = discover_and_cache_mechanisms(
+            gd,
+            econ,
+            cache_dir=CACHE_DIR,
+            max_seeds=max_seeds,
+            workers=workers,
+            thorough=thorough,
+            progress_cb=lambda msg: _HUB.broadcast("job_progress", {"job": "mechanisms", "message": str(msg)}),
+        )
+        summary = _get_mechanisms_v2_summary(gd.tree_version)
+        return {
+            "ok": True,
+            "elapsed_seconds": res.get("elapsed_seconds"),
+            **summary,
+        }
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
+async def api_site_status(request: Request) -> JSONResponse:
+    info = await asyncio.to_thread(_get_site_status)
+    return JSONResponse({"ok": True, **info})
+
+
+async def api_site_export(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse(
+            {"ok": False, "error": "Stop the active training run before exporting the Build Explorer site."},
+            status_code=409,
+        )
+    if not SITE_DIR.is_dir():
+        return JSONResponse({"ok": False, "error": f"Site directory not found: {SITE_DIR}"}, status_code=404)
+    top_per_view = 20
+    enrich_pob = True
+    max_new_evals = 2500
+    try:
+        body = await request.json()
+        if body:
+            top_per_view = max(5, min(50, int(body.get("top_per_view", 20))))
+            enrich_pob = bool(body.get("enrich_pob", True))
+            max_new_evals = max(50, min(5000, int(body.get("max_new_evals", 2500))))
+    except Exception:
+        pass
+
+    def _run() -> dict[str, Any]:
+        res = export_static_site(
+            out_dir=SITE_DIR,
+            cache_dir=CACHE_DIR,
+            top_per_view=top_per_view,
+            enrich_pob=enrich_pob,
+            max_new_evals=max_new_evals,
+            progress_cb=lambda cur, tot, lbl: _HUB.broadcast(
+                "job_progress", {"job": "site_export", "current": cur, "total": tot, "message": str(lbl)}
+            ),
+        )
+        return {"ok": True, "explore_url": "/explore/", "site_status": _get_site_status(), **res}
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
+async def api_mcp_config(request: Request) -> JSONResponse:
+    status = await asyncio.to_thread(get_engine_status, CACHE_DIR)
+    cfg = _build_mcp_config(status)
+    return JSONResponse({"ok": True, "config": cfg, "json": json.dumps(cfg, indent=2)})
+
+
+async def api_benchmark_campaign_bosses(request: Request) -> JSONResponse:
+    if _HUB.running:
+        return JSONResponse({"ok": False, "error": "Stop the active training run before running benchmarks."}, status_code=409)
+    top_n = 6
+    level_offset = 0
+    roadmap_checkpoints = False
+    try:
+        body = await request.json()
+        if body:
+            top_n = max(1, min(20, int(body.get("top_n", 6))))
+            level_offset = max(-5, min(5, int(body.get("level_offset", 0))))
+            roadmap_checkpoints = bool(body.get("roadmap_checkpoints", False))
+    except Exception:
+        pass
+
+    def _run() -> dict[str, Any]:
+        from poe2_engine.campaign_boss_benchmark import (
+            EXPECTED_ACT_AREA_LEVELS,
+            benchmark_build_against_campaign_bosses,
+            format_campaign_boss_report_md,
+            load_campaign_boss_pack,
+            load_exported_build_json,
+            validate_campaign_boss_pack,
+        )
+
+        pack = load_campaign_boss_pack(None)
+        validation = validate_campaign_boss_pack(pack)
+        idx_file = SITE_DIR / "data" / "builds_index.json"
+        if not idx_file.is_file():
+            return {"ok": False, "error": "Export the Build Explorer site first so builds_index.json exists."}
+        idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
+        cands = list((idx_doc.get("builds") or {}).values())
+        starters = [b for b in cands if b.get("starterViable")]
+        pool = starters if starters else cands
+        pool.sort(key=lambda b: float(b.get("fitness", -1e9)), reverse=True)
+        chosen_ids = [str(b["id"]) for b in pool[:top_n]]
+        gd = _get_gd()
+        econ = load_economy_snapshot(allow_network=False)
+        player_lvl_map = (
+            None
+            if roadmap_checkpoints
+            else {act_idx + 1: max(1, area_lv + level_offset) for act_idx, area_lv in enumerate(EXPECTED_ACT_AREA_LEVELS)}
+        )
+        reports: list[dict[str, Any]] = []
+        summaries: list[dict[str, Any]] = []
+        w = PoBWorker()
+        try:
+            for bid in chosen_ids:
+                bdoc = load_exported_build_json(bid, site_dir=SITE_DIR)
+                rep = benchmark_build_against_campaign_bosses(
+                    w, gd, econ, pack, bdoc,
+                    player_levels_by_act=player_lvl_map,
+                    use_roadmap_checkpoints=roadmap_checkpoints,
+                )
+                reports.append(rep)
+                p100 = sum(1 for a in rep["acts"] if a["pace"]["active_100"]["all_pools_cleared_on_schedule"])
+                p60 = sum(1 for a in rep["acts"] if a["pace"]["busy_60"]["all_pools_cleared_on_schedule"])
+                summaries.append({
+                    "id": bid,
+                    "name": bdoc.get("name") or bid,
+                    "acts_active_100": p100,
+                    "acts_busy_60": p60,
+                    "total_acts": len(rep["acts"]),
+                })
+        finally:
+            w.close()
+        return {
+            "ok": True,
+            "validation": validation,
+            "summaries": summaries,
+            "markdown": format_campaign_boss_report_md(validation, reports),
+        }
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
+
+
+async def api_benchmark_waystone_maps(request: Request) -> JSONResponse:
+    def _run() -> dict[str, Any]:
+        from poe2_engine.waystone_map_benchmark import load_waystone_map_pack, validate_waystone_map_pack
+
+        wpack = load_waystone_map_pack(None)
+        val = validate_waystone_map_pack(wpack)
+        return {"ok": True, "source_kind": wpack.source_kind, "validation": val}
+
+    try:
+        res = await asyncio.to_thread(_run)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
+
+
 def create_web_app() -> Starlette:
     """Create the local Starlette web GUI app."""
-    routes = [
+    routes: list[Any] = [
         Route("/", index_page, methods=["GET"]),
+        Route("/assets/crest.svg", crest_asset, methods=["GET"]),
+        Route("/explore", explore_redirect, methods=["GET"]),
         Route("/api/bootstrap", api_bootstrap, methods=["GET"]),
         Route("/api/leaderboard", api_leaderboard, methods=["GET"]),
         Route("/api/combos", api_combos, methods=["GET"]),
         Route("/api/discovered-combos", api_discovered_combos, methods=["GET"]),
         Route("/api/discovered-combos/run", api_discovered_combos_run, methods=["POST"]),
+        Route("/api/mechanisms", api_mechanisms, methods=["GET"]),
+        Route("/api/mechanisms/run", api_mechanisms_run, methods=["POST"]),
+        Route("/api/site/status", api_site_status, methods=["GET"]),
+        Route("/api/site/export", api_site_export, methods=["POST"]),
+        Route("/api/mcp-config", api_mcp_config, methods=["GET"]),
         Route("/api/events", api_events, methods=["GET"]),
         Route("/api/train/start", api_train_start, methods=["POST"]),
         Route("/api/train/stop", api_train_stop, methods=["POST"]),
@@ -1051,11 +1517,16 @@ def create_web_app() -> Starlette:
         Route("/api/guide", api_generate_guide, methods=["POST"]),
         Route("/api/pob/simulate", api_pob_simulate, methods=["POST"]),
         Route("/api/pob/audit", api_pob_audit, methods=["POST"]),
+        Route("/api/pob/optimize", api_pob_optimize, methods=["POST"]),
         Route("/api/engine/audit", api_engine_audit, methods=["POST"]),
         Route("/api/engine/update", api_engine_update, methods=["POST"]),
         Route("/api/economy/refresh", api_economy_refresh, methods=["POST"]),
         Route("/api/archives/clear", api_archives_clear, methods=["POST"]),
+        Route("/api/benchmarks/campaign-bosses", api_benchmark_campaign_bosses, methods=["POST"]),
+        Route("/api/benchmarks/waystone-maps", api_benchmark_waystone_maps, methods=["POST"]),
     ]
+    if SITE_DIR.is_dir():
+        routes.append(Mount("/explore", app=StaticFiles(directory=str(SITE_DIR), html=True), name="explore"))
     return Starlette(debug=False, routes=routes)
 
 
