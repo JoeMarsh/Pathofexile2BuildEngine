@@ -2356,18 +2356,40 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
   `;
 }
 
+function lookupNodeUnlockStage(nodeId, node, resolved) {
+  const exp = state.activeExport;
+  if (!exp || !Array.isArray(exp.levelingStages) || !nodeId) return "";
+  const nidNum = Number(nodeId);
+  for (const stg of exp.levelingStages) {
+    if (!node.a && Array.isArray(stg.nodes) && stg.nodes.includes(nidNum)) {
+      return `Allocated in Stage ${stg.stage} · Lv ${stg.level} (${stg.label})`;
+    }
+    if (node.a && resolved && resolved.name && Array.isArray(stg.ascNotables)) {
+      const baseName = resolved.name.split(" (")[0];
+      if (stg.ascNotables.includes(resolved.name) || stg.ascNotables.includes(baseName)) {
+        return `Unlocked in Stage ${stg.stage} · Lv ${stg.level} (${stg.label})`;
+      }
+    }
+  }
+  return "";
+}
+
 function renderTreeTooltip(tooltipId, info, clientX, clientY) {
   const tip = document.getElementById(tooltipId);
   if (!info) {
     tip.hidden = true;
     return;
   }
-  const { node, resolved, status } = info;
+  const { id, node, resolved, status } = info;
   const typeLabel =
     node.t === "k" ? "Keystone" : node.t === "n" ? (node.a ? "Ascendancy Notable" : "Notable") : node.t === "j" ? "Jewel Socket" : node.t === "c" ? "Class Start" : node.t === "a" ? "Ascendancy Start" : "Passive";
+  const stageHint = tooltipId === "treeNodeTooltip" && status && status !== "Unallocated"
+    ? lookupNodeUnlockStage(id, node, resolved)
+    : "";
   tip.innerHTML = `
     <div class="tnt-title">${esc(resolved.name || typeLabel)}</div>
     <div class="tnt-meta">${esc(typeLabel)} · ${esc(status)}</div>
+    ${stageHint ? `<div class="tnt-stage" style="font-size:11px;color:var(--gold-bright);margin-top:3px">${esc(stageHint)}</div>` : ""}
     ${resolved.stats && resolved.stats.length ? `<ul class="tnt-stats">${resolved.stats.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
   `;
   const parentRect = tip.parentElement.getBoundingClientRect();
@@ -2378,6 +2400,33 @@ function renderTreeTooltip(tooltipId, info, clientX, clientY) {
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
   tip.hidden = false;
+}
+
+function isSameGearItem(a, b) {
+  if (!a || !b) return false;
+  if ((a.name || "") !== (b.name || "") || (a.base || "") !== (b.base || "")) return false;
+  const ma = a.mods || [];
+  const mb = b.mods || [];
+  if (ma.length !== mb.length) return false;
+  for (let i = 0; i < ma.length; i++) {
+    if (ma[i] !== mb[i]) return false;
+  }
+  return true;
+}
+
+function filterVisibleGearSlots(rawSlots, allowDistinctSwaps) {
+  const list = rawSlots || [];
+  const w1 = list.find((x) => x.slot === "Weapon 1");
+  const w2 = list.find((x) => x.slot === "Weapon 2");
+  return list.filter((it) => {
+    if (it.slot === "Weapon 1 Swap") {
+      return Boolean(allowDistinctSwaps && !isSameGearItem(it, w1));
+    }
+    if (it.slot === "Weapon 2 Swap") {
+      return Boolean(allowDistinctSwaps && !isSameGearItem(it, w2));
+    }
+    return true;
+  });
 }
 
 function renderInspectorBottom(b, exp) {
@@ -2396,9 +2445,7 @@ function renderInspectorBottom(b, exp) {
     const isFinalStage = activeIdx === stages.length - 1;
     const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
     const rawStageGear = (activeStage && activeStage.gearSlots) || [];
-    const stageGear = rawStageGear.filter(
-      (it) => hasWeaponSwap && isFinalStage ? true : (it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap")
-    );
+    const stageGear = filterVisibleGearSlots(rawStageGear, hasWeaponSwap && isFinalStage);
     const stageCapNote = activeStage
       ? (isFinalStage ? `Full Endgame Gear + Uniques` : `Trade searches capped at Req Level ≤ ${activeStage.level}`)
       : "";
@@ -2489,14 +2536,16 @@ function renderInspectorBottom(b, exp) {
       }`;
   } else if (state.inspectorTab === "gear") {
     const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
-    const slots = (exp.gearSlots || []).filter((it) =>
-      hasWeaponSwap ? true : (it.slot !== "Weapon 1 Swap" && it.slot !== "Weapon 2 Swap")
-    );
+    const slots = filterVisibleGearSlots(exp.gearSlots || [], hasWeaponSwap);
+    const hasDistinctSwapItem = slots.some((it) => it.slot === "Weapon 1 Swap" || it.slot === "Weapon 2 Swap");
     const eqCnt = slots.filter((it) => Boolean(checkedGear[`endgame:${it.slot}`])).length;
+    const wsHint = hasDistinctSwapItem
+      ? "Swap weapon slots included below with PoE2 Trade links"
+      : "Lock your main weapon/offhand across Weapon Sets I & II in inventory (no extra swap weapon needed)";
     const wsBanner = hasWeaponSwap
       ? `<div class="ws-swap-banner">
           <span><strong style="color:#fb7185">Weapon Set 1 (Boss):</strong> ${esc(b.mainSkill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">Weapon Set 2 (Swap):</strong> ${esc(b.clearSkill || "Weapon Set 2")}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
-          <span style="font-size:11px;color:var(--muted)">Swap weapon slots included below with PoE2 Trade links</span>
+          <span style="font-size:11px;color:var(--muted)">${esc(wsHint)}</span>
         </div>`
       : "";
     wrap.innerHTML = `

@@ -300,11 +300,33 @@ def _attach_trade_links(
     drop_swaps: bool = False,
 ) -> list[dict[str, Any]]:
     """Return a copy of gear slot dicts enriched with PoE2 Trade2 B64Gzip search slugs."""
+    def _item_identity_key(d: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        if not isinstance(d, dict):
+            return None
+        return (
+            str(d.get("name") or "").strip(),
+            str(d.get("base") or "").strip(),
+            str(d.get("rarity") or "").strip().upper(),
+            tuple(str(m).strip() for m in (d.get("mods") or ()) if str(m).strip()),
+        )
+
+    primary_by_slot: dict[str, tuple[Any, ...] | None] = {}
+    for raw_it in items:
+        sl_p = str(raw_it.get("slot") or "")
+        if sl_p in ("Weapon 1", "Weapon 2"):
+            primary_by_slot[sl_p] = _item_identity_key(raw_it)
+
     out: list[dict[str, Any]] = []
     for raw_it in items:
         slot = str(raw_it.get("slot") or "")
-        if drop_swaps and slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
-            continue
+        if slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
+            if drop_swaps:
+                continue
+            # PoB2 mirrors Weapon 1/2 into Weapon 1/2 Swap so Set-2 passive evals don't go Unarmed;
+            # in PoE2 players simply lock their single weapon/offhand across both sets (never show duplicate gear cards!).
+            base_sl = "Weapon 1" if slot == "Weapon 1 Swap" else "Weapon 2"
+            if primary_by_slot.get(base_sl) is not None and _item_identity_key(raw_it) == primary_by_slot[base_sl]:
+                continue
         it = dict(raw_it)
         spec = build_item_trade_spec(it, gd=gd, max_level=max_level, stage_tier=stage_tier)
         if spec:

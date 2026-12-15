@@ -664,3 +664,23 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     )
     all_ob_gems = [g["name"] for grp in ob_spec["skills"] for g in grp.get("gems", [])]
     assert "Mirage Deadeye" not in all_ob_gems
+
+    # 5. Identical PoB2 mirrored Weapon 1/2 Swap slots are stripped from UI gearSlots; distinct swap weapons keep trade links
+    from poe2_engine.site_exporter import _attach_trade_links
+
+    dup_gear_in = [
+        {"slot": "Weapon 1", "name": "Engine Weapon", "base": "Anvil Maul", "rarity": "RARE", "mods": ["122% increased Physical Damage"]},
+        {"slot": "Weapon 1 Swap", "name": "Engine Weapon", "base": "Anvil Maul", "rarity": "RARE", "mods": ["122% increased Physical Damage"]},
+        {"slot": "Weapon 2", "name": "Engine Shield", "base": "Vaal Tower Shield", "rarity": "RARE", "mods": ["+139 to maximum Life"]},
+        {"slot": "Weapon 2 Swap", "name": "Engine Shield", "base": "Vaal Tower Shield", "rarity": "RARE", "mods": ["+139 to maximum Life"]},
+    ]
+    deduped_gear = _attach_trade_links(dup_gear_in, gd=gd, max_level=88, stage_tier="starter", drop_swaps=False)
+    assert [it["slot"] for it in deduped_gear] == ["Weapon 1", "Weapon 2"]
+
+    distinct_swap_in = [
+        dup_gear_in[0],
+        {"slot": "Weapon 1 Swap", "name": "Clear Staff", "base": "Expert Gothic Quarterstaff", "rarity": "RARE", "mods": ["Adds 20 to 40 Cold Damage"]},
+    ]
+    kept_swap_gear = _attach_trade_links(distinct_swap_in, gd=gd, max_level=88, stage_tier="starter", drop_swaps=False)
+    assert [it["slot"] for it in kept_swap_gear] == ["Weapon 1", "Weapon 1 Swap"]
+    assert kept_swap_gear[1].get("tradeSlug")
