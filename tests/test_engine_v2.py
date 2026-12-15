@@ -186,10 +186,11 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         assert "Permafrost Bolts" in st1_groups
         assert len(st1_groups["Permafrost Bolts"]) == 2
         assert "Elemental Armament I" in st1_groups["Fragmentation Rounds"]
-        # Stage 3 (Lv 45) must NOT attach Rageforged before Eternal Rage unlocks at Lv 58 (even with "Mirage" substring!)
+        # Stages 3-4 (Lv 45 & Lv 53) must NOT attach Rageforged before Eternal Rage unlocks at Lv 58 (even with "Mirage" substring!)
         assert all("rageforged" not in s.lower() for s in stages[2]["supports"])
-        # Stage 4 (Lv 65) unlocks Eternal Rage (Lv 58) and activates Rageforged II
-        assert any("rageforged" in s.lower() for s in stages[3]["supports"])
+        assert all("rageforged" not in s.lower() for s in stages[3]["supports"])
+        # Stage 5 (Act 5 Lv 60) unlocks Eternal Rage (Lv 58) and activates Rageforged II
+        assert any("rageforged" in s.lower() for s in stages[4]["supports"])
     finally:
         w.close()
 
@@ -483,7 +484,7 @@ def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> N
         grp_names_e = {g["name"] for g in stg_e["skillGroups"]}
         assert "Earthquake" in grp_names_e, f"Stage {early_idx + 1} missing Earthquake for Jagged Ground"
         assert "jagged ground" in stg_e["playTip"].lower()
-    for late_idx in (3, 4, 5):
+    for late_idx in range(3, len(awt_stages)):
         stg_l = awt_stages[late_idx]
         assert stg_l["skill"] == "Ancestral Warrior Totem"
         assert "Sunder" in stg_l["supports"] and "Sunder" in stg_l["skillGroups"][0]["supports"]
@@ -801,8 +802,8 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
     ])
     assert [it["slot"] for it in capped] == ["Belt", "Charm 1", "Charm 2"]
 
-    # 5. Unified 7-stage lifecycle checkpoints, tier-matched sim benchmarks, Set-2 Clear XML parity, & innate wand spell parity
-    assert len(UNIFIED_LIFECYCLE_CHECKPOINTS) == 7
+    # 5. Unified 9-stage Act 1-6 + Endgame lifecycle checkpoints, tier-matched sim benchmarks, Set-2 Clear XML parity, & innate wand spell parity
+    assert len(UNIFIED_LIFECYCLE_CHECKPOINTS) == 9
     assert TIER_SIM_BENCHMARKS["starter"] == ("map_boss_t10", "waystone_t10")
     assert TIER_SIM_BENCHMARKS["mid_game"] == ("map_boss_t15", "waystone_t15")
     assert TIER_SIM_BENCHMARKS["endgame"] == ("pinnacle_boss", "waystone_t15_juiced")
@@ -859,7 +860,7 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
         {"role": "spirit", "gems": [{"n": "Blasphemy", "l": 20, "q": 20}, {"n": "Despair", "l": 20, "q": 20}, {"n": "Focused Curse", "l": 1, "q": 0}]},
     ]
     fb_stages = _build_leveling_roadmap(gd, cls_s, asc_c, fb_gem, fb_entry, "endgame", fb_ui_skills, [], econ=econ)
-    assert len(fb_stages) == 7
+    assert len(fb_stages) == 9
     for stg in fb_stages[:2]:
         w1_s = next((it for it in stg["gearSlots"] if it["slot"] == "Weapon 1"), {})
         w1_mods_s = " ".join(w1_s.get("mods") or ())

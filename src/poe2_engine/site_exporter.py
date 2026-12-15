@@ -992,7 +992,7 @@ def _resolve_early_stage_companions(
     is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
     is_minion_stage = "minion" in tags
     needs_jagged_ground = "jagged ground" in desc_low and "cannot create jagged ground" in desc_low
-    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 14) or (needs_jagged_ground and max_level <= 28)) else 1
+    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 16) or (needs_jagged_ground and max_level <= 32)) else 1
 
     cand_names: list[str] = []
     if needs_jagged_ground:
@@ -1531,8 +1531,8 @@ def _build_leveling_roadmap(
             sceptre_bonus = 100 if stage_wtype == "Sceptre" else 0
             stage_max_spirit = (
                 (30 + sceptre_bonus)
-                if cp.level < 28
-                else (max(100, 30 + sceptre_bonus) if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
+                if cp.level < 35
+                else ((60 + sceptre_bonus) if cp.level < 62 else (max(100, 100 + sceptre_bonus) if cp.level < 80 else 190))
             )
             used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
             # In PoE2, every Uncut Skill Gem and Uncut Spirit Gem has 2 support sockets (3-Link) natively from Act 1!
@@ -1544,8 +1544,8 @@ def _build_leveling_roadmap(
             )
             active_sec_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
             herald_spirit_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
-            util_sup_cap = 1 if cp.level < 28 else (2 if cp.level < 65 else 3)
-            max_non_spirit_sec = (3 if is_trap_or_minion_stage else 2) if cp.level < 28 else (3 if cp.level < 45 else 99)
+            util_sup_cap = 1 if cp.level < 32 else (2 if cp.level < 65 else 3)
+            max_non_spirit_sec = (3 if is_trap_or_minion_stage else 2) if cp.level < 32 else (3 if cp.level < 45 else 99)
 
             st_creates_minion = gd.skill_type_map.get("CreatesMinion")
             st_buff = gd.skill_type_map.get("Buff")
@@ -1753,8 +1753,8 @@ def _build_leveling_roadmap(
             non_spirit_sec_cnt = 0
             early_clear_sec_cnt = 0
 
-            # Attach free innate weapon skill during early campaign (Stages 1-2, plus Stage 3 for Traps & Sceptre Warriors)
-            keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
+            # Attach free innate weapon skill during early campaign (Acts 1-2, plus Act 3 for Traps & Sceptre Warriors)
+            keep_innate = cp.level <= 32 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
             if keep_innate:
                 innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype, stage_gear_plan=stage_gear_plan)
                 if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
@@ -1789,7 +1789,7 @@ def _build_leveling_roadmap(
                 and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
             )
             is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
-            is_minion_act1 = "minion" in active_tags_low and cp.level <= 14
+            is_minion_act1 = "minion" in active_tags_low and cp.level <= 16
             if needs_jagged_ground_partner:
                 eq_gem = gd.gems_by_name.get("Earthquake")
                 if (
@@ -1978,10 +1978,10 @@ def _build_leveling_roadmap(
             # Fill early Act 1-3 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
             min_early_companions = (
                 2
-                if ((is_trap_stage or is_minion_act1 or needs_jagged_ground_partner) and cp.level <= 28)
+                if ((is_trap_stage or is_minion_act1 or needs_jagged_ground_partner) and cp.level <= 32)
                 else (
                     1
-                    if (cp.level <= 28 or (cp.level <= 45 and (needs_jagged_ground_partner or active_gem.name != target_gem.name)))
+                    if (cp.level <= 32 or (cp.level <= 45 and (needs_jagged_ground_partner or active_gem.name != target_gem.name)))
                     else 0
                 )
             )
@@ -2753,6 +2753,7 @@ def _enrich_single_build_entry(
         variants_data["balanced"],
         s1b,
         _enforce_non_negative_spirit,
+        endgame_spec=spec,
     )
 
     return {
@@ -3128,7 +3129,7 @@ def export_static_site(
             ).encode("utf-8", errors="replace")
         )
         sig = (
-            f"v15|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"v16|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
             f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -3310,6 +3311,49 @@ def export_static_site(
                 endgame_gear_slots=resolved_gear_slots,
                 econ=econ,
             )
+
+        # Attach offline Waystone mapping checks (T10 / T15 / T15 6-Mod) to Stages 7-9 if not yet populated
+        if len(leveling_stages) >= 3:
+            try:
+                from poe2_engine.sim import _skill_coverage_factor
+                from poe2_engine.waystone_map_benchmark import evaluate_waystone_stage_summary
+
+                clear_gem_ws = gd.gems_by_name.get(e.clear_skill) if getattr(e, "clear_skill", "") else None
+                cov_ws = _skill_coverage_factor(clear_gem_ws or target_gem)
+                ms_pct_ev = (cached_ev or {}).get("move_speed_pct")
+                ms_mod_end = max(
+                    0.8,
+                    (1.0 + float(ms_pct_ev) / 100.0)
+                    if ms_pct_ev is not None
+                    else float(getattr(e, "move_speed_mod", 1.18) or 1.18),
+                )
+                ev_life_val = (cached_ev or {}).get("life")
+                ev_es_val = (cached_ev or {}).get("energy_shield")
+                end_pool_est = max(
+                    1200.0,
+                    float(ev_life_val if ev_life_val is not None else (getattr(e, "life", 2500.0) or 2500.0))
+                    + float(ev_es_val if ev_es_val is not None else (getattr(e, "energy_shield", 0.0) or 0.0)),
+                )
+                ws_stage_specs = (
+                    (len(leveling_stages) - 3, "t10", max(0.85, ms_mod_end - 0.08), 0.72),
+                    (len(leveling_stages) - 2, "t15", max(0.90, ms_mod_end - 0.04), 0.86),
+                    (len(leveling_stages) - 1, "t15_juiced", ms_mod_end, 1.00),
+                )
+                for stg_i, ws_scen, stg_ms, pool_scale in ws_stage_specs:
+                    stg_obj = leveling_stages[stg_i]
+                    if stg_obj.get("pobDps") and not isinstance(stg_obj.get("waystoneCheck"), dict):
+                        stg_obj["waystoneCheck"] = evaluate_waystone_stage_summary(
+                            ws_scen,
+                            clear_dps=float(stg_obj.get("pobDps") or 1000.0),
+                            boss_dps=float(stg_obj.get("pobDps") or 1000.0),
+                            move_speed_mod=stg_ms,
+                            coverage_factor=cov_ws,
+                            phys_max_hit=float(stg_obj.get("physMaxHit") or 3000.0),
+                            ele_max_hit=float(stg_obj.get("eleMaxHit") or 9000.0),
+                            pool=max(900.0, min(float(stg_obj.get("pobEhp") or end_pool_est) * 0.45, end_pool_est * pool_scale)),
+                        )
+            except Exception:
+                pass
         for stg in leveling_stages:
             referenced_gems.add(stg["skill"])
             for sn in stg["supports"]:

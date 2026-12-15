@@ -1694,5 +1694,143 @@ def discover_mechanisms(
         )
 
 
+@app.command("benchmark-campaign-bosses")
+def benchmark_campaign_bosses_cmd(
+    build_ids: Optional[str] = typer.Option(
+        None,
+        "--build-ids",
+        help="Comma-separated exported build IDs to evaluate (defaults to top N starterViable builds from site/data/builds_index.json).",
+    ),
+    top_n: int = typer.Option(6, "--top-n", help="Number of top exported starter builds to benchmark when --build-ids is omitted."),
+    pack_path: Optional[Path] = typer.Option(
+        None,
+        "--pack-path",
+        help="Offline campaign boss benchmark directory or .zip archive (defaults to data/benchmarks/campaign_bosses_27379638).",
+    ),
+    site_dir: Path = typer.Option(Path("site"), "--site-dir", help="Exported site directory containing data/exports/*.json."),
+    roadmap_checkpoints: bool = typer.Option(
+        False,
+        "--roadmap-checkpoints/--act-matched-levels",
+        help="Evaluate existing roadmap checkpoint levels (14/28/45/65) instead of on-level Act player levels (15/31/45/53/60/64).",
+    ),
+    level_offset: int = typer.Option(
+        0,
+        "--level-offset",
+        help="Player level offset relative to Act area level (e.g. -2 under-leveled or +2 over-leveled; enemy area_level stays fixed).",
+    ),
+    out_json: Optional[Path] = typer.Option(None, "--out-json", help="Optional path to write full JSON benchmark results."),
+    out_md: Optional[Path] = typer.Option(None, "--out-md", help="Optional path to write Markdown summary report."),
+) -> None:
+    """Run reproducible offline Act 1-6 campaign boss pace & single-hit tolerance benchmark (separate from ranking)."""
+    from poe2_engine.campaign_boss_benchmark import (
+        EXPECTED_ACT_AREA_LEVELS,
+        benchmark_build_against_campaign_bosses,
+        format_campaign_boss_report_md,
+        load_campaign_boss_pack,
+        load_exported_build_json,
+        validate_campaign_boss_pack,
+    )
+
+    pack = load_campaign_boss_pack(pack_path)
+    validation = validate_campaign_boss_pack(pack)
+    console.print(
+        f"[bold green]Validated offline campaign boss pack[/bold green] "
+        f"({pack.source_path}, {validation['encounters']} fights, {validation['pools']} pools, "
+        f"{validation['hit_tests']} hit tests)"
+    )
+
+    if build_ids:
+        chosen_ids = [b.strip() for b in build_ids.split(",") if b.strip()]
+    else:
+        idx_file = site_dir / "data" / "builds_index.json"
+        if not idx_file.is_file():
+            raise typer.BadParameter(f"Missing {idx_file}; pass --build-ids or export site first.")
+        idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
+        cands = list((idx_doc.get("builds") or {}).values())
+        starters = [b for b in cands if b.get("starterViable")]
+        pool = starters if starters else cands
+        pool.sort(key=lambda b: float(b.get("fitness", -1e9)), reverse=True)
+        chosen_ids = [str(b["id"]) for b in pool[: max(1, top_n)]]
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(allow_network=False)
+    player_lvl_map = (
+        None
+        if roadmap_checkpoints
+        else {act_idx + 1: max(1, area_lv + level_offset) for act_idx, area_lv in enumerate(EXPECTED_ACT_AREA_LEVELS)}
+    )
+
+    reports: list[dict[str, Any]] = []
+    worker = PoBWorker()
+    for bid in chosen_ids:
+        bdoc = load_exported_build_json(bid, site_dir=site_dir)
+        rep = benchmark_build_against_campaign_bosses(
+            worker,
+            gd,
+            econ,
+            pack,
+            bdoc,
+            player_levels_by_act=player_lvl_map,
+            use_roadmap_checkpoints=roadmap_checkpoints,
+        )
+        reports.append(rep)
+        passed_100 = sum(1 for a in rep["acts"] if a["pace"]["active_100"]["all_pools_cleared_on_schedule"])
+        passed_60 = sum(1 for a in rep["acts"] if a["pace"]["busy_60"]["all_pools_cleared_on_schedule"])
+        console.print(
+            f"  [cyan]{bid}[/cyan]: {passed_100}/6 Acts on 100% active schedule | {passed_60}/6 Acts at 60% busy uptime"
+        )
+
+    md_text = format_campaign_boss_report_md(validation, reports)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps({"validation": validation, "reports": reports}, indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON benchmark output:[/green] {out_json}")
+    if out_md is not None:
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md_text, encoding="utf-8")
+        console.print(f"[green]Wrote Markdown benchmark report:[/green] {out_md}")
+    else:
+        console.print(md_text)
+
+
+@app.command("benchmark-waystone-maps")
+def benchmark_waystone_maps_cmd(
+    pack_path: Path | None = typer.Option(
+        None,
+        "--pack",
+        help="Path to extracted Waystone pack directory or Neon-PoE2-Acts-Maps-Xesht82-2026-12-15.zip.",
+    ),
+    check_only: bool = typer.Option(
+        False,
+        "--check-only",
+        help="Run offline integrity validation only (5 scenarios, 30 routes, 610 hit tests).",
+    ),
+    out_json: Path | None = typer.Option(
+        None,
+        "--out-json",
+        help="Optional output path for structured JSON benchmark results.",
+    ),
+) -> None:
+    """Validate and benchmark offline Waystone mapping scenarios (`t1..t15_juiced`, non-ranking)."""
+    from poe2_engine.waystone_map_benchmark import (
+        load_waystone_map_pack,
+        validate_waystone_map_pack,
+    )
+
+    wpack = load_waystone_map_pack(pack_path)
+    val = validate_waystone_map_pack(wpack)
+    console.print(
+        f"[green]Waystone Pack Validated ({wpack.source_kind}):[/green] "
+        f"Steam {val['steam_build']} · {val['scenarios']} scenarios · {val['routes']} routes · "
+        f"{val['video_samples']} video samples · {val['areas']} areas · {val['hit_tests']} hit tests"
+    )
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps({"benchmark_enabled_in_ranking": False, "validation": val}, indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON validation output:[/green] {out_json}")
+    if check_only:
+        return
+
+
 if __name__ == "__main__":
     app()

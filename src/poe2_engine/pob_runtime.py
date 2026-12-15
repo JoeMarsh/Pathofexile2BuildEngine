@@ -729,6 +729,10 @@ class PoBWorker:
         """Return PoB2's exact precomputed spatial jewel radius notable maps for sockets & keystones."""
         return self._call_json("ENGINE_GET_RADIUS_MAP", "{}")
 
+    def evaluate_hit_tests(self, hit_tests: list[dict[str, Any]]) -> dict[str, Any]:
+        """Evaluate multi-component single-hit tests via PoB2's native CalcDefence without mutating build state."""
+        return self._call_json("ENGINE_EVAL_HIT_TESTS", json.dumps({"hitTests": hit_tests}))
+
     def probe_skill_profile(
         self,
         spec: dict[str, Any] | None = None,

@@ -47,33 +47,41 @@ from poe2_engine.verifier import witness_earned_config
 
 CI_NODE_ID = 56349
 
-# 7 Unified Lifecycle & Budget Milestones (0-Respec Connected Prefix + Starter/SSF -> Mid-Game -> Endgame BiS)
+# 9 Unified PoE2 1.0 Lifecycle & Budget Milestones:
+# Stages 1-6 = Six PoE2 1.0 Act Bosses (A1 Geonor -> A6 The Beast, 0-Respec Connected Prefix)
+# Stages 7-9 = Starter/SSF (0 Uniques) -> Mid-Game (<=25 Div) -> Endgame BiS (Lv 82 Pinnacle / Xesht)
 UNIFIED_LIFECYCLE_CHECKPOINTS: tuple[LevelingCheckpoint, ...] = (
-    LevelingCheckpoint(14, "Act 1 Boss", 10, 5, 2, 17, 0, "campaign_early", 14),
-    LevelingCheckpoint(28, "Act 2–3 Campaign", 22, 8, 3, 33, 2, "campaign_early", 28),
-    LevelingCheckpoint(45, "Act 4–6 Campaign", 41, 11, 3, 56, 4, "campaign_mid", 45),
-    LevelingCheckpoint(65, "Early Waystones (T1–T5)", 58, 15, 4, 88, 6, "starter", 65),
+    LevelingCheckpoint(15, "Act 1 · Geonor", 14, 5, 2, 18, 0, "campaign_early", 15),
+    LevelingCheckpoint(31, "Act 2 · Jamanra", 26, 9, 3, 36, 2, "campaign_early", 31),
+    LevelingCheckpoint(45, "Act 3 · Doryani", 41, 11, 3, 56, 4, "campaign_mid", 45),
+    LevelingCheckpoint(53, "Act 4 · Tavakai", 52, 13, 3, 68, 4, "campaign_mid", 53),
+    LevelingCheckpoint(60, "Act 5 · Lumerius", 58, 14, 4, 79, 6, "starter", 60),
+    LevelingCheckpoint(64, "Act 6 · The Beast", 58, 15, 4, 87, 6, "starter", 64),
     LevelingCheckpoint(88, "Starter / SSF (0 Uniques)", 78, 19, 4, 111, 6, "ssf", 74),
     LevelingCheckpoint(92, "Mid-Game (≤25 Div)", 88, 20, 5, 115, 8, "mid", 79),
     LevelingCheckpoint(95, "Endgame BiS", 95, 20, 5, 118, 8, "endgame", 82),
 )
 
-# Encounter-anchored Par targets (blended 50/50 in log-space with live cross-catalog medians)
+# Encounter-anchored Par targets (Acts 1-6 anchored to 70%-busy Act Boss pace; Stage 9 anchored to Lv 82 Pinnacle/Xesht pace)
 STAGE_PAR_DPS_ANCHORS: tuple[float, ...] = (
-    450.0,      # Stage 1: Lv 14 Act 1 Boss
-    2_200.0,    # Stage 2: Lv 28 Act 2-3 Boss
-    9_500.0,    # Stage 3: Lv 45 Act 4-6 Campaign
-    28_000.0,   # Stage 4: Lv 65 Early Waystones (T1-T5)
-    75_000.0,   # Stage 5: Lv 88 Starter / SSF (0 Uniques, T10 Waystones)
-    220_000.0,  # Stage 6: Lv 92 Mid-Game (<=25 Div, T15 Waystones)
-    550_000.0,  # Stage 7: Lv 95 Endgame BiS (Juiced T15 / Pinnacle)
+    300.0,      # Stage 1: A1 Geonor (Lv 15, ~275 req @ 70% busy)
+    1_150.0,    # Stage 2: A2 Jamanra (Lv 31, ~1,040 req @ 70% busy)
+    4_600.0,    # Stage 3: A3 Doryani (Lv 45, ~4,400 req @ 70% busy)
+    8_800.0,    # Stage 4: A4 Tavakai (Lv 53, ~8,500 req @ 70% busy)
+    20_000.0,   # Stage 5: A5 Lumerius (Lv 60, ~19,500 req @ 70% busy)
+    22_000.0,   # Stage 6: A6 The Beast (Lv 64, 3-pool marathon)
+    75_000.0,   # Stage 7: Lv 88 Starter / SSF (0 Uniques, T10 Waystones)
+    220_000.0,  # Stage 8: Lv 92 Mid-Game (<=25 Div, T15 Waystones / Lv 79 Quest Xesht)
+    420_000.0,  # Stage 9: Lv 95 Endgame BiS (Juiced T15 / Lv 82 Pinnacle & Xesht ~391k pace)
 )
 
 STAGE_PAR_EHP_ANCHORS: tuple[float, ...] = (
-    450.0,
-    1_400.0,
+    500.0,
+    1_500.0,
     3_800.0,
-    9_000.0,
+    5_400.0,
+    7_500.0,
+    9_500.0,
     15_000.0,
     23_000.0,
     32_000.0,
@@ -455,23 +463,32 @@ def evaluate_lifecycle_stages_in_pob(
     endgame_variant: dict[str, Any],
     s1b: bool,
     enforce_spirit_fn: Any,
+    endgame_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate all 7 lifecycle checkpoints (Lv 14 -> Lv 95 BiS) directly in Headless PoB2.
+    """Evaluate all 9 lifecycle checkpoints (Acts 1-6 -> Starter/SSF -> Mid-Game -> Endgame BiS) in Headless PoB2."""
+    from poe2_engine.campaign_boss_benchmark import (
+        evaluate_act_stage_on_existing_spec,
+        evaluate_xesht_stage_check,
+    )
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.waystone_map_benchmark import evaluate_waystone_stage_summary
 
-    Computes per-stage PoB2 DPS/EHP/MaxHit, Smart-Pivot delays for premature skill transitions,
-    dedicated Starter/SSF (Stage 5) & Mid-Game (Stage 6) PoB2 share codes, and starterViable gating.
-    """
     synergy_graph = get_synergy_graph(gd)
     stage_metrics: list[dict[str, Any]] = []
     starter_summary: dict[str, Any] = {}
     mid_summary: dict[str, Any] = {}
+    n_total = len(stages)
+    starter_idx = max(0, n_total - 3)  # Stage 7 (idx 6) = Starter / SSF (0 Uniques)
+    mid_idx = max(0, n_total - 2)      # Stage 8 (idx 7) = Mid-Game (<=25 Div)
 
     delayed_carry_gem: GemInfo | None = None
 
     for idx, stg in enumerate(stages):
-        is_final = idx == len(stages) - 1
-        lvl = int(stg.get("level", 14))
+        is_final = idx == n_total - 1
+        lvl = int(stg.get("level", 15))
         if is_final:
+            stg["shortCode"] = "BiS"
+            stg["budgetKey"] = "endgame"
             stg["pobDps"] = float(endgame_variant["dps"])
             stg["pobEhp"] = float(endgame_variant["ehp"])
             stg["physMaxHit"] = float(endgame_variant["physMaxHit"])
@@ -481,7 +498,24 @@ def evaluate_lifecycle_stages_in_pob(
             stg["mapsPerHour"] = float(endgame_variant["mapsPerHour"])
             stg["pobCode"] = str(endgame_variant.get("pobCode") or "")
             stg["divines"] = round(float(entry.estimated_divines or 0.0), 1)
-            stg["benchmarkLabel"] = "Juiced T15 & Lv 82 Pinnacle"
+            stg["benchmarkLabel"] = "Juiced T15 & Lv 82 Pinnacle (+ Xesht Lv 82 Check)"
+            x82_chk = evaluate_xesht_stage_check(worker, endgame_spec, stg["pobDps"], scenario_level=82)
+            if x82_chk is not None:
+                stg["bossCheck"] = x82_chk
+            try:
+                cov_fin = _skill_coverage_factor(target_gem)
+                stg["waystoneCheck"] = evaluate_waystone_stage_summary(
+                    "t15_juiced",
+                    clear_dps=stg["pobDps"],
+                    boss_dps=stg["pobDps"],
+                    move_speed_mod=max(0.8, 1.0 + float(endgame_variant.get("moveSpeedPct", 25.0)) / 100.0),
+                    coverage_factor=cov_fin,
+                    phys_max_hit=stg["physMaxHit"],
+                    ele_max_hit=stg["eleMaxHit"],
+                    pool=max(1200.0, float(endgame_variant.get("life", 0.0)) + float(endgame_variant.get("energyShield", 0.0))),
+                )
+            except Exception:
+                pass
             stage_metrics.append({
                 "stage": idx + 1,
                 "level": lvl,
@@ -497,8 +531,15 @@ def evaluate_lifecycle_stages_in_pob(
 
         sk_name = str(stg.get("skill") or target_gem.name)
         active_gem = gd.gems_by_name.get(sk_name) or target_gem
-        is_budget_checkpoint = idx in (4, 5)  # Stage 5 = Starter/SSF (0 Uniques), Stage 6 = Mid-Game (<=25 Div)
-        g_tier = "ssf" if idx == 4 else ("mid" if idx == 5 else str(stg.get("gearTier") or "campaign_early"))
+        is_starter_stage = idx == starter_idx
+        is_mid_stage = idx == mid_idx
+        is_budget_checkpoint = is_starter_stage or is_mid_stage
+        stg["shortCode"] = "0-Uniq" if is_starter_stage else ("≤25D" if is_mid_stage else f"A{idx + 1}")
+        if is_starter_stage:
+            stg["budgetKey"] = "starter"
+        elif is_mid_stage:
+            stg["budgetKey"] = "mid_game"
+        g_tier = "ssf" if is_starter_stage else ("mid" if is_mid_stage else str(stg.get("gearTier") or "campaign_early"))
 
         stg_nodes = [int(n) for n in (stg.get("nodes") or ())]
         # Guard against premature 1-Life Chaos Inoculation during campaign (Lv <= 65)
@@ -518,18 +559,18 @@ def evaluate_lifecycle_stages_in_pob(
             tier_name=g_tier,
             char_level=lvl,
             economy=econ,
-            max_divines=(0.0 if idx <= 4 else 25.0),
+            max_divines=(0.0 if not is_mid_stage else 25.0),
             ascendancy_name=asc.name,
             defense_profile_override=def_prof_stg,
             offense_profile_override=(entry.offense_profile if active_gem.name == target_gem.name else None),
             excluded_notables=alloc_notables,
-            empty_offhand=bool(getattr(entry, "empty_offhand", False)) if idx >= 4 else False,
-            giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if idx >= 5 else False,
-            stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if idx >= 5 else "",
+            empty_offhand=bool(getattr(entry, "empty_offhand", False)) if is_budget_checkpoint else False,
+            giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if is_mid_stage else False,
+            stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if is_mid_stage else "",
         )
         applied_uniques_div = 0.0
-        if idx == 5 and entry.equipped_uniques:
-            # Mid-Game (Stage 6): include affordable uniques (<=16 Div each, <=22 Div total)
+        if is_mid_stage and entry.equipped_uniques:
+            # Mid-Game (<=25 Div): include affordable uniques (<=16 Div each, <=22 Div total)
             mid_uniques: list[dict[str, Any]] = []
             running_div = 0.0
             for u in entry.equipped_uniques:
@@ -582,8 +623,8 @@ def evaluate_lifecycle_stages_in_pob(
                 gear=gear_stg,
             )
         )
-        gem_lvl_stg = 19 if idx == 4 else (20 if idx == 5 else int(UNIFIED_LIFECYCLE_CHECKPOINTS[idx].gem_level))
-        gem_qual_stg = 10 if idx == 4 else (20 if idx == 5 else 0)
+        gem_lvl_stg = 19 if is_starter_stage else (20 if is_mid_stage else int(UNIFIED_LIFECYCLE_CHECKPOINTS[min(idx, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)].gem_level))
+        gem_qual_stg = 10 if is_starter_stage else (20 if is_mid_stage else 0)
         spec_stg = _build_spec_dict(
             cls,
             asc,
@@ -604,11 +645,10 @@ def evaluate_lifecycle_stages_in_pob(
             main_count=1,
             one_button=s1b,
         )
-        if is_budget_checkpoint:
-            spec_stg["includeGroupWitness"] = True
+        spec_stg["includeGroupWitness"] = True
         ev_stg = worker.evaluate_spec(spec_stg)
-        if is_budget_checkpoint and ev_stg.ok:
-            if (
+        if ev_stg.ok:
+            if is_budget_checkpoint and (
                 ev_stg.stats.str_val < ev_stg.stats.req_str
                 or ev_stg.stats.dex_val < ev_stg.stats.req_dex
                 or ev_stg.stats.int_val < ev_stg.stats.req_int
@@ -622,14 +662,14 @@ def evaluate_lifecycle_stages_in_pob(
                 if rep_ev_s.ok:
                     spec_stg["attributeChoices"] = rep_attr_s
                     ev_stg = rep_ev_s
-                spec_stg, ev_stg, _ = repair_rare_item_attributes(
-                    worker, gd, spec_stg, ev_stg, rare_tier=("ssf" if idx == 4 else "mid"), target_ele_res=75.0
-                )
+                    spec_stg, ev_stg, _ = repair_rare_item_attributes(
+                        worker, gd, spec_stg, ev_stg, rare_tier=("ssf" if is_starter_stage else "mid"), target_ele_res=75.0
+                    )
                 spec_stg, ev_stg, _ = fit_off_attribute_gem_levels(worker, gd, spec_stg, ev_stg)
                 spec_stg["includeGroupWitness"] = True
                 ev_stg = worker.evaluate_spec(spec_stg)
             w_cfg_stg, _ = witness_earned_config(
-                HONEST_BOSS_CONFIG,
+                HONEST_BOSS_CONFIG if is_budget_checkpoint else base_cfg_stg,
                 active_gem,
                 sp_objs,
                 u_grps_stg,
@@ -639,13 +679,17 @@ def evaluate_lifecycle_stages_in_pob(
                 supports=sup_objs,
                 game_data=gd,
             )
+            if not is_budget_checkpoint:
+                for ck_k, ck_v in base_cfg_stg.items():
+                    if ck_k == "resistancePenalty" or ck_k.startswith("quest"):
+                        w_cfg_stg[ck_k] = ck_v
             spec_stg["config"] = w_cfg_stg
             sync_main_skill_stat_set(spec_stg, active_gem, gear_stg.offense_profile, game_data=gd)
-            spec_stg["includeExports"] = True
+            spec_stg["includeExports"] = bool(is_budget_checkpoint)
             ev_stg = worker.evaluate_spec(spec_stg)
 
-        # Stage 5 (Starter/SSF 0-Unique) CI fallback: if 0-unique ES < 2,800, revert CI to Life+ES for starter smoothness!
-        if idx == 4 and CI_NODE_ID in stg_nodes and ev_stg.ok and (ev_stg.stats.energy_shield < 2_800 or ev_stg.stats.total_ehp < 8_500):
+        # Starter/SSF 0-Unique CI fallback: if 0-unique ES < 2,800, revert CI to Life+ES for starter smoothness!
+        if is_starter_stage and CI_NODE_ID in stg_nodes and ev_stg.ok and (ev_stg.stats.energy_shield < 2_800 or ev_stg.stats.total_ehp < 8_500):
             stg_nodes_noci = [n for n in stg_nodes if n != CI_NODE_ID]
             gear_noci = synthesize_gear_plan(
                 gd, active_gem, tier_name="ssf", char_level=lvl, economy=econ, max_divines=0.0,
@@ -677,13 +721,16 @@ def evaluate_lifecycle_stages_in_pob(
                     spec_stg["includeExports"] = True
                     ev_stg = worker.evaluate_spec(spec_stg)
 
-        # Smart Pivot Check: if pivoting from carry_skill -> target_gem during Stages 2..4, verify target_gem >= 55% of carry_skill!
+        # Smart Pivot Check: if pivoting from carry_skill -> target_gem during Campaign Acts 1..6, verify target_gem >= 55% of carry_skill!
         piv_from = str(stg.get("pivotedFrom") or "")
-        if idx <= 3 and piv_from and active_gem.name == target_gem.name and ev_stg.ok:
+        if not is_budget_checkpoint and piv_from and active_gem.name == target_gem.name and ev_stg.ok:
             carry_g = gd.gems_by_name.get(piv_from)
             if carry_g is not None and carry_g.name != target_gem.name:
                 carry_sups = gd.get_compatible_supports(
-                    carry_g, max_level=lvl, limit=int(UNIFIED_LIFECYCLE_CHECKPOINTS[idx].support_slots), allow_lineage=False
+                    carry_g,
+                    max_level=lvl,
+                    limit=int(UNIFIED_LIFECYCLE_CHECKPOINTS[min(idx, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)].support_slots),
+                    allow_lineage=False,
                 )
                 carry_spec = _build_spec_dict(
                     cls, asc, lvl, carry_g, carry_sups, sp_objs, gear_stg, stg_nodes, entry.attribute_choices,
@@ -693,7 +740,9 @@ def evaluate_lifecycle_stages_in_pob(
                 if ev_carry.ok and ev_carry.stats.effective_dps > 50.0 and ev_stg.stats.effective_dps < ev_carry.stats.effective_dps * 0.55:
                     # Target skill is premature without later gear/ascendancy -> keep carry skill through this stage!
                     ev_stg = ev_carry
+                    spec_stg = carry_spec
                     active_gem = carry_g
+                    sup_objs = list(carry_sups)
                     delayed_carry_gem = carry_g
                     stg["skill"] = carry_g.name
                     stg["supports"] = [s.name for s in carry_sups]
@@ -709,6 +758,29 @@ def evaluate_lifecycle_stages_in_pob(
                     delayed_carry_gem = None
 
         dps_s = round(float(ev_stg.stats.effective_dps if ev_stg.ok else 100.0), 0)
+        if not is_budget_checkpoint and idx < 6 and ev_stg.ok:
+            act_res = evaluate_act_stage_on_existing_spec(
+                worker,
+                gd,
+                spec_stg,
+                active_gem,
+                sup_objs,
+                gear_stg.offense_profile,
+                s1b,
+                act=idx + 1,
+            )
+            if act_res is not None:
+                act_dps, act_ev, act_bc = act_res
+                dps_s = round(float(act_dps), 0)
+                ev_stg = act_ev
+                stg["bossCheck"] = act_bc
+                stg["benchmarkLabel"] = f"Act {idx + 1} · {act_bc['boss']} (Area Lv {act_bc['areaLvl']}, Provisional)"
+            else:
+                paid_early = evaluate_paid_boss_cycle(
+                    active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b
+                )
+                if paid_early.realized_paid_dps > 0:
+                    dps_s = round(paid_early.realized_paid_dps, 0)
         ehp_s = round(float(ev_stg.stats.total_ehp if ev_stg.ok else 500.0), 0)
         pmh_s = round(float(ev_stg.stats.phys_max_hit if ev_stg.ok else 200.0), 0)
         emh_s = round(float(ev_stg.stats.min_ele_max_hit if ev_stg.ok else 400.0), 0)
@@ -717,7 +789,7 @@ def evaluate_lifecycle_stages_in_pob(
         stg["physMaxHit"] = pmh_s
         stg["eleMaxHit"] = emh_s
 
-        if idx == 4:
+        if is_starter_stage:
             # Stage 5: Starter / SSF (0 Uniques) -> T10 Mid Waystone benchmark
             stg["pobCode"] = encode_pob_code(ev_stg.pob_xml) if (ev_stg.ok and ev_stg.pob_xml) else ""
             stg["divines"] = 0.0
@@ -744,6 +816,26 @@ def evaluate_lifecycle_stages_in_pob(
                 stg["bossKillPct"] = round(sim_s5.pinnacle_boss.kill_rate * 100.0, 0)
                 stg["mapSurvivalPct"] = round(sim_s5.t15_map.survival_rate * 100.0, 0)
                 stg["mapsPerHour"] = round(sim_s5.t15_map.maps_per_hour, 1)
+                try:
+                    shares_s5 = ev_stg.stats.damage_shares()
+                    e_sh5 = float(shares_s5.get("fire", 0.0)) + float(shares_s5.get("cold", 0.0)) + float(shares_s5.get("lightning", 0.0))
+                    stg["waystoneCheck"] = evaluate_waystone_stage_summary(
+                        "t10",
+                        clear_dps=dps_s,
+                        boss_dps=dps_s,
+                        move_speed_mod=ev_stg.stats.move_speed_mod,
+                        coverage_factor=sim_s5.t15_map.coverage_factor,
+                        phys_max_hit=pmh_s,
+                        ele_max_hit=emh_s,
+                        chaos_max_hit=ev_stg.stats.chaos_max_hit,
+                        pool=max(1.0, ev_stg.stats.life + ev_stg.stats.energy_shield),
+                        armour=ev_stg.stats.armour,
+                        ele_res=min(ev_stg.stats.fire_res, ev_stg.stats.cold_res, ev_stg.stats.lightning_res),
+                        chaos_immune=ev_stg.stats.chaos_immune,
+                        elemental_damage_share=e_sh5,
+                    )
+                except Exception:
+                    pass
                 if not starter_viable:
                     req_uniques = ", ".join(u["name"] for u in (entry.equipped_uniques or ())[:2]) or "Mid-Game stats"
                     stg["gateNote"] = f"Item/Threshold-Gated Setup: reaches full stride once {req_uniques} come online in Mid-Game/Endgame."
@@ -760,21 +852,44 @@ def evaluate_lifecycle_stages_in_pob(
                     "score": round(0.55 * sc_s5.overall + 0.45 * sim_s5.combined_sim_score, 2),
                     "divines": 0.0,
                 }
-        elif idx == 5:
-            # Stage 6: Mid-Game (<=25 Div) -> T15 Waystone benchmark
+        elif is_mid_stage:
+            # Mid-Game (<=25 Div) -> T15 Waystone + Lv 79 Quest Xesht control check
             stg["pobCode"] = encode_pob_code(ev_stg.pob_xml) if (ev_stg.ok and ev_stg.pob_xml) else ""
             stg["divines"] = round(max(3.0, applied_uniques_div + 4.0), 1)
-            stg["benchmarkLabel"] = "T15 Waystone & T15 Boss (≤25 Div)"
+            stg["benchmarkLabel"] = "T15 Waystone & Boss (≤25 Div · + Lv 79 Xesht Check)"
             if ev_stg.ok:
                 paid_s6 = evaluate_paid_boss_cycle(active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b)
                 if paid_s6.realized_paid_dps > 0:
                     dps_s = round(paid_s6.realized_paid_dps, 0)
                     stg["pobDps"] = dps_s
+                x79_chk = evaluate_xesht_stage_check(worker, spec_stg, dps_s, scenario_level=79)
+                if x79_chk is not None:
+                    stg["bossCheck"] = x79_chk
                 sim_s6 = simulate_build_suite(ev_stg, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="mid_game")
                 sc_s6 = score_evaluation(ev_stg, BUDGET_TIERS["mid_game"], active_gem, estimated_divines=stg["divines"], playstyle="balanced")
                 stg["bossKillPct"] = round(sim_s6.pinnacle_boss.kill_rate * 100.0, 0)
                 stg["mapSurvivalPct"] = round(sim_s6.t15_map.survival_rate * 100.0, 0)
                 stg["mapsPerHour"] = round(sim_s6.t15_map.maps_per_hour, 1)
+                try:
+                    shares_s6 = ev_stg.stats.damage_shares()
+                    e_sh6 = float(shares_s6.get("fire", 0.0)) + float(shares_s6.get("cold", 0.0)) + float(shares_s6.get("lightning", 0.0))
+                    stg["waystoneCheck"] = evaluate_waystone_stage_summary(
+                        "t15",
+                        clear_dps=dps_s,
+                        boss_dps=dps_s,
+                        move_speed_mod=ev_stg.stats.move_speed_mod,
+                        coverage_factor=sim_s6.t15_map.coverage_factor,
+                        phys_max_hit=pmh_s,
+                        ele_max_hit=emh_s,
+                        chaos_max_hit=ev_stg.stats.chaos_max_hit,
+                        pool=max(1.0, ev_stg.stats.life + ev_stg.stats.energy_shield),
+                        armour=ev_stg.stats.armour,
+                        ele_res=min(ev_stg.stats.fire_res, ev_stg.stats.cold_res, ev_stg.stats.lightning_res),
+                        chaos_immune=ev_stg.stats.chaos_immune,
+                        elemental_damage_share=e_sh6,
+                    )
+                except Exception:
+                    pass
                 mid_summary = {
                     "viable": bool(dps_s >= 65_000.0 and ehp_s >= 14_000.0),
                     "dps": dps_s,
@@ -844,7 +959,20 @@ def normalize_catalog_power_curves(
         par_dps.append(math.sqrt(max(1.0, STAGE_PAR_DPS_ANCHORS[i]) * max(1.0, med_d)))
         par_ehp.append(math.sqrt(max(1.0, STAGE_PAR_EHP_ANCHORS[i]) * max(1.0, med_e)))
 
-    short_labels = ("Act 1", "Act 2–3", "Act 4–6", "T1 Maps", "Starter 0-Uniq", "Mid-Game ≤25D", "Endgame BiS")
+    short_labels = (
+        ("Act 1", "Act 2", "Act 3", "Act 4", "Act 5", "Act 6", "Starter 0-Uniq", "Mid-Game ≤25D", "Endgame BiS")
+        if n_stages == 9
+        else ("Act 1", "Act 2–3", "Act 4–6", "T1 Maps", "Starter 0-Uniq", "Mid-Game ≤25D", "Endgame BiS")
+    )
+    x_codes = (
+        ("A1", "A2", "A3", "A4", "A5", "A6", "0-Uniq", "≤25D", "BiS")
+        if n_stages == 9
+        else ("Lv14", "Lv28", "Lv45", "Lv65", "0-Uniq", "≤25D", "BiS")
+    )
+    n_camp = max(1, n_stages - 3)
+    starter_idx = max(0, n_stages - 3)
+    mid_idx = max(0, n_stages - 2)
+    end_idx = max(0, n_stages - 1)
 
     for bid, b_rec in builds_out.items():
         exp = exports_by_bid.get(bid)
@@ -857,12 +985,37 @@ def normalize_catalog_power_curves(
         points: list[dict[str, Any]] = []
         overall_vals: list[float] = []
         spikes: list[str] = []
+        acts_cleared_100 = 0
+        acts_cleared_60 = 0
 
         for i, s in enumerate(stgs):
             d_val = max(1.0, float(s.get("pobDps") or 1.0))
             e_val = max(1.0, float(s.get("pobEhp") or 1.0))
-            off_par = round(_clamp((d_val / par_dps[i]) ** 0.42, 0.25, 2.75), 2)
-            def_par = round(_clamp((e_val / par_ehp[i]) ** 0.52, 0.25, 2.75), 2)
+            bc = s.get("bossCheck") if isinstance(s.get("bossCheck"), dict) else None
+            cat_off = (d_val / par_dps[i]) ** 0.42
+            ehp_def = (e_val / par_ehp[i]) ** 0.52
+
+            if i < n_camp and bc is not None:
+                if bc.get("pass100"):
+                    acts_cleared_100 += 1
+                if bc.get("pass60"):
+                    acts_cleared_60 += 1
+                req_pace = max(1.0, float(bc.get("reqDps70") or bc.get("reqDps100") or STAGE_PAR_DPS_ANCHORS[i]))
+                boss_off = (d_val / req_pace) ** 0.42
+                off_par = round(_clamp(0.65 * boss_off + 0.35 * cat_off, 0.25, 2.75), 2)
+                if bc.get("worstPoolPct") is not None:
+                    if not bc.get("survivesAllSampled", True):
+                        slam_def = 0.45
+                    else:
+                        headroom = max(0.05, 1.0 - float(bc["worstPoolPct"]) / 100.0)
+                        slam_def = (headroom / 0.30) ** 0.40
+                    def_par = round(_clamp(0.65 * ehp_def + 0.35 * slam_def, 0.25, 2.75), 2)
+                else:
+                    def_par = round(_clamp(ehp_def, 0.25, 2.75), 2)
+            else:
+                off_par = round(_clamp(cat_off, 0.25, 2.75), 2)
+                def_par = round(_clamp(ehp_def, 0.25, 2.75), 2)
+
             ov_par = round(0.62 * off_par + 0.38 * def_par, 2)
             s["offPar"] = off_par
             s["defPar"] = def_par
@@ -875,23 +1028,24 @@ def normalize_catalog_power_curves(
                     note = f"★ Pivot to {s['skill']}"
                     spikes.append(f"Lv {s['level']} ({short_labels[i]}): Pivots to {s['skill']} ({ov_par:.2f}× Par)")
                 elif delta >= 0.35:
-                    if i == 5 and b_rec.get("uniques"):
+                    if i == mid_idx and b_rec.get("uniques"):
                         u_nm = b_rec["uniques"][0]["name"]
                         note = f"⚡ +{int(round(delta * 100))}% Spike ({u_nm} + 6L)"
-                    elif i == 6 and b_rec.get("uniques"):
+                    elif i == end_idx and b_rec.get("uniques"):
                         note = f"⚡ +{int(round(delta * 100))}% BiS Spike"
-                    elif i in (1, 2, 3) and s.get("ascPoints", 0) > stgs[i - 1].get("ascPoints", 0):
+                    elif i < n_camp and s.get("ascPoints", 0) > stgs[i - 1].get("ascPoints", 0):
                         note = f"⚡ +{int(round(delta * 100))}% Ascendancy Spike"
                     else:
                         note = f"⚡ +{int(round(delta * 100))}% Power Spike"
                     spikes.append(f"{short_labels[i]} (Lv {s['level']}): {note} → {ov_par:.2f}× Par")
-            if not note and ov_par < 0.72:
+            if not note and i < n_stages - 1 and ov_par < 0.72:
                 note = "⚠ Pre-spike trough"
             s["curveNote"] = note
             overall_vals.append(ov_par)
-            points.append({
+            pt_obj: dict[str, Any] = {
                 "stage": i + 1,
                 "level": int(s["level"]),
+                "code": x_codes[i],
                 "short": short_labels[i],
                 "skill": str(s.get("skill") or b_rec["mainSkill"]),
                 "isCarry": is_carry,
@@ -901,25 +1055,87 @@ def normalize_catalog_power_curves(
                 "def": def_par,
                 "par": ov_par,
                 "note": note,
-            })
+            }
+            if bc is not None:
+                pt_obj["boss"] = {
+                    "name": bc.get("boss"),
+                    "lvl": bc.get("areaLvl"),
+                    "reqDps": bc.get("reqDps70") or bc.get("reqDps60") or bc.get("reqDps100"),
+                    "pace": bc.get("paceMult"),
+                    "pass100": bc.get("pass100"),
+                    "pass60": bc.get("pass60"),
+                    "slam": bc.get("worstSkill"),
+                    "slamMit": bc.get("worstMit"),
+                    "slamPct": bc.get("worstPoolPct"),
+                    "survives": bc.get("survivesAllSampled"),
+                    "unk": bc.get("unknownForms") or [],
+                }
+            wc = s.get("waystoneCheck") if isinstance(s.get("waystoneCheck"), dict) else None
+            if wc is not None:
+                pt_obj["waystone"] = {
+                    "label": wc.get("label"),
+                    "lvl": wc.get("areaLvl"),
+                    "objSec": wc.get("objectiveSec"),
+                    "rawMph": wc.get("completedMapsPerHour"),
+                    "juicedPct": wc.get("juicedSlowdownPct"),
+                    "boss": wc.get("worstBoss"),
+                    "skill": wc.get("worstSkill"),
+                    "mit": wc.get("worstMit"),
+                    "poolPct": wc.get("worstPoolPct"),
+                    "survives": wc.get("survivesAllSampled"),
+                }
+            points.append(pt_obj)
+
+        # Clear any "Pre-spike trough" note whose subsequent stages never actually recover by >= +0.15x Par
+        for i, pt in enumerate(points):
+            if pt["note"] == "⚠ Pre-spike trough":
+                later_max = max(overall_vals[i + 1 :]) if i + 1 < len(overall_vals) else overall_vals[i]
+                if later_max < overall_vals[i] + 0.15:
+                    pt["note"] = "⚠ Mid-curve dip" if i < len(points) - 1 else ""
+                    stgs[i]["curveNote"] = pt["note"]
 
         min_par = min(overall_vals) if overall_vals else 1.0
-        early_avg = sum(overall_vals[:5]) / 5.0 if len(overall_vals) >= 5 else 1.0
-        late_jump = overall_vals[-1] - overall_vals[4] if len(overall_vals) >= 7 else 0.0
+        camp_avg = sum(overall_vals[:n_camp]) / float(n_camp) if len(overall_vals) >= n_camp else 1.0
+        early_avg = sum(overall_vals[: starter_idx + 1]) / float(starter_idx + 1) if len(overall_vals) > starter_idx else 1.0
+        s5_par = overall_vals[starter_idx] if len(overall_vals) > starter_idx else 1.0
+        s6_par = overall_vals[mid_idx] if len(overall_vals) > mid_idx else s5_par
+        end_par = overall_vals[-1] if overall_vals else 1.0
+        late_jump = end_par - s5_par
+        mid_jump = s6_par - s5_par
 
-        if min_par >= 0.92 and b_rec.get("starterViable", True):
+        if min_par >= 0.90 and end_par >= 0.90 and b_rec.get("starterViable", True):
             curve_tag = "Smooth Lv 1→95"
-            curve_summary = f"Smooth progression — stays ≥{min_par:.2f}× Par from Act 1 straight through Endgame BiS with zero dead zones."
-        elif not b_rec.get("starterViable", True) or late_jump >= 0.55:
-            spike_lbl = "Mid-Game (≤25 Div)" if (len(overall_vals) >= 6 and overall_vals[5] - overall_vals[4] >= 0.30) else "Endgame BiS"
+            curve_summary = (
+                f"Smooth progression — stays ≥{min_par:.2f}× Par from Act 1 Geonor straight through Endgame BiS ({acts_cleared_100}/6 Act Bosses on pace)."
+            )
+        elif late_jump >= 0.22 or (mid_jump >= 0.25 and end_par >= s5_par + 0.12):
+            use_mid = mid_jump >= 0.25 and s6_par >= end_par - 0.05
+            spike_lbl = "Mid-Game (≤25 Div)" if use_mid else "Endgame BiS"
+            target_par = s6_par if use_mid else end_par
             curve_tag = "Gear / Spike Scaler"
-            curve_summary = f"Late-blooming scaler — modest on 0-unique gear ({overall_vals[4]:.2f}× Par), then spikes sharply to {overall_vals[-1]:.2f}× Par at {spike_lbl}."
-        elif early_avg >= 1.08:
+            curve_summary = (
+                f"Late-blooming scaler — {s5_par:.2f}× Par on 0-unique gear, then climbs to {target_par:.2f}× Par at {spike_lbl}."
+            )
+        elif camp_avg >= 1.08 and end_par >= 0.88:
             curve_tag = "Strong Early & Starter"
-            curve_summary = f"Fast campaign & Day-1 starter ({early_avg:.2f}× avg early Par) that transitions cleanly into Endgame ({overall_vals[-1]:.2f}× Par)."
+            curve_summary = (
+                f"Fast campaign & Day-1 starter ({acts_cleared_100}/6 Act Bosses on pace · {camp_avg:.2f}× avg Act Par) holding {end_par:.2f}× Par at BiS."
+            )
+        elif camp_avg >= 1.05 and end_par < 0.88:
+            curve_tag = "Early Cruiser · Soft Ceiling"
+            curve_summary = (
+                f"Cruises through Acts 1–6 ({acts_cleared_100}/6 Act Bosses on pace · {camp_avg:.2f}× Par), then tapers to {end_par:.2f}× Par at Lv 82 Pinnacle."
+            )
+        elif camp_avg < 0.86 and end_par >= 0.92 and (end_par - camp_avg) >= 0.16:
+            curve_tag = "Late Bloomer"
+            curve_summary = (
+                f"Modest early campaign ({camp_avg:.2f}× Act Par) that comes online at higher levels & gear ({end_par:.2f}× Endgame Par)."
+            )
         else:
             curve_tag = "Steady Progression"
-            curve_summary = f"Balanced progression curve ({early_avg:.2f}× early Par → {overall_vals[-1]:.2f}× Endgame Par)."
+            curve_summary = (
+                f"Balanced progression ({acts_cleared_100}/6 Act Bosses on pace · {camp_avg:.2f}× Act Par → {s5_par:.2f}× 0-Unique → {end_par:.2f}× BiS)."
+            )
 
         curve_obj = {
             "tag": curve_tag,
@@ -927,6 +1143,10 @@ def normalize_catalog_power_curves(
             "minPar": round(min_par, 2),
             "earlyPar": round(early_avg, 2),
             "endPar": round(overall_vals[-1], 2),
+            "actsCleared100": acts_cleared_100,
+            "actsCleared60": acts_cleared_60,
+            "provisionalBosses": True,
+            "steamBuild": "27379638",
             "spikes": spikes[:3],
             "points": points,
         }

@@ -4015,3 +4015,124 @@ function ENGINE_RANK_CAPTURED_MINIONS(jsonParams)
 		ranked = rankedOut,
 	})
 end
+
+-- Read-only multi-component single-hit evaluator using PoB2's native CalcDefence functions
+-- (`calcs.takenHitFromDamage` + `calcs.reducePoolsByDamage`). Does NOT mutate build state.
+function ENGINE_EVAL_HIT_TESTS(jsonPayload)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local req, _, decErr = dkjson.decode(jsonPayload or "{}")
+	if not req then
+		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(decErr) })
+	end
+	local env = build and build.calcsTab and build.calcsTab.mainEnv
+	local player = env and env.player
+	local output = player and player.output
+	local calcsMod = (build and build.calcsTab and build.calcsTab.calcs) or require("Modules.CalcBase")
+	if not (player and output and calcsMod and calcsMod.takenHitFromDamage and calcsMod.reducePoolsByDamage) then
+		return dkjson.encode({ ok = false, error = "No evaluated player output available for hit tests" })
+	end
+
+	local dmgTypes = { "Physical", "Fire", "Cold", "Lightning", "Chaos" }
+	local rawKeys = {
+		Physical = "physical_raw",
+		Fire = "fire_raw",
+		Cold = "cold_raw",
+		Lightning = "lightning_raw",
+		Chaos = "chaos_raw",
+	}
+
+	local initPools = calcsMod.reducePoolsByDamage(nil, {}, player)
+	local life0 = safeNum(initPools.Life)
+	local es0 = safeNum(initPools.EnergyShield)
+	local mana0 = safeNum(initPools.Mana)
+	local ward0 = safeNum(initPools.Ward)
+	local aegis0 = safeNum(output.sharedElementalAegis) + safeNum(output.sharedAegis)
+	local hitPool0 = math.max(1, life0 + es0 + ward0 + aegis0)
+	local blockPct = safeNum(output.EffectiveBlockChance or output.BlockChance)
+	local spellBlockPct = safeNum(output.EffectiveSpellBlockChance or output.SpellBlockChance or blockPct)
+	local evadePct = safeNum(output.MeleeEvadeChance or output.EvadeChance)
+
+	local outRows = {}
+	local prevPhysOverwhelm = safeNum(output.PhysicalEnemyOverwhelm)
+	local okRun, runErr = pcall(function()
+		for idx, ht in ipairs(req.hitTests or {}) do
+			local penPct = safeNum(ht.phys_reduction_penalty_pct)
+			output.PhysicalEnemyOverwhelm = prevPhysOverwhelm + penPct
+			local combined = {}
+			local mitByType = { Physical = 0, Fire = 0, Cold = 0, Lightning = 0, Chaos = 0 }
+			local mitTotal = 0
+			local rawTotal = 0
+			for _, dt in ipairs(dmgTypes) do
+				local rVal = safeNum(ht[rawKeys[dt]])
+				if rVal > 0 then
+					rawTotal = rawTotal + rVal
+					local sumPart, parts = calcsMod.takenHitFromDamage(rVal, dt, player)
+					mitTotal = mitTotal + safeNum(sumPart)
+					if type(parts) == "table" then
+						for convDt, convVal in pairs(parts) do
+							local cv = safeNum(convVal)
+							if cv > 0 then
+								combined[convDt] = (combined[convDt] or 0) + cv
+								mitByType[convDt] = (mitByType[convDt] or 0) + cv
+							end
+						end
+					end
+				end
+			end
+			output.PhysicalEnemyOverwhelm = prevPhysOverwhelm
+			local after = calcsMod.reducePoolsByDamage(nil, combined, player)
+			local lifeAfter = safeNum(after.Life)
+			local esAfter = safeNum(after.EnergyShield)
+			local manaAfter = safeNum(after.Mana)
+			local wardAfter = safeNum(after.Ward)
+			local aegisAfter = safeNum(after.Aegis and after.Aegis.sharedElemental) + safeNum(after.Aegis and after.Aegis.shared)
+			local overkill = safeNum(after.OverkillDamage)
+			local poolRem = math.max(0, lifeAfter + esAfter + wardAfter + aegisAfter)
+			local survives = (lifeAfter > 0) and (overkill <= 0)
+			local cannotBlock = tonumber(ht.cannot_block_flag or 0) == 1
+			local cannotParry = tonumber(ht.cannot_parry_flag or 0) == 1
+			local isSpell = tostring(ht.kind or "attack") == "spell"
+			local effBlk = isSpell and spellBlockPct or blockPct
+
+			table.insert(outRows, {
+				id = ht.id or tostring(idx),
+				rawTotal = math.floor(rawTotal * 100 + 0.5) / 100,
+				mitigatedTotal = math.floor(mitTotal * 100 + 0.5) / 100,
+				mitigatedByType = mitByType,
+				lifeAfter = math.floor(lifeAfter * 10 + 0.5) / 10,
+				esAfter = math.floor(esAfter * 10 + 0.5) / 10,
+				manaAfter = math.floor(manaAfter * 10 + 0.5) / 10,
+				wardAfter = math.floor(wardAfter * 10 + 0.5) / 10,
+				overkillDamage = math.floor(overkill * 10 + 0.5) / 10,
+				hitPoolRemaining = poolRem,
+				poolFractionLost = math.floor(math.max(0, math.min(1, 1 - (poolRem / hitPool0))) * 1000 + 0.5) / 1000,
+				survivesUnavoided = survives,
+				cannotBlock = cannotBlock,
+				cannotParry = cannotParry,
+				blockApplicable = (not cannotBlock) and (effBlk > 0),
+				evadeApplicable = (not isSpell) and (evadePct > 0),
+			})
+		end
+	end)
+	output.PhysicalEnemyOverwhelm = prevPhysOverwhelm
+
+	if not okRun then
+		return dkjson.encode({ ok = false, error = "ENGINE_EVAL_HIT_TESTS failed: " .. tostring(runErr) })
+	end
+	return dkjson.encode({
+		ok = true,
+		initial = {
+			life = life0,
+			es = es0,
+			mana = mana0,
+			ward = ward0,
+			hitPool = hitPool0,
+			blockPct = blockPct,
+			spellBlockPct = spellBlockPct,
+			evadePct = evadePct,
+		},
+		results = outRows,
+	})
+end
