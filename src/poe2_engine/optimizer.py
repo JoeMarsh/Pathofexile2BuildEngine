@@ -269,7 +269,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "convalescence": [("Prolonged Duration II", 0), ("Vitality II", 40)],
     "mana remnants": [("Clarity II", 20), ("Mysticism II", 30)],
     "ghost dance": [("Cannibalism II", 30), ("Precision II", 20)],
-    "wind dancer": [("Blind II", 0), ("Maim", 0), ("Precision II", 20)],
+    "wind dancer": [("Blind II", 0), ("Magnified Area II", 0), ("Precision II", 20)],
     "time of need": [("Vitality II", 40), ("Herbalism II", 30)],
     "herald of thunder": [("Magnified Area II", 0), ("Elemental Armament II", 0)],
     "herald of ice": [("Magnified Area II", 0), ("Culling Strike II", 0)],

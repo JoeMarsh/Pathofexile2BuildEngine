@@ -751,6 +751,19 @@ def audit_site_exports(
     if not exports_dir.exists():
         return ExportAuditReport(scanned_files=0, violations={})
 
+    idx_fp = exports_dir.parent / "builds_index.json"
+    if idx_fp.exists():
+        try:
+            idx_data = json.loads(idx_fp.read_text(encoding="utf-8"))
+            for bid_idx, b_rec in (idx_data.get("builds") or {}).items():
+                sp_unres = b_rec.get("spiritUnreserved")
+                if sp_unres is not None and float(sp_unres) < 0:
+                    violations["negative_spirit_unreserved"].append(
+                        f"{bid_idx}: {b_rec.get('ascendancy')} {b_rec.get('mainSkill')} ({sp_unres} Spirit)"
+                    )
+        except Exception:
+            violations["corrupt_builds_index"].append(idx_fp.name)
+
     for fp in sorted(exports_dir.glob("*.json")):
         try:
             data = json.loads(fp.read_text(encoding="utf-8"))
@@ -784,6 +797,16 @@ def audit_site_exports(
 
         build_el = root.find(".//Build")
         asc = build_el.attrib.get("ascendClassName", "") if build_el is not None else ""
+        if build_el is not None:
+            for pst in build_el.findall("PlayerStat"):
+                if pst.attrib.get("stat") == "SpiritUnreserved":
+                    try:
+                        sp_xml_val = float(pst.attrib.get("value") or 0.0)
+                        if sp_xml_val < -1e-4:
+                            violations["negative_pob_xml_spirit_unreserved"].append(f"{bid}: {sp_xml_val} Spirit")
+                    except ValueError:
+                        pass
+                    break
 
         groups: list[tuple[str, list[str]]] = []
         all_gems: set[str] = set()

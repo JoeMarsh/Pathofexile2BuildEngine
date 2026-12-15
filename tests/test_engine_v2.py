@@ -684,3 +684,26 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     kept_swap_gear = _attach_trade_links(distinct_swap_in, gd=gd, max_level=88, stage_tier="starter", drop_swaps=False)
     assert [it["slot"] for it in kept_swap_gear] == ["Weapon 1", "Weapon 1 Swap"]
     assert kept_swap_gear[1].get("tradeSlug")
+
+    # 6. Exporter non-negative Spirit enforcement & Headless PoB2 per-node marginal power scoring
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.site_exporter import _enforce_non_negative_spirit
+
+    w_sp = PoBWorker()
+    try:
+        sp_buffs = [
+            gd.gems_by_name[n]
+            for n in ("Wind Dancer", "Ghost Dance", "Convalescence", "Time of Need", "Herald of Ice")
+            if n in gd.gems_by_name
+        ]
+        over_spec = _build_spec_dict(
+            cls_r, asc_de, 88, gd.find_gem("Lightning Arrow"), [], sp_buffs,
+            synthesize_gear_plan(gd, gd.find_gem("Lightning Arrow"), tier_name="starter", char_level=88, economy=econ),
+            [cls_r.start_node_id], {}, 19, 0, {}, game_data=gd,
+        )
+        ev_over = w_sp.evaluate_spec(over_spec)
+        assert ev_over.ok and ev_over.stats.spirit_unreserved < 0
+        ev_fixed = _enforce_non_negative_spirit(w_sp, over_spec, ev_over, gd)
+        assert ev_fixed.ok and ev_fixed.stats.spirit_unreserved >= 0
+    finally:
+        w_sp.close()

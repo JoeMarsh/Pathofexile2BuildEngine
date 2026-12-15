@@ -1228,7 +1228,11 @@ def _build_leveling_roadmap(
                 if (final_skills and final_skills[0].get("gems") and target_payload_actives)
                 else list(entry.supports)
             )
-            spirit_gems = list(entry.spirit_gems)
+            spirit_gems = [
+                str(grp["gems"][0]["n"])
+                for grp in final_skills[1:]
+                if grp.get("gems") and grp.get("role") == "spirit"
+            ]
             skill_groups = [
                 {
                     "name": grp["gems"][0]["n"],
@@ -2113,6 +2117,140 @@ def _assign_niche_badges(entries: list[tuple[str, ArchiveEntry, float]]) -> dict
     return badges
 
 
+def _enforce_non_negative_spirit(
+    worker: PoBWorker,
+    spec: dict[str, Any],
+    ev_cur: Any,
+    gd: GameData,
+) -> Any:
+    """Trim Spirit-inflating supports (and excess Spirit buffs if needed) so spirit_unreserved >= 0."""
+    if not (ev_cur and ev_cur.ok) or ev_cur.stats.spirit_unreserved >= -1e-4:
+        return ev_cur
+    skills = spec.get("skills")
+    if not isinstance(skills, list) or not skills:
+        return ev_cur
+
+    def _group_reserves_spirit(grp: dict[str, Any]) -> bool:
+        gms = grp.get("gems") or []
+        if not gms:
+            return False
+        lead_nm = str(gms[0].get("name", "")).strip()
+        if lead_nm.lower() == "blasphemy":
+            return True
+        g_obj = gd.gems_by_name.get(lead_nm)
+        return bool(g_obj is not None and g_obj.spirit_cost > 0)
+
+    # Pass 1: trim cost-adding support gems on Spirit reservation groups (from last group/support backward)
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        grp = skills[grp_idx]
+        if not _group_reserves_spirit(grp):
+            continue
+        gms = list(grp.get("gems") or [])
+        for g_idx in range(len(gms) - 1, 0, -1):
+            if ev_cur.stats.spirit_unreserved >= -1e-4:
+                return ev_cur
+            g_nm = str(gms[g_idx].get("name", "")).strip()
+            g_obj = gd.gems_by_name.get(g_nm)
+            if g_obj is not None and not g_obj.is_support:
+                continue
+            trial_gms = gms[:g_idx] + gms[g_idx + 1 :]
+            grp["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms = trial_gms
+                ev_cur = ev_try
+            else:
+                grp["gems"] = gms
+
+    # Pass 2: if a multi-curse Blasphemy setup still overflows Spirit, trim its secondary socketed curse
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        grp = skills[grp_idx]
+        gms = list(grp.get("gems") or [])
+        if len(gms) <= 2 or str(gms[0].get("name", "")).strip().lower() != "blasphemy":
+            continue
+        active_curse_idxs = [
+            i for i in range(1, len(gms))
+            if (gd.gems_by_name.get(str(gms[i].get("name", "")).strip()) is not None)
+            and not gd.gems_by_name[str(gms[i].get("name", "")).strip()].is_support
+        ]
+        while len(active_curse_idxs) > 1 and ev_cur.stats.spirit_unreserved < -1e-4:
+            drop_i = active_curse_idxs.pop()
+            trial_gms = gms[:drop_i] + gms[drop_i + 1 :]
+            grp["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms = trial_gms
+                ev_cur = ev_try
+            else:
+                grp["gems"] = gms
+                break
+
+    # Pass 3: drop trailing Spirit buff groups until reservation fits legally
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        if not _group_reserves_spirit(skills[grp_idx]):
+            continue
+        removed_grp = skills.pop(grp_idx)
+        ev_try = worker.evaluate_spec(spec)
+        if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+            ev_cur = ev_try
+        else:
+            skills.insert(grp_idx, removed_grp)
+
+    # Pass 4: if main skill group itself is a Spirit-reserving meta-gem (e.g. Cast on Critical / Cast on Dodge)
+    # whose socketed supports inflate Spirit reservation past max Spirit, swap/trim Spirit-inflating supports on skills[0]
+    if ev_cur.stats.spirit_unreserved < -1e-4 and _group_reserves_spirit(skills[0]):
+        gms0 = list(skills[0].get("gems") or [])
+        payload_gem = None
+        for gx in gms0[1:]:
+            go = gd.gems_by_name.get(str(gx.get("name", "")).strip())
+            if go is not None and not go.is_support:
+                payload_gem = go
+                break
+        if payload_gem is None and gms0:
+            payload_gem = gd.gems_by_name.get(str(gms0[0].get("name", "")).strip())
+        existing_low = {str(gx.get("name", "")).strip().lower() for gx in gms0}
+        zero_cost_replacements = [
+            s for s in (gd.get_compatible_supports(payload_gem, limit=25) if payload_gem else [])
+            if s.name.lower() not in existing_low and getattr(s, "spirit_cost", 0) == 0
+        ]
+        for g_idx in range(len(gms0) - 1, 0, -1):
+            if ev_cur.stats.spirit_unreserved >= -1e-4:
+                break
+            g_nm = str(gms0[g_idx].get("name", "")).strip()
+            g_obj = gd.gems_by_name.get(g_nm)
+            if g_obj is not None and not g_obj.is_support:
+                continue
+            trial_gms = gms0[:g_idx] + gms0[g_idx + 1 :]
+            skills[0]["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms0 = trial_gms
+                ev_cur = ev_try
+                # Try backfilling a 0-Spirit damage support so the main link keeps full socket count
+                while zero_cost_replacements:
+                    cand_sup = zero_cost_replacements.pop(0)
+                    if cand_sup.name.lower() in {str(x.get("name", "")).strip().lower() for x in gms0}:
+                        continue
+                    fill_gms = [*gms0, {"name": cand_sup.name, "level": 1, "quality": 0, "enabled": True}]
+                    skills[0]["gems"] = fill_gms
+                    ev_fill = worker.evaluate_spec(spec)
+                    if ev_fill.ok and ev_fill.stats.spirit_unreserved >= ev_cur.stats.spirit_unreserved - 1e-4:
+                        gms0 = fill_gms
+                        ev_cur = ev_fill
+                        break
+                    skills[0]["gems"] = gms0
+            else:
+                skills[0]["gems"] = gms0
+
+    return ev_cur
+
+
 def _enrich_single_build_entry(
     worker: PoBWorker,
     gd: GameData,
@@ -2189,6 +2327,8 @@ def _enrich_single_build_entry(
             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
             if ev_army is not None and ev_army.ok:
                 ev1 = ev_army
+        if ev1.ok and ev1.stats.spirit_unreserved < -1e-4:
+            ev1 = _enforce_non_negative_spirit(worker, spec, ev1, gd)
 
     if ev1.ok:
         ws_map_p1 = spec.get("weaponSets") or None
@@ -2211,6 +2351,15 @@ def _enrich_single_build_entry(
     from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
     from poe2_engine.verifier import witness_earned_config
 
+    if ev1.ok and ev1.stats.spirit_unreserved < -1e-4:
+        ev1 = _enforce_non_negative_spirit(worker, spec, ev1, gd)
+    sp_gems = [
+        gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+        for sgrp in (spec.get("skills") or [])[1:]
+        if sgrp.get("gems")
+        and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+        and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+    ]
     spec["config"] = dict(HONEST_BOSS_CONFIG)
     spec["includeGroupWitness"] = True
     ev_gw = worker.evaluate_spec(spec)
@@ -2241,12 +2390,98 @@ def _enrich_single_build_entry(
     spec["includeGroupWitness"] = True
     spec["includeExports"] = True
     ev = worker.evaluate_spec(spec)
+    if ev.ok and ev.stats.spirit_unreserved < -1e-4:
+        spec["includeExports"] = False
+        ev_trim_fin = _enforce_non_negative_spirit(worker, spec, ev, gd)
+        sp_gems_fin = [
+            gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+            for sgrp in (spec.get("skills") or [])[1:]
+            if sgrp.get("gems")
+            and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+            and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+        ]
+        spec["config"] = dict(HONEST_BOSS_CONFIG)
+        ev_gw_fin = worker.evaluate_spec(spec)
+        if ev_gw_fin.ok:
+            ev_trim_fin = ev_gw_fin
+        earned_cfg_fin, _ = witness_earned_config(
+            HONEST_BOSS_CONFIG,
+            gem,
+            sp_gems_fin,
+            spec.get("skills", [])[1:],
+            ev_trim_fin.stats,
+            group_witnesses=ev_trim_fin.group_witnesses,
+            one_button=s1b,
+            supports=sup_gems,
+            game_data=gd,
+        )
+        spec["config"] = earned_cfg_fin
+        sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+        spec["includeGroupWitness"] = True
+        spec["includeExports"] = True
+        ev = worker.evaluate_spec(spec)
     if not (ev.ok and ev.pob_xml):
         return None
     st = ev.stats
     paid_site = evaluate_paid_boss_cycle(
         gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
     )
+
+    # Score per-node marginal PoB2 contributions (+% DPS, +% EHP, +Spirit, +Mana/s) across allocated tree & Ascendancy nodes
+    node_impacts: dict[str, list[float | int]] = {}
+    anoint_nid_score: int | None = None
+    if gear.anoint_notable:
+        an_low = gear.anoint_notable.strip().lower()
+        for cand_nid, cand_nd in gd.nodes.items():
+            if (
+                cand_nd.get("isNotable")
+                and not cand_nd.get("ascendancyName")
+                and str(cand_nd.get("name", "")).strip().lower() == an_low
+            ):
+                anoint_nid_score = int(cand_nid)
+                break
+    score_nids = list(
+        dict.fromkeys(
+            [
+                *(int(n) for n in (spec.get("nodes") or ())),
+                *([anoint_nid_score] if anoint_nid_score is not None else []),
+            ]
+        )
+    )
+    if score_nids:
+        try:
+            np_res = worker.score_passive_nodes(
+                node_ids=score_nids,
+                include_allocated=True,
+                include_keystones=True,
+                fast=True,
+                jewel_raw=str(gear.unique_jewel_raw or gear.jewel_raw or ""),
+            )
+            if np_res.get("ok") and isinstance(np_res.get("scores"), dict):
+                for nid_s, vec in np_res["scores"].items():
+                    if not isinstance(vec, list) or len(vec) < 2:
+                        continue
+                    v_dps = float(vec[0] or 0.0)
+                    v_ehp = float(vec[1] or 0.0)
+                    dps_pct = (
+                        999.9
+                        if v_dps >= 2.3026
+                        else (-99.9 if v_dps <= -4.6 else round((math.exp(v_dps) - 1.0) * 100.0, 1))
+                    )
+                    ehp_pct = (
+                        999.9
+                        if v_ehp >= 2.3026
+                        else (-99.9 if v_ehp <= -4.6 else round((math.exp(v_ehp) - 1.0) * 100.0, 1))
+                    )
+                    d_sp = int(round(float(vec[4] or 0.0))) if len(vec) > 4 else 0
+                    d_mr = round(float(vec[5] or 0.0), 1) if len(vec) > 5 else 0.0
+                    if abs(dps_pct) >= 0.1 or abs(ehp_pct) >= 0.1 or d_sp != 0 or abs(d_mr) >= 1.0:
+                        if d_sp != 0 or abs(d_mr) >= 1.0:
+                            node_impacts[str(nid_s)] = [dps_pct, ehp_pct, d_sp, d_mr]
+                        else:
+                            node_impacts[str(nid_s)] = [dps_pct, ehp_pct]
+        except Exception:
+            pass
 
     # Witness real per-build Headless PoB2 ablation for Engine-Discovered Combo badges (ZERO synthetic fallbacks!)
     combo_ablation: dict[str, Any] | None = None
@@ -2395,7 +2630,7 @@ def _enrich_single_build_entry(
         gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in spec_items]
     return {
         "sig": sig,
-        "pob_verified": True,
+        "pob_verified": bool(st.spirit_unreserved >= -1e-4),
         "stats": {
             "effective_dps": round(paid_site.realized_paid_dps, 1),
             "pob_configured_dps": round(st.effective_dps, 1),
@@ -2443,6 +2678,8 @@ def _enrich_single_build_entry(
             if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
         },
         "combo_ablation": combo_ablation,
+        "node_impacts": node_impacts,
+        "final_skills": copy.deepcopy(spec.get("skills") or []),
     }
 
 
@@ -2689,8 +2926,24 @@ def export_static_site(
             def_cm_sig = default_captured_minion(gd, gd.find_gem(e.main_skill), e.ascendancy_name)
             if def_cm_sig is not None:
                 raw_sm_id = def_cm_sig.id
+        kit_ck = zlib.adler32(
+            (
+                ",".join(sorted(str(s) for s in (e.supports or ())))
+                + "|"
+                + ",".join(sorted(str(s) for s in (e.spirit_gems or ())))
+                + "|"
+                + ",".join(
+                    str(p)
+                    for p in (
+                        (e.discovered_combo.get("pieces") or ())
+                        if isinstance(getattr(e, "discovered_combo", None), dict)
+                        else ()
+                    )
+                )
+            ).encode("utf-8", errors="replace")
+        )
         sig = (
-            f"v12|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+            f"v13|{bid}|{tree_ck}|{kit_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{len(e.main_nodes)}|{len(e.supports)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -2798,14 +3051,18 @@ def export_static_site(
         asc = gd.find_ascendancy(cls, e.ascendancy_name)
         target_gem = gd.find_gem(e.main_skill)
         spec, gear, raw_skills, gear_slots = _reconstruct_spec_and_gear(gd, econ, e, stier, s1b)
-        skill_groups = _format_skill_groups(gd, raw_skills, e)
+        cached_ev = eval_cache.get(bid)
+        ev_stats = cached_ev.get("stats") if cached_ev else None
+        raw_skills_src = (
+            cached_ev.get("final_skills")
+            if (cached_ev and isinstance(cached_ev.get("final_skills"), list) and cached_ev["final_skills"])
+            else raw_skills
+        )
+        skill_groups = _format_skill_groups(gd, raw_skills_src, e)
 
         for grp in skill_groups:
             for g in grp["gems"]:
                 referenced_gems.add(g["n"])
-
-        cached_ev = eval_cache.get(bid)
-        ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
             c_main = int(cached_ev["main_count"])
             for g_ui in skill_groups[0]["gems"][1:]:
@@ -2956,13 +3213,13 @@ def export_static_site(
                         honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
                         ab_dps_val = round(float(ab_ev.get("ablated_paid_dps", honest_dps_val) or honest_dps_val), 0)
                         ab_ehp_val = round(float(ab_ev.get("ablated_ehp", honest_ehp_val) or honest_ehp_val), 0)
-                        discovered_combo_obj["dps_lift"] = round(m_dps, 2) if m_dps >= 1.05 else 1.0
-                        discovered_combo_obj["ehp_lift"] = round(m_ehp, 2) if m_ehp >= 1.05 else 1.0
+                        discovered_combo_obj["dps_lift"] = round(m_dps, 2) if abs(m_dps - 1.0) >= 0.05 else 1.0
+                        discovered_combo_obj["ehp_lift"] = round(m_ehp, 2) if abs(m_ehp - 1.0) >= 0.05 else 1.0
                         discovered_combo_obj["synergy_ratio"] = round(max(m_dps, m_ehp), 2)
                         lift_clauses: list[str] = []
-                        if m_dps >= 1.05:
+                        if abs(m_dps - 1.0) >= 0.05:
                             lift_clauses.append(f"{m_dps:.2f}x paid DPS ({honest_dps_val:,.0f} vs {ab_dps_val:,.0f} without combo)")
-                        if m_ehp >= 1.05:
+                        if abs(m_ehp - 1.0) >= 0.05:
                             lift_clauses.append(f"{m_ehp:.2f}x EHP ({honest_ehp_val:,.0f} vs {ab_ehp_val:,.0f} without combo)")
                         discovered_combo_obj["summary"] = (
                             f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
@@ -3139,6 +3396,7 @@ def export_static_site(
             "poe2BuildJson": cached_ev.get("poe2_build_json") if cached_ev else None,
             "gearSlots": resolved_gear_slots,
             "levelingStages": leveling_stages,
+            "nodeImpacts": (cached_ev.get("node_impacts") or {}) if cached_ev else {},
         }
         if discovered_combo_obj is not None:
             export_payload["discovered_combo"] = discovered_combo_obj

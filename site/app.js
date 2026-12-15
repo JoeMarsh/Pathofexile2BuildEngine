@@ -357,7 +357,9 @@ function renderComboCalloutHtml(dc) {
   const liftPills = [];
   if (syn > 1.01) liftPills.push(`<span class="combo-lift-pill syn">${syn.toFixed(2)}× Synergy</span>`);
   if (dpsLift > 1.05) liftPills.push(`<span class="combo-lift-pill dps">${dpsLift.toFixed(2)}× DPS Lift</span>`);
+  else if (dpsLift > 0 && dpsLift <= 0.95) liftPills.push(`<span class="combo-lift-pill loss">${dpsLift.toFixed(2)}× DPS</span>`);
   if (ehpLift > 1.05) liftPills.push(`<span class="combo-lift-pill ehp">${ehpLift.toFixed(2)}× EHP Lift</span>`);
+  else if (ehpLift > 0 && ehpLift <= 0.95) liftPills.push(`<span class="combo-lift-pill loss">${ehpLift.toFixed(2)}× EHP</span>`);
   if (axisLbl) liftPills.push(`<span class="combo-lift-pill axis">${esc(axisLbl)}</span>`);
 
   return `
@@ -1863,6 +1865,112 @@ function showInspectorTab(tab) {
   document.querySelector("#inspectorModal .insp-body").scrollTop = 0;
 }
 
+function formatNodeImpactPillsHtml(imp, compact = false) {
+  if (!Array.isArray(imp) || imp.length < 2) return "";
+  const dpsPct = Number(imp[0] || 0);
+  const ehpPct = Number(imp[1] || 0);
+  const dSp = Number(imp[2] || 0);
+  const dMr = Number(imp[3] || 0);
+  const pills = [];
+  if (dpsPct >= 999) {
+    pills.push(`<span class="node-imp-pill dps">Enables Main DPS</span>`);
+  } else if (Math.abs(dpsPct) >= 0.1) {
+    const cls = dpsPct > 0 ? "dps" : "loss";
+    const sign = dpsPct > 0 ? "+" : "";
+    pills.push(`<span class="node-imp-pill ${cls}">${sign}${dpsPct.toFixed(1)}% DPS</span>`);
+  }
+  if (ehpPct >= 999) {
+    pills.push(`<span class="node-imp-pill ehp">Core EHP Keystone</span>`);
+  } else if (Math.abs(ehpPct) >= 0.1) {
+    const cls = ehpPct > 0 ? "ehp" : "loss";
+    const sign = ehpPct > 0 ? "+" : "";
+    pills.push(`<span class="node-imp-pill ${cls}">${sign}${ehpPct.toFixed(1)}% EHP</span>`);
+  }
+  if (dSp !== 0) {
+    const cls = dSp > 0 ? "sp" : "loss";
+    const sign = dSp > 0 ? "+" : "";
+    pills.push(`<span class="node-imp-pill ${cls}">${sign}${dSp} Spirit</span>`);
+  }
+  if (!compact && Math.abs(dMr) >= 1.5) {
+    const cls = dMr > 0 ? "mana" : "loss";
+    const sign = dMr > 0 ? "+" : "";
+    pills.push(`<span class="node-imp-pill ${cls}">${sign}${dMr.toFixed(1)} Mana/s</span>`);
+  }
+  if (!pills.length) return "";
+  return `<div class="node-imp-row${compact ? " compact" : ""}" title="Headless PoB2 marginal contribution on this build">${pills.join("")}</div>`;
+}
+
+function renderInspectorHighlights(b, exp = null) {
+  const impacts = (exp && exp.nodeImpacts) || null;
+  const hlCards = [];
+  for (const nid of b.keystoneNodes || []) {
+    const nd = state.topo.nodes[String(nid)];
+    const res = resolveNodeForBuild(nd, b, nid);
+    if (res) {
+      const impHtml = impacts ? formatNodeImpactPillsHtml(impacts[String(nid)], true) : "";
+      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
+        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Keystone</span></div>
+        ${impHtml}
+        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      </div>`);
+    }
+  }
+  for (const nid of b.ascNotableNodes || []) {
+    const nd = state.topo.nodes[String(nid)];
+    const res = resolveNodeForBuild(nd, b, nid);
+    if (res) {
+      const impHtml = impacts ? formatNodeImpactPillsHtml(impacts[String(nid)], true) : "";
+      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
+        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Ascendancy Notable</span></div>
+        ${impHtml}
+        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      </div>`);
+    }
+  }
+  if (b.anoint) {
+    const and = b.anointNodeId ? state.topo.nodes[String(b.anointNodeId)] : null;
+    const res = and ? resolveNodeForBuild(and, b, b.anointNodeId) : null;
+    const impHtml = impacts && b.anointNodeId ? formatNodeImpactPillsHtml(impacts[String(b.anointNodeId)], true) : "";
+    hlCards.push(`<div class="hl-card ${b.anointNodeId ? "clickable" : ""}" ${b.anointNodeId ? `data-focus-node="${b.anointNodeId}"` : ""}>
+      <div class="hl-head"><span class="hl-name" style="color:var(--violet)">${esc(b.anoint)}</span><span class="hl-type">Amulet Anoint</span></div>
+      ${impHtml}
+      ${res ? `<ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    </div>`);
+  }
+  for (const ag of b.ascGrantedSkills || []) {
+    const gm = state.catalog.gems[ag.skill] || {};
+    const impHtml = impacts && ag.nodeId ? formatNodeImpactPillsHtml(impacts[String(ag.nodeId)], true) : "";
+    hlCards.push(`<div class="hl-card clickable" data-focus-node="${ag.nodeId}" style="border-color:rgba(56,189,248,0.45)">
+      <div class="hl-head"><span class="hl-name" style="color:var(--cyan)">${esc(ag.skill)}</span><span class="hl-type">Ascendancy-Granted Skill</span></div>
+      ${impHtml}
+      ${gm.desc ? `<div style="font-size:11.5px;color:var(--text-soft)">${esc(gm.desc)}</div>` : ""}
+    </div>`);
+  }
+  for (const u of b.uniques || []) {
+    const um = state.catalog.uniques[u.name] || {};
+    const lines = [...(um.implicits || []), ...(um.explicits || [])];
+    const uSlug = u.tradeSlug || um.tradeSlug || "";
+    const uTradeBtn = uSlug
+      ? `<a class="trade-btn unique-trade" href="${esc(buildTradeUrl(uSlug))}" data-trade-slug="${esc(uSlug)}" target="_blank" rel="noopener" title="Search ${esc(u.name)} on PoE2 Trade">Trade ↗</a>`
+      : "";
+    hlCards.push(`<div class="hl-card" style="border-color:rgba(249,115,22,0.42)">
+      <div class="hl-head">
+        <span class="hl-name" style="color:#fb923c">${esc(u.name)}</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="hl-type">${esc(u.slot)}</span>
+          ${uTradeBtn}
+        </div>
+      </div>
+      ${um.base ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">${esc(um.base)}</div>` : ""}
+      ${lines.length ? `<ul class="hl-lines">${lines.slice(0, 6).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    </div>`);
+  }
+  const el = document.getElementById("inspHighlights");
+  if (el) {
+    el.innerHTML = hlCards.length ? hlCards.join("") : `<div class="hint-muted">Pure rare gear + core notables.</div>`;
+  }
+}
+
 async function openInspector(buildId, opts = {}) {
   const preferSaved = Boolean(opts.preferSaved) || !Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   const b = resolveBuild(buildId, preferSaved);
@@ -1874,6 +1982,9 @@ async function openInspector(buildId, opts = {}) {
   state.activePreferSaved = preferSaved;
 
   const savedRec = state.savedMap.get(buildId);
+  state.activeExport = (preferSaved && savedRec?.exportData)
+    ? savedRec.exportData
+    : (state.exportsCache.get(buildId) || null);
   const sharedStage = Number.isFinite(opts.stageIdx);
   state.activeLevelingStageIdx = sharedStage ? Math.max(0, opts.stageIdx) : savedRec?.activeStageIdx || 0;
   showInspectorTab(opts.tab || (sharedStage ? "leveling" : "overview"));
@@ -2034,62 +2145,7 @@ async function openInspector(buildId, opts = {}) {
     .join("");
 
   // Keystones, Ascendancy Notables, Anoint, Uniques
-  const hlCards = [];
-  for (const nid of b.keystoneNodes || []) {
-    const nd = state.topo.nodes[String(nid)];
-    const res = resolveNodeForBuild(nd, b, nid);
-    if (res) {
-      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
-        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Keystone</span></div>
-        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
-      </div>`);
-    }
-  }
-  for (const nid of b.ascNotableNodes || []) {
-    const nd = state.topo.nodes[String(nid)];
-    const res = resolveNodeForBuild(nd, b, nid);
-    if (res) {
-      hlCards.push(`<div class="hl-card clickable" data-focus-node="${nid}">
-        <div class="hl-head"><span class="hl-name">${esc(res.name)}</span><span class="hl-type">Ascendancy Notable</span></div>
-        <ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
-      </div>`);
-    }
-  }
-  if (b.anoint) {
-    const and = b.anointNodeId ? state.topo.nodes[String(b.anointNodeId)] : null;
-    const res = and ? resolveNodeForBuild(and, b, b.anointNodeId) : null;
-    hlCards.push(`<div class="hl-card ${b.anointNodeId ? "clickable" : ""}" ${b.anointNodeId ? `data-focus-node="${b.anointNodeId}"` : ""}>
-      <div class="hl-head"><span class="hl-name" style="color:var(--violet)">${esc(b.anoint)}</span><span class="hl-type">Amulet Anoint</span></div>
-      ${res ? `<ul class="hl-lines">${(res.stats || []).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
-    </div>`);
-  }
-  for (const ag of b.ascGrantedSkills || []) {
-    const gm = state.catalog.gems[ag.skill] || {};
-    hlCards.push(`<div class="hl-card clickable" data-focus-node="${ag.nodeId}" style="border-color:rgba(56,189,248,0.45)">
-      <div class="hl-head"><span class="hl-name" style="color:var(--cyan)">${esc(ag.skill)}</span><span class="hl-type">Ascendancy-Granted Skill</span></div>
-      ${gm.desc ? `<div style="font-size:11.5px;color:var(--text-soft)">${esc(gm.desc)}</div>` : ""}
-    </div>`);
-  }
-  for (const u of b.uniques || []) {
-    const um = state.catalog.uniques[u.name] || {};
-    const lines = [...(um.implicits || []), ...(um.explicits || [])];
-    const uSlug = u.tradeSlug || um.tradeSlug || "";
-    const uTradeBtn = uSlug
-      ? `<a class="trade-btn unique-trade" href="${esc(buildTradeUrl(uSlug))}" data-trade-slug="${esc(uSlug)}" target="_blank" rel="noopener" title="Search ${esc(u.name)} on PoE2 Trade">Trade ↗</a>`
-      : "";
-    hlCards.push(`<div class="hl-card" style="border-color:rgba(249,115,22,0.42)">
-      <div class="hl-head">
-        <span class="hl-name" style="color:#fb923c">${esc(u.name)}</span>
-        <div style="display:flex;align-items:center;gap:6px">
-          <span class="hl-type">${esc(u.slot)}</span>
-          ${uTradeBtn}
-        </div>
-      </div>
-      ${um.base ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">${esc(um.base)}</div>` : ""}
-      ${lines.length ? `<ul class="hl-lines">${lines.slice(0, 6).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
-    </div>`);
-  }
-  document.getElementById("inspHighlights").innerHTML = hlCards.length ? hlCards.join("") : `<div class="hint-muted">Pure rare gear + core notables.</div>`;
+  renderInspectorHighlights(b, state.activeExport);
 
   state.treeStageIdx = -1;
   const stageBarEl = document.getElementById("treeStageBar");
@@ -2122,6 +2178,8 @@ async function openInspector(buildId, opts = {}) {
   try {
     const exp = await loadBuildExport(b.id, preferSaved);
     if (state.activeBuildId === b.id && state.activePreferSaved === preferSaved) {
+      state.activeExport = exp;
+      renderInspectorHighlights(b, exp);
       refreshUpdateBanner();
       if (sharedStage && exp.levelingStages?.length) {
         applyInspectorTreeStage(b, exp, Math.min(state.activeLevelingStageIdx, exp.levelingStages.length - 1));
@@ -2386,9 +2444,16 @@ function renderTreeTooltip(tooltipId, info, clientX, clientY) {
   const stageHint = tooltipId === "treeNodeTooltip" && status && status !== "Unallocated"
     ? lookupNodeUnlockStage(id, node, resolved)
     : "";
+  const activeExp = tooltipId === "treeNodeTooltip" && status && status !== "Unallocated"
+    ? (state.activeExport || (state.activeBuildId ? state.exportsCache.get(state.activeBuildId) : null))
+    : null;
+  const impHtml = activeExp && activeExp.nodeImpacts
+    ? formatNodeImpactPillsHtml(activeExp.nodeImpacts[String(id)], false)
+    : "";
   tip.innerHTML = `
     <div class="tnt-title">${esc(resolved.name || typeLabel)}</div>
     <div class="tnt-meta">${esc(typeLabel)} · ${esc(status)}</div>
+    ${impHtml}
     ${stageHint ? `<div class="tnt-stage" style="font-size:11px;color:var(--gold-bright);margin-top:3px">${esc(stageHint)}</div>` : ""}
     ${resolved.stats && resolved.stats.length ? `<ul class="tnt-stats">${resolved.stats.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
   `;

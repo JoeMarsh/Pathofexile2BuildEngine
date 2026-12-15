@@ -2907,6 +2907,7 @@ function ENGINE_SCORE_NODES(jsonParams)
 
 		-- Helper: evaluate appending mod line(s) onto an equipped accessory slot via PoB2's native repSlotName/repItem
 		local probeSlotName = nil
+		local probeOrigItem = nil
 		local probeBaseRaw = nil
 		if build.itemsTab and build.itemsTab.slots then
 			for _, sn in ipairs({ "Ring 1", "Ring 2", "Amulet", "Belt" }) do
@@ -2914,7 +2915,8 @@ function ENGINE_SCORE_NODES(jsonParams)
 				local iid = sock and sock.selItemId
 				if iid and iid > 0 and build.itemsTab.items[iid] and build.itemsTab.items[iid].raw then
 					probeSlotName = sn
-					probeBaseRaw = build.itemsTab.items[iid].raw
+					probeOrigItem = build.itemsTab.items[iid]
+					probeBaseRaw = probeOrigItem.raw
 					break
 				end
 			end
@@ -2922,7 +2924,7 @@ function ENGINE_SCORE_NODES(jsonParams)
 
 		-- Optional live jewel socket marginal value (single eval for all Jewel Sockets!)
 		local socketVec = nil
-		if probeSlotName and probeBaseRaw and type(params.jewelRaw) == "string" and params.jewelRaw ~= "" and new then
+		if probeSlotName and probeOrigItem and probeBaseRaw and type(params.jewelRaw) == "string" and params.jewelRaw ~= "" and new then
 			local jMods = {}
 			local seenImp = false
 			for ln in params.jewelRaw:gmatch("[^\r\n]+") do
@@ -2939,6 +2941,10 @@ function ENGINE_SCORE_NODES(jsonParams)
 						return calcFunc({ repSlotName = probeSlotName, repItem = augItem }, useFullDps, modFastOpts)
 					end
 					return nil
+				end)
+				-- Restore probeOrigItem immediately because PoB2's miscCalculator keeps repSlotName's item in its shared env!
+				pcall(function()
+					calcFunc({ repSlotName = probeSlotName, repItem = probeOrigItem }, useFullDps, modFastOpts)
 				end)
 				if okJ and jOut then
 					uniqueCalls = uniqueCalls + 1
