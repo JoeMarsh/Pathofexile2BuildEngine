@@ -1589,6 +1589,60 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		},
 	}
 
+	-- PoB2 CalcPerform.lua checks GemAttributeRequirementsSatisfiedByHighestAttribute (Gemling Legionnaire's
+	-- "Adaptive Capability") only on reqSource.source == "Gem" and misses "Support Gems" (+5 attr per support gem).
+	-- Recompute effective reqStr/reqDex/reqInt treating BOTH "Gem" and "Support Gems" as satisfied by highest attribute.
+	if modDB and modDB:Flag(nil, "GemAttributeRequirementsSatisfiedByHighestAttribute") and mainEnv and mainEnv.requirementsTable then
+		local ignoreAttr = modDB:Flag(nil, "IgnoreAttributeRequirements")
+		if ignoreAttr then
+			res.stats.reqStr, res.stats.reqDex, res.stats.reqInt = 0, 0, 0
+		else
+			local sVal, dVal, iVal = res.stats.str, res.stats.dex, res.stats.int
+			local highestAttr = math.max(sVal, dVal, iVal)
+			local reqMultItem = safeNum(out.GlobalItemAttributeRequirements)
+			if reqMultItem <= 0 then reqMultItem = 1 end
+			local reqMultGem = safeNum(out.GlobalGemAttributeRequirements)
+			if reqMultGem <= 0 then reqMultGem = 1 end
+			local reqMultWeapon = safeNum(out.GlobalWeaponAttributeRequirements)
+			if reqMultWeapon <= 0 then reqMultWeapon = 1 end
+			local strMelees = modDB:Flag(nil, "StrengthSatisfiesMeleeWeaponsAndSkills")
+			local effReq = { Str = 0, Dex = 0, Int = 0 }
+			for _, attr in ipairs({ "Str", "Dex", "Int" }) do
+				local bestReq = 0
+				for _, rSrc in ipairs(mainEnv.requirementsTable) do
+					local rawR = safeNum(rSrc[attr])
+					if rawR > 0 then
+						local req = 0
+						if rSrc.source == "Item" then
+							local isWep = rSrc.sourceItem and rSrc.sourceItem.base and rSrc.sourceItem.base.weapon
+							req = math.floor(rawR * (isWep and reqMultWeapon or reqMultItem))
+						elseif rSrc.source == "Gem" then
+							req = math.floor(rawR * reqMultGem)
+						elseif rSrc.source == "Support Gems" then
+							req = math.floor(rawR)
+						else
+							req = math.floor(rawR)
+						end
+						local isGemSrc = (rSrc.source == "Gem" or rSrc.source == "Support Gems")
+						local meleeSat = strMelees and attr ~= "Str" and (
+							(rSrc.source == "Item" and rSrc.sourceItem and rSrc.sourceItem.base and rSrc.sourceItem.base.weapon and mainEnv.data and mainEnv.data.weaponTypeInfo and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type] and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type].melee)
+							or (rSrc.source == "Gem" and rSrc.sourceGem and rSrc.sourceGem.gemData and rSrc.sourceGem.gemData.tags and rSrc.sourceGem.gemData.tags.melee)
+						)
+						local satVal = isGemSrc and highestAttr or bestReq
+						if meleeSat then satVal = math.max(satVal, sVal) end
+						if req > satVal and req > bestReq then
+							bestReq = req
+						end
+					end
+				end
+				effReq[attr] = bestReq
+			end
+			res.stats.reqStr = effReq.Str
+			res.stats.reqDex = effReq.Dex
+			res.stats.reqInt = effReq.Int
+		end
+	end
+
 	if includeExports then
 		local okXml, xmlOut = pcall(function()
 			return build:SaveDB("code")
@@ -1918,6 +1972,8 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 					level = tonumber(g.level) or 20,
 					quality = tonumber(g.quality) or 0,
 					count = tonumber(g.count) or 1,
+					corrupted = g.corrupted == true,
+					corruptLevel = tonumber(g.corruptLevel) or nil,
 				}
 				local ssIdx = tonumber(g.statSet or grp.statSet)
 				if ssIdx and ssIdx >= 1 then
@@ -2021,9 +2077,11 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 			local reqMainActive = tonumber(grp.mainActiveSkill)
 			local grpObj = {
 				label = grp.label or "",
+				slot = grp.slot or nil,
 				enabled = grp.enabled ~= false,
 				set1 = grp.set1 ~= false,
 				set2 = grp.set2 ~= false,
+				set3 = grp.set3 ~= false,
 				includeInFullDPS = grp.includeInFullDPS == true,
 				mainActiveSkill = reqMainActive or 1,
 				mainActiveSkillCalcs = reqMainActive or 1,

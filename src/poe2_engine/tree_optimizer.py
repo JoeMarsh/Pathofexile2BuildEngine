@@ -2398,6 +2398,7 @@ def optimize_passive_tree(
     seed_asc_nodes: list[int] | None = None,
     seed_attr_choices: dict[str, int] | None = None,
     preserve_seed_start: bool = False,
+    extra_protected_nodes: list[int] | set[int] | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2454,6 +2455,10 @@ def optimize_passive_tree(
 
     # Mandatory Keystone seeds: Unarmed Hollow Palm (64601), Giant's Blood + Shield (32349), and CI (56349)
     protected_nodes: set[int] = set()
+    if extra_protected_nodes:
+        for pn in extra_protected_nodes:
+            if pn in g:
+                protected_nodes.add(int(pn))
     eff_seed = list(seed_nodes) if seed_nodes else None
     if weapon_type.lower() == "unarmed" and 64601 in g and root in g:
         try:
@@ -2525,13 +2530,20 @@ def optimize_passive_tree(
         init_main = list(seed_nodes)[:max_passives]
     else:
         init_main = build_initial_connected_tree(game_data, cls, max_passives, keywords, seed_nodes=eff_seed, graph=g)
-    attr_choices = auto_attribute_choices(
-        game_data,
-        init_main,
-        main_gem,
-        existing_choices=seed_attr_choices,
-        stat_axis=stat_axis,
-    )
+    if preserve_seed_start and seed_attr_choices:
+        default_a = _preferred_attr_idx(main_gem, stat_axis)
+        attr_choices = dict(seed_attr_choices)
+        for nid in init_main:
+            if game_data.nodes.get(nid, {}).get("isAttribute") and str(nid) not in attr_choices:
+                attr_choices[str(nid)] = default_a
+    else:
+        attr_choices = auto_attribute_choices(
+            game_data,
+            init_main,
+            main_gem,
+            existing_choices=seed_attr_choices,
+            stat_axis=stat_axis,
+        )
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + a_nodes, a_choices)
@@ -2573,7 +2585,8 @@ def optimize_passive_tree(
         return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)
 
     # Live PoB2 Ascendancy Node Optimization before main tree SA (solves 0-keyword notables across all 23 ascendancies!)
-    if not campaign_mode and ascendancy_points > 0:
+    # Preserve user's chosen Ascendancy notables in keep_gear mode when seed_asc_nodes is explicitly provided.
+    if not campaign_mode and ascendancy_points > 0 and not (preserve_seed_start and seed_asc_nodes):
         asc_nodes, best_eval, best_score, best_obj = optimize_ascendancy_nodes_live(
             game_data=game_data,
             asc=asc,

@@ -85,6 +85,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     ws1_nodes: set[int] = set()
     ws2_nodes: set[int] = set()
     attribute_choices: dict[str, int] = {}
+    jewel_socket_nodes: list[int] = []
     if spec_el is not None:
         raw_nodes = (spec_el.attrib.get("nodes") or "").strip()
         if raw_nodes:
@@ -114,6 +115,56 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
                         tok = tok.strip()
                         if tok.isdigit():
                             attribute_choices[tok] = attr_idx
+            for var_ov in ov_el.findall("VariantOverride"):
+                nid_s = str(var_ov.attrib.get("nodeId", "") or "").strip()
+                eff_s = str(var_ov.attrib.get("effectId", "") or "").strip()
+                if nid_s.isdigit() and eff_s.isdigit():
+                    nid_i, eff_i = int(nid_s), int(eff_s)
+                    nd_v = gd.nodes.get(nid_i) or {}
+                    v_opts = nd_v.get("variantOptions") or []
+                    matched_idx = next(
+                        (int(o.get("index", idx_v + 1)) for idx_v, o in enumerate(v_opts) if int(o.get("effectId", -1)) == eff_i),
+                        eff_i,
+                    )
+                    attribute_choices[nid_s] = matched_idx
+        sock_el = spec_el.find("Sockets")
+        if sock_el is not None:
+            for sk in sock_el.findall("Socket"):
+                snid = str(sk.attrib.get("nodeId", "") or "").strip()
+                siid = str(sk.attrib.get("itemId", "") or "").strip()
+                if snid.isdigit() and siid and siid != "0":
+                    jewel_socket_nodes.append(int(snid))
+
+    # Skills (parsed before active_main_nodes so we detect if main skill uses Weapon Set 2!)
+    skills_el = root.find("Skills")
+    skill_groups: list[ET.Element] = []
+    if skills_el is not None:
+        active_set_id = skills_el.attrib.get("activeSkillSet", "1")
+        skill_sets = skills_el.findall("SkillSet")
+        chosen_set = None
+        if skill_sets:
+            chosen_set = next((ss for ss in skill_sets if ss.attrib.get("id") == active_set_id), skill_sets[0])
+            skill_groups = chosen_set.findall("Skill")
+        else:
+            skill_groups = skills_el.findall("Skill")
+
+    # Detect which Weapon Set (1 or 2) is active for the main skill group / ItemSet
+    active_weapon_set = 1
+    if 1 <= main_group_idx <= len(skill_groups):
+        mg = skill_groups[main_group_idx - 1]
+        s1 = str(mg.attrib.get("set1", "true")).lower() != "false"
+        s2 = str(mg.attrib.get("set2", "true")).lower() != "false"
+        if not s1 and s2:
+            active_weapon_set = 2
+    items_el_ws = root.find("Items")
+    if items_el_ws is not None and active_weapon_set == 1:
+        active_iset_ws = items_el_ws.attrib.get("activeItemSet", "1")
+        isets_ws = items_el_ws.findall("ItemSet")
+        chosen_iset_ws = next((s for s in isets_ws if s.attrib.get("id") == active_iset_ws), isets_ws[0] if isets_ws else None)
+        if chosen_iset_ws is not None:
+            if str(chosen_iset_ws.attrib.get("weaponSet", "")).strip() == "2" or str(chosen_iset_ws.attrib.get("useSecondWeaponSet", "false")).lower() == "true":
+                active_weapon_set = 2
+    inactive_ws_nodes = ws1_nodes if active_weapon_set == 2 else ws2_nodes
 
     class_start_ids = {c.start_node_id for c in gd.classes.values()}
     main_nodes: list[int] = []
@@ -126,7 +177,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         nd = gd.nodes.get(nid)
         if not nd:
             main_nodes.append(nid)
-            if nid not in class_start_ids and nid not in ws2_nodes:
+            if nid not in class_start_ids and nid not in inactive_ws_nodes:
                 active_main_nodes.append(nid)
             continue
         if nd.get("ascendancyName"):
@@ -135,28 +186,15 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
                 spent_asc_points += 1
         else:
             main_nodes.append(nid)
-            # Exclude 0-cost class start root and inactive Weapon Set 2 branch from spent passive count
-            if nid not in class_start_ids and not nd.get("classStartIndex") and nid not in ws2_nodes:
+            # Exclude 0-cost class start root and inactive Weapon Set branch from spent passive count
+            if nid not in class_start_ids and not nd.get("classStartIndex") and nid not in inactive_ws_nodes:
                 active_main_nodes.append(nid)
         name = str(nd.get("name", "") or "").strip()
-        if name and nid not in ws2_nodes:
+        if name and nid not in inactive_ws_nodes:
             if nd.get("isKeystone"):
                 keystones.append(name)
             elif nd.get("isNotable"):
                 notables.append(name)
-
-    # Skills
-    skills_el = root.find("Skills")
-    skill_groups: list[ET.Element] = []
-    if skills_el is not None:
-        active_set_id = skills_el.attrib.get("activeSkillSet", "1")
-        skill_sets = skills_el.findall("SkillSet")
-        chosen_set = None
-        if skill_sets:
-            chosen_set = next((ss for ss in skill_sets if ss.attrib.get("id") == active_set_id), skill_sets[0])
-            skill_groups = chosen_set.findall("Skill")
-        else:
-            skill_groups = skills_el.findall("Skill")
 
     enabled_skill_count = 0
     for grp in skill_groups:
@@ -198,6 +236,8 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         "active_main_nodes": active_main_nodes,
         "ws1_nodes": sorted(ws1_nodes),
         "ws2_nodes": sorted(ws2_nodes),
+        "active_weapon_set": active_weapon_set,
+        "jewel_socket_nodes": sorted(set(jewel_socket_nodes)),
         "asc_nodes": asc_nodes,
         "spent_asc_points": spent_asc_points,
         "attribute_choices": attribute_choices,
@@ -328,13 +368,15 @@ def _infer_defense_profile(ev: EvaluationResult, keystones: list[str]) -> str:
     return "life_armour"
 
 
-def _infer_weapon_type(insp_raw: dict[str, Any], main_gem: GemInfo | None) -> str:
+def _infer_weapon_type(insp_raw: dict[str, Any], main_gem: GemInfo | None, active_weapon_set: int = 1) -> str:
     insp = insp_raw.get("inspection") or {}
-    for sl in insp.get("equippedSlots") or []:
-        if str(sl.get("slot", "")) == "Weapon 1":
-            wtype = str(sl.get("type", "") or sl.get("baseName", "") or "").strip()
-            if wtype:
-                return wtype
+    preferred_slot = "Weapon 1 Swap" if active_weapon_set == 2 else "Weapon 1"
+    for target_slot in (preferred_slot, "Weapon 1", "Weapon 1 Swap"):
+        for sl in insp.get("equippedSlots") or []:
+            if str(sl.get("slot", "")) == target_slot:
+                wtype = str(sl.get("type", "") or sl.get("baseName", "") or "").strip()
+                if wtype:
+                    return wtype
     if main_gem and getattr(main_gem, "weapon_types", None):
         return str(main_gem.weapon_types[0])
     return "Any"
@@ -465,6 +507,11 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
                 "enableGlobal2": str(g.attrib.get("enableGlobal2", "true")).lower() != "false",
                 "count": max(1, cnt),
             }
+            if str(g.attrib.get("corrupted", "false")).lower() == "true":
+                g_dict["corrupted"] = True
+            cl_raw = str(g.attrib.get("corruptLevel", "") or "").strip()
+            if cl_raw.lstrip("-").isdigit():
+                g_dict["corruptLevel"] = int(cl_raw)
             ss_raw = g.attrib.get("statSetIndex") or g.attrib.get("statSet")
             if not ss_raw or not str(ss_raw).strip().isdigit():
                 for tag_nm in ("StatSetIndex", "StatSetCalcsIndex", "StatSet"):
@@ -479,9 +526,15 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
             "label": str(grp.attrib.get("label", "") or ""),
             "slot": str(grp.attrib.get("slot", "") or "") or None,
             "enabled": str(grp.attrib.get("enabled", "true")).lower() != "false",
+            "set1": str(grp.attrib.get("set1", "true")).lower() != "false",
+            "set2": str(grp.attrib.get("set2", "true")).lower() != "false",
+            "set3": str(grp.attrib.get("set3", "true")).lower() != "false",
             "includeInFullDPS": str(grp.attrib.get("includeInFullDPS", "false")).lower() == "true",
             "gems": gems,
         }
+        mas_raw = str(grp.attrib.get("mainActiveSkill", "") or "").strip()
+        if mas_raw.isdigit():
+            grp_dict["mainActiveSkill"] = int(mas_raw)
         sp_raw = grp.attrib.get("mainActiveSkillPart") or grp.attrib.get("skillPart")
         if sp_raw and str(sp_raw).strip().isdigit():
             grp_dict["skillPart"] = int(str(sp_raw).strip())
@@ -1123,7 +1176,7 @@ def optimize_pob_xml(
             # 2. Passive Tree Optimization (with optional 3,500-node Global Node-Power + Steiner 2-Opt!)
             opt_xml = working_xml
             tree_changed = False
-            weapon_type = _infer_weapon_type(insp_orig, main_gem)
+            weapon_type = _infer_weapon_type(insp_orig, main_gem, active_weapon_set=int(orig_parsed.get("active_weapon_set", 1)))
             def_prof = _infer_defense_profile(best_ev, orig_parsed["keystones"])
             if optimize_tree and len(orig_parsed["active_main_nodes"]) >= 5 and not (cancel_fn and cancel_fn()):
                 if use_node_power:
@@ -1181,6 +1234,7 @@ def optimize_pob_xml(
                         ),
                         seed_attr_choices=dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None,
                         preserve_seed_start=True,
+                        extra_protected_nodes=list(orig_parsed.get("jewel_socket_nodes") or []),
                         respec_penalty_per_node=max(0.0, float(respec_penalty)),
                         playstyle=eff_ps,
                         use_node_power=bool(use_node_power),
@@ -1350,13 +1404,21 @@ def optimize_pob_xml(
             opt_xml = orig_xml
             ev_opt = ev_orig
         score_opt = score_evaluation(ev_opt, tier, main_gem, est_div, playstyle=eff_ps).overall
-        # Never return a downgrade relative to the original build (allow DPS trade-offs when fixing
-        # broken negative-score builds or achieving a major +5.0 overall Engine Score gain)
+        # Never return a downgrade relative to the original build.
+        # Allow a modest DPS trade-off (up to 15%) when fixing a negative-score penalty or achieving a
+        # major +5.0 overall Engine Score gain — but NEVER gut a working build's DPS!
+        was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills))
         major_score_upgrade = (score_orig < 0.0 and score_opt > score_orig + 1.0) or (score_opt >= score_orig + 5.0)
+        if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
+            min_dps_ratio = 0.0
+        elif major_score_upgrade:
+            min_dps_ratio = 0.85
+        else:
+            min_dps_ratio = 0.90 if eff_ps == "hardcore" else 0.97
         dps_dropped_too_much = (
-            not major_score_upgrade
-            and ev_opt.stats.effective_dps < ev_orig.stats.effective_dps * (0.90 if eff_ps == "hardcore" else 0.97)
-            and (eff_ps != "hardcore" or ev_opt.stats.total_ehp < ev_orig.stats.total_ehp * 1.10)
+            min_dps_ratio > 0.0
+            and ev_opt.stats.effective_dps < ev_orig.stats.effective_dps * min_dps_ratio
+            and (eff_ps != "hardcore" or ev_opt.stats.total_ehp < ev_orig.stats.total_ehp * 1.15)
         )
         if opt_xml != orig_xml and (score_opt < score_orig + 0.05 or dps_dropped_too_much):
             opt_xml = orig_xml
