@@ -708,6 +708,19 @@ class PoBWorker:
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 
+    def evaluate_group_gems_fast(
+        self,
+        group_index: int,
+        gems: list[dict[str, Any]],
+    ) -> EvaluationResult:
+        """In-place gem/support swap for a single socket group without touching any other socket groups."""
+        payload: dict[str, Any] = {
+            "replaceGroupIndex": int(group_index),
+            "replaceGroupGems": gems,
+        }
+        raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
+        return EvaluationResult.from_raw(raw)
+
     def witness_groups(self) -> list[GroupWitness]:
         """Witness per-group PoB2 outputs (ownDPS, freeze/electrocute/pin buildup, shock/ignite/poison/bleed) on the loaded build."""
         raw = self._call_json("ENGINE_WITNESS_GROUPS")

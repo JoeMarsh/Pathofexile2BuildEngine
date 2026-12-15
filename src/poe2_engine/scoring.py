@@ -466,6 +466,38 @@ def score_evaluation(
                 f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
             )
 
+    # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap on 1-Life CI or 0-regen casters!)
+    life_cost_cast = max(0.0, float(getattr(s, "life_cost", 0.0) or 0.0)) + (
+        (max(0.0, s.mana_cost) / xbow_clip) if getattr(s, "blood_magic", False) else 0.0
+    )
+    if life_cost_cast > 0.5:
+        is_ci_lc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
+        eternal_life_lc = bool(getattr(s, "eternal_life", False) and s.energy_shield > 100.0)
+        if is_ci_lc:
+            penalty += 220.0
+            violations.append("Uncastable Life-cost skill on 1-Life CI build")
+        elif not eternal_life_lc:
+            life_burn = life_cost_cast * eff_cast_rate
+            has_life_remnants = (
+                "life remnants" in buffs_low_sc
+                or (result.ascendancy_name or "").strip().lower() == "blood mage"
+            )
+            life_rem_credit = (s.life * 0.22) if has_life_remnants else 0.0
+            life_rec = (
+                max(0.0, s.life_regen)
+                + max(0.0, s.life_leech_rate)
+                + max(0.0, s.life_on_hit_rate)
+                + life_rem_credit
+            )
+            net_life_drain = life_burn - life_rec
+            if net_life_drain > max(25.0, s.life * 0.10):
+                drain_frac = net_life_drain / max(100.0, s.life)
+                penalty += min(140.0, 15.0 + drain_frac * 220.0)
+                if drain_frac >= 0.22:
+                    violations.append(
+                        f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
+                    )
+
     # Action-Economy & QoL Automation incentive:
     # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;
     # Blasphemy (0-button 100% pack/boss aura), Hand of Chayula (1-dash Curse + Mark + Power Charge), and Weaver's Trap /

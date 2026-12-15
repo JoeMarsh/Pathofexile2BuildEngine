@@ -2399,6 +2399,9 @@ def optimize_passive_tree(
     seed_attr_choices: dict[str, int] | None = None,
     preserve_seed_start: bool = False,
     extra_protected_nodes: list[int] | set[int] | None = None,
+    min_dps_floor: float = 0.0,
+    extra_ws_nodes: list[int] | None = None,
+    extra_ws_map: dict[int, int] | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2546,7 +2549,16 @@ def optimize_passive_tree(
         )
 
     def _eval_nodes(main_list: list[int], a_nodes: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
-        ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + a_nodes, a_choices)
+        main_set = set(main_list) | set(a_nodes)
+        all_eval_nodes = list(main_list) + list(a_nodes)
+        ws_payload: dict[str, int] | None = None
+        if extra_ws_nodes and extra_ws_map:
+            ws_payload = {}
+            for wn in extra_ws_nodes:
+                if wn not in main_set and wn in extra_ws_map:
+                    all_eval_nodes.append(wn)
+                    ws_payload[str(wn)] = extra_ws_map[wn]
+        ev = worker.evaluate_tree_fast(cls.id, asc.id, all_eval_nodes, a_choices, weapon_sets=ws_payload)
         sc = score_evaluation(
             ev, tier, main_gem, estimated_divines,
             campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
@@ -2557,6 +2569,9 @@ def optimize_passive_tree(
             seed_set = set(seed_nodes)
             dropped = len(seed_set - set(main_list))
             adj -= dropped * respec_penalty_per_node
+        if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
+            short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
+            adj -= 250.0 + short_frac * 200.0
         return ev, sc, adj
 
     best_main = list(init_main)
@@ -2722,6 +2737,9 @@ def optimize_passive_tree(
                 progress_cb=progress_cb,
                 step_cb=step_cb,
                 cancel_fn=cancel_fn,
+                min_dps_floor=min_dps_floor,
+                extra_ws_nodes=extra_ws_nodes,
+                extra_ws_map=extra_ws_map,
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)

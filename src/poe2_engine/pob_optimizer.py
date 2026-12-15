@@ -84,6 +84,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     all_nodes: list[int] = []
     ws1_nodes: set[int] = set()
     ws2_nodes: set[int] = set()
+    ws3_nodes: set[int] = set()
     attribute_choices: dict[str, int] = {}
     jewel_socket_nodes: list[int] = []
     if spec_el is not None:
@@ -93,18 +94,13 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
                 tok = tok.strip()
                 if tok.isdigit():
                     all_nodes.append(int(tok))
-        ws1_el = spec_el.find("WeaponSet1")
-        if ws1_el is not None:
-            for tok in (ws1_el.attrib.get("nodes") or "").split(","):
-                tok = tok.strip()
-                if tok.isdigit():
-                    ws1_nodes.add(int(tok))
-        ws2_el = spec_el.find("WeaponSet2")
-        if ws2_el is not None:
-            for tok in (ws2_el.attrib.get("nodes") or "").split(","):
-                tok = tok.strip()
-                if tok.isdigit():
-                    ws2_nodes.add(int(tok))
+        for ws_tag, ws_target in (("WeaponSet1", ws1_nodes), ("WeaponSet2", ws2_nodes), ("WeaponSet3", ws3_nodes)):
+            ws_el = spec_el.find(ws_tag)
+            if ws_el is not None:
+                for tok in (ws_el.attrib.get("nodes") or "").split(","):
+                    tok = tok.strip()
+                    if tok.isdigit():
+                        ws_target.add(int(tok))
         ov_el = spec_el.find("Overrides")
         if ov_el is not None:
             attr_ov = ov_el.find("AttributeOverride")
@@ -148,23 +144,36 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         else:
             skill_groups = skills_el.findall("Skill")
 
-    # Detect which Weapon Set (1 or 2) is active for the main skill group / ItemSet
+    # Detect which Weapon Set (1, 2, or 3) is active for the main skill group / ItemSet
     active_weapon_set = 1
     if 1 <= main_group_idx <= len(skill_groups):
         mg = skill_groups[main_group_idx - 1]
         s1 = str(mg.attrib.get("set1", "true")).lower() != "false"
         s2 = str(mg.attrib.get("set2", "true")).lower() != "false"
+        s3 = str(mg.attrib.get("set3", "true")).lower() != "false"
         if not s1 and s2:
             active_weapon_set = 2
+        elif not s1 and not s2 and s3:
+            active_weapon_set = 3
     items_el_ws = root.find("Items")
     if items_el_ws is not None and active_weapon_set == 1:
         active_iset_ws = items_el_ws.attrib.get("activeItemSet", "1")
         isets_ws = items_el_ws.findall("ItemSet")
         chosen_iset_ws = next((s for s in isets_ws if s.attrib.get("id") == active_iset_ws), isets_ws[0] if isets_ws else None)
         if chosen_iset_ws is not None:
-            if str(chosen_iset_ws.attrib.get("weaponSet", "")).strip() == "2" or str(chosen_iset_ws.attrib.get("useSecondWeaponSet", "false")).lower() == "true":
+            ws_attr = str(chosen_iset_ws.attrib.get("weaponSet", "")).strip()
+            if ws_attr == "2" or str(chosen_iset_ws.attrib.get("useSecondWeaponSet", "false")).lower() == "true":
                 active_weapon_set = 2
-    inactive_ws_nodes = ws1_nodes if active_weapon_set == 2 else ws2_nodes
+            elif ws_attr == "3":
+                active_weapon_set = 3
+    ws_sets_by_idx = {1: ws1_nodes, 2: ws2_nodes, 3: ws3_nodes}
+    inactive_ws_nodes: set[int] = set()
+    inactive_ws_map: dict[int, int] = {}
+    for ws_i, ws_set in ws_sets_by_idx.items():
+        if ws_i != active_weapon_set:
+            inactive_ws_nodes.update(ws_set)
+            for nid in ws_set:
+                inactive_ws_map[nid] = ws_i
 
     class_start_ids = {c.start_node_id for c in gd.classes.values()}
     main_nodes: list[int] = []
@@ -173,6 +182,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     spent_asc_points = 0
     notables: list[str] = []
     keystones: list[str] = []
+    keystone_node_ids: list[int] = []
     for nid in all_nodes:
         nd = gd.nodes.get(nid)
         if not nd:
@@ -181,18 +191,20 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
                 active_main_nodes.append(nid)
             continue
         if nd.get("ascendancyName"):
-            asc_nodes.append(nid)
-            if not nd.get("isAscendancyStart"):
-                spent_asc_points += 1
+            if nid not in inactive_ws_nodes:
+                asc_nodes.append(nid)
+                if not nd.get("isAscendancyStart") and not nd.get("isFreeAllocate"):
+                    spent_asc_points += 1
         else:
             main_nodes.append(nid)
-            # Exclude 0-cost class start root and inactive Weapon Set branch from spent passive count
+            # Exclude 0-cost class start root and inactive Weapon Set branches from spent passive count
             if nid not in class_start_ids and not nd.get("classStartIndex") and nid not in inactive_ws_nodes:
                 active_main_nodes.append(nid)
         name = str(nd.get("name", "") or "").strip()
         if name and nid not in inactive_ws_nodes:
             if nd.get("isKeystone"):
                 keystones.append(name)
+                keystone_node_ids.append(nid)
             elif nd.get("isNotable"):
                 notables.append(name)
 
@@ -236,8 +248,12 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         "active_main_nodes": active_main_nodes,
         "ws1_nodes": sorted(ws1_nodes),
         "ws2_nodes": sorted(ws2_nodes),
+        "ws3_nodes": sorted(ws3_nodes),
+        "inactive_ws_nodes": sorted(inactive_ws_nodes),
+        "inactive_ws_map": dict(inactive_ws_map),
         "active_weapon_set": active_weapon_set,
         "jewel_socket_nodes": sorted(set(jewel_socket_nodes)),
+        "keystone_node_ids": sorted(set(keystone_node_ids)),
         "asc_nodes": asc_nodes,
         "spent_asc_points": spent_asc_points,
         "attribute_choices": attribute_choices,
@@ -500,6 +516,7 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
             g_dict: dict[str, Any] = {
                 "name": gname,
                 "id": gid or None,
+                "skillId": str(g.attrib.get("skillId", "") or "").strip() or None,
                 "level": lvl,
                 "quality": qual,
                 "enabled": str(g.attrib.get("enabled", "true")).lower() != "false",
@@ -765,6 +782,35 @@ def optimize_pob_xml(
 
     _emit("Decoding & evaluating original PoB2 build...")
     orig_xml = load_xml_or_code(source)
+    auto_filled_notes: list[str] = []
+
+    # poe.ninja exports set all 9 permanent endgame campaign quest flags (Spirit +100, Ele Res +10%,
+    # Life/Mana) to boolean="false". For Lv 65+ endgame characters where EVERY campaign quest flag is
+    # explicitly false (0 true), restore the 9 permanent campaign quest rewards so Spirit & Resists are accurate.
+    try:
+        _q_root = ET.fromstring(orig_xml)
+        _q_build = _q_root.find("Build")
+        _q_lvl = int((_q_build.attrib.get("level") or "1") if _q_build is not None else "1")
+        if _q_lvl >= 65:
+            _q_cfg = _q_root.find("Config")
+            if _q_cfg is not None:
+                _q_active_id = _q_cfg.attrib.get("activeConfigSet", "1")
+                _q_sets = _q_cfg.findall("ConfigSet")
+                _q_cset = next((cs for cs in _q_sets if cs.attrib.get("id") == _q_active_id), _q_sets[0] if _q_sets else _q_cfg)
+                _q_inputs = [
+                    inp for inp in _q_cset.findall("Input")
+                    if str(inp.attrib.get("name", "")).startswith("quest") and "boolean" in inp.attrib
+                ]
+                _q_false = [inp for inp in _q_inputs if str(inp.attrib.get("boolean", "")).lower() == "false"]
+                _q_true = [inp for inp in _q_inputs if str(inp.attrib.get("boolean", "")).lower() == "true"]
+                if len(_q_false) >= 6 and len(_q_true) == 0:
+                    for inp in _q_false:
+                        inp.attrib["boolean"] = "true"
+                    orig_xml = ET.tostring(_q_root, encoding="unicode")
+                    auto_filled_notes.append("Enabled standard Endgame Campaign Quest Rewards (+100 Spirit, +10% Ele Resists) omitted by character export")
+    except Exception:
+        pass
+
     orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
 
     w = PoBWorker()
@@ -783,7 +829,6 @@ def optimize_pob_xml(
         missing_skills = orig_parsed["enabled_skill_count"] == 0
         missing_gear = orig_parsed["equipped_item_count"] == 0
         missing_asc = orig_parsed["spent_asc_points"] == 0 or ev_orig.ascendancy_name.strip().lower() in ("", "none")
-        auto_filled_notes: list[str] = []
 
         if eff_mode == "keep_gear" and missing_skills and not (override_main_skill or "").strip():
             asc_names = [a.name for a in cls.ascendancies]
@@ -830,27 +875,43 @@ def optimize_pob_xml(
             low = ev_orig.main_skill_name.strip().lower()
             main_gem = next((g for g in gd.active_gems if g.name.lower() == low), None)
         if main_gem is None:
-            # Minion/totem/trigger skills often report a sub-effect name (e.g. "Skeletal Sniper Minion");
-            # resolve directly from the active main socket group's active <Gem nameSpec="..."> first.
+            # Resolve directly from the active main socket group FIRST (by nameSpec OR gemId, e.g. SkillGemSummonBeast).
+            # In keep_gear mode, do NOT hijack main_gem to another socket group if main_group_idx already has an active gem!
             s_groups = orig_parsed["skill_groups"]
             m_idx = orig_parsed["main_group_idx"]
-            cand_indices = ([m_idx - 1] if 1 <= m_idx <= len(s_groups) else []) + [
-                i for i in range(len(s_groups)) if i != m_idx - 1
-            ]
-            for idx in cand_indices:
-                grp = s_groups[idx]
-                if str(grp.attrib.get("enabled", "true")).lower() == "false":
-                    continue
-                for g_el in grp.findall("Gem"):
+            gems_by_id = {g.id: g for g in gd.active_gems if g.id}
+            main_grp_has_active = False
+            if 1 <= m_idx <= len(s_groups):
+                m_grp = s_groups[m_idx - 1]
+                for g_el in m_grp.findall("Gem"):
                     if str(g_el.attrib.get("enabled", "true")).lower() == "false":
                         continue
                     ns = str(g_el.attrib.get("nameSpec", "") or "").strip()
-                    gi = gd.gems_by_name.get(ns) or next((g for g in gd.active_gems if g.name.lower() == ns.lower()), None)
+                    gid = str(g_el.attrib.get("gemId", "") or "").strip()
+                    gi = (
+                        gd.gems_by_name.get(ns)
+                        or next((g for g in gd.active_gems if g.name.lower() == ns.lower()), None)
+                        or (gems_by_id.get(gid) if gid else None)
+                    )
                     if gi is not None and not gi.is_support:
                         main_gem = gi
                         break
-                if main_gem is not None:
-                    break
+                    if ns and (gd.support_gems_by_name.get(ns) is None):
+                        main_grp_has_active = True
+            if main_gem is None and not (eff_mode == "keep_gear" and main_grp_has_active):
+                for idx, grp in enumerate(s_groups):
+                    if idx == m_idx - 1 or str(grp.attrib.get("enabled", "true")).lower() == "false":
+                        continue
+                    for g_el in grp.findall("Gem"):
+                        if str(g_el.attrib.get("enabled", "true")).lower() == "false":
+                            continue
+                        ns = str(g_el.attrib.get("nameSpec", "") or "").strip()
+                        gi = gd.gems_by_name.get(ns) or next((g for g in gd.active_gems if g.name.lower() == ns.lower()), None)
+                        if gi is not None and not gi.is_support:
+                            main_gem = gi
+                            break
+                    if main_gem is not None:
+                        break
         if main_gem is None:
             # Final prefix fallback (e.g. "Skeletal Sniper Minion" -> "Skeletal Sniper")
             low = ev_orig.main_skill_name.strip().lower()
@@ -1054,6 +1115,36 @@ def optimize_pob_xml(
                 _emit(f"Screening support gems ({round_label}, {len(sup_els)} slots)...")
                 allow_lin = is_lineage_allowed_for_tier(tier.name, cur_ev.character_level or 90)
                 is_ci = _infer_defense_profile(cur_ev, p_cur["keystones"]).startswith("ci_")
+                # Detect builds that depend on Elemental Ailments (CoEA, Heralds, Combat Frenzy, Biting Frost, Blackflame, Embitter)
+                # so we never slot "Elemental Focus" ("cannot inflict Elemental Ailments")!
+                all_gem_names_low = {
+                    str(ge.attrib.get("nameSpec", "") or "").strip().lower()
+                    for sg in p_cur["skill_groups"]
+                    if str(sg.attrib.get("enabled", "true")).lower() != "false"
+                    for ge in sg.findall("Gem")
+                    if str(ge.attrib.get("enabled", "true")).lower() != "false"
+                }
+                all_not_low = {n.lower() for n in p_cur["notables"]} | {k.lower() for k in p_cur["keystones"]}
+                all_uni_low = {u.lower() for u in orig_lists.get("uniques", [])}
+                _, cur_anoint_chk = _extract_amulet_anoint(cur_xml)
+                if cur_anoint_chk:
+                    all_not_low.add(cur_anoint_chk.lower())
+                ailment_dependent = bool(
+                    any(k in all_gem_names_low for k in (
+                        "cast on elemental ailment", "cast on freeze", "cast on shock", "cast on ignite",
+                        "herald of ice", "herald of thunder", "herald of ash", "combat frenzy",
+                        "embitter", "ice bite", "ice bite ii", "innervate", "wildfire",
+                    ))
+                    or any("blackflame" in u or "call of the brotherhood" in u or "blueflame" in u for u in all_uni_low)
+                    or any(k in all_not_low for k in ("biting frost", "heart of ice", "flamekeeper", "burn away"))
+                    or cur_ev.stats.total_dot_dps > cur_ev.stats.effective_dps * 0.25
+                )
+
+                def _is_ci_banned_support(sup: GemInfo) -> bool:
+                    sn = sup.name.lower()
+                    fams = {str(f).lower() for f in (getattr(sup, "gem_families", None) or ())}
+                    return sn in ("lifetap", "extraction", "atalui's bloodletting") or "lifetap" in fams or "atalui" in sn
+
                 cand_sups = [
                     s for s in gd.get_compatible_supports(
                         main_gem,
@@ -1062,7 +1153,8 @@ def optimize_pob_xml(
                         allow_lineage=allow_lin,
                     )
                     if s.name.lower() != "hourglass"
-                    and not (is_ci and s.name.lower() in ("lifetap", "extraction"))
+                    and not (is_ci and _is_ci_banned_support(s))
+                    and not (ailment_dependent and s.name.lower() == "elemental focus")
                 ]
                 skills_payload = _xml_skills_to_payload(p_cur["skill_groups"])
                 main_grp_gems = skills_payload[g_i]["gems"] if g_i < len(skills_payload) else []
@@ -1080,31 +1172,43 @@ def optimize_pob_xml(
                 if not sup_gem_indices:
                     return cur_xml, cur_ev, cur_score
 
+                # Use in-place single-group gem replacement so ALL other socket groups (Leylines, Spear Throw,
+                # Sigil of Power, Unleash, tree/item-granted skills) stay 100% untouched with 0.00% parity drift!
+                group_gems_live: list[dict[str, Any]] = [
+                    {"keepOriginalIndex": gi_idx + 1} for gi_idx in range(len(main_grp_gems))
+                ]
                 cur_sup_names = [str(main_grp_gems[idx]["name"]) for idx in sup_gem_indices]
-                base_fast_ev = w.evaluate_skills_fast(skills_payload, main_socket_group=g_i + 1)
+                base_fast_ev = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
                 ref_dps = float(cur_ev.stats.effective_dps or 0.0)
                 fast_dps = float(base_fast_ev.stats.effective_dps or 0.0) if base_fast_ev.ok else 0.0
+                fast_base_score = (
+                    score_evaluation(base_fast_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    if base_fast_ev.ok
+                    else -1e9
+                )
                 fast_parity_ok = bool(
                     base_fast_ev.ok
                     and (ref_dps <= 1.0 or abs(fast_dps - ref_dps) <= max(200.0, ref_dps * 0.035))
+                    and abs(fast_base_score - cur_score) <= 3.0
                 )
                 if not fast_parity_ok:
                     w.evaluate_xml(cur_xml)
                     return cur_xml, cur_ev, cur_score
 
-                fast_best_score = score_evaluation(base_fast_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                fast_best_score = fast_base_score
                 ranked_cands: list[tuple[float, GemInfo]] = []
+                orig_slot0_live = dict(group_gems_live[sup_gem_indices[0]])
                 orig_slot0 = dict(main_grp_gems[sup_gem_indices[0]])
                 used_all_low = {n.lower() for n in cur_sup_names}
                 for cand in cand_sups:
                     if cand.name.lower() in used_all_low:
                         continue
-                    main_grp_gems[sup_gem_indices[0]] = {**orig_slot0, "name": cand.name, "id": cand.id or None}
-                    ev_c = w.evaluate_skills_fast(skills_payload, main_socket_group=g_i + 1)
+                    group_gems_live[sup_gem_indices[0]] = {**orig_slot0, "name": cand.name, "id": cand.id or None, "isSupport": True}
+                    ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
                     if ev_c.ok:
                         sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                         ranked_cands.append((sc_c, cand))
-                main_grp_gems[sup_gem_indices[0]] = orig_slot0
+                group_gems_live[sup_gem_indices[0]] = orig_slot0_live
                 ranked_cands.sort(key=lambda x: x[0], reverse=True)
                 top_cands = [c for _, c in ranked_cands[:10]]
 
@@ -1112,6 +1216,7 @@ def optimize_pob_xml(
                 best_fast_dps = float(base_fast_ev.stats.effective_dps or 0.0)
                 best_fast_ehp = float(base_fast_ev.stats.total_ehp or 0.0)
                 for pos_i, g_pos in enumerate(sup_gem_indices):
+                    orig_slot_live = dict(group_gems_live[g_pos])
                     orig_slot = dict(main_grp_gems[g_pos])
                     best_slot_gem: GemInfo | None = None
                     best_slot_dps = best_fast_dps
@@ -1120,8 +1225,8 @@ def optimize_pob_xml(
                     for cand in top_cands:
                         if cand.name.lower() in used_other or cand.name.lower() == cur_sup_names[pos_i].lower():
                             continue
-                        main_grp_gems[g_pos] = {**orig_slot, "name": cand.name, "id": cand.id or None}
-                        ev_c = w.evaluate_skills_fast(skills_payload, main_socket_group=g_i + 1)
+                        group_gems_live[g_pos] = {**orig_slot, "name": cand.name, "id": cand.id or None, "isSupport": True}
+                        ev_c = w.evaluate_group_gems_fast(g_i + 1, group_gems_live)
                         if ev_c.ok:
                             sc_c = score_evaluation(ev_c, tier, main_gem, est_div, playstyle=eff_ps).overall
                             c_dps = float(ev_c.stats.effective_dps or 0.0)
@@ -1133,7 +1238,7 @@ def optimize_pob_xml(
                                 best_slot_ehp = c_ehp
                     if best_slot_gem is not None:
                         old_name = cur_sup_names[pos_i]
-                        main_grp_gems[g_pos] = {**orig_slot, "name": best_slot_gem.name, "id": best_slot_gem.id or None}
+                        group_gems_live[g_pos] = {**orig_slot, "name": best_slot_gem.name, "id": best_slot_gem.id or None, "isSupport": True}
                         cur_sup_names[pos_i] = best_slot_gem.name
                         best_fast_dps = best_slot_dps
                         best_fast_ehp = best_slot_ehp
@@ -1151,7 +1256,7 @@ def optimize_pob_xml(
                                 "message": f"Swapped {old_name} → {best_slot_gem.name}",
                             })
                     else:
-                        main_grp_gems[g_pos] = orig_slot
+                        group_gems_live[g_pos] = orig_slot_live
                     if cancel_fn is not None and cancel_fn():
                         break
 
@@ -1213,6 +1318,25 @@ def optimize_pob_xml(
                                 msg = f"Tree step {info['step']}/{info['total']}: new best" + (f" (+{', '.join(added)})" if added else "")
                         step_cb({**info, "message": msg})
 
+                    active_main_set = set(orig_parsed["active_main_nodes"])
+                    # Protect connected occupied jewel sockets AND all user-allocated Keystones
+                    # (never break Giant's Blood, Lord of the Wilds, CI, Blood Magic, Eldritch Battery, Whispers of Doom, Timeless Keystones!)
+                    locked_keep_nodes = [
+                        nid for nid in (
+                            list(orig_parsed.get("jewel_socket_nodes") or [])
+                            + list(orig_parsed.get("keystone_node_ids") or [])
+                        )
+                        if nid in active_main_set
+                    ]
+                    was_hydrated_pre = bool(auto_fill_missing and (missing_gear or missing_skills))
+                    tree_dps_floor = (
+                        0.0
+                        if (was_hydrated_pre or ev_orig.stats.effective_dps < 5000.0)
+                        else float(ev_orig.stats.effective_dps) * (0.86 if (score_orig < 0.0 or eff_ps == "hardcore") else 0.95)
+                    )
+                    inactive_ws_list = list(orig_parsed.get("inactive_ws_nodes") or [])
+                    inactive_ws_map = dict(orig_parsed.get("inactive_ws_map") or {})
+
                     tree_sol = optimize_passive_tree(
                         worker=w,
                         game_data=gd,
@@ -1234,7 +1358,10 @@ def optimize_pob_xml(
                         ),
                         seed_attr_choices=dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None,
                         preserve_seed_start=True,
-                        extra_protected_nodes=list(orig_parsed.get("jewel_socket_nodes") or []),
+                        extra_protected_nodes=locked_keep_nodes,
+                        min_dps_floor=tree_dps_floor,
+                        extra_ws_nodes=inactive_ws_list,
+                        extra_ws_map=inactive_ws_map,
                         respec_penalty_per_node=max(0.0, float(respec_penalty)),
                         playstyle=eff_ps,
                         use_node_power=bool(use_node_power),
@@ -1245,7 +1372,15 @@ def optimize_pob_xml(
                     _emit("Finalizing passive tree & repairing attribute nodes…")
                     # Enforce exact passive point cap (never spend more than the original build's legal passive points)
                     sol_main = [n for n in tree_sol.main_nodes if n != cls.start_node_id][:max_passives]
+                    sol_set = set(sol_main) | set(tree_sol.ascendancy_nodes)
                     cand_nodes = list(dict.fromkeys([*sol_main, *tree_sol.ascendancy_nodes]))
+                    export_ws_payload: dict[str, int] | None = None
+                    if inactive_ws_list and inactive_ws_map:
+                        export_ws_payload = {}
+                        for wn in inactive_ws_list:
+                            if wn not in sol_set and wn in inactive_ws_map:
+                                cand_nodes.append(wn)
+                                export_ws_payload[str(wn)] = inactive_ws_map[wn]
                     rep_attr, rep_ev = repair_attribute_choices(
                         w, gd, cls, asc, main_gem,
                         list(sol_main), list(tree_sol.ascendancy_nodes),
@@ -1255,12 +1390,14 @@ def optimize_pob_xml(
                     final_tree_ev = rep_ev if rep_ev.ok else tree_sol.evaluation
                     final_attrs = rep_attr if rep_ev.ok else tree_sol.attribute_choices
                     tree_score = score_evaluation(final_tree_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
-                    if final_tree_ev.ok and tree_score > pre_tree_score + 0.1:
+                    tree_dps_ok = (tree_dps_floor <= 0.0) or (final_tree_ev.stats.effective_dps >= tree_dps_floor)
+                    if final_tree_ev.ok and tree_dps_ok and tree_score > pre_tree_score + 0.1:
                         exp_ev = w.evaluate_tree_fast(
                             cls.id,
                             asc.id,
                             cand_nodes,
                             attribute_choices=final_attrs,
+                            weapon_sets=export_ws_payload,
                             include_exports=True,
                             export_name=f"{asc.name} {main_gem.name} (M.E.T.A. Optimized)",
                         )
@@ -1421,10 +1558,23 @@ def optimize_pob_xml(
             and (eff_ps != "hardcore" or ev_opt.stats.total_ehp < ev_orig.stats.total_ehp * 1.15)
         )
         if opt_xml != orig_xml and (score_opt < score_orig + 0.05 or dps_dropped_too_much):
-            opt_xml = orig_xml
-            ev_opt = ev_orig
-            score_opt = score_orig
-            opt_build_json = ""
+            # Fall back to Round-1 support-upgraded working_xml before discarding everything to orig_xml!
+            fell_back_to_working = False
+            if working_xml != orig_xml and working_xml != opt_xml:
+                ev_wk = w.evaluate_xml(working_xml)
+                if ev_wk.ok:
+                    sc_wk = score_evaluation(ev_wk, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    if sc_wk >= score_orig + 0.05 and ev_wk.stats.effective_dps >= ev_orig.stats.effective_dps * 0.97:
+                        opt_xml = working_xml
+                        ev_opt = ev_wk
+                        score_opt = sc_wk
+                        opt_build_json = ""
+                        fell_back_to_working = True
+            if not fell_back_to_working:
+                opt_xml = orig_xml
+                ev_opt = ev_orig
+                score_opt = score_orig
+                opt_build_json = ""
         insp_opt = w.inspect_xml(opt_xml)
         opt_parsed = _parse_xml_tree_and_skills(opt_xml, gd)
         opt_lists = _extract_inspection_lists(insp_opt, gd)

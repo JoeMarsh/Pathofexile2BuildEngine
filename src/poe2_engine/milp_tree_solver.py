@@ -310,6 +310,9 @@ def optimize_passive_tree_node_power(
     progress_cb: Any | None = None,
     step_cb: Any | None = None,
     cancel_fn: Any | None = None,
+    min_dps_floor: float = 0.0,
+    extra_ws_nodes: list[int] | None = None,
+    extra_ws_map: dict[int, int] | None = None,
 ) -> NodePowerTreeResult:
     """Run Iterative PoB2-Grounded Node-Power Steiner-2Opt + Live Pareto Sweep.
 
@@ -334,13 +337,26 @@ def optimize_passive_tree_node_power(
     def _eval(main_list: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         nonlocal pob_evals
         pob_evals += 1
-        ev = worker.evaluate_tree_fast(cls.id, asc.id, main_list + asc_nodes, a_choices)
+        main_set = set(main_list) | set(asc_nodes)
+        all_eval_nodes = list(main_list) + list(asc_nodes)
+        ws_payload: dict[str, int] | None = None
+        if extra_ws_nodes and extra_ws_map:
+            ws_payload = {}
+            for wn in extra_ws_nodes:
+                if wn not in main_set and wn in extra_ws_map:
+                    all_eval_nodes.append(wn)
+                    ws_payload[str(wn)] = extra_ws_map[wn]
+        ev = worker.evaluate_tree_fast(cls.id, asc.id, all_eval_nodes, a_choices, weapon_sets=ws_payload)
         sc = score_evaluation(
             ev, tier, main_gem, estimated_divines,
             combo_rotation_mult=combo_rotation_mult,
             playstyle=playstyle,
         )
-        return ev, sc, sc.overall
+        obj = sc.overall
+        if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
+            short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
+            obj -= 250.0 + short_frac * 200.0
+        return ev, sc, obj
 
     cur_main = list(init_main)
     cur_attr = dict(init_attr)
@@ -512,6 +528,9 @@ def optimize_passive_tree_node_power(
                             combo_rotation_mult=combo_rotation_mult, playstyle=playstyle,
                         )
                         obj_c = sc_c.overall
+                        if min_dps_floor > 0.0 and ev_c.stats.effective_dps < min_dps_floor:
+                            short_frac = max(0.0, 1.0 - ev_c.stats.effective_dps / max(1.0, min_dps_floor))
+                            obj_c -= 250.0 + short_frac * 200.0
 
                 improved_global = obj_c > best_obj + 0.05
                 if obj_c > round_best_obj:

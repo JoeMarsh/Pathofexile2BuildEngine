@@ -1589,16 +1589,19 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		},
 	}
 
-	-- PoB2 CalcPerform.lua checks GemAttributeRequirementsSatisfiedByHighestAttribute (Gemling Legionnaire's
-	-- "Adaptive Capability") only on reqSource.source == "Gem" and misses "Support Gems" (+5 attr per support gem).
-	-- Recompute effective reqStr/reqDex/reqInt treating BOTH "Gem" and "Support Gems" as satisfied by highest attribute.
-	if modDB and modDB:Flag(nil, "GemAttributeRequirementsSatisfiedByHighestAttribute") and mainEnv and mainEnv.requirementsTable then
+	-- Recompute effective reqStr/reqDex/reqInt from mainEnv.requirementsTable to fix PoB2 PoE2 1.0 gaps:
+	--   1. PoE2 0.3/1.0 removed the legacy +5 attr per support gem rule (PoB2 CalcSetup still adds "Support Gems").
+	--   2. Gemling Legionnaire "Adaptive Capability" satisfies Gem reqs with highest attribute.
+	--   3. Unparsed 1.0 passive mods: "Martial Weapons have X% reduced Attribute Requirements" (Manifold Master, Vaal Artefacts).
+	--   4. Unparsed 1.0 unique mod: "Ignore Strength Requirements of main hand Weapon" (Treefingers).
+	if modDB and mainEnv and mainEnv.requirementsTable then
 		local ignoreAttr = modDB:Flag(nil, "IgnoreAttributeRequirements")
 		if ignoreAttr then
 			res.stats.reqStr, res.stats.reqDex, res.stats.reqInt = 0, 0, 0
 		else
 			local sVal, dVal, iVal = res.stats.str, res.stats.dex, res.stats.int
 			local highestAttr = math.max(sVal, dVal, iVal)
+			local gemAttrHighest = modDB:Flag(nil, "GemAttributeRequirementsSatisfiedByHighestAttribute")
 			local reqMultItem = safeNum(out.GlobalItemAttributeRequirements)
 			if reqMultItem <= 0 then reqMultItem = 1 end
 			local reqMultGem = safeNum(out.GlobalGemAttributeRequirements)
@@ -1606,32 +1609,71 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			local reqMultWeapon = safeNum(out.GlobalWeaponAttributeRequirements)
 			if reqMultWeapon <= 0 then reqMultWeapon = 1 end
 			local strMelees = modDB:Flag(nil, "StrengthSatisfiesMeleeWeaponsAndSkills")
+
+			-- Scan allocated passive nodes for unparsed "Martial Weapons have X% reduced Attribute Requirements"
+			local martialRedPct = 0
+			if build.spec and build.spec.allocNodes then
+				for _, nd in pairs(build.spec.allocNodes) do
+					local am = nd.allocMode or 0
+					if am == 0 or am == activeWs then
+						for _, stLine in ipairs(nd.sd or {}) do
+							local pct = string.match(stLine:lower(), "martial weapons have (%d+)%% reduced attribute requirements")
+							if pct then
+								martialRedPct = martialRedPct + (tonumber(pct) or 0)
+							end
+						end
+					end
+				end
+			end
+			local martialMult = math.max(0, 1 - martialRedPct / 100)
+
+			-- Scan equipped items for unparsed "Ignore Strength Requirements of main hand Weapon" (Treefingers)
+			local ignoreMainHandStr = false
+			for _, eqItem in pairs(activeItemList or {}) do
+				local rawTxt = eqItem and eqItem.raw
+				if type(rawTxt) == "string" and rawTxt:lower():find("ignore strength requirements of main hand weapon", 1, true) then
+					ignoreMainHandStr = true
+					break
+				end
+			end
+
+			local casterWeaponTypes = { Wand = true, Staff = true, Sceptre = true }
 			local effReq = { Str = 0, Dex = 0, Int = 0 }
 			for _, attr in ipairs({ "Str", "Dex", "Int" }) do
 				local bestReq = 0
 				for _, rSrc in ipairs(mainEnv.requirementsTable) do
 					local rawR = safeNum(rSrc[attr])
-					if rawR > 0 then
+					if rawR > 0 and rSrc.source ~= "Support Gems" then
 						local req = 0
+						local skipReq = false
 						if rSrc.source == "Item" then
-							local isWep = rSrc.sourceItem and rSrc.sourceItem.base and rSrc.sourceItem.base.weapon
-							req = math.floor(rawR * (isWep and reqMultWeapon or reqMultItem))
+							local base = rSrc.sourceItem and rSrc.sourceItem.base
+							local isWep = base and base.weapon
+							if isWep then
+								local wType = base.type or ""
+								local extraMult = (martialRedPct > 0 and not casterWeaponTypes[wType]) and martialMult or 1
+								req = math.floor(rawR * reqMultWeapon * extraMult)
+								if ignoreMainHandStr and attr == "Str" and (rSrc.sourceSlot == "Weapon 1" or rSrc.sourceSlot == "Weapon 1 Swap") then
+									skipReq = true
+								end
+							else
+								req = math.floor(rawR * reqMultItem)
+							end
 						elseif rSrc.source == "Gem" then
 							req = math.floor(rawR * reqMultGem)
-						elseif rSrc.source == "Support Gems" then
-							req = math.floor(rawR)
 						else
 							req = math.floor(rawR)
 						end
-						local isGemSrc = (rSrc.source == "Gem" or rSrc.source == "Support Gems")
-						local meleeSat = strMelees and attr ~= "Str" and (
-							(rSrc.source == "Item" and rSrc.sourceItem and rSrc.sourceItem.base and rSrc.sourceItem.base.weapon and mainEnv.data and mainEnv.data.weaponTypeInfo and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type] and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type].melee)
-							or (rSrc.source == "Gem" and rSrc.sourceGem and rSrc.sourceGem.gemData and rSrc.sourceGem.gemData.tags and rSrc.sourceGem.gemData.tags.melee)
-						)
-						local satVal = isGemSrc and highestAttr or bestReq
-						if meleeSat then satVal = math.max(satVal, sVal) end
-						if req > satVal and req > bestReq then
-							bestReq = req
+						if not skipReq then
+							local meleeSat = strMelees and attr ~= "Str" and (
+								(rSrc.source == "Item" and rSrc.sourceItem and rSrc.sourceItem.base and rSrc.sourceItem.base.weapon and mainEnv.data and mainEnv.data.weaponTypeInfo and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type] and mainEnv.data.weaponTypeInfo[rSrc.sourceItem.base.type].melee)
+								or (rSrc.source == "Gem" and rSrc.sourceGem and rSrc.sourceGem.gemData and rSrc.sourceGem.gemData.tags and rSrc.sourceGem.gemData.tags.melee)
+							)
+							local satVal = (gemAttrHighest and rSrc.source == "Gem") and highestAttr or bestReq
+							if meleeSat then satVal = math.max(satVal, sVal) end
+							if req > satVal and req > bestReq then
+								bestReq = req
+							end
 						end
 					end
 				end
@@ -1937,6 +1979,36 @@ local function syncAllocatedTreeJewels()
 	end
 end
 
+local function resolveGemDataDeterministic(g)
+	if g.id and data.gems[g.id] then
+		return data.gems[g.id], g.id
+	end
+	if g.skillId and #g.skillId > 0 then
+		for candId, cand in pairs(data.gems) do
+			if cand.grantedEffectId == g.skillId then
+				return cand, candId
+			end
+		end
+	end
+	if g.name then
+		local wantSup = g.isSupport
+		local fallbackCand, fallbackId = nil, nil
+		for candId, cand in pairs(data.gems) do
+			if cand.name == g.name then
+				local candIsSup = (cand.grantedEffect and cand.grantedEffect.support == true) or false
+				if wantSup == nil or candIsSup == wantSup then
+					return cand, candId
+				end
+				if not fallbackCand then
+					fallbackCand, fallbackId = cand, candId
+				end
+			end
+		end
+		return fallbackCand, fallbackId
+	end
+	return nil, nil
+end
+
 local function applySkillGroups(skillsList, mainSocketGroup)
 	if not (skillsList and #skillsList > 0) then
 		return
@@ -1946,20 +2018,7 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 	for _, grp in ipairs(skillsList) do
 		local gemList = {}
 		for _, g in ipairs(grp.gems or {}) do
-			local gemData = nil
-			local gemId = nil
-			if g.id and data.gems[g.id] then
-				gemData = data.gems[g.id]
-				gemId = g.id
-			elseif g.name then
-				for candId, cand in pairs(data.gems) do
-					if cand.name == g.name then
-						gemData = cand
-						gemId = candId
-						break
-					end
-				end
-			end
+			local gemData, gemId = resolveGemDataDeterministic(g)
 			if gemData then
 				local gemEntry = {
 					enabled = g.enabled ~= false,
@@ -2766,7 +2825,46 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 				end
 			end
 		end
-		applySkillGroups(patch.skills, patch.mainSocketGroup)
+		if patch.replaceGroupIndex and patch.replaceGroupGems then
+			-- Ultra-safe in-place single-group gem swap: leaves all other socket groups
+			-- (tree/item-granted skills, Leylines, Spear Throw, Sigil of Power, etc.) 100% untouched!
+			local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
+			local grpIdx = tonumber(patch.replaceGroupIndex)
+			local grpObj = activeSkillSet and activeSkillSet.socketGroupList and activeSkillSet.socketGroupList[grpIdx]
+			if grpObj then
+				local newGemList = {}
+				for i, g in ipairs(patch.replaceGroupGems) do
+					if g.keepOriginalIndex and grpObj.gemList and grpObj.gemList[tonumber(g.keepOriginalIndex)] then
+						table.insert(newGemList, grpObj.gemList[tonumber(g.keepOriginalIndex)])
+					else
+						local gemData, gemId = resolveGemDataDeterministic(g)
+						if gemData then
+							table.insert(newGemList, {
+								enabled = g.enabled ~= false,
+								enableGlobal1 = g.enableGlobal1 ~= false,
+								enableGlobal2 = g.enableGlobal2 ~= false,
+								gemId = gemId or gemData.id,
+								gemData = gemData,
+								skillId = gemData.grantedEffectId,
+								nameSpec = gemData.name,
+								level = tonumber(g.level) or 20,
+								quality = tonumber(g.quality) or 0,
+								count = tonumber(g.count) or 1,
+								corrupted = g.corrupted == true,
+								corruptLevel = tonumber(g.corruptLevel) or nil,
+							})
+						end
+					end
+				end
+				grpObj.gemList = newGemList
+				if build.skillsTab and build.skillsTab.ProcessSocketGroup then
+					pcall(function() build.skillsTab:ProcessSocketGroup(grpObj) end)
+				end
+				build.mainSocketGroup = grpIdx
+			end
+		else
+			applySkillGroups(patch.skills, patch.mainSocketGroup)
+		end
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
 		resolveAutoBestMinionSkill()

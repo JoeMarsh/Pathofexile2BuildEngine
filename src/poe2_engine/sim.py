@@ -509,6 +509,7 @@ def simulate_boss_encounter(
     main_gem: GemInfo | None = None,
     combo_rotation_mult: float = 1.0,
     playstyle: str = "balanced",
+    has_life_remnants: bool = False,
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations."""
     ps = normalize_playstyle(playstyle)
@@ -543,6 +544,7 @@ def simulate_boss_encounter(
     has_ghost_dance = "ghost dance" in buffs_low
     has_convalescence = "convalescence" in buffs_low
     has_mana_remnants = "mana remnants" in buffs_low
+    has_life_remnants = bool(has_life_remnants or "life remnants" in buffs_low)
     has_time_of_need = "time of need" in buffs_low
     has_alchemist_boon = "alchemist's boon" in buffs_low
     meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
@@ -753,6 +755,12 @@ def simulate_boss_encounter(
                     if rng.random() < proc_p:
                         mana = min(max_mana, mana + 281.0)
                         mana_remnant_cd = 2.0
+
+                # Blood Mage Life Remnants: drops life globes on crit (~2.0s ICD, restores ~18% max life + overflow up to 1.5x)
+                if has_life_remnants and not chaos_immune and stats.crit_chance >= 5.0:
+                    crit_p_rem = min(1.0, max(0.0, stats.crit_chance) / 100.0)
+                    rem_rate = min(0.55, crit_p_rem * max(0.5, stats.speed) * 0.45)
+                    life = min(max_life * 1.35, life + max_life * 0.18 * rem_rate * dt)
 
                 if (
                     not blood_magic
@@ -2236,9 +2244,11 @@ def simulate_build_suite(
     boss_prof_key, map_prof_key = TIER_SIM_BENCHMARKS.get(str(tier_name or "endgame").lower(), ("pinnacle_boss", "waystone_t15_juiced"))
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
+    is_blood_mage = (getattr(evaluation, "ascendancy_name", "") or "").strip().lower() == "blood mage"
     pinnacle = simulate_boss_encounter(
         boss_s, boss_prof_key, runs=boss_runs, seed=seed, main_gem=main_gem,
         combo_rotation_mult=combo_rotation_mult, playstyle=ps,
+        has_life_remnants=is_blood_mage,
     )
     t15_map = simulate_map_run(
         map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
