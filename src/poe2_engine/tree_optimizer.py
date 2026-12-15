@@ -377,6 +377,15 @@ def _keywords_for_skill(
             ])
     if "shapeshift" in tags or "bear" in tags or "wolf" in tags or "wyvern" in tags:
         kws.extend([("shapeshift", 5.5), ("attack damage", 4.5), ("melee damage", 4.5)])
+    if "plant" in tags or "plant" in (gem.description or "").lower():
+        kws.extend([
+            ("plant skills", 8.5),
+            ("with plant", 8.5),
+            ("overgrown", 5.5),
+            ("fissure", 4.5),
+        ])
+    elif "fissure" in (gem.description or "").lower():
+        kws.append(("fissure", 4.5))
     if "trap" in tags:
         kws.extend([("trap", 6.0), ("trigger", 3.5)])
     if "mine" in tags:

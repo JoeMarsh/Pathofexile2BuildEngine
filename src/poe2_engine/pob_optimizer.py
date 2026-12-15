@@ -1443,6 +1443,8 @@ def optimize_pob_xml(
                     "encroaching ground", "imminent doom", "rakiata's flow",
                     "defy", "abundant remnants", "perpetual charge",
                     "fist of war", "sione's temper", "compressed duration", "ice bite",
+                    "accelerated growth", "malignant growth", "branching fissures",
+                    "poison spores", "crater",
                 }
                 slot_contrib: list[tuple[float, int, int]] = []
                 for pos_i, g_pos in enumerate(sup_gem_indices):

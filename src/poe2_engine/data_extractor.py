@@ -802,18 +802,53 @@ class GameData:
         """Return the legal main passive tree graph for `(asc_name, asc_nodes)`.
 
         Oracle builds that have allocated `The Unseen Path` (5571) receive `oracle_unseen_graph`;
-        all other builds receive `main_graph`. If `extra_nodes` includes legally unlocked
-        non-ascendancy `unlockConstraint` nodes (e.g. PoE2 1.0 `The Hollowkeeper` or
-        `Master of the Arena`), returns a copy with those nodes & their tree edges attached.
+        Oracle builds with `Entwined Realities` (32905) also gain 1-hop edges from each Keystone
+        to non-Keystone passives within PoB2's exact Medium Radius (`1150 * 0.84 = 966.0`).
+        If `extra_nodes` includes legally unlocked non-ascendancy `unlockConstraint` nodes
+        (e.g. PoE2 1.0 `The Hollowkeeper` or `Master of the Arena`), returns a copy with those
+        nodes & their tree edges attached.
         """
-        if (
-            (asc_name or "").strip().lower() == "oracle"
-            and 5571 in (asc_nodes if isinstance(asc_nodes, set) else set(asc_nodes))
+        asc_low = (asc_name or "").strip().lower()
+        asc_set = asc_nodes if isinstance(asc_nodes, set) else set(asc_nodes)
+        use_unseen = (
+            asc_low == "oracle"
+            and 5571 in asc_set
             and self.oracle_unseen_graph.number_of_nodes() > 0
-        ):
-            base_g = self.oracle_unseen_graph
-        else:
-            base_g = self.main_graph
+        )
+        use_entwined = asc_low == "oracle" and 32905 in asc_set
+        base_g = self.oracle_unseen_graph if use_unseen else self.main_graph
+
+        if use_entwined:
+            cache_attr = "_oracle_entwined_unseen_graph" if use_unseen else "_oracle_entwined_main_graph"
+            cached = getattr(self, cache_attr, None)
+            if cached is None:
+                eg = base_g.copy()
+                med_r2 = (1150.0 * 0.84) ** 2  # PoB2 Data.lua Medium radius * PassiveTreeJewelDistanceMultiplier
+                ks_coords: list[tuple[int, float, float]] = []
+                targets: list[tuple[int, float, float]] = []
+                for nid in eg.nodes:
+                    nd = self.nodes.get(nid)
+                    if not nd or nd.get("ascendancyName") or nd.get("isClassStart"):
+                        continue
+                    x = nd.get("x")
+                    y = nd.get("y")
+                    if x is None or y is None:
+                        continue
+                    fx, fy = float(x), float(y)
+                    if nd.get("isKeystone"):
+                        ks_coords.append((nid, fx, fy))
+                    else:
+                        targets.append((nid, fx, fy))
+                for k_id, kx, ky in ks_coords:
+                    for t_id, tx, ty in targets:
+                        dx = tx - kx
+                        dy = ty - ky
+                        if dx * dx + dy * dy <= med_r2 and not eg.has_edge(k_id, t_id):
+                            eg.add_edge(k_id, t_id)
+                setattr(self, cache_attr, eg)
+                cached = eg
+            base_g = cached
+
         if not extra_nodes:
             return base_g
         missing = [
