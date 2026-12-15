@@ -227,7 +227,11 @@
       background: var(--gold-dim); border-color: var(--border-gold); color: var(--gold-bright);
     }
 
-    .preset-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 14px; }
+    .preset-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    .duration-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 6px; }
+    .duration-custom { display: flex; align-items: center; gap: 8px; }
+    .duration-custom input[type="number"] { width: 82px; padding: 5px 8px; font-size: 11.5px; }
+    .duration-custom span { font-size: 11px; color: var(--muted); }
     .preset-btn {
       padding: 7px 6px; border-radius: var(--radius-sm);
       background: var(--bg-elev); border: 1px solid var(--border);
@@ -517,6 +521,22 @@
             <button type="button" class="preset-btn" data-preset="deep" onclick="applyPreset('deep')"><strong>Deep</strong><span>1500 ep</span></button>
           </div>
 
+          <!-- Marathon / Overnight Time Budget -->
+          <div class="field" style="margin-bottom:14px;">
+            <label><span>Overnight / Marathon Time Budget</span><span id="durationModeTag" style="color:var(--gold-bright);font-family:var(--font-mono);font-size:10.5px;">By episodes</span></label>
+            <div class="duration-grid" id="durationGrid">
+              <button type="button" class="preset-btn" data-hours="1" onclick="applyDuration(1)"><strong>1h</strong><span>Wave</span></button>
+              <button type="button" class="preset-btn" data-hours="3" onclick="applyDuration(3)"><strong>3h</strong><span>Deep</span></button>
+              <button type="button" class="preset-btn" data-hours="6" onclick="applyDuration(6)"><strong>6h</strong><span>Night</span></button>
+              <button type="button" class="preset-btn" data-hours="10" onclick="applyDuration(10)"><strong>10h</strong><span>Max</span></button>
+              <button type="button" class="preset-btn" data-hours="-1" onclick="applyDuration(-1)"><strong>∞</strong><span>Stop</span></button>
+            </div>
+            <div class="duration-custom">
+              <input type="number" id="trainDurationHours" min="0" max="72" step="0.5" placeholder="hrs" oninput="onCustomDurationInput()" title="Custom marathon duration in hours (0.5–72h). Leave empty or 0 for episode-count mode." />
+              <span>Custom hrs (0.5–72h) · Checkpoints every wave &amp; auto-exports on finish</span>
+            </div>
+          </div>
+
           <!-- Target Scope -->
           <div class="field">
             <label>Target Scope</label>
@@ -583,7 +603,7 @@
               <div class="row-3" style="margin-top:8px;">
                 <div class="field">
                   <label for="trainEpisodes">Episodes</label>
-                  <input type="number" id="trainEpisodes" value="800" min="10" max="5000" step="20" oninput="updateEta()" />
+                  <input type="number" id="trainEpisodes" value="800" min="10" max="50000" step="20" oninput="clearDurationMode(); updateEta()" />
                 </div>
                 <div class="field">
                   <label for="trainWorkers">Workers</label>
@@ -1141,6 +1161,7 @@
       optMode: "keep_gear",
       lastOptResult: null,
       archivePickerRows: [],
+      durationHours: 0,
     };
 
     const PLAYSTYLE_HINTS = {
@@ -1169,6 +1190,11 @@
     function fmtTime(sec) {
       const s = Math.max(0, Math.round(Number(sec || 0)));
       if (s < 60) return s + "s";
+      if (s >= 3600) {
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        return m ? `${h}h ${m}m` : `${h}h`;
+      }
       const m = Math.floor(s / 60), r = s % 60;
       return r ? `${m}m ${r}s` : `${m}m`;
     }
@@ -1190,9 +1216,54 @@
     }
     document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
+    function clearDurationMode() {
+      STATE.durationHours = 0;
+      document.querySelectorAll("#durationGrid .preset-btn").forEach(b => b.classList.remove("active"));
+      const inp = document.getElementById("trainDurationHours");
+      if (inp && document.activeElement !== inp) inp.value = "";
+      const tag = document.getElementById("durationModeTag");
+      if (tag) tag.textContent = "By episodes";
+    }
+
+    function applyDuration(hours) {
+      const h = Number(hours);
+      if (STATE.durationHours === h) {
+        clearDurationMode();
+        updateEta();
+        return;
+      }
+      STATE.durationHours = h;
+      document.querySelectorAll("#presetGrid .preset-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll("#durationGrid .preset-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.hours) === h));
+      const inp = document.getElementById("trainDurationHours");
+      if (inp) inp.value = h > 0 ? String(h) : "";
+      const tag = document.getElementById("durationModeTag");
+      if (tag) tag.textContent = h < 0 ? "∞ until stopped" : `${h}h marathon`;
+      updateEta();
+    }
+
+    function onCustomDurationInput() {
+      const inp = document.getElementById("trainDurationHours");
+      const raw = inp ? inp.value.trim() : "";
+      const val = Number(raw);
+      if (!raw || !isFinite(val) || val <= 0) {
+        clearDurationMode();
+        updateEta();
+        return;
+      }
+      const clamped = Math.min(72, Math.max(0.05, val));
+      STATE.durationHours = clamped;
+      document.querySelectorAll("#presetGrid .preset-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll("#durationGrid .preset-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.hours) === clamped));
+      const tag = document.getElementById("durationModeTag");
+      if (tag) tag.textContent = `${clamped}h marathon`;
+      updateEta();
+    }
+
     function applyPreset(name) {
       const p = PRESETS[name];
       if (!p) return;
+      clearDurationMode();
       document.getElementById("trainEpisodes").value = p.episodes;
       document.getElementById("trainIterations").value = p.iterations;
       document.querySelectorAll("#presetGrid .preset-btn").forEach(b => b.classList.toggle("active", b.dataset.preset === name));
@@ -1214,6 +1285,14 @@
     }
 
     function updateEta() {
+      if (STATE.durationHours < 0) {
+        document.getElementById("etaBadge").textContent = "∞ marathon";
+        return;
+      }
+      if (STATE.durationHours > 0) {
+        document.getElementById("etaBadge").textContent = `${STATE.durationHours}h budget`;
+        return;
+      }
       const ep = Math.max(1, Number(document.getElementById("trainEpisodes").value || 800));
       const w = Math.max(1, Number(document.getElementById("trainWorkers").value || 8));
       const it = Math.max(5, Number(document.getElementById("trainIterations").value || 40));
@@ -1401,7 +1480,8 @@
       });
       es.addEventListener("run_completed", ev => {
         const d = JSON.parse(ev.data);
-        setRunningUI(false, `Completed ${d.episodes_run} episodes in ${fmtTime(d.elapsed_seconds)} (${d.archetypes_explored} archetypes).`, false);
+        const prefix = d.time_up ? "Time budget complete" : "Completed";
+        setRunningUI(false, `${prefix}: ${Number(d.episodes_run || 0).toLocaleString()} episodes in ${fmtTime(d.elapsed_seconds)} (${d.archetypes_explored} archetypes).`, false);
         showToast(d.site_export ? "Run & Build Explorer export complete!" : "M.E.T.A. run completed!");
         refreshStatusLight();
       });
@@ -1456,19 +1536,37 @@
     }
 
     function renderSnapshot(snap) {
-      const pct = snap.total ? Math.min(100, (snap.ep / snap.total) * 100) : 0;
       const fill = document.getElementById("progFill");
-      fill.classList.remove("indet");
-      fill.style.width = pct.toFixed(1) + "%";
-      document.getElementById("phaseText").textContent = `Evolving ${snap.meta?.budget || "endgame"} (${snap.meta?.playstyle || "balanced"}) — ${snap.workers || 1} workers`;
-      document.getElementById("phaseStats").textContent = `${snap.ep}/${snap.total} (${pct.toFixed(0)}%) · ${snap.eps_per_sec} ep/s · ETA ${fmtTime(snap.eta_s)}`;
+      const isTimed = Number(snap.duration_s || 0) > 0;
+      const isInf = !!snap.infinite;
+      const waveTag = snap.wave ? ` · Wave ${snap.wave}` : "";
+      if (isInf) {
+        fill.classList.add("indet");
+        fill.style.width = "";
+        document.getElementById("phaseText").textContent = `∞ Marathon (${snap.meta?.budget || "endgame"} · ${snap.meta?.playstyle || "balanced"})${waveTag} — ${snap.workers || 1} workers`;
+        document.getElementById("phaseStats").textContent = `${Number(snap.ep || 0).toLocaleString()} eps · ${snap.eps_per_sec} ep/s · ${fmtTime(snap.elapsed_s)} elapsed`;
+        document.getElementById("kpiEp").textContent = `${Number(snap.ep || 0).toLocaleString()} eps`;
+      } else if (isTimed) {
+        const pct = Math.min(100, (Number(snap.elapsed_s || 0) / Number(snap.duration_s || 1)) * 100);
+        fill.classList.remove("indet");
+        fill.style.width = pct.toFixed(1) + "%";
+        document.getElementById("phaseText").textContent = `Marathon (${snap.meta?.budget || "endgame"} · ${snap.meta?.playstyle || "balanced"})${waveTag} — ${snap.workers || 1} workers`;
+        document.getElementById("phaseStats").textContent = `${fmtTime(snap.elapsed_s)} / ${fmtTime(snap.duration_s)} (${pct.toFixed(0)}%) · ${Number(snap.ep || 0).toLocaleString()} eps · ${fmtTime(snap.eta_s)} left`;
+        document.getElementById("kpiEp").textContent = `${Number(snap.ep || 0).toLocaleString()} eps`;
+      } else {
+        const pct = snap.total ? Math.min(100, (snap.ep / snap.total) * 100) : 0;
+        fill.classList.remove("indet");
+        fill.style.width = pct.toFixed(1) + "%";
+        document.getElementById("phaseText").textContent = `Evolving ${snap.meta?.budget || "endgame"} (${snap.meta?.playstyle || "balanced"}) — ${snap.workers || 1} workers`;
+        document.getElementById("phaseStats").textContent = `${snap.ep}/${snap.total} (${pct.toFixed(0)}%) · ${snap.eps_per_sec} ep/s · ETA ${fmtTime(snap.eta_s)}`;
+        document.getElementById("kpiEp").textContent = `${snap.ep} / ${snap.total}`;
+      }
 
       const list = STATE.liveUnique ? (snap.top_unique || []) : (snap.top_raw || []);
       if (list.length) {
         document.getElementById("kpiBest").textContent = Number(list[0].fitness || 0).toFixed(1);
         document.getElementById("kpiBestSub").textContent = `${list[0].ascendancy_name} · ${list[0].main_skill}`;
       }
-      document.getElementById("kpiEp").textContent = `${snap.ep} / ${snap.total}`;
       document.getElementById("kpiSpeed").textContent = `${snap.eps_per_sec} ep/s · ${fmtTime(snap.elapsed_s)}`;
       document.getElementById("kpiArch").textContent = Number(snap.archetypes_explored || 0).toLocaleString();
       document.getElementById("kpiArchiveEps").textContent = `${Number(snap.total_archive_episodes || 0).toLocaleString()} archive eps`;
@@ -1626,6 +1724,7 @@
         budget: document.getElementById("trainBudget").value || "endgame",
         playstyle: STATE.trainPlaystyle,
         episodes: Number(document.getElementById("trainEpisodes").value || 800),
+        duration_hours: Number(STATE.durationHours || 0),
         workers: Number(document.getElementById("trainWorkers").value || 8),
         iterations: Number(document.getElementById("trainIterations").value || 40),
         one_button: document.getElementById("trainOneButton").checked,
@@ -1930,6 +2029,7 @@
         one_button: !!oneButton,
         playstyle: playstyle || "balanced",
         episodes: 120,
+        duration_hours: 0,
         iterations: 50,
         reset: false,
       });

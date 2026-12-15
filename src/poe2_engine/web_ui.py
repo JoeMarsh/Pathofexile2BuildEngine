@@ -247,9 +247,19 @@ class _LiveRunHub:
                 gd = load_game_data(CACHE_DIR, auto_extract=True)
                 econ = load_economy_snapshot(allow_network=False)
                 budget_name = str(params.get("budget", "endgame"))
-                episodes = max(1, min(5000, int(params.get("episodes", 800))))
+                episodes = max(1, min(50000, int(params.get("episodes", 800))))
                 iterations = max(5, min(100, int(params.get("iterations", 40))))
                 workers = max(1, min(32, int(params.get("workers", min(16, max(1, (os.cpu_count() or 4) // 2))))))
+                raw_dur = params.get("duration_hours")
+                duration_hours = 0.0
+                if raw_dur not in (None, "", 0, "0"):
+                    try:
+                        dv = float(raw_dur)
+                        duration_hours = -1.0 if dv < 0 else min(72.0, max(0.05, dv))
+                    except (TypeError, ValueError):
+                        duration_hours = 0.0
+                is_timed = duration_hours > 0.0 or duration_hours < 0.0
+                duration_s = duration_hours * 3600.0 if duration_hours > 0.0 else 0.0
                 class_filter = params.get("class_name") or None
                 asc_filter = params.get("ascendancy") or None
                 skill_filter = params.get("skill") or None
@@ -281,6 +291,7 @@ class _LiveRunHub:
                     "kind": kind,
                     "budget": budget_name,
                     "episodes": episodes,
+                    "duration_hours": duration_hours,
                     "iterations": iterations,
                     "workers": workers,
                     "one_button": one_button,
@@ -323,6 +334,19 @@ class _LiveRunHub:
                 prev_ranks_unique: dict[str, int] = {}
                 prev_leader_fit = -1e9
                 new_records = 0
+                wave_idx = 1
+                wave_ep_offset = 0
+                total_ep_run = 0
+                time_up_ev = threading.Event()
+                deadline_timer: threading.Timer | None = None
+                run_start_ts = time.perf_counter()
+                if duration_s > 0.0:
+                    def _on_time_up() -> None:
+                        time_up_ev.set()
+                        cancel_ev.set()
+                    deadline_timer = threading.Timer(duration_s, _on_time_up)
+                    deadline_timer.daemon = True
+                    deadline_timer.start()
 
                 def _serialize_entry(e: ArchiveEntry) -> dict[str, Any]:
                     return {
@@ -366,10 +390,17 @@ class _LiveRunHub:
                     improved_arch: bool,
                     archive: MAPElitesArchive,
                 ) -> None:
-                    nonlocal prev_ranks_unique, prev_leader_fit, new_records
-                    elapsed = max(0.1, time.perf_counter() - t0)
-                    eps_sec = done / elapsed
-                    eta_s = max(0.0, (total - done) / max(0.05, eps_sec))
+                    nonlocal prev_ranks_unique, prev_leader_fit, new_records, total_ep_run
+                    cum_done = wave_ep_offset + done
+                    total_ep_run = max(total_ep_run, cum_done)
+                    elapsed = max(0.1, time.perf_counter() - run_start_ts)
+                    eps_sec = cum_done / elapsed
+                    if duration_s > 0.0:
+                        eta_s = max(0.0, duration_s - elapsed)
+                    elif duration_hours < 0.0:
+                        eta_s = -1.0
+                    else:
+                        eta_s = max(0.0, (total - done) / max(0.05, eps_sec))
 
                     # Filter pool if focused run so live leaderboard matches user's scope
                     pool = [e for e in archive.archetypes.values() if e.budget_tier == budget_name]
@@ -422,8 +453,8 @@ class _LiveRunHub:
                     }
 
                     feed_item = {
-                        "ep": done,
-                        "total": total,
+                        "ep": cum_done,
+                        "total": total if not is_timed else 0,
                         "entry": _serialize_entry(entry),
                         "improved_arch": improved_arch,
                         "improved_cell": improved_cell,
@@ -431,7 +462,7 @@ class _LiveRunHub:
                         "ts": round(elapsed, 1),
                     }
                     curve_pt = {
-                        "ep": done,
+                        "ep": cum_done,
                         "ep_fit": round(entry.fitness, 1),
                         "best_fit": round(leader_fit, 1),
                         "top10_avg": top10_avg,
@@ -445,8 +476,11 @@ class _LiveRunHub:
                             self.curve = self.curve[-500:]
                         snap = {
                             "running": True,
-                            "ep": done,
-                            "total": total,
+                            "ep": cum_done,
+                            "total": total if not is_timed else 0,
+                            "wave": wave_idx if is_timed else 0,
+                            "duration_s": round(duration_s, 1),
+                            "infinite": bool(duration_hours < 0.0),
                             "elapsed_s": round(elapsed, 1),
                             "eps_per_sec": round(eps_sec, 2),
                             "eta_s": round(eta_s, 0),
@@ -467,38 +501,86 @@ class _LiveRunHub:
 
                     self.broadcast("episode", snap)
 
-                summary = train_on_simulator(
-                    game_data=gd,
-                    economy=econ,
-                    episodes=episodes,
-                    budget_name=budget_name,
-                    top_n=10,
-                    tree_iterations=iterations,
-                    mode=mode,
-                    class_filter=class_filter,
-                    ascendancy_filter=asc_filter,
-                    skill_filter=skill_filter,
-                    tag_filter=tag_filter,
-                    all_skills=all_skills,
-                    reset_archive=reset,
-                    workers=workers,
-                    max_divines_override=max_divines_override,
-                    enable_uniques=enable_uniques,
-                    enable_weapon_sets=enable_weapon_sets,
-                    enable_crossover=enable_crossover,
-                    strict_single_hit=strict_single_hit,
-                    one_button=one_button,
-                    playstyle=playstyle,
-                    char_level_override=char_level_override,
-                    episode_cb=_on_episode,
-                    cancel_event=cancel_ev,
-                    tournament=tournament,
-                    use_discovered_combos=use_discovered_combos,
-                    mechanism_seed_ratio=mechanism_seed_ratio,
-                )
-                was_cancelled = cancel_ev.is_set()
+                summary = None
+                try:
+                    if not is_timed:
+                        summary = train_on_simulator(
+                            game_data=gd,
+                            economy=econ,
+                            episodes=episodes,
+                            budget_name=budget_name,
+                            top_n=10,
+                            tree_iterations=iterations,
+                            mode=mode,
+                            class_filter=class_filter,
+                            ascendancy_filter=asc_filter,
+                            skill_filter=skill_filter,
+                            tag_filter=tag_filter,
+                            all_skills=all_skills,
+                            reset_archive=reset,
+                            workers=workers,
+                            max_divines_override=max_divines_override,
+                            enable_uniques=enable_uniques,
+                            enable_weapon_sets=enable_weapon_sets,
+                            enable_crossover=enable_crossover,
+                            strict_single_hit=strict_single_hit,
+                            one_button=one_button,
+                            playstyle=playstyle,
+                            char_level_override=char_level_override,
+                            episode_cb=_on_episode,
+                            cancel_event=cancel_ev,
+                            tournament=tournament,
+                            use_discovered_combos=use_discovered_combos,
+                            mechanism_seed_ratio=mechanism_seed_ratio,
+                        )
+                        total_ep_run = summary.episodes_run
+                    else:
+                        wave_eps = max(250, min(800, episodes))
+                        while not cancel_ev.is_set() and not time_up_ev.is_set():
+                            if duration_s > 0.0 and (time.perf_counter() - run_start_ts) >= duration_s:
+                                time_up_ev.set()
+                                break
+                            dur_lbl = f"{duration_hours:g}h marathon" if duration_hours > 0 else "∞ marathon"
+                            _set_phase("training", f"Wave {wave_idx} ({dur_lbl}) — {workers} Headless PoB2 workers ({budget_name} / {playstyle})...")
+                            summary = train_on_simulator(
+                                game_data=gd,
+                                economy=econ,
+                                episodes=wave_eps,
+                                budget_name=budget_name,
+                                top_n=10,
+                                tree_iterations=iterations,
+                                mode=mode,
+                                class_filter=class_filter,
+                                ascendancy_filter=asc_filter,
+                                skill_filter=skill_filter,
+                                tag_filter=tag_filter,
+                                all_skills=all_skills,
+                                reset_archive=(reset and wave_idx == 1),
+                                workers=workers,
+                                max_divines_override=max_divines_override,
+                                enable_uniques=enable_uniques,
+                                enable_weapon_sets=enable_weapon_sets,
+                                enable_crossover=enable_crossover,
+                                strict_single_hit=strict_single_hit,
+                                one_button=one_button,
+                                playstyle=playstyle,
+                                char_level_override=char_level_override,
+                                episode_cb=_on_episode,
+                                cancel_event=cancel_ev,
+                                tournament=tournament,
+                                use_discovered_combos=use_discovered_combos,
+                                mechanism_seed_ratio=mechanism_seed_ratio,
+                            )
+                            wave_ep_offset += summary.episodes_run
+                            total_ep_run = max(total_ep_run, wave_ep_offset)
+                            wave_idx += 1
+                finally:
+                    if deadline_timer is not None:
+                        deadline_timer.cancel()
+
+                user_cancelled = cancel_ev.is_set() and not time_up_ev.is_set()
                 site_export_res: dict[str, Any] | None = None
-                if auto_export_site and not was_cancelled and SITE_DIR.is_dir():
+                if auto_export_site and not user_cancelled and SITE_DIR.is_dir():
                     _set_phase("exporting_site", "Exporting unified lifecycle builds to Local Build Explorer (/explore)...")
                     site_export_res = export_static_site(
                         out_dir=SITE_DIR,
@@ -509,17 +591,18 @@ class _LiveRunHub:
                     )
                 done_payload = {
                     "ok": True,
-                    "cancelled": was_cancelled,
-                    "episodes_run": summary.episodes_run,
-                    "total_archive_episodes": summary.total_archive_episodes,
-                    "archetypes_explored": summary.archetypes_explored,
-                    "cells_filled": summary.cells_filled,
-                    "elapsed_seconds": summary.elapsed_seconds,
-                    "export_dir": str(summary.export_dir) if summary.export_dir else None,
+                    "cancelled": user_cancelled,
+                    "time_up": time_up_ev.is_set(),
+                    "episodes_run": total_ep_run,
+                    "total_archive_episodes": summary.total_archive_episodes if summary else 0,
+                    "archetypes_explored": summary.archetypes_explored if summary else 0,
+                    "cells_filled": summary.cells_filled if summary else 0,
+                    "elapsed_seconds": round(time.perf_counter() - run_start_ts, 1),
+                    "export_dir": str(summary.export_dir) if (summary and summary.export_dir) else None,
                     "site_export": site_export_res,
-                    "tournament": summary.tournament_status,
+                    "tournament": summary.tournament_status if summary else None,
                 }
-                self.broadcast("run_stopped" if was_cancelled else "run_completed", done_payload)
+                self.broadcast("run_stopped" if user_cancelled else "run_completed", done_payload)
             except Exception as exc:
                 import sys
                 import traceback

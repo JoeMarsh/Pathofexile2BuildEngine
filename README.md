@@ -6,7 +6,7 @@
 
 A patch-agnostic **Path of Exile 2** build discovery engine, Boss/Map encounter evaluator, and in-game `.build` leveling guide generator built on **Headless Path of Building 2** (`PathOfBuildingCommunity/PathOfBuilding-PoE2`).
 
-![PoE2 Build Engine Live Web GUI](docs/web-ui-foundry.jpg)
+![PoE2 Build Engine Live Web GUI](docs/meta-foundry-ui.jpg)
 
 ---
 
