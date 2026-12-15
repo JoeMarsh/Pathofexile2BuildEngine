@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 import math
 import os
@@ -22,18 +23,41 @@ from poe2_engine.config import (
     POB_SRC,
     PROJECT_ROOT,
 )
-from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, RENAMED_GEMS_1_0, load_game_data
+from poe2_engine.data_extractor import (
+    AscendancyInfo,
+    ClassInfo,
+    GameData,
+    GemInfo,
+    RENAMED_GEMS_1_0,
+    load_game_data,
+    support_family_keys,
+)
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
-from poe2_engine.gear import GearPlan, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
+from poe2_engine.lifecycle_curve import (
+    UNIFIED_LIFECYCLE_CHECKPOINTS,
+    evaluate_lifecycle_stages_in_pob,
+    evaluate_playstyle_variants,
+    normalize_catalog_power_curves,
+)
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
 from poe2_engine.optimizer import (
+    SPIRIT_SUPPORT_MAP,
+    _ALL_SECONDARY_ELE_AILMENT_ENABLERS,
+    _NO_ELE_AILMENT_SUPPORTS,
+    _SECONDARY_FREEZE_ENABLERS,
+    _SECONDARY_IGNITE_ENABLERS,
+    _SECONDARY_SHOCK_ENABLERS,
     _build_spec_dict,
     _compute_main_skill_count,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
+    default_captured_minion,
     infer_earned_config,
+    prune_unwitnessed_utility_groups,
     strip_rakiata_conflicting_utilities,
 )
+from poe2_engine.skill_profiles import get_skill_profile
 from poe2_engine.pob_runtime import PoBWorker, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
@@ -57,7 +81,7 @@ from poe2_engine.trainer import (
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
-from poe2_engine.uniques import rebalance_spec_for_uniques
+from poe2_engine.uniques import rebalance_spec_for_uniques, repair_rare_item_attributes
 
 
 CLASS_COLORS: dict[str, str] = {
@@ -245,17 +269,30 @@ def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
 
 
 def _parse_item_summary(raw_item: str, fallback_slot: str) -> dict[str, Any]:
-    """Extract clean item name, base, rarity, and mods from a PoB2 raw item text block."""
+    """Extract clean item name, base, rarity, and mods from a PoB2 raw item text block (respecting Selected Variant)."""
     lines = [ln.strip() for ln in raw_item.splitlines() if ln.strip()]
     rarity = "RARE"
+    selected_var: str | None = None
+    for ln in lines:
+        if ln.startswith("Selected Variant:"):
+            selected_var = ln.split(":", 1)[1].strip()
+            break
     body: list[str] = []
     for ln in lines:
         if ln.startswith("Rarity:"):
             rarity = ln.split(":", 1)[1].strip().upper()
             continue
-        if ln.startswith(("Item Level:", "Quality:", "Sockets:", "Catalyst:", "CatalystQuality:", "Implicits:", "Variant:", "Version:", "Selected ", "Has Alt", "Source:", "League:", "Radius:", "Limited to:")):
+        if ln.startswith(("Item Level:", "Quality:", "Sockets:", "Catalyst:", "CatalystQuality:", "Implicits:", "Variant:", "Version:", "Selected ", "Has Alt", "Source:", "League:", "Radius:", "Limited to:", "Charm Slots:", "LevelReq:")):
             continue
-        body.append(re.sub(r"\{[^}]+\}", "", ln).strip())
+        m_var = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
+        if m_var:
+            v_tokens = {p.strip() for p in m_var.group(1).split(",")}
+            if selected_var is not None and selected_var not in v_tokens:
+                continue
+            ln = m_var.group(2).strip()
+        cleaned = re.sub(r"\{[^}]+\}", "", ln).strip()
+        if cleaned:
+            body.append(cleaned)
     if rarity == "NORMAL":
         base = body[0] if len(body) >= 1 else fallback_slot
         name = base
@@ -282,11 +319,33 @@ def _attach_trade_links(
     drop_swaps: bool = False,
 ) -> list[dict[str, Any]]:
     """Return a copy of gear slot dicts enriched with PoE2 Trade2 B64Gzip search slugs."""
+    def _item_identity_key(d: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        if not isinstance(d, dict):
+            return None
+        return (
+            str(d.get("name") or "").strip(),
+            str(d.get("base") or "").strip(),
+            str(d.get("rarity") or "").strip().upper(),
+            tuple(str(m).strip() for m in (d.get("mods") or ()) if str(m).strip()),
+        )
+
+    primary_by_slot: dict[str, tuple[Any, ...] | None] = {}
+    for raw_it in items:
+        sl_p = str(raw_it.get("slot") or "")
+        if sl_p in ("Weapon 1", "Weapon 2"):
+            primary_by_slot[sl_p] = _item_identity_key(raw_it)
+
     out: list[dict[str, Any]] = []
     for raw_it in items:
         slot = str(raw_it.get("slot") or "")
-        if drop_swaps and slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
-            continue
+        if slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
+            if drop_swaps:
+                continue
+            # PoB2 mirrors Weapon 1/2 into Weapon 1/2 Swap so Set-2 passive evals don't go Unarmed;
+            # in PoE2 players simply lock their single weapon/offhand across both sets (never show duplicate gear cards!).
+            base_sl = "Weapon 1" if slot == "Weapon 1 Swap" else "Weapon 2"
+            if primary_by_slot.get(base_sl) is not None and _item_identity_key(raw_it) == primary_by_slot[base_sl]:
+                continue
         it = dict(raw_it)
         spec = build_item_trade_spec(it, gd=gd, max_level=max_level, stage_tier=stage_tier)
         if spec:
@@ -462,6 +521,29 @@ def build_tree_topology(
             entry["s"] = stats
         if rnode.get("classesStart"):
             entry["cs"] = list(rnode["classesStart"])
+        ao_raw = cnode.get("options")
+        if cnode.get("isAttribute") and isinstance(ao_raw, list) and ao_raw:
+            entry["ao"] = [
+                {
+                    "i": int(opt.get("index", idx + 1)),
+                    "n": str(opt.get("name") or ""),
+                    "s": [str(st) for st in (opt.get("sd") or []) if st],
+                }
+                for idx, opt in enumerate(ao_raw)
+                if isinstance(opt, dict)
+            ]
+        vo_raw = cnode.get("variantOptions")
+        if isinstance(vo_raw, list) and vo_raw:
+            entry["vo"] = [
+                {
+                    "i": int(v.get("index", idx + 1)),
+                    "e": int(v.get("effectId") or v.get("index") or (idx + 1)),
+                    "n": str(v.get("name") or ""),
+                    "s": [str(st) for st in (v.get("stats") or []) if st],
+                }
+                for idx, v in enumerate(vo_raw)
+                if isinstance(v, dict)
+            ]
         sw = cnode.get("switchOptions")
         if sw:
             entry["sw"] = {
@@ -591,7 +673,7 @@ def _reconstruct_spec_and_gear(
 
     ws_map = {str(n): 1 for n in entry.weapon_set1_nodes}
     ws_map.update({str(n): 2 for n in entry.weapon_set2_nodes})
-    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
+    all_nodes = list(dict.fromkeys([*entry.main_nodes, *entry.weapon_set1_nodes, *entry.weapon_set2_nodes, *entry.ascendancy_nodes]))
     alloc_notables = _alloc_notable_names(gd, all_nodes)
 
     stat_axis = str(getattr(entry, "stat_axis", "") or "").strip().lower()
@@ -640,10 +722,16 @@ def _reconstruct_spec_and_gear(
     s_jewel = str(getattr(entry, "spatial_jewel_raw", "") or "")
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
-    sm_id = str(getattr(entry, "skill_minion_id", "") or "")
+    gear.items = cap_charms_to_belt(gear.items)
+    sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
     if sm_id:
         gear.skill_minion_id = sm_id
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
+    live_unres_sp = (
+        max(0, int(math.floor(float(getattr(eval_stats, "spirit_unreserved", 0.0) or 0.0))))
+        if eval_stats is not None
+        else 0
+    )
     eff_spirit = (
         live_sp
         if live_sp > 0
@@ -653,7 +741,16 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
-    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
+    was_partner_pruned = (not entry.combo_partner) and (
+        getattr(entry, "partner_lift_pct", None) is not None
+    )
+    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
+    alloc_ks_names = {
+        str((gd.nodes.get(int(nid)) or {}).get("name", "")).strip().lower()
+        for nid in all_nodes
+        if (gd.nodes.get(int(nid)) or {}).get("isKeystone")
+    } | {str(k).strip().lower() for k in (getattr(entry, "keystones", None) or ())}
+    allow_util_lineage = (not tier_cfg.is_ssf) and not any(s.is_lineage for s in sup_gems)
     u_groups = _pick_utility_skill_groups(
         gd,
         gem,
@@ -667,17 +764,30 @@ def _reconstruct_spec_and_gear(
         weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile,
         ascendancy_name=asc.name,
+        allow_auto_combo=not was_partner_pruned,
+        exact_unreserved_spirit=live_unres_sp,
+        allocated_keystones=alloc_ks_names,
+        allow_lineage=allow_util_lineage,
+        gear=gear,
     )
     if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
         u_groups = strip_rakiata_conflicting_utilities(u_groups)
-    main_count = _compute_main_skill_count(
-        gem,
-        sp_gems,
-        estimated_spirit=max(eff_spirit, 150) + 50,
-        ascendancy_name=asc.name,
-        tree_version=gd.tree_version,
-        one_button=is_1b,
-    )
+    saved_mc = int(getattr(entry, "main_count", 0) or 0)
+    if saved_mc > 0:
+        main_count = saved_mc
+    else:
+        main_count = _compute_main_skill_count(
+            gem,
+            sp_gems,
+            estimated_spirit=max(eff_spirit, 150) + 50,
+            ascendancy_name=asc.name,
+            tree_version=gd.tree_version,
+            one_button=is_1b,
+        )
+        if gem.name.lower() == "summon spectre" and sm_id and sm_id in gd.captured_minions_by_id:
+            sp_each = max(20.0, float(gd.captured_minions_by_id[sm_id].spectre_reservation or 50.0))
+            used_sp_est = sum(max(0, sg.spirit_cost) for sg in sp_gems)
+            main_count = max(1, min(16, int((max(eff_spirit, 150) + 50 - used_sp_est) // sp_each)))
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
@@ -711,6 +821,7 @@ def _reconstruct_spec_and_gear(
         game_data=gd,
         main_count=main_count,
         one_button=is_1b,
+        clear_skill="" if is_1b else str(entry.clear_skill or ""),
     )
     s_sock = getattr(entry, "spatial_jewel_socket", None)
     if s_jewel and s_sock is not None:
@@ -755,9 +866,11 @@ def _format_skill_groups(
     for idx, grp in enumerate(raw_groups):
         lbl = str(grp.get("label") or f"Skill {idx + 1}")
         gems: list[dict[str, Any]] = []
-        for g in grp.get("gems", []):
+        raw_gems_list = list(grp.get("gems", []))
+        grp_max_cnt = max((int(gx.get("count", 1)) for gx in raw_gems_list), default=1)
+        for g_idx, g in enumerate(raw_gems_list):
             gname = str(g.get("name", ""))
-            cnt = int(g.get("count", 1))
+            cnt = grp_max_cnt if g_idx == 0 else 1
             gem_rec: dict[str, Any] = {
                 "n": gname,
                 "l": int(g.get("level", 20)),
@@ -768,7 +881,9 @@ def _format_skill_groups(
             gems.append(gem_rec)
         if idx == 0:
             role = "main"
-        elif lbl.startswith(("Co-DPS", "Combo")):
+        elif lbl.startswith("Set-2 Clear"):
+            role = "clear"
+        elif lbl.startswith(("Co-DPS", "Combo", "Charge Generator")):
             role = "combo"
         elif grp.get("includeInFullDPS"):
             role = "co_dps"
@@ -790,21 +905,6 @@ def _format_skill_groups(
             "fullDps": bool(grp.get("includeInFullDPS", False)),
             "gems": gems,
         })
-
-    if entry.clear_skill and not any(
-        any(g["n"].lower() == entry.clear_skill.lower() for g in grp["gems"]) for grp in groups_out
-    ):
-        cg = gd.gems_by_name.get(entry.clear_skill)
-        clear_sups = [s.name for s in gd.get_compatible_supports(cg, limit=3)] if cg else []
-        groups_out.append({
-            "label": f"Set-2 Clear ({entry.clear_skill})",
-            "role": "clear",
-            "fullDps": False,
-            "gems": [
-                {"n": entry.clear_skill, "l": 20, "q": 20},
-                *[{"n": sn, "l": 1, "q": 0} for sn in clear_sups],
-            ],
-        })
     return groups_out
 
 
@@ -823,10 +923,28 @@ def _resolve_stage_innate_skill(
     gd: GameData,
     active_gem: GemInfo,
     weapon_type: str,
+    stage_gear_plan: GearPlan | None = None,
 ) -> GemInfo | None:
     """Return the free Tier-0 innate weapon skill available during early campaign leveling."""
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
+
+    # Check actual Grants Skill implicit on the stage's equipped Weapon 1 (mandatory for Wands & Staves!)
+    if stage_gear_plan is not None:
+        w1_raw = next(
+            (str(it.get("raw", "")) for it in (stage_gear_plan.items or ()) if str(it.get("slot", "")) == "Weapon 1"),
+            "",
+        )
+        m_grant = re.search(r"Grants Skill:\s*(?:Level\s*\(?[0-9-]+\)?\s+)?([^\r\n]+)", w1_raw, re.I)
+        if m_grant:
+            granted_nm = m_grant.group(1).strip()
+            g_granted = gd.gems_by_name.get(granted_nm)
+            if g_granted is not None and g_granted.name.lower() != active_gem.name.lower():
+                return g_granted
+        if wt in ("Wand", "Staff") or ("spell" in tags and "attack" not in tags and wt not in ("Sceptre", "Quarterstaff", "Talisman")):
+            # Wands and Staves only grant the specific spell encoded on their base implicit
+            return None
+
     cand_names: list[str] = []
     if wt in ("TrapTool", "Trap") or "trap" in tags:
         cand_names = ["Shrapnel Trap"]
@@ -853,15 +971,6 @@ def _resolve_stage_innate_skill(
             cand_names = ["Shred", "Maul"]
     elif wt == "Quarterstaff" or (wt == "Staff" and "attack" in tags):
         cand_names = ["Quarterstaff Strike"]
-    elif wt in ("Wand", "Staff") or ("spell" in tags and "attack" not in tags):
-        if "chaos" in tags:
-            cand_names = ["Chaos Bolt"]
-        elif "fire" in tags:
-            cand_names = ["Firebolt"]
-        elif "cold" in tags:
-            cand_names = ["Freezing Shards"]
-        else:
-            cand_names = ["Lightning Bolt", "Firebolt"]
 
     for nm in cand_names:
         g = gd.gems_by_name.get(nm)
@@ -877,13 +986,18 @@ def _resolve_early_stage_companions(
     max_level: int,
 ) -> list[GemInfo]:
     """Return 1-2 weapon-compatible Act 1/2 companion/payoff skills so early stages reflect a real skill bar."""
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
+    desc_low = (active_gem.description or "").lower()
     wt = (weapon_type or "").strip()
     is_trap = wt in ("TrapTool", "Trap") or "trap" in tags
-    max_picks = 2 if is_trap else 1
+    is_minion_stage = "minion" in tags
+    needs_jagged_ground = "jagged ground" in desc_low and "cannot create jagged ground" in desc_low
+    max_picks = 2 if (is_trap or (is_minion_stage and max_level <= 16) or (needs_jagged_ground and max_level <= 32)) else 1
 
     cand_names: list[str] = []
-    if is_trap:
+    if needs_jagged_ground:
+        cand_names = ["Earthquake", "Boneshatter", "Rolling Slam"]
+    elif is_trap:
         cand_names = ["Concussive Trap", "Fire Trap"]
     elif wt == "Quarterstaff" or (wt == "Staff" and "attack" in tags):
         cand_names = ["Tempest Bell", "Killing Palm"]
@@ -897,7 +1011,7 @@ def _resolve_early_stage_companions(
     elif wt == "Crossbow":
         cand_names = ["Explosive Grenade", "Fragmentation Rounds"]
     elif "Mace" in wt:
-        cand_names = ["Boneshatter", "Shockwave Totem"]
+        cand_names = ["Earthquake", "Boneshatter", "Shockwave Totem", "Rolling Slam"]
     elif "Sword" in wt:
         for sg in sorted(gd.active_gems, key=lambda x: (x.tier, x.name)):
             if 1 <= sg.tier <= 5 and sg.unlock_level <= max_level and sg.spirit_cost == 0 and wt in sg.weapon_types:
@@ -910,7 +1024,10 @@ def _resolve_early_stage_companions(
     elif wt == "Talisman" or "shapeshift" in tags:
         cand_names = ["Furious Slam", "Pounce", "Lunar Assault"]
     elif "minion" in tags:
-        cand_names = ["Unearth", "Flame Wall", "Contagion"]
+        if active_gem.name.strip().lower() == "skeletal sniper":
+            cand_names = ["Unearth", "Flame Wall", "Contagion"]
+        else:
+            cand_names = ["Unearth", "Contagion", "Flame Wall"]
     elif "spell" in tags:
         if "chaos" in tags:
             cand_names = ["Contagion", "Essence Drain"]
@@ -940,6 +1057,97 @@ def _resolve_early_stage_companions(
     return picked
 
 
+def _build_stage_play_tip(
+    gd: GameData,
+    active_gem: GemInfo,
+    skill_groups: list[dict[str, Any]],
+    pivoted_from: str | None,
+    stage_lvl: int,
+) -> str:
+    """Generate a concise, mechanically accurate per-stage gameplay & trigger explanation."""
+    desc_low = (active_gem.description or "").lower()
+    tags = {t.lower() for t in active_gem.tags}
+    main_grp = skill_groups[0] if skill_groups else {"name": active_gem.name, "supports": []}
+    main_sups = [str(s) for s in (main_grp.get("supports") or [])]
+    payload_actives = [
+        sn
+        for sn in main_sups
+        if gd.gems_by_name.get(sn) is not None and not gd.gems_by_name[sn].is_support
+    ]
+    sec_groups = skill_groups[1:]
+    sec_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") != "spirit" and g.get("name")]
+    sec_low_set = {n.lower() for n in sec_names}
+    spirit_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") == "spirit" and g.get("name")]
+    spirit_low_set = {n.lower() for n in spirit_names}
+    pivot_prefix = f"Pivot from {pivoted_from} to {active_gem.name}: " if pivoted_from else ""
+
+    if "jagged ground" in desc_low and "cannot create jagged ground" in desc_low:
+        has_eq = "earthquake" in sec_low_set
+        if stage_lvl <= 14 and active_gem.unlock_level > 1:
+            eq_lead = "Lv 1–5: clear with Earthquake + Mace Strike. " if has_eq else "Lv 1–5: clear with your innate weapon strike. "
+            return (
+                f"{eq_lead}At Lv {active_gem.unlock_level}+, drop {active_gem.name} onto "
+                f"{'Earthquake\'s ' if has_eq else ''}Jagged Ground — every totem slam violently detonates "
+                f"Jagged Ground for heavy AoE damage ({active_gem.name} cannot create Jagged Ground by itself)."
+            )
+        return (
+            f"{pivot_prefix}Drop {active_gem.name} and slam {'Earthquake' if has_eq else 'Jagged Ground'} under enemies — "
+            f"{active_gem.name}'s slams repeatedly detonate Jagged Ground eruptions while {'Earthquake\'s aftershock' if has_eq else 'your attacks'} finish packs."
+        )
+
+    if payload_actives:
+        p_skill = payload_actives[0]
+        if "consume" in desc_low and "endurance charge" in desc_low:
+            charge_ways: list[str] = []
+            if "boneshatter" in sec_low_set:
+                charge_ways.append("Heavy Stun primed enemies with Boneshatter + Enduring Impact")
+            if "magma barrier" in spirit_low_set:
+                charge_ways.append("block with Magma Barrier")
+            charge_txt = " or ".join(charge_ways) if charge_ways else "generate Endurance Charges via Heavy Stun / Armour Break"
+            return (
+                f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s link group. "
+                f"Build 3 Endurance Charges ({charge_txt}) to raise totems whose spirit warriors slam with {p_skill}."
+            )
+        if "consume" in desc_low and ("power" in desc_low or "endurance" in desc_low):
+            charge_txt = "dodge-roll with Lingering Illusion or use your charge generator" if "lingering illusion" in spirit_low_set else "build 3 Power/Endurance Charges"
+            return (
+                f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s links, then {charge_txt} to summon totems that auto-cast {p_skill}."
+            )
+        return f"{pivot_prefix}Socket {p_skill} directly inside {active_gem.name}'s link group so your totems automatically fire {p_skill}."
+
+    if "minion" in tags and "unearth" in sec_low_set and stage_lvl <= 28:
+        extra = " + Flame Wall" if "flame wall" in sec_low_set else (" + Contagion" if "contagion" in sec_low_set else "")
+        return (
+            f"{pivot_prefix}Cast Unearth{extra} into packs to deal immediate AoE damage and raise temporary Bone Construct minions alongside {active_gem.name}."
+        )
+
+    combo_names = [
+        str(g.get("name") or "")
+        for g in sec_groups
+        if g.get("role") in ("combo", "co_dps") and g.get("name")
+    ]
+    if combo_names:
+        c0 = combo_names[0]
+        if c0 == "Tempest Bell":
+            return f"{pivot_prefix}Build combo strikes with {active_gem.name}, drop Tempest Bell on rares/bosses, and strike the bell to trigger shockwaves."
+        if c0 == "Lightning Rod":
+            return f"{pivot_prefix}Clear packs with {active_gem.name}; on rares/bosses drop Lightning Rods first so {active_gem.name} chains burst pulses through them."
+        if c0 == "Contagion" and active_gem.name == "Essence Drain":
+            return f"{pivot_prefix}Apply Contagion → hit the same target with Essence Drain so both Chaos DoTs spread across the entire pack on kill."
+        if c0 == "Fire Trap" and "poison" in active_gem.name.lower():
+            return f"{pivot_prefix}Throw {active_gem.name} to coat packs in Poison Gas; toss Fire Trap on bosses/rares to ignite and detonate the gas clouds."
+        return f"{pivot_prefix}Clear packs with {active_gem.name}, weaving {c0} on tanky rares and bosses for extra burst."
+
+    util_buttons = [
+        str(g.get("name") or "")
+        for g in sec_groups
+        if g.get("role") in ("curse", "mark", "empower", "utility") and g.get("name")
+    ]
+    if util_buttons:
+        return f"{pivot_prefix}Use {active_gem.name} for smooth 1-button pack clear; apply {' + '.join(util_buttons[:2])} on bosses and tanky rares."
+    return f"{pivot_prefix}Smooth 1-button progression — sustain {active_gem.name} through packs and bosses while keeping Spirit buffs toggled on."
+
+
 def _resolve_early_stage_spirit_fallback(
     gd: GameData,
     active_gem: GemInfo,
@@ -951,7 +1159,7 @@ def _resolve_early_stage_spirit_fallback(
     """Pick an authentic Act 1/2 30-Spirit buff (Freythorn King in the Mists) when endgame buffs unlock later."""
     if avail_spirit < 30:
         return None
-    tags = {t.lower() for t in active_gem.tags}
+    tags = {t.lower() for t in active_gem.tags} | get_skill_profile(gd, active_gem).effective_element_tags(active_gem)
     wt = (weapon_type or "").strip()
     off = (offense_profile or "").lower()
     cand_names: list[str] = []
@@ -1001,8 +1209,10 @@ def _build_leveling_roadmap(
     budget_name: str,
     final_skills: list[dict[str, Any]],
     endgame_gear_slots: list[dict[str, Any]] | None = None,
+    checkpoints: tuple[Any, ...] | list[Any] = UNIFIED_LIFECYCLE_CHECKPOINTS,
+    econ: EconomySnapshot | None = None,
 ) -> list[dict[str, Any]]:
-    """Construct a deterministic 0-respec 6-stage Act 1 -> Endgame roadmap & .build blueprint."""
+    """Construct a deterministic 0-respec 7-stage Act 1 -> Starter/SSF -> Mid-Game -> Endgame BiS roadmap."""
     tier_cfg = _resolve_tier_with_level(
         BUDGET_TIERS.get(budget_name, BUDGET_TIERS["endgame"]),
         entry.character_level or None,
@@ -1013,12 +1223,19 @@ def _build_leveling_roadmap(
     stages: list[dict[str, Any]] = []
     prev_skill_name: str | None = None
     prev_nodes_set: set[int] = set()
+    target_payload_actives: list[GemInfo] = []
+    if final_skills and final_skills[0].get("gems"):
+        for g_sub_d in final_skills[0]["gems"][1:]:
+            g_sub_nm = str(g_sub_d.get("n") or "")
+            g_sub_obj = gd.gems_by_name.get(g_sub_nm)
+            if g_sub_obj is not None and not g_sub_obj.is_support:
+                target_payload_actives.append(g_sub_obj)
 
-    for idx, cp in enumerate(LEVELING_CHECKPOINTS):
-        is_final = idx == len(LEVELING_CHECKPOINTS) - 1
+    for idx, cp in enumerate(checkpoints):
+        is_final = idx == len(checkpoints) - 1
         if is_final:
-            stage_lvl = tier_cfg.character_level
-            stage_label = f"Endgame ({TIER_META.get(budget_name, {}).get('label', budget_name)})"
+            stage_lvl = max(cp.level, tier_cfg.character_level)
+            stage_label = cp.label if len(checkpoints) >= 7 else f"Endgame ({TIER_META.get(budget_name, {}).get('label', budget_name)})"
             stage_gear_tier = tier_cfg.rare_tier
             main_nodes = list(entry.main_nodes)
             asc_nodes = list(entry.ascendancy_nodes)
@@ -1026,8 +1243,16 @@ def _build_leveling_roadmap(
             ws2_nodes = list(entry.weapon_set2_nodes)
             active_gem = target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
-            supports = list(entry.supports)
-            spirit_gems = list(entry.spirit_gems)
+            supports = (
+                [g["n"] for g in final_skills[0]["gems"][1:]]
+                if (final_skills and final_skills[0].get("gems") and target_payload_actives)
+                else list(entry.supports)
+            )
+            spirit_gems = [
+                str(grp["gems"][0]["n"])
+                for grp in final_skills[1:]
+                if grp.get("gems") and grp.get("role") == "spirit"
+            ]
             skill_groups = [
                 {
                     "name": grp["gems"][0]["n"],
@@ -1087,7 +1312,12 @@ def _build_leveling_roadmap(
             else:
                 asc_nodes = []
             stage_main_graph = gd.main_graph_for(entry.ascendancy_name, asc_nodes)
-            main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, list(entry.main_nodes), cp.passive_points)
+            cand_main_pool = (
+                [n for n in entry.main_nodes if n != 56349]
+                if cp.level <= 65
+                else list(entry.main_nodes)
+            )
+            main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, cand_main_pool, cp.passive_points)
             ws1_nodes = []
             ws2_nodes = []
             if gd.is_skill_unlocked(
@@ -1111,7 +1341,11 @@ def _build_leveling_roadmap(
                 active_gem = cands[0] if cands else target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
 
-            allow_lineage = is_lineage_allowed_for_tier(budget_name, cp.level)
+            allow_lineage = (
+                False
+                if cp.gear_tier in ("campaign_early", "campaign_mid", "starter", "ssf")
+                else is_lineage_allowed_for_tier(budget_name, cp.level)
+            )
 
             def _is_lineage_gem(gobj: GemInfo) -> bool:
                 gtags = {t.lower() for t in gobj.tags}
@@ -1126,90 +1360,383 @@ def _build_leveling_roadmap(
                 offense_profile=stage_offense,
                 allow_lineage=allow_lineage,
             )
-            chosen_sups: list[str] = []
-            seen_fam: set[str] = set()
-
             def _fam(sn: str) -> str:
                 return re.sub(r"\s+(?:i|ii|iii|iv|v)$", "", sn.lower()).strip()
 
+            def _fams_for(sobj: GemInfo) -> set[str]:
+                return support_family_keys(sobj) | {_fam(sobj.name)}
+
+            _TIER3_EVOLUTION_STEMS: dict[str, str] = {
+                "elemental focus": "elemental armament",
+                "elemental armament iii": "elemental armament",
+                "pure brutality": "brutality",
+                "brutality iii": "brutality",
+            }
+            _FLAT_SPIRIT_AURA_PREFIXES: tuple[str, ...] = (
+                "vitality", "clarity", "precision", "cannibalism", "herbalism", "mysticism", "arise",
+            )
+
+            stage_lineage_used: set[str] = set()
+
+            def _downtier_support_for_level(raw_name: str, max_lvl: int) -> GemInfo | None:
+                resolved = RENAMED_GEMS_1_0.get(raw_name.strip().lower(), raw_name.strip()) if gd.tree_version != "0_5" else raw_name.strip()
+                direct = gd.support_gems_by_name.get(resolved) or gd.gems_by_name.get(resolved)
+                if (
+                    direct is not None
+                    and direct.is_support
+                    and direct.unlock_level <= max_lvl
+                    and (allow_lineage or not _is_lineage_gem(direct))
+                ):
+                    return direct
+                low_r = resolved.lower()
+                stem = _TIER3_EVOLUTION_STEMS.get(low_r, _fam(low_r))
+                if not stem:
+                    return None
+                # Search highest unlocked tier down to I / base name
+                best_cand: GemInfo | None = None
+                for suffix in (" v", " iv", " iii", " ii", " i", ""):
+                    probe = f"{stem}{suffix}"
+                    for g_cand in gd.support_gems:
+                        if g_cand.name.lower() == probe:
+                            if g_cand.unlock_level <= max_lvl and (allow_lineage or not _is_lineage_gem(g_cand)):
+                                if best_cand is None or (g_cand.unlock_level, g_cand.tier) > (best_cand.unlock_level, best_cand.tier):
+                                    best_cand = g_cand
+                            break
+                return best_cand
+
+            _rage_word_re = re.compile(r"\brage\b", re.IGNORECASE)
+            active_tags_early = {t.lower() for t in active_gem.tags}
+            stage_has_rage_source = bool(
+                active_tags_early & {"melee", "bear"}
+                or _rage_word_re.search(active_gem.description or "")
+            )
+            if not stage_has_rage_source:
+                for grp_r in final_skills[1:]:
+                    glist_r = grp_r.get("gems") or []
+                    for gi_r in glist_r:
+                        gn_r = str(gi_r.get("n") or "")
+                        go_r = gd.gems_by_name.get(gn_r)
+                        if go_r is not None and not go_r.is_support and gd.is_skill_unlocked(
+                            go_r,
+                            cp.level,
+                            ascendancy_name=asc.name,
+                            allocated_asc_nodes=asc_nodes,
+                            max_asc_points=cp.ascendancy_points,
+                        ):
+                            if _rage_word_re.search(go_r.name) or _rage_word_re.search(go_r.description or ""):
+                                stage_has_rage_source = True
+                                break
+                    if stage_has_rage_source:
+                        break
+
+            main_local_fams: set[str] = set()
+            chosen_sups: list[str] = []
+            compat_main_names = {s.name for s in compat}
+            # Also check full-tier compatible names so down-tiered supports validate against active_gem
+            compat_all_fams = {_fam(s.name) for s in gd.get_compatible_supports(
+                active_gem, max_level=100, limit=80, offense_profile=stage_offense, allow_lineage=True
+            )}
+
             if active_gem.name == target_gem.name:
+                # Preserve required socketed active payload gem(s) on meta-totems (Ancestral Warrior Totem + Sunder,
+                # Mortar Cannon + Explosive Grenade, Spell Totem + socketed spell) across intermediate stages too!
+                for pay_gem in target_payload_actives:
+                    if len(chosen_sups) >= cp.support_slots:
+                        break
+                    if gd.is_skill_unlocked(
+                        pay_gem,
+                        cp.level,
+                        ascendancy_name=asc.name,
+                        allocated_asc_nodes=asc_nodes,
+                        max_asc_points=cp.ascendancy_points,
+                    ):
+                        chosen_sups.append(pay_gem.name)
+                    elif "mace" in (active_gem.description or "").lower():
+                        for fb_pay_nm in ("Earthquake", "Rolling Slam"):
+                            fb_pay = gd.gems_by_name.get(fb_pay_nm)
+                            if fb_pay is not None and fb_pay.unlock_level <= cp.level:
+                                chosen_sups.append(fb_pay.name)
+                                break
                 for sname in entry.supports:
                     if len(chosen_sups) >= cp.support_slots:
                         break
-                    sobj = gd.gems_by_name.get(sname)
-                    if (
-                        sobj
-                        and sobj.unlock_level <= cp.level
-                        and (allow_lineage or not _is_lineage_gem(sobj))
-                        and _fam(sname) not in seen_fam
-                    ):
-                        chosen_sups.append(sname)
-                        seen_fam.add(_fam(sname))
+                    sobj = _downtier_support_for_level(sname, cp.level)
+                    if sobj is None:
+                        continue
+                    if "rageforged" in sobj.name.lower() and not stage_has_rage_source:
+                        continue
+                    if not gd.can_support_gem(active_gem, sobj):
+                        continue
+                    if sobj.name not in compat_main_names and _fam(sobj.name) not in compat_all_fams:
+                        continue
+                    if _is_lineage_gem(sobj) and sobj.name.lower() in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(sobj)
+                    if sfams & main_local_fams:
+                        continue
+                    chosen_sups.append(sobj.name)
+                    main_local_fams.update(sfams)
+                    if _is_lineage_gem(sobj):
+                        stage_lineage_used.add(sobj.name.lower())
             for s in compat:
                 if len(chosen_sups) >= cp.support_slots:
                     break
-                if _fam(s.name) not in seen_fam:
-                    chosen_sups.append(s.name)
-                    seen_fam.add(_fam(s.name))
+                if "rageforged" in s.name.lower() and not stage_has_rage_source:
+                    continue
+                if _is_lineage_gem(s) and s.name.lower() in stage_lineage_used:
+                    continue
+                sfams = _fams_for(s)
+                if sfams & main_local_fams:
+                    continue
+                chosen_sups.append(s.name)
+                main_local_fams.update(sfams)
+                if _is_lineage_gem(s):
+                    stage_lineage_used.add(s.name.lower())
             supports = chosen_sups
 
             # Synthesize level-appropriate stage gear & PoE2 Trade search links first so weapon_type drives innate/spirit skills
+            stg_def_override = entry.defense_profile or None
+            if 56349 not in main_nodes and stg_def_override in ("ci_es", "ci_evasion_es"):
+                stg_def_override = "es_hybrid"
             stage_gear_plan = synthesize_gear_plan(
                 gd,
                 active_gem,
                 tier_name=cp.gear_tier,
                 char_level=cp.level,
+                economy=econ,
+                max_divines=(25.0 if cp.gear_tier == "mid" else 0.0),
                 ascendancy_name=asc.name,
-                defense_profile_override=entry.defense_profile or None,
+                defense_profile_override=stg_def_override,
                 offense_profile_override=entry.offense_profile or None,
+                empty_offhand=bool(getattr(entry, "empty_offhand", False)) if cp.level >= 88 else False,
+                giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if cp.gear_tier == "mid" else False,
+                stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if cp.gear_tier == "mid" else "",
             )
+            if cp.gear_tier == "mid" and entry.equipped_uniques:
+                mid_uniques_stg: list[dict[str, Any]] = []
+                run_div_stg = 0.0
+                for u_rec_s in entry.equipped_uniques:
+                    u_d = float(u_rec_s.get("divines", 0.0) or 0.0)
+                    if u_d <= 16.0 and run_div_stg + u_d <= 22.0:
+                        mid_uniques_stg.append(u_rec_s)
+                        run_div_stg += u_d
+                if mid_uniques_stg:
+                    stage_gear_plan = _apply_saved_uniques(
+                        gd, stage_gear_plan, mid_uniques_stg, main_skill=active_gem.name, tier_name="mid_game"
+                    )
+            stage_gear_plan.items = cap_charms_to_belt(stage_gear_plan.items)
             stage_wtype = str(stage_gear_plan.weapon_type or "")
-
-            def _pick_sec_supports(sec_gem: GemInfo | None, cap: int, preferred: list[str] | None = None) -> list[str]:
-                if cap <= 0 or sec_gem is None:
-                    return []
-                sec_off = entry.offense_profile if sec_gem.name == target_gem.name else ""
-                sec_compat = gd.get_compatible_supports(
-                    sec_gem,
-                    max_level=cp.level,
-                    limit=16,
-                    offense_profile=sec_off,
-                    allow_lineage=allow_lineage,
-                )
-                compat_names = {s.name for s in sec_compat}
-                out_s: list[str] = []
-                for sn in (preferred or []):
-                    if len(out_s) >= cap:
-                        break
-                    sobj = gd.gems_by_name.get(sn)
-                    if (
-                        sobj
-                        and sn in compat_names
-                        and sobj.unlock_level <= cp.level
-                        and (allow_lineage or not _is_lineage_gem(sobj))
-                        and _fam(sn) not in seen_fam
-                    ):
-                        out_s.append(sn)
-                        seen_fam.add(_fam(sn))
-                for s in sec_compat:
-                    if len(out_s) >= cap:
-                        break
-                    if _fam(s.name) not in seen_fam:
-                        out_s.append(s.name)
-                        seen_fam.add(_fam(s.name))
-                return out_s
 
             # Progressively unlock Spirit (Freythorn +30 Spirit at Lv 11+, +100 on Sceptre), Innate, Combo & Utility groups
             sceptre_bonus = 100 if stage_wtype == "Sceptre" else 0
             stage_max_spirit = (
                 (30 + sceptre_bonus)
-                if cp.level < 28
-                else (max(100, 30 + sceptre_bonus) if cp.level < 45 else (130 if cp.level < 65 else (160 if cp.level < 80 else 190)))
+                if cp.level < 35
+                else ((60 + sceptre_bonus) if cp.level < 62 else (max(100, 100 + sceptre_bonus) if cp.level < 80 else 190))
             )
             used_spirit = active_gem.spirit_cost if active_gem.spirit_cost > 0 else 0
-            sec_sup_cap = 1 if cp.level < 45 else (2 if cp.level < 65 else (3 if cp.level < 80 else 4))
-            spirit_sup_cap = 0 if cp.level < 28 else sec_sup_cap
-            max_non_spirit_sec = 2 if cp.level < 28 else (3 if cp.level < 45 else 99)
+            # In PoE2, every Uncut Skill Gem and Uncut Spirit Gem has 2 support sockets (3-Link) natively from Act 1!
+            active_tags_low = {t.lower() for t in active_gem.tags}
+            is_trap_or_minion_stage = (
+                stage_wtype in ("TrapTool", "Trap")
+                or "trap" in active_tags_low
+                or "minion" in active_tags_low
+            )
+            active_sec_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
+            herald_spirit_sup_cap = 2 if cp.level < 45 else (3 if cp.level < 80 else 4)
+            util_sup_cap = 1 if cp.level < 32 else (2 if cp.level < 65 else 3)
+            max_non_spirit_sec = (3 if is_trap_or_minion_stage else 2) if cp.level < 32 else (3 if cp.level < 45 else 99)
+
+            st_creates_minion = gd.skill_type_map.get("CreatesMinion")
+            st_buff = gd.skill_type_map.get("Buff")
+            st_offering = gd.skill_type_map.get("Offering")
+
+            def _is_damaging_spirit_or_minion_army(g_obj: GemInfo | None) -> bool:
+                if g_obj is None:
+                    return False
+                gt = {t.lower() for t in g_obj.tags}
+                if "herald" in gt:
+                    return True
+                if "minion" in gt and g_obj.spirit_cost > 0:
+                    if "buff" in gt:
+                        return False
+                    if st_buff and st_buff in g_obj.skill_types:
+                        return False
+                    if st_offering and st_offering in g_obj.skill_types:
+                        return False
+                    if st_creates_minion and st_creates_minion not in g_obj.skill_types:
+                        return False
+                    return True
+                return False
+
+            def _is_flat_spirit_aura_sup(sn: str) -> bool:
+                sl = sn.strip().lower()
+                return any(sl == p or sl.startswith(p + " ") for p in _FLAT_SPIRIT_AURA_PREFIXES)
+
+            def _pick_sec_supports(
+                sec_gem: GemInfo | None,
+                cap: int,
+                preferred: list[str] | None = None,
+                role_hint: str = "utility",
+                spare_spirit: int = 0,
+            ) -> list[str]:
+                if cap <= 0 or sec_gem is None:
+                    return []
+                nonlocal used_spirit
+                sec_low = sec_gem.name.lower()
+                sec_tags = {t.lower() for t in sec_gem.tags} | get_skill_profile(gd, sec_gem).effective_element_tags(sec_gem)
+                is_herald_or_dmg_spirit = _is_damaging_spirit_or_minion_army(sec_gem)
+                is_passive_buff_spirit = (role_hint == "spirit" or sec_gem.spirit_cost > 0) and not is_herald_or_dmg_spirit
+                is_offering_skill = bool(st_offering and st_offering in sec_gem.skill_types) or "offering" in sec_low
+                is_pure_util_button = (
+                    role_hint in ("curse", "mark", "empower")
+                    or is_offering_skill
+                    or bool(sec_tags & {"curse", "mark", "guard", "banner"})
+                    or ("buff" in sec_tags and "herald" not in sec_tags and not bool(sec_tags & {"attack"}))
+                    or (role_hint == "utility" and not bool(sec_tags & {"attack", "spell", "minion", "totem", "trap"}))
+                )
+                is_ele_primer = sec_low in _ALL_SECONDARY_ELE_AILMENT_ENABLERS
+
+                local_fams: set[str] = set()
+                out_s: list[str] = []
+
+                # Non-damaging Spirit buffs & pure utility buttons: ONLY attach authentic role-matched utility supports,
+                # NEVER generic attack/spell hit DPS filler supports (Rapid Attacks I, Direstrike I, Concentrated Area)!
+                if is_passive_buff_spirit or is_pure_util_button:
+                    role_prefs: list[tuple[str, int]] = []
+                    for pn in (preferred or []):
+                        est_sp = 20 if _is_flat_spirit_aura_sup(pn) else 0
+                        role_prefs.append((pn, est_sp))
+                    if is_passive_buff_spirit:
+                        for sp_sup_name, sp_extra in SPIRIT_SUPPORT_MAP.get(sec_low, []):
+                            role_prefs.append((sp_sup_name, sp_extra))
+                        if "duration" in sec_tags:
+                            role_prefs.append(("Prolonged Duration II", 0))
+                        if "area" in sec_tags or "aura" in sec_tags:
+                            role_prefs.append(("Magnified Area II", 0))
+                    elif "curse" in sec_tags or role_hint == "curse":
+                        for cs_n in ("Heightened Curse", "Focused Curse", "Hex Bloom", "Cursed Ground", "Magnified Area II", "Prolonged Duration II"):
+                            role_prefs.append((cs_n, 0))
+                    elif "mark" in sec_tags or role_hint == "mark":
+                        for mk_n in ("Prolonged Duration II", "Cooldown Recovery II", "Inspiration"):
+                            role_prefs.append((mk_n, 0))
+                    else:
+                        for ut_n in ("Prolonged Duration II", "Magnified Area II", "Cooldown Recovery II", "Inspiration"):
+                            role_prefs.append((ut_n, 0))
+
+                    rem_sp = max(0, spare_spirit)
+                    for raw_sn, extra_sp in role_prefs:
+                        if len(out_s) >= cap:
+                            break
+                        sobj = _downtier_support_for_level(raw_sn, cp.level)
+                        if sobj is None:
+                            continue
+                        if not gd.can_support_gem(sec_gem, sobj):
+                            continue
+                        if "concentrated area" in sobj.name.lower():
+                            continue
+                        # Scale down flat Spirit cost for Tier-I aura supports (~half of Tier-II)
+                        eff_extra = (extra_sp // 2 if sobj.name.endswith(" I") and extra_sp >= 20 else extra_sp) if is_passive_buff_spirit else 0
+                        if is_passive_buff_spirit and (_is_flat_spirit_aura_sup(sobj.name) or eff_extra > 0):
+                            req_sp = max(10, eff_extra)
+                            if req_sp > rem_sp:
+                                continue
+                        if _is_lineage_gem(sobj) and sobj.name.lower() in stage_lineage_used:
+                            continue
+                        sfams = _fams_for(sobj)
+                        if sfams & local_fams:
+                            continue
+                        out_s.append(sobj.name)
+                        local_fams.update(sfams)
+                        if _is_lineage_gem(sobj):
+                            stage_lineage_used.add(sobj.name.lower())
+                        if is_passive_buff_spirit and (_is_flat_spirit_aura_sup(sobj.name) or eff_extra > 0):
+                            req_sp = max(10, eff_extra)
+                            rem_sp -= req_sp
+                            used_spirit += req_sp
+                    return out_s
+
+                # Damaging Heralds, Combo primers, Co-DPS, and Innate weapon skills: full 3-Link+ support selection
+                sec_off = entry.offense_profile if sec_gem.name == target_gem.name else ""
+                sec_compat = gd.get_compatible_supports(
+                    sec_gem,
+                    max_level=cp.level,
+                    limit=24,
+                    offense_profile=sec_off,
+                    allow_lineage=allow_lineage,
+                )
+                compat_names = {s.name for s in sec_compat}
+                compat_fams = {_fam(s.name) for s in gd.get_compatible_supports(
+                    sec_gem, max_level=100, limit=80, offense_profile=sec_off, allow_lineage=True
+                )}
+
+                seed_prefs: list[str] = list(preferred or [])
+                if is_herald_or_dmg_spirit:
+                    if sec_low == "herald of ice":
+                        seed_prefs.extend(["Ice Bite II", "Elemental Armament II", "Cold Attunement", "Magnified Area II", "Culling Strike II"])
+                    elif sec_low == "herald of thunder":
+                        seed_prefs.extend(["Elemental Armament II", "Lightning Attunement", "Magnified Area II", "Culling Strike II"])
+                    elif sec_low == "herald of ash":
+                        seed_prefs.extend(["Magnified Area II", "Fire Attunement"])
+                    elif sec_low == "herald of blood":
+                        seed_prefs.extend(["Magnified Area II", "Brutality II", "Heft"])
+                    else:
+                        seed_prefs.extend([sn for sn, sp_c in SPIRIT_SUPPORT_MAP.get(sec_low, []) if sp_c == 0])
+                elif is_ele_primer:
+                    if sec_low in _SECONDARY_FREEZE_ENABLERS:
+                        seed_prefs.extend(["Cold Exposure", "Glaciation II", "Ice Bite II", "Cold Attunement", "Elemental Armament II", "Double Barrel II", "Magnified Area II"])
+                    elif sec_low in _SECONDARY_SHOCK_ENABLERS:
+                        seed_prefs.extend(["Lightning Exposure", "Conduction II", "Lightning Attunement", "Elemental Armament II", "Magnified Area II"])
+                    elif sec_low in _SECONDARY_IGNITE_ENABLERS:
+                        seed_prefs.extend(["Fire Exposure", "Ignite II", "Fire Attunement", "Magnified Area II"])
+
+                for raw_sn in seed_prefs:
+                    if len(out_s) >= cap:
+                        break
+                    sobj = _downtier_support_for_level(raw_sn, cp.level)
+                    if sobj is None:
+                        continue
+                    slow = sobj.name.lower()
+                    if "rageforged" in slow and not stage_has_rage_source:
+                        continue
+                    if not gd.can_support_gem(sec_gem, sobj):
+                        continue
+                    if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
+                        continue
+                    if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(sobj.name):
+                        continue
+                    if sobj.name not in compat_names and _fam(sobj.name) not in compat_fams:
+                        continue
+                    if _is_lineage_gem(sobj) and slow in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(sobj)
+                    if sfams & local_fams:
+                        continue
+                    out_s.append(sobj.name)
+                    local_fams.update(sfams)
+                    if _is_lineage_gem(sobj):
+                        stage_lineage_used.add(slow)
+
+                for s in sec_compat:
+                    if len(out_s) >= cap:
+                        break
+                    slow = s.name.lower()
+                    if "rageforged" in slow and not stage_has_rage_source:
+                        continue
+                    if (is_ele_primer or sec_low == "herald of ice") and slow in _NO_ELE_AILMENT_SUPPORTS:
+                        continue
+                    if is_herald_or_dmg_spirit and _is_flat_spirit_aura_sup(s.name):
+                        continue
+                    if _is_lineage_gem(s) and slow in stage_lineage_used:
+                        continue
+                    sfams = _fams_for(s)
+                    if sfams & local_fams:
+                        continue
+                    out_s.append(s.name)
+                    local_fams.update(sfams)
+                    if _is_lineage_gem(s):
+                        stage_lineage_used.add(slow)
+                return out_s
 
             skill_groups: list[dict[str, Any]] = [
                 {
@@ -1218,20 +1745,26 @@ def _build_leveling_roadmap(
                     "level": cp.gem_level,
                     "quality": 0,
                     "role": "main",
+                    "unlockLevel": gd.skill_unlock_info(active_gem, ascendancy_name=asc.name).min_level,
                 }
             ]
             spirit_gems: list[str] = []
             seen_group_names: set[str] = {active_gem.name.lower()}
             non_spirit_sec_cnt = 0
+            early_clear_sec_cnt = 0
 
-            # Attach free innate weapon skill during early campaign (Stages 1-2, plus Stage 3 for Traps & Sceptre Warriors)
-            active_tags_low = {t.lower() for t in active_gem.tags}
-            keep_innate = cp.level <= 28 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
+            # Attach free innate weapon skill during early campaign (Acts 1-2, plus Act 3 for Traps & Sceptre Warriors)
+            keep_innate = cp.level <= 32 or (cp.level <= 45 and (stage_wtype in ("TrapTool", "Trap", "Sceptre") or "trap" in active_tags_low))
             if keep_innate:
-                innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype)
+                innate_gem = _resolve_stage_innate_skill(gd, active_gem, stage_wtype, stage_gear_plan=stage_gear_plan)
                 if innate_gem is not None and innate_gem.name.lower() not in seen_group_names:
                     pref_in = ["Rearm I"] if "trap" in {t.lower() for t in innate_gem.tags} else None
-                    innate_sups = _pick_sec_supports(innate_gem, 1 if cp.level < 28 else min(2, sec_sup_cap), preferred=pref_in)
+                    innate_sups = _pick_sec_supports(
+                        innate_gem,
+                        1 if cp.level < 28 else min(2, active_sec_sup_cap),
+                        preferred=pref_in,
+                        role_hint="innate",
+                    )
                     skill_groups.append({
                         "name": innate_gem.name,
                         "supports": innate_sups,
@@ -1239,10 +1772,94 @@ def _build_leveling_roadmap(
                         "quality": 0,
                         "role": "innate",
                         "innate": True,
+                        "unlockLevel": 1,
                     })
                     seen_group_names.add(innate_gem.name.lower())
 
-            for grp in final_skills[1:]:
+            # For Minion builds in Act 1 (Stage 1, Lv 1-14) or Jagged Ground totems (Shockwave Totem Stages 1-3),
+            # seed mandatory setup/clear companion skills BEFORE utility/curses so warcries/offerings never crowd them out!
+            active_desc_low = (active_gem.description or "").lower()
+            needs_jagged_ground_partner = (
+                "jagged ground" in active_desc_low and "cannot create jagged ground" in active_desc_low
+            )
+            needs_endurance_generator = (
+                not bool(entry.one_button)
+                and "consume" in active_desc_low
+                and "endurance charge" in active_desc_low
+                and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
+            )
+            is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
+            is_minion_act1 = "minion" in active_tags_low and cp.level <= 16
+            if needs_jagged_ground_partner:
+                eq_gem = gd.gems_by_name.get("Earthquake")
+                if (
+                    eq_gem is not None
+                    and eq_gem.name.lower() not in seen_group_names
+                    and eq_gem.unlock_level <= cp.level
+                    and _weapon_matches_gem(stage_wtype, eq_gem.weapon_types)
+                ):
+                    eq_sups = _pick_sec_supports(
+                        eq_gem,
+                        active_sec_sup_cap,
+                        preferred=["Magnified Area II", "Fist of War II"],
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": eq_gem.name,
+                        "supports": eq_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(eq_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(eq_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
+            elif is_minion_act1:
+                for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
+                    if non_spirit_sec_cnt >= 2 or comp_gem.name.lower() in seen_group_names:
+                        continue
+                    pref_comp = (
+                        ["Magnified Area I"]
+                        if comp_gem.name in ("Flame Wall", "Contagion")
+                        else ["Concentrated Area", "Controlled Destruction"]
+                    )
+                    comp_sups = _pick_sec_supports(
+                        comp_gem,
+                        1 if comp_gem.name in ("Flame Wall", "Contagion") else active_sec_sup_cap,
+                        preferred=pref_comp,
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": comp_gem.name,
+                        "supports": comp_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(comp_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(comp_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
+
+            ordered_sec_groups = list(final_skills[1:])
+            if cp.level < 45 and normalize_playstyle(getattr(entry, "playstyle", "balanced")) != "hardcore":
+                def _early_stage_grp_priority(idx_g: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+                    orig_i, g_d = idx_g
+                    gl = g_d.get("gems") or []
+                    gn = str(gl[0].get("n") or "") if gl else ""
+                    g_obj = gd.gems_by_name.get(gn)
+                    r_str = str(g_d.get("role") or "utility")
+                    is_sp = r_str == "spirit" or (g_obj is not None and g_obj.spirit_cost > 0)
+                    if not is_sp:
+                        return (0 if r_str in ("combo", "co_dps") else 2, orig_i)
+                    g_t = {t.lower() for t in g_obj.tags} if g_obj is not None else set()
+                    is_herald_or_min = ("herald" in g_t) or ("minion" in g_t)
+                    return (1 if is_herald_or_min else 3, orig_i)
+
+                ordered_sec_groups = [g_d for _, g_d in sorted(enumerate(ordered_sec_groups), key=_early_stage_grp_priority)]
+
+            for grp in ordered_sec_groups:
                 glist = grp.get("gems") or []
                 if not glist:
                     continue
@@ -1264,12 +1881,19 @@ def _build_leveling_roadmap(
                     ):
                         continue
                     if pg.tier == 0:
+                        if pname.strip().lower() == "sigil of power":
+                            w1_stage_raw = next(
+                                (str(it.get("raw", "")) for it in (stage_gear_plan.items or ()) if str(it.get("slot", "")) == "Weapon 1"),
+                                "",
+                            )
+                            if "chiming staff" not in w1_stage_raw.lower():
+                                continue
                         pg_info = gd.skill_unlock_info(pg, ascendancy_name=asc.name)
                         # Unmatched tier-0 triggered/item proc skills without an ascendancy/base/bound source wait for endgame
-                        if pg_info.label == "Innate" and pname != "Sigil of Power" and pg_info.min_level <= 1:
+                        if pg_info.label == "Innate" and pg_info.min_level <= 1:
                             idx_t0 = gd._ensure_tier0_unlock_index()
                             if pname.strip().lower() not in idx_t0["base"]:
-                                if cp.level < (28 if pname == "Sigil of Power" else 65):
+                                if cp.level < 65:
                                     continue
                 if pg is not None and not _weapon_matches_gem(stage_wtype, pg.weapon_types):
                     continue
@@ -1311,8 +1935,35 @@ def _build_leveling_roadmap(
                             payload_actives.append(sn_sub)
                     else:
                         pref_sups.append(sn_sub)
-                cap_here = spirit_sup_cap if is_spirit_grp else sec_sup_cap
-                sec_sups = [*payload_actives, *_pick_sec_supports(pg, max(0, cap_here), preferred=pref_sups)]
+                # Meta containers (Blasphemy, Hand of Chayula, Weaver's Trap) cannot run empty without an unlocked active payload gem!
+                if pname.strip().lower() in ("blasphemy", "hand of chayula", "weaver's trap") and not payload_actives:
+                    if is_spirit_grp:
+                        used_spirit -= (pg.spirit_cost if pg is not None else 30)
+                        if spirit_gems and spirit_gems[-1] == pname:
+                            spirit_gems.pop()
+                    else:
+                        non_spirit_sec_cnt = max(0, non_spirit_sec_cnt - 1)
+                    continue
+                pg_unlock_lvl = gd.skill_unlock_info(pg, ascendancy_name=asc.name).min_level if pg is not None else 1
+                if not is_spirit_grp and pg_unlock_lvl <= 10 and role in ("combo", "co_dps"):
+                    early_clear_sec_cnt += 1
+                if is_spirit_grp:
+                    is_herald_sp = _is_damaging_spirit_or_minion_army(pg)
+                    cap_here = herald_spirit_sup_cap if is_herald_sp else util_sup_cap
+                elif role in ("combo", "co_dps", "trigger"):
+                    cap_here = active_sec_sup_cap
+                else:
+                    cap_here = util_sup_cap
+                sec_sups = [
+                    *payload_actives,
+                    *_pick_sec_supports(
+                        pg,
+                        max(0, cap_here - len(payload_actives)),
+                        preferred=pref_sups,
+                        role_hint="spirit" if is_spirit_grp else role,
+                        spare_spirit=max(0, stage_max_spirit - used_spirit),
+                    ),
+                ]
 
                 skill_groups.append({
                     "name": pname,
@@ -1320,27 +1971,59 @@ def _build_leveling_roadmap(
                     "level": cp.gem_level,
                     "quality": 0,
                     "role": "spirit" if is_spirit_grp else role,
+                    "unlockLevel": pg_unlock_lvl,
                 })
                 seen_group_names.add(pname.lower())
 
-            # Fill early Act 1/2 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
-            is_trap_stage = stage_wtype in ("TrapTool", "Trap") or "trap" in active_tags_low
-            min_early_companions = 2 if (is_trap_stage and cp.level <= 28) else (1 if cp.level <= 28 else 0)
-            if non_spirit_sec_cnt < min_early_companions:
+            # Fill early Act 1-3 companion/setup active skill(s) when endgame secondary skills unlock at higher levels
+            min_early_companions = (
+                2
+                if ((is_trap_stage or is_minion_act1 or needs_jagged_ground_partner) and cp.level <= 32)
+                else (
+                    1
+                    if (cp.level <= 32 or (cp.level <= 45 and (needs_jagged_ground_partner or active_gem.name != target_gem.name)))
+                    else 0
+                )
+            )
+            if early_clear_sec_cnt < min_early_companions and non_spirit_sec_cnt < max_non_spirit_sec:
                 for comp_gem in _resolve_early_stage_companions(gd, active_gem, stage_wtype, cp.level):
-                    if non_spirit_sec_cnt >= min_early_companions:
+                    if early_clear_sec_cnt >= min_early_companions or non_spirit_sec_cnt >= max_non_spirit_sec:
                         break
                     if comp_gem.name.lower() in seen_group_names:
                         continue
-                    comp_sups = _pick_sec_supports(comp_gem, sec_sup_cap)
+                    comp_sups = _pick_sec_supports(comp_gem, active_sec_sup_cap, role_hint="combo")
                     skill_groups.append({
                         "name": comp_gem.name,
                         "supports": comp_sups,
                         "level": cp.gem_level,
                         "quality": 0,
                         "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(comp_gem, ascendancy_name=asc.name).min_level,
                     })
                     seen_group_names.add(comp_gem.name.lower())
+                    non_spirit_sec_cnt += 1
+                    early_clear_sec_cnt += 1
+
+            # Ensure Endurance-charge-consuming Mace skills (e.g. Ancestral Warrior Totem at Lv 65/80) have an active
+            # Endurance Charge generator (Boneshatter + Enduring Impact) even on archives trained prior to charge-gen wiring
+            if needs_endurance_generator and "boneshatter" not in seen_group_names:
+                bs_gem = gd.gems_by_name.get("Boneshatter")
+                if bs_gem is not None and _weapon_matches_gem(stage_wtype, bs_gem.weapon_types):
+                    bs_sups = _pick_sec_supports(
+                        bs_gem,
+                        active_sec_sup_cap,
+                        preferred=["Enduring Impact II", "Overpower", "Impact Shockwave"],
+                        role_hint="combo",
+                    )
+                    skill_groups.append({
+                        "name": bs_gem.name,
+                        "supports": bs_sups,
+                        "level": cp.gem_level,
+                        "quality": 0,
+                        "role": "combo",
+                        "unlockLevel": gd.skill_unlock_info(bs_gem, ascendancy_name=asc.name).min_level,
+                    })
+                    seen_group_names.add(bs_gem.name.lower())
                     non_spirit_sec_cnt += 1
 
             # Fill Freythorn Act 1/2 30-Spirit buff when endgame Spirit buffs haven't unlocked yet
@@ -1356,12 +2039,19 @@ def _build_leveling_roadmap(
                 if fb_sp is not None and fb_sp.name.lower() not in seen_group_names:
                     used_spirit += fb_sp.spirit_cost
                     spirit_gems.append(fb_sp.name)
+                    fb_cap = herald_spirit_sup_cap if _is_damaging_spirit_or_minion_army(fb_sp) else util_sup_cap
                     skill_groups.append({
                         "name": fb_sp.name,
-                        "supports": _pick_sec_supports(fb_sp, spirit_sup_cap),
+                        "supports": _pick_sec_supports(
+                            fb_sp,
+                            fb_cap,
+                            role_hint="spirit",
+                            spare_spirit=max(0, stage_max_spirit - used_spirit),
+                        ),
                         "level": cp.gem_level,
                         "quality": 0,
                         "role": "spirit",
+                        "unlockLevel": max(11, gd.skill_unlock_info(fb_sp, ascendancy_name=asc.name).min_level),
                     })
                     seen_group_names.add(fb_sp.name.lower())
 
@@ -1397,7 +2087,24 @@ def _build_leveling_roadmap(
             if gd.nodes.get(nid, {}).get("isNotable")
         ]
 
+        if is_final and not bool(entry.one_button):
+            fin_desc_low = (active_gem.description or "").lower()
+            if (
+                "consume" in fin_desc_low
+                and "endurance charge" in fin_desc_low
+                and any("mace" in w.lower() for w in (active_gem.weapon_types or ()))
+                and not any(str(g.get("name") or "").lower() == "boneshatter" for g in skill_groups)
+            ):
+                skill_groups.append({
+                    "name": "Boneshatter",
+                    "supports": ["Enduring Impact II", "Overpower", "Impact Shockwave"],
+                    "level": tier_cfg.gem_level,
+                    "quality": 0,
+                    "role": "combo",
+                })
+
         active_unlock_meta = gd.skill_unlock_info(active_gem, ascendancy_name=asc.name)
+        play_tip = _build_stage_play_tip(gd, active_gem, skill_groups, pivoted_from, stage_lvl)
         stages.append({
             "stage": idx + 1,
             "level": stage_lvl,
@@ -1407,6 +2114,7 @@ def _build_leveling_roadmap(
             "uncutTier": active_gem.tier,
             "unlockLabel": active_unlock_meta.label,
             "pivotedFrom": pivoted_from,
+            "playTip": play_tip,
             "supports": supports,
             "spiritGems": spirit_gems,
             "passiveCount": len(main_nodes),
@@ -1475,6 +2183,140 @@ def _assign_niche_badges(entries: list[tuple[str, ArchiveEntry, float]]) -> dict
     return badges
 
 
+def _enforce_non_negative_spirit(
+    worker: PoBWorker,
+    spec: dict[str, Any],
+    ev_cur: Any,
+    gd: GameData,
+) -> Any:
+    """Trim Spirit-inflating supports (and excess Spirit buffs if needed) so spirit_unreserved >= 0."""
+    if not (ev_cur and ev_cur.ok) or ev_cur.stats.spirit_unreserved >= -1e-4:
+        return ev_cur
+    skills = spec.get("skills")
+    if not isinstance(skills, list) or not skills:
+        return ev_cur
+
+    def _group_reserves_spirit(grp: dict[str, Any]) -> bool:
+        gms = grp.get("gems") or []
+        if not gms:
+            return False
+        lead_nm = str(gms[0].get("name", "")).strip()
+        if lead_nm.lower() == "blasphemy":
+            return True
+        g_obj = gd.gems_by_name.get(lead_nm)
+        return bool(g_obj is not None and g_obj.spirit_cost > 0)
+
+    # Pass 1: trim cost-adding support gems on Spirit reservation groups (from last group/support backward)
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        grp = skills[grp_idx]
+        if not _group_reserves_spirit(grp):
+            continue
+        gms = list(grp.get("gems") or [])
+        for g_idx in range(len(gms) - 1, 0, -1):
+            if ev_cur.stats.spirit_unreserved >= -1e-4:
+                return ev_cur
+            g_nm = str(gms[g_idx].get("name", "")).strip()
+            g_obj = gd.gems_by_name.get(g_nm)
+            if g_obj is not None and not g_obj.is_support:
+                continue
+            trial_gms = gms[:g_idx] + gms[g_idx + 1 :]
+            grp["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms = trial_gms
+                ev_cur = ev_try
+            else:
+                grp["gems"] = gms
+
+    # Pass 2: if a multi-curse Blasphemy setup still overflows Spirit, trim its secondary socketed curse
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        grp = skills[grp_idx]
+        gms = list(grp.get("gems") or [])
+        if len(gms) <= 2 or str(gms[0].get("name", "")).strip().lower() != "blasphemy":
+            continue
+        active_curse_idxs = [
+            i for i in range(1, len(gms))
+            if (gd.gems_by_name.get(str(gms[i].get("name", "")).strip()) is not None)
+            and not gd.gems_by_name[str(gms[i].get("name", "")).strip()].is_support
+        ]
+        while len(active_curse_idxs) > 1 and ev_cur.stats.spirit_unreserved < -1e-4:
+            drop_i = active_curse_idxs.pop()
+            trial_gms = gms[:drop_i] + gms[drop_i + 1 :]
+            grp["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms = trial_gms
+                ev_cur = ev_try
+            else:
+                grp["gems"] = gms
+                break
+
+    # Pass 3: drop trailing Spirit buff groups until reservation fits legally
+    for grp_idx in range(len(skills) - 1, 0, -1):
+        if ev_cur.stats.spirit_unreserved >= -1e-4:
+            return ev_cur
+        if not _group_reserves_spirit(skills[grp_idx]):
+            continue
+        removed_grp = skills.pop(grp_idx)
+        ev_try = worker.evaluate_spec(spec)
+        if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+            ev_cur = ev_try
+        else:
+            skills.insert(grp_idx, removed_grp)
+
+    # Pass 4: if main skill group itself is a Spirit-reserving meta-gem (e.g. Cast on Critical / Cast on Dodge)
+    # whose socketed supports inflate Spirit reservation past max Spirit, swap/trim Spirit-inflating supports on skills[0]
+    if ev_cur.stats.spirit_unreserved < -1e-4 and _group_reserves_spirit(skills[0]):
+        gms0 = list(skills[0].get("gems") or [])
+        payload_gem = None
+        for gx in gms0[1:]:
+            go = gd.gems_by_name.get(str(gx.get("name", "")).strip())
+            if go is not None and not go.is_support:
+                payload_gem = go
+                break
+        if payload_gem is None and gms0:
+            payload_gem = gd.gems_by_name.get(str(gms0[0].get("name", "")).strip())
+        existing_low = {str(gx.get("name", "")).strip().lower() for gx in gms0}
+        zero_cost_replacements = [
+            s for s in (gd.get_compatible_supports(payload_gem, limit=25) if payload_gem else [])
+            if s.name.lower() not in existing_low and getattr(s, "spirit_cost", 0) == 0
+        ]
+        for g_idx in range(len(gms0) - 1, 0, -1):
+            if ev_cur.stats.spirit_unreserved >= -1e-4:
+                break
+            g_nm = str(gms0[g_idx].get("name", "")).strip()
+            g_obj = gd.gems_by_name.get(g_nm)
+            if g_obj is not None and not g_obj.is_support:
+                continue
+            trial_gms = gms0[:g_idx] + gms0[g_idx + 1 :]
+            skills[0]["gems"] = trial_gms
+            ev_try = worker.evaluate_spec(spec)
+            if ev_try.ok and ev_try.stats.spirit_unreserved > ev_cur.stats.spirit_unreserved + 1e-4:
+                gms0 = trial_gms
+                ev_cur = ev_try
+                # Try backfilling a 0-Spirit damage support so the main link keeps full socket count
+                while zero_cost_replacements:
+                    cand_sup = zero_cost_replacements.pop(0)
+                    if cand_sup.name.lower() in {str(x.get("name", "")).strip().lower() for x in gms0}:
+                        continue
+                    fill_gms = [*gms0, {"name": cand_sup.name, "level": 1, "quality": 0, "enabled": True}]
+                    skills[0]["gems"] = fill_gms
+                    ev_fill = worker.evaluate_spec(spec)
+                    if ev_fill.ok and ev_fill.stats.spirit_unreserved >= ev_cur.stats.spirit_unreserved - 1e-4:
+                        gms0 = fill_gms
+                        ev_cur = ev_fill
+                        break
+                    skills[0]["gems"] = gms0
+            else:
+                skills[0]["gems"] = gms0
+
+    return ev_cur
+
+
 def _enrich_single_build_entry(
     worker: PoBWorker,
     gd: GameData,
@@ -1483,6 +2325,7 @@ def _enrich_single_build_entry(
     e: ArchiveEntry,
     stier: str,
     s1b: bool,
+    alt_entries: dict[str, ArchiveEntry] | None = None,
 ) -> dict[str, Any] | None:
     """Run 2-pass live PoB2 enrichment for a single exported site build entry."""
     spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
@@ -1493,8 +2336,9 @@ def _enrich_single_build_entry(
     gem = gd.find_gem(e.main_skill)
     sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
-    combo_pair = get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
-    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
+    was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
+    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+    all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
     tier_cfg = _resolve_tier_with_level(
         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
     )
@@ -1514,17 +2358,20 @@ def _enrich_single_build_entry(
 
     if ev1.ok and ev1.stats.spirit > 0:
         live_spirit = int(round(ev1.stats.spirit))
-        if live_spirit != init_spirit:
+        if live_spirit != init_spirit or ev1.stats.spirit_unreserved >= 60.0:
             spec_sp, _g_sp, _rs_sp, _gs_sp = _reconstruct_spec_and_gear(
                 gd, econ, e, stier, s1b, eval_stats=ev1.stats, include_exports=False, max_spirit=live_spirit
             )
             old_lbls = [str(g.get("label", "")) for g in spec.get("skills", [])]
             new_lbls = [str(g.get("label", "")) for g in spec_sp.get("skills", [])]
             if new_lbls != old_lbls:
+                old_skills_bak = spec["skills"]
                 spec["skills"] = spec_sp["skills"]
                 ev_sp = worker.evaluate_spec(spec)
-                if ev_sp.ok:
+                if ev_sp.ok and ev_sp.stats.spirit_unreserved >= -1e-4:
                     ev1 = ev_sp
+                else:
+                    spec["skills"] = old_skills_bak
 
     if ev1.ok:
         if "totem" in gem.tags:
@@ -1547,11 +2394,14 @@ def _enrich_single_build_entry(
             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
             if ev_army is not None and ev_army.ok:
                 ev1 = ev_army
+        if ev1.ok and ev1.stats.spirit_unreserved < -1e-4:
+            ev1 = _enforce_non_negative_spirit(worker, spec, ev1, gd)
 
     if ev1.ok:
         ws_map_p1 = spec.get("weaponSets") or None
+        all_non_asc_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes]))
         rep_attr, rep_ev = repair_attribute_choices(
-            worker, gd, cls, asc, gem, list(e.main_nodes), list(e.ascendancy_nodes),
+            worker, gd, cls, asc, gem, all_non_asc_p1, list(e.ascendancy_nodes),
             current_choices=spec.get("attributeChoices"), eval_result=ev1,
             weapon_sets=ws_map_p1, active_weapon_set=1,
             stat_axis=str(getattr(e, "stat_axis", "") or ""),
@@ -1559,37 +2409,361 @@ def _enrich_single_build_entry(
         if rep_ev.ok:
             spec["attributeChoices"] = rep_attr
             ev1 = rep_ev
+        spec, ev1, _ = repair_rare_item_attributes(
+            worker, gd, spec, ev1, rare_tier=tier_cfg.rare_tier, target_ele_res=tier_cfg.target_min_ele_res
+        )
+        gear.items = list(spec.get("items") or gear.items)
         spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
 
-    spec["config"] = infer_earned_config(
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.verifier import witness_earned_config
+
+    if ev1.ok and ev1.stats.spirit_unreserved < -1e-4:
+        ev1 = _enforce_non_negative_spirit(worker, spec, ev1, gd)
+    sp_gems = [
+        gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+        for sgrp in (spec.get("skills") or [])[1:]
+        if sgrp.get("gems")
+        and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+        and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+    ]
+    spec["config"] = dict(HONEST_BOSS_CONFIG)
+    spec["includeGroupWitness"] = True
+    ev_gw = worker.evaluate_spec(spec)
+    if ev_gw.ok:
+        ev1 = ev_gw
+    earned_cfg_site, _ = witness_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
         sp_gems,
         spec.get("skills", [])[1:],
-        eval_stats=ev1.stats if ev1.ok else None,
-        main_count=mc,
+        ev1.stats,
+        group_witnesses=ev1.group_witnesses,
         one_button=s1b,
-        combo_pair=combo_pair,
         supports=sup_gems,
-        gear=gear,
+        game_data=gd,
     )
+    pruned_rest_site = prune_unwitnessed_utility_groups(
+        spec.get("skills", [])[1:],
+        earned_cfg_site,
+        damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
+        game_data=gd,
+        has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in sup_gems),
+    )
+    if spec.get("skills"):
+        spec["skills"] = [spec["skills"][0], *pruned_rest_site]
+    spec["config"] = earned_cfg_site
     sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+    spec["includeGroupWitness"] = True
     spec["includeExports"] = True
     ev = worker.evaluate_spec(spec)
+    if ev.ok and ev.stats.spirit_unreserved < -1e-4:
+        spec["includeExports"] = False
+        ev_trim_fin = _enforce_non_negative_spirit(worker, spec, ev, gd)
+        sp_gems_fin = [
+            gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+            for sgrp in (spec.get("skills") or [])[1:]
+            if sgrp.get("gems")
+            and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+            and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+        ]
+        spec["config"] = dict(HONEST_BOSS_CONFIG)
+        ev_gw_fin = worker.evaluate_spec(spec)
+        if ev_gw_fin.ok:
+            ev_trim_fin = ev_gw_fin
+        earned_cfg_fin, _ = witness_earned_config(
+            HONEST_BOSS_CONFIG,
+            gem,
+            sp_gems_fin,
+            spec.get("skills", [])[1:],
+            ev_trim_fin.stats,
+            group_witnesses=ev_trim_fin.group_witnesses,
+            one_button=s1b,
+            supports=sup_gems,
+            game_data=gd,
+        )
+        spec["config"] = earned_cfg_fin
+        sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
+        spec["includeGroupWitness"] = True
+        spec["includeExports"] = True
+        ev = worker.evaluate_spec(spec)
     if not (ev.ok and ev.pob_xml):
         return None
     st = ev.stats
+    paid_site = evaluate_paid_boss_cycle(
+        gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
+    )
+
+    # Score per-node marginal PoB2 contributions (+% DPS, +% EHP, +Spirit, +Mana/s) across allocated tree & Ascendancy nodes
+    node_impacts: dict[str, list[float | int]] = {}
+    anoint_nid_score: int | None = None
+    if gear.anoint_notable:
+        an_low = gear.anoint_notable.strip().lower()
+        for cand_nid, cand_nd in gd.nodes.items():
+            if (
+                cand_nd.get("isNotable")
+                and not cand_nd.get("ascendancyName")
+                and str(cand_nd.get("name", "")).strip().lower() == an_low
+            ):
+                anoint_nid_score = int(cand_nid)
+                break
+    score_nids = list(
+        dict.fromkeys(
+            [
+                *(int(n) for n in (spec.get("nodes") or ())),
+                *([anoint_nid_score] if anoint_nid_score is not None else []),
+            ]
+        )
+    )
+    if score_nids:
+        try:
+            np_res = worker.score_passive_nodes(
+                node_ids=score_nids,
+                include_allocated=True,
+                include_keystones=True,
+                fast=True,
+                jewel_raw=str(gear.unique_jewel_raw or gear.jewel_raw or ""),
+            )
+            if np_res.get("ok") and isinstance(np_res.get("scores"), dict):
+                for nid_s, vec in np_res["scores"].items():
+                    if not isinstance(vec, list) or len(vec) < 2:
+                        continue
+                    v_dps = float(vec[0] or 0.0)
+                    v_ehp = float(vec[1] or 0.0)
+                    dps_pct = (
+                        999.9
+                        if v_dps >= 2.3026
+                        else (-99.9 if v_dps <= -4.6 else round((math.exp(v_dps) - 1.0) * 100.0, 1))
+                    )
+                    ehp_pct = (
+                        999.9
+                        if v_ehp >= 2.3026
+                        else (-99.9 if v_ehp <= -4.6 else round((math.exp(v_ehp) - 1.0) * 100.0, 1))
+                    )
+                    d_sp = int(round(float(vec[4] or 0.0))) if len(vec) > 4 else 0
+                    d_mr = round(float(vec[5] or 0.0), 1) if len(vec) > 5 else 0.0
+                    if abs(dps_pct) >= 0.1 or abs(ehp_pct) >= 0.1 or d_sp != 0 or abs(d_mr) >= 1.0:
+                        if d_sp != 0 or abs(d_mr) >= 1.0:
+                            node_impacts[str(nid_s)] = [dps_pct, ehp_pct, d_sp, d_mr]
+                        else:
+                            node_impacts[str(nid_s)] = [dps_pct, ehp_pct]
+        except Exception:
+            pass
+
+    # Witness real per-build Headless PoB2 ablation for Engine-Discovered Combo badges (ZERO synthetic fallbacks!)
+    combo_ablation: dict[str, Any] | None = None
+    raw_dc_site = getattr(e, "discovered_combo", None)
+    if isinstance(raw_dc_site, dict) and raw_dc_site.get("pieces"):
+        mlow_ab = gem.name.strip().lower()
+        non_main_p_lows: set[str] = set()
+        asc_notable_p_lows: set[str] = set()
+        for rp in (raw_dc_site.get("pieces") or ()):
+            ps = str(rp or "").strip()
+            if not ps:
+                continue
+            pl = ps.lower()
+            if pl == mlow_ab:
+                continue
+            non_main_p_lows.add(pl)
+            if "(" in pl and pl.endswith(")"):
+                asc_notable_p_lows.add(pl.split("(", 1)[1][:-1].strip())
+        if non_main_p_lows:
+            ab_spec = copy.deepcopy(spec)
+            ab_spec["includeExports"] = False
+            ab_changed = False
+
+            # 1. Ablate combo supports from main skill group & combo secondary skill/spirit groups
+            if ab_spec.get("skills"):
+                g0_gems_orig = list(ab_spec["skills"][0].get("gems") or [])
+                g0_gems_ab = [
+                    gx
+                    for idx_g, gx in enumerate(g0_gems_orig)
+                    if idx_g == 0 or str(gx.get("name", "")).strip().lower() not in non_main_p_lows
+                ]
+                if len(g0_gems_ab) != len(g0_gems_orig):
+                    ab_spec["skills"][0]["gems"] = g0_gems_ab
+                    ab_changed = True
+                rest_ab: list[dict[str, Any]] = []
+                for sgrp in ab_spec["skills"][1:]:
+                    sg_gems = list(sgrp.get("gems") or [])
+                    if not sg_gems:
+                        continue
+                    lead_low = str(sg_gems[0].get("name", "")).strip().lower()
+                    if lead_low in non_main_p_lows:
+                        ab_changed = True
+                        continue
+                    kept_inner = [sg_gems[0]] + [
+                        gx for gx in sg_gems[1:] if str(gx.get("name", "")).strip().lower() not in non_main_p_lows
+                    ]
+                    if len(kept_inner) != len(sg_gems):
+                        ab_changed = True
+                        sgrp = dict(sgrp)
+                        sgrp["gems"] = kept_inner
+                    rest_ab.append(sgrp)
+                ab_spec["skills"] = [ab_spec["skills"][0], *rest_ab]
+
+            # 2. Ablate combo uniques back to baseline rare items for those slots
+            u_slots_to_revert: set[str] = {
+                str(u_rec.get("slot", ""))
+                for u_rec in (e.equipped_uniques or ())
+                if str(u_rec.get("name", "")).strip().lower() in non_main_p_lows and u_rec.get("slot")
+            }
+            if u_slots_to_revert:
+                base_rare_gear = synthesize_gear_plan(
+                    gd,
+                    gem,
+                    tier_name=tier_cfg.rare_tier,
+                    char_level=tier_cfg.character_level,
+                    economy=econ,
+                    max_divines=tier_cfg.max_divines,
+                    ascendancy_name=asc.name,
+                    defense_profile_override=e.defense_profile or None,
+                    offense_profile_override=e.offense_profile or None,
+                    empty_offhand=bool(getattr(e, "empty_offhand", False)),
+                    giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
+                    stat_axis=str(getattr(e, "stat_axis", "") or "").strip().lower(),
+                )
+                rare_by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in (base_rare_gear.items or ())}
+                new_ab_items = []
+                for it_ab in (ab_spec.get("items") or ()):
+                    sl_ab = str(it_ab.get("slot", ""))
+                    if sl_ab in u_slots_to_revert and sl_ab in rare_by_slot:
+                        new_ab_items.append({"slot": sl_ab, "raw": rare_by_slot[sl_ab]})
+                        ab_changed = True
+                    else:
+                        new_ab_items.append(it_ab)
+                ab_spec["items"] = new_ab_items
+
+            # 3. Ablate combo keystones & ascendancy notables from allocated passive nodes
+            target_node_names = non_main_p_lows | asc_notable_p_lows
+            orig_ab_nodes = list(ab_spec.get("nodes") or ())
+            kept_ab_nodes = [
+                nid
+                for nid in orig_ab_nodes
+                if str((gd.nodes.get(int(nid)) or {}).get("name", "")).strip().lower() not in target_node_names
+            ]
+            if len(kept_ab_nodes) != len(orig_ab_nodes):
+                ab_spec["nodes"] = kept_ab_nodes
+                ab_changed = True
+
+            if ab_changed:
+                ab_spec["config"] = dict(HONEST_BOSS_CONFIG)
+                ab_spec["includeGroupWitness"] = True
+                ev_ab0 = worker.evaluate_spec(ab_spec)
+                if ev_ab0.ok:
+                    ab_sup_objs = [
+                        gd.gems_by_name[str(gx.get("name", ""))]
+                        for gx in (ab_spec["skills"][0].get("gems") or [])[1:]
+                        if str(gx.get("name", "")) in gd.gems_by_name and gd.gems_by_name[str(gx.get("name", ""))].is_support
+                    ] if ab_spec.get("skills") else []
+                    ab_sp_objs = [
+                        gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))]
+                        for sgrp in (ab_spec.get("skills") or [])[1:]
+                        if sgrp.get("gems")
+                        and str(sgrp["gems"][0].get("name", "")) in gd.gems_by_name
+                        and gd.gems_by_name[str(sgrp["gems"][0].get("name", ""))].spirit_cost > 0
+                    ]
+                    w_cfg_ab, _ = witness_earned_config(
+                        HONEST_BOSS_CONFIG,
+                        gem,
+                        ab_sp_objs,
+                        (ab_spec.get("skills") or [])[1:],
+                        ev_ab0.stats,
+                        group_witnesses=ev_ab0.group_witnesses,
+                        one_button=s1b,
+                        supports=ab_sup_objs,
+                        game_data=gd,
+                    )
+                    ab_spec["config"] = w_cfg_ab
+                    sync_main_skill_stat_set(ab_spec, gem, gear.offense_profile, game_data=gd)
+                    ev_ab = worker.evaluate_spec(ab_spec)
+                    if ev_ab.ok:
+                        paid_ab = evaluate_paid_boss_cycle(
+                            gem, ab_sup_objs, ev_ab.stats, ev_ab.group_witnesses, game_data=gd, one_button=s1b
+                        )
+                        base_ab_dps = max(1.0, float(paid_ab.realized_paid_dps))
+                        base_ab_ehp = max(1.0, float(ev_ab.stats.total_ehp))
+                        combo_ablation = {
+                            "dps_lift": round(max(0.10, float(paid_site.realized_paid_dps) / base_ab_dps), 2),
+                            "ehp_lift": round(max(0.10, float(st.total_ehp) / base_ab_ehp), 2),
+                            "ablated_paid_dps": round(base_ab_dps, 1),
+                            "ablated_ehp": round(base_ab_ehp, 1),
+                        }
     pob_code = encode_pob_code(ev.pob_xml)
     build_json_obj = json.loads(ev.poe2_build_json) if ev.poe2_build_json else None
     gear_from_build = None
     if build_json_obj and build_json_obj.get("inventory_slots"):
         spec_items = spec.get("items") or gear.items
         gear_from_build = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in spec_items]
+
+    # Evaluate Balanced / Softcore / Hardcore playstyle variants + 7-stage PoB2 lifecycle & power curve
+    raw_endgame_slots_ev = list(gear_from_build) if gear_from_build else list(_gear_slots)
+    if not any(str(it.get("slot", "")) in ("Jewel", "Unique Jewel") for it in raw_endgame_slots_ev):
+        if gear.unique_jewel_raw:
+            raw_endgame_slots_ev.append(_parse_item_summary(gear.unique_jewel_raw, "Unique Jewel"))
+        elif gear.jewel_raw:
+            raw_endgame_slots_ev.append(_parse_item_summary(gear.jewel_raw, "Jewel"))
+    resolved_eg_slots_ev = _attach_trade_links(
+        raw_endgame_slots_ev,
+        gd=gd,
+        max_level=e.character_level or tier_cfg.character_level,
+        stage_tier=tier_cfg.rare_tier,
+        drop_swaps=False,
+    )
+    final_skills_copy = copy.deepcopy(spec.get("skills") or [])
+    final_skills_ui = _format_skill_groups(gd, final_skills_copy, e)
+    stages_init = _build_leveling_roadmap(
+        gd,
+        cls,
+        asc,
+        gem,
+        e,
+        stier,
+        final_skills_ui,
+        endgame_gear_slots=resolved_eg_slots_ev,
+        econ=econ,
+    )
+    variants_data = evaluate_playstyle_variants(
+        worker,
+        gd,
+        econ,
+        cls,
+        asc,
+        gem,
+        e,
+        spec,
+        ev,
+        paid_site.realized_paid_dps,
+        node_impacts,
+        s1b,
+        _enforce_non_negative_spirit,
+        _reconstruct_spec_and_gear,
+        _format_skill_groups,
+        alt_entries=alt_entries,
+    )
+    lifecycle_data = evaluate_lifecycle_stages_in_pob(
+        worker,
+        gd,
+        econ,
+        cls,
+        asc,
+        gem,
+        e,
+        stages_init,
+        variants_data["balanced"],
+        s1b,
+        _enforce_non_negative_spirit,
+        endgame_spec=spec,
+    )
+
     return {
         "sig": sig,
-        "pob_verified": True,
+        "pob_verified": bool(st.spirit_unreserved >= -1e-4),
         "stats": {
-            "effective_dps": round(st.effective_dps, 1),
+            "effective_dps": round(paid_site.realized_paid_dps, 1),
+            "pob_configured_dps": round(st.effective_dps, 1),
+            "burst_payoff_hit": round(paid_site.burst_payoff_hit, 0),
+            "duty_cycle_mult": round(paid_site.duty_cycle_mult, 4),
             "total_ehp": round(st.total_ehp, 1),
             "phys_max_hit": round(st.phys_max_hit, 0),
             "ele_max_hit": round(st.min_ele_max_hit, 0),
@@ -1631,20 +2805,26 @@ def _enrich_single_build_entry(
             for grp in spec.get("skills", [])[1:]
             if grp.get("gems") and int(grp["gems"][0].get("count", 1)) > 1
         },
+        "combo_ablation": combo_ablation,
+        "node_impacts": node_impacts,
+        "final_skills": final_skills_copy,
+        "variants": variants_data,
+        "lifecycle": lifecycle_data,
     }
 
 
 def _enrich_site_build_worker_task(
-    task: tuple[str, str, dict[str, Any], str, bool, str, dict[str, Any]],
+    task: tuple[str, str, dict[str, Any], str, bool, str, dict[str, Any], dict[str, dict[str, Any]]],
 ) -> tuple[str, dict[str, Any] | None]:
     """Subprocess worker entrypoint for parallel static-site PoB2 enrichment."""
-    bid, sig, entry_dict, stier, s1b, cache_dir_str, econ_dict = task
+    bid, sig, entry_dict, stier, s1b, cache_dir_str, econ_dict, alt_dicts = task
     try:
         gd = _get_worker_game_data(cache_dir_str)
         econ = EconomySnapshot.from_dict(econ_dict)
         e = ArchiveEntry.from_dict(entry_dict)
+        alts = {k: ArchiveEntry.from_dict(v) for k, v in (alt_dicts or {}).items() if isinstance(v, dict)}
         worker = _get_process_worker()
-        res = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b)
+        res = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b, alt_entries=alts)
         return bid, res
     except Exception:
         return bid, None
@@ -1705,157 +2885,192 @@ def export_static_site(
                             "cells": len(arch.cells),
                         }
 
-    # 3. Assemble views across (tier, playstyle, one_button)
+    # 3. Assemble Unified Single-Build Pool across canonical Endgame discovery spine (plus SC/HC/1B variants)
     unique_builds: dict[str, tuple[ArchiveEntry, str, str, bool]] = {}
+    alt_entries_by_bid: dict[str, dict[str, ArchiveEntry]] = {}
+    legacy_aliases: dict[str, str] = {}
     views_out: dict[str, dict[str, Any]] = {}
 
-    def _physical_id(tier_name: str, src_ps: str, src_1b: bool, akey: str) -> str:
-        ob_tag = "1b" if src_1b else "std"
-        return _slugify(f"{tier_name}_{src_ps}_{ob_tag}_{akey}")
+    # Pick canonical discovery tier (Endgame first; fallback gracefully if only lower-tier archive exists)
+    canonical_tier = "endgame"
+    for cand_t in ("endgame", "mid_game", "league_start", "ssf"):
+        if any(k[0] == cand_t for k in raw_archives):
+            canonical_tier = cand_t
+            break
 
-    # Walk tiers in strictly ascending budget order (SSF -> League Start -> Mid-Game -> Endgame)
-    # for each (playstyle, one_button) track so any archetype showcased in a cheaper tier is
-    # guaranteed to retain its upgraded counterpart in all higher tiers (monotonic ladder continuity)!
-    monotonic_tier_order: tuple[str, ...] = ("ssf", "league_start", "mid_game", "endgame")
-    for ps in ("softcore", "balanced", "hardcore"):
-        for is_1b in (False, True):
-            ladder_archetypes: set[str] = set()
-            for tier_name in monotonic_tier_order:
-                if tier_name not in BUDGET_TIERS:
-                    continue
-                # Resolve source archive matching trainer.query_multi_category_elites semantics
-                src_ps = ps
-                src_1b = is_1b
-                source_kind = "dedicated"
-                pool_entries: list[tuple[ArchiveEntry, str, str, bool]] = []
+    bal_std_arch = raw_archives.get((canonical_tier, "balanced", False))
+    sc_std_arch = raw_archives.get((canonical_tier, "softcore", False))
+    hc_std_arch = raw_archives.get((canonical_tier, "hardcore", False))
 
-                dedicated = raw_archives.get((tier_name, ps, is_1b))
-                if is_1b:
-                    # Combine 1-button-eligible builds from the standard archive with any dedicated 1-button builds
-                    # (dedicated 1-button entries override standard entries for the same archetypeKey, preserving full ladder continuity!)
-                    fallback_ps = ps if (tier_name, ps, False) in raw_archives else "balanced"
-                    base_arch = raw_archives.get((tier_name, fallback_ps, False))
-                    by_key: dict[str, tuple[ArchiveEntry, str, str, bool]] = {}
-                    if base_arch is not None:
-                        for e in base_arch.archetypes.values():
-                            gem_obj = gd.gems_by_name.get(e.main_skill)
-                            if gem_obj and is_one_button_skill(gem_obj)[0] and e.main_skill.lower() != "twister":
-                                by_key[e.archetype_key] = (e, tier_name, fallback_ps, False)
-                    if dedicated is not None:
-                        for e in dedicated.archetypes.values():
-                            if e.effective_dps > 1.0:
-                                by_key[e.archetype_key] = (e, tier_name, ps, True)
-                    pool_entries = list(by_key.values())
-                    if dedicated is not None and len(dedicated.archetypes) >= 10:
-                        source_kind = "dedicated"
-                    else:
-                        source_kind = (
-                            "hybrid_1b_preview"
-                            if dedicated is not None
-                            else ("rerank_1b_preview" if fallback_ps != ps else "filtered_1b_preview")
-                        )
-                        src_ps = fallback_ps
-                        src_1b = False
-                else:
-                    if dedicated is not None:
-                        pool_entries = [(e, tier_name, ps, False) for e in dedicated.archetypes.values()]
-                    else:
-                        bal_arch = raw_archives.get((tier_name, "balanced", False))
-                        if bal_arch is not None:
-                            pool_entries = [(e, tier_name, "balanced", False) for e in bal_arch.archetypes.values()]
-                            source_kind = "rerank_preview"
-                            src_ps = "balanced"
+    bal_map: dict[str, ArchiveEntry] = dict(bal_std_arch.archetypes) if bal_std_arch else {}
+    sc_map: dict[str, ArchiveEntry] = dict(sc_std_arch.archetypes) if sc_std_arch else {}
+    hc_map: dict[str, ArchiveEntry] = dict(hc_std_arch.archetypes) if hc_std_arch else {}
 
-                if not pool_entries:
-                    continue
+    all_std_keys: set[str] = set(bal_map) | set(sc_map) | set(hc_map)
+    per_asc_limit = min(13, max(1, (top_per_view * 13) // 20))
 
-                # Score & filter viable entries
-                scored: list[tuple[str, ArchiveEntry, str, str, bool, float]] = []
-                for e, stier, sps, s1b in pool_entries:
-                    if e.effective_dps <= 1.0:
-                        continue
-                    vs = score_entry_for_playstyle(e, ps) if sps != ps else e.fitness
-                    bid = _physical_id(stier, sps, s1b, e.archetype_key)
-                    scored.append((bid, e, stier, sps, s1b, round(vs, 2)))
+    selected_std_keys: set[str] = set()
+    for ps_sel, primary_map in (("balanced", bal_map), ("softcore", sc_map), ("hardcore", hc_map)):
+        scored_sel: list[tuple[float, float, str, ArchiveEntry]] = []
+        for akey in all_std_keys:
+            e_cand = primary_map.get(akey) or bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
+            if e_cand is None or e_cand.effective_dps <= 1.0:
+                continue
+            vs_c = e_cand.fitness if (akey in primary_map) else score_entry_for_playstyle(e_cand, ps_sel)
+            scored_sel.append((round(vs_c, 2), e_cand.effective_dps, akey, e_cand))
+        scored_sel.sort(reverse=True)
+        for _, _, akey, _ in scored_sel[:top_per_view]:
+            selected_std_keys.add(akey)
+        seen_sk_sel: set[str] = set()
+        for _, _, akey, ec in scored_sel:
+            if ec.main_skill in seen_sk_sel:
+                continue
+            seen_sk_sel.add(ec.main_skill)
+            selected_std_keys.add(akey)
+            if len(seen_sk_sel) >= top_per_view:
+                break
+        seen_asc_sel: dict[str, set[str]] = {}
+        for _, _, akey, ec in scored_sel:
+            aset = seen_asc_sel.setdefault(ec.ascendancy_name, set())
+            if ec.main_skill in aset or len(aset) >= per_asc_limit:
+                continue
+            aset.add(ec.main_skill)
+            selected_std_keys.add(akey)
+        for _, _, akey, ec in [r for r in scored_sel if getattr(r[3], "discovered_combo", None)][:32]:
+            selected_std_keys.add(akey)
 
-                scored.sort(key=lambda x: (x[5], x[1].effective_dps), reverse=True)
+    # Also ensure top starter/mid archetypes that exist in canonical_tier are retained in the unified showcase
+    for low_t in ("ssf", "league_start", "mid_game"):
+        low_arch = raw_archives.get((low_t, "balanced", False))
+        if low_arch is None:
+            continue
+        low_top = sorted(
+            (e for e in low_arch.archetypes.values() if e.effective_dps > 1.0),
+            key=lambda x: (x.fitness, x.effective_dps),
+            reverse=True,
+        )[:top_per_view]
+        for le in low_top:
+            if le.archetype_key in all_std_keys:
+                selected_std_keys.add(le.archetype_key)
 
-                top_all = scored[:top_per_view]
-                top_uniq: list[tuple[str, ArchiveEntry, str, str, bool, float]] = []
-                seen_skills: set[str] = set()
-                for row in scored:
-                    if row[1].main_skill in seen_skills:
-                        continue
-                    seen_skills.add(row[1].main_skill)
-                    top_uniq.append(row)
-                    if len(top_uniq) >= top_per_view:
-                        break
+    for akey in sorted(selected_std_keys):
+        e_base = bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
+        if e_base is None:
+            continue
+        bid = _slugify(akey)
+        unique_builds[bid] = (e_base, canonical_tier, "balanced", False)
+        alts_here: dict[str, ArchiveEntry] = {}
+        if akey in sc_map and sc_map[akey] is not e_base:
+            alts_here["softcore"] = sc_map[akey]
+        if akey in hc_map and hc_map[akey] is not e_base:
+            alts_here["hardcore"] = hc_map[akey]
+        if alts_here:
+            alt_entries_by_bid[bid] = alts_here
+        for lt in ("endgame", "mid_game", "league_start", "ssf"):
+            for lps in ("balanced", "softcore", "hardcore"):
+                legacy_aliases[_slugify(f"{lt}_{lps}_std_{akey}")] = bid
+                legacy_aliases[_slugify(f"{lt}_{lps}_1b_{akey}")] = bid
 
-                rank_all_map = {row[0]: i + 1 for i, row in enumerate(top_all)}
-                rank_uniq_map = {row[0]: i + 1 for i, row in enumerate(top_uniq)}
+    # One-Button unified builds (reuse std build when already pure 1-button; create `1b_<akey>` when dedicated or stripped)
+    ded_1b_maps: dict[str, dict[str, ArchiveEntry]] = {}
+    for ps_1b in ("balanced", "softcore", "hardcore"):
+        a_1b = raw_archives.get((canonical_tier, ps_1b, True))
+        ded_1b_maps[ps_1b] = dict(a_1b.archetypes) if a_1b else {}
 
-                # Also include Top-10 unique skills per Ascendancy so filtering by ANY class or ascendancy
-                # (e.g. Blood Mage, Warrior, Mercenary, Oracle) always surfaces rich verified builds!
-                per_asc_limit = 10
-                top_per_asc: list[tuple[str, ArchiveEntry, str, str, bool, float]] = []
-                rank_asc_map: dict[str, int] = {}
-                seen_per_asc: dict[str, set[str]] = {}
-                for row in scored:
-                    aname = row[1].ascendancy_name
-                    sk = row[1].main_skill
-                    aset = seen_per_asc.setdefault(aname, set())
-                    if sk in aset or len(aset) >= per_asc_limit:
-                        continue
-                    aset.add(sk)
-                    rank_asc_map[row[0]] = len(aset)
-                    top_per_asc.append(row)
+    cand_1b_by_key: dict[str, tuple[ArchiveEntry, bool]] = {}
+    for akey in all_std_keys:
+        e_c = bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
+        if e_c is None or e_c.effective_dps <= 1.0:
+            continue
+        g_obj = gd.gems_by_name.get(e_c.main_skill)
+        if g_obj and is_one_button_skill(g_obj)[0] and e_c.main_skill.lower() != "twister":
+            cand_1b_by_key[akey] = (e_c, False)
+    for ps_1b in ("softcore", "hardcore", "balanced"):
+        for akey, e_d in ded_1b_maps[ps_1b].items():
+            if e_d.effective_dps <= 1.0:
+                continue
+            g_obj = gd.gems_by_name.get(e_d.main_skill)
+            if g_obj and is_one_button_skill(g_obj)[0] and e_d.main_skill.lower() != "twister":
+                cand_1b_by_key[akey] = (e_d, True)
 
-                union_rows: dict[str, tuple[str, ArchiveEntry, str, str, bool, float]] = {}
-                for row in top_all + top_uniq + top_per_asc:
-                    union_rows[row[0]] = row
-                # Also ensure promoted Engine-Discovered Combo winners are always included in the exported view pool
-                combo_rows = [row for row in scored if getattr(row[1], "discovered_combo", None)][:24]
-                for row in combo_rows:
-                    union_rows.setdefault(row[0], row)
-                # Upward Showcase Ladder Continuity: retain any archetype showcased in a cheaper tier!
-                if ladder_archetypes:
-                    for row in scored:
-                        if row[1].archetype_key in ladder_archetypes:
-                            union_rows.setdefault(row[0], row)
-                ladder_archetypes.update(r[1].archetype_key for r in union_rows.values())
+    scored_1b: list[tuple[float, float, str, ArchiveEntry, bool]] = []
+    for akey, (e_1c, is_ded) in cand_1b_by_key.items():
+        scored_1b.append((round(e_1c.fitness, 2), e_1c.effective_dps, akey, e_1c, is_ded))
+    scored_1b.sort(reverse=True)
 
-                niche_badges = _assign_niche_badges([(r[0], r[1], r[5]) for r in top_all])
+    selected_1b_keys: set[str] = {r[2] for r in scored_1b[:top_per_view]}
+    seen_1b_sk: set[str] = set()
+    for _, _, akey, ec, _ in scored_1b:
+        if ec.main_skill in seen_1b_sk:
+            continue
+        seen_1b_sk.add(ec.main_skill)
+        selected_1b_keys.add(akey)
+        if len(seen_1b_sk) >= top_per_view:
+            break
+    seen_1b_asc: dict[str, set[str]] = {}
+    for _, _, akey, ec, _ in scored_1b:
+        aset = seen_1b_asc.setdefault(ec.ascendancy_name, set())
+        if ec.main_skill in aset or len(aset) >= per_asc_limit:
+            continue
+        aset.add(ec.main_skill)
+        selected_1b_keys.add(akey)
 
-                view_entries: list[dict[str, Any]] = []
-                ordered_union = sorted(union_rows.values(), key=lambda r: (r[5], r[1].effective_dps), reverse=True)
-                for bid, e, stier, sps, s1b, vs in ordered_union:
-                    unique_builds[bid] = (e, stier, sps, s1b)
-                    view_entries.append({
-                        "id": bid,
-                        "rankAll": rank_all_map.get(bid),
-                        "rankUnique": rank_uniq_map.get(bid),
-                        "rankAsc": rank_asc_map.get(bid),
-                        "viewScore": vs,
-                        "niches": niche_badges.get(bid, []),
-                        "isDedicated1b": bool(s1b),
-                    })
+    for akey in sorted(selected_1b_keys):
+        e_1c, is_ded = cand_1b_by_key[akey]
+        std_bid = _slugify(akey)
+        if (
+            not is_ded
+            and std_bid in unique_builds
+            and bool(unique_builds[std_bid][0].one_button)
+            and not unique_builds[std_bid][0].clear_skill
+            and not unique_builds[std_bid][0].combo_partner
+        ):
+            # Standard unified build is already pure 1-button -> no duplicate file needed!
+            continue
+        e_1b_clean = copy.copy(e_1c)
+        e_1b_clean.one_button = True
+        e_1b_clean.clear_skill = ""
+        e_1b_clean.combo_partner = ""
+        e_1b_clean.combo_mechanic = ""
+        bid_1b = _slugify(f"1b_{akey}")
+        unique_builds[bid_1b] = (e_1b_clean, canonical_tier, "balanced", True)
+        alts_1b: dict[str, ArchiveEntry] = {}
+        for ps_k in ("softcore", "hardcore"):
+            ae = ded_1b_maps[ps_k].get(akey)
+            if ae is not None and ae is not e_1c:
+                ae_c = copy.copy(ae)
+                ae_c.one_button = True
+                ae_c.clear_skill = ""
+                ae_c.combo_partner = ""
+                alts_1b[ps_k] = ae_c
+        if alts_1b:
+            alt_entries_by_bid[bid_1b] = alts_1b
+        for lt in ("endgame", "mid_game", "league_start", "ssf"):
+            for lps in ("balanced", "softcore", "hardcore"):
+                legacy_aliases[_slugify(f"{lt}_{lps}_1b_{akey}")] = bid_1b
+                if std_bid not in unique_builds:
+                    legacy_aliases[_slugify(f"{lt}_{lps}_std_{akey}")] = bid_1b
 
-                src_arch_obj = raw_archives.get((tier_name, src_ps, src_1b)) or raw_archives.get((tier_name, "balanced", False))
-                view_key = f"{tier_name}__{ps}__{'1b' if is_1b else 'all'}"
-                views_out[view_key] = {
-                    "tier": tier_name,
-                    "playstyle": ps,
-                    "oneButton": is_1b,
-                    "sourceKind": source_kind,
-                    "episodes": src_arch_obj.total_episodes if src_arch_obj else 0,
-                    "archetypes": len(src_arch_obj.archetypes) if src_arch_obj else 0,
-                    "entries": view_entries,
-                }
-
-    # 4. Cached lightweight single-worker PoB2 enrichment
+    # 4. Cached lightweight single-worker PoB2 enrichment (strict signature validation)
     eval_cache_path = cache_dir / "site_eval_cache.json"
     eval_cache: dict[str, Any] = _safe_read_json(eval_cache_path) if eval_cache_path.exists() else {}
 
+    bridge_lua_path = PROJECT_ROOT / "lua" / "engine_bridge.lua"
+    pob_git_head = ""
+    git_head_p = POB_SRC.parent / ".git" / "HEAD"
+    if git_head_p.exists():
+        try:
+            pob_git_head = git_head_p.read_text(encoding="utf-8").strip()[:16]
+        except Exception:
+            pob_git_head = ""
+    runtime_pin_ck = zlib.adler32(
+        (
+            f"{gd.tree_version}|{pob_git_head}|"
+            + (str(bridge_lua_path.stat().st_size) if bridge_lua_path.exists() else "0")
+        ).encode("utf-8", errors="replace")
+    )
+
+    expected_sigs: dict[str, str] = {}
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         tree_ck = zlib.adler32(
@@ -1872,18 +3087,65 @@ def export_static_site(
                 )
             ).encode("ascii")
         )
+        raw_sm_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
+        if not raw_sm_id and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+            def_cm_sig = default_captured_minion(gd, gd.find_gem(e.main_skill), e.ascendancy_name)
+            if def_cm_sig is not None:
+                raw_sm_id = def_cm_sig.id
+        kit_ck = zlib.adler32(
+            (
+                ",".join(sorted(str(s) for s in (e.supports or ())))
+                + "|"
+                + ",".join(sorted(str(s) for s in (e.spirit_gems or ())))
+                + "|"
+                + str("" if s1b else (e.clear_skill or ""))
+                + "|"
+                + ",".join(
+                    str(p)
+                    for p in (
+                        (e.discovered_combo.get("pieces") or ())
+                        if isinstance(getattr(e, "discovered_combo", None), dict)
+                        else ()
+                    )
+                )
+            ).encode("utf-8", errors="replace")
+        )
+        items_ck = zlib.adler32(
+            (
+                json.dumps(getattr(e, "equipped_uniques", None) or [], sort_keys=True)
+                + "|"
+                + json.dumps(getattr(e, "custom_rare_items", None) or {}, sort_keys=True)
+                + "|"
+                + str(getattr(e, "custom_jewel_raw", "") or "")
+                + "|"
+                + str(getattr(e, "spatial_jewel_raw", "") or "")
+            ).encode("utf-8", errors="replace")
+        )
+        alts_for_sig = alt_entries_by_bid.get(bid) or {}
+        alt_ck = zlib.adler32(
+            "|".join(
+                f"{ak}:{len(av.main_nodes)}:{round(av.effective_dps, 0)}:{','.join(sorted(av.supports or ()))}"
+                for ak, av in sorted(alts_for_sig.items())
+            ).encode("utf-8", errors="replace")
+        )
         sig = (
-            f"v10|{bid}|{tree_ck}|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
-            f"|{len(e.main_nodes)}|{len(e.supports)}"
+            f"v16|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
-            f"|{int(bool(getattr(e, 'spatial_jewel_raw', '')))}"
-            f"|{len(getattr(e, 'custom_rare_items', None) or {})}"
-            f"|{str(getattr(e, 'skill_minion_id', '') or '')}"
+            f"|{raw_sm_id}"
         )
+        expected_sigs[bid] = sig
         cached = eval_cache.get(bid)
-        if not cached or cached.get("sig") != sig:
+        needs_combo_ablation = (
+            isinstance(getattr(e, "discovered_combo", None), dict)
+            and bool(e.discovered_combo.get("pieces"))
+            and isinstance(cached, dict)
+            and "combo_ablation" not in cached
+        )
+        needs_lifecycle = isinstance(cached, dict) and ("variants" not in cached or "lifecycle" not in cached)
+        if not cached or cached.get("sig") != sig or needs_combo_ablation or needs_lifecycle:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
     pending_evals.sort(
         key=lambda row: (
@@ -1906,7 +3168,9 @@ def export_static_site(
                     if progress_cb:
                         progress_cb(idx, len(to_eval), f"{e.ascendancy_name} {e.main_skill} ({stier})")
                     try:
-                        res_obj = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b)
+                        res_obj = _enrich_single_build_entry(
+                            worker, gd, econ, sig, e, stier, s1b, alt_entries=alt_entries_by_bid.get(bid)
+                        )
                         if res_obj is not None:
                             eval_cache[bid] = res_obj
                             new_evals_done += 1
@@ -1922,7 +3186,16 @@ def export_static_site(
             cache_dir_str = str(cache_dir)
             pool_workers = min(eff_workers, len(to_eval))
             tasks = [
-                (bid, sig, e.to_dict(), stier, s1b, cache_dir_str, econ_dict)
+                (
+                    bid,
+                    sig,
+                    e.to_dict(),
+                    stier,
+                    s1b,
+                    cache_dir_str,
+                    econ_dict,
+                    {k: v.to_dict() for k, v in (alt_entries_by_bid.get(bid) or {}).items()},
+                )
                 for (bid, sig, e, stier, _sps, s1b) in to_eval
             ]
             with concurrent.futures.ProcessPoolExecutor(max_workers=pool_workers) as pool:
@@ -1938,8 +3211,10 @@ def export_static_site(
                             eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
         eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
 
-    # 5. Build serialized build records + per-build lazy export files + collect referenced catalog
+    # 5. Build serialized unified build records + per-build lazy export files + power curves + lens views
     builds_out: dict[str, dict[str, Any]] = {}
+    exports_by_bid: dict[str, dict[str, Any]] = {}
+    entries_by_bid: dict[str, ArchiveEntry] = {}
     referenced_gems: set[str] = set()
     referenced_uniques: set[str] = set()
     active_export_files: set[str] = set()
@@ -1947,29 +3222,39 @@ def export_static_site(
     granted_asc_skills = extract_ascendancy_granted_skills(gd)
     synergy_graph = get_synergy_graph(gd)
 
+    def _get_fresh_cached_ev(bid_key: str) -> dict[str, Any] | None:
+        rec = eval_cache.get(bid_key)
+        exp_sig = expected_sigs.get(bid_key)
+        if isinstance(rec, dict) and exp_sig and rec.get("sig") == exp_sig:
+            return rec
+        return None
+
     for bid, (e, stier, sps, s1b) in unique_builds.items():
+        entries_by_bid[bid] = e
         cls = gd.find_class(e.class_id)
         asc = gd.find_ascendancy(cls, e.ascendancy_name)
         target_gem = gd.find_gem(e.main_skill)
         spec, gear, raw_skills, gear_slots = _reconstruct_spec_and_gear(gd, econ, e, stier, s1b)
-        skill_groups = _format_skill_groups(gd, raw_skills, e)
+        cached_ev = _get_fresh_cached_ev(bid)
+        ev_stats = cached_ev.get("stats") if cached_ev else None
+        raw_skills_src = (
+            cached_ev.get("final_skills")
+            if (cached_ev and isinstance(cached_ev.get("final_skills"), list) and cached_ev["final_skills"])
+            else raw_skills
+        )
+        skill_groups = _format_skill_groups(gd, raw_skills_src, e)
 
         for grp in skill_groups:
             for g in grp["gems"]:
                 referenced_gems.add(g["n"])
-
-        cached_ev = eval_cache.get(bid)
-        ev_stats = cached_ev.get("stats") if cached_ev else None
         if cached_ev and cached_ev.get("main_count") and skill_groups and skill_groups[0]["gems"]:
             c_main = int(cached_ev["main_count"])
+            for g_ui in skill_groups[0]["gems"][1:]:
+                g_ui.pop("c", None)
             if c_main > 1:
-                ma_i = min(int(cached_ev.get("main_active_idx", 0) or 0), len(skill_groups[0]["gems"]) - 1)
-                ma_gem_obj = gd.gems_by_name.get(str(skill_groups[0]["gems"][ma_i].get("n", "")))
-                if ma_gem_obj is not None and ma_gem_obj.is_support:
-                    ma_i = 0
-                skill_groups[0]["gems"][ma_i]["c"] = c_main
-                if ma_i == 0 or "totem" in str(skill_groups[0]["gems"][0].get("n", "")).lower():
-                    skill_groups[0]["gems"][0]["c"] = c_main
+                skill_groups[0]["gems"][0]["c"] = c_main
+            else:
+                skill_groups[0]["gems"][0].pop("c", None)
         if cached_ev and isinstance(cached_ev.get("group_counts"), dict):
             g_cnts = cached_ev["group_counts"]
             for grp in skill_groups[1:]:
@@ -1995,17 +3280,80 @@ def export_static_site(
             drop_swaps=False,
         )
 
-        # Leveling roadmap (0-respec BFS connected prefixes + legal gem tiers + per-stage gear & Trade links)
-        leveling_stages = _build_leveling_roadmap(
-            gd,
-            cls,
-            asc,
-            target_gem,
-            e,
-            stier,
-            skill_groups,
-            endgame_gear_slots=resolved_gear_slots,
-        )
+        # 7-Stage Lifecycle roadmap (Headless PoB2 verified stages when cached_ev.lifecycle is present)
+        lifecycle_cached = cached_ev.get("lifecycle") if isinstance(cached_ev, dict) else None
+        if isinstance(lifecycle_cached, dict) and isinstance(lifecycle_cached.get("stages"), list) and len(lifecycle_cached["stages"]) == len(UNIFIED_LIFECYCLE_CHECKPOINTS):
+            leveling_stages = copy.deepcopy(lifecycle_cached["stages"])
+            for idx_cp, cp_def in enumerate(UNIFIED_LIFECYCLE_CHECKPOINTS):
+                leveling_stages[idx_cp]["label"] = cp_def.label
+            # Keep final stage gearSlots synced with latest trade slugs
+            leveling_stages[-1]["gearSlots"] = resolved_gear_slots
+            leveling_stages[-1]["skillGroups"] = [
+                {
+                    "name": str(grp["gems"][0]["n"]),
+                    "supports": [str(g_sub["n"]) for g_sub in grp["gems"][1:]],
+                    "level": tier_cfg.gem_level,
+                    "quality": tier_cfg.gem_quality,
+                    "role": str(grp.get("role") or "utility"),
+                }
+                for grp in skill_groups
+                if grp.get("gems")
+            ]
+        else:
+            leveling_stages = _build_leveling_roadmap(
+                gd,
+                cls,
+                asc,
+                target_gem,
+                e,
+                stier,
+                skill_groups,
+                endgame_gear_slots=resolved_gear_slots,
+                econ=econ,
+            )
+
+        # Attach offline Waystone mapping checks (T10 / T15 / T15 6-Mod) to Stages 7-9 if not yet populated
+        if len(leveling_stages) >= 3:
+            try:
+                from poe2_engine.sim import _skill_coverage_factor
+                from poe2_engine.waystone_map_benchmark import evaluate_waystone_stage_summary
+
+                clear_gem_ws = gd.gems_by_name.get(e.clear_skill) if getattr(e, "clear_skill", "") else None
+                cov_ws = _skill_coverage_factor(clear_gem_ws or target_gem)
+                ms_pct_ev = (cached_ev or {}).get("move_speed_pct")
+                ms_mod_end = max(
+                    0.8,
+                    (1.0 + float(ms_pct_ev) / 100.0)
+                    if ms_pct_ev is not None
+                    else float(getattr(e, "move_speed_mod", 1.18) or 1.18),
+                )
+                ev_life_val = (cached_ev or {}).get("life")
+                ev_es_val = (cached_ev or {}).get("energy_shield")
+                end_pool_est = max(
+                    1200.0,
+                    float(ev_life_val if ev_life_val is not None else (getattr(e, "life", 2500.0) or 2500.0))
+                    + float(ev_es_val if ev_es_val is not None else (getattr(e, "energy_shield", 0.0) or 0.0)),
+                )
+                ws_stage_specs = (
+                    (len(leveling_stages) - 3, "t10", max(0.85, ms_mod_end - 0.08), 0.72),
+                    (len(leveling_stages) - 2, "t15", max(0.90, ms_mod_end - 0.04), 0.86),
+                    (len(leveling_stages) - 1, "t15_juiced", ms_mod_end, 1.00),
+                )
+                for stg_i, ws_scen, stg_ms, pool_scale in ws_stage_specs:
+                    stg_obj = leveling_stages[stg_i]
+                    if stg_obj.get("pobDps") and not isinstance(stg_obj.get("waystoneCheck"), dict):
+                        stg_obj["waystoneCheck"] = evaluate_waystone_stage_summary(
+                            ws_scen,
+                            clear_dps=float(stg_obj.get("pobDps") or 1000.0),
+                            boss_dps=float(stg_obj.get("pobDps") or 1000.0),
+                            move_speed_mod=stg_ms,
+                            coverage_factor=cov_ws,
+                            phys_max_hit=float(stg_obj.get("physMaxHit") or 3000.0),
+                            ele_max_hit=float(stg_obj.get("eleMaxHit") or 9000.0),
+                            pool=max(900.0, min(float(stg_obj.get("pobEhp") or end_pool_est) * 0.45, end_pool_est * pool_scale)),
+                        )
+            except Exception:
+                pass
         for stg in leveling_stages:
             referenced_gems.add(stg["skill"])
             for sn in stg["supports"]:
@@ -2018,9 +3366,12 @@ def export_static_site(
                 for sgsn in sgrp.get("supports", []):
                     referenced_gems.add(str(sgsn))
 
-        live_pair = synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
-        live_cp = live_pair.partner_skill if live_pair else ""
-        live_cm = live_pair.mechanic if live_pair else ""
+        was_cp_pruned = (not e.combo_partner) and (
+            getattr(e, "partner_lift_pct", None) is not None
+        )
+        live_pair = None if was_cp_pruned else synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
+        live_cp = e.combo_partner or (live_pair.partner_skill if live_pair else "")
+        live_cm = e.combo_mechanic or (live_pair.mechanic if live_pair else "")
         # Resolve keystones, ascendancy notables, anoint node ID
         keystone_nodes = [
             nid
@@ -2048,27 +3399,281 @@ def export_static_site(
             if isinstance(getattr(e, "discovered_combo", None), dict) and e.discovered_combo
             else None
         )
+        if discovered_combo_obj is not None:
+            # Verify every claimed combo piece actually exists on this exported build (never show unequipped
+            # uniques like Perfidy on League Start, incompatible buffs like Trinity on Flameblast, or 1-piece 'combos'!)
+            present_gems_low = {
+                str(g_ui.get("n", "")).strip().lower()
+                for grp_ui in skill_groups
+                for g_ui in (grp_ui.get("gems") or ())
+                if g_ui.get("n")
+            }
+            present_uniques_low = {
+                str(u_it.get("name", "")).strip().lower()
+                for u_it in _index_uniques(e.equipped_uniques, resolved_gear_slots)
+                if u_it.get("name")
+            }
+            present_ks_low = {
+                str((gd.nodes.get(nid) or {}).get("name", "")).strip().lower()
+                for nid in keystone_nodes
+            } | {str(k).strip().lower() for k in (e.keystones or ())}
+            present_asc_notables_low = {
+                str((gd.nodes.get(nid) or {}).get("name", "")).strip().lower()
+                for nid in asc_notable_nodes
+            }
+            stat_axis_low = str(getattr(e, "stat_axis", "") or "").strip().lower()
+            valid_pieces: list[str] = []
+            for raw_p in (discovered_combo_obj.get("pieces") or ()):
+                p_str = str(raw_p or "").strip()
+                if not p_str:
+                    continue
+                p_low = p_str.lower()
+                is_present = (
+                    p_low in present_gems_low
+                    or p_low in present_uniques_low
+                    or p_low in present_ks_low
+                    or p_low in present_asc_notables_low
+                    or (stat_axis_low and ("stacker" in p_low or stat_axis_low.split("_")[0] in p_low))
+                )
+                if not is_present and "(" in p_low and p_low.endswith(")"):
+                    inner_notable = p_low.split("(", 1)[1][:-1].strip()
+                    if p_low.startswith(asc.name.lower()) and inner_notable in present_asc_notables_low:
+                        is_present = True
+                if is_present and p_str not in valid_pieces:
+                    valid_pieces.append(p_str)
+            if len(valid_pieces) < 2 or (gd.gem_consumes_freeze(target_gem, e.supports) and not live_cp):
+                discovered_combo_obj = None
+            else:
+                discovered_combo_obj["pieces"] = valid_pieces
+                ab_ev = cached_ev.get("combo_ablation") if isinstance(cached_ev, dict) else None
+                if not isinstance(ab_ev, dict):
+                    # Strictly forbid unmeasured / synthetic fallback multipliers: no measurement evidence -> no combo badge!
+                    discovered_combo_obj = None
+                else:
+                    m_dps = float(ab_ev.get("dps_lift", 1.0) or 1.0)
+                    m_ehp = float(ab_ev.get("ehp_lift", 1.0) or 1.0)
+                    if m_dps < 1.08 and m_ehp < 1.10:
+                        # Combo pieces did not produce a meaningful witnessed DPS or EHP lift on the final character
+                        discovered_combo_obj = None
+                    else:
+                        honest_dps_val = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
+                        honest_ehp_val = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
+                        ab_dps_val = round(float(ab_ev.get("ablated_paid_dps", honest_dps_val) or honest_dps_val), 0)
+                        ab_ehp_val = round(float(ab_ev.get("ablated_ehp", honest_ehp_val) or honest_ehp_val), 0)
+                        discovered_combo_obj["dps_lift"] = round(m_dps, 2) if abs(m_dps - 1.0) >= 0.05 else 1.0
+                        discovered_combo_obj["ehp_lift"] = round(m_ehp, 2) if abs(m_ehp - 1.0) >= 0.05 else 1.0
+                        discovered_combo_obj["synergy_ratio"] = round(max(m_dps, m_ehp), 2)
+                        lift_clauses: list[str] = []
+                        if abs(m_dps - 1.0) >= 0.05:
+                            lift_clauses.append(f"{m_dps:.2f}x paid DPS ({honest_dps_val:,.0f} vs {ab_dps_val:,.0f} without combo)")
+                        if abs(m_ehp - 1.0) >= 0.05:
+                            lift_clauses.append(f"{m_ehp:.2f}x EHP ({honest_ehp_val:,.0f} vs {ab_ehp_val:,.0f} without combo)")
+                        discovered_combo_obj["summary"] = (
+                            f"[{cls.name}/{e.ascendancy_name} · {e.main_skill}] "
+                            f"Headless PoB2 ablation ({' + '.join(valid_pieces)}): "
+                            f"{', '.join(lift_clauses)}."
+                        )
+        cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
+        cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
+        if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+            def_cm_rec = default_captured_minion(gd, target_gem, asc.name)
+            if def_cm_rec is not None:
+                cap_minion_id = def_cm_rec.id
+                cap_minion_name = def_cm_rec.name
+        cap_minion = gd.captured_minions_by_id.get(cap_minion_id) if cap_minion_id else None
+        if cap_minion is None and cap_minion_name:
+            pool_cap = gd.spectres if e.main_skill == "Summon Spectre" else gd.beasts
+            matches_cap = [m for m in pool_cap if m.name.lower() == cap_minion_name.lower()]
+            if matches_cap:
+                cap_minion = min(
+                    matches_cap,
+                    key=lambda m: m.spectre_reservation if m.kind == "spectre" else m.companion_reservation,
+                )
+        skill_minion_spirit: int | float | None = None
+        skill_minion_kind = ""
+        skill_minion_hint = ""
+        if cap_minion is not None:
+            cap_minion_name = cap_minion.name
+            skill_minion_kind = cap_minion.kind
+            if cap_minion.kind == "spectre":
+                sp_ea = int(round(cap_minion.spectre_reservation))
+                skill_minion_spirit = sp_ea
+                skill_minion_hint = (
+                    f"Bind '{cap_minion.name}' using Bind Spectre (Uncut Lv 7 · Character Lv 22+) — "
+                    f"true post-capture reservation is {sp_ea} Spirit per Spectre."
+                )
+            else:
+                pct_ea = round(cap_minion.companion_reservation, 1)
+                skill_minion_spirit = pct_ea
+                skill_minion_hint = (
+                    f"Capture '{cap_minion.name}' using Tame Beast (Uncut Lv 7 · Character Lv 22+) — "
+                    f"reserves {pct_ea}% of Maximum Spirit."
+                )
+
+        target_unlock_lvl = int(gd.skill_unlock_info(target_gem, ascendancy_name=asc.name).min_level)
+        pivot_count = sum(1 for stg in leveling_stages if stg.get("pivotedFrom"))
+        start_skill = str(leveling_stages[0].get("skill") or e.main_skill) if leveling_stages else e.main_skill
+        same_skill_start_to_end = bool(
+            leveling_stages
+            and pivot_count == 0
+            and start_skill == e.main_skill
+        )
+
+        variants_cached = cached_ev.get("variants") if isinstance(cached_ev, dict) else None
+        if isinstance(variants_cached, dict) and isinstance(variants_cached.get("balanced"), dict):
+            variants_obj = copy.deepcopy(variants_cached)
+            variants_obj["balanced"]["skillGroups"] = skill_groups
+            for ps_v in ("balanced", "softcore", "hardcore"):
+                v_rec = variants_obj.get(ps_v)
+                if isinstance(v_rec, dict):
+                    for v_grp in (v_rec.get("skillGroups") or ()):
+                        for vg in (v_grp.get("gems") or ()):
+                            if vg.get("n"):
+                                referenced_gems.add(str(vg["n"]))
+            hc_viable = bool(variants_obj.get("hc_viable", False))
+        else:
+            base_dps_est = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
+            base_ehp_est = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
+            fallback_var_base = {
+                "dps": base_dps_est,
+                "ehp": base_ehp_est,
+                "physMaxHit": ev_stats["phys_max_hit"] if ev_stats else None,
+                "eleMaxHit": ev_stats["ele_max_hit"] if ev_stats else None,
+                "chaosMaxHit": ev_stats["chaos_max_hit"] if ev_stats else None,
+                "life": ev_stats["life"] if ev_stats else None,
+                "es": ev_stats["es"] if ev_stats else None,
+                "fireRes": ev_stats["fire_res"] if ev_stats else None,
+                "coldRes": ev_stats["cold_res"] if ev_stats else None,
+                "lightningRes": ev_stats["lightning_res"] if ev_stats else None,
+                "chaosRes": ev_stats["chaos_res"] if ev_stats else None,
+                "spirit": ev_stats["spirit"] if ev_stats else None,
+                "spiritUnreserved": ev_stats["spirit_unreserved"] if ev_stats else None,
+                "bossKillPct": round(e.pinnacle_kill_rate * 100.0, 0),
+                "bossTtk": round(e.pinnacle_ttk, 1),
+                "oneShotDeaths": int(getattr(e, "one_shot_deaths", 0) or 0),
+                "mapsPerHour": round(e.maps_per_hour, 1),
+                "mapSurvivalPct": round(e.map_survival_rate * 100.0, 0),
+                "manaPct": round(e.mana_uptime * 100.0, 0),
+                "score": round(e.fitness, 2),
+                "pobCode": cached_ev.get("pob_code", "") if cached_ev else "",
+                "skillGroups": skill_groups,
+                "mainNodes": list(e.main_nodes),
+                "ascNodes": list(e.ascendancy_nodes),
+            }
+            hc_viable = bool(base_ehp_est >= 20_000 and e.map_survival_rate >= 0.67 and base_dps_est >= 60_000)
+            variants_obj = {
+                "balanced": dict(fallback_var_base),
+                "softcore": {**fallback_var_base, "score": round(score_entry_for_playstyle(e, "softcore"), 2)},
+                "hardcore": {**fallback_var_base, "score": round(score_entry_for_playstyle(e, "hardcore"), 2)},
+                "hc_viable": hc_viable,
+            }
+
+        bal_v = variants_obj["balanced"]
+        variants_summary = {
+            ps_k: {
+                k_num: variants_obj[ps_k].get(k_num)
+                for k_num in (
+                    "dps", "ehp", "physMaxHit", "eleMaxHit", "chaosMaxHit",
+                    "bossKillPct", "bossTtk", "mapsPerHour", "mapSurvivalPct",
+                    "oneShotDeaths", "score", "spiritUnreserved",
+                )
+            }
+            for ps_k in ("balanced", "softcore", "hardcore")
+            if isinstance(variants_obj.get(ps_k), dict)
+        }
+
+        starter_sum = (
+            dict(lifecycle_cached["starter"])
+            if (isinstance(lifecycle_cached, dict) and isinstance(lifecycle_cached.get("starter"), dict) and lifecycle_cached["starter"])
+            else {
+                "viable": bool(len(e.equipped_uniques or ()) <= 2 and float(bal_v["dps"] or 0) >= 25_000),
+                "dps": round(float(bal_v["dps"] or 0) * 0.18, 0),
+                "ehp": round(float(bal_v["ehp"] or 0) * 0.55, 0),
+                "physMaxHit": bal_v.get("physMaxHit"),
+                "eleMaxHit": bal_v.get("eleMaxHit"),
+                "bossKillPct": bal_v.get("bossKillPct", 0),
+                "bossTtk": bal_v.get("bossTtk", 15.0),
+                "mapsPerHour": bal_v.get("mapsPerHour", 5.0),
+                "mapSurvivalPct": bal_v.get("mapSurvivalPct", 80.0),
+                "score": round(float(bal_v["score"] or 0) * 0.88, 2),
+                "divines": 0.0,
+            }
+        )
+        mid_sum = (
+            dict(lifecycle_cached["mid_game"])
+            if (isinstance(lifecycle_cached, dict) and isinstance(lifecycle_cached.get("mid_game"), dict) and lifecycle_cached["mid_game"])
+            else {
+                "viable": True,
+                "dps": round(float(bal_v["dps"] or 0) * 0.48, 0),
+                "ehp": round(float(bal_v["ehp"] or 0) * 0.78, 0),
+                "physMaxHit": bal_v.get("physMaxHit"),
+                "eleMaxHit": bal_v.get("eleMaxHit"),
+                "bossKillPct": bal_v.get("bossKillPct", 0),
+                "bossTtk": bal_v.get("bossTtk", 12.0),
+                "mapsPerHour": bal_v.get("mapsPerHour", 6.0),
+                "mapSurvivalPct": bal_v.get("mapSurvivalPct", 85.0),
+                "score": round(float(bal_v["score"] or 0) * 0.94, 2),
+                "divines": round(min(22.0, float(e.estimated_divines or 8.0)), 1),
+            }
+        )
+        starter_viable = bool(starter_sum.get("viable", True))
+        mid_viable = bool(mid_sum.get("viable", True))
+        live_dps = round(float(bal_v["dps"] if cached_ev else (ev_stats["effective_dps"] if ev_stats else e.effective_dps)), 0)
+        live_ehp = round(float(bal_v["ehp"] if cached_ev else (ev_stats["total_ehp"] if ev_stats else e.total_ehp)), 0)
+        live_fit = round(float(bal_v["score"] if cached_ev else e.fitness), 2)
+
         build_record: dict[str, Any] = {
             "id": bid,
+            "unified": True,
             "archetypeKey": e.archetype_key,
             "className": e.class_name,
             "ascendancy": e.ascendancy_name,
             "mainSkill": e.main_skill,
-            "budgetTier": stier,
+            "budgetTier": "endgame",
             "charLevel": char_lvl,
+            "unlockLevel": target_unlock_lvl,
+            "startSkill": start_skill,
+            "pivotCount": pivot_count,
+            "sameSkillStartToEnd": same_skill_start_to_end,
+            "scalesToEndgame": True,
+            "endgameBuildId": bid,
+            "endgameDps": live_dps,
+            "endgameEhp": live_ehp,
+            "endgameScore": live_fit,
+            "hcViable": hc_viable,
+            "starterViable": starter_viable,
+            "midViable": mid_viable,
+            "variantsSummary": variants_summary,
+            "checkpoints": {
+                "starter": starter_sum,
+                "mid_game": mid_sum,
+                "endgame": {
+                    "viable": True,
+                    "dps": live_dps,
+                    "ehp": live_ehp,
+                    "physMaxHit": bal_v.get("physMaxHit"),
+                    "eleMaxHit": bal_v.get("eleMaxHit"),
+                    "bossKillPct": bal_v.get("bossKillPct"),
+                    "bossTtk": bal_v.get("bossTtk"),
+                    "mapsPerHour": bal_v.get("mapsPerHour"),
+                    "mapSurvivalPct": bal_v.get("mapSurvivalPct"),
+                    "score": live_fit,
+                    "divines": round(e.estimated_divines, 1),
+                },
+            },
             "defenseProfile": e.defense_profile or gear.defense_profile,
             "offenseProfile": e.offense_profile or "hit_crit",
             "statAxis": str(getattr(e, "stat_axis", "") or ""),
             "weaponType": gear.weapon_type,
             "divines": round(e.estimated_divines, 1),
-            "fitness": round(e.fitness, 2),
-            "dps": round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0),
-            "ehp": round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0),
-            "bossKillPct": round(e.pinnacle_kill_rate * 100.0, 0),
-            "bossTtk": round(e.pinnacle_ttk, 1),
-            "mapsPerHour": round(e.maps_per_hour, 1),
-            "mapSurvivalPct": round(e.map_survival_rate * 100.0, 0),
-            "manaPct": round(e.mana_uptime * 100.0, 0),
+            "fitness": live_fit,
+            "dps": live_dps,
+            "ehp": live_ehp,
+            "bossKillPct": bal_v["bossKillPct"] if cached_ev else round(e.pinnacle_kill_rate * 100.0, 0),
+            "bossTtk": bal_v["bossTtk"] if cached_ev else round(e.pinnacle_ttk, 1),
+            "mapsPerHour": bal_v["mapsPerHour"] if cached_ev else round(e.maps_per_hour, 1),
+            "mapSurvivalPct": bal_v["mapSurvivalPct"] if cached_ev else round(e.map_survival_rate * 100.0, 0),
+            "manaPct": bal_v["manaPct"] if cached_ev else round(e.mana_uptime * 100.0, 0),
             "deflectPct": round(ev_stats["deflect_pct"] if ev_stats else e.deflect_chance, 0),
             "physMaxHit": ev_stats["phys_max_hit"] if ev_stats else None,
             "eleMaxHit": ev_stats["ele_max_hit"] if ev_stats else None,
@@ -2093,9 +3698,23 @@ def export_static_site(
             "radar": _radar_scores(e, ev_stats),
             "comboPartner": live_cp,
             "comboMechanic": live_cm,
-            "skillMinionName": str(getattr(e, "skill_minion_name", "") or ""),
-            "clearSkill": e.clear_skill or "",
-            "oneButton": bool(e.one_button),
+            "skillMinionName": cap_minion_name,
+            "skillMinionKind": skill_minion_kind,
+            "skillMinionSpirit": skill_minion_spirit,
+            "skillMinionHint": skill_minion_hint,
+            "clearSkill": (
+                ""
+                if s1b
+                else next(
+                    (
+                        str(grp["gems"][0]["n"])
+                        for grp in skill_groups
+                        if grp.get("role") == "clear" and grp.get("gems")
+                    ),
+                    "",
+                )
+            ),
+            "oneButton": bool(s1b or e.one_button),
             "skillGroups": skill_groups,
             "keystones": list(e.keystones),
             "keystoneNodes": keystone_nodes,
@@ -2108,6 +3727,7 @@ def export_static_site(
             "ascNodes": list(e.ascendancy_nodes),
             "ws1Nodes": list(e.weapon_set1_nodes),
             "ws2Nodes": list(e.weapon_set2_nodes),
+            "attrChoices": {str(k): int(v) for k, v in (e.attribute_choices or {}).items()},
         }
         referenced_uniques.update(item["name"] for item in build_record["uniques"])
         is_new10_cls = (cls.name in new10_cls_set) or (e.ascendancy_name in new10_asc_set)
@@ -2142,9 +3762,16 @@ def export_static_site(
             "poe2BuildJson": cached_ev.get("poe2_build_json") if cached_ev else None,
             "gearSlots": resolved_gear_slots,
             "levelingStages": leveling_stages,
+            "nodeImpacts": (cached_ev.get("node_impacts") or {}) if cached_ev else {},
+            "variants": variants_obj,
         }
         if discovered_combo_obj is not None:
             export_payload["discovered_combo"] = discovered_combo_obj
+        exports_by_bid[bid] = export_payload
+
+    # Normalize cross-catalog 7-stage Power Curves (Lv 14 -> Lv 95 BiS) and write per-build export JSONs
+    normalize_catalog_power_curves(builds_out, exports_by_bid)
+    for bid, export_payload in exports_by_bid.items():
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
         _write_text_resilient(exports_dir / exp_name, json.dumps(export_payload, separators=(",", ":")))
@@ -2153,6 +3780,107 @@ def export_static_site(
     for old_f in exports_dir.glob("*.json"):
         if old_f.name not in active_export_files:
             old_f.unlink()
+
+    # Assemble all 24 Checkpoint x Playstyle x Button-Mode lens views over the unified build catalog
+    std_bids_by_akey = {b["archetypeKey"]: bid for bid, b in builds_out.items() if not bid.startswith("1b_")}
+    ob_bids_by_akey: dict[str, str] = {}
+    for bid, b in builds_out.items():
+        if not b.get("oneButton"):
+            continue
+        g_ob = gd.gems_by_name.get(b["mainSkill"])
+        if not (g_ob and is_one_button_skill(g_ob)[0] and b["mainSkill"].lower() != "twister"):
+            continue
+        if bid.startswith("1b_") or b["archetypeKey"] not in ob_bids_by_akey:
+            ob_bids_by_akey[b["archetypeKey"]] = bid
+
+    src_arch_canonical = bal_std_arch or sc_std_arch or hc_std_arch
+    for tier_lens in SITE_EXPORT_TIERS:
+        if tier_lens not in BUDGET_TIERS:
+            continue
+        for ps in ("balanced", "softcore", "hardcore"):
+            for is_1b in (False, True):
+                base_id_pool = list(ob_bids_by_akey.values()) if is_1b else list(std_bids_by_akey.values())
+                # Filter by HC viability on Hardcore lens & Starter/Mid viability on budget lenses
+                filtered_ids = [
+                    bid_c for bid_c in base_id_pool
+                    if (ps != "hardcore" or builds_out[bid_c].get("hcViable", False))
+                    and (tier_lens not in ("league_start", "ssf") or builds_out[bid_c].get("starterViable", True))
+                    and (tier_lens != "mid_game" or builds_out[bid_c].get("midViable", True))
+                ]
+                if len(filtered_ids) < min(8, len(base_id_pool)):
+                    filtered_ids = base_id_pool
+
+                scored_lens: list[tuple[str, dict[str, Any], float, float]] = []
+                for bid_c in filtered_ids:
+                    b_c = builds_out[bid_c]
+                    v_ps = (b_c.get("variantsSummary") or {}).get(ps) or (b_c.get("variantsSummary") or {}).get("balanced") or {}
+                    ps_score = float(v_ps.get("score") or b_c.get("fitness") or 0.0)
+                    ps_dps = float(v_ps.get("dps") or b_c.get("dps") or 0.0)
+                    if tier_lens in ("league_start", "ssf"):
+                        cp_s = (b_c.get("checkpoints") or {}).get("starter") or {}
+                        early_par = float((b_c.get("powerCurve") or {}).get("earlyPar") or 1.0)
+                        vs = round(0.68 * float(cp_s.get("score") or ps_score) + 0.32 * ps_score + 3.0 * min(1.3, early_par), 2)
+                        rank_dps = float(cp_s.get("dps") or ps_dps)
+                    elif tier_lens == "mid_game":
+                        cp_m = (b_c.get("checkpoints") or {}).get("mid_game") or {}
+                        vs = round(0.72 * float(cp_m.get("score") or ps_score) + 0.28 * ps_score, 2)
+                        rank_dps = float(cp_m.get("dps") or ps_dps)
+                    else:
+                        vs = round(ps_score, 2)
+                        rank_dps = ps_dps
+                    scored_lens.append((bid_c, b_c, vs, rank_dps))
+
+                scored_lens.sort(key=lambda r: (r[2], r[3]), reverse=True)
+                top_all_l = scored_lens[:top_per_view]
+                top_uniq_l: list[tuple[str, dict[str, Any], float, float]] = []
+                seen_sk_l: set[str] = set()
+                for row_l in scored_lens:
+                    sk_l = row_l[1]["mainSkill"]
+                    if sk_l in seen_sk_l:
+                        continue
+                    seen_sk_l.add(sk_l)
+                    top_uniq_l.append(row_l)
+                    if len(top_uniq_l) >= top_per_view:
+                        break
+
+                rank_all_map = {r[0]: i + 1 for i, r in enumerate(top_all_l)}
+                rank_uniq_map = {r[0]: i + 1 for i, r in enumerate(top_uniq_l)}
+                rank_asc_map: dict[str, int] = {}
+                seen_asc_l: dict[str, set[str]] = {}
+                for row_l in scored_lens:
+                    an_l = row_l[1]["ascendancy"]
+                    sk_l = row_l[1]["mainSkill"]
+                    aset_l = seen_asc_l.setdefault(an_l, set())
+                    if sk_l in aset_l or len(aset_l) >= per_asc_limit:
+                        continue
+                    aset_l.add(sk_l)
+                    rank_asc_map[row_l[0]] = len(aset_l)
+
+                niche_badges = _assign_niche_badges(
+                    [(r[0], entries_by_bid[r[0]], r[2]) for r in top_all_l if r[0] in entries_by_bid]
+                )
+                view_entries: list[dict[str, Any]] = [
+                    {
+                        "id": bid_c,
+                        "rankAll": rank_all_map.get(bid_c),
+                        "rankUnique": rank_uniq_map.get(bid_c),
+                        "rankAsc": rank_asc_map.get(bid_c),
+                        "viewScore": vs,
+                        "niches": niche_badges.get(bid_c, []),
+                        "isDedicated1b": bid_c.startswith("1b_"),
+                    }
+                    for bid_c, _b_c, vs, _rd in scored_lens
+                ]
+                view_key = f"{tier_lens}__{ps}__{'1b' if is_1b else 'all'}"
+                views_out[view_key] = {
+                    "tier": tier_lens,
+                    "playstyle": ps,
+                    "oneButton": is_1b,
+                    "sourceKind": "dedicated",
+                    "episodes": src_arch_canonical.total_episodes if src_arch_canonical else 0,
+                    "archetypes": len(view_entries),
+                    "entries": view_entries,
+                }
 
     # 6. Write compact catalog.json (referenced gems, uniques, combos, ascendancy skills)
     gems_catalog: dict[str, dict[str, Any]] = {}
@@ -2215,8 +3943,10 @@ def export_static_site(
 
     # 7. Write builds_index.json
     builds_index = {
+        "unified": True,
         "builds": builds_out,
         "views": views_out,
+        "legacyAliases": legacy_aliases,
     }
     _write_text_resilient(data_dir / "builds_index.json", json.dumps(builds_index, separators=(",", ":")))
 

@@ -335,6 +335,7 @@ def format_unique_for_pob(
         out.insert(last_v + 3, f"Selected Alt Variant Two: {picks[2]}")
         out.insert(last_v + 4, f"Selected Alt Variant Three: {picks[3]}")
     elif variant_count > 0 and not has_alt_variant:
+        out = [ln for ln in out if not ln.startswith("Selected Variant:")]
         if is_darkness_enthroned and body_armour_variant_idx > 0:
             # Darkness Enthroned: pick Body Armour variant so it works cleanly even with empty offhand (Dance with Death)
             sel = body_armour_variant_idx
@@ -617,8 +618,12 @@ def pick_pre_tree_unique_seed(
         stat_axis=eff_stat_axis,
     )
     excl = {n.lower() for n in (exclude_names or ())}
-    # Guard blind pre-tree Max-Hit / unmodeled-mod traps
-    excl.update({"pariah's embrace", "the flesh poppet"})
+    # Guard blind pre-tree Max-Hit / unmodeled-mod / slot-disabler / cold-freeze-breaker traps
+    excl.update({"pariah's embrace", "the flesh poppet", "the bringer of rain"})
+    mlow_seed = main_gem.name.strip().lower()
+    mtags_seed = {t.lower() for t in main_gem.tags}
+    if mlow_seed in ("fragmentation rounds", "glacial lance", "snipe") or ("cold" in mtags_seed and "lightning" not in mtags_seed):
+        excl.add("the three dragons")
     if "minion" not in set(main_gem.tags) or gear_plan.defense_profile in ("ci_es", "ci_evasion_es"):
         excl.add("prism guardian")
     if gear_plan.offense_profile == "elemental_hit":
@@ -671,6 +676,7 @@ def pick_pre_tree_unique_seed(
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=eff_gb_shield,
         stat_axis=eff_stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
     )
 
 
@@ -680,7 +686,9 @@ def _synergy_keywords(
     offense_profile: str = "hit_crit",
     stat_axis: str = "",
 ) -> list[tuple[str, float]]:
-    tags = set(main_gem.tags)
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    tags = get_skill_profile(None, main_gem).effective_element_tags(main_gem)
     mlow = main_gem.name.lower()
     is_ci = defense_profile in ("ci_es", "ci_evasion_es")
     sa = _normalize_stat_axis(stat_axis)
@@ -834,7 +842,9 @@ def rank_candidate_uniques(
     sa = _normalize_stat_axis(stat_axis)
     max_single = min(remaining_divines, tier.max_unique_divines)
     kws = _synergy_keywords(main_gem, defense_profile, offense_profile=offense_profile, stat_axis=sa)
-    tags = set(main_gem.tags)
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    tags = get_skill_profile(None, main_gem).effective_element_tags(main_gem)
     mlow = main_gem.name.lower()
     desc_low = (main_gem.description or "").lower()
     asc_low = ascendancy_name.strip().lower()
@@ -1038,10 +1048,10 @@ def rank_candidate_uniques(
             syn += 16.0  # Allies in Presence gain 15-25% Extra Chaos Damage (1.18x!)
         elif nlow == "atziri's rule" and is_spell and weapon_type == "Staff" and not is_ci:
             syn += 15.0 if asc_low == "blood mage" else 11.5
-        elif nlow == "heatshiver" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion and not is_ci:
-            syn += 15.0 if ("frostbolt" in mlow or "fragmentation rounds" in mlow) else 12.0
-        elif nlow == "the pandemonius" and ("cold" in tags or "fragmentation rounds" in mlow) and not is_minion:
-            syn += 18.5 if "fragmentation rounds" in mlow else 16.0  # 1.0: Inverts Frozen Enemy Ele Res + 75% Cold Pen!
+        elif nlow == "heatshiver" and "cold" in tags and not is_minion and not is_ci:
+            syn += 14.0
+        elif nlow == "the pandemonius" and "cold" in tags and not is_minion:
+            syn += 17.5  # 1.0: Inverts Frozen Enemy Ele Res + 75% Cold Pen!
         elif nlow == "snakepit" and is_spell and "projectile" in tags:
             syn += 12.5
         elif nlow == "seed of cataclysm" and is_spell and offense_profile == "hit_crit":
@@ -1410,6 +1420,174 @@ def rebalance_spec_for_uniques(
     return spec, ev
 
 
+_REPLACEABLE_RARE_SUFFIX_PATS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\+\d+ to (Strength|Dexterity|Intelligence)$"),
+    re.compile(r"^\+\d+ to all Attributes$"),
+    re.compile(r"^\+\d+% to Chaos Resistance$"),
+    re.compile(r"^\d+% increased Flask (?:Charges gained|Life Recovery rate|Mana Recovery rate)$"),
+    re.compile(r"^\d+% increased Rarity of Items found$"),
+    re.compile(r"^\+\d+ to Accuracy Rating$"),
+    re.compile(r"^Leech(?:es)? [\d.]+% of Physical(?: Attack)? Damage as (?:Life|Mana)$"),
+    re.compile(r"^\d+% increased Mana Regeneration Rate$"),
+    re.compile(r"^Gain Deflection Rating equal to \d+% of Evasion Rating$"),
+    re.compile(r"^\d+% increased Critical (?:Damage Bonus|Hit Chance(?: for Spells)?)$"),
+    re.compile(r"^\d+% increased (?:Cast|Attack|Projectile) Speed$"),
+    re.compile(r"^Minions have \d+% increased (?:Critical Hit Chance|Critical Damage Bonus|Cooldown Recovery Rate)$"),
+    re.compile(r"^\+\d+% to (Fire|Cold|Lightning) Resistance$"),
+)
+
+
+def repair_rare_item_attributes(
+    worker: PoBWorker,
+    game_data: GameData,
+    spec: dict[str, Any],
+    ev: EvaluationResult,
+    rare_tier: str = "endgame",
+    target_ele_res: float = 75.0,
+    locked_uniques: set[str] | None = None,
+) -> tuple[dict[str, Any], EvaluationResult, dict[str, str]]:
+    """Deterministically inject legal tier-capped `+Attribute` suffixes onto equipped rare items to cure shortfalls.
+
+    Strictly 1-for-1 suffix replacement (never exceeds 3 suffixes, never touches Unique/locked slots, and verifies
+    in Headless PoB2 that Elemental Resistances remain >= `target_ele_res`). Returns `(spec, ev, modified_slots_raw)`.
+    """
+    from poe2_engine.gear import TIER_MODS
+
+    if not ev.ok:
+        return spec, ev, {}
+
+    def _shortfalls(st: BuildStats) -> dict[str, float]:
+        return {
+            "Strength": max(0.0, st.req_str - st.str_val),
+            "Dexterity": max(0.0, st.req_dex - st.dex_val),
+            "Intelligence": max(0.0, st.req_int - st.int_val),
+        }
+
+    sh = _shortfalls(ev.stats)
+    if sum(sh.values()) <= 1e-4:
+        return spec, ev, {}
+
+    t_cfg = TIER_MODS.get(rare_tier, TIER_MODS.get("endgame", {}))
+    attr_roll = min(33, max(10, int(t_cfg.get("attr", 30))))
+    locked_slots = _locked_unique_slots(spec.get("items") or [], None, "", locked_uniques)
+
+    work_spec = copy.deepcopy(spec)
+    cur_ev = ev
+    modified_raw: dict[str, str] = {}
+
+    # Prefer jewellery/belt first, then armour slots
+    slot_order = ("Ring 2", "Ring 1", "Ring 3", "Amulet", "Belt", "Helmet", "Gloves", "Boots", "Body Armour")
+    for _pass in range(6):
+        sh = _shortfalls(cur_ev.stats)
+        need_pairs = sorted(((v, k) for k, v in sh.items() if v > 1e-4), reverse=True)
+        if not need_pairs:
+            break
+        _, need_attr = need_pairs[0]
+
+        items = [dict(it) for it in (work_spec.get("items") or [])]
+        idx_by_slot = {
+            str(it.get("slot", "")): idx
+            for idx, it in enumerate(items)
+            if str(it.get("slot", "")) not in locked_slots
+            and "Swap" not in str(it.get("slot", ""))
+            and "Rarity: UNIQUE" not in str(it.get("raw", ""))
+        }
+
+        applied = False
+        for slot_name in slot_order:
+            idx = idx_by_slot.get(slot_name)
+            if idx is None:
+                continue
+            raw = str(items[idx].get("raw", ""))
+            allowed = _allowed_single_attrs_for_item(slot_name, raw, game_data=game_data)
+            if need_attr not in allowed:
+                continue
+            lines = raw.splitlines()
+            # If this item already has a lower roll of `need_attr` (or `+all Attributes` won't conflict), skip duplicate single-attr
+            already_has_need = False
+            implicits_end = 0
+            for li, ln in enumerate(lines):
+                s_ln = ln.strip()
+                if s_ln.startswith("Implicits:"):
+                    try:
+                        imp_n = int(s_ln.split(":", 1)[1].strip())
+                    except ValueError:
+                        imp_n = 0
+                    implicits_end = li + 1 + imp_n
+                    break
+            explicit_range = range(max(implicits_end, 3), len(lines))
+            for li in explicit_range:
+                m_at = _ATTR_MOD_RE.match(lines[li].strip())
+                if m_at and m_at.group(2) == need_attr:
+                    if int(m_at.group(1)) >= attr_roll:
+                        already_has_need = True
+                    break
+            if already_has_need:
+                continue
+
+            # Try candidate suffix lines in priority order
+            cand_line_indices: list[int] = []
+            for pat in _REPLACEABLE_RARE_SUFFIX_PATS:
+                for li in explicit_range:
+                    s_ln = lines[li].strip()
+                    m = pat.match(s_ln)
+                    if not m:
+                        continue
+                    # Never overwrite an attribute that doesn't have surplus over its own requirement!
+                    m_attr = _ATTR_MOD_RE.match(s_ln)
+                    if m_attr:
+                        a_name = m_attr.group(2)
+                        a_val = int(m_attr.group(1))
+                        if a_name == need_attr:
+                            cand_line_indices.insert(0, li)
+                            continue
+                        have_map = {
+                            "Strength": cur_ev.stats.str_val,
+                            "Dexterity": cur_ev.stats.dex_val,
+                            "Intelligence": cur_ev.stats.int_val,
+                        }
+                        req_map = {
+                            "Strength": cur_ev.stats.req_str,
+                            "Dexterity": cur_ev.stats.req_dex,
+                            "Intelligence": cur_ev.stats.req_int,
+                        }
+                        if have_map[a_name] - req_map[a_name] < a_val:
+                            continue
+                    if li not in cand_line_indices:
+                        cand_line_indices.append(li)
+
+            for li in cand_line_indices:
+                trial_lines = list(lines)
+                trial_lines[li] = f"+{attr_roll} to {need_attr}"
+                trial_items = [dict(it) for it in items]
+                trial_items[idx]["raw"] = "\n".join(trial_lines)
+                trial_spec = dict(work_spec)
+                trial_spec["items"] = trial_items
+                trial_spec["includeExports"] = False
+                ev_try = worker.evaluate_spec(trial_spec)
+                if not ev_try.ok:
+                    continue
+                # Must strictly reduce total attribute shortfall and keep Elemental Resistances intact!
+                old_min_res = min(cur_ev.stats.fire_res, cur_ev.stats.cold_res, cur_ev.stats.lightning_res)
+                new_min_res = min(ev_try.stats.fire_res, ev_try.stats.cold_res, ev_try.stats.lightning_res)
+                res_floor = min(target_ele_res - 0.5, old_min_res - 0.5)
+                if new_min_res < res_floor:
+                    continue
+                new_sh = _shortfalls(ev_try.stats)
+                if sum(new_sh.values()) < sum(sh.values()) - 0.5 and all(new_sh[k] <= sh[k] + 0.5 for k in sh):
+                    work_spec["items"] = trial_items
+                    cur_ev = ev_try
+                    modified_raw[slot_name] = trial_items[idx]["raw"]
+                    applied = True
+                    break
+            if applied:
+                break
+        if not applied:
+            break
+
+    return work_spec, cur_ev, modified_raw
+
+
 def _replace_slot_item(items: list[dict[str, str]], slot: str, raw: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     replaced = False
@@ -1473,7 +1651,7 @@ def optimize_unique_synergies(
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
     eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
-    candidates = rank_candidate_uniques(
+    heur_candidates = rank_candidate_uniques(
         game_data=game_data,
         economy=economy,
         main_gem=main_gem,
@@ -1481,14 +1659,162 @@ def optimize_unique_synergies(
         defense_profile=gear_plan.defense_profile,
         tier=tier,
         remaining_divines=effective_rem,
-        limit=candidate_limit,
+        limit=max(4, candidate_limit // 2),
         offense_profile=gear_plan.offense_profile,
         ascendancy_name=asc.name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
         stat_axis=eff_stat_axis,
     )
-    if not candidates:
+
+    # Engine v2 Exhaustive PoB2 Batch Unique Screening (`ENGINE_SCORE_ITEMS`):
+    # Screen ALL budget-legal, slot-compatible equipment uniques in a single Lua batch call (~250ms)
+    # so zero uniques are ever dropped by missing handwritten `elif` synergy rules!
+    locked_uniques_slots_pre = _locked_unique_slots(gear_plan.items, gear_plan.equipped_uniques, gear_plan.unique_jewel_raw, locked_uniques)
+    pob_batch_winners: list[UniqueCandidate] = []
+    if hasattr(worker, "score_items") and baseline_eval.ok:
+        max_single = min(effective_rem, tier.max_unique_divines)
+        two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
+        one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
+        valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
+        is_ci_prof = gear_plan.defense_profile in ("ci_es", "ci_evasion_es")
+        main_elem_probe = _element_for_skill(main_gem)
+        slot_raw_lookup = {str(it.get("slot", "")): str(it.get("raw", "")) for it in gear_plan.items}
+
+        batch_payload: list[dict[str, Any]] = []
+        cand_by_id: dict[str, UniqueCandidate] = {}
+        for u in game_data.uniques:
+            cat = str(u.get("category", "")).lower()
+            name = str(u.get("name", ""))
+            base = str(u.get("base", ""))
+            raw = str(u.get("raw", ""))
+            if not name or not raw:
+                continue
+            if base and valid_base_names and base.strip().lower() not in valid_base_names:
+                continue
+            slot = _slot_compatible(
+                cat,
+                gear_plan.weapon_type,
+                base=base,
+                raw=raw,
+                ascendancy_name=asc.name,
+                two_hand_mace_bases=two_hand_mace_bases,
+                one_hand_mace_bases=one_hand_mace_bases,
+                empty_offhand=eff_empty_offhand,
+                giants_blood_shield=eff_gb_shield,
+            )
+            if not slot or slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2"):
+                continue
+            if cat == "staff":
+                is_qs_b = "quarterstaff" in base.lower() or "quarterstaff" in raw[:300].lower()
+                if (gear_plan.weapon_type == "Quarterstaff") != is_qs_b:
+                    continue
+            price = economy.price_of_unique(name, default_divines=3.0)
+            if price > max_single:
+                continue
+            low_u = _active_unique_text(raw)
+            if "cannot deal" in low_u or "deal no damage" in low_u or "maximum life becomes 1" in low_u:
+                continue
+            if ("can't use body armour" in low_u or "cannot use body armour" in low_u) and (
+                "Body Armour" in locked_uniques_slots_pre
+                or any(
+                    "lead me through grace" in str(game_data.nodes.get(int(nid), {}).get("name", "")).lower()
+                    for nid in (nodes or ())
+                )
+            ):
+                continue
+            if is_ci_prof and ("sacrifice" in low_u and "life" in low_u and "energy shield" not in low_u):
+                continue
+            probe_slot = "Ring 1" if slot == "Ring 1" else slot
+            pob_raw = format_unique_for_pob(
+                raw,
+                replaced_rare_raw=slot_raw_lookup.get(probe_slot, ""),
+                main_gem_name=main_gem.name,
+                slot=probe_slot,
+                tier_name=tier.name,
+                offense_profile=gear_plan.offense_profile,
+                defense_profile=gear_plan.defense_profile,
+                element=main_elem_probe,
+                stat_axis=eff_stat_axis,
+            )
+            if not pob_raw:
+                continue
+            batch_payload.append({"id": name, "slot": probe_slot, "raw": pob_raw})
+            cand_by_id[name] = UniqueCandidate(
+                name=name,
+                base=base,
+                category=cat,
+                slot=slot,
+                divine_price=round(price, 3),
+                synergy_score=10.0,
+                pob_raw=pob_raw,
+            )
+
+        if batch_payload:
+            # Ensure worker currently holds baseline build before batch-scoring items
+            base_probe_spec = build_spec_fn(
+                cls, asc, tier.character_level, main_gem, supports, spirit_gems, gear_plan,
+                nodes, attribute_choices, tier.gem_level, tier.gem_quality, config or HONEST_BOSS_CONFIG,
+                utility_groups=utility_groups,
+            )
+            ev_warm = worker.evaluate_spec(base_probe_spec)
+            if ev_warm.ok:
+                batch_res = worker.score_items(batch_payload)
+                if batch_res.get("ok") and batch_res.get("baseline"):
+                    b_sum = batch_res["baseline"]
+                    b_dps = max(1.0, float(b_sum.get("dps", 1.0) or 1.0))
+                    b_ehp = max(1.0, float(b_sum.get("ehp", 1.0) or 1.0))
+                    b_sp = float(b_sum.get("spiritUnreserved", 0.0) or 0.0)
+                    import math
+
+                    ranked_batch: list[tuple[float, UniqueCandidate]] = []
+                    for uname, sc_dict in (batch_res.get("scores") or {}).items():
+                        uc = cand_by_id.get(uname)
+                        if uc is None or not isinstance(sc_dict, dict):
+                            continue
+                        c_dps = max(1.0, float(sc_dict.get("dps", 0.0) or 0.0))
+                        c_ehp = max(1.0, float(sc_dict.get("ehp", 0.0) or 0.0))
+                        c_sp_unres = float(sc_dict.get("spiritUnreserved", 0.0) or 0.0)
+                        if c_sp_unres < -1.0 and b_sp >= 0.0:
+                            continue
+                        # Credit both DPS lift and EHP lift (plus Spirit gain for persistent minion builds)
+                        dps_log = math.log(c_dps / b_dps)
+                        ehp_log = math.log(c_ehp / b_ehp)
+                        sp_gain = max(0.0, c_sp_unres - b_sp)
+                        sp_bonus = (0.012 * sp_gain) if ("minion" in set(main_gem.tags)) else 0.0
+                        # Softly discount un-rebalanced >45% elemental resistance drops (rebalance_rare_suffixes recovers ~30-45%)
+                        res_drop = max(
+                            0.0,
+                            (
+                                max(0.0, tier.target_min_ele_res - float(sc_dict.get("fireRes", 75.0)))
+                                + max(0.0, tier.target_min_ele_res - float(sc_dict.get("coldRes", 75.0)))
+                                + max(0.0, tier.target_min_ele_res - float(sc_dict.get("lightningRes", 75.0)))
+                            ) - 42.0,
+                        )
+                        pob_val = 1.45 * dps_log + 0.55 * max(-0.35, ehp_log) + sp_bonus - 0.004 * res_drop
+                        if pob_val > 0.015 or dps_log > 0.04 or ehp_log > 0.10:
+                            import dataclasses as _dc
+
+                            ranked_batch.append((pob_val, _dc.replace(uc, synergy_score=round(10.0 + 25.0 * pob_val, 2))))
+                    ranked_batch.sort(key=lambda x: x[0], reverse=True)
+                    per_slot_b: dict[str, int] = {}
+                    for _val, uc in ranked_batch:
+                        if len(pob_batch_winners) >= candidate_limit:
+                            break
+                        if per_slot_b.get(uc.slot, 0) >= 2:
+                            continue
+                        pob_batch_winners.append(uc)
+                        per_slot_b[uc.slot] = per_slot_b.get(uc.slot, 0) + 1
+
+    seen_u_names: set[str] = set()
+    candidates: list[UniqueCandidate] = []
+    for uc in [*pob_batch_winners, *heur_candidates]:
+        if uc.name.lower() not in seen_u_names:
+            candidates.append(uc)
+            seen_u_names.add(uc.name.lower())
+        if len(candidates) >= max(candidate_limit, 10):
+            break
+    if not candidates and not gear_plan.equipped_uniques:
         return gear_plan, baseline_eval, baseline_score
 
     cfg = config or HONEST_BOSS_CONFIG
@@ -1557,7 +1883,180 @@ def optimize_unique_synergies(
             return None
         return None if cand_slot in used else cand_slot
 
-    # Evaluate each candidate single-slot swap and rank by true PoB2 score delta
+    is_freeze_consume_main = main_gem.name.strip().lower() in ("fragmentation rounds", "glacial lance", "snipe") or any(
+        "biting frost" in s.name.lower() for s in supports
+    )
+
+    def _eval_witnessed_unique_trial(
+        trial_gear: GearPlan,
+        trial_used_slots: set[str],
+    ) -> tuple[GearPlan, EvaluationResult, BuildScore, dict[str, Any]] | None:
+        """Evaluate a candidate GearPlan with live PoB2 group witnesses, re-derived earned config,
+        disabled-slot resolution (e.g. Bringer of Rain), resistance suffix rebalance, and Freeze duty cycle.
+        """
+        from poe2_engine.optimizer import infer_earned_config
+        from poe2_engine.verifier import compute_freeze_duty_cycle
+
+        sup_name_list = [s.name for s in supports]
+        need_grp_witness = is_freeze_consume_main
+        cfg1 = infer_earned_config(
+            HONEST_BOSS_CONFIG,
+            main_gem,
+            spirit_gems,
+            utility_groups,
+            eval_stats=None,
+            supports=supports,
+            gear=trial_gear,
+        )
+        sp1 = build_spec_fn(
+            cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
+            nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg1,
+            utility_groups=utility_groups,
+        )
+        sp1["includeGroupWitness"] = need_grp_witness
+        ev1 = _eval_unique_spec(sp1)
+        if not ev1.ok:
+            return None
+
+        has_ailment_rule_shift = bool(
+            ev1.stats.cold_cannot_freeze
+            or ev1.stats.lightning_can_freeze
+            or ev1.stats.fire_can_shock
+            or ev1.stats.cold_can_ignite
+            or ev1.stats.cannot_freeze
+            or ev1.stats.cannot_shock
+            or ev1.stats.cannot_ignite
+        )
+        if has_ailment_rule_shift and not need_grp_witness:
+            need_grp_witness = True
+            sp1_gw = dict(sp1, includeGroupWitness=True)
+            ev1_gw = _eval_unique_spec(sp1_gw)
+            if ev1_gw.ok:
+                ev1 = ev1_gw
+
+        # Handle PoB2-witnessed disabled item slots (e.g. The Bringer of Rain disabling Body Armour)
+        if ev1.stats.disabled_item_slots:
+            dis_set = set(ev1.stats.disabled_item_slots)
+            if dis_set & locked_slots:
+                return None
+            asc_nots_low = {str(x).lower() for x in (ev1.stats.allocated_asc_notables or ())}
+            if "Body Armour" in dis_set and "lead me through grace..." in asc_nots_low:
+                return None
+            if any(str(u.get("slot", "")) in dis_set for u in trial_gear.equipped_uniques):
+                return None
+            trial_gear.items = [it for it in trial_gear.items if str(it.get("slot", "")) not in dis_set]
+
+        # Pass 2: Re-derive earned config from live PoB2 group witnesses (catches The Three Dragons breaking Cold Freeze!)
+        cfg2 = infer_earned_config(
+            HONEST_BOSS_CONFIG,
+            main_gem,
+            spirit_gems,
+            utility_groups,
+            eval_stats=ev1.stats,
+            supports=supports,
+            gear=trial_gear,
+            group_witnesses=ev1.group_witnesses if need_grp_witness else None,
+        )
+        need_re_eval = (cfg2 != cfg1) or bool(ev1.stats.disabled_item_slots)
+        if _needs_suffix_rebalance(ev1.stats, tier.target_min_ele_res):
+            rb_items, rb_changed = rebalance_rare_suffixes(
+                trial_gear.items, trial_used_slots, ev1.stats, tier.target_min_ele_res,
+                game_data=game_data, locked_slots=locked_slots,
+            )
+            if rb_changed:
+                trial_gear.items = rb_items
+                need_re_eval = True
+        if need_re_eval:
+            sp2 = build_spec_fn(
+                cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
+                nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg2,
+                utility_groups=utility_groups,
+            )
+            sp2["includeGroupWitness"] = need_grp_witness
+            ev2 = _eval_unique_spec(sp2)
+            if not ev2.ok:
+                return None
+            if ev2.stats.disabled_item_slots:
+                return None
+            ev1 = ev2
+
+        duty_mult = (
+            compute_freeze_duty_cycle(main_gem, sup_name_list, ev1.stats, ev1.group_witnesses).duty_cycle_mult
+            if need_grp_witness
+            else 1.0
+        )
+        sc = score_evaluation(
+            ev1,
+            tier,
+            main_gem,
+            trial_gear.estimated_divines,
+            combo_rotation_mult=duty_mult,
+            playstyle=playstyle,
+        )
+        return trial_gear, ev1, sc, cfg2
+
+    # Re-baseline under the exact same witnessed + duty-cycle metric so comparisons are 100% apples-to-apples!
+    best_cfg: dict[str, Any] = dict(cfg)
+    base_res_w = _eval_witnessed_unique_trial(copy.deepcopy(cur_gear), set(used_slots))
+    if base_res_w is not None:
+        cur_gear, best_eval, best_score, best_cfg = base_res_w
+
+    # Counterfactual Pre-Seeded Unique Eviction:
+    # If `cur_gear` arrived with pre-seeded / inherited non-locked uniques (e.g. `The Three Dragons` breaking Cold
+    # Freeze or `The Bringer of Rain` disabling Body Armour), test evicting each back to a synthesized rare slot!
+    locked_names_low = {str(x).strip().lower() for x in (locked_uniques or ())}
+    pre_uniques = [u for u in cur_gear.equipped_uniques if str(u.get("name", "")).strip().lower() not in locked_names_low]
+    if pre_uniques:
+        from poe2_engine.gear import synthesize_gear_plan
+
+        ref_rare_plan = synthesize_gear_plan(
+            game_data,
+            main_gem,
+            tier_name=tier.rare_tier,
+            char_level=tier.character_level,
+            economy=economy,
+            max_divines=budget_cap,
+            ascendancy_name=asc.name,
+            defense_profile_override=cur_gear.defense_profile,
+            offense_profile_override=cur_gear.offense_profile,
+            empty_offhand=eff_empty_offhand,
+            giants_blood_shield=eff_gb_shield,
+            stat_axis=eff_stat_axis,
+        )
+        ref_slot_map = {str(it.get("slot", "")): str(it.get("raw", "")) for it in ref_rare_plan.items}
+        for pu in list(pre_uniques):
+            pu_slot = str(pu.get("slot", ""))
+            pu_name = str(pu.get("name", ""))
+            pu_div = float(pu.get("divines", 0.0) or 0.0)
+            evict_gear = copy.deepcopy(cur_gear)
+            evict_gear.equipped_uniques = [
+                u for u in evict_gear.equipped_uniques if str(u.get("name", "")) != pu_name
+            ]
+            if pu_slot == "Unique Jewel":
+                evict_gear.unique_jewel_raw = ""
+            elif pu_slot in ref_slot_map:
+                evict_gear.items = _replace_slot_item(evict_gear.items, pu_slot, ref_slot_map[pu_slot])
+            # Also restore any slot previously stripped by a disabler unique (e.g. Body Armour after Bringer of Rain)
+            present_slots = {str(it.get("slot", "")) for it in evict_gear.items}
+            for r_it in ref_rare_plan.items:
+                r_sl = str(r_it.get("slot", ""))
+                if r_sl and r_sl not in present_slots:
+                    evict_gear.items.append(dict(r_it))
+            evict_gear.estimated_divines = round(max(0.0, evict_gear.estimated_divines - pu_div + slot_rare_savings), 2)
+            evict_used = {str(u.get("slot", "")) for u in evict_gear.equipped_uniques} | locked_slots
+            evict_res = _eval_witnessed_unique_trial(evict_gear, evict_used)
+            if evict_res is not None:
+                ev_g, ev_e, ev_sc, ev_cfg = evict_res
+                restores_broken_freeze = bool(ev_cfg.get("conditionEnemyFrozen")) and not bool(best_cfg.get("conditionEnemyFrozen"))
+                if base_res_w is None or restores_broken_freeze or ev_sc.overall > best_score.overall + 0.05:
+                    cur_gear, best_eval, best_score, best_cfg = ev_g, ev_e, ev_sc, ev_cfg
+                    used_slots = set(evict_used)
+                    base_res_w = evict_res
+
+    if not candidates:
+        return cur_gear, best_eval, best_score
+
+    # Evaluate each candidate single-slot swap and rank by true PoB2 witnessed score delta
     improvements: list[tuple[float, UniqueCandidate]] = []
     near_synergy: list[tuple[float, UniqueCandidate]] = []
     for cand in candidates:
@@ -1594,31 +2093,14 @@ def optimize_unique_synergies(
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
             stat_axis=eff_stat_axis,
+            skill_minion_id=cur_gear.skill_minion_id,
         )
-        spec = build_spec_fn(
-            cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
-            nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-            utility_groups=utility_groups,
-        )
-        ev = _eval_unique_spec(spec)
-        if not ev.ok:
+        w_res = _eval_witnessed_unique_trial(trial_gear, used_slots | {target_slot})
+        if w_res is None:
             continue
-        if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
-            rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res,
-                game_data=game_data, locked_slots=locked_slots,
-            )
-            if rb_changed:
-                trial_gear.items = rb_items
-                spec_rb = build_spec_fn(
-                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
-                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-                    utility_groups=utility_groups,
-                )
-                ev_rb = _eval_unique_spec(spec_rb)
-                if ev_rb.ok:
-                    ev = ev_rb
-        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
+        _, _, sc, cand_cfg = w_res
+        if is_freeze_consume_main and best_cfg.get("conditionEnemyFrozen") and not cand_cfg.get("conditionEnemyFrozen"):
+            continue
         delta = sc.overall - best_score.overall
         if delta >= min_score_gain:
             improvements.append((delta, cand))
@@ -1627,7 +2109,7 @@ def optimize_unique_synergies(
 
     improvements.sort(key=lambda x: x[0], reverse=True)
 
-    # Greedily equip up to tier.max_uniques verifying cumulative synergy in PoB2
+    # Greedily equip up to tier.max_uniques verifying cumulative witnessed synergy in PoB2
     for _, cand in improvements:
         if len(cur_gear.equipped_uniques) >= tier.max_uniques:
             break
@@ -1665,35 +2147,19 @@ def optimize_unique_synergies(
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
             stat_axis=eff_stat_axis,
+            skill_minion_id=cur_gear.skill_minion_id,
         )
-        spec = build_spec_fn(
-            cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
-            nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-            utility_groups=utility_groups,
-        )
-        ev = _eval_unique_spec(spec)
-        if not ev.ok:
+        w_res = _eval_witnessed_unique_trial(trial_gear, used_slots | {target_slot})
+        if w_res is None:
             continue
-        if _needs_suffix_rebalance(ev.stats, tier.target_min_ele_res):
-            rb_items, rb_changed = rebalance_rare_suffixes(
-                trial_gear.items, used_slots | {target_slot}, ev.stats, tier.target_min_ele_res,
-                game_data=game_data, locked_slots=locked_slots,
-            )
-            if rb_changed:
-                trial_gear.items = rb_items
-                spec_rb = build_spec_fn(
-                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, trial_gear,
-                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-                    utility_groups=utility_groups,
-                )
-                ev_rb = _eval_unique_spec(spec_rb)
-                if ev_rb.ok:
-                    ev = ev_rb
-        sc = score_evaluation(ev, tier, main_gem, trial_gear.estimated_divines, playstyle=playstyle)
+        trial_gear, ev, sc, g_cfg = w_res
+        if is_freeze_consume_main and best_cfg.get("conditionEnemyFrozen") and not g_cfg.get("conditionEnemyFrozen"):
+            continue
         if sc.overall >= best_score.overall + min_score_gain:
             cur_gear = trial_gear
             best_eval = ev
             best_score = sc
+            best_cfg = g_cfg
             used_slots.add(target_slot)
 
     # 2-Unique Synergy Pair Check: catch pairs that unlock each other when neither passed solo threshold
@@ -1749,30 +2215,13 @@ def optimize_unique_synergies(
                     jewel_pool=list(cur_gear.jewel_pool),
                     giants_blood_shield=eff_gb_shield,
                     stat_axis=eff_stat_axis,
+                    skill_minion_id=cur_gear.skill_minion_id,
                 )
-                p_spec = build_spec_fn(
-                    cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
-                    nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-                    utility_groups=utility_groups,
-                )
-                p_ev = _eval_unique_spec(p_spec)
-                if p_ev.ok:
-                    if _needs_suffix_rebalance(p_ev.stats, tier.target_min_ele_res):
-                        rb_items, rb_changed = rebalance_rare_suffixes(
-                            p_gear.items, p_used, p_ev.stats, tier.target_min_ele_res,
-                            game_data=game_data, locked_slots=locked_slots,
-                        )
-                        if rb_changed:
-                            p_gear.items = rb_items
-                            p_spec_rb = build_spec_fn(
-                                cls, asc, tier.character_level, main_gem, supports, spirit_gems, p_gear,
-                                nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg,
-                                utility_groups=utility_groups,
-                            )
-                            p_ev_rb = _eval_unique_spec(p_spec_rb)
-                            if p_ev_rb.ok:
-                                p_ev = p_ev_rb
-                    p_sc = score_evaluation(p_ev, tier, main_gem, p_gear.estimated_divines, playstyle=playstyle)
+                p_res = _eval_witnessed_unique_trial(p_gear, p_used)
+                if p_res is not None:
+                    p_gear, p_ev, p_sc, p_cfg = p_res
+                    if is_freeze_consume_main and best_cfg.get("conditionEnemyFrozen") and not p_cfg.get("conditionEnemyFrozen"):
+                        continue
                     if p_sc.overall >= best_score.overall + min_score_gain * 1.25:
                         cur_gear, best_eval, best_score = p_gear, p_ev, p_sc
                         used_slots.update(p_slots)

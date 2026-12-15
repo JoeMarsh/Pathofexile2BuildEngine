@@ -125,8 +125,69 @@ class BuildStats:
     bleed_dps: float = 0.0
     ignite_dps: float = 0.0
     poison_dps: float = 0.0
+    impale_dps: float = 0.0
+    physical_dps: float = 0.0
+    fire_dps: float = 0.0
+    cold_dps: float = 0.0
+    lightning_dps: float = 0.0
+    chaos_dps: float = 0.0
+    skill_flags: dict[str, bool] = field(default_factory=dict)
+    bolt_count: float = 0.0
+    firing_rate: float = 0.0
+    reload_time: float = 0.0
+    effective_reload_time: float = 0.0
+    maximum_rage: float = 30.0
+    can_apply_fire_exposure: bool = False
+    can_apply_cold_exposure: bool = False
+    can_apply_lightning_exposure: bool = False
+    can_apply_critical_weakness: bool = False
+    can_corrode: bool = False
+    have_companion: bool = False
+    can_have_tailwind: bool = False
+    can_blind: bool = False
+    can_maim: bool = False
+    can_impale: bool = False
+    can_intimidate: bool = False
+    cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
     skill_trigger_rate: float = 0.0
+    allocated_keystones: list[str] = field(default_factory=list)
+    disabled_item_slots: list[str] = field(default_factory=list)
+    has_equipped_weapon: bool = True
+    equipped_weapon1_type: str = ""
+    equipped_weapon2_type: str = ""
+    hollow_palm_active: bool = False
+    cold_cannot_freeze: bool = False
+    lightning_can_freeze: bool = False
+    fire_can_shock: bool = False
+    cold_can_ignite: bool = False
+    cannot_freeze: bool = False
+    cannot_shock: bool = False
+    cannot_ignite: bool = False
+    deal_no_physical: bool = False
+    deal_no_elemental: bool = False
+    deal_no_chaos: bool = False
+    deal_no_fire: bool = False
+    deal_no_cold: bool = False
+    deal_no_lightning: bool = False
+    can_shotgun: bool = False
+    projectiles_not_fired: bool = False
+    spread_std_dev: float = 0.0
+    consumes_freeze: bool = False
+
+    def damage_shares(self) -> dict[str, float]:
+        """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
+        vals = {
+            "Physical": max(0.0, self.physical_dps),
+            "Fire": max(0.0, self.fire_dps),
+            "Cold": max(0.0, self.cold_dps),
+            "Lightning": max(0.0, self.lightning_dps),
+            "Chaos": max(0.0, self.chaos_dps),
+        }
+        tot = sum(vals.values())
+        if tot <= 0.0:
+            return {k: 0.0 for k in vals}
+        return {k: v / tot for k, v in vals.items()}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "BuildStats":
@@ -233,8 +294,138 @@ class BuildStats:
             bleed_dps=max(0.0, float(d.get("bleedDPS", 0.0) or 0.0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
+            impale_dps=max(0.0, float(d.get("impaleDPS", 0.0) or 0.0)),
+            physical_dps=max(0.0, float(d.get("physicalDPS", 0.0) or 0.0)),
+            fire_dps=max(0.0, float(d.get("fireDPS", 0.0) or 0.0)),
+            cold_dps=max(0.0, float(d.get("coldDPS", 0.0) or 0.0)),
+            lightning_dps=max(0.0, float(d.get("lightningDPS", 0.0) or 0.0)),
+            chaos_dps=max(0.0, float(d.get("chaosDPS", 0.0) or 0.0)),
+            skill_flags={str(k): bool(v) for k, v in (d.get("skillFlags") or {}).items()},
+            bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
+            reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
+            effective_reload_time=max(0.0, float(d.get("effectiveReloadTime", 0.0) or 0.0)),
+            maximum_rage=max(30.0, float(d.get("maximumRage", 30.0) or 30.0)),
+            can_apply_fire_exposure=bool(d.get("canApplyFireExposure", False)),
+            can_apply_cold_exposure=bool(d.get("canApplyColdExposure", False)),
+            can_apply_lightning_exposure=bool(d.get("canApplyLightningExposure", False)),
+            can_apply_critical_weakness=bool(d.get("canApplyCriticalWeakness", False)),
+            can_corrode=bool(d.get("canCorrode", False)),
+            have_companion=bool(d.get("haveCompanion", False)),
+            can_have_tailwind=bool(d.get("canHaveTailwind", False)),
+            can_blind=bool(d.get("canBlind", False)),
+            can_maim=bool(d.get("canMaim", False)),
+            can_impale=bool(d.get("canImpale", False)),
+            can_intimidate=bool(d.get("canIntimidate", False)),
+            cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
+            allocated_keystones=[str(x) for x in (d.get("allocatedKeystones") or [])],
+            disabled_item_slots=[str(x) for x in (d.get("disabledItemSlots") or [])],
+            has_equipped_weapon=bool(d.get("hasEquippedWeapon", True)),
+            equipped_weapon1_type=str(d.get("equippedWeapon1Type", "") or ""),
+            equipped_weapon2_type=str(d.get("equippedWeapon2Type", "") or ""),
+            hollow_palm_active=bool(d.get("hollowPalmActive", False)),
+            cold_cannot_freeze=bool(d.get("coldCannotFreeze", False)),
+            lightning_can_freeze=bool(d.get("lightningCanFreeze", False)),
+            fire_can_shock=bool(d.get("fireCanShock", False)),
+            cold_can_ignite=bool(d.get("coldCanIgnite", False)),
+            cannot_freeze=bool(d.get("cannotFreeze", False)),
+            cannot_shock=bool(d.get("cannotShock", False)),
+            cannot_ignite=bool(d.get("cannotIgnite", False)),
+            deal_no_physical=bool(d.get("dealNoPhysical", False)),
+            deal_no_elemental=bool(d.get("dealNoElemental", False)),
+            deal_no_chaos=bool(d.get("dealNoChaos", False)),
+            deal_no_fire=bool(d.get("dealNoFire", False)),
+            deal_no_cold=bool(d.get("dealNoCold", False)),
+            deal_no_lightning=bool(d.get("dealNoLightning", False)),
+            can_shotgun=bool(d.get("canShotgun", False)),
+            projectiles_not_fired=bool(d.get("projectilesNotFired", False)),
+            spread_std_dev=max(0.0, float(d.get("spreadStdDev", 0.0) or 0.0)),
+            consumes_freeze=bool(d.get("consumesFreeze", False)),
+        )
+
+
+@dataclass
+class GroupWitness:
+    """PoB2-witnessed output of an individual active/primer/utility socket group."""
+
+    index: int
+    label: str
+    gem_name: str
+    gem_id: str = ""
+    gems: list[str] = field(default_factory=list)
+    own_dps: float = 0.0
+    average_damage: float = 0.0
+    freeze_buildup_avg: float = 0.0
+    freeze_buildup_per_use: float = 0.0
+    electrocute_buildup_avg: float = 0.0
+    electrocute_buildup_per_use: float = 0.0
+    pin_buildup_avg: float = 0.0
+    pin_buildup_per_use: float = 0.0
+    shock_chance: float = 0.0
+    ignite_chance: float = 0.0
+    bleed_chance: float = 0.0
+    poison_chance: float = 0.0
+    crit_chance: float = 0.0
+    speed: float = 0.0
+    firing_rate: float = 0.0
+    reload_time: float = 0.0
+    bolt_count: float = 0.0
+    mana_cost: float = 0.0
+    life_cost: float = 0.0
+    projectile_count: float = 1.0
+    merging: bool = False
+    can_shotgun: bool = False
+    projectiles_not_fired: bool = False
+    spread_std_dev: float = 0.0
+    consumes_freeze: bool = False
+    is_reservation: bool = False
+    is_herald: bool = False
+    is_minion: bool = False
+    is_curse: bool = False
+    is_mark: bool = False
+    is_meta: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
+        return cls(
+            index=int(d.get("index", 1) or 1),
+            label=str(d.get("label", "") or ""),
+            gem_name=str(d.get("gemName", "") or ""),
+            gem_id=str(d.get("gemId", "") or ""),
+            gems=[str(x) for x in (d.get("gems") or [])],
+            own_dps=max(0.0, float(d.get("ownDPS", 0.0) or 0.0)),
+            average_damage=max(0.0, float(d.get("averageDamage", 0.0) or 0.0)),
+            freeze_buildup_avg=max(0.0, float(d.get("freezeBuildupAvg", 0.0) or 0.0)),
+            freeze_buildup_per_use=max(0.0, float(d.get("freezeBuildupPerUse", 0.0) or 0.0)),
+            electrocute_buildup_avg=max(0.0, float(d.get("electrocuteBuildupAvg", 0.0) or 0.0)),
+            electrocute_buildup_per_use=max(0.0, float(d.get("electrocuteBuildupPerUse", 0.0) or 0.0)),
+            pin_buildup_avg=max(0.0, float(d.get("pinBuildupAvg", 0.0) or 0.0)),
+            pin_buildup_per_use=max(0.0, float(d.get("pinBuildupPerUse", 0.0) or 0.0)),
+            shock_chance=max(0.0, float(d.get("shockChance", 0.0) or 0.0)),
+            ignite_chance=max(0.0, float(d.get("igniteChance", 0.0) or 0.0)),
+            bleed_chance=max(0.0, float(d.get("bleedChance", 0.0) or 0.0)),
+            poison_chance=max(0.0, float(d.get("poisonChance", 0.0) or 0.0)),
+            crit_chance=max(0.0, float(d.get("critChance", 0.0) or 0.0)),
+            speed=max(0.0, float(d.get("speed", 0.0) or 0.0)),
+            firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
+            reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
+            bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            mana_cost=max(0.0, float(d.get("manaCost", 0.0) or 0.0)),
+            life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
+            projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
+            merging=bool(d.get("merging", False)),
+            can_shotgun=bool(d.get("canShotgun", False)) or bool(d.get("merging", False)),
+            projectiles_not_fired=bool(d.get("projectilesNotFired", False)),
+            spread_std_dev=max(0.0, float(d.get("spreadStdDev", 0.0) or 0.0)),
+            consumes_freeze=bool(d.get("consumesFreeze", False)),
+            is_reservation=bool(d.get("isReservation", False)),
+            is_herald=bool(d.get("isHerald", False)),
+            is_minion=bool(d.get("isMinion", False)),
+            is_curse=bool(d.get("isCurse", False)),
+            is_mark=bool(d.get("isMark", False)),
+            is_meta=bool(d.get("isMeta", False)),
         )
 
 
@@ -253,6 +444,7 @@ class EvaluationResult:
     active_weapon_set: int = 1
     pob_xml: str | None = None
     poe2_build_json: str | None = None
+    group_witnesses: list[GroupWitness] = field(default_factory=list)
     error: str | None = None
 
     @classmethod
@@ -283,6 +475,7 @@ class EvaluationResult:
             active_weapon_set=int(raw.get("activeWeaponSet", 1)),
             pob_xml=raw.get("pobXml"),
             poe2_build_json=raw.get("poe2BuildJson"),
+            group_witnesses=[GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)],
         )
 
 
@@ -469,6 +662,7 @@ class PoBWorker:
         skills: list[dict[str, Any]],
         main_socket_group: int = 1,
         config: dict[str, Any] | None = None,
+        include_group_witness: bool = False,
     ) -> EvaluationResult:
         """Fast skill/support/spirit swap on the already-loaded PoB2 build (skips item & tree re-parsing!)."""
         payload: dict[str, Any] = {
@@ -477,8 +671,17 @@ class PoBWorker:
         }
         if config is not None:
             payload["config"] = config
+        if include_group_witness:
+            payload["includeGroupWitness"] = True
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
+
+    def witness_groups(self) -> list[GroupWitness]:
+        """Witness per-group PoB2 outputs (ownDPS, freeze/electrocute/pin buildup, shock/ignite/poison/bleed) on the loaded build."""
+        raw = self._call_json("ENGINE_WITNESS_GROUPS")
+        if not raw.get("ok"):
+            return []
+        return [GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)]
 
     def score_passive_nodes(
         self,
@@ -525,6 +728,73 @@ class PoBWorker:
     def get_radius_map(self) -> dict[str, Any]:
         """Return PoB2's exact precomputed spatial jewel radius notable maps for sockets & keystones."""
         return self._call_json("ENGINE_GET_RADIUS_MAP", "{}")
+
+    def evaluate_hit_tests(self, hit_tests: list[dict[str, Any]]) -> dict[str, Any]:
+        """Evaluate multi-component single-hit tests via PoB2's native CalcDefence without mutating build state."""
+        return self._call_json("ENGINE_EVAL_HIT_TESTS", json.dumps({"hitTests": hit_tests}))
+
+    def probe_skill_profile(
+        self,
+        spec: dict[str, Any] | None = None,
+        socket_group_index: int = 1,
+    ) -> dict[str, Any]:
+        """Sweep all `statSet x skillPart` combinations in Lua and return live damage shares & flags."""
+        payload: dict[str, Any] = {"socketGroupIndex": int(socket_group_index)}
+        if spec is not None:
+            payload["spec"] = spec
+        return self._call_json("ENGINE_PROBE_SKILL_PROFILE", json.dumps(payload))
+
+    def score_items(
+        self,
+        candidates: list[dict[str, Any]],
+        use_full_dps: bool | None = None,
+        fast: bool = True,
+        force_full: bool = False,
+    ) -> dict[str, Any]:
+        """Batch-score weapon bases or uniques on the currently loaded PoB2 build in a single Lua call."""
+        payload: dict[str, Any] = {
+            "candidates": candidates,
+            "fast": bool(fast),
+            "forceFull": bool(force_full),
+        }
+        if use_full_dps is not None:
+            payload["useFullDps"] = bool(use_full_dps)
+        return self._call_json("ENGINE_SCORE_ITEMS", json.dumps(payload))
+
+    def score_supports(
+        self,
+        candidate_ids: list[str] | None = None,
+        socket_group_index: int = 1,
+        support_level: int = 1,
+        support_quality: int = 0,
+    ) -> dict[str, Any]:
+        """Batch-score legal support gems on `socket_group_index` in a single Lua call."""
+        payload: dict[str, Any] = {
+            "socketGroupIndex": int(socket_group_index),
+            "candidateIds": [str(c) for c in (candidate_ids or ()) if str(c).strip()],
+            "supportLevel": int(support_level),
+            "supportQuality": int(support_quality),
+        }
+        return self._call_json("ENGINE_SCORE_SUPPORTS", json.dumps(payload))
+
+    def rank_captured_minions(
+        self,
+        candidate_ids: list[str],
+        *,
+        is_beast: bool = False,
+        socket_group_index: int = 1,
+        max_count_cap: int = 16,
+        strip_supports: bool = True,
+    ) -> dict[str, Any]:
+        """Batch-evaluate bindable Spectres or Beasts in LuaJIT at exact Spirit-legal counts."""
+        payload: dict[str, Any] = {
+            "socketGroupIndex": int(socket_group_index),
+            "candidateIds": [str(c) for c in candidate_ids if str(c).strip()],
+            "isBeast": bool(is_beast),
+            "maxCountCap": int(max_count_cap),
+            "stripSupports": bool(strip_supports),
+        }
+        return self._call_json("ENGINE_RANK_CAPTURED_MINIONS", json.dumps(payload))
 
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)

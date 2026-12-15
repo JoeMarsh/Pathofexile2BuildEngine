@@ -317,19 +317,18 @@ def _keywords_for_skill(
             ("arcane surge", 7.5),
             ("archmage", 8.0),
         ])
-    if "cold" in tags:
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    sk_prof = get_skill_profile(None, gem)
+    eff_tags = sk_prof.effective_element_tags(gem)
+    if "cold" in eff_tags:
         kws.extend([("cold damage", 5.2), ("freeze", 2.5), ("elemental damage", 3.6)])
-    elif g_name_low == "fragmentation rounds":
-        # Vs Frozen statSet[2] converts 100% Physical -> Cold AoE explosion against Frozen targets
-        kws.extend([
-            ("cold damage", 5.5),
-            ("elemental damage", 4.2),
-            ("elemental damage with attacks", 5.5),
-            ("penetrates", 4.8),
-            ("frozen", 5.8),
-            ("freeze", 3.2),
-            ("area damage", 4.5),
-        ])
+        if "attack" in eff_tags:
+            kws.extend([("elemental damage with attacks", 5.2), ("penetrates", 4.5)])
+    if sk_prof.payoff_condition == "freeze":
+        kws.extend([("frozen", 5.8), ("freeze", 3.2)])
+    if "area" in eff_tags:
+        kws.append(("area damage", 4.0))
     if "ammunition" in tags or "crossbow" in weapon_type.lower():
         kws.extend([
             ("crossbow", 6.2),
@@ -554,7 +553,8 @@ def _excluded_node_phrases(
     wt = weapon_type.lower()
     excl: list[str] = ["while dual wielding", "dual wielding"]
     if defense_profile in ("ci_es", "ci_evasion_es"):
-        excl.append("mana costs converted to life costs")
+        # Chaos Inoculation sets Maximum Life to 1 -> ANY "bypasses Energy Shield" passive (e.g. Heavy Buffer 5% bypass) causes 20-dmg instant death!
+        excl.extend(["mana costs converted to life costs", "bypasses energy shield"])
     if "spell" in tags and "attack" not in tags:
         # Block Sanguimantic Rituals (diverts Arcane Surge off Mana Regen) & Overzealous/Raw Mana (+% Mana Cost) on spells!
         excl.extend(["instead of mana regeneration", "increased mana cost of skills"])
@@ -762,6 +762,37 @@ def _asc_candidate_targets(game_data: GameData, asc: AscendancyInfo) -> list[int
     return targets
 
 
+def _asc_granted_skill_weapon_compatible(
+    game_data: GameData,
+    node_meta: dict[str, Any],
+    weapon_type: str = "",
+    main_gem: GemInfo | None = None,
+) -> bool:
+    """Return False when an Ascendancy node grants a weapon-restricted skill incompatible with the build's weapon."""
+    import re
+    from poe2_engine.verifier import _normalize_weapon_classes
+
+    stats = node_meta.get("stats") or ()
+    if not stats:
+        return True
+    w_classes: set[str] = _normalize_weapon_classes(weapon_type)
+    if not w_classes and main_gem is not None and main_gem.weapon_types:
+        for wt in main_gem.weapon_types:
+            w_classes |= _normalize_weapon_classes(wt)
+    if not w_classes:
+        return True
+    for ln in stats:
+        m = re.search(r"Grants Skill:\s*(.+)$", str(ln).strip(), re.I)
+        if not m:
+            continue
+        gname = m.group(1).strip()
+        ggem = game_data.gems_by_name.get(gname)
+        if ggem and ggem.weapon_types:
+            if not (set(ggem.weapon_types) & w_classes):
+                return False
+    return True
+
+
 def choose_ascendancy_nodes(
     game_data: GameData,
     asc: AscendancyInfo,
@@ -769,6 +800,8 @@ def choose_ascendancy_nodes(
     keywords: list[tuple[str, float]],
     required_node_id: int | None = None,
     exclude_phrases: tuple[str, ...] = (),
+    weapon_type: str = "",
+    main_gem: GemInfo | None = None,
 ) -> list[int]:
     """Pick a valid connected subgraph of up to `max_points` inside the ascendancy tree.
 
@@ -835,7 +868,9 @@ def choose_ascendancy_nodes(
                 for x in new_nodes:
                     xmeta = _asc_node_meta_for(game_data, x, asc.name)
                     xstats = " ".join(xmeta.get("stats", [])).lower()
-                    if exclude_phrases and any(ph in xstats for ph in exclude_phrases):
+                    if not _asc_granted_skill_weapon_compatible(game_data, xmeta, weapon_type=weapon_type, main_gem=main_gem):
+                        path_val -= 25.0
+                    elif exclude_phrases and any(ph in xstats for ph in exclude_phrases):
                         path_val -= 8.0
                     else:
                         path_val += score_node_relevance(xmeta, keywords, exclude_phrases)
@@ -869,6 +904,7 @@ def optimize_ascendancy_nodes_live(
     defense_profile: str = "",
     has_shield: bool = False,
     giants_blood_shield: bool = False,
+    weapon_type: str = "",
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
 
@@ -937,6 +973,8 @@ def optimize_ascendancy_nodes_live(
             meta = _asc_node_meta_for(game_data, nid, asc.name)
             nlow = str(meta.get("name", "")).lower()
             txt = " ".join(meta.get("stats", [])).lower()
+            if not _asc_granted_skill_weapon_compatible(game_data, meta, weapon_type=weapon_type, main_gem=main_gem):
+                bonus -= 25.0
             if kw_list:
                 kw_score += score_node_relevance(meta, kw_list)
             if is_minion:
@@ -2394,7 +2432,14 @@ def optimize_passive_tree(
             26282,
         )
     asc_nodes = choose_ascendancy_nodes(
-        game_data, asc, ascendancy_points, keywords, required_node_id=req_asc_nid, exclude_phrases=exclude_phrases
+        game_data,
+        asc,
+        ascendancy_points,
+        keywords,
+        required_node_id=req_asc_nid,
+        exclude_phrases=exclude_phrases,
+        weapon_type=weapon_type,
+        main_gem=main_gem,
     )
     g = game_data.main_graph_for(asc.name, asc_nodes)
 
@@ -2526,6 +2571,7 @@ def optimize_passive_tree(
             defense_profile=defense_profile,
             has_shield=has_shield,
             giants_blood_shield=giants_blood_shield,
+            weapon_type=weapon_type,
         )
         best_attr, best_eval, best_score, best_obj = optimize_variant_choices_live(
             game_data=game_data,
@@ -2819,30 +2865,27 @@ def _eligible_keystones(
     allowed: set[str] = set()
     if defense_profile == "ci_es":
         allowed.add("Chaos Inoculation")
-        if st.mana >= 700:
-            allowed.add("Mind Over Matter")
         if st.life_regen >= 35:
             allowed.add("Zealot's Oath")
     elif defense_profile == "ci_evasion_es":
         allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana >= 800:
-            allowed.add("Mind Over Matter")
     elif defense_profile == "es_hybrid":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
-        if st.mana >= 700:
+        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
-        if st.life_regen >= 35:
+        if st.life_regen >= 35 and not st.chaos_immune:
             allowed.add("Zealot's Oath")
-        allowed.add("Eldritch Battery")
+        if not st.chaos_immune:
+            allowed.add("Eldritch Battery")
     elif defense_profile == "evasion_es":
         if st.energy_shield >= 1800:
             allowed.add("Chaos Inoculation")
         if can_glancing_blows:
             allowed.add("Glancing Blows")
-        if st.mana >= 800:
+        if not st.chaos_immune and st.mana_unreserved >= 1200.0:
             allowed.add("Mind Over Matter")
     elif defense_profile == "life_evasion":
         if can_glancing_blows:
@@ -2979,6 +3022,12 @@ def _explore_beneficial_keystones(
         # Reconstruct path from current allocated set to ks_id (guard against stale parent after a previous keystone adoption)
         if ks_id in cur_set:
             continue
+        ks_nm_cand = str((game_data.nodes.get(ks_id) or {}).get("name", ""))
+        # Never pair Chaos Inoculation (56349) with Mind Over Matter (45918) unless Eldritch Battery (57513) is allocated
+        if ks_nm_cand == "Mind Over Matter" and 56349 in cur_set and 57513 not in cur_set:
+            continue
+        if ks_nm_cand == "Chaos Inoculation" and 45918 in cur_set and 57513 not in cur_set:
+            continue
         path: list[int] = []
         node = ks_id
         stale = False
@@ -3024,6 +3073,16 @@ def _explore_beneficial_keystones(
             stat_axis=stat_axis,
         )
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
+        # When testing Whispers of Doom (47759) on a non-Spirit-minion build with >=60 spare unreserved Spirit,
+        # preview the Blasphemy + Temporal Chains dual-curse EHP & QoL automation gain that materializes post-tree!
+        if (
+            ks_nm_cand == "Whispers of Doom"
+            and ev.ok
+            and not ("minion" in set(main_gem.tags) and main_gem.spirit_cost > 0)
+            and ev.stats.spirit_unreserved >= 60.0
+        ):
+            # +18% EHP from Blasphemy Temporal Chains -> +2.15 defense_score, +7.5 QoL automation -> ~+1.9..+2.8 overall obj
+            obj += 2.6 if ev.stats.spirit_unreserved >= 120.0 else 1.8
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
         if ev.ok and ev.stats.effective_dps >= best_eval.stats.effective_dps * 0.85 and obj > best_obj + 0.5:
             best_main = cand_main

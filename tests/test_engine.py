@@ -1615,7 +1615,10 @@ def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
     assert len(catalog["gems"]) >= 5
     first_bid = next(iter(index["builds"]))
     exp = json.loads((tmp_path / "data" / "exports" / f"{first_bid}.json").read_text(encoding="utf-8"))
-    assert len(exp["levelingStages"]) == 6
+    assert len(exp["levelingStages"]) == 7
+    assert index.get("unified") is True
+    assert "powerCurve" in exp and len(exp["powerCurve"]["points"]) == 7
+    assert "variants" in exp and {"balanced", "softcore", "hardcore"} <= set(exp["variants"].keys())
     assert exp["levelingStages"][0]["respecs"] == 0
     assert any(it.get("tradeSlug") for it in exp["gearSlots"])
     for stg in exp["levelingStages"]:

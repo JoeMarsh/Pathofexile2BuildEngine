@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-POB_ROOT = PROJECT_ROOT / "vendor" / "PathOfBuilding-PoE2"
+
+
+def _resolve_pob_root(project_root: Path) -> Path:
+    """Resolve `vendor/PathOfBuilding-PoE2`, falling back cleanly to parent git checkout in worktrees."""
+    env_override = os.environ.get("POE2_POB_ROOT", "").strip()
+    if env_override:
+        p = Path(env_override).resolve()
+        if (p / "src").exists():
+            return p
+    direct = project_root / "vendor" / "PathOfBuilding-PoE2"
+    if (direct / "src").exists():
+        return direct
+    for ancestor in project_root.parents:
+        cand = ancestor / "vendor" / "PathOfBuilding-PoE2"
+        if (cand / "src").exists():
+            return cand
+    return direct
+
+
+POB_ROOT = _resolve_pob_root(PROJECT_ROOT)
 POB_SRC = POB_ROOT / "src"
 POB_RUNTIME = POB_ROOT / "runtime"
-LUA_BRIDGE_PATH = PROJECT_ROOT / "lua" / "engine_bridge.lua"
+_REPO_LUA_BRIDGE = PROJECT_ROOT / "lua" / "engine_bridge.lua"
+_PKG_LUA_BRIDGE = Path(__file__).resolve().parent / "lua" / "engine_bridge.lua"
+LUA_BRIDGE_PATH = _REPO_LUA_BRIDGE if _REPO_LUA_BRIDGE.exists() else _PKG_LUA_BRIDGE
 
 DATA_DIR = PROJECT_ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"

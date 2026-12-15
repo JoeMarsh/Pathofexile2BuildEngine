@@ -258,8 +258,11 @@ class ProducerConsumerGraph:
         self.consumers_by_mech: dict[str, list[GemInfo]] = {}
         self._build()
 
-    @staticmethod
-    def _extract_mechanics(gem: GemInfo) -> SkillMechanics:
+    def _extract_mechanics(self, gem: GemInfo) -> SkillMechanics:
+        from poe2_engine.skill_profiles import get_skill_profile
+
+        prof = get_skill_profile(self.game_data, gem)
+        eff_tags = set(gem.tags) | prof.effective_element_tags(gem)
         name_low = gem.name.lower()
         desc_low = (gem.description or "").lower()
         tags = set(gem.tags)
@@ -341,22 +344,22 @@ class ProducerConsumerGraph:
             if "fire" in tags:
                 produces.add("ignite")
                 produces.add("fire_infusion")
-        if "lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low):
+        if ("lightning" in eff_tags and ("shock" in desc_low or "electrocute" in desc_low)) or float(prof.best.shock_chance or 0.0) >= 8.0:
             produces.add("shock")
-        if "cold" in tags and (
-            "freeze" in desc_low
-            or "freezing" in desc_low
-            or "chill" in desc_low
-            or name_low in ("permafrost bolts", "ice shot", "glacial bolt", "ice nova", "frostbolt", "freezing shards")
-        ):
+        if (
+            float(prof.best.freeze_buildup_avg or 0.0) > 0.0
+            or ("cold" in eff_tags and ("freeze" in desc_low or "freezing" in desc_low or "chill" in desc_low or "icy" in desc_low))
+        ) and prof.payoff_condition != "freeze":
             produces.add("freeze")
-        if "fire" in tags and ("ignite" in desc_low or "burning" in desc_low or name_low == "oil grenade"):
+        if ("fire" in eff_tags and ("ignite" in desc_low or "burning" in desc_low or "oil" in desc_low)) or float(prof.best.ignite_chance or 0.0) >= 15.0:
             produces.add("ignite")
 
-        if any(p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")):
+        if prof.payoff_condition == "shock" or any(
+            p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")
+        ):
             consumes.add("shock")
         if (
-            name_low == "fragmentation rounds"
+            prof.payoff_condition == "freeze"
             or any(p in desc_low for p in ("consumes freeze", "consume freeze", "consume the freeze", "frozen enemies", "frozen enemy", "chilled or frozen"))
             or ("shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill")))
         ):
@@ -408,10 +411,10 @@ class ProducerConsumerGraph:
         if "detonator" in tags and ("fire" in tags or "ignite" in desc_low):
             consumes.add("poison_gas")
 
-        # Detonator skills (Explosive Shot, Explosive Grenade, Explosive Spear, etc.) -> Detonate-triggered payloads (Stormblast Bolts, Rapid Assault)
+        # Detonator skills -> Detonate-triggered payloads (auto-detected via PoB2 payoff_condition == "detonator" or description)
         if "detonator" in tags:
             produces.add("detonator")
-        if name_low == "stormblast bolts" or (
+        if prof.payoff_condition == "detonator" or (
             "detonator skill" in desc_low and "poison" not in desc_low and "oil" not in name_low
         ):
             consumes.add("detonator")
@@ -594,19 +597,32 @@ class ProducerConsumerGraph:
             if not candidates:
                 continue
 
-            # Prefer dedicated fast enablers / same-weapon skills / ground orbs over heavy main skills
-            def _rank_producer(g: GemInfo) -> tuple[int, int, float]:
+            # Prefer PoB2-measured ailment buildup / merging shotgun multipliers / same-weapon / ground-orb enablers
+            from poe2_engine.skill_profiles import get_skill_profile as _get_prof
+
+            def _rank_producer(g: GemInfo) -> tuple[int, float, int, float]:
                 nm = g.name.lower()
                 gtags = set(g.tags)
+                gd_low = (g.description or "").lower()
+                g_prof = _get_prof(self.game_data, g)
+                same_weap = 1 if (wtypes_low and bool({w.lower() for w in (g.weapon_types or ())} & wtypes_low)) else 0
+                passive_acc_pen = 0.25 if "passively generate" in gd_low else 1.0
+                merge_mult = 5.0 if g_prof.flags.get("merging") else 1.0
+                if mech == "freeze":
+                    buildup_score = round(float(g_prof.best.freeze_buildup_avg or 0.0) * merge_mult * passive_acc_pen, 4)
+                    is_orb_or_same = 1 if (same_weap or bool(gtags & {"orb", "duration", "storm", "hazard"})) else 0
+                    return (is_orb_or_same + same_weap, buildup_score, -int(g.tier or 1), -float(g.cast_time or 0.75))
+                if mech == "shock":
+                    s_score = round(float(g_prof.best.shock_chance or 0.0) * merge_mult * passive_acc_pen, 3)
+                    is_orb = 2 if bool(gtags & {"orb", "duration", "storm", "hazard"}) else same_weap
+                    return (is_orb, s_score, -int(g.tier or 1), -float(g.cast_time or 0.75))
                 if main_gem.name.lower() == "shield wall" and nm == "fortifying cry":
-                    return (3, 1, -float(g.cast_time or 0.75))
-                if mech == "freeze" and nm == "permafrost bolts" and ("crossbow" in wtypes_low or "ammunition" in main_tags):
-                    return (3, 1, -float(g.cast_time or 0.75))
+                    return (3, 1.0, 1, -float(g.cast_time or 0.75))
                 preferred = 2 if nm in (
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
                     "sniper's mark", "seismic cry", "infernal cry", "fortifying cry", "rolling slam", "flash grenade", "rake",
-                    "permafrost bolts", "ice shot", "oil grenade", "explosive shot",
+                    "oil grenade", "explosive shot",
                 ) else (1 if nm in (
                     "thunderstorm", "orb of storms", "frost bomb", "flame wall",
                     "living bomb", "siphoning strike", "despair", "gas arrow", "gas grenade",
@@ -614,7 +630,7 @@ class ProducerConsumerGraph:
                 ) else 0)
                 is_orb_or_dur = 1 if (gtags & {"orb", "duration", "storm", "mark", "hazard", "warcry", "curse"}) else 0
                 ct = float(g.cast_time or 0.75)
-                return (preferred, is_orb_or_dur, -ct)
+                return (preferred, float(same_weap), is_orb_or_dur, -ct)
 
             candidates.sort(key=_rank_producer, reverse=True)
             partner = candidates[0]
@@ -679,8 +695,10 @@ class ProducerConsumerGraph:
             elif mech == "freeze":
                 earned["conditionEnemyChilled"] = True
                 desc_m = (main_gem.description or "").lower()
+                m_prof_f = _get_prof(self.game_data, main_gem)
                 if (
-                    main_gem.name.lower() in ("snipe", "fragmentation rounds")
+                    m_prof_f.payoff_condition == "freeze"
+                    or main_gem.name.lower() == "snipe"
                     or "consume freeze" in desc_m
                     or "consumes freeze" in desc_m
                     or "consume the freeze" in desc_m
@@ -705,6 +723,47 @@ class ProducerConsumerGraph:
             )
 
         return None
+
+    def candidate_combo_partners(
+        self,
+        main_gem: GemInfo,
+        one_button: bool = False,
+        limit: int = 3,
+    ) -> list[ComboPair]:
+        """Return up to `limit` distinct PoB2-derived Producer -> Consumer candidate pairs for paid-rotation competition."""
+        if one_button:
+            return []
+        primary = self.resolve_combo_partner(main_gem, one_button=False)
+        if primary is None:
+            return []
+        out: list[ComboPair] = [primary]
+        seen_p = {primary.partner_skill.lower()}
+        sm = self.mechanics.get(main_gem.name)
+        if sm is None:
+            return out
+        for mech in list(sm.consumes):
+            for g in self.producers_by_mech.get(mech, []):
+                if len(out) >= limit:
+                    break
+                if g.name == main_gem.name or g.name.lower() in seen_p:
+                    continue
+                if not self._weapons_compatible(main_gem, g) or g.tier <= 0:
+                    continue
+                seen_p.add(g.name.lower())
+                out.append(
+                    ComboPair(
+                        main_skill=main_gem.name,
+                        partner_skill=g.name,
+                        mechanic=mech,
+                        role=primary.role,
+                        include_partner_in_full_dps=primary.include_partner_in_full_dps,
+                        rotation_dps_mult=primary.rotation_dps_mult,
+                        earned_config=dict(primary.earned_config),
+                    )
+                )
+            if len(out) >= limit:
+                break
+        return out
 
     def list_combos(self, skill_filter: str | None = None, limit: int = 40) -> list[ComboPair]:
         """List discovered Producer -> Consumer pairs across all active skills in the current PoB2 patch."""
@@ -757,6 +816,7 @@ _MANDATORY_TWO_BUTTON_NAMES = {
     "galvanic rounds",
     "snipe",
     "flameblast",
+    "dark effigy",     # Totem only fires at enemies already afflicted by a Chaos DoT debuff
     "fortifying cry",  # Triggers Shield Wave only when subsequent Shield Attacks deal damage
 }
 
@@ -882,4 +942,58 @@ def resolve_clear_skill(
             if (mw & gw) and ("area" in gtags or "projectile" in gtags) and not is_slow_boss_nuke(g):
                 return g
     return None
+
+
+def candidate_clear_skills(
+    main_gem: GemInfo,
+    game_data: GameData,
+    limit: int = 3,
+) -> list[GemInfo]:
+    """Data-driven candidate Set-2 / secondary-ammo pack-clear skills sharing weapon compatibility or spell element."""
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    mw = {w.lower() for w in (main_gem.weapon_types or [])}
+    m_tags = {t.lower() for t in main_gem.tags}
+    m_prof = get_skill_profile(game_data, main_gem)
+    m_eles = m_tags & {"fire", "cold", "lightning", "chaos", "physical"}
+    if not m_eles:
+        m_eles = m_prof.effective_element_tags(main_gem)
+    is_spell_only = ("spell" in m_tags) and ("attack" not in m_tags) and not mw
+
+    scored: list[tuple[float, GemInfo]] = []
+    for g in game_data.active_gems:
+        if g.is_support or g.is_spirit or g.spirit_cost > 0 or g.tier <= 0 or g.name == main_gem.name:
+            continue
+        if g.cooldown > 1.5 or is_slow_boss_nuke(g):
+            continue
+        gt = {t.lower() for t in g.tags}
+        if gt & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"}:
+            continue
+        if not (gt & {"area", "projectile", "chaining", "nova"}):
+            continue
+        gw = {w.lower() for w in (g.weapon_types or [])}
+        if mw:
+            if not (mw & gw):
+                continue
+        elif is_spell_only:
+            if "spell" not in gt or gw:
+                continue
+        else:
+            continue
+
+        gp = get_skill_profile(game_data, g)
+        g_eles = gt | gp.effective_element_tags(g)
+        ele_match = 1.5 if (m_eles & g_eles) else 0.0
+        shotgun_bonus = 1.6 if game_data.gem_is_merging_shotgun(g, 1) else 0.0
+        aoe_chain_bonus = (0.9 if "chaining" in gt else 0.0) + (0.7 if "area" in gt else 0.0) + (0.6 if "projectile" in gt else 0.0)
+        freeze_pack_bonus = 1.1 if float(gp.best.freeze_buildup_avg or 0.0) >= 8.0 else 0.0
+        spd_bonus = min(1.5, max(0.3, float(gp.best.speed or 1.0)) * 0.45)
+        # Do not pick a pure conditional single-consume finisher as a standalone trash-clear skill
+        consume_pen = -2.0 if game_data.gem_has_skill_type(g, "SkillConsumesFreeze") else 0.0
+        sc = ele_match + shotgun_bonus + aoe_chain_bonus + freeze_pack_bonus + spd_bonus + consume_pen
+        if sc > 1.2:
+            scored.append((sc, g))
+
+    scored.sort(key=lambda r: (-r[0], r[1].tier, r[1].name))
+    return [g for _, g in scored[:limit]]
 

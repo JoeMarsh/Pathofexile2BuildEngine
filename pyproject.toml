@@ -1,7 +1,7 @@
 [project]
 name = "poe2-build-engine"
-version = "1.0.1"
-description = "Path of Exile 2 Build Generator & Multi-Stage Optimizer powered by Headless Path of Building 2"
+version = "2.0.0"
+description = "M.E.T.A. — Path of Exile 2 Build Discovery, Mechanism Verification & Lifecycle Optimizer powered by Headless Path of Building 2"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Joe Marsh" }]
@@ -32,6 +32,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/poe2_engine"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"lua/engine_bridge.lua" = "poe2_engine/lua/engine_bridge.lua"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

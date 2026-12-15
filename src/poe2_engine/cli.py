@@ -545,7 +545,12 @@ def train(
     use_combos: bool = typer.Option(
         True,
         "--use-combos/--no-use-combos",
-        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+        help="Automatically inject budget-legal Composable Mechanism & Legal-Exploit packages into the MAP-Elites queue.",
+    ),
+    seed_ratio: float = typer.Option(
+        0.75,
+        "--seed-ratio",
+        help="Share of episodes seeded from Composable Mechanism/Exploit packages (default 0.75 = 75% mechanism packages + 25% pure breadth).",
     ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -594,6 +599,7 @@ def train(
                 playstyle=eff_playstyle,
                 char_level_override=level,
                 use_discovered_combos=use_combos,
+                mechanism_seed_ratio=seed_ratio,
                 progress_cb=_cb,
             )
 
@@ -1000,7 +1006,12 @@ def build(
     use_combos: bool = typer.Option(
         True,
         "--use-combos/--no-use-combos",
-        help="Automatically inject budget-legal blueprints from discovered_combos.json into the MAP-Elites queue.",
+        help="Automatically inject budget-legal Composable Mechanism & Legal-Exploit packages into the MAP-Elites queue.",
+    ),
+    seed_ratio: float = typer.Option(
+        0.75,
+        "--seed-ratio",
+        help="Share of episodes seeded from Composable Mechanism/Exploit packages (default 0.75 = 75% mechanism packages + 25% pure breadth).",
     ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -1103,6 +1114,7 @@ def build(
                 playstyle=eff_playstyle,
                 char_level_override=level,
                 use_discovered_combos=use_combos,
+                mechanism_seed_ratio=seed_ratio,
                 progress_cb=_cb,
             )
 
@@ -1549,8 +1561,8 @@ def export_site(
     out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
     top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
     no_pob: bool = typer.Option(False, "--no-pob", help="Skip single-worker PoB2 enrichment for uncached builds (instant pure-JSON refresh)."),
-    promote: bool = typer.Option(True, "--promote/--no-promote", help="Run monotonic upward tier promotion before exporting."),
-    max_new_evals: int = typer.Option(800, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
+    promote: bool = typer.Option(False, "--promote/--no-promote", help="Run legacy upward tier promotion before exporting."),
+    max_new_evals: int = typer.Option(2500, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
 ) -> None:
     """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
     if promote:
@@ -1580,6 +1592,244 @@ def export_site(
         f"(new evals: {res['new_pob_evals']})\n"
         f"  Preview locally: [cyan]python -m http.server 8080 -d {out_dir}[/cyan]"
     )
+
+
+@app.command("discover-mechanisms")
+def discover_mechanisms(
+    max_seeds: int = typer.Option(120, "--max-seeds", help="Maximum composed `(Offense + Utility + Defense)` build seeds to emit."),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+    promote_budget: Optional[str] = typer.Option(None, "--promote-budget", help="Optionally run immediate MAP-Elites promotion for this budget tier."),
+    workers: int = typer.Option(8, "--workers", help="Parallel Headless PoB2 workers for blind discovery and optional promotion."),
+    thorough: bool = typer.Option(False, "--thorough/--standard", help="Run thorough pairwise superadditive unique sweep (K=14 vs K=6)."),
+) -> None:
+    """Blindly sweep 100% of PoE2 skills, mechanics, combos & rare bases once per patch and compose verified build seeds."""
+    from poe2_engine.mechanism_engine import MECHANISMS_V2_FILENAME, discover_and_cache_mechanisms, load_or_discover_mechanism_seeds
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    with console.status("Mining blind full-catalog PoB2 Mechanics, Combos & Rare Bases...") as status:
+        res = discover_and_cache_mechanisms(
+            gd,
+            econ,
+            cache_dir=CACHE_DIR,
+            max_seeds=max_seeds,
+            workers=workers,
+            thorough=thorough,
+            progress_cb=lambda msg: status.update(f"[cyan]{msg}[/cyan]"),
+        )
+
+    counts = res.get("counts", {})
+    console.print(
+        f"[bold green]Blind Full-Catalog Discovery v2 complete in {res['elapsed_seconds']}s![/bold green] "
+        f"([cyan]{CACHE_DIR / MECHANISMS_V2_FILENAME}[/cyan])\n"
+        f"  Skills Swept: [bold]{counts.get('skills_swept')}[/bold] | "
+        f"Optimal Base Profiles: [bold]{counts.get('optimal_base_profiles')}[/bold]\n"
+        f"  Bricks: [bold]{counts.get('total_bricks')}[/bold] "
+        f"(Offense: {counts.get('offense_bricks')} | Utility: {counts.get('utility_bricks')} | Defense: {counts.get('defense_bricks')})\n"
+        f"  Composed Cross-Ascendancy Seeds: [bold]{counts.get('composed_seeds')}[/bold] "
+        f"(PoB2-Verified: {counts.get('pob_verified_seeds')} | SSF-Legal: {counts.get('ssf_legal_seeds')})"
+    )
+
+    opt_bases = (res.get("optimal_bases") or {}).get("weapons") or {}
+    if opt_bases:
+        base_tbl = Table(title="Top Blind-Discovered Rare Weapon Bases (Headless PoB2)")
+        base_tbl.add_column("Weapon :: Profile", style="magenta")
+        base_tbl.add_column("#1 Rare Base", style="bold green")
+        base_tbl.add_column("Lv", justify="right")
+        base_tbl.add_column("Implicit", style="dim")
+        shown_w: set[str] = set()
+        for wkey in sorted(opt_bases.keys()):
+            if wkey.endswith("::default") and any(k.startswith(wkey.split("::")[0] + "::") and not k.endswith("::default") for k in opt_bases):
+                continue
+            rows = opt_bases.get(wkey) or []
+            if not rows:
+                continue
+            top_r = rows[0]
+            sig = f"{wkey.split('::')[0]}::{top_r.get('name')}"
+            if sig in shown_w and len(shown_w) >= 12:
+                continue
+            shown_w.add(sig)
+            base_tbl.add_row(
+                wkey,
+                str(top_r.get("name")),
+                str(top_r.get("req_level")),
+                str(top_r.get("implicit", "") or "—"),
+            )
+            if len(shown_w) >= 16:
+                break
+        console.print(base_tbl)
+
+    b_table = Table(title="Top Discovered Mechanism & Legal-Exploit Bricks")
+    b_table.add_column("Cat", style="magenta")
+    b_table.add_column("Kind", style="dim")
+    b_table.add_column("Mechanism Brick", style="bold cyan")
+    b_table.add_column("DPS x", justify="right", style="green")
+    b_table.add_column("EHP x", justify="right")
+    b_table.add_column("Synergy", justify="right", style="yellow")
+    b_table.add_column("Host", style="dim")
+    for b in (res.get("bricks") or [])[:22]:
+        b_table.add_row(
+            str(b.get("category")),
+            str(b.get("kind")),
+            str(b.get("name")),
+            f"{float(b.get('dps_mult', 1.0)):.2f}x",
+            f"{float(b.get('ehp_mult', 1.0)):.2f}x",
+            f"{float(b.get('synergy_ratio', 1.0)):.2f}x",
+            str(b.get("verified_host")),
+        )
+    console.print(b_table)
+
+    if promote_budget:
+        seeds = load_or_discover_mechanism_seeds(gd, econ, cache_dir=CACHE_DIR, budget_name=promote_budget, auto_discover=False)
+        promo = run_discovered_combo_promotion(
+            [s.to_blueprint_dict() for s in seeds],
+            game_data=gd,
+            economy=econ,
+            budget_name=promote_budget,
+            workers=workers,
+            cache_dir=CACHE_DIR,
+        )
+        console.print(
+            f"[bold green]Promoted {promo['promoted_count']}/{promo['tested_count']} composed seeds into '{promote_budget}' archive![/bold green]"
+        )
+
+
+@app.command("benchmark-campaign-bosses")
+def benchmark_campaign_bosses_cmd(
+    build_ids: Optional[str] = typer.Option(
+        None,
+        "--build-ids",
+        help="Comma-separated exported build IDs to evaluate (defaults to top N starterViable builds from site/data/builds_index.json).",
+    ),
+    top_n: int = typer.Option(6, "--top-n", help="Number of top exported starter builds to benchmark when --build-ids is omitted."),
+    pack_path: Optional[Path] = typer.Option(
+        None,
+        "--pack-path",
+        help="Offline campaign boss benchmark directory or .zip archive (defaults to data/benchmarks/campaign_bosses_27379638).",
+    ),
+    site_dir: Path = typer.Option(Path("site"), "--site-dir", help="Exported site directory containing data/exports/*.json."),
+    roadmap_checkpoints: bool = typer.Option(
+        False,
+        "--roadmap-checkpoints/--act-matched-levels",
+        help="Evaluate existing roadmap checkpoint levels (14/28/45/65) instead of on-level Act player levels (15/31/45/53/60/64).",
+    ),
+    level_offset: int = typer.Option(
+        0,
+        "--level-offset",
+        help="Player level offset relative to Act area level (e.g. -2 under-leveled or +2 over-leveled; enemy area_level stays fixed).",
+    ),
+    out_json: Optional[Path] = typer.Option(None, "--out-json", help="Optional path to write full JSON benchmark results."),
+    out_md: Optional[Path] = typer.Option(None, "--out-md", help="Optional path to write Markdown summary report."),
+) -> None:
+    """Run reproducible offline Act 1-6 campaign boss pace & single-hit tolerance benchmark (separate from ranking)."""
+    from poe2_engine.campaign_boss_benchmark import (
+        EXPECTED_ACT_AREA_LEVELS,
+        benchmark_build_against_campaign_bosses,
+        format_campaign_boss_report_md,
+        load_campaign_boss_pack,
+        load_exported_build_json,
+        validate_campaign_boss_pack,
+    )
+
+    pack = load_campaign_boss_pack(pack_path)
+    validation = validate_campaign_boss_pack(pack)
+    console.print(
+        f"[bold green]Validated offline campaign boss pack[/bold green] "
+        f"({pack.source_path}, {validation['encounters']} fights, {validation['pools']} pools, "
+        f"{validation['hit_tests']} hit tests)"
+    )
+
+    if build_ids:
+        chosen_ids = [b.strip() for b in build_ids.split(",") if b.strip()]
+    else:
+        idx_file = site_dir / "data" / "builds_index.json"
+        if not idx_file.is_file():
+            raise typer.BadParameter(f"Missing {idx_file}; pass --build-ids or export site first.")
+        idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
+        cands = list((idx_doc.get("builds") or {}).values())
+        starters = [b for b in cands if b.get("starterViable")]
+        pool = starters if starters else cands
+        pool.sort(key=lambda b: float(b.get("fitness", -1e9)), reverse=True)
+        chosen_ids = [str(b["id"]) for b in pool[: max(1, top_n)]]
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(allow_network=False)
+    player_lvl_map = (
+        None
+        if roadmap_checkpoints
+        else {act_idx + 1: max(1, area_lv + level_offset) for act_idx, area_lv in enumerate(EXPECTED_ACT_AREA_LEVELS)}
+    )
+
+    reports: list[dict[str, Any]] = []
+    worker = PoBWorker()
+    for bid in chosen_ids:
+        bdoc = load_exported_build_json(bid, site_dir=site_dir)
+        rep = benchmark_build_against_campaign_bosses(
+            worker,
+            gd,
+            econ,
+            pack,
+            bdoc,
+            player_levels_by_act=player_lvl_map,
+            use_roadmap_checkpoints=roadmap_checkpoints,
+        )
+        reports.append(rep)
+        passed_100 = sum(1 for a in rep["acts"] if a["pace"]["active_100"]["all_pools_cleared_on_schedule"])
+        passed_60 = sum(1 for a in rep["acts"] if a["pace"]["busy_60"]["all_pools_cleared_on_schedule"])
+        console.print(
+            f"  [cyan]{bid}[/cyan]: {passed_100}/6 Acts on 100% active schedule | {passed_60}/6 Acts at 60% busy uptime"
+        )
+
+    md_text = format_campaign_boss_report_md(validation, reports)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps({"validation": validation, "reports": reports}, indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON benchmark output:[/green] {out_json}")
+    if out_md is not None:
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md_text, encoding="utf-8")
+        console.print(f"[green]Wrote Markdown benchmark report:[/green] {out_md}")
+    else:
+        console.print(md_text)
+
+
+@app.command("benchmark-waystone-maps")
+def benchmark_waystone_maps_cmd(
+    pack_path: Path | None = typer.Option(
+        None,
+        "--pack",
+        help="Path to extracted Waystone pack directory or Neon-PoE2-Acts-Maps-Xesht82-2026-12-15.zip.",
+    ),
+    check_only: bool = typer.Option(
+        False,
+        "--check-only",
+        help="Run offline integrity validation only (5 scenarios, 30 routes, 610 hit tests).",
+    ),
+    out_json: Path | None = typer.Option(
+        None,
+        "--out-json",
+        help="Optional output path for structured JSON benchmark results.",
+    ),
+) -> None:
+    """Validate and benchmark offline Waystone mapping scenarios (`t1..t15_juiced`, non-ranking)."""
+    from poe2_engine.waystone_map_benchmark import (
+        load_waystone_map_pack,
+        validate_waystone_map_pack,
+    )
+
+    wpack = load_waystone_map_pack(pack_path)
+    val = validate_waystone_map_pack(wpack)
+    console.print(
+        f"[green]Waystone Pack Validated ({wpack.source_kind}):[/green] "
+        f"Steam {val['steam_build']} · {val['scenarios']} scenarios · {val['routes']} routes · "
+        f"{val['video_samples']} video samples · {val['areas']} areas · {val['hit_tests']} hit tests"
+    )
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps({"benchmark_enabled_in_ranking": False, "validation": val}, indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON validation output:[/green] {out_json}")
+    if check_only:
+        return
 
 
 if __name__ == "__main__":

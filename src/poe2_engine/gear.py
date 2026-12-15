@@ -436,15 +436,74 @@ _EXCLUDED_SPECIAL_BASES: set[str] = {
 
 
 def _is_excluded_special_base(b: dict[str, Any]) -> bool:
+    if b.get("hidden") or "unique" in str(b.get("id", "")).lower():
+        return True
     name_low = str(b.get("name", "")).strip().lower()
     if name_low in _EXCLUDED_SPECIAL_BASES:
         return True
-    if "runemastered" in name_low:
+    if "runemastered" in name_low or "runeforged" in name_low:
+        return True
+    b_tags = {str(t).lower() for t in (b.get("tags") or ())}
+    if "runeforged" in b_tags:
         return True
     imp = str(b.get("implicit") or "")
     if "Modifier allowed" in imp or "Modifiers allowed" in imp or "as though it was" in imp:
         return True
     return False
+
+
+def _base_allows_explicit_mods(base_rec: dict[str, Any], explicit_text: str) -> bool:
+    """Enforce PoE2 `no_<elem>_spell_mods` base-tag locks on element-restricted Wands & Staves."""
+    tags = {str(t).lower() for t in (base_rec.get("tags") or ())}
+    no_spell_tags = {t for t in tags if t.startswith("no_") and t.endswith("_spell_mods")}
+    if not no_spell_tags:
+        return True
+    low = explicit_text.lower()
+    if "level of all spell skills" in low:
+        return False
+    for elem in ("fire", "cold", "lightning", "chaos", "physical"):
+        if f"no_{elem}_spell_mods" in no_spell_tags and (f"{elem} spell" in low or f"{elem} damage" in low):
+            return False
+    return True
+
+
+def swap_rare_item_base_raw(
+    game_data: GameData,
+    old_raw: str,
+    new_base_name: str,
+    base_type: str,
+    tier_name: str = "endgame",
+) -> str | None:
+    """Swap a RARE item's base type & resolved implicits while preserving enchants, runes, catalysts & explicit mods."""
+    lines = old_raw.splitlines()
+    if len(lines) < 4 or not lines[0].startswith("Rarity: RARE"):
+        return None
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+    if imp_idx is None:
+        return None
+    try:
+        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+    except Exception:
+        old_imp_cnt = 0
+    old_imp_block = lines[imp_idx + 1 : imp_idx + 1 + max(0, old_imp_cnt)]
+    enchant_lines = [ln for ln in old_imp_block if ln.strip().startswith("{enchant}")]
+    explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
+
+    rec = _find_base_record(game_data, new_base_name, base_type=base_type)
+    if rec is not None and not _base_allows_explicit_mods(rec, "\n".join(explicit_mods)):
+        return None
+
+    new_imps = _resolve_base_implicits(game_data, new_base_name, tier_name, base_type=base_type)
+    new_imp_block = [*enchant_lines, *new_imps]
+    return "\n".join([
+        lines[0],
+        lines[1],
+        new_base_name,
+        *lines[3:imp_idx],
+        f"Implicits: {len(new_imp_block)}",
+        *new_imp_block,
+        *explicit_mods,
+    ])
 
 
 def _find_base_record(game_data: GameData, base_name: str, base_type: str | None = None) -> dict[str, Any] | None:
@@ -578,9 +637,16 @@ def _pick_best_base(
     return str(eligible[0]["name"])
 
 
-def _element_for_skill(gem: GemInfo) -> str:
-    if gem.name.lower() in ("cast on critical", "cast on elemental ailment", "fragmentation rounds"):
-        return "Cold"  # Comet payload / Fragmentation Rounds Vs Frozen 100% Phys->Cold explosion
+def _element_for_skill(gem: GemInfo, game_data: GameData | None = None) -> str:
+    if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
+        return "Cold"  # Comet payload
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    prof = get_skill_profile(game_data, gem)
+    shares = prof.damage_shares()
+    best_elem = max(("Lightning", "Cold", "Fire", "Chaos", "Physical"), key=lambda e: float(shares.get(e, 0.0) or 0.0))
+    if float(shares.get(best_elem, 0.0) or 0.0) >= 0.25:
+        return best_elem
     tags = set(gem.tags)
     if "lightning" in tags:
         return "Lightning"
@@ -691,6 +757,58 @@ def _pick_weapon_base(
     offense_profile: str = "hit_crit",
     main_gem: GemInfo | None = None,
 ) -> str:
+    # Consult once-per-patch Headless PoB2 Good Base Finder (`optimal_bases` in discovered_mechanisms_v2.json) for Lv 65+ builds!
+    if max_req_level >= 65 and weapon_type not in ("Unarmed", "None", ""):
+        try:
+            from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+            is_grenade_q = bool(main_gem and ("grenade" in main_gem.name.lower() or "grenade" in set(main_gem.tags)))
+            is_rain_q = bool(
+                main_gem
+                and (
+                    "rain" in (main_gem.description or "").lower()
+                    or main_gem.name.lower() in ("siege cascade", "hailstorm rounds", "rain of arrows", "arrow rain")
+                )
+            )
+            elem_q = _element_for_skill(main_gem, game_data).lower() if main_gem is not None else "any"
+            sub_key = "grenade" if is_grenade_q else ("rain" if is_rain_q else f"{offense_profile}_{elem_q}")
+            disc_names = get_discovered_optimal_bases("weapons", weapon_type, sub_key, offense_profile)
+            if disc_names:
+                lookup_btype = (
+                    "Staff"
+                    if weapon_type in ("Quarterstaff", "Staff")
+                    else (("Trap" if "Trap" in game_data.bases_by_type else "TrapTool") if weapon_type in ("Trap", "TrapTool") else weapon_type)
+                )
+                pool_b = [
+                    b for b in game_data.bases_by_type.get(lookup_btype, [])
+                    if not _is_excluded_special_base(b)
+                    and int(b.get("reqLevel", 1)) <= max_req_level
+                    and (
+                        (b.get("subType") == "Warstaff" or "quarterstaff" in str(b.get("name", "")).lower())
+                        if weapon_type == "Quarterstaff"
+                        else (
+                            (b.get("subType") != "Warstaff" and "quarterstaff" not in str(b.get("name", "")).lower())
+                            if weapon_type == "Staff"
+                            else True
+                        )
+                    )
+                ]
+                by_low = {str(b.get("name", "")).strip().lower(): b for b in pool_b}
+                for dname in disc_names:
+                    b_hit = by_low.get(dname.strip().lower())
+                    if b_hit is None:
+                        continue
+                    if not is_grenade_q and "cannot load or fire ammunition" in str(b_hit.get("implicit", "")).lower():
+                        continue
+                    if weapon_type in ("Wand", "Staff") and main_gem is not None:
+                        # Respect no_<elem>_spell_mods on element-specific Wands/Staves
+                        b_tags = {str(t).lower() for t in (b_hit.get("tags") or ())}
+                        if elem_q in ("fire", "cold", "lightning", "chaos", "physical") and f"no_{elem_q}_spell_mods" in b_tags:
+                            continue
+                    return str(b_hit["name"])
+        except Exception:
+            pass
+
     if weapon_type == "Quarterstaff":
         all_qs = [
             b
@@ -839,6 +957,78 @@ def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
     if gem.req_int >= max(gem.req_str, gem.req_dex) and gem.req_int > 0:
         return "es_hybrid"
     return "life_evasion"
+
+
+def resolve_belt_charm_slots(belt_raw: str) -> int:
+    """Resolve exact active Charm slot count (1..3) from a PoB2 raw Belt item text block."""
+    if not belt_raw:
+        return 1
+    lines = [ln.strip() for ln in belt_raw.splitlines() if ln.strip()]
+    for ln in lines:
+        m_hdr = re.match(r"^Charm Slots:\s*(\d+)\b", ln, re.I)
+        if m_hdr:
+            return max(1, min(3, int(m_hdr.group(1))))
+
+    selected_var: str | None = None
+    for ln in lines:
+        m_sv = re.match(r"^Selected Variant:\s*(\S+)", ln, re.I)
+        if m_sv:
+            selected_var = m_sv.group(1).strip()
+            break
+
+    base_slots: int | None = None
+    extra_slots = 0
+    for ln in lines:
+        m_v = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
+        if m_v:
+            v_toks = {p.strip() for p in m_v.group(1).split(",")}
+            if selected_var is not None and selected_var not in v_toks:
+                continue
+            ln = m_v.group(2).strip()
+        m_r = re.search(r"\{range:([0-9.]+)\}", ln)
+        r_val = float(m_r.group(1)) if m_r else 0.5
+        clean = re.sub(r"\{[^}]+\}", "", ln).strip()
+
+        m_base_rng = re.search(r"\bHas\s+\((\d+)-(\d+)\)\s+Charm\s+Slots?\b", clean, re.I)
+        if m_base_rng:
+            lo, hi = int(m_base_rng.group(1)), int(m_base_rng.group(2))
+            base_slots = int(lo + r_val * (hi - lo) + 0.5)
+            continue
+        m_base_fix = re.search(r"\bHas\s+(\d+)\s+Charm\s+Slots?\b", clean, re.I)
+        if m_base_fix:
+            base_slots = int(m_base_fix.group(1))
+            continue
+        m_plus_rng = re.search(r"(?:Has\s+)?\+\((\d+)-(\d+)\)\s+(?:to\s+)?Charm\s+Slots?\b", clean, re.I)
+        if m_plus_rng:
+            lo, hi = int(m_plus_rng.group(1)), int(m_plus_rng.group(2))
+            extra_slots += int(lo + r_val * (hi - lo) + 0.5)
+            continue
+        m_plus_fix = re.search(r"(?:Has\s+)?\+(\d+)\s+(?:to\s+)?Charm\s+Slots?\b", clean, re.I)
+        if m_plus_fix:
+            extra_slots += int(m_plus_fix.group(1))
+
+    resolved = (base_slots if base_slots is not None else 1) + extra_slots
+    return max(1, min(3, resolved))
+
+
+def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop any Charm slot (Charm 2 / Charm 3) exceeding the equipped Belt's actual Charm Slots."""
+    belt_raw = next((str(it.get("raw", "")) for it in items if str(it.get("slot", "")) == "Belt"), "")
+    if not belt_raw:
+        return items
+    allowed = resolve_belt_charm_slots(belt_raw)
+    out: list[dict[str, Any]] = []
+    for it in items:
+        sl = str(it.get("slot", ""))
+        if sl.startswith("Charm "):
+            try:
+                c_idx = int(sl.split(" ", 1)[1])
+                if c_idx > allowed:
+                    continue
+            except ValueError:
+                pass
+        out.append(it)
+    return out
 
 
 def _make_raw_item(
@@ -1248,11 +1438,17 @@ def _pick_anoint_notable(
         kws.extend([("projectile damage", 5.0), ("additional projectile", 7.0)])
     if "minion" in tags:
         kws.extend([("minions deal", 7.0), ("minion", 5.0)])
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    sk_prof = get_skill_profile(game_data, main_gem)
+    eff_elem_tags = sk_prof.effective_element_tags(main_gem)
     for elem in ("lightning", "cold", "fire", "chaos"):
-        if elem in tags or (elem == "cold" and main_gem.name.lower() == "fragmentation rounds"):
+        if elem in eff_elem_tags:
             kws.append((f"{elem} damage", 5.5))
-    if main_gem.name.lower() == "fragmentation rounds":
-        kws.extend([("frozen", 5.5), ("freeze", 3.5), ("reload", 6.0)])
+    if sk_prof.payoff_condition == "freeze":
+        kws.extend([("frozen", 5.5), ("freeze", 3.5)])
+    if "crossbow" in eff_elem_tags or "ammunition" in tags:
+        kws.append(("reload", 5.5))
     if defense_profile == "ci_es":
         kws.extend([("maximum energy shield", 5.0), ("energy shield recharge", 3.5), ("faster start of energy shield recharge", 3.5)])
     elif defense_profile == "ci_evasion_es":
@@ -1405,6 +1601,7 @@ def reselect_amulet_anoint(
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=gear_plan.giants_blood_shield,
         stat_axis=gear_plan.stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
     )
 
 
@@ -2529,7 +2726,17 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
     elif weapon_type == "Bow":
         # Quiver: strict 3P/3S, NO +maximum Life (cannot roll on Quiver in PoE2 0.5!)
-        q_base = _pick_best_base(game_data, "Quiver", max_lvl)
+        disc_quivers: tuple[str, ...] | None = None
+        if max_lvl >= 65:
+            try:
+                from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+                dq = get_discovered_optimal_bases("offhands", "Quiver", off_profile)
+                if dq:
+                    disc_quivers = tuple(dq)
+            except Exception:
+                disc_quivers = None
+        q_base = _pick_best_base(game_data, "Quiver", max_lvl, prefer_names=disc_quivers)
         q_imps = _resolve_base_implicits(game_data, q_base, tier_name, base_type="Quiver")
         q_bow_cap = 45 if is_1_0 else 59
         q_pspd_cap = 40 if is_1_0 else 46
@@ -2590,7 +2797,17 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Quiver", q_base, _flatten_affixes(q_pre, q_suf), quality=0, implicits=q_imps)
     elif weapon_type in ("Wand", "Sceptre") or (weapon_type == "Staff" and asc_low == "disciple of varashta"):
         # Focus: strict 3P/3S with ceilings live-clamped from game_data.constants['modItemCaps']
-        f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es")
+        disc_foci: tuple[str, ...] | None = None
+        if max_lvl >= 65:
+            try:
+                from poe2_engine.mechanism_engine import get_discovered_optimal_bases
+
+                df = get_discovered_optimal_bases("offhands", "Focus", off_profile)
+                if df:
+                    disc_foci = tuple(df)
+            except Exception:
+                disc_foci = None
+        f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es", prefer_names=disc_foci)
         f_imps = _resolve_base_implicits(game_data, f_base, tier_name, base_type="Focus")
         if is_minion:
             if is_1_0:
@@ -3742,6 +3959,7 @@ def synthesize_gear_plan(
                 "slot": "Charm 3",
                 "raw": "Rarity: MAGIC\nExperimenter's Staunching Charm of the Brewer\nStaunching Charm\nImplicits: 1\nUsed when you start Bleeding\n38% increased Duration\n28% reduced Charges per use",
             })
+        items = cap_charms_to_belt(items)
 
     # Martial Artist ascendancy unlocks 5 Character Chakra Rune slots (ALL must have canSocketInChakraSlots=true & respect limit=1!)
     character_runes: dict[str, str] = {}
@@ -3809,3 +4027,166 @@ def synthesize_gear_plan(
         giants_blood_shield=eff_gb_shield,
         stat_axis=sa,
     )
+
+
+def optimize_weapon_base_pob(
+    worker: Any,
+    game_data: GameData,
+    gear_plan: GearPlan,
+    char_level: int = 95,
+    max_candidates: int = 8,
+) -> tuple[GearPlan, bool]:
+    """Run a live ~25ms PoB2 weapon-base tournament across top level-eligible bases via `ENGINE_SCORE_ITEMS`.
+
+    Grafts the synthesized rare affixes/runes of `Weapon 1` onto up to `max_candidates` distinct
+    bases (covering top Crit, Attack Speed, Base Damage, and distinct Implicits) and keeps the
+    PoB2-measured winner without relying on hardcoded base-name priority tuples.
+    """
+    if not hasattr(worker, "score_items") or gear_plan.weapon_type in ("Unarmed", "None", ""):
+        return gear_plan, False
+    w1_idx = next(
+        (
+            i for i, it in enumerate(gear_plan.items)
+            if it.get("slot") == "Weapon 1" and "Rarity: UNIQUE" not in str(it.get("raw", ""))
+        ),
+        None,
+    )
+    if w1_idx is None:
+        return gear_plan, False
+
+    wtype = gear_plan.weapon_type
+    if wtype == "Quarterstaff":
+        pool = [
+            b for b in game_data.bases_by_type.get("Staff", [])
+            if (b.get("subType") == "Warstaff" or "quarterstaff" in str(b.get("name", "")).lower())
+            and not _is_excluded_special_base(b)
+            and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    elif wtype == "Staff":
+        pool = [
+            b for b in game_data.bases_by_type.get("Staff", [])
+            if b.get("subType") != "Warstaff"
+            and "quarterstaff" not in str(b.get("name", "")).lower()
+            and not _is_excluded_special_base(b)
+            and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    elif wtype in ("TrapTool", "Trap"):
+        tb = "Trap" if "Trap" in game_data.bases_by_type else "TrapTool"
+        pool = [
+            b for b in game_data.bases_by_type.get(tb, [])
+            if not _is_excluded_special_base(b) and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    else:
+        pool = [
+            b for b in game_data.bases_by_type.get(wtype, [])
+            if not _is_excluded_special_base(b) and int(b.get("reqLevel", 1)) <= char_level
+        ]
+    if len(pool) <= 1:
+        return gear_plan, False
+
+    def _wep_stats(b: dict[str, Any]) -> tuple[float, float, float]:
+        wp = b.get("weapon") or {}
+        pavg = 0.5 * (float(wp.get("PhysicalMin", 0) or 0) + float(wp.get("PhysicalMax", 0) or 0))
+        aps = float(wp.get("AttackRateBase", 1.0) or 1.0)
+        crit = float(wp.get("CritChanceBase", 5.0) or 5.0)
+        return pavg * aps, crit, aps
+
+    # Select diverse top candidates: top reqLevel, top DPS, top Crit, top APS, and distinct implicits
+    chosen_bases: list[dict[str, Any]] = []
+    seen_bnames: set[str] = set()
+    for sorter in (
+        lambda b: (int(b.get("reqLevel", 1)), _wep_stats(b)[0]),
+        lambda b: (_wep_stats(b)[1], int(b.get("reqLevel", 1))),
+        lambda b: (_wep_stats(b)[0], int(b.get("reqLevel", 1))),
+        lambda b: (_wep_stats(b)[2], int(b.get("reqLevel", 1))),
+    ):
+        for b in sorted(pool, key=sorter, reverse=True)[:4]:
+            bn = str(b.get("name", ""))
+            if bn and bn not in seen_bnames:
+                chosen_bases.append(b)
+                seen_bnames.add(bn)
+            if len(chosen_bases) >= max_candidates:
+                break
+        if len(chosen_bases) >= max_candidates:
+            break
+
+    w1_raw = str(gear_plan.items[w1_idx].get("raw", ""))
+    lines = w1_raw.splitlines()
+    if len(lines) < 4 or not lines[0].startswith("Rarity:"):
+        return gear_plan, False
+    cur_base_name = lines[2].strip()
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+    if imp_idx is None:
+        return gear_plan, False
+    try:
+        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+    except Exception:
+        old_imp_cnt = 0
+    header_mid = lines[3:imp_idx]  # sockets / runes / quality lines
+    explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
+
+    lookup_btype = (
+        "Staff"
+        if wtype in ("Quarterstaff", "Staff")
+        else (("Trap" if "Trap" in game_data.bases_by_type else "TrapTool") if wtype in ("Trap", "TrapTool") else wtype)
+    )
+    cands_payload: list[dict[str, Any]] = []
+    raw_by_base: dict[str, str] = {}
+    for b in chosen_bases:
+        bname = str(b.get("name", "")).strip()
+        if not bname or bname == cur_base_name:
+            continue
+        cand_raw = swap_rare_item_base_raw(game_data, w1_raw, bname, lookup_btype, tier_name="endgame")
+        if not cand_raw:
+            continue
+        raw_by_base[bname] = cand_raw
+        cands_payload.append({"id": bname, "slot": "Weapon 1", "raw": cand_raw})
+
+    if not cands_payload:
+        return gear_plan, False
+    res = worker.score_items(cands_payload)
+    if not res.get("ok") or not res.get("baseline"):
+        return gear_plan, False
+    base_dps = float(res["baseline"].get("dps", 0.0) or 0.0)
+    best_bname = ""
+    best_dps = base_dps * 1.005
+    for bname, sc in (res.get("scores") or {}).items():
+        if not isinstance(sc, dict):
+            continue
+        if float(sc.get("reqDeficit", 0.0) or 0.0) > 0.0:
+            continue
+        if float(sc.get("spiritUnreserved", 0.0) or 0.0) < -0.5:
+            continue
+        cdps = float(sc.get("dps", 0.0) or 0.0)
+        if cdps > best_dps:
+            best_dps = cdps
+            best_bname = bname
+
+    if not best_bname or best_bname not in raw_by_base:
+        return gear_plan, False
+
+    win_raw = raw_by_base[best_bname]
+    new_items = [dict(it) for it in gear_plan.items]
+    old_w1_raw = new_items[w1_idx]["raw"]
+    new_items[w1_idx]["raw"] = win_raw
+    for it in new_items:
+        if it.get("slot") == "Weapon 1 Swap" and it.get("raw") == old_w1_raw:
+            it["raw"] = win_raw
+    updated = GearPlan(
+        items=new_items,
+        estimated_divines=gear_plan.estimated_divines,
+        weapon_type=gear_plan.weapon_type,
+        defense_profile=gear_plan.defense_profile,
+        offense_profile=gear_plan.offense_profile,
+        equipped_uniques=list(gear_plan.equipped_uniques),
+        jewel_raw=gear_plan.jewel_raw,
+        unique_jewel_raw=gear_plan.unique_jewel_raw,
+        anoint_notable=gear_plan.anoint_notable,
+        character_runes=dict(gear_plan.character_runes),
+        empty_offhand=gear_plan.empty_offhand,
+        jewel_pool=list(gear_plan.jewel_pool),
+        giants_blood_shield=gear_plan.giants_blood_shield,
+        stat_axis=gear_plan.stat_axis,
+        skill_minion_id=gear_plan.skill_minion_id,
+    )
+    return updated, True

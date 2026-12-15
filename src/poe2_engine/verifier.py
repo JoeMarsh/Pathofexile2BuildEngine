@@ -1,0 +1,906 @@
+"""PoB2-Witnessed Mechanical Verifier, Closed-Form Duty-Cycle Scorer & Counterfactual Ablation Gate.
+
+Design Principles:
+1. Single Authoritative Calculator: Headless PoB2 owns all hit/DoT damage, crit, resistance/exposure,
+   poise FreezeBuildupAvg, item-slot disabling, and resource recovery math. We never run a parallel
+   Python combat/damage event clock that can drift by 1,000x from PoB2.
+2. Zero Sticky Latches or Name-Only Cheats: Every conditional Config flag (Frozen, Shocked, Ignited,
+   Power/Frenzy/Endurance Charges, Rage, Exposure, Crit Weakness, Corrosion, Full Mana) must be
+   positively witnessed by live PoB2 outputs on the *currently equipped* items, keystones, and skills
+   (excluding on-kill Heralds on single-target Pinnacle bosses).
+3. Closed-Form Single-Consumption Payoff Duty Cycle: Single-hit Freeze-consuming payoffs
+   (Fragmentation Rounds `Vs Frozen`, Glacial Lance, Snipe `Icy Blast`, Biting Frost) weight setup
+   time (`k = ceil(100 / B_use)` primer volleys against 56.28x Pinnacle PoiseThreshold) against
+   payoff time (`1` consumption volley on bosses) directly from PoB2's witnessed per-group buildup
+   and attack speeds.
+4. Actionable Counterfactual Repair Hints: Every failure emits machine-actionable `repair_hints` so
+   the optimizer and Mechanics Learner can evict offending items/keystones, retarget attributes, trim
+   Spirit, prune dead partners, and record learned conflicts into `discovered_mechanisms_v2.json`.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
+from poe2_engine.data_extractor import GameData, GemInfo, support_family_keys
+from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
+from poe2_engine.rotation_optimizer import (
+    MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC,
+    evaluate_paid_boss_cycle,
+    shotgun_overlap_factor,
+)
+
+MIN_PINNACLE_ELECTROCUTE_RATE_PCT_PER_SEC = 5.0
+MIN_PINNACLE_PIN_RATE_PCT_PER_SEC = 5.0
+
+# Keystones that are strictly mutually exclusive or dead together in PoE2 1.0.
+HARD_KEYSTONE_CONFLICTS: tuple[tuple[str, str], ...] = (
+    ("chaos inoculation", "blood magic"),
+    ("chaos inoculation", "eternal youth"),
+    ("chaos inoculation", "pain attunement"),
+    ("chaos inoculation", "zealot's oath"),
+    ("blood magic", "mind over matter"),
+    ("blood magic", "eldritch battery"),
+    ("resolute technique", "pain attunement"),
+)
+
+
+def _probabilistic_uptime(chance_pct: float, hits_per_sec: float, duration_sec: float) -> float:
+    p = max(0.0, min(1.0, float(chance_pct or 0.0) / 100.0))
+    if p <= 0.0 or hits_per_sec <= 0.0 or duration_sec <= 0.0:
+        return 0.0
+    if p >= 1.0:
+        return 1.0
+    expected_hits = hits_per_sec * duration_sec
+    return 1.0 - math.pow(1.0 - p, expected_hits)
+
+
+def _normalize_weapon_classes(pob_weapon_type: str) -> set[str]:
+    """Map a PoB2 item base type to the set of `GemInfo.weapon_types` labels it satisfies."""
+    raw = (pob_weapon_type or "").strip()
+    if not raw:
+        return set()
+    low = raw.lower()
+    out = {raw}
+    if "quarterstaff" in low or low == "staff":
+        out.update({"Staff", "Quarterstaff"})
+    elif "warstaff" in low:
+        out.update({"Staff", "Warstaff"})
+    elif "crossbow" in low:
+        out.add("Crossbow")
+    elif "bow" in low:
+        out.add("Bow")
+    elif "spear" in low:
+        out.add("Spear")
+    elif "talisman" in low:
+        out.add("Talisman")
+    elif "trap" in low:
+        out.update({"Trap", "TrapTool"})
+    elif "two hand mace" in low:
+        out.add("Two Hand Mace")
+    elif "one hand mace" in low or low == "mace":
+        out.add("One Hand Mace")
+    elif "two hand sword" in low:
+        out.add("Two Hand Sword")
+    elif "one hand sword" in low or low == "sword":
+        out.add("One Hand Sword")
+    elif "two hand axe" in low:
+        out.add("Two Hand Axe")
+    elif "one hand axe" in low or low == "axe":
+        out.add("One Hand Axe")
+    elif "flail" in low:
+        out.add("Flail")
+    elif "dagger" in low:
+        out.add("Dagger")
+    elif "claw" in low:
+        out.add("Claw")
+    elif "wand" in low:
+        out.add("Wand")
+    elif "sceptre" in low:
+        out.add("Sceptre")
+    return out
+
+
+@dataclass
+class FreezeDutyCycle:
+    """Closed-form Pinnacle setup-vs-payoff Freeze duty cycle witnessed from PoB2."""
+
+    can_freeze_pinnacle: bool = False
+    is_consume_payoff: bool = False
+    primer_group_index: int = 0
+    primer_skill_name: str = ""
+    primer_dps: float = 0.0
+    primer_speed: float = 0.0
+    primer_buildup_per_use_pct: float = 0.0
+    primer_buildup_rate_pct_per_sec: float = 0.0
+    setup_uses: int = 0
+    setup_seconds: float = 0.0
+    switch_seconds: float = 0.0
+    payoff_seconds: float = 0.0
+    mana_throttle_mult: float = 1.0
+    shotgun_overlap: float = 1.0
+    realized_paid_dps: float = 0.0
+    burst_payoff_hit: float = 0.0
+    duty_cycle_mult: float = 1.0
+
+
+@dataclass
+class VerificationReport:
+    """Comprehensive, zero-handwaving mechanical verification report for a PoE2 build."""
+
+    valid: bool
+    hard_violations: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    repair_hints: list[str] = field(default_factory=list)
+    witnessed_config: dict[str, Any] = field(default_factory=dict)
+    freeze_duty_cycle: FreezeDutyCycle = field(default_factory=FreezeDutyCycle)
+    raw_pob_dps: float = 0.0
+    witnessed_effective_dps: float = 0.0
+    total_ehp: float = 0.0
+    partner_skill: str = ""
+    partner_lift_pct: float | None = None
+    xml_roundtrip_checked: bool = False
+    xml_roundtrip_ok: bool = True
+    dropped_slots: list[str] = field(default_factory=list)
+    dropped_nodes: list[int] = field(default_factory=list)
+
+
+def compute_freeze_duty_cycle(
+    main_gem: GemInfo,
+    main_supports: list[str] | list[GemInfo],
+    stats: BuildStats,
+    group_witnesses: list[GroupWitness],
+    one_button: bool = False,
+    game_data: GameData | None = None,
+    unfrozen_fallback_dps: float | None = None,
+) -> FreezeDutyCycle:
+    """Compute PoB2-witnessed Pinnacle Freeze capability & paid setup-switch-reload-mana duty cycle."""
+    paid = evaluate_paid_boss_cycle(
+        main_gem=main_gem,
+        main_supports=main_supports,
+        stats=stats,
+        group_witnesses=group_witnesses,
+        game_data=game_data,
+        one_button=one_button,
+        unfrozen_fallback_dps=unfrozen_fallback_dps,
+    )
+    return FreezeDutyCycle(
+        can_freeze_pinnacle=paid.can_freeze_pinnacle,
+        is_consume_payoff=paid.is_consume_payoff,
+        primer_group_index=paid.primer_group_index,
+        primer_skill_name=paid.primer_skill_name,
+        primer_dps=paid.primer_dps,
+        primer_speed=paid.primer_speed,
+        primer_buildup_per_use_pct=paid.primer_buildup_per_use_pct,
+        primer_buildup_rate_pct_per_sec=paid.primer_buildup_rate_pct_per_sec,
+        setup_uses=paid.setup_uses,
+        setup_seconds=paid.setup_seconds,
+        switch_seconds=paid.switch_seconds,
+        payoff_seconds=paid.payoff_seconds,
+        mana_throttle_mult=paid.mana_throttle_mult,
+        shotgun_overlap=paid.shotgun_overlap,
+        realized_paid_dps=paid.realized_paid_dps,
+        burst_payoff_hit=paid.burst_payoff_hit,
+        duty_cycle_mult=paid.duty_cycle_mult,
+    )
+
+
+def witness_earned_config(
+    base_config: dict[str, Any],
+    main_gem: GemInfo,
+    spirit_gems: list[GemInfo],
+    utility_groups: list[dict[str, Any]] | None,
+    stats: BuildStats,
+    group_witnesses: list[GroupWitness] | None = None,
+    one_button: bool = False,
+    supports: list[GemInfo] | None = None,
+    game_data: GameData | None = None,
+) -> tuple[dict[str, Any], FreezeDutyCycle]:
+    """Derive a strictly PoB2-witnessed Config dictionary with zero sticky latches or name-only cheats."""
+    # Start clean from neutral HONEST_BOSS_CONFIG keys present in base_config (never inherit latched condition* flags!)
+    cfg: dict[str, Any] = {
+        k: v
+        for k, v in (base_config or HONEST_BOSS_CONFIG).items()
+        if k in ("enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction")
+    }
+    cfg.setdefault("enemyIsBoss", "Pinnacle")
+    cfg.setdefault("enemyLevel", 82)
+    cfg.setdefault("purpleFlameStacks", 0)
+
+    tags = set(main_gem.tags)
+    mlow = main_gem.name.strip().lower()
+    skill_flags = stats.skill_flags or {}
+    sup_names = [s.name.strip().lower() for s in (supports or ())]
+    sup_set = set(sup_names)
+    spirit_names = {g.name.strip().lower() for g in (spirit_gems or ())}
+    util_gem_names: set[str] = set()
+    if not one_button:
+        for grp in (utility_groups or ()):
+            if grp.get("enabled", True) is False:
+                continue
+            grp_lbl_low = str(grp.get("label") or "").strip().lower()
+            if grp_lbl_low.startswith(("clear", "set-2 clear")):
+                continue
+            for g in grp.get("gems", ()):
+                gn = str(g.get("name", "")).strip().lower()
+                if gn:
+                    util_gem_names.add(gn)
+    equipped_names = {mlow} | sup_set | spirit_names | util_gem_names
+
+    # 1. Positioning (`enemyDistance = 10` for melee, merging shotgun crossbows, or Close Combat supports)
+    is_melee_or_close = (
+        bool(skill_flags.get("melee"))
+        or bool(skill_flags.get("merging"))
+        or "melee" in tags
+        or "merging" in tags
+        or any("close combat" in sn for sn in sup_set)
+    )
+    if is_melee_or_close or "Moving" not in cfg:
+        cfg["conditionMoving"] = not ("channelling" in tags and mlow in ("incinerate", "flameblast", "snipe", "siege cascade", "plasma blast"))
+    if is_melee_or_close:
+        cfg["enemyDistance"] = 10
+
+    witnesses = [
+        gw
+        for gw in (group_witnesses or ())
+        if not str(gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
+    ]
+    active_witnesses = [
+        gw
+        for gw in witnesses
+        if not gw.is_herald
+        and (not gw.is_reservation or gw.is_minion or gw.is_meta)
+        and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
+    ]
+
+    # 2. Witnessed Elemental & Damaging Ailments from live PoB2 outputs
+    freeze_dc = compute_freeze_duty_cycle(
+        main_gem, supports or sup_names, stats, witnesses, one_button=one_button, game_data=game_data
+    )
+    if freeze_dc.can_freeze_pinnacle:
+        cfg["conditionEnemyFrozen"] = True
+        cfg["conditionFrozenEnemyRecently"] = True
+        cfg["conditionEnemyChilled"] = True
+    else:
+        # Chill does not require 100% Poise buildup; earned by Cold hit damage when Cold can chill, or Chilling areas
+        has_chill_area = any(
+            n in (spirit_names | util_gem_names | ({mlow} if "elemental focus" not in sup_set else set()))
+            for n in ("arctic armour", "frost bomb", "chilling ground", "ice nova")
+        )
+        can_hit_chill = (
+            not stats.cold_cannot_freeze
+            and not stats.deal_no_elemental
+            and not stats.deal_no_cold
+            and ("elemental focus" not in sup_set)
+            and (stats.cold_dps > 250.0 or any(gw.freeze_buildup_per_use > 0.05 for gw in active_witnesses))
+        )
+        if has_chill_area or can_hit_chill:
+            cfg["conditionEnemyChilled"] = True
+
+    # Shock: witnessed >= 70% steady-state uptime over 8s Shock duration across any active non-herald group
+    best_shock_up = _probabilistic_uptime(stats.shock_chance, max(0.25, stats.speed), 8.0)
+    for gw in active_witnesses:
+        best_shock_up = max(best_shock_up, _probabilistic_uptime(gw.shock_chance, max(0.25, gw.speed), 8.0))
+    has_shocked_ground = ("charged mark" in equipped_names and any(n.endswith(" mark") for n in equipped_names)) or (
+        "shocking ground" in equipped_names
+    )
+    if not stats.cannot_shock and (best_shock_up >= 0.70 or has_shocked_ground):
+        cfg["conditionEnemyShocked"] = True
+
+    # Ignite: witnessed >= 70% steady-state uptime over 4s Ignite duration across any active non-herald group
+    best_ignite_up = _probabilistic_uptime(stats.ignite_chance, max(0.25, stats.speed), 4.0)
+    for gw in active_witnesses:
+        best_ignite_up = max(best_ignite_up, _probabilistic_uptime(gw.ignite_chance, max(0.25, gw.speed), 4.0))
+    if not stats.cannot_ignite and best_ignite_up >= 0.70:
+        cfg["conditionEnemyIgnited"] = True
+
+    # Bleed & Poison
+    bleed_up = _probabilistic_uptime(stats.bleed_chance, max(0.25, stats.speed), 5.0)
+    for gw in active_witnesses:
+        bleed_up = max(bleed_up, _probabilistic_uptime(gw.bleed_chance, max(0.25, gw.speed), 5.0))
+    if bleed_up >= 0.70 or stats.bleed_dps > 100.0:
+        cfg["conditionEnemyBleeding"] = True
+        if stats.can_aggravate_bleed:
+            cfg["conditionBleedAggravated"] = True
+
+    # Dark Effigy totems cannot fire their first projectile unless the target ALREADY has a Chaos DoT debuff,
+    # so Dark Effigy's own on-hit Poison (e.g. Snakebite) cannot self-bootstrap conditionEnemyPoisoned!
+    has_chaos_dot_opener = bool(
+        equipped_names & {"essence drain", "contagion", "decompose", "vine arrow", "toxic growth", "poison trap", "gas arrow", "gas grenade"}
+    ) or any(
+        _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) >= 0.70
+        for gw in active_witnesses
+    )
+    if mlow == "dark effigy":
+        if has_chaos_dot_opener:
+            poison_up_eff = max(
+                [_probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) for gw in active_witnesses] or [0.0]
+            )
+            if poison_up_eff >= 0.70:
+                cfg["conditionEnemyPoisoned"] = True
+    else:
+        poison_up = _probabilistic_uptime(stats.poison_chance, max(0.25, stats.speed), 2.0)
+        for gw in active_witnesses:
+            poison_up = max(poison_up, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0))
+        if poison_up >= 0.70 or stats.poison_dps > 100.0:
+            cfg["conditionEnemyPoisoned"] = True
+
+    # Wither & Armour Break & Corrosion
+    if "withering presence" in equipped_names:
+        cfg["multiplierWitheredStackCount"] = 10
+    elif stats.can_wither:
+        cfg["multiplierWitheredStackCount"] = 8
+    if stats.can_armour_break:
+        cfg["conditionEnemyArmourBroken"] = True
+    if stats.can_corrode:
+        cfg["multiplierCorrosionStackCount"] = 4
+
+    # 3. Full Mana (`Zenith I/II`) — amortizing Crossbow magazine reloads, excluding channelling/MoM drains!
+    hit_speed = max(0.25, stats.speed)
+    mom_pct_v = float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0)
+    mana_pool_ok = stats.mana <= 0.0 or stats.mana_unreserved >= stats.mana * 0.90
+    if any(sn in ("zenith i", "zenith ii") for sn in sup_set) and not stats.blood_magic and mom_pct_v <= 0.0 and mana_pool_ok:
+        is_xbow = bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0
+        clip = max(1.0, stats.bolt_count) if is_xbow else 1.0
+        eff_cost = max(0.0, stats.mana_cost) / clip
+        is_channelling_or_sustained = (
+            "channelling" in tags
+            or "sustained" in tags
+            or mlow in ("soul extraction", "incinerate", "bonestorm")
+        )
+        is_ref = (not is_channelling_or_sustained) and (
+            ("totem" in tags)
+            or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in tags and "repeatable" not in tags)
+        )
+        eff_spd = min(0.45, hit_speed) if is_ref else hit_speed
+        m_rec = max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)
+        if eff_cost <= 0.0 or m_rec >= eff_cost * eff_spd * 1.05:
+            cfg["conditionFullMana"] = True
+
+    # 4. Witnessed Electrocute / Pin / Crit -> Charges (respecting Resonance & per-use charge drains!)
+    best_elec_rate = max(
+        [stats.electrocute_buildup_avg * hit_speed]
+        + [gw.electrocute_buildup_per_use * max(0.25, gw.speed) for gw in active_witnesses]
+    )
+    best_pin_rate = max(
+        [stats.pin_buildup_avg * hit_speed]
+        + [gw.pin_buildup_per_use * max(0.25, gw.speed) for gw in active_witnesses]
+    )
+    can_electrocute = best_elec_rate >= MIN_PINNACLE_ELECTROCUTE_RATE_PCT_PER_SEC
+    can_pin = best_pin_rate >= MIN_PINNACLE_PIN_RATE_PCT_PER_SEC
+    can_proc_cf = "combat frenzy" in equipped_names and (freeze_dc.can_freeze_pinnacle or can_electrocute or can_pin)
+    crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
+    can_proc_snipers = "sniper's mark" in equipped_names and crit_up_4s >= 0.65
+    gen_frenzy = can_proc_cf or can_proc_snipers
+    has_combo_power_chimes = "ailith's chimes" in equipped_names and (
+        "melee" in tags
+        or bool(skill_flags.get("melee"))
+        or any(
+            getattr(gw, "melee", False)
+            or (
+                game_data is not None
+                and gw.gem_name in game_data.gems_by_name
+                and "melee" in set(game_data.gems_by_name[gw.gem_name].tags)
+            )
+            for gw in active_witnesses
+        )
+    )
+    gen_power = (
+        "lingering illusion" in equipped_names
+        or ("siphoning strike" in equipped_names and bool(cfg.get("conditionEnemyShocked")))
+        or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
+        or ("power siphon" in equipped_names and "sacrifice" in equipped_names)
+        or has_combo_power_chimes
+    )
+    consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm")
+    consumes_frenzy_every_use = mlow in ("spiral volley",)
+    if stats.resonance_keystone:
+        if gen_frenzy and not consumes_power_every_use:
+            cfg["usePowerCharges"] = True
+        if gen_power:
+            cfg["useEnduranceCharges"] = True
+    else:
+        if gen_frenzy and not consumes_frenzy_every_use:
+            cfg["useFrenzyCharges"] = True
+        if gen_power and not consumes_power_every_use:
+            cfg["usePowerCharges"] = True
+
+    # Rage
+    if (
+        any(k in equipped_names for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
+        or stats.can_gain_rage
+    ):
+        cfg["multiplierRage"] = int(min(60, max(30, round(stats.maximum_rage or 30.0))))
+
+    # 5. Capability-driven Combat States (Crossbow, Traps, Totems, Companions, Curses, Marks, Exposures, Leech)
+    if bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0:
+        cfg["conditionReloadedRecently"] = True
+    if bool(skill_flags.get("trap")) or "trap" in tags:
+        cfg["TriggeredTrapsRecently"] = True
+        cfg["conditionThrownTrapOrMineRecently"] = True
+        cfg["multiplierTrapTriggeredRecently"] = min(8, max(1, int(round(3.0 * hit_speed))))
+    has_totem = bool(skill_flags.get("totem")) or "totem" in tags or any("totem" in n or "ballista" in n for n in equipped_names)
+    if has_totem and stats.active_totem_limit >= 1.0:
+        cfg["conditionHaveTotem"] = True
+        cfg["conditionSummonedTotemRecently"] = True
+    if stats.have_companion or any(k in equipped_names for k in ("tamed companion", "summon squire")):
+        cfg["companionInPresence"] = True
+
+    curse_set = {
+        "despair", "conductivity", "flammability", "hypothermia",
+        "vulnerability", "enfeeble", "temporal chains", "elemental weakness",
+    }
+    if (equipped_names & curse_set) and not stats.cannot_apply_curses and "rakiata's flow" not in sup_set:
+        cfg["conditionEnemyCursed"] = True
+        cfg["conditionCursedEnemyRecently"] = True
+    if any(n.endswith(" mark") for n in equipped_names):
+        cfg["conditionCastMarkRecently"] = True
+    if bool(skill_flags.get("warcry")) or "warcry" in tags or any(n.endswith(" cry") for n in equipped_names):
+        cfg["conditionUsedWarcryRecently"] = True
+        cfg["conditionUsedWarcryInPast8Seconds"] = True
+    if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
+        cfg["flameWallAddedDamage"] = True
+
+    if stats.can_apply_fire_exposure:
+        cfg["conditionEnemyFireExposure"] = True
+    if stats.can_apply_cold_exposure:
+        cfg["conditionEnemyColdExposure"] = True
+    if stats.can_apply_lightning_exposure:
+        cfg["conditionEnemyLightningExposure"] = True
+    if stats.can_apply_critical_weakness:
+        cfg["conditionEnemyCriticalWeakness"] = True
+        cfg["enemyCriticalWeaknessStacks"] = 10
+    if "scavenged plating" in equipped_names and stats.can_armour_break:
+        cfg["scavengedPlatingStacks"] = 10
+    if stats.life_leech_rate > 0.0:
+        cfg["conditionLeeching"] = True
+        cfg["conditionLeechingLife"] = True
+    if stats.mana_leech_rate > 0.0:
+        cfg["conditionLeeching"] = True
+        cfg["conditionLeechingMana"] = True
+    if stats.es_leech_rate > 0.0:
+        cfg["conditionLeeching"] = True
+        cfg["conditionLeechingEnergyShield"] = True
+    if stats.can_impale:
+        cfg["conditionImpaledRecently"] = True
+    if stats.can_blind:
+        cfg["conditionEnemyBlinded"] = True
+    if stats.can_maim:
+        cfg["conditionEnemyMaimed"] = True
+    if stats.can_intimidate:
+        cfg["conditionEnemyIntimidated"] = True
+    if can_pin:
+        cfg["conditionEnemyPinned"] = True
+        cfg["conditionPinnedEnemyRecently"] = True
+    if stats.energy_shield >= 200.0 and (stats.es_regen + stats.es_leech_rate + stats.es_recharge_rate) > 0.0:
+        cfg["conditionHaveEnergyShield"] = True
+    if crit_up_4s >= 0.75:
+        cfg["conditionCritRecently"] = True
+
+    asc_notables = {str(x).lower() for x in (stats.allocated_asc_notables or [])}
+    if "predatory instinct" in asc_notables:
+        cfg["conditionEnemyHasOpenWeakness"] = True
+        cfg["conditionOpenWeaknessEnemyPresence"] = True
+    if "strike twice" in asc_notables and cfg.get("conditionEnemyShocked"):
+        cfg["ShockStacks"] = 2
+    if "gathering winds" in asc_notables:
+        cfg["multiplierTailwind"] = 6
+    if "...and i shall rage" in asc_notables:
+        cfg["Unbound"] = True
+    if "quicksand hourglass" in asc_notables:
+        cfg["buffQuicksandHourglass"] = True
+
+    if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
+        cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
+
+    return cfg, freeze_dc
+
+
+def verify_build_spec(
+    worker: PoBWorker,
+    game_data: GameData,
+    spec: dict[str, Any],
+    main_gem: GemInfo,
+    tier: BudgetTier | None = None,
+    one_button: bool = False,
+    run_partner_ablation: bool = False,
+    inspect_roundtrip_xml: bool = False,
+) -> VerificationReport:
+    """Run full PoB2-witnessed mechanical verification, duty-cycle scoring, optional ablation & XML round-trip."""
+    import re
+
+    from poe2_engine.optimizer import _default_stat_set_for_gem
+
+    work_spec = copy.deepcopy(spec)
+    # 1. Strip all conditional combat flags first so PoB2 witnesses true buildup/ailment rates cleanly
+    neutral_cfg = {
+        k: v
+        for k, v in (work_spec.get("config") or HONEST_BOSS_CONFIG).items()
+        if k in ("enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction", "enemyDistance")
+    }
+    neutral_cfg.setdefault("enemyIsBoss", "Pinnacle")
+    neutral_cfg.setdefault("enemyLevel", 82)
+    work_spec["config"] = neutral_cfg
+    work_spec["includeGroupWitness"] = True
+    work_spec["includeExports"] = False
+
+    ev0 = worker.evaluate_spec(work_spec)
+    if not ev0.ok:
+        return VerificationReport(
+            valid=False,
+            hard_violations=[f"pob_eval_failed:{ev0.error or 'unknown'}"],
+        )
+
+    # Collect main supports, spirit gems & utility groups from spec["skills"]
+    skills_list = work_spec.get("skills") or []
+    main_idx = max(1, int(work_spec.get("mainSocketGroup", 1) or 1)) - 1
+    main_grp = skills_list[main_idx] if 0 <= main_idx < len(skills_list) else (skills_list[0] if skills_list else {"gems": []})
+    main_sup_gems: list[GemInfo] = []
+    main_sup_names: list[str] = []
+    for g_entry in (main_grp.get("gems") or [])[1:]:
+        if g_entry.get("enabled", True) is False:
+            continue
+        gobj = game_data.gems_by_name.get(str(g_entry.get("name", ""))) or game_data.gems_by_id.get(str(g_entry.get("id", "")))
+        if gobj and gobj.is_support:
+            main_sup_gems.append(gobj)
+            main_sup_names.append(gobj.name)
+
+    spirit_gems: list[GemInfo] = []
+    util_groups: list[dict[str, Any]] = []
+    for idx, grp in enumerate(skills_list):
+        if idx == main_idx or grp.get("enabled", True) is False:
+            continue
+        gems = grp.get("gems") or []
+        if not gems:
+            continue
+        g0 = game_data.gems_by_name.get(str(gems[0].get("name", ""))) or game_data.gems_by_id.get(str(gems[0].get("id", "")))
+        if g0 and (g0.spirit_cost > 0 or g0.is_spirit) and "ammunition" not in set(g0.tags):
+            spirit_gems.append(g0)
+        else:
+            util_groups.append(grp)
+
+    # 2. Witness earned config & sync main skill statSet (e.g. Fragmentation Rounds Projectile vs Vs Frozen!)
+    witnessed_cfg, freeze_dc = witness_earned_config(
+        spec.get("config") or HONEST_BOSS_CONFIG,
+        main_gem,
+        spirit_gems,
+        util_groups,
+        ev0.stats,
+        group_witnesses=ev0.group_witnesses,
+        one_button=one_button,
+        supports=main_sup_gems,
+        game_data=game_data,
+    )
+    work_spec["config"] = witnessed_cfg
+    def _sync_conditional_stat_set(grp_dict: dict[str, Any], cfg_dict: dict[str, Any]) -> None:
+        mlow_ss = main_gem.name.strip().lower()
+        has_conditional_statset = (
+            game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze")
+            or game_data.gem_has_skill_type(main_gem, "SkillConsumesPowerChargesOnUse")
+            or len(main_gem.stat_sets or ()) >= 2
+        )
+        for g_entry in grp_dict.get("gems", ()):
+            gobj = game_data.gems_by_name.get(str(g_entry.get("name", ""))) or game_data.gems_by_id.get(str(g_entry.get("id", "")))
+            if gobj and not gobj.is_support and gobj.name.lower() == mlow_ss:
+                if has_conditional_statset or "statSet" not in g_entry:
+                    ss = _default_stat_set_for_gem(
+                        main_gem,
+                        has_freeze_enabler=bool(cfg_dict.get("conditionEnemyFrozen")),
+                        has_power_charges=bool(cfg_dict.get("usePowerCharges")),
+                    )
+                    if ss:
+                        g_entry["statSet"] = ss
+                    else:
+                        g_entry.pop("statSet", None)
+                break
+
+    if skills_list and main_grp.get("gems"):
+        _sync_conditional_stat_set(main_grp, witnessed_cfg)
+
+    work_spec["includeExports"] = bool(inspect_roundtrip_xml)
+    ev = worker.evaluate_spec(work_spec)
+    if not ev.ok:
+        return VerificationReport(
+            valid=False,
+            hard_violations=[f"pob_witness_eval_failed:{ev.error or 'unknown'}"],
+            witnessed_config=witnessed_cfg,
+        )
+
+    # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
+    freeze_dc = compute_freeze_duty_cycle(
+        main_gem, main_sup_gems, ev.stats, ev.group_witnesses, one_button=one_button, game_data=game_data
+    )
+    st = ev.stats
+    violations: list[str] = []
+    warnings: list[str] = []
+    hints: list[str] = []
+
+    def _add_violation(v: str, hint: str = "") -> None:
+        if v not in violations:
+            violations.append(v)
+        if hint and hint not in hints:
+            hints.append(hint)
+
+    # --- INVARIANT 1: Disabled Item Slots & Invoker Body-Armour-Spirit Dependency ---
+    if st.disabled_item_slots:
+        _add_violation(
+            "disabled_item_slots:" + ",".join(st.disabled_item_slots),
+            "clear_disabled_slots",
+        )
+    asc_notables_low = {n.strip().lower() for n in st.allocated_asc_notables}
+    has_body_armour = any(
+        str(it.get("slot", "")) == "Body Armour" and str(it.get("raw", "")).strip()
+        for it in (work_spec.get("items") or ())
+    ) and ("Body Armour" not in st.disabled_item_slots)
+    if "lead me through grace..." in asc_notables_low and not has_body_armour:
+        _add_violation("invoker_grace_without_body_armour", "evict_body_armour_disabler")
+
+    # --- INVARIANT 2: Attributes & Spirit ---
+    if st.str_val + 1e-4 < st.req_str:
+        _add_violation(f"str_deficit:{st.str_val:.0f}<{st.req_str:.0f}", "repair_attributes")
+    if st.dex_val + 1e-4 < st.req_dex:
+        _add_violation(f"dex_deficit:{st.dex_val:.0f}<{st.req_dex:.0f}", "repair_attributes")
+    if st.int_val + 1e-4 < st.req_int:
+        _add_violation(f"int_deficit:{st.int_val:.0f}<{st.req_int:.0f}", "repair_attributes")
+    if st.spirit_unreserved < -1e-4:
+        _add_violation(f"negative_spirit_unreserved:{st.spirit_unreserved:.1f}", "repair_spirit")
+
+    # --- INVARIANT 3: Unarmed Keystone (`Hollow Palm Technique`) & Ascendancy-Granted Skill Weapons ---
+    ks_low = {k.strip().lower() for k in st.allocated_keystones}
+    if "hollow palm technique" in ks_low and st.has_equipped_weapon:
+        _add_violation("hollow_palm_while_armed", "evict_dead_keystone:Hollow Palm Technique")
+
+    w1_classes = _normalize_weapon_classes(st.equipped_weapon1_type)
+    for nid in (work_spec.get("nodes") or ()):
+        nmeta = game_data.nodes.get(int(nid))
+        if not nmeta or not nmeta.get("ascendancyName"):
+            continue
+        for ln in (nmeta.get("stats") or ()):
+            m_grant = re.search(r"Grants Skill:\s*(.+)$", str(ln).strip(), re.I)
+            if not m_grant:
+                continue
+            gname = m_grant.group(1).strip()
+            ggem = game_data.gems_by_name.get(gname)
+            if ggem and ggem.weapon_types and w1_classes:
+                if not (set(ggem.weapon_types) & w1_classes):
+                    _add_violation(
+                        f"incompatible_ascendancy_skill_weapon:{gname}:{st.equipped_weapon1_type}",
+                        f"reselect_ascendancy_notable:{gname}",
+                    )
+
+    # --- INVARIANT 4: Keystone Mutual Exclusions & Crippling Low-Mana CI + MoM ---
+    for ks_a, ks_b in HARD_KEYSTONE_CONFLICTS:
+        if ks_a in ks_low and ks_b in ks_low:
+            _add_violation(f"keystone_conflict:{ks_a}+{ks_b}", f"evict_dead_keystone:{ks_b}")
+    if "chaos inoculation" in ks_low and "eldritch battery" in ks_low and "mind over matter" not in ks_low:
+        _add_violation(
+            "keystone_conflict:chaos inoculation+eldritch battery_without_mom",
+            "evict_dead_keystone:Eldritch Battery",
+        )
+    if st.chaos_immune and st.mind_over_matter_pct >= 50.0 and "eldritch battery" not in ks_low:
+        _add_violation(
+            "ci_mom_without_eldritch_battery",
+            "evict_dead_keystone:Mind Over Matter",
+        )
+
+    # --- INVARIANT 5: Dead Conditional Skills, Dead Freeze-Consume Supports, Hotfix 9 & Captured Minion Integrity ---
+    mlow_verify = main_gem.name.strip().lower()
+    main_g0 = (main_grp.get("gems") or [{}])[0] if (main_grp.get("gems")) else {}
+    main_cnt_val = int(main_g0.get("count", 1) or 1)
+    if main_cnt_val > 1 and (
+        game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze") and "minion" not in set(main_gem.tags)
+    ):
+        _add_violation("hotfix9_fragmentation_multi_explosion_count", "reset_main_count_to_1")
+    if mlow_verify in ("summon spectre", "tamed companion"):
+        sm_id = str(main_g0.get("skillMinion") or main_grp.get("skillMinion") or "").strip()
+        cm_obj = game_data.captured_minions_by_id.get(sm_id) if sm_id else None
+        if cm_obj is None or cm_obj.attack_time <= 0.05:
+            _add_violation(f"invalid_captured_minion_or_zero_attack_time:{sm_id or 'missing'}", "reselect_captured_minion")
+        elif cm_obj.is_unique_boss:
+            if mlow_verify == "summon spectre" or str(work_spec.get("ascendancyName", "")).strip().lower() != "spirit walker":
+                _add_violation(f"illegal_unique_boss_captured_minion:{cm_obj.name}", "reselect_captured_minion")
+
+    for grp in skills_list:
+        if grp.get("enabled", True) is False:
+            continue
+        gems = grp.get("gems") or []
+        if not gems:
+            continue
+        g0_name = str(gems[0].get("name", "")).strip().lower()
+        if g0_name == "charged staff" and not witnessed_cfg.get("usePowerCharges"):
+            _add_violation("charged_staff_without_power_charges", "drop_dead_charged_staff")
+        if g0_name in ("blazing vortex", "tornado shot"):
+            grp_sup_lows = {
+                str(ge.get("name", "")).strip().lower()
+                for ge in gems[1:]
+                if ge.get("enabled", True) is not False
+            }
+            g0_cnt = int(gems[0].get("count", 1) or 1)
+            if "breachlord's amalgam" in grp_sup_lows or (
+                (grp is main_grp or bool(grp.get("includeInFullDPS", False))) and g0_cnt > 1
+            ):
+                _add_violation("hotfix9_tornado_returning_projectiles_zero_damage", "strip_returning_projectiles")
+
+    has_freeze_consume_support = any(
+        game_data.gem_has_skill_type(sg, "SkillConsumesFreeze") for sg in main_sup_gems
+    )
+    if has_freeze_consume_support and not freeze_dc.can_freeze_pinnacle:
+        _add_violation("dead_freeze_consume_support_without_primer", "evict_dead_freeze_payoff_support")
+
+    # Check if caller's requested spec["config"] claimed unearned conditions that PoB2 did NOT witness!
+    orig_cfg = spec.get("config") or {}
+    if orig_cfg.get("conditionEnemyFrozen") and not witnessed_cfg.get("conditionEnemyFrozen"):
+        hint = "evict_freeze_blocker" if st.cold_cannot_freeze or st.cannot_freeze else "clear_unearned_freeze"
+        _add_violation("unearned_condition:conditionEnemyFrozen", hint)
+    if orig_cfg.get("usePowerCharges") and not witnessed_cfg.get("usePowerCharges"):
+        _add_violation("unearned_condition:usePowerCharges", "clear_unearned_power_charges")
+    if orig_cfg.get("useFrenzyCharges") and not witnessed_cfg.get("useFrenzyCharges"):
+        _add_violation("unearned_condition:useFrenzyCharges", "clear_unearned_frenzy_charges")
+
+    # --- INVARIANT 6: Support-Gem RPN Legality & Lineage Cap ---
+    lineage_count = 0
+    for grp in skills_list:
+        if grp.get("enabled", True) is False:
+            continue
+        gems = [g for g in (grp.get("gems") or []) if g.get("enabled", True) is not False]
+        if len(gems) <= 1:
+            continue
+        actives: list[GemInfo] = []
+        sups: list[GemInfo] = []
+        seen_fams: set[str] = set()
+        for g_entry in gems:
+            gobj = game_data.gems_by_name.get(str(g_entry.get("name", ""))) or game_data.gems_by_id.get(str(g_entry.get("id", "")))
+            if not gobj:
+                continue
+            if gobj.is_support:
+                sups.append(gobj)
+                if gobj.is_lineage:
+                    lineage_count += 1
+                fams = {f.strip().lower() for f in support_family_keys(gobj) if f.strip()}
+                if fams and (fams & seen_fams):
+                    _add_violation(f"duplicate_support_family:{gobj.name}", "resync_supports")
+                seen_fams.update(fams)
+            else:
+                actives.append(gobj)
+        if actives:
+            for s_gem in sups:
+                if not any(game_data.can_support_gem(a_gem, s_gem) for a_gem in actives):
+                    _add_violation(f"illegal_support_link:{actives[0].name}+{s_gem.name}", "resync_supports")
+    if tier is not None and tier.is_ssf and lineage_count > 0:
+        _add_violation("ssf_lineage_support_forbidden", "resync_supports")
+
+    # --- INVARIANT 7: Damage-Type Mismatched Curses & Rakiata's Flow Curse Anti-Synergy ---
+    shares = st.damage_shares()
+    phys_share = shares["Physical"]
+    ele_share = shares["Fire"] + shares["Cold"] + shares["Lightning"]
+    chaos_share = shares["Chaos"]
+    has_rakiata_main = "rakiata's flow" in {s.lower() for s in main_sup_names}
+    for grp in util_groups:
+        gems = grp.get("gems") or []
+        if not gems:
+            continue
+        g0_low = str(gems[0].get("name", "")).strip().lower()
+        if g0_low == "elemental weakness" and ele_share < 0.10 and chaos_share >= 0.55:
+            _add_violation("mismatched_curse:elemental_weakness_on_chaos_build", "swap_chaos_curse")
+        elif g0_low == "elemental weakness" and has_rakiata_main:
+            _add_violation("rakiatas_flow_with_ele_weakness_anti_synergy", "strip_rakiata_curses")
+        elif g0_low == "vulnerability" and phys_share < 0.08 and chaos_share >= 0.70:
+            _add_violation("mismatched_curse:vulnerability_on_chaos_build", "swap_chaos_curse")
+        elif g0_low == "vulnerability" and phys_share < 0.08 and ele_share >= 0.75:
+            _add_violation("mismatched_curse:vulnerability_on_elemental_build", "swap_elemental_curse")
+
+    # --- INVARIANT 8: Single-Use Cost Affordability (Crossbow Reload-Amortized) ---
+    if not st.blood_magic and not st.has_infernal_flame and st.mana_cost > 0:
+        if st.mana_cost > st.mana_unreserved + 1.0 and st.mana_unreserved > 0:
+            _add_violation(f"mana_cost_exceeds_pool:{st.mana_cost:.0f}>{st.mana_unreserved:.0f}", "repair_mana_cost")
+
+    # --- OPTIONAL: 2-Call PoB2 Counterfactual Partner Ablation ---
+    partner_name = ""
+    partner_lift: float | None = None
+    combo_grp_idx: int | None = None
+    for idx, grp in enumerate(skills_list):
+        if idx == main_idx or grp.get("enabled", True) is False:
+            continue
+        lbl = str(grp.get("label", ""))
+        if lbl.lower().startswith("combo (") and grp.get("gems"):
+            combo_grp_idx = idx
+            partner_name = str(grp["gems"][0].get("name", ""))
+            break
+
+    witnessed_dps = (
+        freeze_dc.realized_paid_dps
+        if freeze_dc.realized_paid_dps > 0
+        else (st.effective_dps * freeze_dc.duty_cycle_mult)
+    )
+    if run_partner_ablation and combo_grp_idx is not None:
+        abl_spec = copy.deepcopy(work_spec)
+        abl_spec["includeExports"] = False
+        abl_spec["includeGroupWitness"] = True
+        abl_spec["skills"][combo_grp_idx]["enabled"] = False
+        abl_spec["config"] = neutral_cfg
+        ev_abl0 = worker.evaluate_spec(abl_spec)
+        if ev_abl0.ok:
+            abl_util = [g for i, g in enumerate(abl_spec["skills"]) if i != main_idx and g.get("enabled", True) is not False and g not in spirit_gems]
+            abl_cfg, abl_dc = witness_earned_config(
+                HONEST_BOSS_CONFIG, main_gem, spirit_gems, abl_util, ev_abl0.stats,
+                group_witnesses=ev_abl0.group_witnesses, one_button=one_button, supports=main_sup_gems,
+                game_data=game_data,
+            )
+            abl_spec["config"] = abl_cfg
+            _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg)
+            ev_abl = worker.evaluate_spec(abl_spec)
+            if ev_abl.ok:
+                abl_dc2 = compute_freeze_duty_cycle(
+                    main_gem, main_sup_gems, ev_abl.stats, ev_abl.group_witnesses,
+                    one_button=one_button, game_data=game_data,
+                )
+                without_dps = max(
+                    1.0,
+                    abl_dc2.realized_paid_dps
+                    if abl_dc2.realized_paid_dps > 0
+                    else (ev_abl.stats.effective_dps * abl_dc2.duty_cycle_mult),
+                )
+                partner_lift = round(((witnessed_dps - without_dps) / without_dps) * 100.0, 2)
+                if partner_lift < 1.0:
+                    warnings.append(f"low_partner_synergy_lift:{partner_name}:{partner_lift:.2f}%")
+                    if "prune_dead_partner" not in hints:
+                        hints.append("prune_dead_partner")
+
+    # --- OPTIONAL: PoB2 XML Round-Trip Invariant Check ---
+    xml_checked = False
+    xml_ok = True
+    dropped_slots: list[str] = []
+    dropped_nodes: list[int] = []
+    if inspect_roundtrip_xml and ev.pob_xml:
+        xml_checked = True
+        insp_res = worker.inspect_xml(ev.pob_xml)
+        if not insp_res.get("ok"):
+            xml_ok = False
+            _add_violation("xml_roundtrip_eval_failed", "rebuild_xml")
+        else:
+            insp = insp_res.get("inspection") or {}
+            dropped_slots = [str(s) for s in (insp.get("droppedSlots") or [])]
+            dropped_nodes = [int(n) for n in (insp.get("droppedNodes") or [])]
+            dis_xml = [str(s) for s in (insp.get("disabledItemSlots") or [])]
+            if dropped_slots:
+                xml_ok = False
+                _add_violation("xml_dropped_slots:" + ",".join(dropped_slots), "replace_dropped_item_base")
+            if dropped_nodes:
+                xml_ok = False
+                _add_violation(f"xml_dropped_nodes:{len(dropped_nodes)}", "prune_disconnected_nodes")
+            if dis_xml:
+                xml_ok = False
+                _add_violation("xml_disabled_slots:" + ",".join(dis_xml), "clear_disabled_slots")
+            x_st = BuildStats.from_dict(insp_res.get("stats") or {})
+            if x_st.str_val + 1e-4 < x_st.req_str or x_st.dex_val + 1e-4 < x_st.req_dex or x_st.int_val + 1e-4 < x_st.req_int:
+                xml_ok = False
+                _add_violation("xml_roundtrip_attribute_deficit", "repair_attributes")
+            if x_st.spirit_unreserved < -1e-4:
+                xml_ok = False
+                _add_violation("xml_roundtrip_spirit_deficit", "repair_spirit")
+            if st.effective_dps > 100.0:
+                rel_drift = abs(x_st.effective_dps - st.effective_dps) / st.effective_dps
+                if rel_drift > 0.02:
+                    warnings.append(f"xml_roundtrip_dps_drift:{rel_drift*100:.2f}%")
+
+    return VerificationReport(
+        valid=(len(violations) == 0),
+        hard_violations=violations,
+        warnings=warnings,
+        repair_hints=hints,
+        witnessed_config=witnessed_cfg,
+        freeze_duty_cycle=freeze_dc,
+        raw_pob_dps=st.effective_dps,
+        witnessed_effective_dps=round(witnessed_dps, 2),
+        total_ehp=st.total_ehp,
+        partner_skill=partner_name,
+        partner_lift_pct=partner_lift,
+        xml_roundtrip_checked=xml_checked,
+        xml_roundtrip_ok=xml_ok,
+        dropped_slots=dropped_slots,
+        dropped_nodes=dropped_nodes,
+    )

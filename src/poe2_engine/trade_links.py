@@ -438,8 +438,10 @@ def build_item_trade_spec(
 
     if not base and not name:
         return None
-    if slot in ("Weapon 1 Swap", "Weapon 2 Swap"):
-        return None
+    if slot == "Weapon 1 Swap":
+        slot = "Weapon 1"
+    elif slot == "Weapon 2 Swap":
+        slot = "Weapon 2"
 
     # 1. UNIQUE items — search by exact unique name (never over-constrain rolls!)
     if rarity in ("UNIQUE", "RELIC"):

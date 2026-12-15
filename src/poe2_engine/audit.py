@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from poe2_engine.config import CACHE_DIR, HONEST_BOSS_CONFIG
+from poe2_engine.config import CACHE_DIR, HONEST_BOSS_CONFIG, POB_SRC
 from poe2_engine.data_extractor import GameData
 from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import synthesize_gear_plan
@@ -57,7 +57,118 @@ POTENTIAL_PADDING_KEYS = {
     "conditionEnemyPoisoned",
     "conditionEnemyElectrocuted",
     "conditionEnemyArmourBroken",
+    "conditionEnemyFireExposure",
+    "conditionEnemyColdExposure",
+    "conditionEnemyLightningExposure",
+    "conditionEnemyCriticalWeakness",
+    "conditionEnemyPinned",
+    "conditionReloadedRecently",
+    "TriggeredTrapsRecently",
+    "conditionHaveTotem",
+    "companionInPresence",
+    "conditionImpaledRecently",
+    "flameWallAddedDamage",
+    "conditionLeechingLife",
+    "conditionLeechingMana",
+    "conditionLeechingEnergyShield",
 }
+
+# Capability-earned PoB2 ConfigOptions.lua variables explicitly managed by `infer_earned_config()`
+EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
+    "enemyDistance",
+    "conditionAtCloseRange",
+    "conditionEnemyIsolated",
+    "sigilOfPowerStages",
+    "windDancerStacks",
+    "whirlwindStages",
+    "conditionHitMeleeRecently",
+    "multiplierCombo",
+    "multiplierChannelling",
+    "multiplierMinionsInPresence",
+    "configResonanceCount",
+    "twisterFire",
+    "twisterCold",
+    "twisterLightning",
+    "conditionEnemyShocked",
+    "conditionEnemyChilled",
+    "conditionEnemyFrozen",
+    "conditionFrozenEnemyRecently",
+    "conditionEnemyIgnited",
+    "conditionEnemyBleeding",
+    "conditionBleedAggravated",
+    "conditionEnemyPoisoned",
+    "multiplierWitheredStackCount",
+    "conditionEnemyArmourBroken",
+    "conditionFullMana",
+    "useFrenzyCharges",
+    "usePowerCharges",
+    "useEnduranceCharges",
+    "multiplierRage",
+    "conditionReloadedRecently",
+    "multiplierBoltsReloadedPer6Seconds",
+    "multiplierBoltsReloadedPer8Seconds",
+    "TriggeredTrapsRecently",
+    "conditionThrownTrapOrMineRecently",
+    "multiplierTrapTriggeredRecently",
+    "conditionHaveTotem",
+    "conditionSummonedTotemRecently",
+    "companionInPresence",
+    "conditionEnemyCursed",
+    "conditionCursedEnemyRecently",
+    "conditionCastMarkRecently",
+    "conditionUsedWarcryRecently",
+    "conditionUsedWarcryInPast8Seconds",
+    "flameWallAddedDamage",
+    "risingTempestFire",
+    "risingTempestCold",
+    "risingTempestLightning",
+    "conditionEnemyFireExposure",
+    "conditionEnemyColdExposure",
+    "conditionEnemyLightningExposure",
+    "conditionEnemyCriticalWeakness",
+    "enemyCriticalWeaknessStacks",
+    "multiplierCorrosionStackCount",
+    "scavengedPlatingStacks",
+    "conditionLeeching",
+    "conditionLeechingLife",
+    "conditionLeechingMana",
+    "conditionLeechingEnergyShield",
+    "conditionImpaledRecently",
+    "conditionEnemyBlinded",
+    "conditionEnemyMaimed",
+    "conditionEnemyIntimidated",
+    "conditionEnemyPinned",
+    "conditionPinnedEnemyRecently",
+    "conditionHaveEnergyShield",
+    "conditionCritRecently",
+    "conditionEnemyHasOpenWeakness",
+    "conditionOpenWeaknessEnemyPresence",
+    "ShockStacks",
+    "multiplierTailwind",
+    "Unbound",
+    "buffQuicksandHourglass",
+    "SecondsSinceInevitableCrit",
+    "purpleFlameStacks",
+})
+
+
+def scan_config_options_coverage(pob_src: Path = POB_SRC) -> dict[str, Any]:
+    """Parse PoB2's live `ConfigOptions.lua` and verify capability/baseline coverage across all options."""
+    cfg_lua = Path(pob_src) / "Modules" / "ConfigOptions.lua"
+    if not cfg_lua.exists():
+        return {"total_vars": 0, "earned_vars": 0, "baseline_vars": 0, "unchecked_vars": []}
+    txt = cfg_lua.read_text(encoding="utf-8", errors="replace")
+    all_vars = sorted(set(re.findall(r'var\s*=\s*"([^"]+)"', txt)))
+    baseline_vars = set(HONEST_BOSS_CONFIG.keys())
+    covered = EARNED_CAPABILITY_CONFIG_VARS | baseline_vars
+    unchecked = [v for v in all_vars if v not in covered]
+    return {
+        "total_vars": len(all_vars),
+        "earned_vars": len(EARNED_CAPABILITY_CONFIG_VARS & set(all_vars)),
+        "baseline_vars": len(baseline_vars & set(all_vars)),
+        "unchecked_count": len(unchecked),
+        "unchecked_sample": unchecked[:20],
+    }
 
 
 @dataclass
@@ -285,14 +396,20 @@ def run_engine_mechanical_audit(
             "chakra_runes": len(gear_ma.character_runes),
             "earned_cfg_keys": sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG),
         }
+        has_snipers_mark = any(
+            any(str(g.get("name", "")).lower() == "sniper's mark" for g in (grp.get("gems") or ()))
+            for grp in ut_ma
+        )
         checks.append(AuditCheck(
             "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
             "PASS" if (
-                bool(cfg_ma.get("useFrenzyCharges")) == snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
+                bool(cfg_ma.get("useFrenzyCharges")) == (
+                    has_snipers_mark and snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
+                )
                 and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
             ) else "PARTIAL",
             f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))} | "
-            f"Sniper's Mark crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",
+            f"Sniper's Mark ({has_snipers_mark}) crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",
         ))
         checks.append(AuditCheck(
             "Ascendancy-Specific & Unarmed Hollow Palm (Ring 3, Chakra Runes, Hollow Palm + Form)",
@@ -380,6 +497,16 @@ def run_engine_mechanical_audit(
             f"Watchlist={len(patch_scan['patch_watchlist'])} ({', '.join(patch_scan['patch_watchlist'][:3])})",
         ))
 
+        cfg_cov = scan_config_options_coverage()
+        samples["ConfigOptionsCoverage"] = cfg_cov
+        checks.append(AuditCheck(
+            "PoB2 ConfigOptions.lua Capability & Anti-Padding Gate",
+            "PASS" if cfg_cov["total_vars"] >= 100 and cfg_cov["earned_vars"] >= 50 else "PARTIAL",
+            f"Parsed {cfg_cov['total_vars']} ConfigOptions.lua vars | "
+            f"Capability-earned={cfg_cov['earned_vars']} | Baseline={cfg_cov['baseline_vars']} | "
+            f"Strict-OFF situational/manual={cfg_cov['unchecked_count']}",
+        ))
+
         return EngineAuditReport(tree_version=w.tree_version, checks=checks, sample_builds=samples)
     finally:
         w.close()
@@ -458,6 +585,41 @@ def audit_reference_pob(
         k in equipped_gems_low for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry")
     ):
         backed_earned.add("multiplierRage")
+    if bool(stats.get("canApplyFireExposure", False)):
+        backed_earned.add("conditionEnemyFireExposure")
+    if bool(stats.get("canApplyColdExposure", False)):
+        backed_earned.add("conditionEnemyColdExposure")
+    if bool(stats.get("canApplyLightningExposure", False)):
+        backed_earned.add("conditionEnemyLightningExposure")
+    if bool(stats.get("canApplyCriticalWeakness", False)):
+        backed_earned.add("conditionEnemyCriticalWeakness")
+    if bool(stats.get("haveCompanion", False)) or "tamed companion" in equipped_gems_low:
+        backed_earned.add("companionInPresence")
+    if bool(stats.get("canImpale", False)):
+        backed_earned.add("conditionImpaledRecently")
+    if bool(stats.get("canBlind", False)) or any("blind" in g for g in equipped_gems_low):
+        backed_earned.add("conditionEnemyBlinded")
+    if bool(stats.get("canMaim", False)) or "maim" in equipped_gems_low:
+        backed_earned.add("conditionEnemyMaimed")
+    if bool(stats.get("canIntimidate", False)):
+        backed_earned.add("conditionEnemyIntimidated")
+    if float(stats.get("pinBuildupAvg", 0.0) or 0.0) >= 15.0:
+        backed_earned.add("conditionEnemyPinned")
+    if float(stats.get("lifeLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingLife"))
+    if float(stats.get("manaLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingMana"))
+    if float(stats.get("esLeechRate", 0.0) or 0.0) > 0.0:
+        backed_earned.update(("conditionLeeching", "conditionLeechingEnergyShield"))
+    sf_raw = stats.get("skillFlags") or {}
+    if sf_raw.get("crossbow") or float(stats.get("reloadTime", 0.0) or 0.0) > 0.0:
+        backed_earned.add("conditionReloadedRecently")
+    if sf_raw.get("trap") or any("trap" in g for g in equipped_gems_low):
+        backed_earned.add("TriggeredTrapsRecently")
+    if sf_raw.get("totem") or float(stats.get("activeTotemLimit", 0.0) or 0.0) >= 1.0:
+        backed_earned.add("conditionHaveTotem")
+    if "flame wall" in equipped_gems_low and sf_raw.get("projectile"):
+        backed_earned.add("flameWallAddedDamage")
 
     padding = [
         k for k, v in cfg_in.items()
@@ -589,6 +751,19 @@ def audit_site_exports(
     if not exports_dir.exists():
         return ExportAuditReport(scanned_files=0, violations={})
 
+    idx_fp = exports_dir.parent / "builds_index.json"
+    if idx_fp.exists():
+        try:
+            idx_data = json.loads(idx_fp.read_text(encoding="utf-8"))
+            for bid_idx, b_rec in (idx_data.get("builds") or {}).items():
+                sp_unres = b_rec.get("spiritUnreserved")
+                if sp_unres is not None and float(sp_unres) < 0:
+                    violations["negative_spirit_unreserved"].append(
+                        f"{bid_idx}: {b_rec.get('ascendancy')} {b_rec.get('mainSkill')} ({sp_unres} Spirit)"
+                    )
+        except Exception:
+            violations["corrupt_builds_index"].append(idx_fp.name)
+
     for fp in sorted(exports_dir.glob("*.json")):
         try:
             data = json.loads(fp.read_text(encoding="utf-8"))
@@ -600,7 +775,7 @@ def audit_site_exports(
             continue
         scanned += 1
         bid = str(data.get("id") or fp.stem)
-        is_1b_export = "_1b_" in bid.lower()
+        is_1b_export = "_1b_" in bid.lower() or bid.lower().startswith("1b_")
         try:
             xml_str = zlib.decompress(base64.urlsafe_b64decode(pob_code + "===")).decode("utf-8", errors="replace")
             root = ET.fromstring(xml_str)
@@ -622,6 +797,16 @@ def audit_site_exports(
 
         build_el = root.find(".//Build")
         asc = build_el.attrib.get("ascendClassName", "") if build_el is not None else ""
+        if build_el is not None:
+            for pst in build_el.findall("PlayerStat"):
+                if pst.attrib.get("stat") == "SpiritUnreserved":
+                    try:
+                        sp_xml_val = float(pst.attrib.get("value") or 0.0)
+                        if sp_xml_val < -1e-4:
+                            violations["negative_pob_xml_spirit_unreserved"].append(f"{bid}: {sp_xml_val} Spirit")
+                    except ValueError:
+                        pass
+                    break
 
         groups: list[tuple[str, list[str]]] = []
         all_gems: set[str] = set()
@@ -707,20 +892,42 @@ def audit_site_exports(
 
         # 6. Elemental Focus on main skill with unearned elemental ailment config
         if any(g.startswith("elemental focus") for g in main_gems):
-            sec_groups = [gs for lbl, gs in groups if lbl != "Main Skill"]
+            sec_labeled = [
+                (lbl, gs)
+                for lbl, gs in groups
+                if lbl != "Main Skill" and lbl != "" and not lbl.lower().startswith(("clear", "set-2 clear"))
+            ]
+            sec_groups = [gs for _lbl, gs in sec_labeled]
             def _has_sec(enablers: frozenset[str]) -> bool:
                 return any(
                     ({x.lower() for x in gs} & enablers) and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
                     for gs in sec_groups
                 )
+            has_active_non_ef_partner = any(
+                lbl.lower().startswith((
+                    "combo", "co-dps", "muster minion", "minion army", "trigger", "exposure", "amplifier", "boss payoff",
+                ))
+                and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
+                for lbl, gs in sec_labeled
+            )
+            has_charged_mark = any(
+                "charged mark" in {x.lower() for x in gs}
+                and any(x.lower().endswith(" mark") for x in gs)
+                for gs in sec_groups
+            )
             bad_ef = []
-            if cfg.get("conditionEnemyShocked") is True and not _has_sec(_SECONDARY_SHOCK_ENABLERS):
+            if cfg.get("conditionEnemyShocked") is True and not (
+                _has_sec(_SECONDARY_SHOCK_ENABLERS) or has_charged_mark or has_active_non_ef_partner
+            ):
                 bad_ef.append("Shocked")
-            if cfg.get("conditionEnemyIgnited") is True and not _has_sec(_SECONDARY_IGNITE_ENABLERS):
+            if cfg.get("conditionEnemyIgnited") is True and not (
+                _has_sec(_SECONDARY_IGNITE_ENABLERS) or has_active_non_ef_partner
+            ):
                 bad_ef.append("Ignited")
             if cfg.get("conditionEnemyChilled") is True and not (
                 _has_sec(_SECONDARY_CHILL_ENABLERS)
                 or any("arctic armour" in {x.lower() for x in gs} for gs in sec_groups)
+                or has_active_non_ef_partner
             ):
                 bad_ef.append("Chilled")
             if bad_ef:
@@ -737,6 +944,22 @@ def audit_site_exports(
             violations["keystone_conflict"].append(f"{bid}: Chaos Inoculation + Blood Magic/LowLife")
         if "blood magic" in ks_names and ("mind over matter" in ks_names or "eldritch battery" in ks_names or cfg.get("conditionFullMana")):
             violations["keystone_conflict"].append(f"{bid}: Blood Magic + Mana keystone/FullMana")
+        if "chaos inoculation" in ks_names and "mind over matter" in ks_names and "eldritch battery" not in ks_names:
+            violations["ci_mom_without_eb"].append(f"{bid}: Chaos Inoculation + Mind Over Matter without Eldritch Battery")
+        alloc_node_ids_aud = {
+            int(tok.strip())
+            for tok in ((spec_el.attrib.get("nodes", "") if spec_el is not None else "").split(","))
+            if tok.strip().isdigit()
+        }
+        if (5817 in alloc_node_ids_aud or "mirage deadeye" in all_gems) and w1_low:
+            if not any(wk in w1_low for wk in ("bow", "crossbow", "spear")):
+                violations["incompatible_ascendancy_skill_weapon"].append(f"{bid}: Mirage Deadeye on non-Bow/Crossbow/Spear weapon")
+        if mlow == "poison trap" and "despair" in all_gems:
+            all_items_low_aud = " ".join(items_by_id.values()).lower()
+            if ("herald of ash" in all_gems or "elemental weakness" in all_gems) and "plaguefinger" not in all_items_low_aud:
+                violations["poison_trap_mismatched_herald_or_curse"].append(f"{bid}: Herald of Ash / Elemental Weakness on pure Poison Trap")
+        if mlow == "ancestral warrior totem" and "lingering illusion" in all_gems:
+            violations["lingering_illusion_on_endurance_totem"].append(f"{bid}: Lingering Illusion on Endurance-only Ancestral Warrior Totem")
 
         # 9. Wrong-ascendancy config flags
         if cfg.get("Unbound") and asc != "Invoker":
@@ -760,6 +983,73 @@ def audit_site_exports(
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with usePowerCharges=True")
         if mlow in ("spiral volley",) and cfg.get("useFrenzyCharges") is True:
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with useFrenzyCharges=True")
+
+        # 12. Belt Charm Slots cap, Chaos Inoculation + ES-Bypass lethality, Sigil of Power without Chiming Staff,
+        #     Set-2 Clear XML parity, and non-empty leveling Blasphemy / innate spells
+        slots_by_name_aud: dict[str, str] = {}
+        for sl in root.findall(".//Items//Slot"):
+            snm = sl.attrib.get("name", "")
+            iid = sl.attrib.get("itemId", "")
+            if snm and iid and iid != "0" and snm not in slots_by_name_aud:
+                slots_by_name_aud[snm] = items_by_id.get(iid, "")
+        eq_charms = sum(1 for ck in ("Charm 1", "Charm 2", "Charm 3") if ck in slots_by_name_aud)
+        m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", slots_by_name_aud.get("Belt", ""))
+        if m_belt_cs and eq_charms > int(m_belt_cs.group(1)):
+            violations["charm_slots_exceeded"].append(f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)}")
+
+        if "chaos inoculation" in ks_names and 27491 in alloc_node_ids_aud:
+            violations["ci_es_bypass_lethal"].append(f"{bid}: Chaos Inoculation + Heavy Buffer (27491)")
+
+        if "sigil of power" in all_gems:
+            w1_swap_low = slots_by_name_aud.get("Weapon 1 Swap", "").lower()
+            if "chiming staff" not in w1_low and "chiming staff" not in w1_swap_low:
+                violations["sigil_without_chiming_staff"].append(f"{bid}: Sigil of Power without Chiming Staff")
+
+        for stg_aud in (data.get("levelingStages") or ()):
+            w1_stg = next((it for it in (stg_aud.get("gearSlots") or ()) if it.get("slot") == "Weapon 1"), None)
+            w1_stg_mods = " | ".join(str(x) for x in ((w1_stg or {}).get("mods") or ()))
+            for sgrp_aud in (stg_aud.get("skillGroups") or ()):
+                gn_aud = str(sgrp_aud.get("name") or "")
+                if gn_aud in ("Firebolt", "Freezing Shards", "Lightning Bolt", "Chaos Bolt"):
+                    if "Grants Skill:" in w1_stg_mods and gn_aud not in w1_stg_mods:
+                        violations["innate_spell_mismatch"].append(f"{bid} Lv{stg_aud.get('level')}: {gn_aud} vs {w1_stg_mods[:60]}")
+                if gn_aud == "Blasphemy":
+                    sups_aud = sgrp_aud.get("supports") or []
+                    has_cu_aud = any(
+                        (game_data.gems_by_name.get(str(sn)) is not None and not game_data.gems_by_name[str(sn)].is_support)
+                        for sn in sups_aud
+                    )
+                    if not has_cu_aud:
+                        violations["blasphemy_without_active_curse"].append(f"{bid} Lv{stg_aud.get('level')}: {sups_aud}")
+
+        if idx_fp.exists() and "idx_data" in locals():
+            b_idx_rec = (idx_data.get("builds") or {}).get(bid) or {}
+            cs_nm = str(b_idx_rec.get("clearSkill") or "").strip()
+            if cs_nm:
+                if bool(b_idx_rec.get("oneButton")):
+                    violations["one_button_has_clear_skill"].append(f"{bid}: {cs_nm}")
+                if cs_nm.lower() not in all_gems:
+                    violations["clear_skill_missing_from_xml"].append(f"{bid}: {cs_nm}")
+
+        # 13. Check variant & stage PoB2 codes for negative SpiritUnreserved + 7-stage Power Curve presence
+        for sub_lbl, sub_pob in [
+            *[(f"variant:{vk}", str((vd or {}).get("pobCode") or "")) for vk, vd in ((data.get("variants") or {}).items()) if isinstance(vd, dict)],
+            *[(f"stage:{st_d.get('stage')}", str(st_d.get("pobCode") or "")) for st_d in (data.get("levelingStages") or ()) if isinstance(st_d, dict)],
+        ]:
+            if not sub_pob:
+                continue
+            try:
+                sub_xml = zlib.decompress(base64.urlsafe_b64decode(sub_pob + "===")).decode("utf-8", errors="replace")
+                sub_root = ET.fromstring(sub_xml)
+                sub_b = sub_root.find(".//Build")
+                if sub_b is not None:
+                    for pst_s in sub_b.findall("PlayerStat"):
+                        if pst_s.attrib.get("stat") == "SpiritUnreserved":
+                            if float(pst_s.attrib.get("value") or 0.0) < -1e-4:
+                                violations["negative_variant_or_stage_spirit"].append(f"{bid} ({sub_lbl}): {pst_s.attrib.get('value')} Spirit")
+                            break
+            except Exception:
+                violations["corrupt_variant_or_stage_pob_xml"].append(f"{bid} ({sub_lbl})")
 
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 
