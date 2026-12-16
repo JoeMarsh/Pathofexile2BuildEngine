@@ -1086,3 +1086,73 @@ def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates() -> None:
     assert wasp.min_spawn_level == 52
     assert not gd.is_skill_unlocked(comp_gem, 26, skill_minion_id=wasp.id, skill_minion_name=wasp.name)
     assert gd.is_skill_unlocked(comp_gem, 52, skill_minion_id=wasp.id, skill_minion_name=wasp.name)
+
+
+def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
+    """Verify Weapon Set trunk invariance (no defenses/resists/jewels/keystones/minion-life), Set-2 skill bindings, and Act 1-6 stage ramping."""
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict, _pick_utility_skill_groups
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.site_exporter import _slice_stage_weapon_sets
+    from poe2_engine.tree_optimizer import (
+        is_trunk_protected_node,
+        max_weapon_set_points_for_level,
+        sanitize_ci_es_bypass_nodes,
+    )
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+
+    # 1. Trunk protection classifier: defenses, resists, minion life, jewel sockets, keystones, and WS1 attributes are protected;
+    #    penetration, armour break, curse magnitude, and warcry potency are allowed.
+    assert is_trunk_protected_node({"name": "Jewel Socket", "isJewelSocket": True, "stats": []})
+    assert is_trunk_protected_node({"name": "Outer Cluster", "containJewelSocket": True, "stats": ["12% increased Damage"]})
+    assert is_trunk_protected_node({"name": "Spiral into Depression", "isNotable": True, "stats": ["25% increased Armour", "25% increased maximum Energy Shield"]})
+    assert is_trunk_protected_node({"name": "Dependable Ward", "isNotable": True, "stats": ["+8% to Chaos Resistance"]})
+    assert is_trunk_protected_node({"name": "Minion Life", "stats": ["Minions have 12% increased maximum Life"]})
+    assert is_trunk_protected_node({"name": "Attr", "isAttribute": True, "stats": ["+5 to any Attribute"]}, allow_attribute_bridge=False)
+    assert not is_trunk_protected_node({"name": "Attr", "isAttribute": True, "stats": ["+5 to any Attribute"]}, allow_attribute_bridge=True)
+    assert not is_trunk_protected_node({"name": "Lingering Whispers", "isNotable": True, "stats": ["40% increased Curse Duration", "10% increased Curse Magnitudes"]})
+    assert not is_trunk_protected_node({"name": "Electric Amplification", "isNotable": True, "stats": ["Damage Penetrates 18% Lightning Resistance"]})
+    assert not is_trunk_protected_node({"name": "Shattering Blow", "isNotable": True, "stats": ["30% increased Armour Break"]})
+
+    # 2. Progressive Book of Specialisation caps + Witchhunter Weapon Master (8272) & Master at Arms Manifold Master (50042)
+    assert max_weapon_set_points_for_level(15) == 4
+    assert max_weapon_set_points_for_level(31) == 8
+    assert max_weapon_set_points_for_level(45) == 12
+    assert max_weapon_set_points_for_level(64) == 24
+    assert max_weapon_set_points_for_level(95, [8272]) == 124
+    assert max_weapon_set_points_for_level(95, [50042]) == 30
+
+    # 3. Cross-set PoB2 binding: _build_spec_dict assigns set1=True/set2=False on Main Skill and set1=False/set2=True on Curse,
+    #    and clears WS2 completely on one_button builds!
+    import networkx as nx
+
+    witch = gd.find_class("Witch")
+    lich = gd.find_ascendancy(witch, "Lich")
+    fb = gd.find_gem("Flameblast")
+    gear = synthesize_gear_plan(gd, fb, tier_name="endgame", char_level=95, ascendancy_name="Lich")
+    sups = gd.get_compatible_supports(fb, limit=5)[:5]
+    ut = _pick_utility_skill_groups(gd, fb, 20, 20, ascendancy_name="Lich")
+    path_curse = nx.shortest_path(gd.main_graph, witch.start_node_id, 16499)[1:]
+
+    spec_1b = _build_spec_dict(
+        witch, lich, 95, fb, sups, [], gear, path_curse, {}, 20, 20, dict(HONEST_BOSS_CONFIG),
+        weapon_sets={str(n): 2 for n in path_curse}, active_weapon_set=1, utility_groups=[], game_data=gd, one_button=True,
+    )
+    assert "weaponSets" not in spec_1b
+
+    spec_2b = _build_spec_dict(
+        witch, lich, 95, fb, sups, [], gear, path_curse, {}, 20, 20, dict(HONEST_BOSS_CONFIG),
+        weapon_sets={str(n): 2 for n in path_curse}, active_weapon_set=1, utility_groups=ut, game_data=gd, one_button=False,
+    )
+    assert spec_2b.get("weaponSets")
+    assert spec_2b["skills"][0]["set1"] is True and spec_2b["skills"][0]["set2"] is False
+    assert any(g.get("set1") is False and g.get("set2") is True for g in spec_2b["skills"][1:])
+
+    w = PoBWorker()
+    try:
+        ev_bound = w.evaluate_spec(spec_2b)
+        assert ev_bound.ok and ev_bound.stats.effective_dps > 50_000
+    finally:
+        w.close()

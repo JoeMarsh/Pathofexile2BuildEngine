@@ -644,6 +644,14 @@ def evaluate_lifecycle_stages_in_pob(
         )
         gem_lvl_stg = 19 if is_starter_stage else (20 if is_mid_stage else int(UNIFIED_LIFECYCLE_CHECKPOINTS[min(idx, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)].gem_level))
         gem_qual_stg = 10 if is_starter_stage else (20 if is_mid_stage else 0)
+        stg_ws1_list = [int(n) for n in (stg.get("ws1") or ())]
+        stg_ws2_list = [int(n) for n in (stg.get("ws2") or ())]
+        stg_ws_map: dict[str, int] = {}
+        if stg_ws1_list and stg_ws2_list and not s1b:
+            for wn1 in stg_ws1_list:
+                stg_ws_map[str(wn1)] = 1
+            for wn2 in stg_ws2_list:
+                stg_ws_map[str(wn2)] = 2
         spec_stg = _build_spec_dict(
             cls,
             asc,
@@ -659,6 +667,8 @@ def evaluate_lifecycle_stages_in_pob(
             cfg_stg,
             include_exports=False,
             export_name=f"{asc.name} {active_gem.name} - Stage {idx + 1} ({stg.get('label')})",
+            weapon_sets=(stg_ws_map or None),
+            active_weapon_set=1,
             utility_groups=u_grps_stg,
             game_data=gd,
             main_count=1,

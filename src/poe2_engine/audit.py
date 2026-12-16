@@ -1138,5 +1138,51 @@ def audit_site_exports(
                             f"{bid} Stage {stg_cm.get('stage')} (Lv {st_lvl_cm}): {cm_aud.name} requires {cm_aud.min_spawn_zone} (Lv {cm_aud.min_spawn_level})"
                         )
 
+        # 17. Weapon Set 1 / Weapon Set 2 Trunk Invariance, Client Jewel/Keystone Law, Set-2 Skill Binding & Progressive Stage Ramp
+        from poe2_engine.tree_optimizer import is_trunk_protected_node
+
+        xml_ws1_ids: list[int] = []
+        xml_ws2_ids: list[int] = []
+        if spec_el is not None:
+            for ws_el in spec_el.findall(".//WeaponSetNodes"):
+                ws_id_str = str(ws_el.attrib.get("id", "")).strip()
+                ws_nds = [int(t.strip()) for t in (ws_el.attrib.get("nodes", "") or "").split(",") if t.strip().isdigit()]
+                if ws_id_str == "1":
+                    xml_ws1_ids.extend(ws_nds)
+                elif ws_id_str == "2":
+                    xml_ws2_ids.extend(ws_nds)
+
+        b_idx_ws = ((idx_data.get("builds") or {}).get(bid) or {}) if (idx_fp.exists() and "idx_data" in locals()) else {}
+        rec_ws1_ids = [int(x) for x in (b_idx_ws.get("ws1Nodes") or xml_ws1_ids)]
+        rec_ws2_ids = [int(x) for x in (b_idx_ws.get("ws2Nodes") or xml_ws2_ids)]
+
+        if is_1b_export and (rec_ws1_ids or rec_ws2_ids or xml_ws2_ids):
+            violations["one_button_has_weapon_set_split"].append(f"{bid}: ws1={len(rec_ws1_ids)} ws2={len(rec_ws2_ids)}")
+
+        for wn1_aud in rec_ws1_ids:
+            nd1_aud = game_data.nodes.get(wn1_aud, {})
+            if is_trunk_protected_node(nd1_aud, allow_attribute_bridge=False):
+                violations["trunk_protected_node_in_ws1"].append(f"{bid}: WS1 node {wn1_aud} ({nd1_aud.get('name')})")
+        for wn2_aud in rec_ws2_ids:
+            nd2_aud = game_data.nodes.get(wn2_aud, {})
+            if is_trunk_protected_node(nd2_aud, allow_attribute_bridge=True):
+                violations["trunk_protected_node_in_ws2"].append(f"{bid}: WS2 node {wn2_aud} ({nd2_aud.get('name')})")
+
+        if rec_ws2_ids or xml_ws2_ids:
+            has_bound_set2_skill = any(
+                str(sk_el.attrib.get("enabled", "true")).lower() != "false"
+                and str(sk_el.attrib.get("set1", "true")).lower() == "false"
+                and str(sk_el.attrib.get("set2", "true")).lower() != "false"
+                for sk_el in skill_els
+            )
+            if not has_bound_set2_skill:
+                violations["orphan_ws2_without_set2_skill"].append(f"{bid}: {len(rec_ws2_ids or xml_ws2_ids)} WS2 nodes with 0 Set-2 bound skills")
+
+            stgs_ws_aud = data.get("levelingStages") or []
+            if len(stgs_ws_aud) >= 9 and len(rec_ws2_ids) >= 6:
+                mid_stg_ws2 = stgs_ws_aud[-2].get("ws2") or []
+                if not mid_stg_ws2:
+                    violations["abrupt_stage9_ws2_cliff"].append(f"{bid}: Stage 8 ws2=0 -> Stage 9 ws2={len(rec_ws2_ids)}")
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

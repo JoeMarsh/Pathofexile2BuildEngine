@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import random
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +28,9 @@ class TreeSolution:
     weapon_set1_nodes: list[int] = field(default_factory=list)
     weapon_set2_nodes: list[int] = field(default_factory=list)
     ws2_evaluation: EvaluationResult | None = None
+    ws1_label: str = ""
+    ws2_label: str = ""
+    ws2_skills: list[str] = field(default_factory=list)
 
     @property
     def all_nodes(self) -> list[int]:
@@ -3234,6 +3239,352 @@ def _mapping_keywords_for_skill(gem: GemInfo, weapon_type: str, defense_profile:
     return base + map_boosts
 
 
+_ATTR_STAT_RE = re.compile(
+    r"(?:\+\d+\s+to\s+(?:any\s+attribute|all\s+attributes|strength|dexterity|intelligence)"
+    r"|\b\d+%\s+increased\s+(?:attributes|all\s+attributes|strength|dexterity|intelligence))\b",
+    re.IGNORECASE,
+)
+
+
+def is_trunk_protected_node(node: dict[str, Any] | None, *, allow_attribute_bridge: bool = False) -> bool:
+    """Return True if `node` must remain on the shared trunk (`allocMode=0`) and never enter `WS1`/`WS2`.
+
+    Enforces PoE2 client laws (no Keystones, `isJewelSocket`, or `containJewelSocket` in Weapon Sets) and
+    trunk survival invariance (no player Life/ES/Mana/Armour/Evasion/Block/Deflect/Resistances/Thresholds/Spirit
+    or Minion Life/Resistances split across weapon sets, and no `+Attribute` nodes peeled into `WS1` or left as
+    dangling `WS2` leaf tips).
+    """
+    if not node:
+        return True
+    if (
+        node.get("isKeystone")
+        or node.get("isJewelSocket")
+        or node.get("containJewelSocket")
+        or node.get("isClassStart")
+        or node.get("isAscendancyStart")
+        or node.get("ascendancyName")
+    ):
+        return True
+    if not allow_attribute_bridge and node.get("isAttribute"):
+        return True
+
+    for raw_st in (node.get("stats") or ()):
+        s_low = str(raw_st or "").strip().lower()
+        if not s_low:
+            continue
+        if not allow_attribute_bridge and _ATTR_STAT_RE.search(s_low):
+            return True
+        # Player core pools, recovery, thresholds, flasks/charms, and damage-taken mitigation
+        if (
+            any(pk in s_low for pk in ("maximum life", "maximum energy shield", "maximum mana", "to maximum"))
+            and not any(ek in s_low for ek in ("their maximum", "enemy", "enemies", "when you use a warcry"))
+        ):
+            return True
+        if any(
+            pk in s_low
+            for pk in (
+                "damage is taken from",
+                "damage taken",
+                "recoup",
+                "stun threshold",
+                "ailment threshold",
+                "faster start of energy shield",
+                "energy shield recharge",
+                "energy shield recovery",
+                "life regeneration",
+                "life recovery",
+                "regenerate",
+                "flask",
+                "charm",
+                "cannot be electrocuted",
+                "cannot be frozen",
+                "cannot be stunned",
+                "reduced effect of shock on you",
+                "reduced effect of chill on you",
+                "reduced effect of curses on you",
+                "to spirit",
+                "increased spirit",
+                "reservation efficiency",
+                "less spirit reservation",
+            )
+        ):
+            return True
+        # Armour / Evasion / Block / Deflect (excluding offensive armour break / enemy evasion)
+        if "armour" in s_low and not any(
+            ok in s_low for ok in ("armour break", "break ", "broken", "enemy", "enemies", "penetrat", "ignore")
+        ):
+            return True
+        if "evasion" in s_low and not any(ok in s_low for ok in ("enemy", "enemies", "ignore")):
+            return True
+        if "block" in s_low and not any(ok in s_low for ok in ("enemy", "enemies", "cannot block")):
+            return True
+        if "deflect" in s_low:
+            return True
+        # Player resistances (excluding penetration, exposure, and enemy resistance reduction)
+        if "resistance" in s_low and not any(
+            ok in s_low for ok in ("penetrat", "exposure", "enemy", "enemies", "curse", "hex", "lower")
+        ):
+            return True
+        # Minion max life / resistances / revive (swapping off Minion Life chunks persistent minions!)
+        if "minion" in s_low and any(
+            mk in s_low for mk in ("maximum life", "resistance", "revive", "regenerate", "recoup", "armour", "evasion", "block")
+        ):
+            return True
+    return False
+
+
+def max_weapon_set_points_for_level(
+    char_level: int,
+    asc_nodes: list[int] | set[int] | tuple[int, ...] = (),
+) -> int:
+    """Return maximum legal Weapon Set passive points at `char_level` (4 per Act across Acts 1-6 + Ascendancy bonuses)."""
+    if char_level < 14:
+        base_pts = 0
+    elif char_level < 28:
+        base_pts = 4
+    elif char_level < 42:
+        base_pts = 8
+    elif char_level < 50:
+        base_pts = 12
+    elif char_level < 58:
+        base_pts = 16
+    elif char_level < 63:
+        base_pts = 20
+    else:
+        base_pts = 24
+    asc_set = {int(x) for x in (asc_nodes or ())}
+    if 8272 in asc_set:  # Witchhunter: Weapon Master (+100 Weapon Set points)
+        base_pts += 100
+    if 50042 in asc_set:  # Master at Arms: Manifold Master (+6 Weapon Set points)
+        base_pts += 6
+    return base_pts
+
+
+def _pure_clear_ws2_keywords(gem: GemInfo, weapon_type: str) -> list[tuple[str, float]]:
+    """Purely offensive / AoE / clear / speed keywords for Set-2 Clear skills (zero defensive stats)."""
+    tags = {str(t).lower() for t in (gem.tags or ())}
+    kws: list[tuple[str, float]] = [
+        ("area of effect", 9.0),
+        ("area damage", 6.5),
+        ("movement speed", 9.0),
+        ("on kill", 5.5),
+    ]
+    if "projectile" in tags:
+        kws.extend([("projectile speed", 7.0), ("projectile damage", 5.5), ("chain", 7.5), ("pierce", 6.5), ("fork", 6.5)])
+    if "spell" in tags:
+        kws.extend([("cast speed", 6.5), ("spell damage", 5.5)])
+    elif "attack" in tags:
+        kws.extend([("attack speed", 6.5), ("attack damage", 5.5)])
+    for el in ("fire", "cold", "lightning", "chaos", "physical"):
+        if el in tags:
+            kws.append((f"{el} damage", 5.0))
+    return kws
+
+
+def classify_weapon_set2_candidates(
+    skills: list[dict[str, Any]] | None,
+    game_data: GameData | None,
+    *,
+    asc_nodes: list[int] | set[int] | tuple[int, ...] = (),
+    one_button: bool = False,
+) -> dict[str, Any]:
+    """Identify which non-Spirit active skill group(s) can trigger Weapon Set 2 and their PoB2 scaling keywords."""
+    empty = {
+        "mode": "none",
+        "group_indices": [],
+        "skill_names": [],
+        "ws1_label": "",
+        "ws2_label": "",
+        "keywords": [],
+        "recast_interval": 8.0,
+    }
+    if one_button or not skills or len(skills) < 2 or game_data is None:
+        return empty
+
+    asc_set = {int(x) for x in (asc_nodes or ())}
+    has_martial_master = 61586 in asc_set
+
+    # 1. Explicit Set-2 Clear group takes priority if present
+    for idx, grp in enumerate(skills[1:], start=1):
+        if grp.get("enabled") is False:
+            continue
+        lbl = str(grp.get("label") or "").strip()
+        gms = grp.get("gems") or []
+        if not gms:
+            continue
+        lead_nm = str(gms[0].get("name") or gms[0].get("n") or "").strip()
+        if lbl.lower().startswith("set-2 clear") and lead_nm:
+            g_clear = game_data.gems_by_name.get(lead_nm)
+            if g_clear is not None:
+                return {
+                    "mode": "clear",
+                    "group_indices": [idx],
+                    "skill_names": [lead_nm],
+                    "ws1_label": "Weapon Set 1 (Boss)",
+                    "ws2_label": f"Weapon Set 2 (Clear: {lead_nm})",
+                    "keywords": _pure_clear_ws2_keywords(g_clear, ""),
+                    "recast_interval": 4.0,
+                }
+
+    # 2. Active Snapshot / Debuff Utility Groups (Warcry, self-cast Curse, self-cast Mark, Exposure/Sigil/Offering)
+    picked_indices: list[int] = []
+    picked_names: list[str] = []
+    role_tags: list[str] = []
+    kws: list[tuple[str, float]] = []
+    min_interval = 9.0
+
+    for idx, grp in enumerate(skills[1:], start=1):
+        if grp.get("enabled") is False:
+            continue
+        lbl = str(grp.get("label") or "").strip()
+        lbl_low = lbl.lower()
+        gms = grp.get("gems") or []
+        if not gms:
+            continue
+        lead_nm = str(gms[0].get("name") or gms[0].get("n") or "").strip()
+        if not lead_nm:
+            continue
+        lead_low = lead_nm.lower()
+        g_obj = game_data.gems_by_name.get(lead_nm)
+        if g_obj is None or g_obj.is_support or g_obj.spirit_cost > 0:
+            continue
+        # Skip passive auras, Blasphemy, Muster minions, rapid spam Detonators, Trigger meta-gems, and non-Martial-Master Combo consumers
+        if (
+            lbl_low.startswith(("passive aura", "muster minion", "minion army", "trigger", "detonator ("))
+            or lead_low in ("blasphemy", "hand of chayula", "tempest bell")
+            and not (lead_low == "tempest bell" and has_martial_master)
+        ):
+            continue
+        g_tags = {str(t).lower() for t in (g_obj.tags or ())}
+        if "meta" in g_tags or "trigger" in g_tags or "persistent" in g_tags:
+            continue
+
+        if "warcry" in g_tags or lbl_low.startswith("warcry"):
+            picked_indices.append(idx)
+            picked_names.append(lead_nm)
+            if "Warcry" not in role_tags:
+                role_tags.append("Warcry")
+            kws.extend([
+                ("warcry", 12.0),
+                ("warcries", 12.0),
+                ("empowered attack", 9.5),
+                ("cooldown recovery", 6.5),
+                ("skill effect duration", 4.5),
+            ])
+            min_interval = min(min_interval, 6.0)
+        elif "curse" in g_tags or lbl_low.startswith("curse ("):
+            picked_indices.append(idx)
+            picked_names.append(lead_nm)
+            if "Curse" not in role_tags:
+                role_tags.append("Curse")
+            kws.extend([
+                ("curse magnitude", 13.0),
+                ("effect of your curses", 13.0),
+                ("curses have", 11.0),
+                ("curse duration", 6.0),
+                ("curse", 8.5),
+                ("skill effect duration", 5.0),
+                ("cast speed", 3.5),
+            ])
+            min_interval = min(min_interval, 8.0)
+        elif "mark" in g_tags or lead_low.endswith("mark") or lbl_low.startswith("mark"):
+            picked_indices.append(idx)
+            picked_names.append(lead_nm)
+            if "Mark" not in role_tags:
+                role_tags.append("Mark")
+            kws.extend([
+                ("mark skills", 13.0),
+                ("effect of marks", 13.0),
+                ("marked enemy", 11.0),
+                ("mark", 9.0),
+                ("magnitude of shock", 8.5),
+                ("effect of shock", 8.5),
+                ("skill effect duration", 4.5),
+            ])
+            min_interval = min(min_interval, 8.0)
+        elif lead_low in ("sigil of power", "frost bomb", "orb of storms", "solar orb", "pain offering", "thunderstorm") or lbl_low.startswith(("exposure (", "pain offering", "sigil")):
+            picked_indices.append(idx)
+            picked_names.append(lead_nm)
+            r_lbl = "Offering" if "offering" in lead_low else ("Sigil" if "sigil" in lead_low else "Exposure")
+            if r_lbl not in role_tags:
+                role_tags.append(r_lbl)
+            kws.extend([
+                ("exposure", 11.0),
+                ("offering", 10.5) if "offering" in lead_low else ("magnitude of shock", 8.0),
+                ("effect of shock", 8.0),
+                ("skill effect duration", 6.5),
+                ("area of effect", 4.0),
+                ("cast speed", 3.5),
+            ])
+            min_interval = min(min_interval, 7.5)
+
+    if not picked_indices:
+        return empty
+
+    # Cap at top 2 Set-2 utility groups so rotation swaps stay crisp and infrequent
+    if len(picked_indices) > 2:
+        picked_indices = picked_indices[:2]
+        picked_names = picked_names[:2]
+        role_tags = role_tags[:2]
+
+    role_str = " + ".join(role_tags[:2]) if role_tags else picked_names[0]
+    return {
+        "mode": "utility_snapshot",
+        "group_indices": picked_indices,
+        "skill_names": picked_names,
+        "ws1_label": "Weapon Set 1 (Main DPS)",
+        "ws2_label": f"Weapon Set 2 ({role_str})",
+        "keywords": kws,
+        "recast_interval": max(4.5, min_interval),
+    }
+
+
+def bind_weapon_set_skills_in_spec(
+    skills: list[dict[str, Any]],
+    weapon_sets: dict[str, int] | None,
+    game_data: GameData | None,
+    *,
+    asc_nodes: list[int] | set[int] | tuple[int, ...] = (),
+    one_button: bool = False,
+) -> dict[str, Any]:
+    """Assign `set1`/`set2` flags on `skills` whenever `weapon_sets` contains Set-2 nodes.
+
+    Returns the `classify_weapon_set2_candidates` metadata dict. If no legal Set-2 skill group exists
+    (e.g. `one_button=True`), clears all `set1`/`set2` restrictions and signals `"mode": "none"`.
+    """
+    has_ws2_nodes = bool(weapon_sets and any(int(v) == 2 for v in weapon_sets.values()))
+    if not has_ws2_nodes:
+        return {
+            "mode": "none",
+            "group_indices": [],
+            "skill_names": [],
+            "ws1_label": "",
+            "ws2_label": "",
+            "keywords": [],
+            "recast_interval": 8.0,
+        }
+    cand = classify_weapon_set2_candidates(skills, game_data, asc_nodes=asc_nodes, one_button=one_button)
+    if cand["mode"] == "none" or not cand["group_indices"]:
+        for grp in skills:
+            grp.pop("set1", None)
+            grp.pop("set2", None)
+        return cand
+
+    ws2_idx_set = set(cand["group_indices"])
+    for idx, grp in enumerate(skills):
+        if idx == 0:
+            grp["set1"] = True
+            grp["set2"] = False
+        elif idx in ws2_idx_set:
+            grp["set1"] = False
+            grp["set2"] = True
+        else:
+            # Spirit reservations, triggers, combos, and general utilities remain valid across both sets
+            grp["set1"] = True
+            grp["set2"] = True
+    return cand
+
+
 def optimize_weapon_set_split(
     worker: PoBWorker,
     game_data: GameData,
@@ -3249,14 +3600,40 @@ def optimize_weapon_set_split(
     map_iterations: int = 8,
     rng_seed: int = 777,
     playstyle: str = "balanced",
+    *,
+    loaded_spec: dict[str, Any] | None = None,
+    one_button: bool = False,
+    combo_rotation_mult: float = 1.0,
 ) -> TreeSolution:
-    """Optimize PoE2's Dual Weapon-Set Passive Points: Set 1 (Boss/Single-Target) vs Set 2 (Map/Clear/AoE).
+    """Optimize PoE2's Dual Weapon-Set Passive Points with strict Trunk Invariance & PoB2 Cross-Set Verification.
 
-    Carves up to `ws_points` connected leaf nodes from the boss-optimized tree as Weapon Set 1 (`allocMode=1`),
-    then grows & SA-optimizes a disjoint connected Weapon Set 2 (`allocMode=2`) branch tailored for Waystone
-    map clearing (AoE, movement speed, on-kill recovery, clear DPS), verified directly in Headless PoB2.
+    Ground Rules:
+      1. Trunk Invariance: Never place Keystones, Jewel Sockets (`isJewelSocket` / `containJewelSocket`),
+         Player Defenses/Resists/Block/Spirit, or Minion Life/Resists in `WS1` or `WS2`, and never peel
+         `+Attribute` nodes out of the trunk. Verify in PoB2 that both Set 1 and Set 2 independently satisfy
+         all attribute requirements, Spirit reservations, resistances, and >=98.5% trunk EHP.
+      2. Triggerable Set-2 Skill Binding: Only split when an active non-Spirit Set-2 skill group (`Warcry`,
+         `Curse`, `Mark`, `Exposure`/`Sigil`/`Offering`, or `Set-2 Clear`) is bound (`set1=False, set2=True`).
+         1-Button builds always keep a 100% unified trunk (`0/0` split).
+      3. Variable Split Size (`k` in 6..24) & `250ms` Swap Animation Duty-Cycle Gate: Tests compact split sizes
+         and commits a split ONLY if PoB2 proves a net >= +2.0% paid Boss DPS gain (after paying the 0.50s
+         round-trip weapon-swap animation per utility recast cycle) or a genuine Set-2 Clear upgrade.
     """
-    if ws_points < 4 or len(base_solution.main_nodes) < ws_points + 12:
+    eff_cap = min(
+        int(ws_points),
+        max_weapon_set_points_for_level(tier.character_level, base_solution.ascendancy_nodes),
+    )
+    if one_button or eff_cap < 4 or len(base_solution.main_nodes) < 24 or not base_solution.evaluation.ok:
+        return base_solution
+
+    spec_skills = list((loaded_spec or {}).get("skills") or [])
+    cand_meta = classify_weapon_set2_candidates(
+        spec_skills,
+        game_data,
+        asc_nodes=base_solution.ascendancy_nodes,
+        one_button=one_button,
+    )
+    if cand_meta["mode"] == "none" or not cand_meta["group_indices"]:
         return base_solution
 
     g = game_data.main_graph_for(asc.name, base_solution.ascendancy_nodes)
@@ -3265,16 +3642,16 @@ def optimize_weapon_set_split(
         return base_solution
 
     rng = random.Random(rng_seed)
-    map_kws = _mapping_keywords_for_skill(main_gem, weapon_type, defense_profile)
+    ws2_kws: list[tuple[str, float]] = list(cand_meta["keywords"])
     boss_kws = _keywords_for_skill(main_gem, weapon_type, defense_profile)
 
-    # 1. Carve `ws_points` connected leaf nodes out of `main_nodes` into Weapon Set 1 (Boss branch)
-    # Prefer peeling nodes that are boss/single-target heavy (high boss relevance relative to map speed/AoE)
-    core_set = {root} | set(base_solution.main_nodes)
-    ws1_list: list[int] = []
-    target_ws = min(ws_points, max(4, len(base_solution.main_nodes) // 4))
+    base_ev = base_solution.evaluation
+    base_dps = float(base_ev.stats.effective_dps or 0.0)
+    base_ehp = float(base_ev.stats.total_ehp or 0.0)
+    if base_dps <= 1.0:
+        return base_solution
 
-    has_ci_core = 56349 in core_set
+    has_ci_core = 56349 in ({root} | set(base_solution.main_nodes))
     es_bypass_nids: set[int] = (
         {
             int(nid)
@@ -3285,170 +3662,267 @@ def optimize_weapon_set_split(
         else set()
     )
 
-    for _ in range(target_ws):
+    # Bind Set 1 / Set 2 skill checkboxes in the live worker so PoB2's CalcSetup cross-set evaluator is active!
+    if loaded_spec is not None:
+        bound_spec = copy.deepcopy(loaded_spec)
+        bound_Skills = bound_spec.get("skills") or []
+        ws2_idx_set = set(cand_meta["group_indices"])
+        for idx_s, grp_s in enumerate(bound_Skills):
+            if idx_s == 0:
+                grp_s["set1"], grp_s["set2"] = True, False
+            elif idx_s in ws2_idx_set:
+                grp_s["set1"], grp_s["set2"] = False, True
+            else:
+                grp_s["set1"], grp_s["set2"] = True, True
+        bound_spec["includeExports"] = False
+        worker.evaluate_spec(bound_spec)
+
+    def _restore_unsplit_worker() -> None:
+        if loaded_spec is not None:
+            clean_spec = copy.deepcopy(loaded_spec)
+            for grp_s in (clean_spec.get("skills") or ()):
+                grp_s.pop("set1", None)
+                grp_s.pop("set2", None)
+            clean_spec["weaponSets"] = {}
+            clean_spec["activeWeaponSet"] = 1
+            clean_spec["includeExports"] = False
+            worker.evaluate_spec(clean_spec)
+        else:
+            worker.evaluate_tree_fast(
+                cls.id, asc.id, base_solution.all_nodes, base_solution.attribute_choices,
+                weapon_sets={}, active_weapon_set=1,
+            )
+
+    # Pre-rank reachable strictly non-defensive WS2 target notables across the whole web
+    dist_from_root = nx.single_source_shortest_path_length(g, root, cutoff=28)
+    ws2_notable_cands: list[tuple[float, int]] = []
+    for nid, d in dist_from_root.items():
+        if d == 0 or nid in es_bypass_nids:
+            continue
+        meta = game_data.nodes.get(nid, {})
+        if not meta.get("isNotable") or is_trunk_protected_node(meta, allow_attribute_bridge=False):
+            continue
+        v = score_node_relevance(meta, ws2_kws)
+        if v > 2.0:
+            ws2_notable_cands.append((v / (1.0 + 0.12 * d), nid))
+    ws2_notable_cands.sort(reverse=True)
+    cand_pool_all = [nid for _, nid in ws2_notable_cands[:80]]
+    if not cand_pool_all:
+        _restore_unsplit_worker()
+        return base_solution
+
+    # Round-trip weapon swap duty-cycle multiplier (2 * 250ms = 0.50s base swap per utility recast window)
+    recast_int = float(cand_meta["recast_interval"])
+    n_swaps_per_cycle = 1.0 if len(cand_meta["group_indices"]) == 1 else 1.25
+    swap_overhead_s = 0.50 * n_swaps_per_cycle
+    swap_duty_mult = recast_int / (recast_int + swap_overhead_s)
+
+    def _set_passes_invariants(ev_chk: EvaluationResult) -> bool:
+        if not ev_chk.ok:
+            return False
+        st_c = ev_chk.stats
+        if (
+            st_c.str_val + 0.5 < st_c.req_str
+            or st_c.dex_val + 0.5 < st_c.req_dex
+            or st_c.int_val + 0.5 < st_c.req_int
+        ):
+            return False
+        if st_c.spirit_unreserved < -1e-4:
+            return False
+        if st_c.total_ehp < base_ehp * 0.985:
+            return False
+        if (
+            st_c.fire_res < base_ev.stats.fire_res - 0.5
+            or st_c.cold_res < base_ev.stats.cold_res - 0.5
+            or st_c.lightning_res < base_ev.stats.lightning_res - 0.5
+            or (not getattr(st_c, "chaos_immune", False) and st_c.chaos_res < base_ev.stats.chaos_res - 0.5)
+        ):
+            return False
+        return True
+
+    # Peel up to `max_peel` strictly offensive leaf nodes from `main_nodes` in priority order
+    max_peel = min(eff_cap, 20, max(4, len(base_solution.main_nodes) // 5))
+    peel_core = {root} | set(base_solution.main_nodes)
+    ordered_peels: list[int] = []
+    for _ in range(max_peel):
         leaves = [
             n
-            for n in core_set
+            for n in peel_core
             if n != root
-            and not game_data.nodes.get(n, {}).get("isKeystone")
-            and not game_data.nodes.get(n, {}).get("isJewelSocket")
-            and sum(1 for nb in g.neighbors(n) if nb in core_set) <= 1
+            and not is_trunk_protected_node(game_data.nodes.get(n, {}), allow_attribute_bridge=False)
+            and sum(1 for nb in g.neighbors(n) if nb in peel_core) <= 1
         ]
         if not leaves:
             break
-        # Peel leaves that contribute least to mapping/AoE/movement speed (so core keeps universal defense/routing)
+        # Peel lowest-impact offensive leaves first so WS1 loses minimal Boss DPS when Set 2 is active
         leaves.sort(
             key=lambda n: (
-                score_node_relevance(game_data.nodes.get(n, {}), map_kws)
-                - 0.55 * score_node_relevance(game_data.nodes.get(n, {}), boss_kws)
+                1 if game_data.nodes.get(n, {}).get("isNotable") else 0,
+                score_node_relevance(game_data.nodes.get(n, {}), boss_kws),
             )
         )
         pick = leaves[0]
-        core_set.remove(pick)
-        ws1_list.append(pick)
+        peel_core.remove(pick)
+        ordered_peels.append(pick)
 
-    if len(ws1_list) < 4:
+    if len(ordered_peels) < 4:
+        _restore_unsplit_worker()
         return base_solution
 
-    ws1_set = set(ws1_list)
-    ws_budget = len(ws1_list)
+    candidate_ks = sorted({k for k in (6, 10, 14, min(18, len(ordered_peels)), len(ordered_peels)) if 4 <= k <= len(ordered_peels)})
+    best_choice: tuple[float, list[int], list[int], EvaluationResult, BuildScore, EvaluationResult, dict[str, int]] | None = None
 
-    # 2. Build candidate mapping notables reachable from `core_set` while disjoint from `ws1_set`
-    dist_from_root = nx.single_source_shortest_path_length(g, root, cutoff=28)
-    map_cands: list[tuple[float, int]] = []
-    for nid, d in dist_from_root.items():
-        if d == 0 or nid in core_set or nid in ws1_set or nid in es_bypass_nids:
+    for k_try in candidate_ks:
+        ws1_cand = list(ordered_peels[:k_try])
+        ws1_set_k = set(ws1_cand)
+        core_k = ({root} | set(base_solution.main_nodes)) - ws1_set_k
+
+        # Multi-source shortest paths from `core_k` into `cand_pool_all`, allowing +5 attr bridges ONLY on interior steps
+        dists: dict[int, int] = {u: 0 for u in core_k}
+        parent: dict[int, int] = {}
+        frontier = list(core_k)
+        for depth in range(1, min(k_try, 12) + 1):
+            nxt: list[int] = []
+            for u in frontier:
+                for v in g.neighbors(u):
+                    if (
+                        v not in dists
+                        and v not in ws1_set_k
+                        and v not in es_bypass_nids
+                        and not is_trunk_protected_node(game_data.nodes.get(v, {}), allow_attribute_bridge=True)
+                    ):
+                        dists[v] = depth
+                        parent[v] = u
+                        nxt.append(v)
+            frontier = nxt
+
+        reachable_targets = [
+            t for t in cand_pool_all if t not in core_k and t not in ws1_set_k and t in dists and 0 < dists[t] <= k_try
+        ]
+        if not reachable_targets:
             continue
-        meta = game_data.nodes.get(nid, {})
-        if meta.get("isNotable") or meta.get("isJewelSocket"):
-            v = score_node_relevance(meta, map_kws)
-            if v > 1.0:
-                map_cands.append((v / (1.0 + 0.14 * d), nid))
-    map_cands.sort(reverse=True)
-    cand_pool = [nid for _, nid in map_cands[:120]]
 
-    def _grow_ws2(start_ws2: set[int], pool_ids: list[int]) -> set[int]:
-        cur_ws2 = set(start_ws2)
-        occupied = core_set | cur_ws2
-        attempts = 0
-        while len(cur_ws2) < ws_budget and attempts < 8:
-            attempts += 1
-            # Multi-source BFS from `occupied`, forbidden from entering `ws1_set`
-            dists: dict[int, int] = {u: 0 for u in occupied}
-            parent: dict[int, int] = {}
-            frontier = list(occupied)
-            for depth in range(1, 9):
-                nxt: list[int] = []
-                for u in frontier:
-                    for v in g.neighbors(u):
-                        if v not in dists and v not in ws1_set and v not in es_bypass_nids:
-                            dists[v] = depth
-                            parent[v] = u
-                            nxt.append(v)
-                frontier = nxt
-            rem = ws_budget - len(cur_ws2)
-            viable = [t for t in pool_ids if t not in occupied and t in dists and 0 < dists[t] <= rem]
-            if not viable:
-                break
-            target = rng.choice(viable[: min(16, len(viable))])
-            node = target
-            while node not in occupied and len(cur_ws2) < ws_budget:
-                cur_ws2.add(node)
-                occupied.add(node)
-                node = parent[node]
-        return cur_ws2
+        def _grow_clean_ws2(seed_targets: list[int], budget_k: int) -> list[int]:
+            cur_w2: list[int] = []
+            cur_w2_set: set[int] = set()
+            for tgt in seed_targets:
+                if tgt in cur_w2_set or tgt in core_k:
+                    continue
+                # Reconstruct path back to core_k or cur_w2_set
+                path_nodes: list[int] = []
+                curr = tgt
+                ok_p = True
+                while curr not in core_k and curr not in cur_w2_set:
+                    if curr not in parent:
+                        ok_p = False
+                        break
+                    path_nodes.append(curr)
+                    curr = parent[curr]
+                if not ok_p or not path_nodes or len(cur_w2) + len(path_nodes) > budget_k:
+                    continue
+                for pn in reversed(path_nodes):
+                    cur_w2.append(pn)
+                    cur_w2_set.add(pn)
+                if len(cur_w2) >= budget_k:
+                    break
+            # Prune any trailing +Attribute leaf tips so WS2 never ends on a dangling travel attribute!
+            changed_tip = True
+            while changed_tip and cur_w2:
+                changed_tip = False
+                occ = core_k | set(cur_w2)
+                for n_w in list(cur_w2):
+                    if is_trunk_protected_node(game_data.nodes.get(n_w, {}), allow_attribute_bridge=False):
+                        deg_occ = sum(1 for nb in g.neighbors(n_w) if nb in occ)
+                        if deg_occ <= 1:
+                            cur_w2.remove(n_w)
+                            occ.remove(n_w)
+                            changed_tip = True
+            return cur_w2
 
-    def _map_objective(ev: EvaluationResult, sc: BuildScore) -> float:
-        if not ev.ok:
-            return -1e6
-        st = ev.stats
-        return (
-            sc.mapper
-            + 12.0 * max(0.0, st.area_of_effect_mod - 1.0)
-            + 20.0 * max(0.0, st.move_speed_mod - 1.0)
-            + 2.5 * math.log1p(max(0.0, st.life_on_kill + st.es_on_kill + st.mana_on_kill))
-        )
+        # Test top deterministic + 3 stochastic combinations of reachable WS2 notables
+        trial_orders: list[list[int]] = [reachable_targets[:8]]
+        for _ in range(min(3, max(1, map_iterations // 2))):
+            pool_sub = list(reachable_targets[: min(16, len(reachable_targets))])
+            rng.shuffle(pool_sub)
+            trial_orders.append(pool_sub)
 
-    base_map_obj = _map_objective(base_solution.evaluation, base_solution.score)
+        for t_ord in trial_orders:
+            ws2_built = _grow_clean_ws2(t_ord, k_try)
+            if len(ws2_built) < 3:
+                continue
+            # Match |WS1| == |WS2| cleanly (never peel more WS1 points than WS2 actually uses!)
+            eff_m = len(ws2_built)
+            ws1_matched = list(ordered_peels[:eff_m])
+            ws_map_try = {str(n): 1 for n in ws1_matched}
+            ws_map_try.update({str(n): 2 for n in ws2_built})
+            all_n_try = list(base_solution.main_nodes) + ws2_built + list(base_solution.ascendancy_nodes)
+            attr_try = dict(base_solution.attribute_choices)
+            for nid_a in ws2_built:
+                if game_data.nodes.get(nid_a, {}).get("isAttribute"):
+                    attr_try.setdefault(str(nid_a), 3)
 
-    best_ws2: set[int] = _grow_ws2(set(), cand_pool)
-    if len(best_ws2) < 2:
+            ev2_try = worker.evaluate_tree_fast(
+                cls.id, asc.id, all_n_try, attr_try, weapon_sets=ws_map_try, active_weapon_set=2
+            )
+            if not _set_passes_invariants(ev2_try):
+                continue
+            ev1_try = worker.evaluate_tree_fast(
+                cls.id, asc.id, all_n_try, attr_try, weapon_sets=ws_map_try, active_weapon_set=1
+            )
+            if not _set_passes_invariants(ev1_try):
+                continue
+
+            if cand_meta["mode"] == "utility_snapshot":
+                # Net paid Boss DPS after deducting the 0.50s round-trip swap animation, minus a small simplicity cost per split point
+                paid_dps_ratio = (float(ev1_try.stats.effective_dps or 0.0) * swap_duty_mult) / base_dps
+                if paid_dps_ratio < 1.020:
+                    continue
+                utility_val = paid_dps_ratio - 0.0015 * eff_m
+            else:
+                # Clear skill mode: preserve >=96% Set-1 Boss DPS while gaining real AoE/move speed/clear score in Set 2
+                if float(ev1_try.stats.effective_dps or 0.0) < base_dps * 0.96:
+                    continue
+                sc2_try = score_evaluation(ev2_try, tier, main_gem, estimated_divines, playstyle=playstyle)
+                clear_gain = (
+                    (sc2_try.mapper - base_solution.score.mapper)
+                    + 12.0 * max(0.0, ev2_try.stats.area_of_effect_mod - base_ev.stats.area_of_effect_mod)
+                    + 20.0 * max(0.0, ev2_try.stats.move_speed_mod - base_ev.stats.move_speed_mod)
+                )
+                if clear_gain < 0.60:
+                    continue
+                utility_val = 1.0 + 0.02 * clear_gain - 0.001 * eff_m
+
+            if best_choice is None or utility_val > best_choice[0]:
+                sc1_try = score_evaluation(
+                    ev1_try, tier, main_gem, estimated_divines,
+                    combo_rotation_mult=combo_rotation_mult, playstyle=playstyle,
+                )
+                best_choice = (utility_val, ws1_matched, ws2_built, ev1_try, sc1_try, ev2_try, attr_try)
+
+    if best_choice is None:
+        _restore_unsplit_worker()
         return base_solution
 
-    def _eval_ws2(ws2_nodes_set: set[int]) -> tuple[EvaluationResult, BuildScore, float, dict[str, int]]:
-        ws2_list = list(ws2_nodes_set)
-        all_n = list(base_solution.main_nodes) + ws2_list + list(base_solution.ascendancy_nodes)
-        ws_map = {str(n): 1 for n in ws1_list}
-        ws_map.update({str(n): 2 for n in ws2_list})
-        attr = dict(base_solution.attribute_choices)
-        for nid in ws2_list:
-            if game_data.nodes.get(nid, {}).get("isAttribute"):
-                attr.setdefault(str(nid), 2)
-        ev2 = worker.evaluate_tree_fast(
-            cls.id, asc.id, all_n, attr, weapon_sets=ws_map, active_weapon_set=2
-        )
-        sc2 = score_evaluation(ev2, tier, main_gem, estimated_divines, playstyle=playstyle)
-        return ev2, sc2, _map_objective(ev2, sc2), attr
-
-    best_ev2, best_sc2, best_obj2, best_attr = _eval_ws2(best_ws2)
-    cur_ws2 = set(best_ws2)
-    cur_obj2 = best_obj2
-
-    for step in range(max(0, map_iterations)):
-        temp = max(0.3, 2.5 * (1.0 - step / max(1, map_iterations)))
-        # Prune 2..5 leaf nodes strictly within cur_ws2, then re-grow toward new mapping notables
-        cand_ws2 = set(cur_ws2)
-        drop_n = rng.randint(2, min(5, max(2, len(cand_ws2) // 2)))
-        for _ in range(drop_n):
-            occ = core_set | cand_ws2
-            ws2_leaves = [n for n in cand_ws2 if sum(1 for nb in g.neighbors(n) if nb in occ) <= 1]
-            if not ws2_leaves:
-                break
-            cand_ws2.remove(rng.choice(ws2_leaves))
-        cand_ws2 = _grow_ws2(cand_ws2, cand_pool)
-        if len(cand_ws2) < 2:
-            continue
-        ev2, sc2, obj2, attr2 = _eval_ws2(cand_ws2)
-        delta = obj2 - cur_obj2
-        if delta > 0 or rng.random() < math.exp(delta / temp):
-            cur_ws2 = cand_ws2
-            cur_obj2 = obj2
-            if obj2 > best_obj2:
-                best_ws2 = cand_ws2
-                best_ev2 = ev2
-                best_sc2 = sc2
-                best_obj2 = obj2
-                best_attr = attr2
-
-    # Commit the dual weapon-set split only if Set 2 genuinely beats or matches the base tree on mapping!
-    if not best_ev2.ok or best_obj2 < base_map_obj + 0.15:
-        # Restore PoB worker back to Weapon Set 1 cleanly
-        worker.evaluate_tree_fast(
-            cls.id, asc.id, base_solution.all_nodes, base_solution.attribute_choices,
-            weapon_sets={}, active_weapon_set=1,
-        )
-        return base_solution
-
-    ws2_list = list(best_ws2)
-    ws_map = {str(n): 1 for n in ws1_list}
-    ws_map.update({str(n): 2 for n in ws2_list})
-    all_n = list(base_solution.main_nodes) + ws2_list + list(base_solution.ascendancy_nodes)
-
-    # Re-evaluate Weapon Set 1 so `evaluation` is exact Boss stats with full WeaponSet1+WeaponSet2 loaded
-    ev1 = worker.evaluate_tree_fast(
-        cls.id, asc.id, all_n, best_attr, weapon_sets=ws_map, active_weapon_set=1
+    _, final_ws1, final_ws2, final_ev1, final_sc1, final_ev2, final_attr = best_choice
+    final_ws_map = {str(n): 1 for n in final_ws1}
+    final_ws_map.update({str(n): 2 for n in final_ws2})
+    final_all_n = list(base_solution.main_nodes) + final_ws2 + list(base_solution.ascendancy_nodes)
+    worker.evaluate_tree_fast(
+        cls.id, asc.id, final_all_n, final_attr, weapon_sets=final_ws_map, active_weapon_set=1
     )
-    sc1 = score_evaluation(ev1, tier, main_gem, estimated_divines)
 
     return TreeSolution(
         main_nodes=list(base_solution.main_nodes),
         ascendancy_nodes=list(base_solution.ascendancy_nodes),
-        attribute_choices=best_attr,
-        evaluation=ev1 if ev1.ok else base_solution.evaluation,
-        score=sc1 if ev1.ok else base_solution.score,
-        weapon_set1_nodes=ws1_list,
-        weapon_set2_nodes=ws2_list,
-        ws2_evaluation=best_ev2,
+        attribute_choices=final_attr,
+        evaluation=final_ev1,
+        score=final_sc1,
+        weapon_set1_nodes=final_ws1,
+        weapon_set2_nodes=final_ws2,
+        ws2_evaluation=final_ev2,
+        ws1_label=str(cand_meta["ws1_label"]),
+        ws2_label=str(cand_meta["ws2_label"]),
+        ws2_skills=list(cand_meta["skill_names"]),
     )
 
 
@@ -3469,18 +3943,32 @@ def sanitize_ci_es_bypass_nodes(
     w2_list = [int(x) for x in (ws2_nodes or ())]
     union_all = set(m_list) | set(w1_list) | set(w2_list)
 
-    # Un-split any keystone or jewel socket accidentally placed in ws1/ws2, and ensure core (allocMode=0) is 100% self-connected!
+    # Un-split any trunk-protected node (Keystones, Jewel Sockets, containJewelSocket, Defenses, Resists,
+    # Spirit, Minion Life, or WS1 Attributes) and ensure core (allocMode=0) and WS2 are 100% connected & balanced!
     if w1_list or w2_list:
         g_ws = game_data.main_graph_for(asc_name, list(asc_nodes or ()))
         bad_w1 = {
             n
             for n in w1_list
-            if game_data.nodes.get(n, {}).get("isKeystone") or game_data.nodes.get(n, {}).get("isJewelSocket")
+            if is_trunk_protected_node(game_data.nodes.get(n, {}), allow_attribute_bridge=False)
         }
-        w1_set = set(w1_list) - bad_w1
+        bad_w2 = {
+            n
+            for n in w2_list
+            if is_trunk_protected_node(game_data.nodes.get(n, {}), allow_attribute_bridge=True)
+        }
+        w1_set = (set(w1_list) - bad_w1) & set(m_list)
+        w2_set = (set(w2_list) - bad_w2) - set(m_list)
         m_sub = g_ws.subgraph({start_node_id} | set(m_list))
+
+        # Lock any trunk bridge anchors that WS2 connects through so WS2 never hangs off a WS1 node!
+        for wn2 in list(w2_set):
+            if wn2 in g_ws:
+                for nb2 in g_ws.neighbors(wn2):
+                    if nb2 in w1_set:
+                        w1_set.remove(nb2)
+
         # Move any ws1 ancestors needed to connect all allocMode=0 core nodes directly to start_node_id
-        changed_w1 = bool(bad_w1)
         while start_node_id in m_sub:
             core_ws = ({start_node_id} | set(m_list)) - w1_set
             core_sub = g_ws.subgraph(core_ws)
@@ -3496,21 +3984,51 @@ def sanitize_ci_es_bypass_nodes(
                         if p_nid in w1_set:
                             w1_set.remove(p_nid)
                             progressed = True
-                            changed_w1 = True
                 except nx.NetworkXNoPath:
                     pass
             if not progressed:
                 break
-        if changed_w1 or len(w2_list) > len(w1_set):
+
+        # Keep only the component of w2_set connected to core_ws, and trim dangling +Attribute leaf tips on WS2
+        core_ws = ({start_node_id} | set(m_list)) - w1_set
+        sub_w2_conn = g_ws.subgraph(core_ws | w2_set)
+        if start_node_id in sub_w2_conn:
+            reach_w2 = nx.node_connected_component(sub_w2_conn, start_node_id)
+            w2_set &= reach_w2
+        else:
+            w2_set.clear()
+
+        trimmed_attr_tip = True
+        while trimmed_attr_tip and w2_set:
+            trimmed_attr_tip = False
+            occ_w2 = core_ws | w2_set
+            for wn2 in list(w2_set):
+                if is_trunk_protected_node(game_data.nodes.get(wn2, {}), allow_attribute_bridge=False):
+                    if wn2 not in g_ws or sum(1 for nb in g_ws.neighbors(wn2) if nb in occ_w2) <= 1:
+                        w2_set.remove(wn2)
+                        occ_w2.remove(wn2)
+                        trimmed_attr_tip = True
+
+        # Balance |WS1| == |WS2| by trimming excess leaves from whichever side is larger
+        while len(w2_set) > len(w1_set):
+            occ_w2 = core_ws | w2_set
+            leaves_w2 = [n for n in w2_list if n in w2_set and (n not in g_ws or sum(1 for nb in g_ws.neighbors(n) if nb in occ_w2) <= 1)]
+            if not leaves_w2:
+                w2_set.clear()
+                break
+            w2_set.remove(leaves_w2[-1])
+        while len(w1_set) > len(w2_set):
+            # Un-peel interior-most or last WS1 node back into trunk (core_ws + any WS1 node connected to core_ws stays connected!)
+            unpeel_cands = [n for n in w1_list if n in w1_set and n in g_ws and any(nb in core_ws for nb in g_ws.neighbors(n))]
+            pick_unpeel = unpeel_cands[0] if unpeel_cands else next(iter(w1_set))
+            w1_set.remove(pick_unpeel)
+            core_ws.add(pick_unpeel)
+
+        if len(w1_set) < 3 or len(w2_set) < 3:
+            w1_list = []
+            w2_list = []
+        else:
             w1_list = [n for n in w1_list if n in w1_set]
-            core_ws = ({start_node_id} | set(m_list)) - set(w1_list)
-            w2_set = set(w2_list)
-            while len(w2_set) > len(w1_list):
-                occ = core_ws | w2_set
-                leaves_w2 = [n for n in w2_list if n in w2_set and sum(1 for nb in g_ws.neighbors(n) if nb in occ) <= 1]
-                if not leaves_w2:
-                    break
-                w2_set.remove(leaves_w2[-1])
             w2_list = [n for n in w2_list if n in w2_set]
 
     if 56349 not in union_all or 27491 not in (set(m_list) | set(w1_list) | set(w2_list)):

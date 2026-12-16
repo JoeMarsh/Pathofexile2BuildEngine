@@ -83,7 +83,13 @@ from poe2_engine.trainer import (
     solve_companion_minion_army_count,
     sync_main_skill_stat_set,
 )
-from poe2_engine.tree_optimizer import repair_attribute_choices, sanitize_ci_es_bypass_nodes
+from poe2_engine.tree_optimizer import (
+    classify_weapon_set2_candidates,
+    is_trunk_protected_node,
+    max_weapon_set_points_for_level,
+    repair_attribute_choices,
+    sanitize_ci_es_bypass_nodes,
+)
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
 from poe2_engine.uniques import rebalance_spec_for_uniques, repair_rare_item_attributes
 
@@ -681,8 +687,8 @@ def _reconstruct_spec_and_gear(
         asc.name,
         entry.ascendancy_nodes,
         entry.main_nodes,
-        entry.weapon_set1_nodes,
-        entry.weapon_set2_nodes,
+        [] if (is_1b or entry.one_button) else entry.weapon_set1_nodes,
+        [] if (is_1b or entry.one_button) else entry.weapon_set2_nodes,
     )
     ws_map = {str(n): 1 for n in ws_clean_w1}
     ws_map.update({str(n): 2 for n in ws_clean_w2})
@@ -945,12 +951,18 @@ def _format_skill_groups(
             role = "spirit"
         else:
             role = "utility"
-        groups_out.append({
+        s1_flag = grp.get("set1")
+        s2_flag = grp.get("set2")
+        ws_idx = 1 if (s1_flag is True and s2_flag is False) else (2 if (s1_flag is False and s2_flag is True) else 0)
+        g_rec_out: dict[str, Any] = {
             "label": lbl,
             "role": role,
             "fullDps": bool(grp.get("includeInFullDPS", False)),
             "gems": gems,
-        })
+        }
+        if ws_idx in (1, 2):
+            g_rec_out["ws"] = ws_idx
+        groups_out.append(g_rec_out)
     return groups_out
 
 
@@ -1287,6 +1299,106 @@ def _resolve_early_stage_spirit_fallback(
     return None
 
 
+def _slice_stage_weapon_sets(
+    gd: GameData,
+    cls: ClassInfo,
+    asc_name: str,
+    asc_nodes: list[int],
+    stage_main_nodes: list[int],
+    target_ws1: list[int],
+    target_ws2: list[int],
+    stage_level: int,
+    stage_skill_groups: list[dict[str, Any]],
+    ws2_skill_names_low: set[str],
+) -> tuple[list[int], list[int]]:
+    """Progressively ramp `WS1/WS2` across campaign stages matching Book of Specialisation unlocks (4/Act -> 24)."""
+    if not target_ws1 or not target_ws2 or not ws2_skill_names_low:
+        return [], []
+    ws_cap = max_weapon_set_points_for_level(stage_level, asc_nodes)
+    if ws_cap < 2:
+        return [], []
+    # Activate WS split at this stage only once at least one Set-2 trigger skill is unlocked on the skill bar!
+    stage_sk_low = {str(sg.get("name") or "").strip().lower() for sg in (stage_skill_groups or ())}
+    if not (stage_sk_low & ws2_skill_names_low):
+        return [], []
+
+    g_stg = gd.main_graph_for(asc_name, asc_nodes)
+    root = cls.start_node_id
+    if root not in g_stg:
+        return [], []
+
+    target_w1_set = set(int(x) for x in target_ws1)
+    target_w2_list = [int(x) for x in target_ws2]
+    target_w2_set = set(target_w2_list)
+    core_pool = {root} | {int(x) for x in stage_main_nodes}
+
+    # Protect trunk bridge anchors from which target_ws2 branches so WS2 never hangs off WS1
+    bridge_anchors: set[int] = set()
+    for wn2 in target_w2_set:
+        if wn2 in g_stg:
+            for nb2 in g_stg.neighbors(wn2):
+                if nb2 in core_pool:
+                    bridge_anchors.add(nb2)
+
+    # Peel up to `ws_cap` connected leaf nodes of `stage_main_nodes` that belong to `target_ws1`
+    rem_core = set(core_pool)
+    peeled_w1: list[int] = []
+    for _ in range(min(ws_cap, len(target_ws1))):
+        leaves = [
+            n
+            for n in rem_core
+            if n != root
+            and n in target_w1_set
+            and n not in bridge_anchors
+            and not is_trunk_protected_node(gd.nodes.get(n, {}), allow_attribute_bridge=False)
+            and (n not in g_stg or sum(1 for nb in g_stg.neighbors(n) if nb in rem_core) <= 1)
+        ]
+        if not leaves:
+            break
+        leaves.sort(key=lambda n: target_ws1.index(n) if n in target_ws1 else 999)
+        pick = leaves[0]
+        rem_core.remove(pick)
+        peeled_w1.append(pick)
+
+    if len(peeled_w1) < 2:
+        return [], []
+
+    # Grow connected prefix of `target_ws2` anchored on `rem_core`, up to `len(peeled_w1)`
+    grown_w2: list[int] = []
+    occ_w2 = set(rem_core)
+    progressed = True
+    while progressed and len(grown_w2) < len(peeled_w1):
+        progressed = False
+        for wn2 in target_w2_list:
+            if wn2 in occ_w2:
+                continue
+            if wn2 in g_stg and any(nb in occ_w2 for nb in g_stg.neighbors(wn2)):
+                grown_w2.append(wn2)
+                occ_w2.add(wn2)
+                progressed = True
+                if len(grown_w2) >= len(peeled_w1):
+                    break
+
+    # Trim any trailing +Attribute leaf tips on the stage WS2 prefix
+    trimmed = True
+    while trimmed and grown_w2:
+        trimmed = False
+        occ_chk = rem_core | set(grown_w2)
+        for wn2 in list(grown_w2):
+            if is_trunk_protected_node(gd.nodes.get(wn2, {}), allow_attribute_bridge=False):
+                if wn2 not in g_stg or sum(1 for nb in g_stg.neighbors(wn2) if nb in occ_chk) <= 1:
+                    grown_w2.remove(wn2)
+                    occ_chk.remove(wn2)
+                    trimmed = True
+
+    if len(grown_w2) < 2:
+        return [], []
+
+    # Match |WS1| == |WS2| cleanly (un-peel most recently peeled WS1 nodes back into stage trunk)
+    matched_w1 = peeled_w1[: len(grown_w2)]
+    return matched_w1, grown_w2
+
+
 def _build_leveling_roadmap(
     gd: GameData,
     cls: ClassInfo,
@@ -1322,6 +1434,23 @@ def _build_leveling_roadmap(
         if target_gem.name in ("Summon Spectre", "Tamed Companion")
         else None
     )
+    clean_target_m, clean_target_w1, clean_target_w2 = sanitize_ci_es_bypass_nodes(
+        gd,
+        cls.start_node_id,
+        asc.name,
+        entry.ascendancy_nodes,
+        entry.main_nodes,
+        [] if entry.one_button else entry.weapon_set1_nodes,
+        [] if entry.one_button else entry.weapon_set2_nodes,
+    )
+    ws2_skill_names_low = {
+        str(grp["gems"][0]["n"]).strip().lower()
+        for grp in (final_skills or ())
+        if grp.get("gems") and int(grp.get("ws") or 0) == 2
+    }
+    if not ws2_skill_names_low:
+        clean_target_w1 = []
+        clean_target_w2 = []
 
     stages: list[dict[str, Any]] = []
     prev_skill_name: str | None = None
@@ -1340,10 +1469,10 @@ def _build_leveling_roadmap(
             stage_lvl = max(cp.level, tier_cfg.character_level)
             stage_label = cp.label if len(checkpoints) >= 7 else f"Endgame ({TIER_META.get(budget_name, {}).get('label', budget_name)})"
             stage_gear_tier = tier_cfg.rare_tier
-            main_nodes = list(entry.main_nodes)
+            main_nodes = list(clean_target_m)
             asc_nodes = list(entry.ascendancy_nodes)
-            ws1_nodes = list(entry.weapon_set1_nodes)
-            ws2_nodes = list(entry.weapon_set2_nodes)
+            ws1_nodes = list(clean_target_w1)
+            ws2_nodes = list(clean_target_w2)
             active_gem = target_gem
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
             supports = (
@@ -1363,11 +1492,12 @@ def _build_leveling_roadmap(
                     "level": grp["gems"][0].get("l", tier_cfg.gem_level),
                     "quality": grp["gems"][0].get("q", tier_cfg.gem_quality),
                     "role": str(grp.get("role") or ("main" if gi == 0 else "utility")),
+                    **({"ws": int(grp["ws"])} if grp.get("ws") in (1, 2) and ws2_nodes else {}),
                 }
                 for gi, grp in enumerate(final_skills)
                 if grp.get("gems")
             ]
-            has_ws_swap = bool(entry.weapon_set2_nodes or entry.clear_skill)
+            has_ws_swap = bool(ws2_nodes or entry.clear_skill)
             stage_gear_slots = [
                 dict(it)
                 for it in (endgame_gear_slots or [])
@@ -1421,9 +1551,9 @@ def _build_leveling_roadmap(
                 asc_nodes = []
             stage_main_graph = gd.main_graph_for(entry.ascendancy_name, asc_nodes)
             cand_main_pool = (
-                [n for n in entry.main_nodes if n != 56349]
+                [n for n in clean_target_m if n != 56349]
                 if cp.level <= 65
-                else list(entry.main_nodes)
+                else list(clean_target_m)
             )
             main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, cand_main_pool, cp.passive_points)
             ws1_nodes = []
@@ -2184,6 +2314,24 @@ def _build_leveling_roadmap(
                 stage_tier=cp.gear_tier,
                 drop_swaps=True,
             )
+            ws1_nodes, ws2_nodes = _slice_stage_weapon_sets(
+                gd,
+                cls,
+                asc.name,
+                asc_nodes,
+                main_nodes,
+                clean_target_w1,
+                clean_target_w2,
+                stage_lvl,
+                skill_groups,
+                ws2_skill_names_low,
+            )
+            if ws2_nodes:
+                for sgi, sgrp in enumerate(skill_groups):
+                    if sgi == 0:
+                        sgrp["ws"] = 1
+                    elif str(sgrp.get("name") or "").strip().lower() in ws2_skill_names_low:
+                        sgrp["ws"] = 2
 
         all_stage_nodes = list(dict.fromkeys([*main_nodes, *ws2_nodes, *asc_nodes]))
         new_main_nodes = [n for n in main_nodes if n not in prev_nodes_set]
@@ -3430,13 +3578,81 @@ def export_static_site(
             drop_swaps=False,
         )
 
-        # 7-Stage Lifecycle roadmap (Headless PoB2 verified stages when cached_ev.lifecycle is present)
+        eff_m_rec, eff_w1_rec, eff_w2_rec = sanitize_ci_es_bypass_nodes(
+            gd,
+            cls.start_node_id,
+            asc.name,
+            e.ascendancy_nodes,
+            e.main_nodes,
+            [] if (s1b or e.one_button) else e.weapon_set1_nodes,
+            [] if (s1b or e.one_button) else e.weapon_set2_nodes,
+        )
+        ws_meta_rec = classify_weapon_set2_candidates(
+            raw_skills_src,
+            gd,
+            asc_nodes=e.ascendancy_nodes,
+            one_button=bool(s1b or e.one_button),
+        )
+        if ws_meta_rec["mode"] == "none" or not ws_meta_rec["group_indices"] or not eff_w2_rec:
+            eff_w1_rec = []
+            eff_w2_rec = []
+            ws1_lbl_rec = ""
+            ws2_lbl_rec = ""
+            ws2_sks_rec: list[str] = []
+            for grp_u in skill_groups:
+                grp_u.pop("ws", None)
+        else:
+            ws1_lbl_rec = str(ws_meta_rec["ws1_label"])
+            ws2_lbl_rec = str(ws_meta_rec["ws2_label"])
+            ws2_sks_rec = [str(x) for x in ws_meta_rec["skill_names"]]
+            ws2_sks_low_rec = {x.lower() for x in ws2_sks_rec}
+            for gi_u, grp_u in enumerate(skill_groups):
+                g0_nm_u = str((grp_u.get("gems") or [{}])[0].get("n") or "").strip().lower()
+                if gi_u == 0:
+                    grp_u["ws"] = 1
+                elif g0_nm_u in ws2_sks_low_rec:
+                    grp_u["ws"] = 2
+                else:
+                    grp_u.pop("ws", None)
+
+        # 9-Stage Lifecycle roadmap (Headless PoB2 verified stages when cached_ev.lifecycle is present)
         lifecycle_cached = cached_ev.get("lifecycle") if isinstance(cached_ev, dict) else None
         if isinstance(lifecycle_cached, dict) and isinstance(lifecycle_cached.get("stages"), list) and len(lifecycle_cached["stages"]) == len(UNIFIED_LIFECYCLE_CHECKPOINTS):
             leveling_stages = copy.deepcopy(lifecycle_cached["stages"])
             for idx_cp, cp_def in enumerate(UNIFIED_LIFECYCLE_CHECKPOINTS):
                 leveling_stages[idx_cp]["label"] = cp_def.label
-            # Keep final stage gearSlots synced with latest trade slugs
+            # Keep final stage gearSlots & progressive Weapon Set slices synced cleanly
+            ws2_low_set_stg = {x.lower() for x in ws2_sks_rec}
+            for idx_st, stg_obj in enumerate(leveling_stages[:-1]):
+                st_nodes_raw = [int(x) for x in (stg_obj.get("nodes") or ())]
+                st_asc_n = [n for n in st_nodes_raw if gd.nodes.get(n, {}).get("ascendancyName")]
+                old_w2_set = {int(x) for x in (stg_obj.get("ws2") or ())}
+                st_main_n = [n for n in st_nodes_raw if n not in set(st_asc_n) and n not in old_w2_set]
+                st_w1, st_w2 = _slice_stage_weapon_sets(
+                    gd,
+                    cls,
+                    asc.name,
+                    st_asc_n,
+                    st_main_n,
+                    eff_w1_rec,
+                    eff_w2_rec,
+                    int(stg_obj.get("level") or 1),
+                    stg_obj.get("skillGroups") or [],
+                    ws2_low_set_stg,
+                )
+                stg_obj["ws1"] = st_w1
+                stg_obj["ws2"] = st_w2
+                stg_obj["nodes"] = list(dict.fromkeys([*st_main_n, *st_w2, *st_asc_n]))
+                for sgi_c, sgrp_c in enumerate(stg_obj.get("skillGroups") or ()):
+                    if st_w2 and sgi_c == 0:
+                        sgrp_c["ws"] = 1
+                    elif st_w2 and str(sgrp_c.get("name") or "").strip().lower() in ws2_low_set_stg:
+                        sgrp_c["ws"] = 2
+                    else:
+                        sgrp_c.pop("ws", None)
+            leveling_stages[-1]["ws1"] = list(eff_w1_rec)
+            leveling_stages[-1]["ws2"] = list(eff_w2_rec)
+            leveling_stages[-1]["nodes"] = list(dict.fromkeys([*eff_m_rec, *eff_w2_rec, *e.ascendancy_nodes]))
             leveling_stages[-1]["gearSlots"] = resolved_gear_slots
             leveling_stages[-1]["skillGroups"] = [
                 {
@@ -3445,6 +3661,7 @@ def export_static_site(
                     "level": tier_cfg.gem_level,
                     "quality": tier_cfg.gem_quality,
                     "role": str(grp.get("role") or "utility"),
+                    **({"ws": int(grp["ws"])} if grp.get("ws") in (1, 2) and eff_w2_rec else {}),
                 }
                 for grp in skill_groups
                 if grp.get("gems")
@@ -3900,10 +4117,13 @@ def export_static_site(
             "anoint": resolved_anoint,
             "anointNodeId": anoint_nid,
             "uniques": _index_uniques(e.equipped_uniques, resolved_gear_slots),
-            "mainNodes": list(e.main_nodes),
+            "mainNodes": list(eff_m_rec),
             "ascNodes": list(e.ascendancy_nodes),
-            "ws1Nodes": list(e.weapon_set1_nodes),
-            "ws2Nodes": list(e.weapon_set2_nodes),
+            "ws1Nodes": list(eff_w1_rec),
+            "ws2Nodes": list(eff_w2_rec),
+            "ws1Label": ws1_lbl_rec,
+            "ws2Label": ws2_lbl_rec,
+            "ws2Skills": ws2_sks_rec,
             "attrChoices": {str(k): int(v) for k, v in (e.attribute_choices or {}).items()},
         }
         referenced_uniques.update(item["name"] for item in build_record["uniques"])
@@ -3942,6 +4162,10 @@ def export_static_site(
             "nodeImpacts": (cached_ev.get("node_impacts") or {}) if cached_ev else {},
             "variants": variants_obj,
         }
+        if eff_w2_rec:
+            export_payload["ws1Label"] = ws1_lbl_rec
+            export_payload["ws2Label"] = ws2_lbl_rec
+            export_payload["ws2Skills"] = ws2_sks_rec
         if cap_minion_name:
             export_payload["skillMinionName"] = cap_minion_name
             export_payload["skillMinionKind"] = skill_minion_kind

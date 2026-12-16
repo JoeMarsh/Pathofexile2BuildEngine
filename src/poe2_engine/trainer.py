@@ -2534,6 +2534,9 @@ def _execute_episode_core(
             tier, gear.estimated_divines, tree_sol,
             ws_points=tier.weapon_set_points, map_iterations=5, rng_seed=rng.randint(1, 999_999),
             playstyle=playstyle,
+            loaded_spec=loaded_spec,
+            one_button=one_button,
+            combo_rotation_mult=combo_rot_mult,
         )
 
     # Final Legality & PoB2-Witnessed Verification Pass:

@@ -3339,6 +3339,20 @@ def _build_spec_dict(
         elif main_gem.name.lower() == "summon spectre":
             spec_dict["spectreList"] = [eff_spec_minion]
     if weapon_sets:
+        from poe2_engine.tree_optimizer import bind_weapon_set_skills_in_spec
+
+        ws_bind = bind_weapon_set_skills_in_spec(
+            skills,
+            weapon_sets,
+            game_data,
+            asc_nodes=nodes,
+            one_button=one_button,
+        )
+        if ws_bind["mode"] == "none" and any(int(v) == 2 for v in weapon_sets.values()):
+            ws2_drop = {int(k) for k, v in weapon_sets.items() if str(k).isdigit() and int(v) == 2}
+            spec_dict["nodes"] = [int(n) for n in nodes if int(n) not in ws2_drop]
+            weapon_sets = None
+    if weapon_sets:
         spec_dict["weaponSets"] = weapon_sets
     return spec_dict
 
@@ -5617,6 +5631,7 @@ def run_endgame_optimization(
                     worker, game_data, cls, asc, gem, gear.weapon_type, gear.defense_profile,
                     tier, gear.estimated_divines, opt_tree,
                     ws_points=tier.weapon_set_points, map_iterations=6, rng_seed=500 + i,
+                    loaded_spec=loaded_spec,
                 )
 
             refined.append({

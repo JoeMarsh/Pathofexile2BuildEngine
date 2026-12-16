@@ -513,8 +513,8 @@ export class PassiveTreeCanvas {
         const inWs1 = this.ws1Set.has(bestId);
         const inWs2 = this.ws2Set.has(bestId);
         if (this.build.anointNodeId === bestId) status = "Amulet Anoint";
-        else if (inWs1 && !inWs2) status = "Weapon Set 1 (Boss)";
-        else if (inWs2 && !inWs1) status = "Weapon Set 2 (Clear)";
+        else if (inWs1 && !inWs2) status = this.build.ws1Label || "Weapon Set 1 (Main DPS)";
+        else if (inWs2 && !inWs1) status = this.build.ws2Label || "Weapon Set 2";
         else if (this.newStageSet && this.newStageSet.has(bestId)) status = this.ascSet.has(bestId) ? `New Ascendancy (${this.build.ascendancy})` : "New in This Stage";
         else if (this.ascSet.has(bestId)) status = `Ascendancy (${this.build.ascendancy})`;
         else if (this.mainSet.has(bestId)) status = "Allocated Core";

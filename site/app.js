@@ -612,7 +612,9 @@ function buildStagePoe2Json(build, exp, stageIdx) {
     if (!nd || !nd.sid) continue;
     const ws = ws1Set.has(nid) && !ws2Set.has(nid) ? 1 : ws2Set.has(nid) && !ws1Set.has(nid) ? 2 : 0;
     const fs = firstSeen.get(nid);
-    const wsTag = ws === 1 ? " | Weapon Set 1 (Boss)" : ws === 2 ? " | Weapon Set 2 (Clear)" : "";
+    const ws1Txt = build.ws1Label || "Weapon Set 1 (Main DPS)";
+    const ws2Txt = build.ws2Label || (build.clearSkill ? `Weapon Set 2 (Clear: ${build.clearSkill})` : "Weapon Set 2");
+    const wsTag = ws === 1 ? ` | ${ws1Txt}` : ws === 2 ? ` | ${ws2Txt}` : "";
     const note =
       fs && fs.stage === stg.stage
         ? `NEW in Stage ${stg.stage} (${stg.label}, Lv ${stg.level})${wsTag}`
@@ -2315,6 +2317,9 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
         <div class="insp-pg-row"><strong class="pg-k">Map Clear:</strong> ${pg.clearLine}</div>
         <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
         ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
+        ${effB.ws2Nodes && effB.ws2Nodes.length && (effB.ws2Skills?.length || effB.clearSkill)
+          ? `<div class="insp-pg-row"><strong class="pg-k">Auto-Swap (${effB.ws1Nodes.length}/${effB.ws2Nodes.length} pts):</strong> In Skill Menu (<strong>G</strong>), assign <b>${esc(effB.mainSkill)}</b> to <strong style="color:#fb7185">Set I</strong> and <b>${esc((effB.ws2Skills && effB.ws2Skills.length ? effB.ws2Skills : [effB.clearSkill]).join(" + "))}</b> to <strong style="color:#38bdf8">Set II</strong> (lock your main weapon across both sets).</div>`
+          : ""}
       </div>
     `;
     pgEl.hidden = false;
@@ -2339,10 +2344,17 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
           return (gi > 0 ? `<span class="gem-link-line"></span>` : "") + gemChipHtml(g, isAct, grp.role === "main" && gi === 0 ? effB : null, gi === 0);
         })
         .join("");
+      const wsBadge = effB.ws2Nodes && effB.ws2Nodes.length
+        ? (grp.ws === 1
+            ? `<span class="stg-badge" style="background:rgba(251,113,133,0.16);color:#fda4af;margin-right:6px" title="Assign strictly to Weapon Set I in PoE2 Skill Menu (G)">Set I</span>`
+            : grp.ws === 2
+              ? `<span class="stg-badge stg-badge-ws2" style="margin-right:6px" title="Assign strictly to Weapon Set II in PoE2 Skill Menu (G) to auto-trigger ${esc(effB.ws2Label || 'Weapon Set 2')} passives">Set II</span>`
+              : "")
+        : "";
       return `<div class="gem-group-row">
         <div class="gem-group-hdr">
           <span>${esc(grp.label)}</span>
-          <span>${esc(roleBadges[grp.role] || grp.role)}</span>
+          <span>${wsBadge}${esc(roleBadges[grp.role] || grp.role)}</span>
         </div>
         <div class="gem-chain">${chips}</div>
       </div>`;
@@ -2677,19 +2689,24 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
     upgChips.push(`<span class="stage-upg-chip upg-gold">+${ascDelta} Ascendancy${newAscN.length ? `: ${newAscN.map(esc).join(", ")}` : ` (${stg.ascPoints} total)`}</span>`);
   }
 
-  // Weapon Set 2 unlock on final stage
-  const hasWs2 = isFinal && Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
-  if (hasWs2) {
-    const wsTxt = b.ws2Nodes && b.ws2Nodes.length ? `${b.ws1Nodes.length}/${b.ws2Nodes.length} pts` : "Swap";
-    upgChips.push(`<span class="stage-upg-chip upg-ws2">Weapon Set 2 (${wsTxt})${b.clearSkill ? ` · Clear: ${esc(b.clearSkill)}` : ""}</span>`);
+  // Progressive Weapon Set passive points chip whenever Set-2 points grow in this stage
+  const curWsCnt = (stg.ws2 && stg.ws2.length) || 0;
+  const prevWsCnt = prev && prev.ws2 ? prev.ws2.length : 0;
+  if (curWsCnt > prevWsCnt) {
+    const wsRoleShort = (b.ws2Label || "").replace(/^Weapon Set 2\s*/, "").replace(/^[()]+|[()]+$/g, "") || (b.clearSkill ? `Clear: ${b.clearSkill}` : "Swap");
+    const wsDeltaTxt = prevWsCnt > 0 ? `${prevWsCnt} → ${curWsCnt} pts` : `${curWsCnt}/${curWsCnt} pts`;
+    upgChips.push(`<span class="stage-upg-chip upg-ws2">Weapon Set Split (${esc(wsDeltaTxt)} · ${esc(wsRoleShort)})</span>`);
+  } else if (isFinal && !curWsCnt && b.clearSkill) {
+    upgChips.push(`<span class="stage-upg-chip upg-ws2">Weapon Set 2 Swap · Clear: ${esc(b.clearSkill)}</span>`);
   }
 
   // Render all skill groups for this stage
+  const ws2SkillSetLow = new Set(((b.ws2Skills && b.ws2Skills.length ? b.ws2Skills : (b.clearSkill ? [b.clearSkill] : []))).map((s) => String(s).toLowerCase()));
   const skillCardsHtml = groups.length
     ? `<div class="stage-skill-grid">${groups
         .map((grp, gi) => {
           const isMain = gi === 0;
-          const isWs2 = Boolean(b.clearSkill && grp.name === b.clearSkill && !isMain);
+          const isWs2 = Boolean(!isMain && (grp.ws === 2 || (curWsCnt > 0 && ws2SkillSetLow.has(String(grp.name || "").toLowerCase())) || (b.clearSkill && grp.name === b.clearSkill)));
           const isNewGrp = Boolean(prev && !prevSkillNames.has(grp.name));
           const pSups = prevSupBySkill.get(grp.name) || new Set();
           const isInnate = Boolean(grp.innate || grp.role === "innate");
@@ -2989,9 +3006,12 @@ function renderInspectorBottom(b, exp) {
     const wsHint = hasDistinctSwapItem
       ? "Swap weapon slots included below with PoE2 Trade links"
       : "Lock your main weapon/offhand across Weapon Sets I & II in inventory (no extra swap weapon needed)";
+    const ws1Hdr = b.ws1Label || "Weapon Set 1 (Main DPS)";
+    const ws2Hdr = b.ws2Label || (b.clearSkill ? "Weapon Set 2 (Clear)" : "Weapon Set 2 (Swap)");
+    const ws2SkillsTxt = (b.ws2Skills && b.ws2Skills.length) ? b.ws2Skills.join(" + ") : (b.clearSkill || "Weapon Set 2");
     const wsBanner = hasWeaponSwap
       ? `<div class="ws-swap-banner">
-          <span><strong style="color:#fb7185">Weapon Set 1 (Boss):</strong> ${esc(b.mainSkill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">Weapon Set 2 (Swap):</strong> ${esc(b.clearSkill || "Weapon Set 2")}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
+          <span><strong style="color:#fb7185">${esc(ws1Hdr)}:</strong> ${esc(b.mainSkill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">${esc(ws2Hdr)}:</strong> ${esc(ws2SkillsTxt)}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
           <span style="font-size:11px;color:var(--muted)">${esc(wsHint)}</span>
         </div>`
       : "";
