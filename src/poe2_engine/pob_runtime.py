@@ -22,6 +22,28 @@ R = TypeVar("R")
 from poe2_engine.config import CACHE_DIR, LUA_BRIDGE_PATH, POB_RUNTIME, POB_SRC
 
 
+def apply_process_priority(priority: str | None = None) -> bool:
+    """Apply OS process scheduling priority ('low' / 'idle' or 'below_normal') to current worker."""
+    lvl = (priority or os.environ.get("POE2_WORKER_PRIORITY") or "").strip().lower()
+    if not lvl or lvl in ("normal", "default", "0", "false"):
+        return False
+    try:
+        if sys.platform == "win32":
+            # Windows Task Manager labels IDLE_PRIORITY_CLASS (0x40) as "Low"
+            cls = 0x00000040 if lvl in ("low", "idle", "1", "true") else 0x00004000
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            return bool(ctypes.windll.kernel32.SetPriorityClass(handle, cls))
+        if hasattr(os, "nice"):
+            os.nice(15 if lvl in ("low", "idle", "1", "true") else 10)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+apply_process_priority()
+
+
 class PoBRuntimeError(RuntimeError):
     """Raised when the headless PoB2 Lua runtime encounters an error."""
 
