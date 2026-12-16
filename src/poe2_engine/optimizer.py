@@ -71,7 +71,7 @@ _NON_MAIN_SKILL_NAMES = {
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
     "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
-    "fortifying cry", "seismic cry",
+    "fortifying cry", "seismic cry", "eviscerate",
 }
 _NON_MAIN_DESC_PHRASES = (
     "mark a corpse with a profane rune",
@@ -337,9 +337,9 @@ SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
 
 # Preferred Defensive & Sustain Spirit buffs by defense profile / skill archetype
 SPIRIT_DEFENSIVE_PRIORITIES: dict[str, list[str]] = {
-    "es_hybrid": ["Convalescence", "Mana Remnants", "Ghost Dance", "Arctic Armour"],
+    "es_hybrid": ["Convalescence", "Mana Remnants", "Arctic Armour"],
     "evasion_es": ["Wind Dancer", "Ghost Dance", "Convalescence"],
-    "ci_es": ["Convalescence", "Grim Feast", "Mana Remnants", "Ghost Dance", "Arctic Armour"],
+    "ci_es": ["Convalescence", "Grim Feast", "Mana Remnants", "Arctic Armour"],
     "ci_evasion_es": ["Wind Dancer", "Ghost Dance", "Convalescence", "Grim Feast"],
     "life_evasion": ["Wind Dancer", "Alchemist's Boon"],
     "life_armour": ["Magma Barrier", "Time of Need", "Iron Ward", "Scavenged Plating", "Alchemist's Boon"],
@@ -1197,6 +1197,16 @@ def _pick_utility_skill_groups(
         if rs_gems:
             groups.append({"label": "Trigger (Resonating Shield)", "enabled": True, "includeInFullDPS": False, "gems": rs_gems})
             added_gem_names.add("resonating shield")
+    if mlow == "blade of night" and "eclipse" not in added_gem_names:
+        ec_gems = _attach_supports("Eclipse", ("Prolonged Duration II", "Cooldown Recovery II"), max_sups=2)
+        if ec_gems:
+            groups.append({"label": "Buff (Eclipse)", "enabled": True, "includeInFullDPS": False, "gems": ec_gems})
+            added_gem_names.add("eclipse")
+    if mlow == "essence drain" and "contagion" not in added_gem_names:
+        ct_gems = _attach_supports("Contagion", ("Magnified Area II", "Prolonged Duration II", "Unleash"), max_sups=3)
+        if ct_gems:
+            groups.append({"label": "Clear (Contagion)", "enabled": True, "includeInFullDPS": False, "gems": ct_gems})
+            added_gem_names.add("contagion")
     main_desc_low = (main_gem.description or "").lower()
     main_consumes_power_charges = (
         ("consume" in main_desc_low and "power charge" in main_desc_low)
@@ -1635,7 +1645,9 @@ def _pick_spirit_gems(
             return False
         if dname == "Magma Barrier" and not has_shield:
             return False
-        if dname == "Ghost Dance" and defense_profile not in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
+        if dname == "Arctic Armour" and "spell" not in tags:
+            return False
+        if dname == "Ghost Dance" and defense_profile not in ("evasion_es", "ci_evasion_es"):
             return False
         if dname == "Grim Feast" and "minion" not in tags:
             return False
@@ -1828,8 +1840,10 @@ def resolve_stat_set_conditions_from_groups(
                 gobj = game_data.gems_by_name.get(gn)
                 if gobj is not None and not gobj.is_support and "detonator" in set(gobj.tags):
                     has_det = True
-    has_infusion = ("siphon elements" in other_gem_names) or (
-        (not one_button) and bool(other_gem_names & _INFUSION_GENERATOR_SKILLS)
+    has_infusion = (
+        ("siphon elements" in other_gem_names)
+        or bool(cfg.get("conditionInfusionConsumedRecently"))
+        or ((not one_button) and bool(other_gem_names & _INFUSION_GENERATOR_SKILLS))
     )
     has_parried = (not one_button) and ("parry" in other_gem_names)
     return {
@@ -2677,6 +2691,29 @@ def infer_earned_config(
             cfg["Unbound"] = True
         if "quicksand hourglass" in asc_notables:
             cfg["buffQuicksandHourglass"] = True
+        if "waking dream" in asc_notables or "into the breach" in equipped_names:
+            cfg["purpleFlameStacks"] = 10 if "lucid dreaming" in asc_notables else 6
+        if "refracted infusion" in asc_notables and bool(
+            equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
+        ):
+            cfg["conditionInfusionConsumedRecently"] = True
+        if not one_button and "eclipse" in equipped_names and (
+            mname == "blade of night"
+            or getattr(eval_stats, "can_impale", False)
+            or "impale" in (support_names | equipped_names)
+            or "target: maligaro's workshop" in asc_notables
+        ):
+            cfg["conditionInStealth"] = True
+            cfg["conditionAmbushing"] = True
+        if not one_button and mname == "eviscerate" and (
+            "engage" in equipped_names
+            or ("grants skill:" in items_raw_low and "parry" in items_raw_low)
+        ):
+            cfg["parryActive"] = True
+            if has_resonance:
+                cfg["usePowerCharges"] = True
+            else:
+                cfg["useFrenzyCharges"] = True
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
@@ -4036,6 +4073,7 @@ def optimize_support_gems(
                 for ele_sup in ("Rakiata's Flow", "Elemental Armament II", "Elemental Focus", "Rageforged II"):
                     _seed_support(ele_sup)
                 if "cold" in main_tags or off_low == "elemental_hit":
+                    _seed_support("Embitter")
                     _seed_support("Verglas")
                     _seed_support("Ice Bite II")
             if is_xbow_skill:
@@ -4139,7 +4177,8 @@ def optimize_support_gems(
         if is_minion_main or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return 0.0
         m_cost = max(0.0, float(s.mana_cost or 0.0))
-        if m_cost <= 0.0:
+        mps_cost = max(0.0, float(getattr(s, "mana_per_second_cost", 0.0) or 0.0))
+        if m_cost <= 0.0 and mps_cost <= 0.0:
             return 0.0
         spd = max(0.25, float(s.speed or 1.0))
         # Match scoring.py:337-338 refresh cadence for Totems and Duration DoTs (e.g. Spell Totem, Essence Drain)
@@ -4153,7 +4192,7 @@ def optimize_support_gems(
             if float(getattr(s, "reload_time", 0.0) or 0.0) > 0.0
             else 1.0
         )
-        m_drain = (m_cost / xbow_clip) * eff_rate
+        m_drain = s.effective_mana_drain_per_sec(eff_rate, xbow_clip)
         m_rec = (
             max(0.0, float(s.mana_regen or 0.0))
             + max(0.0, float(s.mana_leech_rate or 0.0))
@@ -4285,18 +4324,21 @@ def optimize_support_gems(
                 candidates.append(sg)
                 existing_names.add(sg.name)
 
-    candidates = [
-        c for c in candidates
-        if not (_blocks_brutality and "brutality" in c.name.lower())
-        and not (not _has_sustained_rage_for_rf and "rageforged" in c.name.lower())
-    ]
-
-    # Partner-ailment ownership check: Elemental Focus blocks Elemental Ailments on the main skill,
-    # so only retain Shock/Chill/Freeze/Ignite in trial configs when a secondary/spirit group owns that ailment!
     _partner_owns_shock = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_SHOCK_ENABLERS)
     _partner_owns_chill = ((not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)) or ("arctic armour" in _sp_low_for_ef)
     _partner_owns_freeze = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_FREEZE_ENABLERS)
     _partner_owns_ignite = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_IGNITE_ENABLERS)
+    _blocks_no_ele_ailments = (
+        ("herald of ice" in _sp_low_for_ef and "cold" in main_tags_eval and not _partner_owns_freeze)
+        or ("herald of thunder" in _sp_low_for_ef and "lightning" in main_tags_eval and not _partner_owns_shock)
+    )
+
+    candidates = [
+        c for c in candidates
+        if not (_blocks_brutality and "brutality" in c.name.lower())
+        and not (not _has_sustained_rage_for_rf and "rageforged" in c.name.lower())
+        and not (_blocks_no_ele_ailments and c.name.lower() in _NO_ELE_AILMENT_SUPPORTS)
+    ]
 
     def _cfg_for_support_trial(trial_sups: list[GemInfo]) -> dict[str, Any]:
         out_c = dict(cfg)
@@ -4346,7 +4388,7 @@ def optimize_support_gems(
                 and "repeatable" not in main_tags_eval
             )
         )
-        _b_drain = max(0.0, float(_bs.mana_cost or 0.0)) * (min(0.45, _b_spd) if _b_ref else _b_spd)
+        _b_drain = _bs.effective_mana_drain_per_sec(min(0.45, _b_spd) if _b_ref else _b_spd)
         base_mana_healthy = (_b_mom <= 0.0) and ((_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05))
     marginal: list[tuple[float, GemInfo]] = []
     for sup in damage_candidates:
@@ -4515,9 +4557,23 @@ def optimize_support_gems(
             picked_sub = best_non_lt
 
         # Only consider Lifetap as an absolute last resort when NOT CI, mana is severely unsustainable (> 1.45),
+        # life recovery is real (never drain a zero-leech Evasion Bow build dry!),
         # and Efficiency II / Defy II failed to bring mana deficit <= 1.25!
+        _lt_life_rec = (
+            max(0.0, float(getattr(best_eval.stats, "life_regen", 0.0) or 0.0))
+            + max(0.0, float(getattr(best_eval.stats, "life_leech_rate", 0.0) or 0.0))
+            + max(0.0, float(getattr(best_eval.stats, "life_on_hit_rate", 0.0) or 0.0))
+        )
+        _is_low_rec_ranged_ev = (
+            is_attack_main
+            and ("projectile" in main_tags_eval or "bow" in main_tags_eval)
+            and def_prof_low in ("life_evasion", "evasion_es")
+            and asc_low != "blood mage"
+            and _lt_life_rec < 45.0
+        )
         lt_needed = (
             not is_ci_build
+            and not _is_low_rec_ranged_ev
             and cur_deficit > 1.45
             and (picked_sub is None or _mana_deficit_ratio(picked_sub[2]) > 1.25)
         )
@@ -4810,10 +4866,14 @@ def optimize_spirit_gems(
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
     ps = normalize_playstyle(playstyle)
-    has_es_for_ghost_dance = (
-        gear.defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es")
-        or (baseline_eval.ok and float(getattr(baseline_eval.stats, "energy_shield", 0.0) or 0.0) >= 300.0)
-    )
+    # Ghost Dance recovers ES equal to 5% of Evasion Rating on Hit — requires BOTH ES (>=250) AND Evasion (>=600 or >=8% evade)!
+    if baseline_eval.ok:
+        _b_es = float(getattr(baseline_eval.stats, "energy_shield", 0.0) or 0.0)
+        _b_ev = float(getattr(baseline_eval.stats, "evasion", 0.0) or 0.0)
+        _b_ev_pct = float(getattr(baseline_eval.stats, "evade_chance", 0.0) or 0.0)
+        has_es_for_ghost_dance = _b_es >= 250.0 and (_b_ev >= 600.0 or _b_ev_pct >= 8.0)
+    else:
+        has_es_for_ghost_dance = gear.defense_profile in ("evasion_es", "ci_evasion_es")
     has_neg_life_regen = (
         baseline_eval.ok
         and float(getattr(baseline_eval.stats, "life", 0.0) or 0.0) > 1.0
@@ -4876,7 +4936,7 @@ def optimize_spirit_gems(
     if gear.defense_profile in ("evasion_es", "ci_evasion_es"):
         cand_names.extend(["Wind Dancer", "Ghost Dance", "Convalescence", "Grim Feast"])
     elif gear.defense_profile == "ci_es":
-        cand_names.extend(["Convalescence", "Grim Feast", "Mana Remnants", "Ghost Dance"])
+        cand_names.extend(["Convalescence", "Grim Feast", "Mana Remnants"])
     if is_ranged_proj:
         cand_names.extend(["Herald of Thunder", "Herald of Ice", "Herald of Ash", "Shard Scavenger"])
     if is_ele:
@@ -4919,7 +4979,7 @@ def optimize_spirit_gems(
             continue
         if low == "grim feast" and "minion" not in tags:
             continue
-        if low == "ghost dance" and not has_es_for_ghost_dance and "minion" not in tags:
+        if low == "ghost dance" and not has_es_for_ghost_dance:
             continue
         if low in ("mirage archer", "projected mirage") and one_button:
             continue
@@ -4962,14 +5022,15 @@ def optimize_spirit_gems(
         if "minion" in tags or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return 1.0
         m_cost = max(0.0, float(s.mana_cost or 0.0))
-        if m_cost <= 0.0:
+        mps_cost = max(0.0, float(getattr(s, "mana_per_second_cost", 0.0) or 0.0))
+        if m_cost <= 0.0 and mps_cost <= 0.0:
             return 1.0
         spd = max(0.25, float(s.speed or 1.0))
         is_ref = ("totem" in tags) or (
             float(getattr(s, "total_dot_dps", 0.0) or 0.0) > float(s.effective_dps or 0.0) * 0.55
             and "duration" in tags
         )
-        m_drain = m_cost * (min(0.45, spd) if is_ref else spd)
+        m_drain = s.effective_mana_drain_per_sec(min(0.45, spd) if is_ref else spd)
         if m_drain <= 1.0:
             return 1.0
         has_mr = any(g.name.lower() == "mana remnants" for g in trial_list)

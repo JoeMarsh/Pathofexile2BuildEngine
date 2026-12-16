@@ -142,6 +142,8 @@ class BuildStats:
     mana_unreserved: float = 0.0
     blood_magic: bool = False
     life_cost: float = 0.0
+    mana_per_second_cost: float = 0.0
+    life_per_second_cost: float = 0.0
     life_recharge: float = 0.0
     es_recharge_applies_to_es: bool = True
     es_recharge_applies_to_life: bool = False
@@ -205,6 +207,23 @@ class BuildStats:
     projectiles_not_fired: bool = False
     spread_std_dev: float = 0.0
     consumes_freeze: bool = False
+
+    def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+        """Active mana drain/sec across per-use (`mana_cost`) and channelling (`mana_per_second_cost`) skills."""
+        rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        per_use = (max(0.0, self.mana_cost) / max(1.0, float(xbow_clip))) * rate
+        mps = max(0.0, self.mana_per_second_cost)
+        ch_duty = 0.68 if (self.mana_cost <= 0.0 and mps > 0.0) else 1.0
+        return max(per_use, mps * ch_duty)
+
+    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+        """Active life-cost drain/sec across per-use (`life_cost`), channelling (`life_per_second_cost`), and Blood Magic."""
+        rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        per_use = max(0.0, self.life_cost) * rate
+        lps = max(0.0, self.life_per_second_cost)
+        ch_duty = 0.68 if (self.life_cost <= 0.0 and lps > 0.0) else 1.0
+        bm_drain = self.effective_mana_drain_per_sec(rate, xbow_clip) if self.blood_magic else 0.0
+        return max(per_use, lps * ch_duty) + bm_drain
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -311,6 +330,8 @@ class BuildStats:
             mana_unreserved=max(0.0, float(d.get("manaUnreserved", 0.0) or 0.0)),
             blood_magic=bool(d.get("bloodMagic", False)),
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
+            mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
+            life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
             life_recharge=max(0.0, float(d.get("lifeRecharge", 0.0) or 0.0)),
             es_recharge_applies_to_es=bool(d.get("esRechargeAppliesToEs", True)),
             es_recharge_applies_to_life=bool(d.get("esRechargeAppliesToLife", False)),
@@ -405,6 +426,8 @@ class GroupWitness:
     bolt_count: float = 0.0
     mana_cost: float = 0.0
     life_cost: float = 0.0
+    mana_per_second_cost: float = 0.0
+    life_per_second_cost: float = 0.0
     projectile_count: float = 1.0
     merging: bool = False
     can_shotgun: bool = False
@@ -445,6 +468,8 @@ class GroupWitness:
             bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
             mana_cost=max(0.0, float(d.get("manaCost", 0.0) or 0.0)),
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
+            mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
+            life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
             projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
             merging=bool(d.get("merging", False)),
             can_shotgun=bool(d.get("canShotgun", False)) or bool(d.get("merging", False)),

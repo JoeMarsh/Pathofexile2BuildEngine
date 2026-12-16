@@ -132,7 +132,7 @@ def _scalarize_node_vectors(
     ele_mult = 1.55 if st.min_ele_max_hit < ele_floor else (0.75 if st.min_ele_max_hit > ele_floor * 2.2 else 1.0)
     ehp_mult = 1.45 if st.total_ehp < ehp_floor else (0.70 if st.total_ehp > ehp_floor * 2.5 else 1.0)
 
-    mana_drain = max(0.0, st.mana_cost * max(0.5, st.speed))
+    mana_drain = st.effective_mana_drain_per_sec(max(0.5, st.speed))
     mana_short = mana_drain > 1.0 and st.mana_regen < mana_drain * 0.85
     w_mana = 0.0028 if mana_short else 0.00015
     w_spirit = 0.0024 if st.spirit_unreserved < 30 else 0.0009

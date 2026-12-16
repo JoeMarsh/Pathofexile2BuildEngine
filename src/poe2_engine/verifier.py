@@ -493,6 +493,28 @@ def witness_earned_config(
         cfg["Unbound"] = True
     if "quicksand hourglass" in asc_notables:
         cfg["buffQuicksandHourglass"] = True
+    if "waking dream" in asc_notables or "into the breach" in equipped_names:
+        cfg["purpleFlameStacks"] = 10 if "lucid dreaming" in asc_notables else 6
+    if "refracted infusion" in asc_notables and bool(
+        equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
+    ):
+        cfg["conditionInfusionConsumedRecently"] = True
+    if not one_button and "eclipse" in equipped_names and (
+        mlow == "blade of night"
+        or stats.can_impale
+        or "impale" in equipped_names
+        or "target: maligaro's workshop" in asc_notables
+    ):
+        cfg["conditionInStealth"] = True
+        cfg["conditionAmbushing"] = True
+    if not one_button and mlow == "eviscerate" and (
+        "engage" in equipped_names or "parry" in equipped_names
+    ):
+        cfg["parryActive"] = True
+        if stats.resonance_keystone:
+            cfg["usePowerCharges"] = True
+        else:
+            cfg["useFrenzyCharges"] = True
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))

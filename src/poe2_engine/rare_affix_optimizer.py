@@ -213,7 +213,7 @@ def _scalar_mod_score(
     d_mr = max(-20.0, min(80.0, float(vec[5])))
 
     ehp_mult = 1.45 if st.total_ehp < tier.target_min_ehp else 0.85
-    mana_drain = max(0.0, st.mana_cost * max(0.5, st.speed))
+    mana_drain = st.effective_mana_drain_per_sec(max(0.5, st.speed))
     w_mana = 0.0025 if (mana_drain > 1.0 and st.mana_regen < mana_drain * 0.85) else 0.0001
     w_sp = 0.0022 if st.spirit_unreserved < 30 else 0.0008
 

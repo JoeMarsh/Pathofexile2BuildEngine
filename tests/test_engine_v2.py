@@ -1560,6 +1560,156 @@ def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
     assert not any(s.lower().startswith("concentrated area") for s in final_sups)
 
 
+def test_channelling_mana_zero_evasion_and_locked_ws2_utility() -> None:
+    """Verify channelling ManaPerSecondCost, 0-Evasion Ghost Dance guard, ES trunk protection, and Infernal Cry WS2 classification."""
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.optimizer import SPIRIT_DEFENSIVE_PRIORITIES
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+    from poe2_engine.tree_optimizer import classify_weapon_set2_candidates, is_trunk_protected_node
+
+    gd = load_game_data()
+
+    # 1. Pure-ES defense profiles never recommend Ghost Dance (which recovers 5% of Evasion Rating)
+    assert "Ghost Dance" not in SPIRIT_DEFENSIVE_PRIORITIES["es_hybrid"]
+    assert "Ghost Dance" not in SPIRIT_DEFENSIVE_PRIORITIES["ci_es"]
+    assert "Ghost Dance" in SPIRIT_DEFENSIVE_PRIORITIES["evasion_es"]
+
+    # 2. Channelling skill with ManaCost=0 and ManaPerSecondCost=180 reports real mana drain and triggers deficit violation
+    gs_gem = gd.find_gem("Gathering Storm")
+    st_chan = BuildStats.from_dict({
+        "effectiveDPS": 2_000_000.0,
+        "totalDPS": 2_000_000.0,
+        "combinedDPS": 2_000_000.0,
+        "fullDPS": 2_000_000.0,
+        "averageDamage": 1_300_000.0,
+        "speed": 1.53,
+        "critChance": 50.0,
+        "critMultiplier": 4.0,
+        "hitChance": 100.0,
+        "manaCost": 0.0,
+        "manaPerSecondCost": 180.0,
+        "life": 2500.0,
+        "energyShield": 5000.0,
+        "mana": 800.0,
+        "manaUnreserved": 800.0,
+        "manaRegen": 30.0,
+        "spirit": 100.0,
+        "spiritUnreserved": 10.0,
+        "totalEHP": 25000.0,
+        "physMaxHit": 8000.0,
+        "fireMaxHit": 25000.0,
+        "coldMaxHit": 25000.0,
+        "lightningMaxHit": 25000.0,
+        "chaosMaxHit": 18000.0,
+        "minEleMaxHit": 25000.0,
+        "fireRes": 75.0,
+        "coldRes": 75.0,
+        "lightningRes": 75.0,
+        "chaosRes": 75.0,
+    })
+    assert abs(st_chan.effective_mana_drain_per_sec() - 180.0 * 0.68) < 1e-6
+    ev_chan = EvaluationResult(
+        ok=True, character_level=95, class_name="Huntress", ascendancy_name="Amazon",
+        main_skill_name="Gathering Storm", used_passives=118, used_ascendancy=8, stats=st_chan,
+    )
+    sc_chan = score_evaluation(ev_chan, BUDGET_TIERS["endgame"], gs_gem, 50.0)
+    assert any("Mana Deficit" in v for v in sc_chan.violations)
+
+    # 3. Illuminated Crown ('70% increased Energy Shield from Equipped Helmet') is trunk-protected
+    assert is_trunk_protected_node({
+        "isNotable": True,
+        "name": "Illuminated Crown",
+        "stats": ["20% increased Light Radius", "70% increased Energy Shield from Equipped Helmet"],
+    })
+    # Chaos Inoculation bypass penalty nodes are ALSO trunk-protected ('damage taken'), while enemy ES ignore is NOT
+    assert is_trunk_protected_node({
+        "isNotable": False,
+        "name": "5% bypass",
+        "stats": ["5% of Damage taken bypasses Energy Shield"],
+    })
+    assert not is_trunk_protected_node({
+        "isNotable": True,
+        "name": "Enemy ES Ignore",
+        "stats": ["Hits ignore Enemy Monster Energy Shield"],
+    })
+
+    # 4. Infernal Cry (which carries a 'trigger' tag for Combust) and Charged Staff classify as Set-2 utility_snapshot
+    skills_mock = [
+        {"label": "Main Skill", "enabled": True, "gems": [{"name": "Gathering Storm"}]},
+        {"label": "Warcry (Infernal Cry)", "enabled": True, "gems": [{"name": "Infernal Cry"}]},
+        {"label": "Buff (Charged Staff)", "enabled": True, "gems": [{"name": "Charged Staff"}]},
+    ]
+    cand = classify_weapon_set2_candidates(skills_mock, gd, one_button=False)
+    assert cand["mode"] == "utility_snapshot"
+    assert "Infernal Cry" in cand["skill_names"]
+    assert "Charged Staff" in cand["skill_names"]
+
+
+def test_leaderboard_top10_archetype_fixes() -> None:
+    """Verify fixes for the 10 PoE2 1.0 Rank-1 Class Leaderboard builds (Mighty Silverfist, Eviscerate, Chayula Flames, Eclipse, Synergy & Uniques)."""
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion, load_game_data
+    from poe2_engine.optimizer import candidate_captured_minions, infer_earned_config, is_viable_main_skill
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.synergy import get_synergy_graph
+    from poe2_engine.uniques import _slot_compatible
+    from poe2_engine.verifier import witness_earned_config
+
+    gd = load_game_data()
+    sg = get_synergy_graph(gd)
+
+    # 1. Spirit Walker unlocks Unique Boss Beasts (e.g. Mighty Silverfist) while keeping suicide Spectres blocked
+    tc_gem = gd.find_gem("Tamed Companion")
+    sw_beasts = candidate_captured_minions(gd, tc_gem, "Spirit Walker", max_candidates=12)
+    assert any("silverfist" in b.name.lower() for b in sw_beasts), [b.name for b in sw_beasts]
+    assert all(not b.is_unique_boss for b in candidate_captured_minions(gd, tc_gem, "Deadeye", max_candidates=12))
+    excavator = next((s for s in gd.spectres if "excavatororb" in s.id.lower()), None)
+    if excavator is not None:
+        assert is_unviable_sustained_captured_minion(excavator)
+
+    # 2. Eviscerate is trainable and all 4 newly-wired mechanical combos resolve cleanly
+    evis_gem = gd.find_gem("Eviscerate")
+    assert is_viable_main_skill(evis_gem)
+    assert sg.resolve_combo_partner(evis_gem, one_button=False).partner_skill == "Engage"
+    assert sg.resolve_combo_partner(gd.find_gem("Cross Slash"), one_button=False).partner_skill == "Lunar Assault"
+    assert sg.resolve_combo_partner(gd.find_gem("Ice Shot"), one_button=False).partner_skill == "Snipe"
+    assert sg.resolve_combo_partner(gd.find_gem("Incendiary Shot"), one_button=False).partner_skill == "Oil Grenade"
+
+    # 3. Earned config parity between optimizer.infer_earned_config and verifier.witness_earned_config
+    ice_shot = gd.find_gem("Ice Shot")
+    st_chayula = BuildStats.from_dict({"allocatedAscNotables": ["Waking Dream", "Lucid Dreaming"]})
+    cfg_ch = infer_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], eval_stats=st_chayula)
+    wcfg_ch, _ = witness_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], st_chayula, game_data=gd)
+    assert cfg_ch["purpleFlameStacks"] == 10 and wcfg_ch["purpleFlameStacks"] == 10
+
+    st_no_ch = BuildStats.from_dict({"allocatedAscNotables": ["Gathering Winds"]})
+    cfg_no_ch = infer_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], eval_stats=st_no_ch)
+    assert cfg_no_ch["purpleFlameStacks"] == 0 and cfg_no_ch["multiplierTailwind"] == 6
+
+    bon_gem = gd.find_gem("Blade of Night")
+    eclipse_grps = [{"label": "Buff (Eclipse)", "enabled": True, "gems": [{"name": "Eclipse"}]}]
+    st_inf = BuildStats.from_dict({"allocatedAscNotables": ["Target: Maligaro's Workshop"], "canImpale": True})
+    cfg_inf = infer_earned_config(HONEST_BOSS_CONFIG, bon_gem, [], eclipse_grps, eval_stats=st_inf)
+    wcfg_inf, _ = witness_earned_config(HONEST_BOSS_CONFIG, bon_gem, [], eclipse_grps, st_inf, game_data=gd)
+    assert cfg_inf.get("conditionInStealth") and cfg_inf.get("conditionAmbushing")
+    assert wcfg_inf.get("conditionInStealth") and wcfg_inf.get("conditionAmbushing")
+
+    engage_grps = [{"label": "Combo (Engage)", "enabled": True, "gems": [{"name": "Engage"}]}]
+    st_ev = BuildStats.from_dict({"allocatedAscNotables": ["Weapon Mastery: Ruin"]})
+    cfg_ev = infer_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], engage_grps, eval_stats=st_ev)
+    wcfg_ev, _ = witness_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], engage_grps, st_ev, game_data=gd)
+    assert cfg_ev.get("parryActive") and cfg_ev.get("useFrenzyCharges")
+    assert wcfg_ev.get("parryActive") and wcfg_ev.get("useFrenzyCharges")
+
+    # 4. Smith of Kitava preserves Normal Body Armour; Spirit Walker can test 2H Mace (Marohi Erqi) on Sceptre baseline
+    assert _slot_compatible("body", "One Hand Mace", ascendancy_name="Smith of Kitava") is None
+    assert _slot_compatible("mace", "Sceptre", base="Giant Maul", ascendancy_name="Spirit Walker") == "Weapon 1"
+
+
+
+
 
 
 

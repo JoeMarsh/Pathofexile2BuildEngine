@@ -2279,7 +2279,10 @@ def synthesize_gear_plan(
     if is_shield_skill:
         def_profile = "life_armour"
     elif is_hollow_palm:
-        def_profile = defense_profile_override if defense_profile_override in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") else "es_hybrid"
+        if defense_profile_override in ("ci_es", "ci_evasion_es"):
+            def_profile = "ci_evasion_es"
+        else:
+            def_profile = "evasion_es"
     elif defense_profile_override in valid_profiles:
         def_profile = defense_profile_override
     else:

@@ -553,6 +553,66 @@ class ProducerConsumerGraph:
                     earned_config={"multiplierWitheredStackCount": 8},
                 )
 
+        # Duelist Eviscerate -> Engage (Sword + Buckler Parry Frenzy Charge & Explosion enabler)
+        if main_gem.name.lower() == "eviscerate":
+            eng = self.game_data.gems_by_name.get("Engage")
+            if eng and self._weapons_compatible(main_gem, eng):
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=eng.name,
+                    mechanic="frenzy_charge",
+                    role="producer",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.88,
+                    earned_config={"useFrenzyCharges": True},
+                    partner_supports=("Rapid Attacks II", "Concentrated Area"),
+                )
+
+        # Druid Werewolf Cross Slash -> Lunar Assault (Cold Freeze + Shred Ice Fragments enabler)
+        if main_gem.name.lower() == "cross slash":
+            la = self.game_data.gems_by_name.get("Lunar Assault")
+            if la and self._weapons_compatible(main_gem, la):
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=la.name,
+                    mechanic="freeze",
+                    role="producer",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.88,
+                    earned_config={"conditionEnemyChilled": True, "conditionEnemyFrozen": True},
+                    partner_supports=("Freeze", "Cold Exposure", "Rapid Attacks II"),
+                )
+
+        # Bow Ice Shot -> Snipe (Frozen boss burst payoff: Freeze with Ice Shot, shatter with Snipe Icy Blast)
+        if main_gem.name.lower() == "ice shot":
+            sn = self.game_data.gems_by_name.get("Snipe")
+            if sn and self._weapons_compatible(main_gem, sn):
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=sn.name,
+                    mechanic="freeze",
+                    role="co_dps_payoff",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.92,
+                    earned_config={"conditionEnemyChilled": True},
+                    partner_supports=("Supercritical", "Concentrated Area", "Elemental Armament II"),
+                )
+
+        # Crossbow Incendiary Shot -> Oil Grenade (Fire Exposure + Ignite Spread ground enabler)
+        if main_gem.name.lower() == "incendiary shot":
+            og = self.game_data.gems_by_name.get("Oil Grenade")
+            if og and self._weapons_compatible(main_gem, og):
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=og.name,
+                    mechanic="ignite",
+                    role="producer",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.90,
+                    earned_config={"conditionEnemyIgnited": True},
+                    partner_supports=("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
+                )
+
         # 1.0 Chaos Decay Payoff -> Inflictor: Soulrend / Soul Extraction <- Essence Drain (PoB2 #2727 Decay uptime!)
         if main_gem.name.lower() in ("soulrend", "soul extraction"):
             ed = self.game_data.gems_by_name.get("Essence Drain")
@@ -954,6 +1014,8 @@ def resolve_clear_skill(
         preferred = ("Lightning Spear", "Twister", "Glacial Lance")
     elif "staff" in mw or "quarterstaff" in mw:
         preferred = ("Storm Wave", "Ice Strike", "Whirling Assault")
+    elif "talisman" in mw:
+        preferred = ("Lunar Assault", "Shred", "Rampage", "Maul")
     elif "mace" in mw or "two hand mace" in mw or "one hand mace" in mw:
         preferred = ("Sunder", "Rolling Slam", "Stampede")
     elif "spell" in tags and "attack" not in tags:

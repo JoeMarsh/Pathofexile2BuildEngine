@@ -407,24 +407,29 @@ class CapturedMinionInfo:
 
 
 _UNVIABLE_CAPTURED_MINION_ID_RE = re.compile(
-    r"(ExcavatorOrb|ExplosivePig|BogCorpse|DrownedCrewGhost|VaalConstructSkitterbot|ProcessionBanner|BossMinion|SandLeaper02|DesertLeaper|MutewindWomanDualSword|Summoned$)",
+    r"(ExcavatorOrb|ExplosivePig|BogCorpse|DrownedCrewGhost|VaalConstructSkitterbot|ProcessionBanner|SandLeaper02|DesertLeaper|MutewindWomanDualSword|Summoned$)",
     re.IGNORECASE,
 )
+_UNVIABLE_BOSS_ADD_RE = re.compile(r"BossMinion", re.IGNORECASE)
 
 
 def is_unviable_sustained_captured_minion(cm: CapturedMinionInfo | None) -> bool:
-    """Return True if a Spectre/Beast is a self-destruct/suicide unit, non-DPS utility banner, boss add, or has no bindable spawn zone.
+    """Return True if a Spectre/Beast is a self-destruct/suicide unit, non-DPS utility banner, unbindable Spectre boss add, or has no bindable spawn zone.
 
     PoB2 calculates self-destruct explosions (e.g. Zealous Excavator `ExcavatorOrb` -> `GSExcavatorOrbExplosion`)
     at `castTime = 1.0s` without modeling minion death + PoE2's 8.0s base Reviving Minion timer and zero-minion clear downtime.
+    Unique Boss Beasts (`cm.kind == "beast" and cm.is_unique_boss`, e.g. Mighty Silverfist `QuadrillaBossMinion1`)
+    are legally tamed by Spirit Walker (`The Natural Order`) and must NOT be blocked by the Spectre `BossMinion` regex.
     """
     if cm is None:
         return True
     if cm.attack_time <= 0.05:
         return True
-    if cm.min_spawn_level <= 0:
+    if cm.min_spawn_level <= 0 and not (cm.kind == "beast" and cm.is_unique_boss):
         return True
     if _UNVIABLE_CAPTURED_MINION_ID_RE.search(cm.id):
+        return True
+    if not (cm.kind == "beast" and cm.is_unique_boss) and _UNVIABLE_BOSS_ADD_RE.search(cm.id):
         return True
     return False
 

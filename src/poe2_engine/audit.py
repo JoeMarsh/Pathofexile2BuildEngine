@@ -1320,5 +1320,30 @@ def audit_site_exports(
                     f"{bid}: Stage {s_idx_c + 1} (Lv {stg_c.get('level')}) uses primer/setup '{sk_c}' as carry for '{target_sk_aud}'"
                 )
 
+        # 24. Zero-Evasion Ghost Dance / Stalking Panther Mismatch (Ghost Dance heals 5% of Evasion; Stalking Panther doubles Helm/Glove/Boot Evasion)
+        pob_evasion_aud = 0.0
+        pob_evade_aud = 0.0
+        for ps_el in root.findall(".//Build/PlayerStat"):
+            st_nm = ps_el.attrib.get("stat", "")
+            if st_nm == "Evasion":
+                try:
+                    pob_evasion_aud = float(ps_el.attrib.get("value", "0") or 0.0)
+                except ValueError:
+                    pass
+            elif st_nm == "EvadeChance":
+                try:
+                    pob_evade_aud = float(ps_el.attrib.get("value", "0") or 0.0)
+                except ValueError:
+                    pass
+        if pob_evasion_aud < 400.0 and pob_evade_aud < 4.0:
+            if "ghost dance" in all_gems:
+                violations["dead_zero_evasion_ghost_dance"].append(
+                    f"{bid}: Ghost Dance reserved with Evasion={pob_evasion_aud:.0f} ({pob_evade_aud:.1f}% Evade)"
+                )
+            if 63254 in alloc_node_ids_aud:
+                violations["dead_zero_evasion_stalking_panther"].append(
+                    f"{bid}: Stalking Panther allocated with Evasion={pob_evasion_aud:.0f} ({pob_evade_aud:.1f}% Evade)"
+                )
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

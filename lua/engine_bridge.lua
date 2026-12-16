@@ -1064,6 +1064,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		activeSkillCount = #build.calcsTab.mainEnv.player.activeSkillList
 	end
 	manaCost = safeNum(out.ManaCost)
+	local manaPerSecondCost = safeNum(out.ManaPerSecondCost)
 
 	local rawPassives, usedAsc, _, _, ws1Used, ws2Used, ws3Used = build.spec:CountAllocNodes()
 	ws1Used = ws1Used or 0
@@ -1122,6 +1123,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local mindOverMatterPct = safeNum(out.sharedMindOverMatter)
 	local manaUnreserved = safeNum(out.ManaUnreserved)
 	local lifeCost = safeNum(out.LifeCost)
+	local lifePerSecondCost = safeNum(out.LifePerSecondCost)
 	local lifeRechargeVal = safeNum(out.LifeRecharge)
 	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
 	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
@@ -1465,6 +1467,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			critMultiplier = safeNum(out.CritMultiplier),
 			hitChance = safeNum(out.HitChance),
 			manaCost = manaCost,
+			manaPerSecondCost = manaPerSecondCost,
 			life = safeNum(out.Life),
 			energyShield = safeNum(out.EnergyShield),
 			mana = safeNum(out.Mana),
@@ -1534,6 +1537,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			manaUnreserved = manaUnreserved,
 			bloodMagic = hasFlag("BloodMagic"),
 			lifeCost = lifeCost,
+			lifePerSecondCost = lifePerSecondCost,
 			lifeRecharge = lifeRechargeVal,
 			esRechargeAppliesToEs = esRechargeAppliesToEs,
 			esRechargeAppliesToLife = esRechargeAppliesToLife,
@@ -1912,7 +1916,7 @@ local function collectGroupWitnesses()
 
 			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
-			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt = 0, 0, 0, 0, 0, 0, 1
+			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
 			if gOut then
 				local tD, tDot, comb, _ = resolveChannelAdjustedDps(gOut)
 				local minComb = (gOut.Minion and safeNum(gOut.Minion.CombinedDPS)) or 0
@@ -1944,6 +1948,8 @@ local function collectGroupWitnesses()
 				boltCnt = safeNum(gOut.BoltCount)
 				mCost = safeNum(gOut.ManaCost)
 				lCost = safeNum(gOut.LifeCost)
+				mCostPerSec = safeNum(gOut.ManaPerSecondCost)
+				lCostPerSec = safeNum(gOut.LifePerSecondCost)
 			end
 
 			local gemNames = {}
@@ -1978,6 +1984,8 @@ local function collectGroupWitnesses()
 				boltCount = boltCnt,
 				manaCost = mCost,
 				lifeCost = lCost,
+				manaPerSecondCost = mCostPerSec,
+				lifePerSecondCost = lCostPerSec,
 				projectileCount = projCnt,
 				merging = isMerging,
 				canShotgun = gwCanShotgun,
@@ -4285,6 +4293,8 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							ehp = safeNum(o.TotalEHP),
 							manaCost = safeNum(o.ManaCost),
 							lifeCost = safeNum(o.LifeCost),
+							manaPerSecondCost = safeNum(o.ManaPerSecondCost),
+							lifePerSecondCost = safeNum(o.LifePerSecondCost),
 							speed = safeNum(o.Speed),
 							spiritUnreserved = safeNum(o.SpiritUnreserved),
 							freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),

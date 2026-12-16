@@ -489,7 +489,16 @@ def _slot_compatible(
             return "Weapon 1"
         if cat == "staff" and ("staff" in wt_low or "quarterstaff" in wt_low):
             return "Weapon 1"
-        if cat == "mace" and "mace" in wt_low:
+        if cat == "mace" and (
+            "mace" in wt_low
+            or (
+                wt_low == "sceptre"
+                and ascendancy_name.strip().lower() == "spirit walker"
+                and _is_two_hand_mace_base(
+                    base, raw, two_hand_mace_bases=two_hand_mace_bases, one_hand_mace_bases=one_hand_mace_bases
+                )
+            )
+        ):
             is_2h_mace = _is_two_hand_mace_base(
                 base, raw, two_hand_mace_bases=two_hand_mace_bases, one_hand_mace_bases=one_hand_mace_bases
             )
@@ -519,6 +528,10 @@ def _slot_compatible(
             if giants_blood_shield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe"):
                 return "Weapon 2"
             return "Weapon 2" if weapon_type not in TWO_HAND_WEAPON_TYPES and weapon_type != "Bow" else None
+        return None
+
+    if slot == "Body Armour" and ascendancy_name.strip().lower() == "smith of kitava":
+        # Smith of Kitava requires a Normal Body Armour for Smith's Masterwork notables (Flowing Metal, Dedication, Internal Layer)
         return None
 
     return slot
@@ -1060,6 +1073,12 @@ def rank_candidate_uniques(
             syn += 19.0
         elif nlow == "atziri's step" and defense_profile in ("evasion_es", "life_evasion") and not is_ci:
             syn += 16.0 if weapon_type in ("Bow", "Spear", "Crossbow", "Quarterstaff") else 13.0
+        elif nlow == "atziri's disdain" and asc_low in ("lich", "abyssal lich") and not is_ci:
+            syn += 16.0  # Eternal Life Lich: ES bypass converts to unconditional Damage Reduction while ES > 0!
+        elif nlow == "adonia's ego" and is_spell and (asc_low == "stormweaver" or "cold" in tags or "lightning" in tags):
+            syn += 12.0
+        elif nlow == "marohi erqi" and asc_low == "spirit walker" and is_minion:
+            syn += 14.0  # The Mórrigan's Balance transfers 60% of Marohi Erqi's huge flat Phys to Mighty Silverfist!
         elif nlow == "cadiro's gambit" and weapon_type == "Bow" and offense_profile in ("hit_crit", "elemental_hit"):
             syn += 12.5
         elif nlow == "grip of kulemak":

@@ -454,7 +454,7 @@ def score_evaluation(
         if float(getattr(s, "reload_time", 0.0) or 0.0) > 0.0
         else 1.0
     )
-    mana_burn = 0.0 if skip_mana_cost else ((max(0.0, s.mana_cost) / xbow_clip) * eff_cast_rate)
+    mana_burn = 0.0 if skip_mana_cost else s.effective_mana_drain_per_sec(eff_cast_rate, xbow_clip)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 
@@ -472,10 +472,9 @@ def score_evaluation(
                 f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
             )
 
-    # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap on 1-Life CI or 0-regen casters!)
-    life_cost_cast = max(0.0, float(getattr(s, "life_cost", 0.0) or 0.0)) + (
-        (max(0.0, s.mana_cost) / xbow_clip) if getattr(s, "blood_magic", False) else 0.0
-    )
+    # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap / channelling life drain on 1-Life CI or 0-regen casters!)
+    life_burn_total = s.effective_life_drain_per_sec(eff_cast_rate, xbow_clip)
+    life_cost_cast = life_burn_total / max(0.2, eff_cast_rate)
     if life_cost_cast > 0.5:
         is_ci_lc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
         eternal_life_lc = bool(getattr(s, "eternal_life", False) and s.energy_shield > 100.0)
@@ -483,7 +482,7 @@ def score_evaluation(
             penalty += 220.0
             violations.append("Uncastable Life-cost skill on 1-Life CI build")
         elif not eternal_life_lc:
-            life_burn = life_cost_cast * eff_cast_rate
+            life_burn = life_burn_total
             has_life_remnants = (
                 "life remnants" in buffs_low_sc
                 or (result.ascendancy_name or "").strip().lower() == "blood mage"

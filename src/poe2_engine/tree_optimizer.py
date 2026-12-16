@@ -1040,20 +1040,39 @@ def optimize_ascendancy_nodes_live(
                 elif "obsessive rituals" in nlow and defense_profile in ("es_hybrid", "ci_es"):
                     bonus -= 4.0
 
-            # Spirit Walker: penalize dead Companion/Idol/Tame Beast notables on non-companion builds,
-            # and credit unmodeled Primal Bounty / Vivid Stampede / Mhacha's Gift triggers.
-            if asc_low == "spirit walker" and not is_minion:
-                if "idolatry" in nlow:
-                    bonus -= 18.0
-                elif "the natural order" in nlow and main_name_low != "tame beast":
-                    bonus -= 12.0
-                elif "catha's balance" in nlow:
-                    bonus -= 8.0
-                elif any(
-                    good in nlow
-                    for good in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")
-                ):
-                    bonus += 2.0
+            # Amazon: Stalking Panther doubles Evasion from Helmet/Gloves/Boots — dead on pure-ES shells where Evasion ~ 0.
+            if asc_low == "amazon":
+                if "stalking panther" in nlow and defense_profile in ("es_hybrid", "ci_es"):
+                    if not (cur_ev.ok and cur_ev.stats.evasion >= 600.0):
+                        bonus -= 12.0
+
+            # Spirit Walker: reward The Natural Order + The Mórrigan's Balance on Tamed Companion;
+            # penalize dead Companion/Idol/Tame Beast notables on non-companion builds.
+            if asc_low == "spirit walker":
+                is_companion_sw = main_name_low in ("tamed companion", "tame beast") or "companion" in main_tags
+                if is_companion_sw:
+                    if "the natural order" in nlow:
+                        bonus += 18.0
+                    elif "mórrigan" in nlow or "morrigan" in nlow:
+                        bonus += 14.0
+                    elif "wild protector" in nlow:
+                        bonus += 5.0
+                    elif "idolatry" in nlow:
+                        bonus += 4.0
+                    elif "catha's guidance" in nlow or "vivid stampede" in nlow or "primal bounty" in nlow:
+                        bonus -= 4.0
+                elif not is_minion:
+                    if "idolatry" in nlow:
+                        bonus -= 18.0
+                    elif "the natural order" in nlow:
+                        bonus -= 12.0
+                    elif "catha's balance" in nlow:
+                        bonus -= 8.0
+                    elif any(
+                        good in nlow
+                        for good in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")
+                    ):
+                        bonus += 2.0
 
             # Oracle: strongly penalize dead totem notable Unnamed Heartwood on non-totem builds (e.g. Oil Barrage),
             # while crediting +1 totem on actual Totem builds (Spell Totem); weight Forced Outcome, Unseen Path,
@@ -1111,15 +1130,70 @@ def optimize_ascendancy_nodes_live(
                 elif "relentless pursuit" in nlow or "running assault" in nlow:
                     bonus += 2.0
 
-            # Gemling Legionnaire: credit Implanted Gems (+2 to Level of matching-attribute skills) cleanly
+            # Gemling Legionnaire: credit Implanted Gems (+2 to Level of matching-attribute skills),
+            # Advanced Thaumaturgy (alt quality bonus, e.g. Incendiary Shot extra pellets!), and Integrated Efficiency
             if asc_low == "gemling legionnaire" and main_gem is not None:
                 if (
                     ("motoric implants" in nlow and main_gem.req_dex > 0)
                     or ("bolstering implants" in nlow and main_gem.req_str > 0)
                     or ("neurological implants" in nlow and main_gem.req_int > 0)
+                    or "implanted gems" in nlow
                 ):
-                    if cur_ev.ok and ev_t.ok and ev_t.stats.effective_dps > cur_ev.stats.effective_dps * 1.05:
-                        bonus += 2.5
+                    bonus += 5.5
+                elif "advanced thaumaturgy" in nlow:
+                    bonus += 8.0 if main_name_low == "incendiary shot" else 4.5
+                elif "integrated efficiency" in nlow:
+                    bonus += 5.0
+
+            # Acolyte of Chayula: credit Waking Dream (Into the Breach Purple Flames!) + Lucid Dreaming (+50% Remnant Effect)
+            # whose purpleFlameStacks config is enabled post-tree by infer_earned_config!
+            if asc_low == "acolyte of chayula" and not is_minion:
+                if "waking dream" in nlow:
+                    bonus += 12.0
+                elif "lucid dreaming" in nlow:
+                    bonus += 9.5
+                elif "chayula's gift" in nlow:
+                    bonus += 4.5
+                elif "sap of nightmares" in nlow and "attack" in main_tags:
+                    bonus += 4.0
+
+            # Deadeye: credit Gathering Winds (Tailwind enabled post-tree!), Endless Munitions (+1 proj), and Mirage Deadeye!
+            if asc_low == "deadeye" and not is_minion:
+                if "gathering winds" in nlow:
+                    bonus += 10.5
+                elif "endless munitions" in nlow and ("projectile" in main_tags or "bow" in main_tags):
+                    bonus += 7.5
+                elif "mirage deadeye" in nlow and ("bow" in main_tags or "projectile" in main_tags):
+                    bonus += 6.0
+                elif "avidity" in nlow and ("frenzy" in (main_gem.description or "").lower() or main_name_low in ("ice shot", "lightning arrow", "spiral volley")):
+                    bonus += 4.0
+
+            # Master at Arms: credit Weapon Mastery: Ruin (Melee Splash), Conviction (Lucky Phys), Determination, Manifold Master!
+            if asc_low == "master at arms" and not is_minion:
+                if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_name_low == "eviscerate"):
+                    bonus += 9.5
+                elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
+                    bonus += 8.0
+                elif "weapon mastery: determination" in nlow and main_name_low == "eviscerate":
+                    bonus += 6.5
+                elif "manifold master" in nlow and "attack" in main_tags:
+                    bonus += 5.5
+
+            # Stormweaver: credit Refracted Infusion + Storm's Recollection for Infusion spells (Ice Nova / Frost Wall / Comet / Arc)!
+            if asc_low == "stormweaver" and is_spell and not is_minion:
+                if "refracted infusion" in nlow:
+                    bonus += 9.5 if main_name_low in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 5.0
+                elif "storm's recollection" in nlow:
+                    bonus += 7.5 if main_name_low in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 4.0
+
+            # Smith of Kitava: credit Smith's Masterwork Normal-Chest Armour-to-Ele/Chaos defensive core!
+            if asc_low == "smith of kitava" and defense_profile == "life_armour":
+                if "smith's masterwork" in nlow:
+                    bonus += 10.0
+                elif "flowing metal" in nlow or "dedication to kitava" in nlow:
+                    bonus += 6.5
+                elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
+                    bonus += 5.0
 
             # Blood Mage: value Blood Barbs for Bleed/slow Ele attacks, AND value Crimson Power + Grasping Wounds
             # + Sunder the Flesh + Gore Spike cleanly for Blood Mage crit spells (Bone Cage, Spark, Comet)!
@@ -1381,15 +1455,72 @@ def optimize_ascendancy_nodes_live(
                 meta = _asc_node_meta_for(game_data, nid, asc.name)
                 nlow = str(meta.get("name", "")).lower()
                 txt = " ".join(meta.get("stats", [])).lower()
-                if asc_low_cmp == "spirit walker" and not is_minion:
-                    if "idolatry" in nlow:
-                        adj_v -= 18.0
-                    elif "the natural order" in nlow and main_low_cmp != "tame beast":
-                        adj_v -= 12.0
-                    elif "catha's balance" in nlow:
-                        adj_v -= 8.0
-                    elif any(g_k in nlow for g_k in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")):
-                        adj_v += 2.0
+                if asc_low_cmp == "spirit walker":
+                    is_companion_sw_c = main_low_cmp in ("tamed companion", "tame beast") or "companion" in main_tags
+                    if is_companion_sw_c:
+                        if "the natural order" in nlow:
+                            adj_v += 18.0
+                        elif "mórrigan" in nlow or "morrigan" in nlow:
+                            adj_v += 14.0
+                        elif "wild protector" in nlow:
+                            adj_v += 5.0
+                        elif "idolatry" in nlow:
+                            adj_v += 4.0
+                        elif "catha's guidance" in nlow or "vivid stampede" in nlow or "primal bounty" in nlow:
+                            adj_v -= 4.0
+                    elif not is_minion:
+                        if "idolatry" in nlow:
+                            adj_v -= 18.0
+                        elif "the natural order" in nlow:
+                            adj_v -= 12.0
+                        elif "catha's balance" in nlow:
+                            adj_v -= 8.0
+                        elif any(g_k in nlow for g_k in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")):
+                            adj_v += 2.0
+                elif asc_low_cmp == "acolyte of chayula" and not is_minion:
+                    if "waking dream" in nlow:
+                        adj_v += 12.0
+                    elif "lucid dreaming" in nlow:
+                        adj_v += 9.5
+                    elif "chayula's gift" in nlow:
+                        adj_v += 4.5
+                    elif "sap of nightmares" in nlow and "attack" in main_tags:
+                        adj_v += 4.0
+                elif asc_low_cmp == "deadeye" and not is_minion:
+                    if "gathering winds" in nlow:
+                        adj_v += 10.5
+                    elif "endless munitions" in nlow and ("projectile" in main_tags or "bow" in main_tags):
+                        adj_v += 7.5
+                    elif "mirage deadeye" in nlow and ("bow" in main_tags or "projectile" in main_tags):
+                        adj_v += 6.0
+                elif asc_low_cmp == "master at arms" and not is_minion:
+                    if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_low_cmp == "eviscerate"):
+                        adj_v += 9.5
+                    elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
+                        adj_v += 8.0
+                    elif "weapon mastery: determination" in nlow and main_low_cmp == "eviscerate":
+                        adj_v += 6.5
+                    elif "manifold master" in nlow and "attack" in main_tags:
+                        adj_v += 5.5
+                elif asc_low_cmp == "stormweaver" and is_spell and not is_minion:
+                    if "refracted infusion" in nlow:
+                        adj_v += 9.5 if main_low_cmp in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 5.0
+                    elif "storm's recollection" in nlow:
+                        adj_v += 7.5 if main_low_cmp in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 4.0
+                elif asc_low_cmp == "gemling legionnaire" and main_gem is not None:
+                    if "implanted gems" in nlow or "motoric implants" in nlow or "bolstering implants" in nlow or "neurological implants" in nlow:
+                        adj_v += 5.5
+                    elif "advanced thaumaturgy" in nlow:
+                        adj_v += 8.0 if main_low_cmp == "incendiary shot" else 4.5
+                    elif "integrated efficiency" in nlow:
+                        adj_v += 5.0
+                elif asc_low_cmp == "smith of kitava" and defense_profile == "life_armour":
+                    if "smith's masterwork" in nlow:
+                        adj_v += 10.0
+                    elif "flowing metal" in nlow or "dedication to kitava" in nlow:
+                        adj_v += 6.5
+                    elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
+                        adj_v += 5.0
                 elif asc_low_cmp == "oracle":
                     if "unnamed heartwood" in nlow:
                         adj_v += 18.0 if is_totem else -24.0
@@ -2701,7 +2832,7 @@ def optimize_passive_tree(
     # high-weight PoE2 0.5 sustain / attribute notables BEFORE building the SA candidate pool!
     if best_eval.ok:
         st_m = best_eval.stats
-        mana_burn = st_m.mana_cost * max(0.5, st_m.speed)
+        mana_burn = st_m.effective_mana_drain_per_sec(max(0.5, st_m.speed))
         mana_rec = st_m.mana_regen + st_m.mana_leech_rate
         if mana_burn > max(20.0, mana_rec * 1.15):
             is_spell_m = "spell" in set(main_gem.tags) and "attack" not in set(main_gem.tags)
@@ -3062,7 +3193,7 @@ def _eligible_keystones(
         if ("melee" in tags and "physical" in tags) or offense_profile == "bleed":
             allowed.add("Crimson Assault")
         # Mana-starved non-ES life-leech/life-regen attacks can live-test Blood Magic (converts Mana Cost -> Life Cost)
-        mana_burn = st.mana_cost * max(0.5, st.speed)
+        mana_burn = st.effective_mana_drain_per_sec(max(0.5, st.speed))
         mana_rec = st.mana_regen + st.mana_leech_rate
         if (
             defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es")
@@ -3340,7 +3471,11 @@ def is_trunk_protected_node(node: dict[str, Any] | None, *, allow_attribute_brid
             )
         ):
             return True
-        # Armour / Evasion / Block / Deflect (excluding offensive armour break / enemy evasion)
+        # Energy Shield / Armour / Evasion / Block / Deflect (excluding offensive bypass/break/enemy stats)
+        if "energy shield" in s_low and not any(
+            ok in s_low for ok in ("bypasses energy shield", "enemy", "enemies", "penetrat", "ignore")
+        ):
+            return True
         if "armour" in s_low and not any(
             ok in s_low for ok in ("armour break", "break ", "broken", "enemy", "enemies", "penetrat", "ignore")
         ):
@@ -3487,10 +3622,11 @@ def classify_weapon_set2_candidates(
         ):
             continue
         g_tags = {str(t).lower() for t in (g_obj.tags or ())}
-        if "meta" in g_tags or "trigger" in g_tags or "persistent" in g_tags:
+        is_warcry_grp = "warcry" in g_tags or lbl_low.startswith("warcry")
+        if "meta" in g_tags or "persistent" in g_tags or ("trigger" in g_tags and not is_warcry_grp):
             continue
 
-        if "warcry" in g_tags or lbl_low.startswith("warcry"):
+        if is_warcry_grp:
             picked_indices.append(idx)
             picked_names.append(lead_nm)
             if "Warcry" not in role_tags:
@@ -3533,7 +3669,7 @@ def classify_weapon_set2_candidates(
                 ("skill effect duration", 4.5),
             ])
             min_interval = min(min_interval, 8.0)
-        elif lead_low in ("sigil of power", "frost bomb", "orb of storms", "solar orb", "pain offering", "thunderstorm") or lbl_low.startswith(("exposure (", "pain offering", "sigil")):
+        elif lead_low in ("sigil of power", "frost bomb", "orb of storms", "solar orb", "pain offering", "bone offering", "soul offering", "thunderstorm", "eye of winter", "flame wall") or lbl_low.startswith(("exposure (", "pain offering", "sigil")):
             picked_indices.append(idx)
             picked_names.append(lead_nm)
             r_lbl = "Offering" if "offering" in lead_low else ("Sigil" if "sigil" in lead_low else "Exposure")
@@ -3541,13 +3677,26 @@ def classify_weapon_set2_candidates(
                 role_tags.append(r_lbl)
             kws.extend([
                 ("exposure", 11.0),
-                ("offering", 10.5) if "offering" in lead_low else ("magnitude of shock", 8.0),
+                ("offering", 11.5) if "offering" in lead_low else ("magnitude of shock", 8.0),
                 ("effect of shock", 8.0),
-                ("skill effect duration", 6.5),
+                ("skill effect duration", 7.0),
+                ("cooldown recovery", 5.5),
                 ("area of effect", 4.0),
                 ("cast speed", 3.5),
             ])
             min_interval = min(min_interval, 7.5)
+        elif lead_low in ("charged staff", "barrage", "emergency reload"):
+            picked_indices.append(idx)
+            picked_names.append(lead_nm)
+            if "Empower" not in role_tags:
+                role_tags.append("Empower")
+            kws.extend([
+                ("skill effect duration", 8.5),
+                ("cooldown recovery", 8.5),
+                ("magnitude of shock", 6.5),
+                ("effect of shock", 6.5),
+            ])
+            min_interval = min(min_interval, 8.0)
 
     if not picked_indices:
         return empty
@@ -3724,6 +3873,20 @@ def optimize_weapon_set_split(
                 weapon_sets={}, active_weapon_set=1,
             )
 
+    def _clean_ws2_notable_score(meta: dict[str, Any]) -> float:
+        """Score a Set-2 utility/clear notable while ignoring 'reduced/less skill effect duration' false matches."""
+        raw_stats = [str(s or "") for s in (meta.get("stats") or ())]
+        if cand_meta["mode"] == "utility_snapshot":
+            filtered_stats = [
+                s for s in raw_stats
+                if not ("skill effect duration" in s.lower() and ("reduced " in s.lower() or "less " in s.lower()))
+            ]
+            if not filtered_stats:
+                return 0.0
+            meta_clean = dict(meta, stats=filtered_stats)
+            return score_node_relevance(meta_clean, ws2_kws)
+        return score_node_relevance(meta, ws2_kws)
+
     # Pre-rank reachable strictly non-defensive WS2 target notables across the whole web
     dist_from_root = nx.single_source_shortest_path_length(g, root, cutoff=28)
     ws2_notable_cands: list[tuple[float, int]] = []
@@ -3733,8 +3896,8 @@ def optimize_weapon_set_split(
         meta = game_data.nodes.get(nid, {})
         if not meta.get("isNotable") or is_trunk_protected_node(meta, allow_attribute_bridge=False):
             continue
-        v = score_node_relevance(meta, ws2_kws)
-        if v > 2.0:
+        v = _clean_ws2_notable_score(meta)
+        if v >= 6.0:
             ws2_notable_cands.append((v / (1.0 + 0.12 * d), nid))
     ws2_notable_cands.sort(reverse=True)
     cand_pool_all = [nid for _, nid in ws2_notable_cands[:80]]
@@ -3904,11 +4067,23 @@ def optimize_weapon_set_split(
                 continue
 
             if cand_meta["mode"] == "utility_snapshot":
-                # Net paid Boss DPS after deducting the 0.50s round-trip swap animation, minus a small simplicity cost per split point
-                paid_dps_ratio = (float(ev1_try.stats.effective_dps or 0.0) * swap_duty_mult) / base_dps
-                if paid_dps_ratio < 1.020:
+                # Locked-weapon (Weapon 1 == Weapon 1 Swap) utility toggling has 0ms swap animation delay and
+                # preserves Sceptre Spirit & persistent minions. Require zero Set-1 DPS loss (>= 99.8% base_dps)
+                # plus at least one high-relevance Set-2 utility notable (Curse/Warcry/Mark/Offering/Duration/CDR).
+                dps_ratio = float(ev1_try.stats.effective_dps or 0.0) / base_dps
+                if dps_ratio < 0.998:
                     continue
-                utility_val = paid_dps_ratio - 0.0015 * eff_m
+                ws2_notable_scores = [
+                    _clean_ws2_notable_score(game_data.nodes.get(n_w, {}))
+                    for n_w in ws2_built
+                    if game_data.nodes.get(n_w, {}).get("isNotable")
+                ]
+                if not ws2_notable_scores or max(ws2_notable_scores) < 10.0:
+                    continue
+                ws2_rel_sum = sum(ws2_notable_scores)
+                if dps_ratio < 1.005 and ws2_rel_sum < 16.0:
+                    continue
+                utility_val = dps_ratio + 0.0008 * min(180.0, ws2_rel_sum) - 0.0006 * eff_m
             else:
                 # Clear skill mode: preserve >=96% Set-1 Boss DPS while gaining real AoE/move speed/clear score in Set 2
                 if float(ev1_try.stats.effective_dps or 0.0) < base_dps * 0.96:

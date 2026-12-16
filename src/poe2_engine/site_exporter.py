@@ -1424,11 +1424,11 @@ def _resolve_early_stage_spirit_fallback(
             cand_names = ["Wind Dancer", "Ghost Dance", "Herald of Ash"]
     else:
         if "chaos" in tags:
-            cand_names = ["Withering Presence", "Arctic Armour", "Ghost Dance"]
+            cand_names = ["Withering Presence", "Arctic Armour", "Convalescence"]
         elif "cold" in tags:
-            cand_names = ["Arctic Armour", "Mana Remnants", "Ghost Dance"]
+            cand_names = ["Arctic Armour", "Mana Remnants", "Convalescence"]
         else:
-            cand_names = ["Mana Remnants", "Arctic Armour", "Convalescence", "Ghost Dance"]
+            cand_names = ["Mana Remnants", "Arctic Armour", "Convalescence"]
 
     for nm in cand_names:
         g = gd.gems_by_name.get(nm)

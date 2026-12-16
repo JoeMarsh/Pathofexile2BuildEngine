@@ -2283,6 +2283,7 @@ function renderInspectorVariantBar(b, exp) {
   }
   const cur = state.activeVariant || "balanced";
   const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
+  const isEndgameStage = stageCtx.mode === "endgame";
   const hcOk = b.hcViable === true;
   const hcPill = hcOk
     ? `<span class="variant-hc-flag ok" title="Passes strict zero-death Hardcore floors (100% map &amp; boss survival, ≥40k EHP, ≥7.5k Phys / ≥24k Ele / ≥12k Chaos Max Hit)">HC ✓</span>`
@@ -2294,39 +2295,42 @@ function renderInspectorVariantBar(b, exp) {
   const vBal = getActiveVariantRecord(b, exp, "balanced");
   const vCur = getActiveVariantRecord(b, exp, cur);
   let variantDiffNote = "";
-  if (stageCtx.mode === "endgame" && cur !== "balanced" && vBal && vCur) {
+  if (isEndgameStage && cur !== "balanced" && vBal && vCur) {
     const differs = Math.round(Number(vCur.dps || 0)) !== Math.round(Number(vBal.dps || 0)) ||
       Math.round(Number(vCur.ehp || 0)) !== Math.round(Number(vBal.ehp || 0));
     variantDiffNote = differs
-      ? `<span class="micro-tag ws" title="Uses a dedicated ${cur === "hardcore" ? "Hardcore defensive" : "Softcore high-DPS"} passive/gear/Spirit variant">${cur === "hardcore" ? "Dedicated HC Setup" : "Dedicated SC Setup"}</span>`
+      ? `<span class="micro-tag ws" title="Uses a dedicated ${cur === "hardcore" ? "Hardcore defensive" : "Softcore high-DPS"} passive/gear/Spirit variant at Lv 95 Endgame BiS">${cur === "hardcore" ? "Dedicated HC Setup" : "Dedicated SC Setup"}</span>`
       : `<span class="micro-tag pivot-tag" title="Balanced setup already satisfies optimal ${cur === "hardcore" ? "Hardcore" : "Softcore"} allocation without sacrificing stats">All-Rounder (Shared Setup)</span>`;
   }
 
-  const campaignChip = stageCtx.mode === "campaign" && stageCtx.stg
-    ? `<button type="button" class="variant-btn active" data-insp-budget="campaign" title="Viewing ${esc(stageCtx.stg.label)} — click Starter, Mid-Game, or Endgame BiS to switch">${esc(stageCtx.stg.shortCode || `S${stageCtx.stg.stage}`)} · Lv ${stageCtx.stg.level}</button>`
-    : "";
+  let stageTrunkChip = "";
+  if (!isEndgameStage) {
+    const stgTitle = stageCtx.mode === "starter"
+      ? `Starter / SSF (Lv ${stageCtx.stg?.level || 88})`
+      : stageCtx.mode === "mid_game"
+        ? `Mid-Game ≤25D (Lv ${stageCtx.stg?.level || 92})`
+        : `${stageCtx.stg?.label || `Stage ${(stageCtx.stageIdx ?? 0) + 1}`} (Lv ${stageCtx.stg?.level || ""})`;
+    stageTrunkChip = `
+      <span class="insp-variant-sep" aria-hidden="true"></span>
+      <span class="insp-trunk-note" title="Stages 1–8 share one unified Balanced leveling &amp; early-map trunk, then branch into Softcore / Balanced / Hardcore at Endgame BiS (Lv 95)">
+        Viewing <strong>${esc(stgTitle)}</strong> · Shared Balanced Trunk
+        <button type="button" class="trunk-jump-btn" data-insp-budget="endgame">Endgame BiS →</button>
+      </span>
+    `;
+  }
 
   bar.hidden = false;
   bar.innerHTML = `
     <div class="insp-variant-left">
       <div class="insp-variant-group">
-        <span class="insp-variant-lbl">Stage / Budget</span>
-        <div class="variant-seg" role="group" aria-label="Choose budget or progression stage">
-          ${campaignChip}
-          <button type="button" class="variant-btn ${stageCtx.mode === "starter" ? "active" : ""}" data-insp-budget="starter" title="0-Unique Starter / SSF checkpoint (Lv 88 · T10 Waystone)">Starter / SSF</button>
-          <button type="button" class="variant-btn ${stageCtx.mode === "mid_game" ? "active" : ""}" data-insp-budget="mid_game" title="≤25 Divine Mid-Game checkpoint (Lv 92 · T15 Waystone)">Mid-Game ≤25D</button>
-          <button type="button" class="variant-btn ${stageCtx.mode === "endgame" ? "active" : ""}" data-insp-budget="endgame" title="Endgame BiS checkpoint (Lv 95 · Pinnacle &amp; Juiced T15)">Endgame BiS</button>
-        </div>
-      </div>
-      <span class="insp-variant-sep" aria-hidden="true"></span>
-      <div class="insp-variant-group">
-        <span class="insp-variant-lbl">Playstyle</span>
+        <span class="insp-variant-lbl">Endgame Playstyle</span>
         <div class="variant-seg" role="group" aria-label="Choose Endgame playstyle variant">
-          <button type="button" class="variant-btn ${stageCtx.mode === "endgame" && cur === "balanced" ? "active" : ""}" data-insp-variant="balanced">Balanced</button>
-          <button type="button" class="variant-btn ${stageCtx.mode === "endgame" && cur === "softcore" ? "active" : ""}" data-insp-variant="softcore">Softcore</button>
-          <button type="button" class="variant-btn ${stageCtx.mode === "endgame" && cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore">Hardcore ${hcPill}</button>
+          <button type="button" class="variant-btn ${isEndgameStage ? (cur === "balanced" ? "active" : "") : "active-trunk"}" data-insp-variant="balanced" title="${isEndgameStage ? "Balanced Endgame BiS setup" : "Stages 1–8 follow the unified Balanced trunk — click to jump to Balanced Endgame BiS"}">Balanced</button>
+          <button type="button" class="variant-btn ${isEndgameStage && cur === "softcore" ? "active" : ""}" data-insp-variant="softcore" title="Switch to Softcore Endgame BiS setup">Softcore</button>
+          <button type="button" class="variant-btn ${isEndgameStage && cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore" title="Switch to Hardcore Endgame BiS setup">Hardcore ${hcPill}</button>
         </div>
       </div>
+      ${stageTrunkChip}
     </div>
     <div class="insp-variant-meta">
       ${variantDiffNote}
@@ -2491,6 +2495,10 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
           skillGroups: Array.isArray(vRec.skillGroups) && vRec.skillGroups.length ? vRec.skillGroups : b.skillGroups,
           mainNodes: Array.isArray(vRec.mainNodes) && vRec.mainNodes.length ? vRec.mainNodes : b.mainNodes,
           ascNodes: Array.isArray(vRec.ascNodes) && vRec.ascNodes.length ? vRec.ascNodes : b.ascNodes,
+          ws1Nodes: Array.isArray(vRec.ws1Nodes) ? vRec.ws1Nodes : b.ws1Nodes,
+          ws2Nodes: Array.isArray(vRec.ws2Nodes) ? vRec.ws2Nodes : b.ws2Nodes,
+          ws2Skills: Array.isArray(vRec.ws2Skills) ? vRec.ws2Skills : b.ws2Skills,
+          ws2Label: vRec.ws2Label ?? b.ws2Label,
         }
       : b;
   }
@@ -2549,7 +2557,7 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
         <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
         ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
         ${effB.ws2Nodes && effB.ws2Nodes.length && (effB.ws2Skills?.length || effB.clearSkill)
-          ? `<div class="insp-pg-row"><strong class="pg-k">Auto-Swap (${effB.ws1Nodes.length}/${effB.ws2Nodes.length} pts):</strong> In Skill Menu (<strong>G</strong>), assign <b>${esc(effB.mainSkill)}</b> to <strong style="color:#fb7185">Set I</strong> and <b>${esc((effB.ws2Skills && effB.ws2Skills.length ? effB.ws2Skills : [effB.clearSkill]).join(" + "))}</b> to <strong style="color:#38bdf8">Set II</strong> (lock your main weapon across both sets).</div>`
+          ? `<div class="insp-pg-row"><strong class="pg-k">Auto-Swap (${effB.ws1Nodes.length}/${effB.ws2Nodes.length} pts):</strong> In Skill Menu (<strong>G</strong>), assign <b>${esc(effB.mainSkill)}</b> to <strong style="color:#fb7185">Set I</strong> and <b>${esc((effB.ws2Skills && effB.ws2Skills.length ? effB.ws2Skills : [effB.clearSkill]).join(" + "))}</b> to <strong style="color:#38bdf8">Set II</strong> — lock your main weapon/offhand across both sets in Inventory for 0ms instant passive toggling (never drops Spirit or minions).</div>`
           : ""}
       </div>
     `;
@@ -2592,6 +2600,7 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
     })
     .join("");
 
+  updateTreeWsLegend(effB);
   return effB;
 }
 
@@ -2794,6 +2803,23 @@ function ascPointCount(btnBuild) {
   return Math.min(cap, pts);
 }
 
+function updateTreeWsLegend(b) {
+  const el1 = document.getElementById("treeLegendWs1");
+  const el2 = document.getElementById("treeLegendWs2");
+  if (!el1 || !el2) return;
+  const hasWs2 = Boolean(b && Array.isArray(b.ws2Nodes) && b.ws2Nodes.length);
+  if (!hasWs2) {
+    el1.innerHTML = `<i class="dot-lg dot-ws1"></i> Weapon Set 1 (Main)`;
+    el2.innerHTML = `<i class="dot-lg dot-ws2"></i> Weapon Set 2 (Utility / Clear)`;
+    return;
+  }
+  const ws2Names = Array.isArray(b.ws2Skills) && b.ws2Skills.length
+    ? b.ws2Skills.join(" + ")
+    : (b.clearSkill || "Utility / Clear");
+  el1.innerHTML = `<i class="dot-lg dot-ws1"></i> Weapon Set 1 (${esc(b.mainSkill || "Main")})`;
+  el2.innerHTML = `<i class="dot-lg dot-ws2"></i> Weapon Set 2 (${esc(ws2Names)})`;
+}
+
 function renderTreeStageBar(b, exp) {
   const bar = document.getElementById("treeStageBar");
   if (!bar) return;
@@ -2805,13 +2831,22 @@ function renderTreeStageBar(b, exp) {
   }
   bar.hidden = false;
   const activeTreeIdx = state.treeStageIdx;
+  const lastIdx = stages.length - 1;
+  const pillLabel = (s, idx) => {
+    const sc = String(s.shortCode || `S${s.stage}`);
+    if (idx === lastIdx || sc === "BiS") return `Endgame BiS <small>Lv ${s.level}</small>`;
+    if (s.budgetKey === "starter" || sc === "0-Uniq") return `Starter / SSF <small>Lv ${s.level}</small>`;
+    if (s.budgetKey === "mid_game" || sc === "≤25D") return `Mid ≤25D <small>Lv ${s.level}</small>`;
+    return `${esc(sc)} <small>Lv ${s.level}</small>`;
+  };
   bar.innerHTML = `
-    <span class="tree-stage-lbl">Passive Progression</span>
-    <button type="button" class="tree-stage-pill ${activeTreeIdx === -1 ? "active" : ""}" data-tree-stage="-1">Full Tree</button>
+    <span class="tree-stage-lbl">Stage &amp; Tree</span>
     ${stages
-      .map(
-        (s, idx) => `<button type="button" class="tree-stage-pill ${activeTreeIdx === idx ? "active" : ""}" data-tree-stage="${idx}" title="${esc(s.label)} (Lv ${s.level}) — ${s.passiveCount} passives (+${s.newNodesCount}), ${s.ascPoints} asc pts">${esc(s.shortCode || `S${s.stage}`)} <small>${s.shortCode && !s.shortCode.startsWith("A") ? "" : `Lv ${s.level}`}</small></button>`
-      )
+      .map((s, idx) => {
+        const isAct = (idx === lastIdx) ? (activeTreeIdx === -1 || activeTreeIdx === lastIdx) : (activeTreeIdx === idx);
+        const dataIdx = idx === lastIdx ? -1 : idx;
+        return `<button type="button" class="tree-stage-pill ${isAct ? "active" : ""}" data-tree-stage="${dataIdx}" title="${esc(s.label)} (Lv ${s.level}) — ${s.passiveCount} passives (+${s.newNodesCount}), ${s.ascPoints} asc pts">${pillLabel(s, idx)}</button>`;
+      })
       .join("")}
   `;
 }
@@ -2823,6 +2858,7 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
   renderTreeStageBar(b, exp);
   renderInspectorVariantBar(b, exp);
   const effStatsBuild = renderInspectorStatsAndSkillsForVariant(b, exp);
+  updateTreeWsLegend(effStatsBuild);
   const camBtn = document.querySelector("#treeCamMode .seg-btn.active");
   const camMode = (camBtn && camBtn.dataset.cam) || "fit";
 

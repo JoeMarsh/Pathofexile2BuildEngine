@@ -2073,8 +2073,11 @@ def _execute_episode_core(
             combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
         )
 
-    # Safeguard: never keep Ghost Dance on 0-ES / low-ES builds (< 300 ES)
-    if tree_sol.evaluation.ok and tree_sol.evaluation.stats.energy_shield < 300.0:
+    # Safeguard: never keep Ghost Dance on low-ES (< 250 ES) OR zero/low-Evasion (< 600 Evasion & < 8% Evade) builds!
+    if tree_sol.evaluation.ok and (
+        tree_sol.evaluation.stats.energy_shield < 250.0
+        or (tree_sol.evaluation.stats.evasion < 600.0 and tree_sol.evaluation.stats.evade_chance < 8.0)
+    ):
         filtered_sp = [sg for sg in spirit_gems if sg.name.lower() != "ghost dance"]
         if len(filtered_sp) != len(spirit_gems):
             spirit_gems = filtered_sp
@@ -2375,8 +2378,11 @@ def _execute_episode_core(
                                 ev_pm, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
                             )
 
-        # Re-check Ghost Dance if unique swap dropped ES below 300
-        if tree_sol.evaluation.ok and tree_sol.evaluation.stats.energy_shield < 300.0:
+        # Re-check Ghost Dance if unique swap dropped ES below 250 or Evasion below 600
+        if tree_sol.evaluation.ok and (
+            tree_sol.evaluation.stats.energy_shield < 250.0
+            or (tree_sol.evaluation.stats.evasion < 600.0 and tree_sol.evaluation.stats.evade_chance < 8.0)
+        ):
             spirit_gems = [sg for sg in spirit_gems if sg.name.lower() != "ghost dance"]
 
         # Re-run deterministic attribute repair after unique swaps
@@ -2407,13 +2413,12 @@ def _execute_episode_core(
     if not is_stage1_screen and tree_sol.evaluation.ok and not is_minion_main:
         _ms = tree_sol.evaluation.stats
         if not getattr(_ms, "blood_magic", False) and not getattr(_ms, "has_infernal_flame", False):
-            _m_cost = max(0.0, float(_ms.mana_cost or 0.0))
             _m_spd = max(0.25, float(_ms.speed or 1.0))
             _m_ref = ("totem" in gem_tags_set) or (
                 float(getattr(_ms, "total_dot_dps", 0.0) or 0.0) > float(_ms.effective_dps or 0.0) * 0.55
                 and "duration" in gem_tags_set
             )
-            _m_drain = _m_cost * (min(0.45, _m_spd) if _m_ref else _m_spd)
+            _m_drain = _ms.effective_mana_drain_per_sec(min(0.45, _m_spd) if _m_ref else _m_spd)
             _m_rec = (
                 max(0.0, float(_ms.mana_regen or 0.0))
                 + max(0.0, float(_ms.mana_leech_rate or 0.0))

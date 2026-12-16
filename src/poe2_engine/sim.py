@@ -739,7 +739,7 @@ def simulate_boss_encounter(
                     if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
                     else 1.0
                 )
-                raw_skill_cost = (max(0.0, stats.mana_cost) / xbow_clip_boss) * casts_this_tick
+                raw_skill_cost = stats.effective_mana_drain_per_sec(eff_cast_spd, xbow_clip_boss) * dt
                 # Pyromantic Pact generates Infernal Flame INSTEAD of spending Mana
                 mana_needed = 0.0 if (blood_magic or has_infernal_flame) else raw_skill_cost
                 mana_gain = (
@@ -809,9 +809,9 @@ def simulate_boss_encounter(
                     boss_hp -= dmg
                     damage_dealt += dmg
                     # Pay Blood Magic / Sanguimancy LifeCost, Eldritch Empowerment ES sacrifice, Grinning Immolation & Pyromantic Pact
-                    life_spend = ((max(0.0, stats.mana_cost) / xbow_clip_boss) if blood_magic else 0.0) + max(0.0, getattr(stats, "life_cost", 0.0))
-                    if life_spend > 0.0 and not (eternal_life and es > 0.0):
-                        life -= life_spend * casts_this_tick * uptime
+                    life_spend_ps = stats.effective_life_drain_per_sec(eff_cast_spd, xbow_clip_boss)
+                    if life_spend_ps > 0.0 and not (eternal_life and es > 0.0):
+                        life -= life_spend_ps * dt * uptime
                     if es_sac_frac > 0.0 and es > 0.0:
                         es = max(0.0, es - max_es * es_sac_frac * casts_this_tick * uptime)
                     if self_ignite_dps > 0.0:
@@ -1436,7 +1436,7 @@ def _simulate_interleaved_waystone_route(
                     clock_s += dt
                     run_boss_s += dt
                     casts_dt = max(0.2, b_stats.speed) * dt
-                    cost_dt = 0.0 if (blood_magic or has_infernal_flame) else (max(0.0, b_stats.mana_cost) / xbow_clip_boss) * casts_dt
+                    cost_dt = 0.0 if (blood_magic or has_infernal_flame) else b_stats.effective_mana_drain_per_sec(max(0.2, b_stats.speed), xbow_clip_boss) * dt
                     if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                         mana = min(
                             max_mana,
@@ -1562,7 +1562,9 @@ def _simulate_interleaved_waystone_route(
 
                 # Action cost & mana starvation check BEFORE completing kills
                 casts_step = max(1.0, max(0.2, stats.speed) * est_dur)
-                mana_need = 0.0 if (blood_magic or has_infernal_flame) else (max(0.0, stats.mana_cost) / xbow_clip) * casts_step
+                per_use_need = (max(0.0, stats.mana_cost) / xbow_clip) * casts_step
+                chan_need = stats.effective_mana_drain_per_sec(max(0.2, stats.speed), xbow_clip) * est_dur
+                mana_need = 0.0 if (blood_magic or has_infernal_flame) else max(per_use_need, chan_need)
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                     mana_avail = min(
                         max_mana,
@@ -2061,7 +2063,7 @@ def simulate_map_run(
                     if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
                     else 1.0
                 )
-                mana_spent = (max(0.0, stats.mana_cost) / xbow_clip_map) * max(0.2, stats.speed) * t_clear
+                mana_spent = stats.effective_mana_drain_per_sec(max(0.2, stats.speed), xbow_clip_map) * t_clear
                 mana_gain = (
                     max(0.0, stats.mana_regen) * (t_clear + step_travel)
                     + (max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)) * t_clear
