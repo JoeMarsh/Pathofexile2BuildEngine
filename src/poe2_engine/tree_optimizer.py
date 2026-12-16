@@ -1020,6 +1020,15 @@ def optimize_ascendancy_nodes_live(
                 if any(bad in txt for bad in ("cascadable spells", "repeatable spells", "for spells", "cast a spell")):
                     bonus -= 1.5
 
+            # Infernalist Pyromantic Pact replaces Maximum Mana with Infernal Flame:
+            # strictly anti-synergistic with Mind Over Matter and high-%-mana Archmage / Mana Tempest shells!
+            if "pyromantic pact" in nlow or "grants skill: pyromantic pact" in txt:
+                if cur_ev.ok:
+                    st_cur = cur_ev.stats
+                    has_archmage_like_cost = st_cur.mana > 200.0 and st_cur.mana_cost >= max(95.0, st_cur.mana * 0.055)
+                    if st_cur.mind_over_matter_pct > 0.0 or has_archmage_like_cost:
+                        bonus -= 22.0
+
             # Witchhunter: value Obsessive Rituals + Ceremonial Ablution Sorcery Ward pair for Armour/Evasion builds;
             # penalize Obsessive Rituals on pure-ES shells where Armour+Evasion ~ 0.
             if asc_low == "witchhunter":
@@ -3014,7 +3023,9 @@ def _eligible_keystones(
 
     if "totem" in tags:
         allowed.add("Ancestral Bond")
-    if "storm" in tags or "plant" in tags:
+    # Wildsurge Incantation grants 50% more damage at 75% less duration: useful for non-sustained burst Plant spells,
+    # but collapses multi-storm duration overlap (6.0s -> 1.5s) and 4x-multiplies Infusion burn on sustained Storms!
+    if "plant" in tags and "sustained" not in tags and "storm" not in tags:
         allowed.add("Wildsurge Incantation")
     if "fire" in tags and "spell" in tags:
         allowed.add("Blackflame Covenant")

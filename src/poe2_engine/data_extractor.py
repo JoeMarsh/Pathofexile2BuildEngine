@@ -122,6 +122,25 @@ def items_grant_runic_ward(
                     return True
     return False
 
+
+def has_pyromantic_pact(
+    game_data: "GameData | None",
+    allocated_nodes: list[int] | tuple[int, ...] | set[int] | None,
+) -> bool:
+    """Return True when Infernalist's Pyromantic Pact (replacing Maximum Mana with Infernal Flame) is allocated."""
+    if game_data is None or not allocated_nodes:
+        return False
+    for nid in allocated_nodes:
+        nd = game_data.nodes.get(int(nid))
+        if not isinstance(nd, dict):
+            continue
+        if str(nd.get("name", "")).strip().lower() == "pyromantic pact":
+            return True
+        st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+        if "grants skill: pyromantic pact" in st_low:
+            return True
+    return False
+
 # PoE2 1.0 Patch Notes Section F: supports removed or no longer obtainable in 1.0
 _UNOBTAINABLE_1_0_SUPPORTS: frozenset[str] = frozenset({
     "volatility",
@@ -1122,6 +1141,9 @@ class GameData:
             if "grenade" in sup_tags and "grenade" not in active_tags:
                 continue
             if "totem" in sup_tags and not is_totem:
+                continue
+            # Zenith I/II evaluates to 0.0% DPS gain on Totem skills in PoB2 and PoE2 1.0
+            if is_totem and name_low in ("zenith i", "zenith ii"):
                 continue
             if "warcry" in sup_tags and not is_warcry:
                 continue

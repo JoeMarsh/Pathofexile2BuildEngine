@@ -66,13 +66,31 @@ def mana_sustainability_factor(
 ) -> tuple[float, float]:
     """Return `(mana_throttle_mult, mana_spend_per_sec)` over a sustained `horizon_sec` encounter."""
     cost = max(0.0, float(mana_cost or 0.0))
-    if stats.blood_magic or stats.has_infernal_flame or cost <= 0.1:
+    if stats.blood_magic or cost <= 0.1:
         return 1.0, 0.0
     clip = max(1.0, float(bolt_count or 1.0)) if is_crossbow else 1.0
     spend_per_use = cost / clip
     spend_rate = spend_per_use * max(0.0, float(uses_per_sec or 0.0))
     if spend_rate <= 1e-6:
         return 1.0, 0.0
+    if stats.has_infernal_flame:
+        # Pyromantic Pact replaces Mana spending with Infernal Flame accumulation (cap = Max Mana/Flame pool),
+        # inflicting 100% of (Life + Energy Shield) as Fire Damage each time the bar fills.
+        flame_cap = max(400.0, float(stats.mana or 1000.0))
+        fire_mit = max(0.10, 1.0 - min(0.90, float(stats.fire_res or 75.0) / 100.0))
+        total_pool = max(1000.0, float(stats.life or 0.0) + float(stats.energy_shield or 0.0))
+        self_hit_dmg = total_pool * fire_mit
+        rec_hp_s = (
+            max(0.0, float(stats.life_regen or 0.0))
+            + max(0.0, float(stats.es_regen or 0.0))
+            + max(0.0, float(stats.life_leech_rate or 0.0))
+        )
+        # Sustainable bar-fills/sec from passive 25%/s decay windows + sustained self-hit recovery
+        safe_fills_per_s = 0.18 + min(0.35, (rec_hp_s * 0.65) / max(100.0, self_hit_dmg))
+        safe_flame_rate = flame_cap * safe_fills_per_s
+        if spend_rate <= safe_flame_rate:
+            return 1.0, spend_rate
+        return min(1.0, max(0.22, safe_flame_rate / spend_rate)), spend_rate
     pool = max(0.0, float(stats.mana_unreserved or stats.mana or 0.0))
     rec_rate = (
         max(0.0, float(stats.mana_regen or 0.0))
@@ -270,13 +288,95 @@ def evaluate_paid_boss_cycle(
         # + Strike buildup threshold, rather than PoB2's assumption that 100% of attacks spawn a Serpent).
         proc_part_mult = 1.0
         dlow_m = (main_gem.description or "").lower()
+        main_tags = set(main_gem.tags)
         if "heavily poisoned" in dlow_m and "serpent" in dlow_m and float(stats.poison_dps or 0.0) > float(stats.total_dps or 0.0):
             eff_spd = max(0.8, float(stats.speed or 1.5))
             # 1 Serpent attack sequence per max(2.0s indicator delay, 3 Strike stabs)
             serpents_per_sec = 1.0 / max(2.0, 3.0 / eff_spd)
             proc_part_mult = min(0.60, max(0.24, (serpents_per_sec * 1.85) / eff_spd))
 
-        realized = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * partner_mult * fuel_mult * proc_part_mult
+        # Charge-gated meta totems (e.g. Spell Totem / Ancestral Warrior Totem: 3 Power/Endurance Charges per totem, 8s base duration):
+        # When relying on Lingering Illusion (~1 charge per boss-destroyed dodge-roll illusion) instead of a repeatable boss charge engine
+        # or Ancestral Bond (75 Spirit/totem), throttle uptime to actual single-target charge replenishment.
+        totem_charge_mult = 1.0
+        if "totem" in main_tags and "conditional" in main_tags:
+            gw_names = {
+                str(gw.gem_name or "").strip().lower()
+                for gw in (group_witnesses or ())
+                if gw.index != 1
+            }
+            accepts_pow = "power" in dlow_m
+            accepts_end = "endurance" in dlow_m
+            has_rep_totem_charge = (
+                (accepts_pow and (
+                    "siphoning strike" in gw_names
+                    or (bool(getattr(stats, "resonance_keystone", False)) and bool(gw_names & {"combat frenzy", "sniper's mark"}))
+                ))
+                or (accepts_end and ("enduring cry" in gw_names or "boneshatter" in gw_names))
+                or (float(getattr(stats, "spirit_unreserved", 0.0) or 0.0) >= 75.0)
+            )
+            if not has_rep_totem_charge:
+                totem_charge_mult = 0.58 if ("lingering illusion" in gw_names) else 0.18
+
+        # Per-cast Elemental Infusion-consuming statSet uptime blending:
+        # When PoB2 evaluates a repeatable non-storm spell on its Infused statSet (e.g. Fire-Infused Comet),
+        # each cast consumes 1 Infusion Remnant, whereas Living Bomb / Frost Bomb / Orb of Storms / Siphon Elements
+        # can only spawn ~0.28-0.45 Infusion Remnants/sec on a single Pinnacle boss; excess casts revert to Uninfused damage!
+        infusion_mult = 1.0
+        if (
+            len(main_gem.stat_sets or ()) >= 2
+            and "infusion" in dlow_m
+            and "consume" in dlow_m
+            and "storm" not in main_tags
+            and "channelling" not in main_tags
+        ):
+            from poe2_engine.skill_profiles import get_skill_profile
+
+            m_prof = get_skill_profile(game_data, main_gem)
+            if m_prof.payoff_condition == "infusion":
+                inf_supply_per_s = 0.0
+                inf_weave_dt = 0.0
+                for gw in (group_witnesses or ()):
+                    if gw.index == 1:
+                        continue
+                    gwl = str(gw.gem_name or "").strip().lower()
+                    if gwl == "siphon elements":
+                        ail_p = min(1.0, (max(0.0, stats.shock_chance) + max(0.0, stats.ignite_chance)) / 100.0)
+                        inf_supply_per_s += min(0.32, max(0.08, ail_p * max(0.35, stats.speed) * 0.22))
+                    elif not one_button:
+                        if gwl == "living bomb":
+                            inf_supply_per_s += 0.42
+                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                        elif gwl == "orb of storms":
+                            inf_supply_per_s += 0.35
+                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                        elif gwl == "frost bomb":
+                            inf_supply_per_s += 0.28
+                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                        elif gwl == "snap":
+                            inf_supply_per_s += 0.32
+                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                if inf_supply_per_s > 0.0:
+                    spd_inf = max(0.25, float(stats.speed or 1.0))
+                    f_inf = min(1.0, inf_supply_per_s / spd_inf)
+                    uninf_ratio = min(
+                        0.92,
+                        max(0.35, float(m_prof.base.effective_dps or 1.0) / max(1.0, float(m_prof.best.effective_dps or 1.0))),
+                    )
+                    weave_extra = (2.4 / (2.4 + inf_weave_dt * 0.45)) if inf_weave_dt > 0.0 else 1.0
+                    infusion_mult = (f_inf + (1.0 - f_inf) * uninf_ratio) * weave_extra
+
+        realized = (
+            stats.effective_dps
+            * overlap_main
+            * eta_mana_solo
+            * (1.0 - util_overhead)
+            * partner_mult
+            * fuel_mult
+            * proc_part_mult
+            * totem_charge_mult
+            * infusion_mult
+        )
         base_unthrottled = max(1.0, stats.effective_dps * overlap_main)
         mult = min(1.0, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(
@@ -295,6 +395,74 @@ def evaluate_paid_boss_cycle(
             realized_paid_dps=round(realized, 2),
             burst_payoff_hit=round(stats.average_damage * overlap_main, 1),
             duty_cycle_mult=round(mult, 4),
+        )
+
+    # Pure multi-ailment consumer check (e.g. Snap: ALL 3 statSets require consuming Freeze, Shock, or Ignite;
+    # 0% self-ailment chance -> deals 0 damage without a fresh primer ailment on every detonation!).
+    dlow_payoff = (main_gem.description or "").lower()
+    tags_payoff = set(main_gem.tags)
+    is_pure_multi_ailment_consumer = (
+        "consume the elemental energy from a frozen, shocked or ignited" in dlow_payoff
+        or (
+            "payoff" in tags_payoff
+            and "projectile" not in tags_payoff
+            and "attack" not in tags_payoff
+            and (float(stats.shock_chance or 0.0) + float(stats.ignite_chance or 0.0) + float(stats.freeze_buildup_avg or 0.0)) < 0.5
+        )
+    )
+    if is_pure_multi_ailment_consumer and (not can_freeze or best_gw is None):
+        r_ail_total = 0.0
+        best_ail_gw: GroupWitness | None = None
+        best_ail_rate = 0.0
+        for gw in (group_witnesses or ()):
+            if gw.index == 1 or gw.is_herald or gw.is_curse or gw.is_mark:
+                continue
+            if gw.is_reservation and not gw.is_minion and not gw.is_meta:
+                continue
+            if one_button and not gw.is_minion and not gw.is_meta:
+                continue
+            gwl = str(gw.gem_name or "").strip().lower()
+            lbl_l = str(gw.label or "").strip().lower()
+            if lbl_l.startswith(("clear", "set-2 clear")):
+                continue
+            if game_data is not None:
+                gw_obj_a = game_data.gems_by_name.get(gw.gem_name)
+                if gw_obj_a is not None and "under the cull threshold" in (gw_obj_a.description or "").lower():
+                    continue
+            gw_spd_a = max(0.25, float(gw.speed or 0.8))
+            if gwl == "ball lightning":
+                hit_rate = 2.2
+            elif gwl in ("orb of storms", "thunderstorm", "eye of winter", "solar orb"):
+                hit_rate = 1.6
+            else:
+                hit_rate = gw_spd_a
+            r_sh = hit_rate * (max(0.0, float(gw.shock_chance or 0.0)) / 100.0)
+            r_ig = 0.75 if gwl == "flame wall" else (hit_rate * (max(0.0, float(gw.ignite_chance or 0.0)) / 100.0))
+            r_fr = (gw_spd_a * max(0.0, float(gw.freeze_buildup_avg or 0.0))) / 100.0
+            r_g = r_sh + r_ig + r_fr
+            r_ail_total += r_g
+            if r_g > best_ail_rate:
+                best_ail_rate = r_g
+                best_ail_gw = gw
+        spd_payoff = max(0.25, float(stats.speed or 1.0))
+        ail_duty = min(0.85, max(0.05, r_ail_total / (spd_payoff + 0.35)))
+        realized_ail = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * ail_duty
+        base_unthrottled_ail = max(1.0, stats.effective_dps * overlap_main)
+        mult_ail = min(1.0, max(0.02, realized_ail / base_unthrottled_ail))
+        return PaidBossRotationMetrics(
+            can_freeze_pinnacle=False,
+            is_consume_payoff=True,
+            primer_group_index=best_ail_gw.index if best_ail_gw else 0,
+            primer_skill_name=best_ail_gw.gem_name if best_ail_gw else "",
+            primer_dps=best_ail_gw.own_dps if best_ail_gw else 0.0,
+            primer_speed=best_ail_gw.speed if best_ail_gw else 0.0,
+            primer_buildup_rate_pct_per_sec=round(r_ail_total * 100.0, 3),
+            mana_throttle_mult=round(eta_mana_solo, 4),
+            utility_overhead_frac=round(util_overhead, 4),
+            shotgun_overlap=round(overlap_main, 3),
+            realized_paid_dps=round(realized_ail, 2),
+            burst_payoff_hit=round(stats.average_damage * overlap_main, 1),
+            duty_cycle_mult=round(mult_ail, 4),
         )
 
     # Single-consumption Freeze payoff (`SkillType.SkillConsumesFreeze`)

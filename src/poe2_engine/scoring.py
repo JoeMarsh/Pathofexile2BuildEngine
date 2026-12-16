@@ -306,12 +306,17 @@ def score_evaluation(
     # Anti-synergy check: Chaos Inoculation (1 Life) + Mind Over Matter WITHOUT Eldritch Battery (ES > 100).
     # In PoE2, Damage hits Energy Shield BEFORE Mana/Life, so MoM behind 1 Life protects 0 ES while halving Mana Recovery Rate!
     is_ci_mom_no_eb = bool(getattr(s, "chaos_immune", False) and mom_frac >= 0.50 and s.energy_shield > 100.0)
-    if is_ci_mom_no_eb:
+    is_pyro_mom = bool(getattr(s, "has_infernal_flame", False) and mom_frac >= 0.50)
+    if is_pyro_mom:
+        mom_mana = 0.0
+        violations.append("Pyromantic Pact + Mind Over Matter removes Mana pool while halving recovery")
+        penalty += 42.0
+    elif is_ci_mom_no_eb:
         mom_mana = 0.0
         violations.append("CI + Mind Over Matter without Eldritch Battery halves Mana Recovery to protect 1 Life")
         penalty += 38.0
     else:
-        mom_mana = unreserved_mana * mom_frac
+        mom_mana = 0.0 if getattr(s, "has_infernal_flame", False) else (unreserved_mana * mom_frac)
     # Lethal CI + ES-Bypass check (e.g. Heavy Buffer '5% of Damage taken bypasses Energy Shield' with 1 Life -> PhysMaxHit = 20, TotalEHP = 54!)
     if is_chaos_immune and s.life <= 1.5 and s.energy_shield >= 1000.0 and s.phys_max_hit < 250.0:
         violations.append(f"Lethal ES-bypass with Chaos Inoculation (PhysMaxHit {s.phys_max_hit:.0f} with 1 Life)")

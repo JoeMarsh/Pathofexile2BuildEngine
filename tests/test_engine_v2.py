@@ -1347,3 +1347,123 @@ def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
     assert boss_rep.avg_ttk_seconds >= 18.0  # 5.04M HP / 260k DPS + 2.5s phase ~ 22-24s, never 5.0s!
 
 
+def test_v212_top10_sanity_loopholes_closed() -> None:
+    """Verify all 4 Top-10 mechanical loopholes (Archmage/Pyromantic/Zenith, Spell Totem charges, Infusions/Wildsurge, Snap) are closed."""
+    from poe2_engine.data_extractor import CACHE_DIR, load_game_data
+    from poe2_engine.optimizer import _pick_spirit_gems, _spirit_buff_compatible
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, mana_sustainability_factor
+    from poe2_engine.site_exporter import _validate_combo_mechanic
+    from poe2_engine.synergy import get_synergy_graph
+    from poe2_engine.trainer import resolve_totem_limit
+    from poe2_engine.tree_optimizer import _eligible_keystones
+
+    gd = load_game_data(CACHE_DIR)
+
+    # 1. Archmage blocked on Channelling (Flameblast), Totems (Spell Totem), and Pyromantic Pact; Zenith blocked on Totems
+    fb_gem = gd.find_gem("Flameblast")
+    st_gem = gd.find_gem("Spell Totem")
+    cm_gem = gd.find_gem("Comet")
+    fs_gem = gd.find_gem("Firestorm")
+    sn_gem = gd.find_gem("Snap")
+
+    assert not _spirit_buff_compatible("Archmage", fb_gem)
+    assert not _spirit_buff_compatible("Archmage", st_gem)
+    assert _spirit_buff_compatible("Archmage", cm_gem, has_infernal_flame=False)
+    assert not _spirit_buff_compatible("Archmage", cm_gem, has_infernal_flame=True)
+
+    pyro_sp = [g.name for g in _pick_spirit_gems(gd, fs_gem, max_spirit=240, defense_profile="es_hybrid", has_infernal_flame=True)]
+    assert "Archmage" not in pyro_sp and "Mana Remnants" not in pyro_sp
+
+    tot_sups = {g.name.lower() for g in gd.get_compatible_supports(st_gem, limit=40)}
+    assert "zenith i" not in tot_sups and "zenith ii" not in tot_sups
+
+    # 2. Wildsurge Incantation excluded on sustained duration storms (Firestorm)
+    dummy_st = BuildStats.from_dict({
+        "totalDPS": 100_000.0,
+        "effectiveDPS": 100_000.0,
+        "averageDamage": 50_000.0,
+        "speed": 2.0,
+        "critChance": 25.0,
+        "critMultiplier": 300.0,
+        "hitChance": 100.0,
+        "manaCost": 60.0,
+        "life": 2200.0,
+        "energyShield": 4500.0,
+        "mana": 1600.0,
+        "manaUnreserved": 1600.0,
+        "spirit": 220.0,
+        "spiritUnreserved": 25.0,
+        "totalEHP": 35_000.0,
+        "physMaxHit": 10_000.0,
+        "fireMaxHit": 28_000.0,
+        "coldMaxHit": 28_000.0,
+        "lightningMaxHit": 28_000.0,
+        "chaosMaxHit": 20_000.0,
+        "fireRes": 75.0,
+        "coldRes": 75.0,
+        "lightningRes": 75.0,
+        "chaosRes": 65.0,
+        "lifeRegen": 80.0,
+        "manaRegen": 220.0,
+        "activeTotemLimit": 4.0,
+        "hasInfernalFlame": True,
+    })
+    dummy_ev = EvaluationResult(
+        ok=True,
+        character_level=95,
+        class_name="Witch",
+        ascendancy_name="Infernalist",
+        main_skill_name="Firestorm",
+        used_passives=118,
+        used_ascendancy=8,
+        stats=dummy_st,
+    )
+    allowed_fs = _eligible_keystones(fs_gem, "es_hybrid", dummy_ev, offense_profile="hit_crit")
+    assert "Wildsurge Incantation" not in allowed_fs
+
+    # Pyromantic Pact self-burn throttles unsustainable Archmage-scale Flame spend rates
+    eta_high, _ = mana_sustainability_factor(320.0, 2.5, 1.0, False, dummy_st)
+    assert eta_high < 0.70
+
+    # 3. Spell Totem capped to 1 active totem with Lingering Illusion alone; unlocks 3 with Voll's Protector / Siphoning Strike
+    li_gem = gd.find_gem("Lingering Illusion")
+    assert resolve_totem_limit(gd, st_gem, dummy_st, [], [li_gem], []) == 1
+    assert resolve_totem_limit(
+        gd, st_gem, dummy_st, [], [li_gem], [], items=[{"slot": "Body Armour", "raw": "Voll's Protector\nIron Cuirass"}]
+    ) == 3
+
+    # 4. Per-cast Fire-Infused Comet blends infused + uninfused damage by Living Bomb supply rate
+    comet_st = BuildStats(**{**dummy_st.__dict__, "effective_dps": 3_000_000.0, "speed": 0.85, "has_infernal_flame": False})
+    lb_gw = GroupWitness(index=2, label="Combo (Living Bomb [fire_infusion])", gem_name="Living Bomb", speed=1.1)
+    paid_comet = evaluate_paid_boss_cycle(cm_gem, [], comet_st, [lb_gw], game_data=gd, one_button=False)
+    assert paid_comet.realized_paid_dps < 2_350_000.0
+
+    # 5. Snap consumes Freeze/Shock/Ignite throttled by Ball Lightning's actual 16.5% Shock application rate, labeled [shock]
+    sg = get_synergy_graph(gd)
+    assert "shock" in sg.mechanics["Ball Lightning"].produces
+    assert "ignite" not in sg.mechanics["Ball Lightning"].produces
+    assert {"freeze", "shock", "ignite"} <= set(sg.mechanics["Snap"].consumes)
+    assert _validate_combo_mechanic(gd, "Snap", "Ball Lightning", "ignite") == "shock"
+
+    snap_st = BuildStats(
+        **{
+            **dummy_st.__dict__,
+            "effective_dps": 2_090_000.0,
+            "speed": 2.61,
+            "has_infernal_flame": False,
+            "consumes_freeze": True,
+            "shock_chance": 0.0,
+            "ignite_chance": 0.0,
+            "freeze_buildup_avg": 0.0,
+        }
+    )
+    bl_gw = GroupWitness(
+        index=2, label="Combo (Ball Lightning [shock])", gem_name="Ball Lightning",
+        speed=1.1, shock_chance=16.53, ignite_chance=0.0, freeze_buildup_avg=0.01,
+    )
+    paid_snap = evaluate_paid_boss_cycle(sn_gem, [], snap_st, [bl_gw], game_data=gd, one_button=False)
+    assert paid_snap.realized_paid_dps < 450_000.0
+
+
+

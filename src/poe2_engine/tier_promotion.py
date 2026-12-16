@@ -599,7 +599,7 @@ def _promote_single_entry_worker(
                 mc = int(spec["skills"][0]["gems"][ma_idx].get("count", 1))
         elif "totem" in tags:
             all_n = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
-            mc = resolve_totem_limit(gd, gem, ev.stats, all_n, sp_gems, spec.get("skills", [])[1:])
+            mc = resolve_totem_limit(gd, gem, ev.stats, all_n, sp_gems, spec.get("skills", [])[1:], items=spec.get("items"))
             set_main_skill_count(spec, mc, game_data=gd)
             ev_t = worker.evaluate_spec(spec)
             if ev_t.ok:

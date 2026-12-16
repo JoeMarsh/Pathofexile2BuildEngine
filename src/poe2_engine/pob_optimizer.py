@@ -773,7 +773,7 @@ def _export_entry_to_xml(
 
     if ev1.ok:
         if "totem" in gem.tags:
-            tot_lim = resolve_totem_limit(gd, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+            tot_lim = resolve_totem_limit(gd, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:], items=spec.get("items"))
             if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
                 mc = tot_lim
                 set_main_skill_count(spec, mc, game_data=gd)

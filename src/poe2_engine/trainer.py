@@ -827,25 +827,54 @@ def resolve_totem_limit(
     all_nodes: list[int],
     spirit_gems: list[GemInfo],
     utility_groups: list[dict[str, Any]] | None = None,
+    items: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
 ) -> int:
     """Resolve honest active totem count from live PoB2 stats (shared by trainer & site exporter)."""
     tot_lim = max(1, int(round(getattr(eval_stats, "active_totem_limit", 1.0) or 1.0)))
-    # Charge-gated meta totems (e.g. Ancestral Warrior Totem / Spell Totem) can report a high internal
-    # limit in PoB2 0_5 despite requiring Power/Endurance charges -> cap to honest sustained count.
+    # Charge-gated meta totems (e.g. Ancestral Warrior Totem / Spell Totem: 3 Power/Endurance Charges per totem, 8s base duration)
+    # require 9 charges every ~8-9.6s to sustain 3 totems, OR Ancestral Bond (which removes the charge cost at 75 Spirit per totem,
+    # unreserved dynamically in-game and not subtracted from PoB2's static SpiritUnreserved).
     if "conditional" in gem.tags:
         has_ab = any(
             str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
             for nid in all_nodes
         )
-        equipped_charge_gens = {sg.name.lower() for sg in spirit_gems} | {
+        if has_ab:
+            unres_sp = max(0.0, float(getattr(eval_stats, "spirit_unreserved", 0.0) or 0.0))
+            sp_totems = max(1, int(unres_sp // 75.0))
+            return min(tot_lim, 3, sp_totems)
+
+        desc_low = (gem.description or "").lower()
+        accepts_power = "power" in desc_low
+        accepts_endurance = "endurance" in desc_low
+        equipped_gems = {sg.name.lower() for sg in spirit_gems} | {
             str(g.get("name", "")).lower()
             for grp in (utility_groups or ())
             for g in grp.get("gems", ())
         }
-        has_charge_gen = bool(
-            equipped_charge_gens & {"lingering illusion", "profane ritual", "siphoning strike", "combat frenzy"}
+        raw_items_low = " ".join(
+            str(it.get("raw", "") if isinstance(it, dict) else it).lower()
+            for it in (items or ())
         )
-        tot_lim = min(tot_lim, 3 if (has_ab or has_charge_gen) else 1)
+        crit_pct = float(getattr(eval_stats, "crit_chance", 0.0) or 0.0)
+        has_resonance = bool(getattr(eval_stats, "resonance_keystone", False)) or any(
+            str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "resonance"
+            for nid in all_nodes
+        )
+        has_repeatable_power = accepts_power and (
+            ("voll's protector" in raw_items_low and crit_pct >= 15.0)
+            or ("redflare conduit" in raw_items_low)
+            or ("siphoning strike" in equipped_gems)
+            or (has_resonance and bool(equipped_gems & {"combat frenzy", "sniper's mark"}))
+        )
+        has_repeatable_endurance = accepts_endurance and (
+            ("hateforge" in raw_items_low)
+            or ("redflare conduit" in raw_items_low)
+            or ("enduring cry" in equipped_gems)
+        )
+        # Note: Lingering Illusion (~1 charge per boss-hit dodge-roll illusion) and Profane Ritual (requires corpses)
+        # cannot sustain 9 charges every 8s on a single-target Pinnacle boss -> cap to 1 sustained totem!
+        tot_lim = min(tot_lim, 3 if (has_repeatable_power or has_repeatable_endurance) else 1)
     else:
         tot_lim = min(tot_lim, 6)
     return tot_lim
@@ -1952,7 +1981,7 @@ def _execute_episode_core(
     # 3. Trim spirit gems if over-reserved in PoB2 (or solve exact max legal minion/totem count!)
     if "totem" in gem.tags and tree_sol.evaluation.ok:
         tot_lim = resolve_totem_limit(
-            game_data, gem, tree_sol.evaluation.stats, tree_sol.all_nodes, spirit_gems, utility_groups
+            game_data, gem, tree_sol.evaluation.stats, tree_sol.all_nodes, spirit_gems, utility_groups, items=gear.items
         )
         if tot_lim != main_count:
             main_count = tot_lim
@@ -4423,7 +4452,7 @@ def _export_elites(
             gear.items = list(spec.get("items") or gear.items)
         if ev1.ok:
             if "totem" in gem.tags:
-                tot_lim = resolve_totem_limit(game_data, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+                tot_lim = resolve_totem_limit(game_data, gem, ev1.stats, all_nodes, sp_gems, spec.get("skills", [])[1:], items=spec.get("items"))
                 if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                     main_count = tot_lim
                     set_main_skill_count(spec, main_count, game_data=game_data)
@@ -4943,7 +4972,7 @@ def save_multi_category_report(
                         gear.items = list(spec.get("items") or gear.items)
                     if ev.ok:
                         if "totem" in gem.tags:
-                            tot_lim = resolve_totem_limit(game_data, gem, ev.stats, all_nodes, sp_gems, spec.get("skills", [])[1:])
+                            tot_lim = resolve_totem_limit(game_data, gem, ev.stats, all_nodes, sp_gems, spec.get("skills", [])[1:], items=spec.get("items"))
                             if tot_lim != main_count and spec.get("skills") and spec["skills"][0].get("gems"):
                                 main_count = tot_lim
                                 set_main_skill_count(spec, main_count, game_data=game_data)

@@ -691,6 +691,20 @@ def _reconstruct_spec_and_gear(
         [] if (is_1b or entry.one_button) else entry.weapon_set1_nodes,
         [] if (is_1b or entry.one_button) else entry.weapon_set2_nodes,
     )
+    # Strip Wildsurge Incantation leaf keystone on sustained duration storms (75% less duration collapses multi-storm overlap)
+    if "storm" in gem.tags and "duration" in gem.tags:
+        alloc_union = set(ws_clean_m) | set(ws_clean_w1) | set(ws_clean_w2)
+        ws_ks_drop: set[int] = set()
+        for nid_ws in list(alloc_union):
+            nd_ws = gd.nodes.get(int(nid_ws)) or {}
+            if nd_ws.get("isKeystone") and str(nd_ws.get("name", "")).strip().lower() == "wildsurge incantation":
+                nbrs_alloc = [nb for nb in gd.main_graph.neighbors(int(nid_ws)) if nb in alloc_union]
+                if len(nbrs_alloc) <= 1:
+                    ws_ks_drop.add(int(nid_ws))
+        if ws_ks_drop:
+            ws_clean_m = [n for n in ws_clean_m if int(n) not in ws_ks_drop]
+            ws_clean_w1 = [n for n in ws_clean_w1 if int(n) not in ws_ks_drop]
+            ws_clean_w2 = [n for n in ws_clean_w2 if int(n) not in ws_ks_drop]
     ws_map = {str(n): 1 for n in ws_clean_w1}
     ws_map.update({str(n): 2 for n in ws_clean_w2})
     all_nodes = list(dict.fromkeys([*ws_clean_m, *ws_clean_w1, *ws_clean_w2, *entry.ascendancy_nodes]))
@@ -743,19 +757,30 @@ def _reconstruct_spec_and_gear(
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
     gear.items = cap_charms_to_belt(gear.items)
+    from poe2_engine.data_extractor import has_pyromantic_pact
+    from poe2_engine.optimizer import _meta_totem_payload_gem, _pick_spirit_gems, _spirit_buff_compatible
+
+    has_pyro = has_pyromantic_pact(gd, all_nodes) or bool(eval_stats and getattr(eval_stats, "has_infernal_flame", False))
+    is_totem_gem = "totem" in gem.tags
     has_ward_gear = items_grant_runic_ward(gear.items, game_data=gd, allocated_nodes=all_nodes)
-    # Replace any unpayable 0-Runic-Ward support (e.g. Scouring Flame) or 1.00x dead support (Burgeon I/II)
-    if any(is_unmodeled_dead_support(s) or (not has_ward_gear and requires_runic_ward_pool(s)) for s in sup_gems):
-        kept_sups: list[GemInfo] = [
-            s for s in sup_gems if not (is_unmodeled_dead_support(s) or (not has_ward_gear and requires_runic_ward_pool(s)))
-        ]
+    # Replace any unpayable 0-Runic-Ward support (e.g. Scouring Flame), 1.00x dead support (Burgeon I/II), or dead Zenith on Totems
+    def _is_illegal_sup(s_obj: GemInfo) -> bool:
+        if is_unmodeled_dead_support(s_obj) or (not has_ward_gear and requires_runic_ward_pool(s_obj)):
+            return True
+        if is_totem_gem and s_obj.name.strip().lower() in ("zenith i", "zenith ii"):
+            return True
+        return False
+
+    if any(_is_illegal_sup(s) for s in sup_gems):
+        kept_sups: list[GemInfo] = [s for s in sup_gems if not _is_illegal_sup(s)]
         need_sups = len(sup_gems) - len(kept_sups)
         used_fams: set[str] = set()
         for ks in kept_sups:
             used_fams.update(support_family_keys(ks))
         has_lin_kept = any(ks.is_lineage for ks in kept_sups)
+        sup_target_gem = (_meta_totem_payload_gem(gd, gem) or gem) if is_totem_gem else gem
         cand_repl = gd.get_compatible_supports(
-            gem,
+            sup_target_gem,
             max_level=tier_cfg.character_level,
             limit=35,
             offense_profile=gear.offense_profile,
@@ -765,6 +790,8 @@ def _reconstruct_spec_and_gear(
         for cs in cand_repl:
             if need_sups <= 0:
                 break
+            if _is_illegal_sup(cs):
+                continue
             if cs.is_lineage and has_lin_kept:
                 continue
             cfams = support_family_keys(cs)
@@ -799,6 +826,40 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
+    # Strip dead/anti-synergistic Spirit buffs (e.g. Archmage on Channelling/Totem/Pyromantic Pact; Mana Remnants on Pyromantic Pact)
+    # and backfill compatible Spirit buffs within eff_spirit so freed Spirit is put to productive use!
+    is_chan_or_tot_sp = ("channelling" in gem.tags) or ("totem" in gem.tags)
+    cleaned_sp = [
+        sg for sg in sp_gems
+        if not (sg.name.lower() == "archmage" and (is_chan_or_tot_sp or has_pyro))
+        and not (has_pyro and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+    ]
+    if len(cleaned_sp) != len(sp_gems):
+        used_sp_clean = sum(max(0, sg.spirit_cost) for sg in cleaned_sp)
+        existing_sp_names = {sg.name.lower() for sg in cleaned_sp}
+        backfill_cands = _pick_spirit_gems(
+            gd,
+            gem,
+            max_spirit=eff_spirit,
+            defense_profile=gear.defense_profile,
+            playstyle="balanced",
+            weapon_type=gear.weapon_type,
+            max_gem_level=tier_cfg.character_level,
+            offense_profile=gear.offense_profile,
+            gear=gear,
+            one_button=is_1b,
+            has_infernal_flame=has_pyro,
+        )
+        for cand_sg in backfill_cands:
+            if cand_sg.name.lower() in existing_sp_names:
+                continue
+            c_cost = max(0, cand_sg.spirit_cost)
+            if used_sp_clean + c_cost <= eff_spirit:
+                cleaned_sp.append(cand_sg)
+                existing_sp_names.add(cand_sg.name.lower())
+                used_sp_clean += c_cost
+        sp_gems = cleaned_sp
+
     was_partner_pruned = (not entry.combo_partner) and (
         getattr(entry, "partner_lift_pct", None) is not None
     )
@@ -808,6 +869,8 @@ def _reconstruct_spec_and_gear(
         for nid in all_nodes
         if (gd.nodes.get(int(nid)) or {}).get("isKeystone")
     } | {str(k).strip().lower() for k in (getattr(entry, "keystones", None) or ())}
+    if has_pyro:
+        alloc_ks_names.add("pyromantic pact")
     allow_util_lineage = (not tier_cfg.is_ssf) and not any(s.is_lineage for s in sup_gems)
     u_groups = _pick_utility_skill_groups(
         gd,
@@ -914,6 +977,45 @@ def _index_uniques(
     return items
 
 
+def _validate_combo_mechanic(
+    gd: GameData,
+    main_skill_name: str,
+    partner_skill_name: str,
+    candidate_mechanic: str,
+    live_pair_mechanic: str = "",
+) -> str:
+    """Ensure comboMechanic always matches a real mechanic actually shared by partnerSkill and mainSkill."""
+    if not partner_skill_name:
+        return ""
+    sg = get_synergy_graph(gd)
+    m_sm = sg.mechanics.get(main_skill_name)
+    p_sm = sg.mechanics.get(partner_skill_name)
+    if m_sm is None or p_sm is None:
+        return candidate_mechanic or live_pair_mechanic
+    shared = set((p_sm.produces & m_sm.consumes) | (m_sm.produces & p_sm.consumes))
+    mg_obj = gd.gems_by_name.get(main_skill_name)
+    if mg_obj is not None:
+        lp = sg.resolve_combo_partner(mg_obj, one_button=False)
+        if lp is not None and lp.partner_skill.strip().lower() == partner_skill_name.strip().lower() and lp.mechanic:
+            shared.add(lp.mechanic)
+            if not live_pair_mechanic:
+                live_pair_mechanic = lp.mechanic
+    if not shared:
+        return live_pair_mechanic or ""
+    if candidate_mechanic and candidate_mechanic in shared:
+        return candidate_mechanic
+    if live_pair_mechanic and live_pair_mechanic in shared:
+        return live_pair_mechanic
+    for pref_m in (
+        "shock", "freeze", "ignite", "detonator", "poison_gas", "tempest_bell",
+        "lightning_rod", "fire_infusion", "cold_infusion", "lightning_infusion",
+        "power_charge", "frenzy_charge", "armour_break", "chaos_dot", "whirlwind",
+    ):
+        if pref_m in shared:
+            return pref_m
+    return sorted(shared)[0]
+
+
 def _format_skill_groups(
     gd: GameData,
     raw_groups: list[dict[str, Any]],
@@ -923,6 +1025,11 @@ def _format_skill_groups(
     groups_out: list[dict[str, Any]] = []
     for idx, grp in enumerate(raw_groups):
         lbl = str(grp.get("label") or f"Skill {idx + 1}")
+        m_combo_lbl = re.match(r"^(Combo|Co-DPS) \(([^\[\]]+?) \[([^\]]+)\]\)$", lbl)
+        if m_combo_lbl:
+            role_pfx, p_nm_lbl, mech_lbl = m_combo_lbl.group(1), m_combo_lbl.group(2).strip(), m_combo_lbl.group(3).strip()
+            valid_mech = _validate_combo_mechanic(gd, entry.main_skill, p_nm_lbl, mech_lbl)
+            lbl = f"{role_pfx} ({p_nm_lbl} [{valid_mech}])" if valid_mech else f"{role_pfx} ({p_nm_lbl})"
         gems: list[dict[str, Any]] = []
         raw_gems_list = list(grp.get("gems", []))
         grp_max_cnt = max((int(gx.get("count", 1)) for gx in raw_gems_list), default=1)
@@ -2660,7 +2767,7 @@ def _enrich_single_build_entry(
     if ev1.ok:
         if "totem" in gem.tags:
             tot_lim = resolve_totem_limit(
-                gd, gem, ev1.stats, all_nodes_p1, sp_gems, spec.get("skills", [])[1:]
+                gd, gem, ev1.stats, all_nodes_p1, sp_gems, spec.get("skills", [])[1:], items=spec.get("items")
             )
             if tot_lim != mc and spec.get("skills") and spec["skills"][0].get("gems"):
                 mc = tot_lim
@@ -2728,12 +2835,16 @@ def _enrich_single_build_entry(
         supports=sup_gems,
         game_data=gd,
     )
+    from poe2_engine.data_extractor import has_pyromantic_pact as _has_pyro_fn
+
     pruned_rest_site = prune_unwitnessed_utility_groups(
         spec.get("skills", [])[1:],
         earned_cfg_site,
         damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
         game_data=gd,
         has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in sup_gems),
+        has_infernal_flame=bool(ev1.ok and ev1.stats.has_infernal_flame) or _has_pyro_fn(gd, all_nodes_p1),
+        main_gem=gem,
     )
     if spec.get("skills"):
         spec["skills"] = [spec["skills"][0], *pruned_rest_site]
@@ -3783,12 +3894,24 @@ def export_static_site(
         )
         live_pair = None if was_cp_pruned else synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
         live_cp = e.combo_partner or (live_pair.partner_skill if live_pair else "")
-        live_cm = e.combo_mechanic or (live_pair.mechanic if live_pair else "")
-        # Resolve keystones, ascendancy notables, anoint node ID
+        raw_cm = e.combo_mechanic or (live_pair.mechanic if live_pair else "")
+        live_cm = _validate_combo_mechanic(
+            gd,
+            target_gem.name,
+            live_cp,
+            raw_cm,
+            live_pair_mechanic=(live_pair.mechanic if (live_pair and live_pair.partner_skill == live_cp) else ""),
+        )
+        # Resolve keystones, ascendancy notables, anoint node ID (excluding stripped Wildsurge Incantation on sustained storms)
+        is_sustained_storm_exp = "storm" in target_gem.tags and "duration" in target_gem.tags
         keystone_nodes = [
             nid
             for nid in (*e.main_nodes, *e.weapon_set2_nodes)
             if gd.nodes.get(nid, {}).get("isKeystone")
+            and not (
+                is_sustained_storm_exp
+                and str(gd.nodes.get(nid, {}).get("name", "")).strip().lower() == "wildsurge incantation"
+            )
         ]
         asc_notable_nodes = [
             nid

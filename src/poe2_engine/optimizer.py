@@ -1223,7 +1223,20 @@ def _pick_utility_skill_groups(
                 groups.append({"label": "Combo (Profane Ritual [power_charge])", "enabled": True, "includeInFullDPS": False, "gems": pr_gems})
                 added_gem_names.add("profane ritual")
     if is_spell and not is_minion:
-        if ("lightning" in eff_tags or "storm" in eff_tags or _is_meta_totem(main_gem)) and "mana tempest" not in added_gem_names:
+        from poe2_engine.data_extractor import requires_mana_fuel_spending
+
+        alloc_ks_low = {str(k).strip().lower() for k in (allocated_keystones or ())}
+        has_no_mana_casting = (
+            "pyromantic pact" in alloc_ks_low
+            or "blood magic" in alloc_ks_low
+            or requires_mana_fuel_spending(main_gem)
+            or "totem" in tags
+        )
+        if (
+            not has_no_mana_casting
+            and ("lightning" in eff_tags or "storm" in eff_tags)
+            and "mana tempest" not in added_gem_names
+        ):
             mt_gems = _attach_supports("Mana Tempest", (), max_sups=0)
             if mt_gems:
                 groups.append({"label": "Empower (Mana Tempest)", "enabled": True, "includeInFullDPS": False, "gems": mt_gems})
@@ -1439,6 +1452,7 @@ def _spirit_buff_compatible(
     weapon_type: str = "",
     offense_profile: str = "",
     gear: GearPlan | None = None,
+    has_infernal_flame: bool = False,
 ) -> bool:
     """Strictly verify PoE2 mechanical compatibility between a Spirit buff and the main skill + weapon."""
     b = buff_name.strip().lower()
@@ -1488,8 +1502,19 @@ def _spirit_buff_compatible(
     if b == "raging spirits":
         return is_spell and "fire" in tags
     if b == "archmage":
-        # PoE2 Archmage adds Lightning Damage to Hit Spells at +6% Max Mana cost — never brick Chaos DoT builds!
-        return is_spell and has_ele and not is_minion and "chaos" not in tags
+        # PoE2 Archmage ("Non-Channelling Spells", scaled off Maximum Mana):
+        # 0.0% DPS on Channelling spells, does not apply to Totems, and anti-synergizes with Pyromantic Pact!
+        return (
+            is_spell
+            and has_ele
+            and not is_minion
+            and "chaos" not in tags
+            and "channelling" not in tags
+            and "totem" not in tags
+            and not has_infernal_flame
+        )
+    if b in ("mana remnants", "clarity i", "clarity ii"):
+        return is_spell and not is_minion and "totem" not in tags and not has_infernal_flame
     if b == "siphon elements":
         return is_spell and has_ele and not is_minion
     if b == "trinity":
@@ -1556,6 +1581,7 @@ def _pick_spirit_gems(
     offense_profile: str = "",
     gear: GearPlan | None = None,
     one_button: bool = False,
+    has_infernal_flame: bool = False,
 ) -> list[GemInfo]:
     """Select offensive + defensive/sustain Spirit buffs tailored to playstyle within the Spirit pool."""
     ps = normalize_playstyle(playstyle)
@@ -1593,7 +1619,14 @@ def _pick_spirit_gems(
         return True
 
     def _def_allowed(dname: str) -> bool:
-        if dname == "Mana Remnants" and ("spell" not in tags and mlow != "spell totem"):
+        from poe2_engine.data_extractor import requires_mana_fuel_spending
+
+        if dname == "Mana Remnants" and (
+            has_infernal_flame
+            or "totem" in tags
+            or "spell" not in tags
+            or requires_mana_fuel_spending(main_gem)
+        ):
             return False
         if dname == "Magma Barrier" and not has_shield:
             return False
@@ -1657,8 +1690,8 @@ def _pick_spirit_gems(
     if eff_off_low == "chaos_dot" or mlow in ("essence drain", "contagion", "dark effigy"):
         _try_add("Withering Presence")
     if (mlow == "spark" or ("spell" in tags and "lightning" in tags and "attack" not in tags and "chaos" not in tags)) and ps != "hardcore":
-        if _spirit_buff_compatible("Archmage", main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear):
-            if _try_add("Archmage"):
+        if _spirit_buff_compatible("Archmage", main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear, has_infernal_flame=has_infernal_flame):
+            if _try_add("Archmage") and not has_infernal_flame:
                 # Pair Mana Remnants right behind Archmage so tight Spirit pools never starve Archmage casters of Mana sustain!
                 _try_add("Mana Remnants")
     if eff_off_low == "bleed" and "attack" in tags and "minion" not in tags:
@@ -1678,7 +1711,7 @@ def _pick_spirit_gems(
         # Softcore prioritizes offensive Heralds + Blink travel speedup first, then 1 defense/sustain layer
         off_added = 0
         for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
-            if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear):
+            if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear, has_infernal_flame=has_infernal_flame):
                 if _try_add(name):
                     off_added += 1
                     if off_added >= 2:
@@ -1707,7 +1740,7 @@ def _pick_spirit_gems(
     # 2. Fill remaining Spirit with compatible offensive heralds / buffs
     off_added = 0
     for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
-        if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear):
+        if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear, has_infernal_flame=has_infernal_flame):
             if _try_add(name):
                 off_added += 1
                 if off_added >= 2 or len(chosen) >= 4:
@@ -2036,12 +2069,16 @@ def prune_unwitnessed_utility_groups(
     damage_shares: dict[str, float] | None = None,
     game_data: GameData | None = None,
     has_rakiatas_flow: bool = False,
+    has_infernal_flame: bool = False,
+    main_gem: GemInfo | None = None,
 ) -> list[dict[str, Any]]:
-    """Prune dead conditional utility groups (e.g. Charged Staff without Power Charges) and align curses to witnessed damage type."""
+    """Prune dead conditional utility groups (e.g. Charged Staff without Power Charges, Archmage/Mana Tempest with Pyromantic Pact) and align curses."""
     if not utility_groups:
         return []
     out: list[dict[str, Any]] = []
     has_power = bool(earned_cfg.get("usePowerCharges"))
+    main_tags = set(main_gem.tags) if main_gem is not None else set()
+    is_chan_or_totem = ("channelling" in main_tags) or ("totem" in main_tags)
     target_curse_name: str | None = None
     if damage_shares and game_data is not None:
         phys_sh = float(damage_shares.get("Physical", 0.0) or 0.0)
@@ -2065,6 +2102,20 @@ def prune_unwitnessed_utility_groups(
         g0_low = str(gems[0].get("name", "")).strip().lower()
         if g0_low == "charged staff" and not has_power:
             continue
+        if g0_low == "archmage" and (has_infernal_flame or is_chan_or_totem):
+            continue
+        if g0_low in ("mana remnants", "mana tempest") and has_infernal_flame:
+            continue
+        if g0_low == "mana tempest" and "totem" in main_tags:
+            continue
+        if has_infernal_flame and len(gems) > 1:
+            cleaned_gems = [
+                g for idx_g, g in enumerate(gems)
+                if idx_g == 0 or not str(g.get("name", "")).strip().lower().startswith(("clarity ", "mysticism "))
+            ]
+            if len(cleaned_gems) != len(gems):
+                grp = {**grp, "gems": cleaned_gems}
+                gems = cleaned_gems
         if (
             target_curse_name is not None
             and g0_low in offensive_curses
@@ -2409,12 +2460,17 @@ def infer_earned_config(
         cfg["multiplierWitheredStackCount"] = 8
     if eval_stats and getattr(eval_stats, "can_armour_break", False):
         cfg["conditionEnemyArmourBroken"] = True
-    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked, MoM is off, AND continuous mana recovery >= drain!
-    if eval_stats and any(sn in ("zenith ii", "zenith i") for sn in support_names):
+    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked, not a Totem, MoM/Pyromantic Pact are off, AND continuous mana recovery >= drain!
+    if eval_stats and "totem" not in tags and any(sn in ("zenith ii", "zenith i") for sn in support_names):
         mom_z = float(getattr(eval_stats, "mind_over_matter_pct", 0.0) or 0.0)
         m_max_z = float(getattr(eval_stats, "mana", 0.0) or 0.0)
         m_unres_z = float(getattr(eval_stats, "mana_unreserved", m_max_z) or 0.0)
-        if mom_z <= 0.0 and not getattr(eval_stats, "blood_magic", False) and (m_max_z <= 0.0 or m_unres_z >= m_max_z * 0.90):
+        if (
+            mom_z <= 0.0
+            and not getattr(eval_stats, "blood_magic", False)
+            and not getattr(eval_stats, "has_infernal_flame", False)
+            and (m_max_z <= 0.0 or m_unres_z >= m_max_z * 0.90)
+        ):
             m_cost_z = max(0.0, float(getattr(eval_stats, "mana_cost", 0.0) or 0.0))
             m_rec_z = (
                 max(0.0, float(getattr(eval_stats, "mana_regen", 0.0) or 0.0))
@@ -2840,7 +2896,12 @@ def _build_spec_dict(
         skills = [main_grp_dict]
     if one_button and skills:
         skills[0]["oneButton"] = True
+    from poe2_engine.data_extractor import has_pyromantic_pact
+
     has_brutality = any("brutality" in s.name.lower() for s in supports)
+    has_pyro_spec = has_pyromantic_pact(game_data, nodes)
+    main_tags_spec = set(main_gem.tags)
+    is_chan_or_totem_spec = ("channelling" in main_tags_spec) or ("totem" in main_tags_spec)
     _brutality_blocked_spirit = frozenset({
         "herald of thunder", "herald of ice", "herald of ash",
         "trinity", "elemental conflux", "archmage", "siphon elements",
@@ -2848,6 +2909,8 @@ def _build_spec_dict(
     eff_spirit_gems = [
         sg for sg in spirit_gems
         if not (has_brutality and sg.name.lower() in _brutality_blocked_spirit)
+        and not (sg.name.lower() == "archmage" and (is_chan_or_totem_spec or has_pyro_spec))
+        and not (has_pyro_spec and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
     ]
 
     # Compute honest spare Spirit budget for Tier-I/II Spirit supports (Vitality II=40, Clarity II=20, etc.)
@@ -2880,6 +2943,15 @@ def _build_spec_dict(
         else utility_groups
     )
     eff_utility_groups = strip_unique_conflicting_curses(eff_utility_groups, gear, nodes, game_data)
+    if has_pyro_spec or "totem" in main_tags_spec:
+        eff_utility_groups = [
+            grp for grp in (eff_utility_groups or ())
+            if not (
+                grp.get("gems")
+                and str(grp["gems"][0].get("name", "")).strip().lower()
+                in ({"mana tempest", "archmage", "mana remnants"} if has_pyro_spec else {"mana tempest"})
+            )
+        ]
     used_active_names: set[str] = {main_gem.name.lower()}
     for grp in (eff_utility_groups or ()):
         if grp.get("gems"):
@@ -2928,6 +3000,8 @@ def _build_spec_dict(
         if game_data is not None and level >= 70:
             local_sp_fams: set[str] = set()
             for sname, scost_fallback in SPIRIT_SUPPORT_MAP.get(sg_low, []):
+                if has_pyro_spec and sname.lower().startswith(("clarity ", "mysticism ")):
+                    continue
                 fams = _support_fams(game_data, sname)
                 if fams & local_sp_fams:
                     continue
@@ -3508,7 +3582,6 @@ def optimize_support_gems(
             "Rapid Casting III",
             "Rapid Casting II",
             "Deliberation",
-            "Zenith II",
             "Spell Echo",
             "Spell Cascade",
             "Pinpoint Critical",
@@ -3532,7 +3605,7 @@ def optimize_support_gems(
             clow = c.name.lower()
             if clow in _SOLO_CAP_SUPPORTS and eff_max_supports > _SOLO_CAP_SUPPORTS[clow]:
                 continue
-            if clow == "extraction" or (is_ci_build and clow == "lifetap"):
+            if clow in ("extraction", "zenith i", "zenith ii") or (is_ci_build and clow == "lifetap"):
                 continue
             candidates.append(c)
             if len(candidates) >= max(candidate_limit, 28):

@@ -313,8 +313,8 @@ class ProducerConsumerGraph:
                 consumes.add("lightning_infusion")
             else:
                 produces.add("lightning_infusion")
-        if "all three types of elemental infusion" in desc_low or "elemental infusion" in desc_low:
-            if any(w in desc_low for w in ("consume", "consumes")):
+        if "all three types of elemental infusion" in desc_low or "elemental infusion" in desc_low or "an infusion remnant" in desc_low:
+            if any(w in desc_low for w in ("consume", "consumes")) and "leaves behind" not in desc_low and "create an infusion remnant" not in desc_low:
                 consumes.update(("fire_infusion", "cold_infusion", "lightning_infusion"))
             elif any(w in desc_low for w in ("leaves behind", "remnant", "create", "grant")):
                 produces.update(("fire_infusion", "cold_infusion", "lightning_infusion"))
@@ -333,38 +333,66 @@ class ProducerConsumerGraph:
             produces.add("tempest_bell")
             is_co_dps_ground = True
 
-        # Shock / Freeze / Ignite producers & consumers (skip weapon-only tier-0 Solar Orb)
-        if ("orb" in tags and name_low != "solar orb") or name_low in ("orb of storms", "frost bomb", "flame wall", "thunderstorm"):
-            if "lightning" in tags:
+        # Shock / Freeze / Ignite producers & consumers (skip weapon-only tier-0 Solar Orb; evaluate uninfused base statSet for producers!)
+        base_rec = prof.base if prof.payoff_condition == "infusion" else prof.best
+        is_pure_ailment_consumer = (
+            "consume the elemental energy from a frozen, shocked or ignited" in desc_low
+            or (
+                "payoff" in tags
+                and "consume" in desc_low
+                and float(base_rec.shock_chance or 0.0) <= 0.05
+                and float(base_rec.ignite_chance or 0.0) <= 0.05
+                and float(base_rec.freeze_buildup_avg or 0.0) <= 0.05
+            )
+        )
+        if not is_pure_ailment_consumer:
+            if ("orb" in tags and name_low != "solar orb") or name_low in ("orb of storms", "frost bomb", "flame wall", "thunderstorm"):
+                if "lightning" in tags:
+                    produces.add("shock")
+                    produces.add("lightning_infusion")
+                if "cold" in tags:
+                    produces.add("freeze")
+                    produces.add("cold_infusion")
+                if "fire" in tags:
+                    produces.add("ignite")
+                    produces.add("fire_infusion")
+            if (
+                not ("under the cull threshold" in desc_low)
+                and (
+                    ("lightning" in tags and ("shock" in desc_low or "electrocute" in desc_low or "bolts of lightning" in desc_low))
+                    or float(base_rec.shock_chance or 0.0) >= 8.0
+                )
+            ):
                 produces.add("shock")
-                produces.add("lightning_infusion")
-            if "cold" in tags:
+            if (
+                float(base_rec.freeze_buildup_avg or 0.0) > 0.0
+                or ("cold" in tags and ("freeze" in desc_low or "freezing" in desc_low or "chill" in desc_low or "icy" in desc_low))
+            ) and prof.payoff_condition != "freeze":
                 produces.add("freeze")
-                produces.add("cold_infusion")
-            if "fire" in tags:
+            if (
+                "fire" in tags
+                and ("ignite" in desc_low or "burning" in desc_low or "oil" in desc_low)
+            ) or float(base_rec.ignite_chance or 0.0) >= 15.0:
                 produces.add("ignite")
-                produces.add("fire_infusion")
-        if ("lightning" in eff_tags and ("shock" in desc_low or "electrocute" in desc_low)) or float(prof.best.shock_chance or 0.0) >= 8.0:
-            produces.add("shock")
-        if (
-            float(prof.best.freeze_buildup_avg or 0.0) > 0.0
-            or ("cold" in eff_tags and ("freeze" in desc_low or "freezing" in desc_low or "chill" in desc_low or "icy" in desc_low))
-        ) and prof.payoff_condition != "freeze":
-            produces.add("freeze")
-        if ("fire" in eff_tags and ("ignite" in desc_low or "burning" in desc_low or "oil" in desc_low)) or float(prof.best.ignite_chance or 0.0) >= 15.0:
-            produces.add("ignite")
 
-        if prof.payoff_condition == "shock" or any(
-            p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked")
+        if (
+            prof.payoff_condition == "shock"
+            or any(p in desc_low for p in ("consumes shock", "consume shock", "shocked enemies", "shocked enemy", "lightning ailment", "detonates shock", "extra damage to shocked"))
+            or bool(re.search(r"consumes?\b[^.]{0,65}\bshock(?:ed)?\b", desc_low))
         ):
             consumes.add("shock")
         if (
             prof.payoff_condition == "freeze"
             or any(p in desc_low for p in ("consumes freeze", "consume freeze", "consume the freeze", "frozen enemies", "frozen enemy", "chilled or frozen"))
             or ("shatter" in desc_low and any(c in desc_low for c in ("cold", "frozen", "ice", "chill")))
+            or bool(re.search(r"consumes?\b[^.]{0,65}\bfroz(?:en|e)\b", desc_low))
         ):
             consumes.add("freeze")
-        if any(p in desc_low for p in ("consumes ignite", "consume ignite", "ignited enemies", "ignited enemy", "burning enemies")) or name_low in ("cluster grenade",):
+        if (
+            any(p in desc_low for p in ("consumes ignite", "consume ignite", "ignited enemies", "ignited enemy", "burning enemies"))
+            or bool(re.search(r"consumes?\b[^.]{0,65}\bignit(?:ed|e)\b", desc_low))
+            or name_low in ("cluster grenade",)
+        ):
             consumes.add("ignite")
 
         # Armour Break (covers 'Break Armour', 'weakening their Armour', Armour Piercing Rounds, Ferocious Roar, Resonating Shield)

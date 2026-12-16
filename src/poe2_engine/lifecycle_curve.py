@@ -532,7 +532,7 @@ def evaluate_playstyle_variants(
         if not ev0.ok:
             return bal_variant
         if "totem" in set(gem.tags):
-            tlim = resolve_totem_limit(gd, gem, ev0.stats, list(c_spec.get("nodes") or ()), [], c_spec.get("skills", [])[1:])
+            tlim = resolve_totem_limit(gd, gem, ev0.stats, list(c_spec.get("nodes") or ()), [], c_spec.get("skills", [])[1:], items=c_spec.get("items"))
             set_main_skill_count(c_spec, tlim, game_data=gd)
             ev0 = worker.evaluate_spec(c_spec)
         elif "minion" in set(gem.tags) and gem.spirit_cost > 0:
@@ -962,7 +962,7 @@ def evaluate_lifecycle_stages_in_pob(
                 set_main_skill_count(spec_stg, mc_s, game_data=gd)
                 ev_stg = worker.evaluate_spec(spec_stg)
             elif "totem" in set(active_gem.tags):
-                tl_s = resolve_totem_limit(gd, active_gem, ev_stg.stats, stg_nodes, sp_objs, u_grps_stg)
+                tl_s = resolve_totem_limit(gd, active_gem, ev_stg.stats, stg_nodes, sp_objs, u_grps_stg, items=spec_stg.get("items"))
                 set_main_skill_count(spec_stg, tl_s, game_data=gd)
                 ev_stg = worker.evaluate_spec(spec_stg)
             if ev_stg.ok and ev_stg.stats.spirit_unreserved < -1e-4:

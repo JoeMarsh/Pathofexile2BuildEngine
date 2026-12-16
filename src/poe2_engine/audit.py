@@ -1209,5 +1209,102 @@ def audit_site_exports(
                         f"{bid}: TTK {aud_ttk:.1f}s implies {implied_dps:,.0f} DPS vs displayed {aud_dps:,.0f} ({implied_dps / aud_dps:.2f}x)"
                     )
 
+        # 20. Dead Archmage (Channelling / Totem), Pyromantic Pact + Mana Gems clash, and Wildsurge on Sustained Storms
+        from poe2_engine.data_extractor import has_pyromantic_pact
+
+        mg_tags_aud = {t.lower() for t in (mg.tags if mg is not None else ())}
+        has_pyro_aud = has_pyromantic_pact(game_data, alloc_node_ids_aud)
+        if "archmage" in all_gems and ("channelling" in mg_tags_aud or "totem" in mg_tags_aud):
+            violations["dead_archmage_on_channelling_or_totem"].append(
+                f"{bid}: Archmage equipped on {main_name} (tags={sorted(mg_tags_aud & {'channelling', 'totem'})})"
+            )
+        if has_pyro_aud:
+            pyro_clashes = sorted(all_gems & {"archmage", "mana remnants", "mana tempest", "clarity i", "clarity ii"})
+            if pyro_clashes:
+                violations["pyromantic_pact_mana_gem_clash"].append(
+                    f"{bid}: Pyromantic Pact paired with {pyro_clashes}"
+                )
+        if "storm" in mg_tags_aud and "duration" in mg_tags_aud:
+            has_wildsurge_aud = any(
+                str((game_data.nodes.get(int(nid_a)) or {}).get("name", "")).strip().lower() == "wildsurge incantation"
+                for nid_a in alloc_node_ids_aud
+            )
+            if has_wildsurge_aud:
+                violations["wildsurge_on_sustained_storm"].append(
+                    f"{bid}: Wildsurge Incantation allocated on sustained storm {main_name}"
+                )
+
+        # 21. Dead Zenith on Totems & Unearned Charge-Gated Meta Totem Count (>1 without repeatable charge engine or Ancestral Bond)
+        if "totem" in mg_tags_aud:
+            dead_zen = sorted(main_gems & {"zenith i", "zenith ii"})
+            if dead_zen:
+                violations["dead_zenith_on_totem"].append(f"{bid}: {dead_zen} linked to {main_name}")
+            if "conditional" in mg_tags_aud:
+                xml_tot_cnt = 1
+                for sk0_el in root.findall(".//Skills//Skill")[:1]:
+                    for gm_t in sk0_el.findall("Gem"):
+                        c_val = int(gm_t.attrib.get("count", "1") or "1")
+                        if c_val > xml_tot_cnt:
+                            xml_tot_cnt = c_val
+                if xml_tot_cnt > 1:
+                    has_ab_aud = any(
+                        str((game_data.nodes.get(int(nid_a)) or {}).get("name", "")).strip().lower() == "ancestral bond"
+                        for nid_a in alloc_node_ids_aud
+                    )
+                    has_res_aud = any(
+                        str((game_data.nodes.get(int(nid_a)) or {}).get("name", "")).strip().lower() == "resonance"
+                        for nid_a in alloc_node_ids_aud
+                    )
+                    raw_items_aud = " ".join(str(x).lower() for x in items_by_id.values())
+                    has_rep_engine = (
+                        has_ab_aud
+                        or "voll's protector" in raw_items_aud
+                        or "redflare conduit" in raw_items_aud
+                        or "hateforge" in raw_items_aud
+                        or "siphoning strike" in all_gems
+                        or "enduring cry" in all_gems
+                        or (has_res_aud and bool(all_gems & {"combat frenzy", "sniper's mark"}))
+                    )
+                    if not has_rep_engine:
+                        violations["unearned_charge_totem_count"].append(
+                            f"{bid}: {main_name} count={xml_tot_cnt} without repeatable charge engine or Ancestral Bond"
+                        )
+
+        # 22. Combo Partner <-> Mechanic Label Integrity (e.g. Ball Lightning produces [shock], never [ignite]!)
+        from poe2_engine.synergy import get_synergy_graph
+
+        sg_aud = get_synergy_graph(game_data)
+        lp_aud = sg_aud.resolve_combo_partner(mg, one_button=False) if mg is not None else None
+
+        def _valid_mechs_for_pair(p_name_s: str) -> set[str]:
+            if mg is None:
+                return set()
+            m_sm_x = sg_aud.mechanics.get(mg.name)
+            p_sm_x = sg_aud.mechanics.get(p_name_s)
+            sh_x: set[str] = set()
+            if m_sm_x is not None and p_sm_x is not None:
+                sh_x |= set((p_sm_x.produces & m_sm_x.consumes) | (m_sm_x.produces & p_sm_x.consumes))
+            if lp_aud is not None and lp_aud.partner_skill.strip().lower() == p_name_s.strip().lower() and lp_aud.mechanic:
+                sh_x.add(lp_aud.mechanic)
+            return sh_x
+
+        cp_aud = str(data.get("comboPartner") or b_idx_ws.get("comboPartner") or "").strip()
+        cm_aud_str = str(data.get("comboMechanic") or b_idx_ws.get("comboMechanic") or "").strip()
+        if cp_aud and cm_aud_str and mg is not None:
+            shared_aud = _valid_mechs_for_pair(cp_aud)
+            if shared_aud and cm_aud_str not in shared_aud:
+                violations["mislabeled_combo_partner_mechanic"].append(
+                    f"{bid}: {mg.name} + {cp_aud} labeled [{cm_aud_str}] (valid={sorted(shared_aud)})"
+                )
+        for lbl_cm, _gs_cm in groups:
+            m_cl = re.match(r"^(?:Combo|Co-DPS) \(([^\[\]]+?) \[([^\]]+)\]\)$", lbl_cm.strip())
+            if m_cl and mg is not None:
+                p_lbl_nm, mech_lbl_nm = m_cl.group(1).strip(), m_cl.group(2).strip()
+                shared_l = _valid_mechs_for_pair(p_lbl_nm)
+                if shared_l and mech_lbl_nm not in shared_l:
+                    violations["mislabeled_combo_partner_mechanic"].append(
+                        f"{bid}: group '{lbl_cm}' mismatches valid={sorted(shared_l)}"
+                    )
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

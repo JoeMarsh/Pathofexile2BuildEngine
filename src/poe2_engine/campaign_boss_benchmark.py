@@ -1188,7 +1188,7 @@ def construct_act_checkpoint_spec(
     # Resolve Totem / Spirit-Minion / Companion counts honestly for this Act's actual Spirit pool
     tags = set(active_gem.tags)
     if "totem" in tags:
-        tlim = resolve_totem_limit(gd, active_gem, ev.stats, list(spec.get("nodes") or ()), [], spec.get("skills", [])[1:])
+        tlim = resolve_totem_limit(gd, active_gem, ev.stats, list(spec.get("nodes") or ()), [], spec.get("skills", [])[1:], items=spec.get("items"))
         set_main_skill_count(spec, tlim, game_data=gd)
         ev = worker.evaluate_spec(spec)
     elif "minion" in tags and active_gem.spirit_cost > 0:
