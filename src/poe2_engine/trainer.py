@@ -3642,7 +3642,7 @@ def train_on_simulator(
     enable_crossover: bool = True,
     strict_single_hit: bool = False,
     one_button: bool = False,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
     char_level_override: int | None = None,
     cache_dir: Path = CACHE_DIR,
     archive_path: Path | None = None,
@@ -4120,7 +4120,7 @@ def run_discovered_combo_promotion(
     game_data: GameData | None = None,
     economy: EconomySnapshot | None = None,
     budget_name: str = "endgame",
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
     one_button: bool = False,
     workers: int = 16,
     iterations: int = 55,
@@ -4379,7 +4379,7 @@ def _export_elites(
     out_dir: Path,
     strict_single_hit: bool = False,
     one_button: bool = False,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
 ) -> Path | None:
     if not top_elites:
         return None
@@ -5140,7 +5140,7 @@ def run_unified_fork_campaign(
     ep_fork_ssf = max(2, ep_total - ep_gate_a_sc - ep_gate_a_hc - ep_fork_hc)
 
     # Phase 1A: Gate A Softcore Discovery
-    sc_sum = run_training_campaign(
+    sc_sum = train_on_simulator(
         game_data=game_data,
         economy=economy,
         budget_name="endgame",
@@ -5159,7 +5159,7 @@ def run_unified_fork_campaign(
     )
 
     # Phase 1B: Gate A Dedicated HC-First Discovery (surfaces CI/ES, Block, Forged in Flame natively)
-    hc_disc_sum = run_training_campaign(
+    hc_disc_sum = train_on_simulator(
         game_data=game_data,
         economy=economy,
         budget_name="endgame",
@@ -5215,7 +5215,7 @@ def run_unified_fork_campaign(
         ssf_arch.save()
 
     # Fork C: Dedicated Hardcore polish on HC-viable Gate A seeds
-    hc_fork_sum = run_training_campaign(
+    hc_fork_sum = train_on_simulator(
         game_data=game_data,
         economy=economy,
         budget_name="endgame",
@@ -5234,7 +5234,7 @@ def run_unified_fork_campaign(
     )
 
     # Fork D: Dedicated Maxed SSF (0-Unique, Lv 95) optimization on strong 0-unique / base-scaling builds
-    ssf_fork_sum = run_training_campaign(
+    ssf_fork_sum = train_on_simulator(
         game_data=game_data,
         economy=economy,
         budget_name="ssf",
