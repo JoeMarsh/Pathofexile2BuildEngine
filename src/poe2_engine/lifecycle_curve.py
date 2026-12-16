@@ -370,8 +370,10 @@ def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
     st_c = copy.copy(ev.stats)
     st_c.effective_dps = max(1.0, float(paid_dps))
     st_c.can_shotgun = False
-    if isinstance(getattr(st_c, "skill_flags", None), dict) and st_c.skill_flags.get("merging"):
-        st_c.skill_flags = {**st_c.skill_flags, "merging": False}
+    cur_flags = dict(st_c.skill_flags) if isinstance(getattr(st_c, "skill_flags", None), dict) else {}
+    cur_flags["merging"] = False
+    cur_flags["barricade_overlap_applied"] = True
+    st_c.skill_flags = cur_flags
     ev_c.stats = st_c
     return ev_c
 

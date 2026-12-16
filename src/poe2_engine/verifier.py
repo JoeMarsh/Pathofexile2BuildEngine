@@ -515,6 +515,14 @@ def witness_earned_config(
             cfg["usePowerCharges"] = True
         else:
             cfg["useFrenzyCharges"] = True
+    if not one_button and mlow == "shield wall" and (
+        any(n.endswith(" cry") for n in equipped_names) or "shield charge" in equipped_names
+    ):
+        cfg["conditionShieldWallSlammed"] = True
+    if mlow == "incendiary shot":
+        cfg["incendiaryShotFragmentsHit"] = max(
+            1, int(round(shotgun_overlap_factor(stats.projectile_count, can_shotgun=True, spread_std_dev=9.0, target="pinnacle")))
+        )
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))

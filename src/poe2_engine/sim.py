@@ -781,7 +781,7 @@ def simulate_boss_encounter(
                     if mana_needed > 0.0:
                         mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
-                    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_boss
+                    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov_boss, shotgun_overlap_factor as _sg_ov_boss
 
                     sg_boss = _sg_ov_boss(
                         stats.projectile_count,
@@ -790,6 +790,12 @@ def simulate_boss_encounter(
                         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
                         target="pinnacle",
                         main_gem=main_gem,
+                    ) * _bar_ov_boss(
+                        main_gem,
+                        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
+                        shattered=(float(combo_rotation_mult) < 0.999),
+                        target="pinnacle",
+                        skill_flags=getattr(stats, "skill_flags", None),
                     )
                     sk_up_boss = _skill_boss_uptime_factor(main_gem, stats.speed)
                     if (
@@ -1283,7 +1289,7 @@ def _simulate_interleaved_waystone_route(
     ele_mh = max(1.0, stats.min_ele_max_hit)
     chaos_mh = float(stats.chaos_max_hit) if float(stats.chaos_max_hit or 0.0) > 1.0 else min(phys_mh, ele_mh)
 
-    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov
+    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov, shotgun_overlap_factor as _sg_ov
 
     sg_pack = _sg_ov(
         stats.projectile_count,
@@ -1292,6 +1298,12 @@ def _simulate_interleaved_waystone_route(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
+    ) * _bar_ov(
+        pack_gem,
+        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
+        shattered=(float(combo_rotation_mult) < 0.999),
+        target="pack",
+        skill_flags=getattr(stats, "skill_flags", None),
     )
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_boss_uptime_factor(pack_gem, stats.speed)
@@ -1897,7 +1909,7 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_pack
+    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov_pack, shotgun_overlap_factor as _sg_ov_pack
 
     sg_pack = _sg_ov_pack(
         stats.projectile_count,
@@ -1906,6 +1918,12 @@ def simulate_map_run(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
+    ) * _bar_ov_pack(
+        pack_gem,
+        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
+        shattered=(float(combo_rotation_mult) < 0.999),
+        target="pack",
+        skill_flags=getattr(stats, "skill_flags", None),
     )
     # Normal map mobs freeze ~50x faster than Pinnacle bosses; floor 2-button pack cadence at 0.45 when no clear_gem
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))

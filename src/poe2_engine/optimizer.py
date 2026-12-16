@@ -2714,6 +2714,19 @@ def infer_earned_config(
                 cfg["usePowerCharges"] = True
             else:
                 cfg["useFrenzyCharges"] = True
+        if not one_button and mname == "shield wall" and (
+            any(n.endswith(" cry") for n in equipped_names)
+            or "shield charge" in equipped_names
+            or (combo_pair is not None and combo_pair.mechanic == "warcry_shatter")
+        ):
+            cfg["conditionShieldWallSlammed"] = True
+        if mname == "incendiary shot":
+            from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _is_frag_ov
+
+            proj_n = float(getattr(eval_stats, "projectile_count", 10.0) or 10.0)
+            cfg["incendiaryShotFragmentsHit"] = max(
+                1, int(round(_is_frag_ov(proj_n, can_shotgun=True, spread_std_dev=9.0, target="pinnacle")))
+            )
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
@@ -3878,8 +3891,8 @@ def optimize_support_gems(
         if is_channelling_skill:
             for ch_sup in ("Burgeon II", "Burgeon I", "Rageforged II", "Ambrosia II"):
                 _seed_support(ch_sup)
-            if is_slam_skill:
-                for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft"):
+            if is_slam_skill or mlow == "shield wall":
+                for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft", "Magnified Area II"):
                     _seed_support(sl_sup)
 
         # Trap & Hazard support seeding (Calculated Traps, Delayed Reaction, Rearm II, Cooldown Recovery II)
@@ -4063,8 +4076,8 @@ def optimize_support_gems(
                     _seed_support(m_atk_sup)
                 if "projectile" in main_tags:
                     _seed_support("Nova Projectiles I")
-            if is_slam_skill:
-                for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft"):
+            if is_slam_skill or mlow == "shield wall":
+                for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft", "Magnified Area II"):
                     _seed_support(sl_sup)
             if is_talisman_skill:
                 for tal_sup in ("Impale", "Heavy Swing", "Heft", "Uul-Netol's Embrace", "Garukhan's Resolve", "Embitter"):
@@ -4206,6 +4219,16 @@ def optimize_support_gems(
         dps = float(s.effective_dps or 0.0)
         if dps <= 0.0:
             return 0.0
+        if main_gem.name.lower() == "shield wall" and not one_button:
+            from poe2_engine.rotation_optimizer import barricade_overlap_factor
+
+            dps *= barricade_overlap_factor(
+                main_gem,
+                area_of_effect_mod=float(getattr(s, "area_of_effect_mod", 1.0) or 1.0),
+                shattered=True,
+                target="pinnacle",
+                skill_flags=getattr(s, "skill_flags", None),
+            )
         if is_minion_main or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return dps
         spd = max(0.25, float(s.speed or 1.0))
@@ -4566,8 +4589,6 @@ def optimize_support_gems(
         )
         _is_low_rec_ranged_ev = (
             is_attack_main
-            and ("projectile" in main_tags_eval or "bow" in main_tags_eval)
-            and def_prof_low in ("life_evasion", "evasion_es")
             and asc_low != "blood mage"
             and _lt_life_rec < 45.0
         )

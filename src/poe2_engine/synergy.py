@@ -775,6 +775,8 @@ class ProducerConsumerGraph:
                 earned["conditionEnemyIgnited"] = True
             elif mech == "warcry_shatter":
                 rot_mult = 0.88
+                if main_gem.name.lower() == "shield wall":
+                    earned["conditionShieldWallSlammed"] = True
             elif mech == "heavy_stun":
                 rot_mult = 0.85
                 earned["conditionEnemyHeavyStunned"] = True

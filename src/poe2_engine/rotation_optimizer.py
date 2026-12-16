@@ -56,6 +56,35 @@ def shotgun_overlap_factor(
     return max(1.0, min(n_proj, n_proj * hit_frac))
 
 
+def barricade_overlap_factor(
+    main_gem: GemInfo | None,
+    area_of_effect_mod: float = 1.0,
+    shattered: bool = True,
+    target: str = "pinnacle",
+    skill_flags: dict[str, Any] | None = None,
+) -> float:
+    """Data-driven multi-segment detonation overlap for Shield Wall barricades (`is_shield_barricade_segment`).
+
+    PoB2 computes `ShieldWallPlayer` for 1 single barricade segment (`count = 1`), whereas shattering a
+    7.0m wall arc on a boss detonates multiple overlapping segments whose explosion radius scales with
+    `active_skill_base_secondary_area_of_effect_radius` (`1.4m * sqrt(area_of_effect_mod)`).
+    Returns 1.0 when unshattered or when overlap was already folded into paid DPS.
+    """
+    if not shattered or main_gem is None:
+        return 1.0
+    if isinstance(skill_flags, dict) and skill_flags.get("barricade_overlap_applied"):
+        return 1.0
+    if main_gem.name.strip().lower() != "shield wall":
+        return 1.0
+    aoe_mod = max(0.35, float(area_of_effect_mod or 1.0))
+    radius_m = 1.4 * math.sqrt(aoe_mod)
+    # 7.0m arc (~1.05m segment spacing + boss hitbox): larger AoE overlaps more segments cleanly!
+    raw_hits = 1.0 + 2.0 * max(0.0, (radius_m - 0.55) / 1.05)
+    if target == "pack":
+        return round(max(1.5, min(4.0, raw_hits * 0.90)), 3)
+    return round(max(2.0, min(4.5, raw_hits)), 3)
+
+
 def mana_sustainability_factor(
     mana_cost: float,
     uses_per_sec: float,
@@ -161,6 +190,23 @@ def evaluate_paid_boss_cycle(
         projectiles_not_fired=stats.projectiles_not_fired,
         spread_std_dev=spread_main,
         target="pinnacle",
+    )
+    has_shatter_partner = (not one_button) and any(
+        gw.index != 1
+        and (
+            str(gw.gem_name or "").strip().lower().endswith(" cry")
+            or str(gw.gem_name or "").strip().lower() == "shield charge"
+            or "warcry" in str(gw.label or "").lower()
+            or "warcry_shatter" in str(gw.label or "").lower()
+        )
+        for gw in (group_witnesses or ())
+    )
+    overlap_main *= barricade_overlap_factor(
+        main_gem,
+        area_of_effect_mod=stats.area_of_effect_mod,
+        shattered=(not one_button and (has_shatter_partner or not group_witnesses)),
+        target="pinnacle",
+        skill_flags=stats.skill_flags,
     )
 
     # Count manual utility actions by real PoE2 cast & activation latency:

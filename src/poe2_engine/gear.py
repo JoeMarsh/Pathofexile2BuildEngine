@@ -73,11 +73,11 @@ def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> t
     if is_native_poison:
         opts.append("poison")
 
-    # Native Bleed spears & 5%-base-crit Shield skills prioritize "bleed" first
+    # Native Bleed spears & single-hit Shield skills (except Shield Wall multi-segment shatter!) prioritize "bleed" first
     is_native_bleed = (
         mlow in ("rake", "blood hunt")
         or "bleed" in tags
-        or is_shield_atk
+        or (is_shield_atk and mlow != "shield wall")
     )
     if is_native_bleed:
         opts.append("bleed")

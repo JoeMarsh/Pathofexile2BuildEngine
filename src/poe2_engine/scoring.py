@@ -263,7 +263,7 @@ def score_evaluation(
         attr_base_gate = 45.0 if campaign_mode else 110.0
         penalty += attr_base_gate + attr_slope_pen
 
-    from poe2_engine.rotation_optimizer import shotgun_overlap_factor
+    from poe2_engine.rotation_optimizer import barricade_overlap_factor, shotgun_overlap_factor
 
     sg_overlap = shotgun_overlap_factor(
         s.projectile_count,
@@ -272,6 +272,12 @@ def score_evaluation(
         spread_std_dev=float(getattr(s, "spread_std_dev", 0.0) or 0.0),
         target="pinnacle",
         main_gem=main_gem,
+    ) * barricade_overlap_factor(
+        main_gem,
+        area_of_effect_mod=float(getattr(s, "area_of_effect_mod", 1.0) or 1.0),
+        shattered=(not campaign_mode and float(combo_rotation_mult) < 0.999) or bool(getattr(s, "skill_flags", None) and s.skill_flags.get("shield_wall_slammed")),
+        target="pinnacle",
+        skill_flags=getattr(s, "skill_flags", None),
     )
     raw_skill_cycle = realized_cycle_dps_multiplier(main_gem, s.speed)
     # Avoid double-penalizing 'payoff' skills when either firing regular unfrozen projectiles or using exact witnessed duty cycle

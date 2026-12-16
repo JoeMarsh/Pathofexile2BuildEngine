@@ -1153,7 +1153,8 @@ def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
     w = PoBWorker()
     try:
         ev_bound = w.evaluate_spec(spec_2b)
-        assert ev_bound.ok and ev_bound.stats.effective_dps > 50_000
+        # Upstream PoB2 PR #2861 fixed Flameblast 10-stage release hit rate (~41k combined DPS on 0 offense passives)
+        assert ev_bound.ok and ev_bound.stats.effective_dps > 25_000
     finally:
         w.close()
 
@@ -1706,6 +1707,66 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     # 4. Smith of Kitava preserves Normal Body Armour; Spirit Walker can test 2H Mace (Marohi Erqi) on Sceptre baseline
     assert _slot_compatible("body", "One Hand Mace", ascendancy_name="Smith of Kitava") is None
     assert _slot_compatible("mace", "Sceptre", base="Giant Maul", ascendancy_name="Spirit Walker") == "Weapon 1"
+
+    # 5. Shield Wall shatter config + AoE multi-segment barricade overlap + Incendiary Shot fragments + PoB2 2.4x live check
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.rotation_optimizer import barricade_overlap_factor
+
+    sw_gem = gd.find_gem("Shield Wall")
+    is_gem = gd.find_gem("Incendiary Shot")
+    sw_grps = [{"label": "Combo (Fortifying Cry [warcry_shatter])", "enabled": True, "gems": [{"name": "Fortifying Cry"}]}]
+    st_sw = BuildStats.from_dict({"areaOfEffectMod": 1.8})
+    cfg_sw = infer_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, eval_stats=st_sw)
+    wcfg_sw, _ = witness_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, st_sw, game_data=gd)
+    assert cfg_sw.get("conditionShieldWallSlammed") is True
+    assert wcfg_sw.get("conditionShieldWallSlammed") is True
+    assert not infer_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, eval_stats=st_sw, one_button=True).get("conditionShieldWallSlammed")
+
+    ov_conc = barricade_overlap_factor(sw_gem, area_of_effect_mod=0.60, shattered=True)
+    ov_base = barricade_overlap_factor(sw_gem, area_of_effect_mod=1.00, shattered=True)
+    ov_mag = barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=True)
+    assert ov_mag > ov_base > ov_conc >= 2.0
+    assert barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=False) == 1.0
+    assert barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=True, skill_flags={"barricade_overlap_applied": True}) == 1.0
+
+    st_is = BuildStats.from_dict({"projectileCount": 14.0})
+    cfg_is = infer_earned_config(HONEST_BOSS_CONFIG, is_gem, [], [], eval_stats=st_is)
+    wcfg_is, _ = witness_earned_config(HONEST_BOSS_CONFIG, is_gem, [], [], st_is, game_data=gd)
+    assert cfg_is.get("incendiaryShotFragmentsHit", 0) >= 5
+    assert wcfg_is.get("incendiaryShotFragmentsHit", 0) >= 5
+
+    # Verify live PoB2 Preview 2.4x Q20 Shield Wall shattered multiplier & 1.0 unique PR #2756 data
+    assert any(u.get("name") == "Greentusk" for u in gd.uniques)
+    cls_w = next(c for c in gd.classes.values() if c.name == "Warrior")
+    w = PoBWorker()
+    try:
+        base_spec = {
+            "classId": cls_w.id,
+            "ascendClassId": 0,
+            "level": 95,
+            "nodes": [cls_w.start_node_id],
+            "skills": [{
+                "label": "Main",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "mainActiveSkill": 1,
+                "gems": [{"id": sw_gem.id, "name": sw_gem.name, "level": 20, "quality": 20}],
+            }],
+            "items": [
+                {"slot": "Weapon 2", "raw": "Rarity: NORMAL\nSplintered Tower Shield\nQuality: 20"},
+                {"slot": "Ring 1", "raw": "Rarity: RARE\nStat Ring\nRuby Ring\n+250 to Strength"},
+            ],
+            "config": {"enemyArmour": 0, "enemyPhysicalReduction": 0, "conditionShieldWallSlammed": False},
+        }
+        ev_unslammed = w.evaluate_spec(base_spec)
+        base_spec["config"]["conditionShieldWallSlammed"] = True
+        ev_slammed = w.evaluate_spec(base_spec)
+        assert ev_unslammed.ok and ev_slammed.ok
+        ratio = ev_slammed.stats.average_damage / max(1e-6, ev_unslammed.stats.average_damage)
+        assert abs(ratio - 2.4) < 0.02, f"Expected 2.4x Q20 Shield Wall shatter ratio, got {ratio:.4f}"
+    finally:
+        w.close()
+
 
 
 
