@@ -1196,7 +1196,7 @@ def _resolve_early_stage_companions(
         cand_names = ["Furious Slam", "Pounce", "Lunar Assault"]
     elif "minion" in tags:
         if active_gem.name.strip().lower() == "skeletal sniper":
-            cand_names = ["Rolling Magma", "Unearth", "Contagion"]
+            cand_names = ["Flame Wall", "Unearth", "Contagion"]
         else:
             cand_names = ["Unearth", "Contagion", "Flame Wall"]
     elif "spell" in tags:
@@ -1252,7 +1252,29 @@ def _build_stage_play_tip(
     sec_low_set = {n.lower() for n in sec_names}
     spirit_names = [str(g.get("name") or "") for g in sec_groups if g.get("role") == "spirit" and g.get("name")]
     spirit_low_set = {n.lower() for n in spirit_names}
-    pivot_prefix = f"Pivot from {pivoted_from} to {active_gem.name}: " if pivoted_from else ""
+    early_lead = ""
+    if not pivoted_from and stage_lvl <= 15 and active_gem.unlock_level >= 6:
+        ul = int(active_gem.unlock_level)
+        if "minion" in tags:
+            beach = "Unearth + Rattling Sceptre Skeletal Warriors"
+        elif "trap" in tags:
+            beach = "Shrapnel Trap + Freezing Trap"
+        elif "spell" in tags and "attack" not in tags:
+            if "fire" in tags:
+                beach = "Spark + Flame Wall" if ul <= 6 else "Spark + Flame Wall (Fireball at Lv 6)"
+            elif "cold" in tags:
+                beach = "Ice Nova + Frost Bomb"
+            elif "chaos" in tags:
+                beach = "Unearth + Contagion"
+            else:
+                beach = "Spark + Flame Wall"
+        elif any(inn.get("role") == "innate" and inn.get("name") for inn in sec_groups):
+            inn_nm = next(str(inn["name"]) for inn in sec_groups if inn.get("role") == "innate" and inn.get("name"))
+            beach = inn_nm
+        else:
+            beach = "your Tier-1 weapon starter"
+        early_lead = f"Lv 1–{ul - 1}: start with {beach}, then cut {active_gem.name} at Lv {ul}. "
+    pivot_prefix = (f"Pivot from {pivoted_from} to {active_gem.name}: " if pivoted_from else early_lead)
 
     # Captured Spectre / Beast Act-spawn-aware tips
     if cap_minion is not None and target_gem is not None:
@@ -1270,7 +1292,11 @@ def _build_stage_play_tip(
             )
         if active_gem.name != target_gem.name and cm_lvl > stage_lvl and stage_lvl >= 22 and cm_name:
             where_txt = f"{cm_zone} (Lv {cm_lvl})" if cm_zone else f"Lv {cm_lvl}"
-            det_hint = " (detonate Sniper Gas Arrow clouds with Rolling Magma)" if "rolling magma" in sec_low_set else ""
+            det_hint = (
+                " (detonate Sniper Gas Arrow clouds with Flame Wall)"
+                if "flame wall" in sec_low_set
+                else (" (detonate Sniper Gas Arrow clouds with Rolling Magma)" if "rolling magma" in sec_low_set else "")
+            )
             return (
                 f"Stay on {active_gem.name}{det_hint} through Lv {stage_lvl} — "
                 f"{cm_name} first spawns in {where_txt}."
@@ -1312,9 +1338,13 @@ def _build_stage_play_tip(
 
     if active_gem.name.strip().lower() == "skeletal sniper":
         det_skill = (
-            "Rolling Magma"
-            if "rolling magma" in sec_low_set
-            else ("Skeletal Arsonist" if "skeletal arsonist" in (sec_low_set | spirit_low_set) else "")
+            "Flame Wall"
+            if "flame wall" in sec_low_set
+            else (
+                "Rolling Magma"
+                if "rolling magma" in sec_low_set
+                else ("Skeletal Arsonist" if "skeletal arsonist" in (sec_low_set | spirit_low_set) else "")
+            )
         )
         if det_skill:
             unearth_txt = " and weave Unearth for extra Bone Constructs" if ("unearth" in sec_low_set and stage_lvl <= 28) else ""
@@ -1681,6 +1711,7 @@ def _build_leveling_roadmap(
                 skill_minion_name=entry_sm_name,
             ):
                 active_gem = target_gem
+                stage_carry_cands: list[str] = []
             else:
                 cands = _candidate_leveling_skills(
                     gd,
@@ -1694,6 +1725,7 @@ def _build_leveling_roadmap(
                     skill_minion_name=entry_sm_name,
                 )
                 active_gem = cands[0] if cands else target_gem
+                stage_carry_cands = [g.name for g in cands if g.name != target_gem.name][:3]
             pivoted_from = prev_skill_name if (prev_skill_name and prev_skill_name != active_gem.name) else None
 
             allow_lineage = (
@@ -2519,6 +2551,11 @@ def _build_leveling_roadmap(
             "ws2": ws2_nodes,
             "skillGroups": skill_groups,
             "gearSlots": stage_gear_slots,
+            **(
+                {"_carryCandidates": stage_carry_cands}
+                if (not is_final and locals().get("stage_carry_cands"))
+                else {}
+            ),
         })
     return stages
 

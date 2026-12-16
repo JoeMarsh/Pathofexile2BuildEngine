@@ -2278,7 +2278,25 @@ def _prune_leaves(
         if not leaves:
             break
         # Bias pruning toward lower-relevance leaves while keeping exploration stochastic
-        leaves.sort(key=lambda n: score_node_relevance(nodes_meta.get(n, {}), keywords) + rng.uniform(0, 4.0))
+        def _leaf_keep_score(n: int) -> float:
+            nd_m = nodes_meta.get(n, {})
+            sc_l = score_node_relevance(nd_m, keywords)
+            if nd_m.get("isNotable"):
+                st_l = " ".join(str(s) for s in (nd_m.get("stats") or ())).lower()
+                if any(
+                    ph in st_l
+                    for ph in (
+                        "cooldown recovery", "reservation efficiency", "to spirit",
+                        "skill effect duration", "area of effect", "projectile speed",
+                        "additional projectile", "pierce", "chain", "fork",
+                        "energy gain", "frenzy charge", "power charge", "endurance charge",
+                        "freeze buildup", "electrocute", "movement speed",
+                    )
+                ):
+                    sc_l += 7.5
+            return sc_l + rng.uniform(0, 4.0)
+
+        leaves.sort(key=_leaf_keep_score)
         cur.remove(leaves[0])
     return cur
 
@@ -2752,7 +2770,7 @@ def optimize_passive_tree(
     if (
         use_node_power
         and not campaign_mode
-        and respec_penalty_per_node <= 0.0
+        and (respec_penalty_per_node <= 0.0 or preserve_seed_start)
         and max_passives >= 40
         and iterations >= 10
         and best_eval.ok
@@ -2789,6 +2807,8 @@ def optimize_passive_tree(
                 extra_ws_nodes=extra_ws_nodes,
                 extra_ws_map=extra_ws_map,
                 accept_fn=accept_fn,
+                respec_penalty_per_node=respec_penalty_per_node,
+                preserve_seed_mechanics=bool(preserve_seed_start),
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)

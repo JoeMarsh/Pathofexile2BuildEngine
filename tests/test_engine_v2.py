@@ -1476,5 +1476,90 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     assert def_sp is not None and def_sp.recommended and def_sp.life >= 1.0 and not is_unviable_sustained_captured_minion(def_sp)
 
 
+def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
+    import xml.etree.ElementTree as ET
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.leveling import _NON_CARRY_SETUP_SKILLS, _candidate_leveling_skills
+    from poe2_engine.lifecycle_curve import UNIFIED_LIFECYCLE_CHECKPOINTS
+    from poe2_engine.milp_tree_solver import is_mechanical_qol_notable
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.pob_optimizer import optimize_pob_xml
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    cp1 = UNIFIED_LIFECYCLE_CHECKPOINTS[0]
+
+    # 1. Flameblast Witch/Lich never levels with off-attribute Druid Slam-fissure Volcano; prefers Ember Fusillade / Fireball
+    c_fb = [g.name for g in _candidate_leveling_skills(gd, gd.find_class("Witch"), gd.find_gem("Flameblast"), cp1, ascendancy_name="Abyssal Lich")]
+    assert "Volcano" not in c_fb
+    assert c_fb[0] in ("Ember Fusillade", "Fireball")
+    assert all(nm.lower() not in _NON_CARRY_SETUP_SKILLS for nm in c_fb)
+
+    # Comet never levels with cooldown Frost Bomb; Lightning Conduit never levels with Snap; Traps never level with Dagger Viper Strike
+    c_cm = [g.name for g in _candidate_leveling_skills(gd, gd.find_class("Sorceress"), gd.find_gem("Comet"), cp1, ascendancy_name="Stormweaver")]
+    assert "Frost Bomb" not in c_cm and c_cm[0] in ("Frostbolt", "Ice Nova")
+    c_lc = [g.name for g in _candidate_leveling_skills(gd, gd.find_class("Druid"), gd.find_gem("Lightning Conduit"), cp1, ascendancy_name="Shaman")]
+    assert "Snap" not in c_lc and c_lc[0] in ("Arc", "Spark")
+    c_gs = [g.name for g in _candidate_leveling_skills(gd, gd.find_class("Huntress"), gd.find_gem("Gathering Storm"), cp1, ascendancy_name="Ritualist")]
+    assert "Falling Thunder" not in c_gs and "Frozen Locus" not in c_gs and c_gs[0] in ("Tempest Flurry", "Ice Strike")
+    c_pt = [g.name for g in _candidate_leveling_skills(gd, gd.find_class("Shadow"), gd.find_gem("Poison Trap"), cp1, ascendancy_name="Saboteur")]
+    assert "Viper Strike" not in c_pt and all("Trap" in nm for nm in c_pt)
+
+    # 2. Mechanical/QoL notable recognition
+    assert is_mechanical_qol_notable({"isNotable": True, "stats": ["20% increased Cooldown Recovery Rate"]})
+    assert is_mechanical_qol_notable({"isNotable": True, "stats": ["12% increased Spirit Reservation Efficiency"]})
+    assert not is_mechanical_qol_notable({"isNotable": True, "stats": ["25% increased Spell Damage"]})
+
+    # 3. Streamer PoB2 saved with mainSocketGroup='1' (Conductivity curse -> PoB2 'Punch') auto-switches to 5L Spark in Group 2
+    #    and preserves intentional QoL supports (Pierce II, Inspiration) without injecting Concentrated Area or unowned Lineage gems
+    cls_s = gd.find_class("Sorceress")
+    asc_s = gd.find_ascendancy(cls_s, "Stormweaver")
+    spark_g = gd.find_gem("Spark")
+    sups_s = [gd.support_gems_by_name[n] for n in ("Pierce II", "Efficiency II", "Controlled Destruction") if n in gd.support_gems_by_name]
+    assert len(sups_s) == 3
+    gear_s = synthesize_gear_plan(gd, spark_g, tier_name="mid", char_level=85, economy=econ, max_divines=5.0, ascendancy_name=asc_s.name)
+    spec_s = _build_spec_dict(
+        cls_s, asc_s, 85, spark_g, sups_s, [], gear_s,
+        [cls_s.start_node_id], {}, 20, 20, {"enemyLevel": 82, "enemyIsBoss": "Pinnacle"},
+        include_exports=True, game_data=gd,
+    )
+    w = PoBWorker()
+    try:
+        ev_s = w.evaluate_spec(spec_s)
+        assert ev_s.ok and ev_s.pob_xml
+        xml_s = ev_s.pob_xml
+    finally:
+        w.close()
+
+    root_s = ET.fromstring(xml_s)
+    skills_el = root_s.find("Skills")
+    ss_el = skills_el.find("SkillSet") if skills_el is not None else None
+    parent_sk = ss_el if ss_el is not None else skills_el
+    cond_g = gd.gems_by_name["Elemental Weakness"]
+    curse_grp = ET.Element("Skill", {"enabled": "true", "label": "", "mainActiveSkill": "1"})
+    ET.SubElement(curse_grp, "Gem", {"enabled": "true", "level": "20", "quality": "0", "nameSpec": "Elemental Weakness", "gemId": cond_g.id, "skillId": cond_g.granted_effect_id})
+    parent_sk.insert(0, curse_grp)
+    root_s.find("Build").attrib["mainSocketGroup"] = "1"
+    streamer_xml = ET.tostring(root_s, encoding="unicode")
+
+    opt_res = optimize_pob_xml(
+        streamer_xml,
+        mode="keep_gear",
+        optimize_supports=True,
+        optimize_tree=False,
+        optimize_anoint=False,
+        game_data=gd,
+        economy=econ,
+    )
+    assert opt_res["ok"]
+    assert opt_res["original"]["main_skill"] == "Spark"
+    assert any("Auto-selected primary DPS skill 'Spark'" in n for n in opt_res["notices"])
+    final_sups = set(opt_res["optimized"]["supports"])
+    assert "Pierce II" in final_sups and "Efficiency II" in final_sups
+    assert not any(s.lower().startswith("concentrated area") for s in final_sups)
+
+
+
 
 

@@ -1306,5 +1306,19 @@ def audit_site_exports(
                         f"{bid}: group '{lbl_cm}' mismatches valid={sorted(shared_l)}"
                     )
 
+        # 23. Campaign Leveling Carry Skill Integrity (never assign combo-only/cooldown primers like Volcano/Frost Bomb/Snap as solo carries)
+        from poe2_engine.leveling import _NON_CARRY_SETUP_SKILLS
+
+        stgs_carry_aud = data.get("levelingStages") or []
+        target_sk_aud = str(stgs_carry_aud[-1].get("skill") or main_name).strip() if stgs_carry_aud else main_name
+        for s_idx_c, stg_c in enumerate(stgs_carry_aud[:6]):
+            sk_c = str(stg_c.get("skill") or "").strip()
+            if not sk_c or sk_c.lower() == target_sk_aud.lower():
+                continue
+            if sk_c.lower() in _NON_CARRY_SETUP_SKILLS:
+                violations["banned_campaign_carry_skill"].append(
+                    f"{bid}: Stage {s_idx_c + 1} (Lv {stg_c.get('level')}) uses primer/setup '{sk_c}' as carry for '{target_sk_aud}'"
+                )
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

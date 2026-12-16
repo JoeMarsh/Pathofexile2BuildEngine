@@ -43,6 +43,54 @@ class NodePowerTreeResult:
     round_history: list[dict[str, Any]] = field(default_factory=list)
 
 
+_UNMODELED_MECH_NOTABLE_PHRASES: tuple[str, ...] = (
+    "cooldown recovery",
+    "reservation efficiency",
+    "to spirit",
+    "skill effect duration",
+    "area of effect",
+    "projectile speed",
+    "additional projectile",
+    "pierce",
+    "chain",
+    "fork",
+    "energy gain",
+    "invocation",
+    "meta",
+    "frenzy charge",
+    "power charge",
+    "endurance charge",
+    "infusion",
+    "remnant",
+    "freeze buildup",
+    "electrocute",
+    "stun buildup",
+    "pin",
+    "daze",
+    "culling strike",
+    "curse",
+    "mark",
+    "exposure",
+    "withered",
+    "movement speed",
+    "flask",
+    "charm",
+    "recoup",
+    "on kill",
+    "revive",
+)
+
+
+def is_mechanical_qol_notable(node_meta: dict[str, Any]) -> bool:
+    """Return True if a Notable grants in-game QoL/clear/trigger/sustain mechanics undervalued by single-target PoB2."""
+    if not node_meta or not node_meta.get("isNotable"):
+        return False
+    stats_low = " ".join(str(s) for s in (node_meta.get("stats") or ())).lower()
+    if not stats_low:
+        return False
+    return any(ph in stats_low for ph in _UNMODELED_MECH_NOTABLE_PHRASES)
+
+
 def _scalarize_node_vectors(
     raw_scores: dict[str, list[float]],
     eval_result: EvaluationResult,
@@ -51,6 +99,8 @@ def _scalarize_node_vectors(
     game_data: GameData,
     def_scale: float = 1.0,
     stat_axis: str = "",
+    seed_nodes_set: set[int] | None = None,
+    seed_retention_bonus: float = 0.0,
 ) -> dict[int, float]:
     """Convert raw PoB2 marginal delta vectors into scalar node weights for a given defense slope.
 
@@ -146,7 +196,24 @@ def _scalarize_node_vectors(
             if nd.get("isAttribute"):
                 val += 0.0015
 
+        if seed_nodes_set and nid in seed_nodes_set:
+            if seed_retention_bonus > 0.0:
+                val += seed_retention_bonus
+            nd_s = game_data.nodes.get(nid, {})
+            if d_log_dps < 0.012 and d_log_ehp < 0.012 and is_mechanical_qol_notable(nd_s):
+                val += 0.025
+
         node_weights[nid] = val
+
+    if seed_nodes_set:
+        for snid in seed_nodes_set:
+            if snid not in node_weights:
+                nd_s = game_data.nodes.get(snid, {})
+                s_val = max(0.0, seed_retention_bonus)
+                if is_mechanical_qol_notable(nd_s):
+                    s_val += 0.025
+                if s_val > 0.0:
+                    node_weights[snid] = s_val
 
     # Also ensure attribute-relief nodes outside raw_scores (e.g. un-scored small attr nodes) get credited
     if need_attrs:
@@ -314,6 +381,8 @@ def optimize_passive_tree_node_power(
     extra_ws_nodes: list[int] | None = None,
     extra_ws_map: dict[int, int] | None = None,
     accept_fn: Any | None = None,
+    respec_penalty_per_node: float = 0.0,
+    preserve_seed_mechanics: bool = False,
 ) -> NodePowerTreeResult:
     """Run Iterative PoB2-Grounded Node-Power Steiner-2Opt + Live Pareto Sweep.
 
@@ -335,6 +404,9 @@ def optimize_passive_tree_node_power(
     score_s = 0.0
     history: list[dict[str, Any]] = []
 
+    init_seed_set: set[int] = set(init_main) if (preserve_seed_mechanics or respec_penalty_per_node > 0.0) else set()
+    seed_ret_w: float = (0.0040 if preserve_seed_mechanics else 0.0) + max(0.0, float(respec_penalty_per_node)) * 0.016
+
     def _eval(main_list: list[int], a_choices: dict[str, int]) -> tuple[EvaluationResult, BuildScore, float]:
         nonlocal pob_evals
         pob_evals += 1
@@ -354,6 +426,8 @@ def optimize_passive_tree_node_power(
             playstyle=playstyle,
         )
         obj = sc.overall
+        if init_seed_set and respec_penalty_per_node > 0.0:
+            obj -= len(init_seed_set - set(main_list)) * float(respec_penalty_per_node)
         if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
             short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
             obj -= 250.0 + short_frac * 200.0
@@ -509,6 +583,7 @@ def optimize_passive_tree_node_power(
                     pass
             weights = _scalarize_node_vectors(
                 merged_raw, cur_ev, tier, playstyle, game_data, def_scale=ds, stat_axis=stat_axis,
+                seed_nodes_set=(init_seed_set or None), seed_retention_bonus=seed_ret_w,
             )
             cand_main, _tot_w, dt_g = solve_mwcs_steiner(
                 sub_g, root, max_passives, weights,
@@ -543,9 +618,13 @@ def optimize_passive_tree_node_power(
                             combo_rotation_mult=combo_rotation_mult, playstyle=playstyle,
                         )
                         obj_c = sc_c.overall
+                        if init_seed_set and respec_penalty_per_node > 0.0:
+                            obj_c -= len(init_seed_set - set(cand_main)) * float(respec_penalty_per_node)
                         if min_dps_floor > 0.0 and ev_c.stats.effective_dps < min_dps_floor:
                             short_frac = max(0.0, 1.0 - ev_c.stats.effective_dps / max(1.0, min_dps_floor))
                             obj_c -= 250.0 + short_frac * 200.0
+                        if accept_fn is not None and not accept_fn(ev_c, sc_c.overall):
+                            obj_c -= 250.0
 
                 improved_global = obj_c > best_obj + 0.05
                 if obj_c > round_best_obj:
@@ -604,6 +683,7 @@ def optimize_passive_tree_node_power(
     # uses real PoB2 node power instead of hand-written keyword guesses!
     final_weights = _scalarize_node_vectors(
         cached_raw_scores, best_ev, tier, playstyle, game_data, def_scale=best_def_scale, stat_axis=stat_axis,
+        seed_nodes_set=(init_seed_set or None), seed_retention_bonus=seed_ret_w,
     ) if cached_raw_scores and best_ev.ok else {}
     ranked_pos = sorted(
         (nid for nid in positive_notables if final_weights.get(nid, 0.0) > 0.002),

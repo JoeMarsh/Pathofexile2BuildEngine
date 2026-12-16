@@ -88,7 +88,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=5", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=6", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -290,7 +290,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     const resultEl = $("optComparison");
     resultEl.hidden = false;
     resultEl.innerHTML = `
-      ${notices.length ? `<div class="meta-notice-bar"><strong>Auto-Filled Missing Parts:</strong> ${esc(notices.join(" · "))}</div>` : ""}
+      ${notices.length ? `<div class="meta-notice-bar"><strong>Smart Import Notes:</strong> ${esc(notices.join(" · "))}</div>` : ""}
       <div class="meta-cmp-banner">
         <div>
           <div class="meta-cmp-headline">
@@ -553,7 +553,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         optimize_supports: $("optSupportsChk")?.checked !== false,
         optimize_tree: $("optTreeChk")?.checked !== false,
         optimize_anoint: $("optAnointChk")?.checked !== false,
-        respec_penalty: $("optMinRespec")?.checked ? 0.35 : 0.0,
+        respec_penalty: $("optMinRespec")?.checked ? 0.22 : 0.0,
         auto_fill_missing: true,
         override_main_skill: overrides?.mainSkill || "",
         override_ascendancy: overrides?.ascendancy || "",

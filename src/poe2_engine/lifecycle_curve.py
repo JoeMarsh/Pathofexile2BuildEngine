@@ -762,6 +762,12 @@ def evaluate_lifecycle_stages_in_pob(
             })
             continue
 
+        # Clean internal stage carry candidate list; on Stage 1 (Act 1), live-verify top carry candidates in Headless PoB2!
+        raw_carry_cands = [str(cn) for cn in (stg.pop("_carryCandidates", None) or ()) if cn]
+        for _later_stg in stages[idx + 1:]:
+            if idx == 0:
+                break
+
         # If previous stage delayed a premature pivot, propagate carry candidate forward for testing
         if delayed_carry_gem is not None and stg.get("skill") == target_gem.name and not stg.get("pivotedFrom"):
             stg["pivotedFrom"] = delayed_carry_gem.name
@@ -790,6 +796,75 @@ def evaluate_lifecycle_stages_in_pob(
             def_prof_stg = "es_hybrid"
 
         alloc_notables = _alloc_notable_names(gd, stg_nodes)
+
+        # Stage 1 Live PoB2 Carry Verification: when target_gem unlocks later, test top 3 unlocked carry candidates
+        # on the build's actual Act 1 passive prefix & gear and propagate the strongest carry across pre-unlock stages!
+        if idx == 0 and active_gem.name != target_gem.name and len(raw_carry_cands) >= 2:
+            best_c_gem = active_gem
+            best_c_dps = -1.0
+            cp0 = UNIFIED_LIFECYCLE_CHECKPOINTS[0]
+            for c_nm in raw_carry_cands[:3]:
+                c_obj = gd.gems_by_name.get(c_nm)
+                if c_obj is None:
+                    continue
+                c_gear = synthesize_gear_plan(
+                    gd, c_obj, tier_name=g_tier, char_level=lvl, economy=econ, max_divines=0.0,
+                    ascendancy_name=asc.name, defense_profile_override=def_prof_stg, excluded_notables=alloc_notables,
+                )
+                c_sups = gd.get_compatible_supports(c_obj, max_level=lvl, limit=cp0.support_slots, allow_lineage=False)
+                c_spec = _build_spec_dict(
+                    cls, asc, lvl, c_obj, c_sups, [], c_gear, stg_nodes, entry.attribute_choices,
+                    cp0.gem_level, 0, campaign_config_for_level(lvl), include_exports=False, game_data=gd, one_button=s1b,
+                )
+                c_ev = worker.evaluate_spec(c_spec)
+                if c_ev.ok:
+                    if (
+                        c_ev.stats.str_val < c_ev.stats.req_str
+                        or c_ev.stats.dex_val < c_ev.stats.req_dex
+                        or c_ev.stats.int_val < c_ev.stats.req_int
+                    ):
+                        c_spec, c_ev, _ = fit_off_attribute_gem_levels(worker, gd, c_spec, c_ev)
+                    if c_ev.ok and "minion" in set(c_obj.tags) and c_obj.spirit_cost > 0:
+                        c_mc = _solve_exact_minion_count(worker, c_spec)
+                        set_main_skill_count(c_spec, c_mc, game_data=gd)
+                        c_ev = worker.evaluate_spec(c_spec)
+                c_dps = float(c_ev.stats.effective_dps if c_ev.ok else 0.0)
+                if c_dps > best_c_dps:
+                    best_c_dps = c_dps
+                    best_c_gem = c_obj
+            if best_c_gem.name != active_gem.name:
+                old_carry_nm = active_gem.name
+                active_gem = best_c_gem
+                c_unlock_meta = gd.skill_unlock_info(best_c_gem, ascendancy_name=asc.name)
+                for j_idx, j_stg in enumerate(stages[:-1]):
+                    j_stg.pop("_carryCandidates", None)
+                    j_sk = str(j_stg.get("skill") or "")
+                    if j_sk == old_carry_nm and j_sk != target_gem.name:
+                        j_cp = UNIFIED_LIFECYCLE_CHECKPOINTS[min(j_idx, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)]
+                        j_sups = [
+                            s.name for s in gd.get_compatible_supports(
+                                best_c_gem, max_level=int(j_stg.get("level", j_cp.level)), limit=j_cp.support_slots, allow_lineage=False
+                            )
+                        ]
+                        j_stg["skill"] = best_c_gem.name
+                        j_stg["uncutTier"] = best_c_gem.tier
+                        j_stg["unlockLabel"] = c_unlock_meta.label
+                        j_stg["supports"] = j_sups
+                        if j_stg.get("skillGroups"):
+                            j_stg["skillGroups"][0]["name"] = best_c_gem.name
+                            j_stg["skillGroups"][0]["supports"] = j_sups
+                            j_stg["skillGroups"][0]["unlockLevel"] = c_unlock_meta.min_level
+                        old_tip = str(j_stg.get("playTip") or "")
+                        if old_carry_nm in old_tip:
+                            j_stg["playTip"] = old_tip.replace(old_carry_nm, best_c_gem.name)
+                    elif j_stg.get("pivotedFrom") == old_carry_nm:
+                        j_stg["pivotedFrom"] = best_c_gem.name
+                        old_tip = str(j_stg.get("playTip") or "")
+                        if old_carry_nm in old_tip:
+                            j_stg["playTip"] = old_tip.replace(old_carry_nm, best_c_gem.name)
+            else:
+                for j_stg in stages[1:]:
+                    j_stg.pop("_carryCandidates", None)
         gear_stg = synthesize_gear_plan(
             gd,
             active_gem,
@@ -826,6 +901,8 @@ def evaluate_lifecycle_stages_in_pob(
 
         sup_objs = [gd.gems_by_name[sn] for sn in (stg.get("supports") or []) if sn in gd.gems_by_name and gd.gems_by_name[sn].is_support]
         sp_objs = [gd.gems_by_name[sn] for sn in (stg.get("spiritGems") or []) if sn in gd.gems_by_name]
+        if idx < 4 and "minion" in set(active_gem.tags) and active_gem.spirit_cost > 0:
+            sp_objs = [sp_g for sp_g in sp_objs if sp_g.spirit_cost <= 30]
 
         u_grps_stg: list[dict[str, Any]] = []
         for sgrp in (stg.get("skillGroups") or [])[1:]:
@@ -899,23 +976,24 @@ def evaluate_lifecycle_stages_in_pob(
         spec_stg["includeGroupWitness"] = True
         ev_stg = worker.evaluate_spec(spec_stg)
         if ev_stg.ok:
-            if is_budget_checkpoint and (
+            if (
                 ev_stg.stats.str_val < ev_stg.stats.req_str
                 or ev_stg.stats.dex_val < ev_stg.stats.req_dex
                 or ev_stg.stats.int_val < ev_stg.stats.req_int
             ):
-                stg_asc_n = [n for n in stg_nodes if gd.nodes.get(int(n), {}).get("ascendancyName")]
-                stg_main_n = [n for n in stg_nodes if n not in set(stg_asc_n)]
-                rep_attr_s, rep_ev_s = repair_attribute_choices(
-                    worker, gd, cls, asc, active_gem, stg_main_n, stg_asc_n,
-                    current_choices=spec_stg.get("attributeChoices"), eval_result=ev_stg,
-                )
-                if rep_ev_s.ok:
-                    spec_stg["attributeChoices"] = rep_attr_s
-                    ev_stg = rep_ev_s
-                    spec_stg, ev_stg, _ = repair_rare_item_attributes(
-                        worker, gd, spec_stg, ev_stg, rare_tier=("ssf" if is_starter_stage else "mid"), target_ele_res=75.0
+                if is_budget_checkpoint:
+                    stg_asc_n = [n for n in stg_nodes if gd.nodes.get(int(n), {}).get("ascendancyName")]
+                    stg_main_n = [n for n in stg_nodes if n not in set(stg_asc_n)]
+                    rep_attr_s, rep_ev_s = repair_attribute_choices(
+                        worker, gd, cls, asc, active_gem, stg_main_n, stg_asc_n,
+                        current_choices=spec_stg.get("attributeChoices"), eval_result=ev_stg,
                     )
+                    if rep_ev_s.ok:
+                        spec_stg["attributeChoices"] = rep_attr_s
+                        ev_stg = rep_ev_s
+                        spec_stg, ev_stg, _ = repair_rare_item_attributes(
+                            worker, gd, spec_stg, ev_stg, rare_tier=("ssf" if is_starter_stage else "mid"), target_ele_res=75.0
+                        )
                 spec_stg, ev_stg, _ = fit_off_attribute_gem_levels(worker, gd, spec_stg, ev_stg)
                 spec_stg["includeGroupWitness"] = True
                 ev_stg = worker.evaluate_spec(spec_stg)

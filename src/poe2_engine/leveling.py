@@ -132,6 +132,44 @@ class CheckpointResult:
     keystones: list[str] = field(default_factory=list)
 
 
+_CLASS_PRIMARY_ATTRS: dict[str, set[str]] = {
+    "Warrior": {"str"},
+    "Marauder": {"str"},
+    "Templar": {"str", "int"},
+    "Druid": {"str", "int"},
+    "Ranger": {"dex"},
+    "Huntress": {"dex"},
+    "Mercenary": {"str", "dex"},
+    "Duelist": {"str", "dex"},
+    "Monk": {"dex", "int"},
+    "Shadow": {"dex", "int"},
+    "Witch": {"int"},
+    "Sorceress": {"int"},
+}
+
+# Setup, primer, cooldown-utility, or combo-detonator skills that should never be chosen
+# as a standalone campaign leveling carry when the build's target skill is still locked.
+_NON_CARRY_SETUP_SKILLS: frozenset[str] = frozenset({
+    "volcano",
+    "entangle",
+    "thunderstorm",
+    "frost bomb",
+    "solar orb",
+    "orb of storms",
+    "living bomb",
+    "snap",
+    "falling thunder",
+    "frozen locus",
+    "whirling slash",
+    "bloodied blade",
+    "shield wall",
+    "lightning rod",
+    "vine arrow",
+    "raise zombie",
+    "tempest bell",
+})
+
+
 def _candidate_leveling_skills(
     game_data: GameData,
     cls: ClassInfo,
@@ -145,12 +183,31 @@ def _candidate_leveling_skills(
 ) -> list[GemInfo]:
     """Return skills legally unlocked at this checkpoint (target if unlocked + best early weapon/tag & class skills).
 
-    100% patch-agnostic for PoE2 1.0: always compares early-tier weapon/tag-matched skills AND class-native
-    leveling skills live in PoB2 so high-tier or late-scaling endgame skills automatically level with faster
-    early skills and pivot only once the endgame skill is unlocked AND strictly stronger.
+    100% patch-agnostic for PoE2 1.0: filters out off-attribute gems, combo-only primers/payoffs/orbs, and
+    weapon-mismatched attacks, then prioritizes unlocked core campaign carries so late-unlocking skills
+    (e.g. Flameblast, Comet, Lightning Conduit, Gathering Storm, Summon Spectre) level smoothly.
     """
     cands: list[GemInfo] = []
     seen: set[str] = set()
+
+    target_weapons = set(target_gem.weapon_types)
+    if "Quarterstaff" in target_weapons:
+        target_weapons.add("Staff")
+    target_tags = {t.lower() for t in target_gem.tags}
+    is_target_minion = "minion" in target_tags
+    is_target_shapeshift = "shapeshift" in target_tags
+    is_target_trap = "trap" in target_tags or bool({"Trap", "TrapTool"} & target_weapons)
+    is_target_spell = "spell" in target_tags and "attack" not in target_tags and not is_target_minion
+
+    allowed_attrs: set[str] = set(_CLASS_PRIMARY_ATTRS.get(cls.name, set()))
+    if int(getattr(target_gem, "req_str", 0) or 0) >= 30:
+        allowed_attrs.add("str")
+    if int(getattr(target_gem, "req_dex", 0) or 0) >= 30:
+        allowed_attrs.add("dex")
+    if int(getattr(target_gem, "req_int", 0) or 0) >= 30:
+        allowed_attrs.add("int")
+    if not allowed_attrs:
+        allowed_attrs = {"str", "dex", "int"}
 
     def _is_unlocked(g: GemInfo) -> bool:
         is_tgt = g.name == target_gem.name
@@ -164,8 +221,55 @@ def _candidate_leveling_skills(
             skill_minion_name=(skill_minion_name if is_tgt else ""),
         )
 
+    def _is_valid_campaign_carry(g: GemInfo) -> bool:
+        if g.name == target_gem.name:
+            return True
+        g_low = g.name.strip().lower()
+        if g_low in _NON_CARRY_SETUP_SKILLS:
+            return False
+        if not is_viable_main_skill(g):
+            return False
+        g_tags = {t.lower() for t in g.tags}
+        # Only allow spirit-reserving starters (e.g. Skeletal Frost Mage/Arsonist/Sniper) for minion builds
+        if g.spirit_cost > 0 and not (is_target_minion and "minion" in g_tags and g.spirit_cost <= 130):
+            return False
+        # Never pick non-innate tier-0 or shapeshift skills as campaign starters for unrelated archetypes
+        if g.tier <= 0:
+            if not (is_target_shapeshift and "shapeshift" in g_tags):
+                return False
+        if "shapeshift" in g_tags and not is_target_shapeshift:
+            return False
+        # Exclude primer/cooldown/payoff/orb/travel utilities from solo campaign carry duty
+        blocked_carry_tags = {"orb", "remnant", "travel", "mark", "meta", "conditional"}
+        if not is_target_trap:
+            blocked_carry_tags.add("payoff")
+        if g_tags & blocked_carry_tags:
+            return False
+        if float(getattr(g, "cooldown", 0.0) or 0.0) >= 2.5 and not is_target_trap:
+            return False
+        # Reject off-attribute carries that starve for Str/Dex/Int on a 0-respec connected passive prefix
+        if int(getattr(g, "req_str", 0) or 0) >= 40 and "str" not in allowed_attrs:
+            return False
+        if int(getattr(g, "req_dex", 0) or 0) >= 40 and "dex" not in allowed_attrs:
+            return False
+        if int(getattr(g, "req_int", 0) or 0) >= 40 and "int" not in allowed_attrs:
+            return False
+        # Enforce weapon compatibility for trap and weapon-bound attack archetypes
+        g_weapons = set(g.weapon_types)
+        if "Quarterstaff" in g_weapons:
+            g_weapons.add("Staff")
+        if is_target_trap:
+            if "trap" not in g_tags:
+                return False
+        elif target_weapons and not is_target_spell and not is_target_minion:
+            if not g_weapons or not (g_weapons & target_weapons):
+                return False
+        elif is_target_spell and g_weapons:
+            return False
+        return True
+
     def _add(g: GemInfo | None) -> None:
-        if g and g.name not in seen and _is_unlocked(g):
+        if g and g.name not in seen and _is_unlocked(g) and _is_valid_campaign_carry(g):
             cands.append(g)
             seen.add(g.name)
 
@@ -178,30 +282,18 @@ def _candidate_leveling_skills(
 
     # 3. Patch-agnostic early weapon/tag-matched skills (ideal for cross-class builds & brand-new PoE2 1.0 skills!)
     if checkpoint.level < 80:
-        target_weapons = set(target_gem.weapon_types)
-        target_tags = set(target_gem.tags)
-        is_target_minion = "minion" in target_tags
-        is_target_shapeshift = "shapeshift" in target_tags
-        is_target_spell = "spell" in target_tags and "attack" not in target_tags and not is_target_minion
-        early_scored: list[tuple[int, int, str, GemInfo]] = []
+        early_scored: list[tuple[int, int, int, str, GemInfo]] = []
         for g in game_data.active_gems:
-            if not is_viable_main_skill(g) or g.name in seen:
+            if g.name in seen or not _is_unlocked(g) or not _is_valid_campaign_carry(g):
                 continue
-            g_tags = set(g.tags)
-            # Only allow spirit-reserving starters (e.g. Skeletal Sniper/Arsonist) for minion builds
-            if g.spirit_cost > 0 and not (is_target_minion and "minion" in g_tags and g.spirit_cost <= 100):
-                continue
-            # Never pick non-innate tier-0 or shapeshift skills as campaign starters for unrelated archetypes
-            if g.tier <= 0:
-                if not is_target_shapeshift or "shapeshift" not in g_tags:
-                    continue
-            if "shapeshift" in g_tags and not is_target_shapeshift:
-                continue
-            if not _is_unlocked(g):
-                continue
+            g_tags = {t.lower() for t in g.tags}
             g_weapons = set(g.weapon_types)
+            if "Quarterstaff" in g_weapons:
+                g_weapons.add("Staff")
             compat = 0
             if is_target_minion and "minion" in g_tags:
+                compat += 5
+            elif is_target_trap and "trap" in g_tags:
                 compat += 5
             elif target_weapons and (g_weapons & target_weapons):
                 compat += 4
@@ -209,19 +301,23 @@ def _candidate_leveling_skills(
                 compat += 3
             elif (not is_target_spell) and (not is_target_minion) and ("attack" in g_tags):
                 compat += 2
+            # Give extra weight to matching damage element so Fire spells prefer Fireball/Ember Fusillade over off-element spells
+            elem_tags = {"fire", "cold", "lightning", "chaos", "physical"}
+            compat += 2 * len((target_tags & g_tags) & elem_tags)
             compat += len(
                 (target_tags & g_tags)
                 & {
-                    "fire", "cold", "lightning", "chaos", "physical",
                     "projectile", "area", "melee", "minion", "totem",
-                    "persistent", "undead", "companion",
+                    "persistent", "undead", "companion", "trap",
                 }
             )
+            # Prefer core Tier 3-7 workhorse carries (e.g. Ember Fusillade, Fireball, Frostbolt, Arc, Essence Drain,
+            # Ice Strike, Tempest Flurry, Rapid Shot, Skeletal Frost Mage) once unlocked over Tier 1 beach starters.
+            tier_pref = 2 if 3 <= g.tier <= 7 else (1 if 1 <= g.tier <= 2 else 0)
             if compat >= 2:
-                # Prefer higher-compat, lower-tier reliable campaign workhorses
-                early_scored.append((compat, -g.tier, g.name, g))
-        early_scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
-        for _, _, _, g in early_scored[:3]:
+                early_scored.append((compat, tier_pref, -abs(g.tier - 5), g.name, g))
+        early_scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+        for _, _, _, _, g in early_scored[:4]:
             _add(g)
 
     # 4. Also consider 2 fast class-native early skills (in case leveling with a class starter & pivoting is faster)
@@ -229,7 +325,7 @@ def _candidate_leveling_skills(
         added_cls = 0
         for name in DEFAULT_SKILL_SEEDS.get(cls.name, []):
             g = game_data.gems_by_name.get(name)
-            if g and g.name not in seen and _is_unlocked(g):
+            if g and g.name not in seen and _is_unlocked(g) and _is_valid_campaign_carry(g):
                 _add(g)
                 added_cls += 1
                 if added_cls >= 2:
