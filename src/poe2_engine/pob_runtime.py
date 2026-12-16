@@ -29,10 +29,15 @@ def apply_process_priority(priority: str | None = None) -> bool:
         return False
     try:
         if sys.platform == "win32":
-            # Windows Task Manager labels IDLE_PRIORITY_CLASS (0x40) as "Low"
+            # Windows Task Manager labels IDLE_PRIORITY_CLASS (0x40) as "Low".
+            # Explicit 64-bit HANDLE restype/argtypes avoids 32-bit truncation of pseudo-handle -1.
             cls = 0x00000040 if lvl in ("low", "idle", "1", "true") else 0x00004000
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            return bool(ctypes.windll.kernel32.SetPriorityClass(handle, cls))
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetPriorityClass.restype = ctypes.c_int
+            handle = k32.GetCurrentProcess()
+            return bool(k32.SetPriorityClass(handle, cls))
         if hasattr(os, "nice"):
             os.nice(15 if lvl in ("low", "idle", "1", "true") else 10)
             return True
