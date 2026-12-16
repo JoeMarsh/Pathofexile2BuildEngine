@@ -358,12 +358,20 @@ def is_hardcore_viable_stats(
 
 
 def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
-    """Return a shallow EvaluationResult copy whose `stats.effective_dps` reflects honest paid-rotation DPS."""
+    """Return a shallow EvaluationResult copy whose `stats.effective_dps` reflects honest paid-rotation DPS.
+
+    Clears `can_shotgun` / `skill_flags['merging']` on the copy because `evaluate_paid_boss_cycle`
+    already multiplied `paid_dps` by `shotgun_overlap_factor`, preventing double-multiplication in
+    `sim.py` and `scoring.py`.
+    """
     if ev is None or not getattr(ev, "ok", False):
         return ev
     ev_c = copy.copy(ev)
     st_c = copy.copy(ev.stats)
     st_c.effective_dps = max(1.0, float(paid_dps))
+    st_c.can_shotgun = False
+    if isinstance(getattr(st_c, "skill_flags", None), dict) and st_c.skill_flags.get("merging"):
+        st_c.skill_flags = {**st_c.skill_flags, "merging": False}
     ev_c.stats = st_c
     return ev_c
 
@@ -1064,8 +1072,9 @@ def evaluate_lifecycle_stages_in_pob(
                 if paid_s5.realized_paid_dps > 0:
                     dps_s = round(paid_s5.realized_paid_dps, 0)
                     stg["pobDps"] = dps_s
-                sim_s5 = simulate_build_suite(ev_stg, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="starter")
-                sc_s5 = score_evaluation(ev_stg, BUDGET_TIERS["ssf"], active_gem, estimated_divines=0.0, playstyle="balanced")
+                ev_s5_paid = _ev_with_paid_dps(ev_stg, dps_s)
+                sim_s5 = simulate_build_suite(ev_s5_paid, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="starter")
+                sc_s5 = score_evaluation(ev_s5_paid, BUDGET_TIERS["ssf"], active_gem, estimated_divines=0.0, playstyle="balanced")
                 attr_ok = (
                     ev_stg.stats.str_val >= ev_stg.stats.req_str
                     and ev_stg.stats.dex_val >= ev_stg.stats.req_dex
@@ -1139,8 +1148,9 @@ def evaluate_lifecycle_stages_in_pob(
                 x79_chk = evaluate_xesht_stage_check(worker, spec_stg, dps_s, scenario_level=79)
                 if x79_chk is not None:
                     stg["bossCheck"] = x79_chk
-                sim_s6 = simulate_build_suite(ev_stg, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="mid_game")
-                sc_s6 = score_evaluation(ev_stg, BUDGET_TIERS["mid_game"], active_gem, estimated_divines=stg["divines"], playstyle="balanced")
+                ev_s6_paid = _ev_with_paid_dps(ev_stg, dps_s)
+                sim_s6 = simulate_build_suite(ev_s6_paid, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="mid_game")
+                sc_s6 = score_evaluation(ev_s6_paid, BUDGET_TIERS["mid_game"], active_gem, estimated_divines=stg["divines"], playstyle="balanced")
                 stg["bossKillPct"] = round(sim_s6.pinnacle_boss.kill_rate * 100.0, 0)
                 stg["bossTtk"] = round(sim_s6.pinnacle_boss.avg_ttk_seconds, 1)
                 stg["manaPct"] = round(sim_s6.pinnacle_boss.mana_uptime * 100.0, 0)

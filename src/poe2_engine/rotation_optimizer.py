@@ -29,18 +29,28 @@ def shotgun_overlap_factor(
     projectiles_not_fired: bool = False,
     spread_std_dev: float = 0.0,
     target: str = "pinnacle",
+    main_gem: GemInfo | None = None,
 ) -> float:
     """Closed-form Gaussian angular capture for merging/shotgunning projectile volleys.
 
     PoB2 reports `CombinedDPS` and `AverageDamage` for `1` single projectile even when a
-    statSet carries `"projectiles_can_shotgun"` / `SkillType.Merging` (e.g. 10-12 fragments).
+    statSet carries `"projectiles_can_shotgun"` / `SkillType.Merging` (e.g. 10-16 knives/fragments).
     Conversely, assuming 100% of wide-cone fragments hit a boss overcounts wide spreads.
-    This models target angular capture directly from PoB2's `spread_standard_deviation`.
+    This models target angular capture directly from PoB2's `spread_standard_deviation` (with
+    data-driven wide-fan fallback when PoB2 omits `spread_standard_deviation`).
     """
     n_proj = max(1.0, float(projectile_count or 1.0))
     if not can_shotgun or projectiles_not_fired or n_proj <= 1.5:
         return 1.0
-    sigma = float(spread_std_dev) if float(spread_std_dev or 0.0) > 0.0 else 11.0
+    if float(spread_std_dev or 0.0) > 0.0:
+        sigma = float(spread_std_dev)
+    else:
+        dlow = ((getattr(main_gem, "description", "") or "") if main_gem is not None else "").lower()
+        sigma = (
+            34.0
+            if ("flip backwards" in dlow or "jump back" in dlow or "leap backward" in dlow)
+            else 22.0
+        )
     theta = 22.0 if target == "pack" else 14.0
     hit_frac = min(0.85, max(0.18, 0.72 * (1.0 - math.exp(-math.pow(theta / max(1.0, sigma), 1.35)))))
     return max(1.0, min(n_proj, n_proj * hit_frac))

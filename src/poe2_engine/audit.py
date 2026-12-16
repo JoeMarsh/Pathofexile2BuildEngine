@@ -1197,5 +1197,17 @@ def audit_site_exports(
                 if not mid_stg_ws2:
                     violations["abrupt_stage9_ws2_cliff"].append(f"{bid}: Stage 8 ws2=0 -> Stage 9 ws2={len(rec_ws2_ids)}")
 
+        # 19. Boss TTK vs Displayed Effective DPS Consistency Gate (prevents double-counted shotgun / meta multipliers)
+        if b_idx_ws:
+            aud_dps = float(b_idx_ws.get("dps") or 0.0)
+            aud_ttk = float(b_idx_ws.get("bossTtk") or 999.0)
+            aud_kill = float(b_idx_ws.get("bossKillPct") or 0.0)
+            if aud_kill >= 90.0 and aud_dps > 1.0 and aud_ttk > 2.6:
+                implied_dps = 5_040_000.0 / max(0.25, aud_ttk - 2.5)
+                if implied_dps > aud_dps * 1.70:
+                    violations["double_counted_shotgun_or_meta_ttk"].append(
+                        f"{bid}: TTK {aud_ttk:.1f}s implies {implied_dps:,.0f} DPS vs displayed {aud_dps:,.0f} ({implied_dps / aud_dps:.2f}x)"
+                    )
+
     return ExportAuditReport(scanned_files=scanned, violations=dict(violations))
 

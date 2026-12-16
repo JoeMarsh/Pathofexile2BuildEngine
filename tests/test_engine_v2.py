@@ -1308,3 +1308,42 @@ def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
     rep = simulate_map_run(es_stats, main_gem=bl_gem, profile="waystone_t15_juiced", runs=6, playstyle="balanced")
     assert rep.survival_rate == 1.0 and rep.maps_per_hour >= 15.0
 
+    # 3. _ev_with_paid_dps must strip can_shotgun so Ethereal Knives is never double-multiplied in sim/scoring
+    from poe2_engine.lifecycle_curve import _ev_with_paid_dps
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor
+    from poe2_engine.sim import simulate_boss_encounter
+
+    ek_gem = gd.find_gem("Ethereal Knives")
+    ov_ek = shotgun_overlap_factor(16.0, can_shotgun=True, spread_std_dev=0.0, target="pinnacle", main_gem=ek_gem)
+    assert 3.0 <= ov_ek <= 4.0  # wide backflip fan (sigma=34), never 8.64x (sigma=11)!
+
+    ek_stats = BuildStats(
+        **{
+            **es_stats.__dict__,
+            "effective_dps": 98_235.0,
+            "projectile_count": 16.0,
+            "can_shotgun": True,
+            "spread_std_dev": 0.0,
+            "skill_flags": {"merging": True, "projectile": True, "attack": True},
+        }
+    )
+    ev_paid_ek = _ev_with_paid_dps(
+        EvaluationResult(
+            ok=True,
+            character_level=95,
+            class_name="Shadow",
+            ascendancy_name="Assassin",
+            main_skill_name="Ethereal Knives",
+            used_passives=118,
+            used_ascendancy=8,
+            stats=ek_stats,
+        ),
+        260_057.0,
+    )
+    assert ev_paid_ek.stats.can_shotgun is False
+    assert ev_paid_ek.stats.skill_flags.get("merging") is False
+    boss_rep = simulate_boss_encounter(ev_paid_ek.stats, "pinnacle_boss", runs=4, main_gem=ek_gem, playstyle="balanced")
+    assert boss_rep.avg_ttk_seconds >= 18.0  # 5.04M HP / 260k DPS + 2.5s phase ~ 22-24s, never 5.0s!
+
+

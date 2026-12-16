@@ -271,6 +271,7 @@ def score_evaluation(
         projectiles_not_fired=bool(getattr(s, "projectiles_not_fired", False)),
         spread_std_dev=float(getattr(s, "spread_std_dev", 0.0) or 0.0),
         target="pinnacle",
+        main_gem=main_gem,
     )
     raw_skill_cycle = realized_cycle_dps_multiplier(main_gem, s.speed)
     # Avoid double-penalizing 'payoff' skills when either firing regular unfrozen projectiles or using exact witnessed duty cycle

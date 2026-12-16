@@ -789,6 +789,7 @@ def simulate_boss_encounter(
                         projectiles_not_fired=bool(getattr(stats, "projectiles_not_fired", False)),
                         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
                         target="pinnacle",
+                        main_gem=main_gem,
                     )
                     sk_up_boss = _skill_boss_uptime_factor(main_gem, stats.speed)
                     if (
@@ -1290,6 +1291,7 @@ def _simulate_interleaved_waystone_route(
         projectiles_not_fired=bool(getattr(stats, "projectiles_not_fired", False)),
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
+        main_gem=pack_gem,
     )
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_boss_uptime_factor(pack_gem, stats.speed)
@@ -1312,6 +1314,7 @@ def _simulate_interleaved_waystone_route(
         projectiles_not_fired=bool(getattr(b_stats, "projectiles_not_fired", False)),
         spread_std_dev=float(getattr(b_stats, "spread_std_dev", 0.0) or 0.0),
         target="pinnacle",
+        main_gem=main_gem,
     )
     sk_up_boss = _skill_boss_uptime_factor(main_gem, b_stats.speed)
     meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats)
@@ -1900,6 +1903,7 @@ def simulate_map_run(
         projectiles_not_fired=bool(getattr(stats, "projectiles_not_fired", False)),
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
+        main_gem=pack_gem,
     )
     # Normal map mobs freeze ~50x faster than Pinnacle bosses; floor 2-button pack cadence at 0.45 when no clear_gem
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
