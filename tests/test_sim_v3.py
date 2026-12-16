@@ -241,3 +241,12 @@ def test_v3_gate_fork_routing_and_milestone_respecs() -> None:
         camp_stages = [{"stage": 1, "level": 15}, {"stage": 2, "level": 31}, {"stage": 3, "level": 45}]
         annotate_early_trade_unique_swaps(gd, econ, e_pillar, camp_stages)
         assert any("tradeEarlyUniques" in s for s in camp_stages)
+
+    # Maxed Lv 95 SSF Endgame tier benchmarks against Juiced T15 + Pinnacle (not T10 early maps!)
+    from poe2_engine.sim import TIER_SIM_BENCHMARKS
+    from poe2_engine.trainer import TrainingSummary
+    esf = BUDGET_TIERS["endgame_ssf"]
+    assert esf.is_ssf and not esf.allow_uniques and esf.character_level == 95 and esf.support_slots == 5
+    assert TIER_SIM_BENCHMARKS["endgame_ssf"] == ("pinnacle_boss", "waystone_t15_juiced")
+    ts = TrainingSummary(episodes_run=1, total_archive_episodes=1, cells_filled=1, archetypes_explored=1, top_elites=[])
+    assert ts.archetypes_explored == 1

@@ -3304,7 +3304,7 @@ def export_static_site(
     # 2. Load all raw archives on disk resiliently (clean progression ladder + SSF)
     raw_archives: dict[tuple[str, str, bool], MAPElitesArchive] = {}
     archive_stats: dict[str, dict[str, Any]] = {}
-    for tier_name in SITE_EXPORT_TIERS:
+    for tier_name in (*SITE_EXPORT_TIERS, "endgame_ssf"):
         if tier_name not in BUDGET_TIERS:
             continue
         for ps in ("softcore", "hardcore"):
@@ -3400,8 +3400,8 @@ def export_static_site(
         for _, _, akey, ec in [r for r in scored_sel if getattr(r[3], "discovered_combo", None)][:32]:
             selected_std_keys.add(akey)
 
-    # Also ensure top starter/mid archetypes that exist in canonical_tier are retained in the unified showcase
-    for low_t in ("ssf", "league_start", "mid_game"):
+    # Also ensure top starter/mid/endgame_ssf archetypes that exist in canonical_tier are retained in the unified showcase
+    for low_t in ("endgame_ssf", "ssf", "league_start", "mid_game"):
         low_arch = raw_archives.get((low_t, "balanced", False))
         if low_arch is None:
             continue

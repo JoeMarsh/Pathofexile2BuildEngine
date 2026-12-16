@@ -3382,6 +3382,7 @@ TIER_SIM_BENCHMARKS: dict[str, tuple[str, str]] = {
     "mid": ("map_boss_t15", "waystone_t15"),
     "mid_game": ("map_boss_t15", "waystone_t15"),
     "endgame": ("pinnacle_boss", "waystone_t15_juiced"),
+    "endgame_ssf": ("pinnacle_boss", "waystone_t15_juiced"),
 }
 
 
@@ -3410,7 +3411,7 @@ def simulate_build_suite(
     boss_s = evaluation.stats
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
     is_blood_mage = (getattr(evaluation, "ascendancy_name", "") or "").strip().lower() == "blood mage"
-    use_multi_suite = (tkey == "endgame") and (not interleaved_maps) and (interleaved_route is None)
+    use_multi_suite = (tkey in ("endgame", "endgame_ssf")) and (not interleaved_maps) and (interleaved_route is None)
 
     if use_multi_suite:
         pinnacle = simulate_pinnacle_suite(

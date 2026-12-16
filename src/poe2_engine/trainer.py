@@ -5180,7 +5180,7 @@ def run_unified_fork_campaign(
     # Phase 2: Route Gate A winners into specialized Fork C (Hardcore) & Fork D (Maxed SSF 0-Unique)
     sc_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", cache_dir, one_button=one_button, playstyle="softcore"))
     hc_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", cache_dir, one_button=one_button, playstyle="hardcore"))
-    ssf_arch = MAPElitesArchive(path=archive_path_for_budget("ssf", cache_dir, one_button=one_button, playstyle="softcore"))
+    ssf_arch = MAPElitesArchive(path=archive_path_for_budget("endgame_ssf", cache_dir, one_button=one_button, playstyle="softcore"))
     if reset_archives and ssf_arch.path.exists():
         ssf_arch.path.unlink()
         ssf_arch = MAPElitesArchive(path=ssf_arch.path)
@@ -5202,7 +5202,7 @@ def run_unified_fork_campaign(
         if gates["maxed_ssf"] and e.archetype_key not in ssf_arch.archetypes:
             ssf_fork_skills.append(e.main_skill)
             seed_ssf = ArchiveEntry.from_dict(e.to_dict())
-            seed_ssf.budget_tier = "ssf"
+            seed_ssf.budget_tier = "endgame_ssf"
             seed_ssf.equipped_uniques = []
             seed_ssf.estimated_divines = 0.0
             seed_ssf.fork_source = "gate_a_sc_to_ssf"
@@ -5233,11 +5233,11 @@ def run_unified_fork_campaign(
         progress_cb=progress_cb,
     )
 
-    # Fork D: Dedicated Maxed SSF (0-Unique, Lv 95) optimization on strong 0-unique / base-scaling builds
+    # Fork D: Dedicated Maxed SSF (0-Unique, Lv 95, T15 + Pinnacle) optimization on strong 0-unique / base-scaling builds
     ssf_fork_sum = train_on_simulator(
         game_data=game_data,
         economy=economy,
-        budget_name="ssf",
+        budget_name="endgame_ssf",
         episodes=ep_fork_ssf,
         tree_iterations=max(tree_iterations, 45),
         workers=workers,
@@ -5257,10 +5257,10 @@ def run_unified_fork_campaign(
     return {
         "elapsed_seconds": round(time.perf_counter() - t0, 1),
         "episodes_total": ep_total,
-        "gate_a_sc_archetypes": sc_sum.unique_archetypes,
-        "gate_a_hc_archetypes": hc_disc_sum.unique_archetypes,
-        "fork_hc_archetypes": hc_fork_sum.unique_archetypes,
-        "fork_ssf_archetypes": ssf_fork_sum.unique_archetypes,
+        "gate_a_sc_archetypes": sc_sum.archetypes_explored,
+        "gate_a_hc_archetypes": hc_disc_sum.archetypes_explored,
+        "fork_hc_archetypes": hc_fork_sum.archetypes_explored,
+        "fork_ssf_archetypes": ssf_fork_sum.archetypes_explored,
         "hc_candidates_routed": len(hc_fork_skills),
         "ssf_candidates_routed": len(ssf_fork_skills),
     }

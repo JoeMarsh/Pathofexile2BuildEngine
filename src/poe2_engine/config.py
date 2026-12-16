@@ -190,6 +190,27 @@ BUDGET_TIERS: dict[str, BudgetTier] = {
         is_ssf=False,
         weapon_set_points=_MAX_WEAPON_SET_POINTS,
     ),
+    "endgame_ssf": BudgetTier(
+        name="endgame_ssf",
+        max_divines=0.0,
+        rare_tier="mid",
+        gem_level=20,
+        gem_quality=20,
+        support_slots=5,
+        character_level=95,
+        ascendancy_points=8,
+        target_min_ele_res=75.0,
+        target_min_chaos_res=45.0,
+        target_min_phys_max_hit=4000.0,
+        target_min_ele_max_hit=13500.0,
+        target_min_ehp=28000.0,
+        target_min_dps=250000.0,
+        allow_uniques=False,
+        max_uniques=0,
+        max_unique_divines=0.0,
+        is_ssf=True,
+        weapon_set_points=_MAX_WEAPON_SET_POINTS,
+    ),
 }
 
 
