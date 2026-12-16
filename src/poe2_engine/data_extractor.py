@@ -407,7 +407,7 @@ class CapturedMinionInfo:
 
 
 _UNVIABLE_CAPTURED_MINION_ID_RE = re.compile(
-    r"(ExcavatorOrb|ExplosivePig|BogCorpse|DrownedCrewGhost|VaalConstructSkitterbot|ProcessionBanner|BossMinion|Summoned$)",
+    r"(ExcavatorOrb|ExplosivePig|BogCorpse|DrownedCrewGhost|VaalConstructSkitterbot|ProcessionBanner|BossMinion|SandLeaper02|DesertLeaper|MutewindWomanDualSword|Summoned$)",
     re.IGNORECASE,
 )
 
@@ -487,8 +487,17 @@ class GameData:
     ) -> CapturedMinionInfo | None:
         """Look up a `CapturedMinionInfo` by monster ID or display name (for Spectre/Companion Act spawn gates)."""
         mid = self.resolve_captured_minion_id(skill_minion_id)
-        if mid and mid in self.captured_minions_by_id:
-            return self.captured_minions_by_id[mid]
+        if mid:
+            if kind == "spectre":
+                for sp_m in self.spectres:
+                    if sp_m.id == mid:
+                        return sp_m
+            elif kind == "beast":
+                for bs_m in self.beasts:
+                    if bs_m.id == mid:
+                        return bs_m
+            if mid in self.captured_minions_by_id:
+                return self.captured_minions_by_id[mid]
         nm_low = (skill_minion_name or "").strip().lower()
         if not nm_low:
             return None

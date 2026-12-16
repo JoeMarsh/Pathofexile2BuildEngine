@@ -1465,5 +1465,16 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     paid_snap = evaluate_paid_boss_cycle(sn_gem, [], snap_st, [bl_gw], game_data=gd, one_button=False)
     assert paid_snap.realized_paid_dps < 450_000.0
 
+    # 6. Multi-dodge AI loop trap Crag Leaper rejected; Summon Spectre resolves flat Spectre Spirit & recommended non-dodge Spectre
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+    from poe2_engine.optimizer import default_captured_minion
+
+    crag_sp = gd.resolve_captured_minion(skill_minion_name="Crag Leaper", kind="spectre")
+    assert crag_sp is not None and crag_sp.kind == "spectre" and crag_sp.spectre_reservation == 34.0
+    assert is_unviable_sustained_captured_minion(crag_sp)
+    def_sp = default_captured_minion(gd, gd.find_gem("Summon Spectre"), "Infernalist")
+    assert def_sp is not None and def_sp.recommended and def_sp.life >= 1.0 and not is_unviable_sustained_captured_minion(def_sp)
+
+
 
 

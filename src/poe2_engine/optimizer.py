@@ -193,7 +193,9 @@ def candidate_captured_minions(
         ]
         pool.sort(
             key=lambda s: (
+                1 if (s.recommended and s.life >= 0.85) else 0,
                 (s.damage * (1.0 + s.crit_chance / 100.0) / max(0.35, s.attack_time)) / max(20.0, s.spectre_reservation),
+                s.life,
                 s.damage,
                 s.name,
                 s.id,
@@ -251,8 +253,11 @@ def select_best_captured_minion(
     ranked = res.get("ranked") if isinstance(res, dict) else None
     if ranked:
         win_id = str(ranked[0].get("id") or "")
-        if win_id in game_data.captured_minions_by_id:
-            return game_data.captured_minions_by_id[win_id]
+        cm_win = game_data.resolve_captured_minion(
+            skill_minion_id=win_id, kind=("beast" if is_beast else "spectre")
+        )
+        if cm_win is not None:
+            return cm_win
     return cands[0]
 
 

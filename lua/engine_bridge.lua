@@ -4405,6 +4405,21 @@ function ENGINE_RANK_CAPTURED_MINIONS(jsonParams)
 			if not (mDefObj and type(mDefObj.spawnLocation) == "table" and #mDefObj.spawnLocation > 0) then
 				return true
 			end
+			-- Reject AI dodge/reposition loop traps (>=4 non-damaging DodgeLeft/Right/Flee/Retreat skills, e.g. Crag Leaper 6/10 dodge hops)
+			if type(mDefObj.skillList) == "table" and #mDefObj.skillList >= 4 then
+				local dodgeCnt = 0
+				for _, skName in ipairs(mDefObj.skillList) do
+					local sl = string.lower(tostring(skName or ""))
+					if string.find(sl, "dodge", 1, true)
+						or string.find(sl, "flee", 1, true)
+						or string.find(sl, "retreat", 1, true) then
+						dodgeCnt = dodgeCnt + 1
+					end
+				end
+				if dodgeCnt >= 4 then
+					return true
+				end
+			end
 			return false
 		end
 

@@ -4010,25 +4010,24 @@ def export_static_site(
                         )
         from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
 
+        is_spectre_skill = e.main_skill == "Summon Spectre"
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
-        if cap_minion_id and is_unviable_sustained_captured_minion(gd.captured_minions_by_id.get(cap_minion_id)):
+        cap_minion = gd.resolve_captured_minion(
+            skill_minion_id=cap_minion_id,
+            skill_minion_name=cap_minion_name,
+            kind=("spectre" if is_spectre_skill else "beast"),
+        ) if (cap_minion_id or cap_minion_name) and e.main_skill in ("Summon Spectre", "Tamed Companion") else None
+        if cap_minion is not None and is_unviable_sustained_captured_minion(cap_minion):
+            cap_minion = None
             cap_minion_id = ""
             cap_minion_name = ""
-        if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+        if cap_minion is None and e.main_skill in ("Summon Spectre", "Tamed Companion"):
             def_cm_rec = default_captured_minion(gd, target_gem, asc.name)
             if def_cm_rec is not None:
+                cap_minion = def_cm_rec
                 cap_minion_id = def_cm_rec.id
                 cap_minion_name = def_cm_rec.name
-        cap_minion = gd.captured_minions_by_id.get(cap_minion_id) if cap_minion_id else None
-        if cap_minion is None and cap_minion_name:
-            pool_cap = gd.spectres if e.main_skill == "Summon Spectre" else gd.beasts
-            matches_cap = [m for m in pool_cap if m.name.lower() == cap_minion_name.lower()]
-            if matches_cap:
-                cap_minion = min(
-                    matches_cap,
-                    key=lambda m: m.spectre_reservation if m.kind == "spectre" else m.companion_reservation,
-                )
         skill_minion_spirit: int | float | None = None
         skill_minion_kind = ""
         skill_minion_hint = ""
@@ -4036,7 +4035,7 @@ def export_static_site(
         skill_minion_level = 0
         if cap_minion is not None:
             cap_minion_name = cap_minion.name
-            skill_minion_kind = cap_minion.kind
+            skill_minion_kind = "spectre" if is_spectre_skill else cap_minion.kind
             skill_minion_zone = str(getattr(cap_minion, "min_spawn_zone", "") or "")
             skill_minion_level = int(getattr(cap_minion, "min_spawn_level", 0) or 0)
             where_hint = (
@@ -4044,7 +4043,7 @@ def export_static_site(
                 if skill_minion_zone and skill_minion_level > 0
                 else (f" in {skill_minion_zone}" if skill_minion_zone else "")
             )
-            if cap_minion.kind == "spectre":
+            if is_spectre_skill:
                 sp_ea = int(round(cap_minion.spectre_reservation))
                 skill_minion_spirit = sp_ea
                 skill_minion_hint = (
