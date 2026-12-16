@@ -2903,8 +2903,22 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .insp-variant-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
+}
+.insp-variant-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.insp-variant-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(148, 163, 184, 0.22);
+}
+@media (max-width: 780px) {
+  .insp-variant-sep { display: none; }
 }
 .insp-variant-lbl {
   font-size: 11px;

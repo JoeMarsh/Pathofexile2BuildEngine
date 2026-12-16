@@ -42,6 +42,7 @@ from poe2_engine.lifecycle_curve import (
     UNIFIED_LIFECYCLE_CHECKPOINTS,
     evaluate_lifecycle_stages_in_pob,
     evaluate_playstyle_variants,
+    is_hardcore_viable_stats,
     normalize_catalog_power_curves,
 )
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
@@ -775,7 +776,12 @@ def _reconstruct_spec_and_gear(
                 has_lin_kept = True
             need_sups -= 1
         sup_gems = kept_sups
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+
     sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
+    if sm_id and is_unviable_sustained_captured_minion(gd.captured_minions_by_id.get(sm_id)):
+        def_cm_fb = default_captured_minion(gd, main_gem, asc.name)
+        sm_id = def_cm_fb.id if def_cm_fb is not None else ""
     if sm_id:
         gear.skill_minion_id = sm_id
     live_sp = int(round(getattr(eval_stats, "spirit", 0) or 0)) if eval_stats is not None else 0
@@ -3879,8 +3885,13 @@ def export_static_site(
                             f"Headless PoB2 ablation ({' + '.join(valid_pieces)}): "
                             f"{', '.join(lift_clauses)}."
                         )
+        from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+
         cap_minion_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
         cap_minion_name = str(getattr(e, "skill_minion_name", "") or "")
+        if cap_minion_id and is_unviable_sustained_captured_minion(gd.captured_minions_by_id.get(cap_minion_id)):
+            cap_minion_id = ""
+            cap_minion_name = ""
         if not cap_minion_id and not cap_minion_name and e.main_skill in ("Summon Spectre", "Tamed Companion"):
             def_cm_rec = default_captured_minion(gd, target_gem, asc.name)
             if def_cm_rec is not None:
@@ -3941,6 +3952,16 @@ def export_static_site(
             and start_skill == e.main_skill
         )
 
+        fb_hc_stats = {
+            "life": ev_stats["life"] if ev_stats else None,
+            "es": ev_stats["es"] if ev_stats else None,
+            "fireRes": ev_stats["fire_res"] if ev_stats else 75.0,
+            "coldRes": ev_stats["cold_res"] if ev_stats else 75.0,
+            "lightningRes": ev_stats["lightning_res"] if ev_stats else 75.0,
+            "chaosRes": ev_stats["chaos_res"] if ev_stats else 60.0,
+            "lifeRegen": ev_stats["life_regen"] if ev_stats else 0.0,
+            "chaosMaxHit": ev_stats["chaos_max_hit"] if ev_stats else None,
+        }
         variants_cached = cached_ev.get("variants") if isinstance(cached_ev, dict) else None
         if isinstance(variants_cached, dict) and isinstance(variants_cached.get("balanced"), dict):
             variants_obj = copy.deepcopy(variants_cached)
@@ -3948,11 +3969,33 @@ def export_static_site(
             for ps_v in ("balanced", "softcore", "hardcore"):
                 v_rec = variants_obj.get(ps_v)
                 if isinstance(v_rec, dict):
+                    raw_g_items = v_rec.pop("rawGearItems", None)
+                    if isinstance(raw_g_items, list) and raw_g_items:
+                        v_parsed_slots = [
+                            _parse_item_summary(str(it.get("raw", "")), str(it.get("slot", "")))
+                            for it in raw_g_items
+                            if isinstance(it, dict) and it.get("raw")
+                        ]
+                        v_rec["gearSlots"] = _attach_trade_links(
+                            v_parsed_slots,
+                            gd=gd,
+                            max_level=char_lvl,
+                            stage_tier=tier_cfg.rare_tier,
+                            drop_swaps=False,
+                        )
+                        for vu in (v_rec.get("uniques") or ()):
+                            if isinstance(vu, dict) and vu.get("name"):
+                                referenced_uniques.add(str(vu["name"]))
                     for v_grp in (v_rec.get("skillGroups") or ()):
                         for vg in (v_grp.get("gems") or ()):
                             if vg.get("n"):
                                 referenced_gems.add(str(vg["n"]))
-            hc_viable = bool(variants_obj.get("hc_viable", False))
+            hc_viable = is_hardcore_viable_stats(
+                variants_obj.get("hardcore") or variants_obj["balanced"],
+                stage="endgame",
+                fallback_stats=fb_hc_stats,
+            )
+            variants_obj["hc_viable"] = hc_viable
         else:
             base_dps_est = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
             base_ehp_est = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
@@ -3982,7 +4025,7 @@ def export_static_site(
                 "mainNodes": list(e.main_nodes),
                 "ascNodes": list(e.ascendancy_nodes),
             }
-            hc_viable = bool(base_ehp_est >= 20_000 and e.map_survival_rate >= 0.67 and base_dps_est >= 60_000)
+            hc_viable = is_hardcore_viable_stats(fallback_var_base, stage="endgame", fallback_stats=fb_hc_stats)
             variants_obj = {
                 "balanced": dict(fallback_var_base),
                 "softcore": {**fallback_var_base, "score": round(score_entry_for_playstyle(e, "softcore"), 2)},
@@ -3991,13 +4034,21 @@ def export_static_site(
             }
 
         bal_v = variants_obj["balanced"]
+        base_uniq_cnt = len(_index_uniques(e.equipped_uniques, resolved_gear_slots))
+        for ps_fill in ("balanced", "softcore", "hardcore"):
+            v_fill = variants_obj.get(ps_fill)
+            if isinstance(v_fill, dict):
+                if v_fill.get("uniquesCount") is None:
+                    v_fill["uniquesCount"] = len(v_fill["uniques"]) if isinstance(v_fill.get("uniques"), list) else base_uniq_cnt
+                if v_fill.get("divines") is None:
+                    v_fill["divines"] = round(e.estimated_divines, 1)
         variants_summary = {
             ps_k: {
                 k_num: variants_obj[ps_k].get(k_num)
                 for k_num in (
                     "dps", "pobDps", "ehp", "physMaxHit", "eleMaxHit", "chaosMaxHit",
                     "bossKillPct", "bossTtk", "mapsPerHour", "mapSurvivalPct",
-                    "oneShotDeaths", "score", "spiritUnreserved",
+                    "oneShotDeaths", "score", "spiritUnreserved", "divines", "uniquesCount",
                 )
             }
             for ps_k in ("balanced", "softcore", "hardcore")
@@ -4038,8 +4089,18 @@ def export_static_site(
                 "divines": round(min(22.0, float(e.estimated_divines or 8.0)), 1),
             }
         )
+        starter_sum.setdefault("uniquesCount", 0)
+        if "uniquesCount" not in mid_sum or mid_sum["uniquesCount"] is None:
+            mid_stg_obj = leveling_stages[-2] if len(leveling_stages) >= 2 else {}
+            mid_sum["uniquesCount"] = sum(
+                1 for gi in (mid_stg_obj.get("gearSlots") or ()) if str(gi.get("rarity") or "").lower() == "unique"
+            )
         starter_viable = bool(starter_sum.get("viable", True))
         mid_viable = bool(mid_sum.get("viable", True))
+        starter_hc_viable = bool(hc_viable and starter_viable and is_hardcore_viable_stats(starter_sum, stage="starter"))
+        mid_hc_viable = bool(hc_viable and mid_viable and is_hardcore_viable_stats(mid_sum, stage="mid_game"))
+        starter_sum["hcViable"] = starter_hc_viable
+        mid_sum["hcViable"] = mid_hc_viable
         live_dps = round(float(bal_v["dps"] if cached_ev else (ev_stats["effective_dps"] if ev_stats else e.effective_dps)), 0)
         live_pob_dps = round(
             float(
@@ -4071,6 +4132,8 @@ def export_static_site(
             "endgameEhp": live_ehp,
             "endgameScore": live_fit,
             "hcViable": hc_viable,
+            "starterHcViable": starter_hc_viable,
+            "midHcViable": mid_hc_viable,
             "starterViable": starter_viable,
             "midViable": mid_viable,
             "variantsSummary": variants_summary,
@@ -4079,6 +4142,7 @@ def export_static_site(
                 "mid_game": mid_sum,
                 "endgame": {
                     "viable": True,
+                    "hcViable": hc_viable,
                     "dps": live_dps,
                     "ehp": live_ehp,
                     "physMaxHit": bal_v.get("physMaxHit"),
@@ -4089,6 +4153,7 @@ def export_static_site(
                     "mapSurvivalPct": bal_v.get("mapSurvivalPct"),
                     "score": live_fit,
                     "divines": round(e.estimated_divines, 1),
+                    "uniquesCount": base_uniq_cnt,
                 },
             },
             "defenseProfile": e.defense_profile or gear.defense_profile,
@@ -4247,14 +4312,22 @@ def export_static_site(
         for ps in ("balanced", "softcore", "hardcore"):
             for is_1b in (False, True):
                 base_id_pool = list(ob_bids_by_akey.values()) if is_1b else list(std_bids_by_akey.values())
-                # Filter by HC viability on Hardcore lens & Starter/Mid viability on budget lenses
+                # Filter strictly by stage-matched HC viability on Hardcore lenses & Starter/Mid viability on budget lenses
                 filtered_ids = [
                     bid_c for bid_c in base_id_pool
-                    if (ps != "hardcore" or builds_out[bid_c].get("hcViable", False))
+                    if (
+                        ps != "hardcore"
+                        or (
+                            builds_out[bid_c].get("hcViable", False)
+                            and (tier_lens not in ("league_start", "ssf") or builds_out[bid_c].get("starterHcViable", False))
+                            and (tier_lens != "mid_game" or builds_out[bid_c].get("midHcViable", False))
+                        )
+                    )
                     and (tier_lens not in ("league_start", "ssf") or builds_out[bid_c].get("starterViable", True))
                     and (tier_lens != "mid_game" or builds_out[bid_c].get("midViable", True))
                 ]
-                if len(filtered_ids) < min(8, len(base_id_pool)):
+                # Never fall back to SC-only glass-cannon builds on Hardcore lenses!
+                if ps != "hardcore" and len(filtered_ids) < min(8, len(base_id_pool)):
                     filtered_ids = base_id_pool
 
                 scored_lens: list[tuple[str, dict[str, Any], float, float]] = []

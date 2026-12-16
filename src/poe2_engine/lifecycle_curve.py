@@ -183,6 +183,180 @@ def _swap_leaf_passives_for_defense(
     return [n for n in cur_nodes if n not in drop_ids] + add_ids
 
 
+def _swap_leaf_passives_for_offense(
+    worker: PoBWorker,
+    gd: GameData,
+    cls: ClassInfo,
+    spec: dict[str, Any],
+    node_impacts: dict[str, list[float | int]],
+    max_swaps: int = 6,
+) -> list[int]:
+    """Swap pure-defensive excess leaf passives for high-DPS neighbor passives on Softcore variants."""
+    cur_nodes = [int(n) for n in (spec.get("nodes") or ())]
+    if not cur_nodes:
+        return cur_nodes
+    g_main = gd.main_graph
+    start_id = int(cls.start_node_id)
+    asc_set = {n for n in cur_nodes if gd.nodes.get(n, {}).get("ascendancyName")}
+    ws_keys = {int(k) for k in (spec.get("weaponSets") or {}) if str(k).isdigit()}
+    main_set = {n for n in cur_nodes if n not in asc_set}
+    if len(main_set) < 25:
+        return cur_nodes
+    sub = g_main.subgraph(main_set | {start_id})
+
+    removable_def_leaves: list[tuple[float, int]] = []
+    for nid in main_set:
+        if nid == start_id or nid in ws_keys or nid not in sub:
+            continue
+        nd = gd.nodes.get(nid) or {}
+        if nd.get("isKeystone") or nd.get("isJewelSocket") or nd.get("containJewelSocket") or nd.get("isAttribute"):
+            continue
+        if sub.degree(nid) != 1:
+            continue
+        imp = node_impacts.get(str(nid)) or [0.0, 0.0]
+        dps_pct = float(imp[0] if len(imp) > 0 else 0.0)
+        ehp_pct = float(imp[1] if len(imp) > 1 else 0.0)
+        if dps_pct <= 0.25 and 0.0 <= ehp_pct <= 6.5:
+            removable_def_leaves.append((dps_pct * 2.0 + ehp_pct * 0.25, nid))
+    removable_def_leaves.sort(key=lambda r: r[0])
+    if not removable_def_leaves:
+        return cur_nodes
+
+    off_kws = (
+        "damage", "attack speed", "cast speed", "critical", "penetrates", "exposure",
+        "minion", "totem", "projectile", "area of effect", "movement speed", "skill speed",
+    )
+    cand_neighbors: list[int] = []
+    seen_nb: set[int] = set(cur_nodes) | {start_id}
+    for u in main_set:
+        if u not in g_main:
+            continue
+        for nb in g_main.neighbors(u):
+            if nb in seen_nb:
+                continue
+            seen_nb.add(nb)
+            nd = gd.nodes.get(nb) or {}
+            if nd.get("isKeystone") or nd.get("isClassStart") or nd.get("ascendancyName"):
+                continue
+            st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+            if "bypasses energy shield" in st_low or "converted to life" in st_low:
+                continue
+            if any(kw in st_low for kw in off_kws):
+                cand_neighbors.append(nb)
+    if not cand_neighbors:
+        return cur_nodes
+
+    sc_res = worker.score_passive_nodes(
+        node_ids=cand_neighbors[:40],
+        include_allocated=False,
+        include_keystones=False,
+        fast=True,
+    )
+    scores_map = (sc_res.get("scores") or {}) if sc_res.get("ok") else {}
+    best_off_adds: list[tuple[float, int]] = []
+    for nb in cand_neighbors[:40]:
+        vec = scores_map.get(str(nb))
+        if not isinstance(vec, list) or len(vec) < 2:
+            continue
+        dps_gain_pct = (math.exp(float(vec[0] or 0.0)) - 1.0) * 100.0
+        ehp_gain_pct = (math.exp(float(vec[1] or 0.0)) - 1.0) * 100.0
+        if dps_gain_pct >= 1.5 and ehp_gain_pct >= -1.5:
+            best_off_adds.append((dps_gain_pct + 0.15 * max(0.0, ehp_gain_pct), nb))
+    best_off_adds.sort(reverse=True)
+    if not best_off_adds:
+        return cur_nodes
+
+    n_swaps = min(max_swaps, len(removable_def_leaves), len(best_off_adds))
+    drop_ids = {removable_def_leaves[i][1] for i in range(n_swaps)}
+    add_ids = [best_off_adds[i][1] for i in range(n_swaps)]
+    return [n for n in cur_nodes if n not in drop_ids] + add_ids
+
+
+def is_hardcore_viable_stats(
+    stats_map: dict[str, Any],
+    *,
+    stage: str = "endgame",
+    fallback_stats: dict[str, Any] | None = None,
+) -> bool:
+    """Strict zero-death Hardcore validation across Endgame, Mid-Game (<=25D), and Starter/SSF (0-Uniq).
+
+    Hardcore requires 100% map & boss survival (0 one-shots, 0 map attrition deaths), capped elemental
+    resistances, substantial Chaos mitigation (CI or >=60% Chaos Res & >=12k Chaos Max Hit at Endgame),
+    real raw Life+ES pool (no pure-evasion paper pools), and strict un-deflected Max-Hit & EHP floors.
+    """
+    fb = fallback_stats or {}
+
+    def _num(key: str, default: float = 0.0) -> float:
+        val = stats_map.get(key)
+        if val is None:
+            val = fb.get(key)
+        try:
+            return float(val) if val is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    dps = _num("dps", _num("pobDps", 0.0))
+    ehp = _num("ehp", _num("pobEhp", 0.0))
+    phys_mh = _num("physMaxHit", 0.0)
+    ele_mh = _num("eleMaxHit", 0.0)
+    chaos_mh = _num("chaosMaxHit", 0.0)
+    boss_kill = _num("bossKillPct", 0.0)
+    map_surv = _num("mapSurvivalPct", 0.0)
+    one_shots = int(round(_num("oneShotDeaths", 0.0)))
+
+    if one_shots > 0 or map_surv < 100.0 or boss_kill < 100.0:
+        return False
+
+    if stage == "starter":
+        if stats_map.get("viable") is False:
+            return False
+        return bool(
+            ehp >= 18_000.0
+            and phys_mh >= 4_200.0
+            and ele_mh >= 13_000.0
+            and dps >= 25_000.0
+        )
+
+    if stage == "mid_game":
+        if stats_map.get("viable") is False:
+            return False
+        return bool(
+            ehp >= 28_000.0
+            and phys_mh >= 5_800.0
+            and ele_mh >= 18_000.0
+            and dps >= 70_000.0
+        )
+
+    # Default: Endgame BiS Hardcore validation
+    life = _num("life", 0.0)
+    es = _num("es", 0.0)
+    fire_res = _num("fireRes", 75.0)
+    cold_res = _num("coldRes", 75.0)
+    light_res = _num("lightningRes", 75.0)
+    chaos_res = _num("chaosRes", 0.0)
+    life_regen = _num("lifeRegen", 0.0)
+
+    if min(fire_res, cold_res, light_res) < 75.0:
+        return False
+    if life > 1.5 and life_regen < -1.0:
+        return False
+
+    is_ci = (0.0 < life <= 1.5 and es >= 2_500.0) or chaos_mh >= 1e7
+    pool = es if is_ci else (life + es)
+    min_pool = 4_200.0 if is_ci else 3_500.0
+    if pool > 0.0 and pool < min_pool:
+        return False
+    if not is_ci and (chaos_res < 60.0 or (chaos_mh > 0.0 and chaos_mh < 12_000.0)):
+        return False
+
+    return bool(
+        ehp >= 40_000.0
+        and phys_mh >= 7_500.0
+        and ele_mh >= 24_000.0
+        and dps >= 100_000.0
+    )
+
+
 def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
     """Return a shallow EvaluationResult copy whose `stats.effective_dps` reflects honest paid-rotation DPS."""
     if ev is None or not getattr(ev, "ok", False):
@@ -233,11 +407,15 @@ def evaluate_playstyle_variants(
         pob_code_v: str,
         skills_ui_v: list[dict[str, Any]],
         nodes_v: list[int],
+        cand_e: ArchiveEntry | None = None,
+        raw_items_v: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         stv = ev_v.stats
+        src_e = cand_e or base_entry
         asc_nids = [n for n in nodes_v if gd.nodes.get(int(n), {}).get("ascendancyName")]
         main_nids = [n for n in nodes_v if n not in set(asc_nids)]
-        return {
+        uniq_list = list(getattr(src_e, "equipped_uniques", None) or ())
+        out_v: dict[str, Any] = {
             "dps": round(paid_dps_v, 0),
             "pobDps": round(stv.effective_dps, 0),
             "ehp": round(stv.total_ehp, 0),
@@ -250,6 +428,15 @@ def evaluate_playstyle_variants(
             "coldRes": round(stv.cold_res, 0),
             "lightningRes": round(stv.lightning_res, 0),
             "chaosRes": round(stv.chaos_res, 0),
+            "evadePct": round(stv.evade_chance, 1),
+            "blockPct": round(stv.block_chance, 1),
+            "deflectPct": round(stv.deflect_chance, 0),
+            "critChance": round(stv.crit_chance, 1),
+            "critMult": round(stv.crit_multiplier, 2),
+            "speed": round(stv.speed, 2),
+            "moveSpeedPct": round((stv.move_speed_mod - 1.0) * 100.0, 0),
+            "lifeRegen": round(stv.life_regen, 0),
+            "manaRegen": round(stv.mana_regen, 0),
             "spirit": round(stv.spirit, 0),
             "spiritUnreserved": round(stv.spirit_unreserved, 0),
             "bossKillPct": round(sim_v.pinnacle_boss.kill_rate * 100.0, 0),
@@ -259,11 +446,21 @@ def evaluate_playstyle_variants(
             "mapSurvivalPct": round(sim_v.t15_map.survival_rate * 100.0, 0),
             "manaPct": round(sim_v.pinnacle_boss.mana_uptime * 100.0, 0),
             "score": round(0.55 * score_v + 0.45 * sim_v.combined_sim_score, 2),
+            "divines": round(float(getattr(src_e, "estimated_divines", 0.0) or 0.0), 1),
+            "uniquesCount": len(uniq_list),
             "pobCode": pob_code_v,
             "skillGroups": skills_ui_v,
             "mainNodes": main_nids,
             "ascNodes": asc_nids,
         }
+        if cand_e is not None and cand_e is not base_entry and raw_items_v:
+            out_v["rawGearItems"] = list(raw_items_v)
+            out_v["uniques"] = [
+                {"name": str(u.get("name", "")), "slot": str(u.get("slot", ""))}
+                for u in uniq_list
+                if isinstance(u, dict) and u.get("name")
+            ]
+        return out_v
 
     bal_variant = _pack_variant(
         base_ev,
@@ -315,7 +512,9 @@ def evaluate_playstyle_variants(
                     c_spec["skills"] = [c_spec["skills"][0], *sp_groups, *non_sp_rest][:9]
 
         if try_def_tree_swap and cand_entry.archetype_key == base_entry.archetype_key:
-            c_spec["nodes"] = _swap_leaf_passives_for_defense(worker, gd, cls, c_spec, node_impacts, max_swaps=5)
+            c_spec["nodes"] = _swap_leaf_passives_for_defense(worker, gd, cls, c_spec, node_impacts, max_swaps=8)
+        elif ps == "softcore" and cand_entry.archetype_key == base_entry.archetype_key and float(st_bal.total_ehp or 0.0) >= 38_000.0:
+            c_spec["nodes"] = _swap_leaf_passives_for_offense(worker, gd, cls, c_spec, node_impacts, max_swaps=6)
 
         c_spec["config"] = dict(HONEST_BOSS_CONFIG)
         sync_main_skill_stat_set(c_spec, gem, c_gear.offense_profile, game_data=gd)
@@ -403,6 +602,8 @@ def evaluate_playstyle_variants(
             encode_pob_code(ev_fin.pob_xml),
             format_skills_fn(gd, c_spec.get("skills") or [], cand_entry),
             [int(n) for n in (c_spec.get("nodes") or ())],
+            cand_e=cand_entry,
+            raw_items_v=list(c_spec.get("items") or c_gear.items or ()),
         )
 
     # Softcore: evaluate balanced under SC rules, adapted SC from base, and optional dedicated SC entry
@@ -437,26 +638,39 @@ def evaluate_playstyle_variants(
         [int(n) for n in (base_spec.get("nodes") or ())],
     )
     hc_adapted = _eval_candidate_for_playstyle(base_entry, "hardcore", try_def_tree_swap=True)
-    if (hc_adapted["oneShotDeaths"] == 0, hc_adapted["score"], hc_adapted["ehp"]) > (
-        best_hc["oneShotDeaths"] == 0, best_hc["score"], best_hc["ehp"]
+    if (
+        is_hardcore_viable_stats(hc_adapted, stage="endgame"),
+        hc_adapted["oneShotDeaths"] == 0,
+        hc_adapted["mapSurvivalPct"] >= 100.0,
+        hc_adapted["score"],
+        hc_adapted["ehp"],
+    ) > (
+        is_hardcore_viable_stats(best_hc, stage="endgame"),
+        best_hc["oneShotDeaths"] == 0,
+        best_hc["mapSurvivalPct"] >= 100.0,
+        best_hc["score"],
+        best_hc["ehp"],
     ):
         best_hc = hc_adapted
     alt_hc = (alt_entries or {}).get("hardcore")
-    if alt_hc is not None and alt_hc.main_nodes != base_entry.main_nodes:
+    if alt_hc is not None and (alt_hc.main_nodes != base_entry.main_nodes or alt_hc.equipped_uniques != base_entry.equipped_uniques):
         hc_ded = _eval_candidate_for_playstyle(alt_hc, "hardcore", try_def_tree_swap=False)
-        if (hc_ded["oneShotDeaths"] == 0, hc_ded["score"], hc_ded["ehp"]) > (
-            best_hc["oneShotDeaths"] == 0, best_hc["score"], best_hc["ehp"]
+        if (
+            is_hardcore_viable_stats(hc_ded, stage="endgame"),
+            hc_ded["oneShotDeaths"] == 0,
+            hc_ded["mapSurvivalPct"] >= 100.0,
+            hc_ded["score"],
+            hc_ded["ehp"],
+        ) > (
+            is_hardcore_viable_stats(best_hc, stage="endgame"),
+            best_hc["oneShotDeaths"] == 0,
+            best_hc["mapSurvivalPct"] >= 100.0,
+            best_hc["score"],
+            best_hc["ehp"],
         ):
             best_hc = hc_ded
 
-    hc_viable = bool(
-        best_hc["oneShotDeaths"] == 0
-        and best_hc["mapSurvivalPct"] >= 67.0
-        and best_hc["ehp"] >= 20_000.0
-        and best_hc["physMaxHit"] >= 3_500.0
-        and best_hc["eleMaxHit"] >= 11_000.0
-        and best_hc["dps"] >= 60_000.0
-    )
+    hc_viable = is_hardcore_viable_stats(best_hc, stage="endgame")
 
     return {
         "balanced": bal_variant,
@@ -813,10 +1027,32 @@ def evaluate_lifecycle_stages_in_pob(
         ehp_s = round(float(ev_stg.stats.total_ehp if ev_stg.ok else 500.0), 0)
         pmh_s = round(float(ev_stg.stats.phys_max_hit if ev_stg.ok else 200.0), 0)
         emh_s = round(float(ev_stg.stats.min_ele_max_hit if ev_stg.ok else 400.0), 0)
+        cmh_s = round(float(ev_stg.stats.chaos_max_hit if ev_stg.ok else 200.0), 0)
         stg["pobDps"] = dps_s
         stg["pobEhp"] = ehp_s
         stg["physMaxHit"] = pmh_s
         stg["eleMaxHit"] = emh_s
+        stg["chaosMaxHit"] = cmh_s
+        if ev_stg.ok:
+            sts = ev_stg.stats
+            stg["rawPobDps"] = round(float(sts.effective_dps), 0)
+            stg["life"] = round(float(sts.life), 0)
+            stg["es"] = round(float(sts.energy_shield), 0)
+            stg["fireRes"] = round(float(sts.fire_res), 0)
+            stg["coldRes"] = round(float(sts.cold_res), 0)
+            stg["lightningRes"] = round(float(sts.lightning_res), 0)
+            stg["chaosRes"] = round(float(sts.chaos_res), 0)
+            stg["evadePct"] = round(float(sts.evade_chance), 1)
+            stg["blockPct"] = round(float(sts.block_chance), 1)
+            stg["deflectPct"] = round(float(sts.deflect_chance), 0)
+            stg["critChance"] = round(float(sts.crit_chance), 1)
+            stg["critMult"] = round(float(sts.crit_multiplier), 2)
+            stg["speed"] = round(float(sts.speed), 2)
+            stg["moveSpeedPct"] = round(float((sts.move_speed_mod - 1.0) * 100.0), 0)
+            stg["lifeRegen"] = round(float(sts.life_regen), 0)
+            stg["manaRegen"] = round(float(sts.mana_regen), 0)
+            stg["spirit"] = round(float(sts.spirit), 0)
+            stg["spiritUnreserved"] = round(float(sts.spirit_unreserved), 0)
 
         if is_starter_stage:
             # Stage 5: Starter / SSF (0 Uniques) -> T10 Mid Waystone benchmark
@@ -843,8 +1079,12 @@ def evaluate_lifecycle_stages_in_pob(
                     and (sim_s5.pinnacle_boss.kill_rate >= 0.30 or sim_s5.t15_map.completion_rate >= 0.50)
                 )
                 stg["bossKillPct"] = round(sim_s5.pinnacle_boss.kill_rate * 100.0, 0)
+                stg["bossTtk"] = round(sim_s5.pinnacle_boss.avg_ttk_seconds, 1)
+                stg["manaPct"] = round(sim_s5.pinnacle_boss.mana_uptime * 100.0, 0)
+                stg["oneShotDeaths"] = int(sim_s5.pinnacle_boss.one_shot_deaths)
                 stg["mapSurvivalPct"] = round(sim_s5.t15_map.survival_rate * 100.0, 0)
                 stg["mapsPerHour"] = round(sim_s5.t15_map.maps_per_hour, 1)
+                stg["uniquesCount"] = 0
                 try:
                     shares_s5 = ev_stg.stats.damage_shares()
                     e_sh5 = float(shares_s5.get("fire", 0.0)) + float(shares_s5.get("cold", 0.0)) + float(shares_s5.get("lightning", 0.0))
@@ -874,13 +1114,18 @@ def evaluate_lifecycle_stages_in_pob(
                     "ehp": ehp_s,
                     "physMaxHit": pmh_s,
                     "eleMaxHit": emh_s,
+                    "chaosMaxHit": cmh_s,
                     "bossKillPct": stg["bossKillPct"],
-                    "bossTtk": round(sim_s5.pinnacle_boss.avg_ttk_seconds, 1),
+                    "bossTtk": stg["bossTtk"],
+                    "oneShotDeaths": stg["oneShotDeaths"],
                     "mapsPerHour": stg["mapsPerHour"],
                     "mapSurvivalPct": stg["mapSurvivalPct"],
+                    "manaPct": stg["manaPct"],
                     "score": round(0.55 * sc_s5.overall + 0.45 * sim_s5.combined_sim_score, 2),
                     "divines": 0.0,
+                    "uniquesCount": 0,
                 }
+                starter_summary["hcViable"] = is_hardcore_viable_stats(starter_summary, stage="starter")
         elif is_mid_stage:
             # Mid-Game (<=25 Div) -> T15 Waystone + Lv 79 Quest Xesht control check
             stg["pobCode"] = encode_pob_code(ev_stg.pob_xml) if (ev_stg.ok and ev_stg.pob_xml) else ""
@@ -897,8 +1142,13 @@ def evaluate_lifecycle_stages_in_pob(
                 sim_s6 = simulate_build_suite(ev_stg, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="mid_game")
                 sc_s6 = score_evaluation(ev_stg, BUDGET_TIERS["mid_game"], active_gem, estimated_divines=stg["divines"], playstyle="balanced")
                 stg["bossKillPct"] = round(sim_s6.pinnacle_boss.kill_rate * 100.0, 0)
+                stg["bossTtk"] = round(sim_s6.pinnacle_boss.avg_ttk_seconds, 1)
+                stg["manaPct"] = round(sim_s6.pinnacle_boss.mana_uptime * 100.0, 0)
+                stg["oneShotDeaths"] = int(sim_s6.pinnacle_boss.one_shot_deaths)
                 stg["mapSurvivalPct"] = round(sim_s6.t15_map.survival_rate * 100.0, 0)
                 stg["mapsPerHour"] = round(sim_s6.t15_map.maps_per_hour, 1)
+                mid_uniq_cnt = sum(1 for gi in (stg.get("gearSlots") or ()) if str(gi.get("rarity") or "").lower() == "unique")
+                stg["uniquesCount"] = mid_uniq_cnt
                 try:
                     shares_s6 = ev_stg.stats.damage_shares()
                     e_sh6 = float(shares_s6.get("fire", 0.0)) + float(shares_s6.get("cold", 0.0)) + float(shares_s6.get("lightning", 0.0))
@@ -925,13 +1175,18 @@ def evaluate_lifecycle_stages_in_pob(
                     "ehp": ehp_s,
                     "physMaxHit": pmh_s,
                     "eleMaxHit": emh_s,
+                    "chaosMaxHit": cmh_s,
                     "bossKillPct": stg["bossKillPct"],
-                    "bossTtk": round(sim_s6.pinnacle_boss.avg_ttk_seconds, 1),
+                    "bossTtk": stg["bossTtk"],
+                    "oneShotDeaths": stg["oneShotDeaths"],
                     "mapsPerHour": stg["mapsPerHour"],
                     "mapSurvivalPct": stg["mapSurvivalPct"],
+                    "manaPct": stg["manaPct"],
                     "score": round(0.55 * sc_s6.overall + 0.45 * sim_s6.combined_sim_score, 2),
                     "divines": stg["divines"],
+                    "uniquesCount": stg["uniquesCount"],
                 }
+                mid_summary["hcViable"] = is_hardcore_viable_stats(mid_summary, stage="mid_game")
 
         stage_metrics.append({
             "stage": idx + 1,

@@ -387,6 +387,29 @@ class CapturedMinionInfo:
     min_spawn_zone: str = ""
 
 
+_UNVIABLE_CAPTURED_MINION_ID_RE = re.compile(
+    r"(ExcavatorOrb|ExplosivePig|BogCorpse|DrownedCrewGhost|VaalConstructSkitterbot|ProcessionBanner|BossMinion|Summoned$)",
+    re.IGNORECASE,
+)
+
+
+def is_unviable_sustained_captured_minion(cm: CapturedMinionInfo | None) -> bool:
+    """Return True if a Spectre/Beast is a self-destruct/suicide unit, non-DPS utility banner, boss add, or has no bindable spawn zone.
+
+    PoB2 calculates self-destruct explosions (e.g. Zealous Excavator `ExcavatorOrb` -> `GSExcavatorOrbExplosion`)
+    at `castTime = 1.0s` without modeling minion death + PoE2's 8.0s base Reviving Minion timer and zero-minion clear downtime.
+    """
+    if cm is None:
+        return True
+    if cm.attack_time <= 0.05:
+        return True
+    if cm.min_spawn_level <= 0:
+        return True
+    if _UNVIABLE_CAPTURED_MINION_ID_RE.search(cm.id):
+        return True
+    return False
+
+
 @dataclass(frozen=True)
 class SkillUnlockInfo:
     """Data-driven campaign unlock metadata for active & tier-0 bound/ascendancy/item-granted skills."""

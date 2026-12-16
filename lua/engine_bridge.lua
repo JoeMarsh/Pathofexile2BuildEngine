@@ -2306,11 +2306,34 @@ local function resolveAutoBestMinionSkill()
 		end
 	end
 
+	local mDefOwner = (mainSkill.minion and mainSkill.minion.minionData)
+		or (data.minions and srcInst and srcInst.skillMinion and data.minions[tostring(srcInst.skillMinion)])
+		or nil
+	local ownerHasParentLauncher = false
+	if mDefOwner and type(mDefOwner.skillList) == "table" then
+		for _, osid in ipairs(mDefOwner.skillList) do
+			local s = tostring(osid or "")
+			if string.match(s, "^TC") or string.match(s, "^GPS") or string.match(s, "^GT")
+				or string.match(s, "^SO") or string.match(s, "^SpawnObject") or string.match(s, "^EG")
+				or string.match(s, "^EAS") or (string.match(s, "^MPS") and string.find(string.lower(s), "railgun", 1, true)) then
+				ownerHasParentLauncher = true
+				break
+			end
+		end
+	end
+
 	local function isSuicideMinionSkill(mSk, mGe, mId, mName)
 		if string.find(mId, "instability", 1, true) or string.find(mName, "instability", 1, true) then
 			return true
 		end
-		if string.find(mId, "suicide", 1, true) or string.find(mName, "suicide", 1, true) then
+		if string.find(mId, "suicide", 1, true) or string.find(mName, "suicide", 1, true)
+			or string.find(mId, "selfdestruct", 1, true) or string.find(mName, "self-destruct", 1, true)
+			or string.find(mName, "self destruct", 1, true) then
+			return true
+		end
+		if string.find(mId, "ondeath", 1, true) or string.find(mId, "on_death", 1, true)
+			or string.find(mId, "volatile", 1, true) or string.find(mName, "volatile", 1, true)
+			or string.find(mId, "excavatororb", 1, true) or string.find(mId, "abttprocessionbannerdrain", 1, true) then
 			return true
 		end
 		if (string.find(mId, "death", 1, true) and string.find(mId, "explos", 1, true))
@@ -2319,6 +2342,15 @@ local function resolveAutoBestMinionSkill()
 		end
 		if mSk and mSk.skillData and mSk.skillData.selfFireExplosionLifeMultiplier ~= nil then
 			return true
+		end
+		-- Reject orphaned child GS* (`statDescriptionScope = "geometry_spell"`) payloads with no skill cooldown
+		-- when the monster's skillList has a separate parent launcher (e.g. RailGun cd=8, TC* suicide charge, GPS*/GT*/SO* throw),
+		-- so PoB2 never evaluates a cooldown-gated or suicide geometry blast as a 1.0s spammable primary spell.
+		if ownerHasParentLauncher and mGe and string.sub(tostring(mGe.id or ""), 1, 2) == "GS" then
+			local hasOwnCd = mGe.levels and mGe.levels[1] and tonumber(mGe.levels[1].cooldown or 0) > 0
+			if not hasOwnCd and mGe.statSets and mGe.statSets[1] and mGe.statSets[1].statDescriptionScope == "geometry_spell" then
+				return true
+			end
 		end
 		return false
 	end
@@ -4358,9 +4390,27 @@ function ENGINE_RANK_CAPTURED_MINIONS(jsonParams)
 			end
 		end
 
+		local function isUnviableSustainedCapturedMinion(midStr, mDefObj)
+			local lowId = string.lower(tostring(midStr or ""))
+			if string.find(lowId, "excavatororb", 1, true)
+				or string.find(lowId, "explosivepig", 1, true)
+				or string.find(lowId, "bogcorpse", 1, true)
+				or string.find(lowId, "drownedcrewghost", 1, true)
+				or string.find(lowId, "vaalconstructskitterbot", 1, true)
+				or string.find(lowId, "processionbanner", 1, true)
+				or string.find(lowId, "bossminion", 1, true)
+				or string.sub(lowId, -8) == "summoned" then
+				return true
+			end
+			if not (mDefObj and type(mDefObj.spawnLocation) == "table" and #mDefObj.spawnLocation > 0) then
+				return true
+			end
+			return false
+		end
+
 		for _, rawMid in ipairs(candIds) do
 			local mid = tostring(rawMid or "")
-			if mid ~= "" and data.minions and data.minions[mid] and safeNum(data.minions[mid].attackTime) > 0.05 then
+			if mid ~= "" and data.minions and data.minions[mid] and safeNum(data.minions[mid].attackTime) > 0.05 and not isUnviableSustainedCapturedMinion(mid, data.minions[mid]) then
 				local mDef = data.minions[mid]
 				g1Orig.skillMinion = mid
 				g1Orig.skillMinionCalcs = mid

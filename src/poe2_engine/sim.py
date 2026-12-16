@@ -1216,6 +1216,7 @@ def _simulate_interleaved_waystone_route(
 
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     has_ghost_dance = "ghost dance" in buffs_low
+    has_convalescence = "convalescence" in buffs_low
     has_blink = "blink" in buffs_low
     has_herald_clear = any(
         h in buffs_low
@@ -1810,6 +1811,7 @@ def simulate_map_run(
 
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     has_ghost_dance = "ghost dance" in buffs_low
+    has_convalescence = "convalescence" in buffs_low
     has_blink = "blink" in buffs_low
     has_herald_clear = any(
         h in buffs_low
@@ -1967,6 +1969,7 @@ def simulate_map_run(
         mana = max_mana
         ghost_shrouds = 3 if has_ghost_dance else 0
         ghost_shroud_timer = 0.0
+        conv_cd_map = 0.0
         life_flask_charges = 0.0 if stats.no_life_flask_recovery else 70.0
         mana_flask_charges = 70.0
         dead = False
@@ -2018,6 +2021,8 @@ def simulate_map_run(
                 + (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_on_kill) * mp.mobs_per_pack)
                 + life_recharge_map_ps * max(0.0, step_travel - es_delay_cfg)
             )
+            if conv_cd_map > 0.0:
+                conv_cd_map = max(0.0, conv_cd_map - (t_clear + step_travel))
             if not chaos_immune:
                 life = min(max_life, life + life_gain)
                 # Refill flask charges on pack kill & sip Life Flask honestly if below 65%
@@ -2026,6 +2031,10 @@ def simulate_map_run(
                     if life < max_life * 0.65 and life_flask_charges >= 10.0:
                         life_flask_charges -= 10.0
                         life = min(max_life, life + life_flask_total * min(1.0, (t_clear + step_travel) / 3.0))
+                if life < max_life * 0.40 and life_recharge_map_ps > 0.0:
+                    stall_l = max(0.0, es_delay_cfg * 0.5 - step_travel) + 1.0
+                    travel_t += stall_l
+                    life = min(max_life, life + life_recharge_map_ps * 1.0)
             if max_es > 0:
                 es_gain = (
                     max(0.0, stats.es_regen) * (t_clear + step_travel)
@@ -2034,6 +2043,14 @@ def simulate_map_run(
                     + es_recharge_map_ps * max(0.0, step_travel - es_delay_cfg * 0.5)
                 )
                 es = min(es_cap, es + es_gain)
+                if es < max_es * 0.45 and has_convalescence and conv_cd_map <= 0.0 and es_recharge_map_ps > 0.0:
+                    conv_cd_map = 30.0
+                    es = min(es_cap, es + es_recharge_map_ps * min(3.95, t_clear + step_travel + 1.25))
+                elif es < max_es * 0.40 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                    # Honest brief kite/pause before engaging next pack when ES is critically depleted on fast boots
+                    stall_es = max(0.0, es_delay_cfg * 0.5 - step_travel) + 1.0
+                    travel_t += stall_es
+                    es = min(es_cap, es + es_recharge_map_ps * 1.0)
             if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                 xbow_clip_map = (
                     max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
@@ -2138,6 +2155,8 @@ def simulate_map_run(
                         if life < max_life * 0.65 and life_flask_charges >= 10.0:
                             life_flask_charges -= 10.0
                             life = min(max_life, life + life_flask_total)
+                if conv_cd_map > 0.0:
+                    conv_cd_map = max(0.0, conv_cd_map - (t_rare + step_travel))
                 if max_es > 0:
                     rare_es_gain = (
                         max(0.0, stats.es_regen) * (t_rare + step_travel)
@@ -2146,6 +2165,13 @@ def simulate_map_run(
                         + es_recharge_map_ps * max(0.0, step_travel - es_delay_cfg)
                     )
                     es = min(es_cap, es + rare_es_gain)
+                    if es < max_es * 0.45 and has_convalescence and conv_cd_map <= 0.0 and es_recharge_map_ps > 0.0:
+                        conv_cd_map = 30.0
+                        es = min(es_cap, es + es_recharge_map_ps * min(3.95, t_rare + step_travel + 1.25))
+                    elif es < max_es * 0.40 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                        stall_rare_es = max(0.0, es_delay_cfg * 0.5 - step_travel) + 1.0
+                        travel_t += stall_rare_es
+                        es = min(es_cap, es + es_recharge_map_ps * 1.0)
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                     mana_gain = (
                         max(0.0, stats.mana_regen) * (t_rare + step_travel)

@@ -1156,3 +1156,155 @@ def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
         assert ev_bound.ok and ev_bound.stats.effective_dps > 50_000
     finally:
         w.close()
+
+
+def test_v212_suicide_spectres_and_orphaned_geometry_payloads_rejected() -> None:
+    """Reject suicide/self-destruct Spectres (Zealous Excavator), unbindable 0-zone ghosts, and orphaned GS* child payloads."""
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion, load_game_data
+    from poe2_engine.optimizer import candidate_captured_minions
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    spec_gem = gd.find_gem("Summon Spectre")
+    cands = candidate_captured_minions(gd, spec_gem, ascendancy_name="Lich", max_candidates=0, dedup_by_name=False)
+    cand_ids = {c.id for c in cands}
+    cand_names = {c.name for c in cands}
+
+    # 1. Self-destruct / volatile / orphaned-banner / 0-spawn traps are strictly excluded
+    assert "Zealous Excavator" not in cand_names
+    assert "Volatile Boar" not in cand_names
+    assert "Crawler Sentinel" not in cand_names
+    assert "Vaal Embalmed Bearer" not in cand_names
+    assert all(not is_unviable_sustained_captured_minion(c) and c.min_spawn_level > 0 for c in cands)
+
+    # 2. Real bindable sustained Spectres remain available
+    for real_name in ("Cultist Witch", "Vaal Guard", "Powered Zealot", "Undertaker", "Frost Wraith"):
+        assert real_name in cand_names, f"Expected sustained Spectre {real_name} in candidates!"
+
+    # 3. Lua bridge ENGINE_RANK_CAPTURED_MINIONS & resolveAutoBestMinionSkill reject ExcavatorOrb and orphaned GS* child payloads
+    w = PoBWorker()
+    try:
+        w.evaluate_spec({
+            "className": "Witch",
+            "ascendancyName": "Lich",
+            "characterLevel": 92,
+            "nodes": [],
+            "mainSocketGroup": 1,
+            "skills": [{
+                "label": "Spectre",
+                "enabled": True,
+                "gems": [{"id": spec_gem.id, "name": "Summon Spectre", "level": 20, "quality": 20, "skillMinion": cands[0].id}],
+            }],
+            "items": [{"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sceptre\nRattling Sceptre\n60% increased Spirit\n"}],
+            "config": {},
+        })
+        probe_ids = [
+            "Metadata/Monsters/TwilightOrder/TwilightOrderExcavators/Orb/ExcavatorOrb",
+            "Metadata/Monsters/PlagueNymph/TwilightOrderPlagueNymph",
+            "Metadata/Monsters/VaalMonsters/Zealots/VaalZealotSpearLightning",
+            "Metadata/Monsters/CrazedCannibalPicts/PictFemaleStaff",
+        ]
+        res = w.rank_captured_minions(probe_ids, is_beast=False, strip_supports=True)
+        ranked_by_id = {r["id"]: r for r in (res.get("ranked") or [])}
+        assert "Metadata/Monsters/TwilightOrder/TwilightOrderExcavators/Orb/ExcavatorOrb" not in ranked_by_id
+        # Nymph Wasp must not evaluate orphaned cd=nil 'Laser' (GSTwilightOrderPlagueNymphLaser); Powered Zealot must not pick 'Lightning Blast'
+        nymph_row = ranked_by_id.get("Metadata/Monsters/PlagueNymph/TwilightOrderPlagueNymph")
+        if nymph_row is not None:
+            assert nymph_row.get("subSkillName") != "Laser"
+        zealot_row = ranked_by_id.get("Metadata/Monsters/VaalMonsters/Zealots/VaalZealotSpearLightning")
+        assert zealot_row is not None and zealot_row.get("subSkillName") != "Lightning Blast"
+    finally:
+        w.close()
+
+
+def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
+    """Enforce strict zero-death Hardcore floors and prevent +40% Move Speed boots from zeroing ES map survival."""
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.lifecycle_curve import is_hardcore_viable_stats
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import simulate_map_run
+
+    # 1. Reject 67%/80% map survival, low Phys/Ele/Chaos Max Hit, or small raw Life+ES pools in Hardcore
+    base_hc = {
+        "dps": 320_000.0,
+        "ehp": 62_000.0,
+        "physMaxHit": 14_500.0,
+        "eleMaxHit": 42_000.0,
+        "chaosMaxHit": 24_000.0,
+        "life": 2_400.0,
+        "es": 4_800.0,
+        "fireRes": 75.0,
+        "coldRes": 75.0,
+        "lightningRes": 75.0,
+        "chaosRes": 75.0,
+        "lifeRegen": 120.0,
+        "bossKillPct": 100.0,
+        "mapSurvivalPct": 100.0,
+        "oneShotDeaths": 0,
+    }
+    assert is_hardcore_viable_stats(base_hc, stage="endgame") is True
+    assert is_hardcore_viable_stats({**base_hc, "mapSurvivalPct": 80.0}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "oneShotDeaths": 1}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "physMaxHit": 5_000.0}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "ehp": 30_500.0}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "chaosRes": 35.0}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "life": 1.0, "es": 8_500.0, "chaosRes": 0.0}, stage="endgame") is True
+    assert is_hardcore_viable_stats(
+        {"viable": True, "dps": 45_000.0, "ehp": 24_000.0, "physMaxHit": 6_500.0, "eleMaxHit": 20_000.0, "bossKillPct": 100.0, "mapSurvivalPct": 0.0, "oneShotDeaths": 0},
+        stage="starter",
+    ) is False
+
+    # 2. Fast (+41% Move Speed) high-ES/CI ranged builds must not drop to 0% T15 survival from step_travel < 2.0s
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    bl_gem = gd.find_gem("Ball Lightning")
+    es_stats = BuildStats(
+        effective_dps=1_350_000.0,
+        total_dps=1_350_000.0,
+        combined_dps=1_350_000.0,
+        full_dps=1_350_000.0,
+        total_dot_dps=0.0,
+        average_damage=640_000.0,
+        speed=2.1,
+        crit_chance=20.6,
+        crit_multiplier=3.68,
+        hit_chance=100.0,
+        mana_cost=48.0,
+        life=2_332.0,
+        energy_shield=11_980.0,
+        mana=1_800.0,
+        mana_unreserved=1_800.0,
+        spirit=220.0,
+        spirit_unreserved=9.0,
+        total_ehp=30_525.0,
+        phys_max_hit=14_312.0,
+        fire_max_hit=51_114.0,
+        cold_max_hit=51_114.0,
+        lightning_max_hit=51_114.0,
+        chaos_max_hit=33_288.0,
+        min_ele_max_hit=51_114.0,
+        fire_res=75.0,
+        cold_res=75.0,
+        lightning_res=75.0,
+        chaos_res=75.0,
+        armour=0.0,
+        evasion=12_500.0,
+        block_chance=0.0,
+        life_regen=0.0,
+        mana_regen=315.0,
+        move_speed_mod=1.41,
+        str_val=100.0,
+        dex_val=160.0,
+        int_val=240.0,
+        req_str=50.0,
+        req_dex=120.0,
+        req_int=205.0,
+        es_recharge_rate=3_900.0,
+        es_recharge_delay=4.0,
+        evade_chance=66.0,
+        deflect_chance=70.0,
+        deflect_effect=40.0,
+        active_buffs=["Convalescence"],
+    )
+    rep = simulate_map_run(es_stats, main_gem=bl_gem, profile="waystone_t15_juiced", runs=6, playstyle="balanced")
+    assert rep.survival_rate == 1.0 and rep.maps_per_hour >= 15.0
+

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T10:31:04Z",
+  "generatedAt": "2026-12-16T11:52:17Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,10 +8,10 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 6300,
-  "totalArchiveEntries": 3806,
-  "exportedBuildsCount": 849,
-  "pobEnrichedCount": 849,
+  "totalArchiveEpisodes": 19467,
+  "totalArchiveEntries": 8570,
+  "exportedBuildsCount": 850,
+  "pobEnrichedCount": 850,
   "tiers": [
     {
       "key": "league_start",
@@ -292,6 +292,22 @@
     ]
   },
   "archives": {
+    "map_elites_league_start.json": {
+      "tier": "league_start",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 4389,
+      "archetypes": 1588,
+      "cells": 19
+    },
+    "map_elites_mid_game.json": {
+      "tier": "mid_game",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 4389,
+      "archetypes": 1588,
+      "cells": 19
+    },
     "map_elites_endgame.json": {
       "tier": "endgame",
       "playstyle": "balanced",
@@ -306,7 +322,7 @@
       "oneButton": true,
       "episodes": 2507,
       "archetypes": 1491,
-      "cells": 21
+      "cells": 19
     },
     "map_elites_endgame_sc.json": {
       "tier": "endgame",
@@ -322,7 +338,15 @@
       "oneButton": false,
       "episodes": 503,
       "archetypes": 375,
-      "cells": 20
+      "cells": 19
+    },
+    "map_elites_ssf.json": {
+      "tier": "ssf",
+      "playstyle": "balanced",
+      "oneButton": false,
+      "episodes": 4389,
+      "archetypes": 1588,
+      "cells": 19
     }
   }
 }

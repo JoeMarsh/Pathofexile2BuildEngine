@@ -153,6 +153,8 @@ def candidate_captured_minions(
     Excludes any entry with `attack_time <= 0.05` (upstream PoB2 `1/0` animation-speed data bug).
     When `max_candidates <= 0`, returns the entire legal pool without truncating or dropping same-name variants.
     """
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+
     mlow = main_gem.name.lower()
     want_all = max_candidates <= 0
     use_dedup = dedup_by_name and not want_all
@@ -160,7 +162,7 @@ def candidate_captured_minions(
         allow_unique = ascendancy_name.strip().lower() == "spirit walker"
         pool = [
             b for b in (game_data.beasts or ())
-            if b.attack_time > 0.05 and (allow_unique or not b.is_unique_boss)
+            if not is_unviable_sustained_captured_minion(b) and (allow_unique or not b.is_unique_boss)
         ]
         pool.sort(
             key=lambda b: (
@@ -187,7 +189,7 @@ def candidate_captured_minions(
     if mlow == "summon spectre":
         pool = [
             s for s in (game_data.spectres or ())
-            if s.attack_time > 0.05 and not s.is_unique_boss and s.spectre_reservation > 0
+            if not is_unviable_sustained_captured_minion(s) and not s.is_unique_boss and s.spectre_reservation > 0
         ]
         pool.sort(
             key=lambda s: (

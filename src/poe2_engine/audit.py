@@ -1137,6 +1137,19 @@ def audit_site_exports(
                         violations["premature_spectre_or_beast_stage"].append(
                             f"{bid} Stage {stg_cm.get('stage')} (Lv {st_lvl_cm}): {cm_aud.name} requires {cm_aud.min_spawn_zone} (Lv {cm_aud.min_spawn_level})"
                         )
+            # 18. Reject suicide / self-destruct / unbindable / orphaned-banner captured minions (e.g. Zealous Excavator)
+            from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+
+            xml_sm_id = ""
+            for gm_el in root.findall(".//Skills//Skill//Gem"):
+                if gm_el.attrib.get("skillMinion"):
+                    xml_sm_id = str(gm_el.attrib.get("skillMinion") or "").strip()
+                    break
+            cm_xml_aud = game_data.captured_minions_by_id.get(game_data.resolve_captured_minion_id(xml_sm_id)) if xml_sm_id else cm_aud
+            if is_unviable_sustained_captured_minion(cm_xml_aud or cm_aud):
+                violations["suicide_or_unbindable_captured_minion"].append(
+                    f"{bid}: {sm_nm_aud or xml_sm_id or 'unknown'} ({getattr(cm_xml_aud or cm_aud, 'id', xml_sm_id)})"
+                )
 
         # 17. Weapon Set 1 / Weapon Set 2 Trunk Invariance, Client Jewel/Keystone Law, Set-2 Skill Binding & Progressive Stage Ramp
         from poe2_engine.tree_optimizer import is_trunk_protected_node

@@ -19,7 +19,7 @@
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=40" />
+  <link rel="stylesheet" href="./styles.css?v=41" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -432,7 +432,7 @@
             <div class="power-curve-card" id="inspPowerCurveCard" hidden></div>
             <div class="combat-grid-card">
               <div class="sub-hdr">
-                <span>Combat stats</span>
+                <span id="inspCombatHdr">Combat stats</span>
                 <span class="pob-flag" id="inspPobFlag"></span>
               </div>
               <div class="stat-grid" id="inspStatGrid"></div>
@@ -758,6 +758,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=46"></script>
+  <script type="module" src="./app.js?v=47"></script>
 </body>
 </html>
