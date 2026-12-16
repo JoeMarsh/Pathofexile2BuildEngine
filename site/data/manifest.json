@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-15T15:42:34Z",
+  "generatedAt": "2026-12-16T10:31:04Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,10 +8,10 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 17225,
-  "totalArchiveEntries": 7053,
-  "exportedBuildsCount": 803,
-  "pobEnrichedCount": 803,
+  "totalArchiveEpisodes": 6300,
+  "totalArchiveEntries": 3806,
+  "exportedBuildsCount": 849,
+  "pobEnrichedCount": 849,
   "tiers": [
     {
       "key": "league_start",
@@ -271,6 +271,7 @@
       "Nighthowl",
       "Nightwalker",
       "Oro's Sacrifice",
+      "Penance",
       "Riptide",
       "Screamcatcher",
       "Seven-League Step",
@@ -291,61 +292,37 @@
     ]
   },
   "archives": {
-    "map_elites_league_start.json": {
-      "tier": "league_start",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 3987,
-      "archetypes": 1373,
-      "cells": 21
-    },
-    "map_elites_mid_game.json": {
-      "tier": "mid_game",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 3987,
-      "archetypes": 1373,
-      "cells": 21
-    },
     "map_elites_endgame.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": false,
-      "episodes": 2614,
-      "archetypes": 1373,
-      "cells": 22
+      "episodes": 2801,
+      "archetypes": 1588,
+      "cells": 19
     },
     "map_elites_endgame_one_button.json": {
       "tier": "endgame",
       "playstyle": "balanced",
       "oneButton": true,
-      "episodes": 2072,
-      "archetypes": 1142,
-      "cells": 20
+      "episodes": 2507,
+      "archetypes": 1491,
+      "cells": 21
     },
     "map_elites_endgame_sc.json": {
       "tier": "endgame",
       "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 286,
-      "archetypes": 205,
-      "cells": 19
+      "episodes": 489,
+      "archetypes": 352,
+      "cells": 21
     },
     "map_elites_endgame_hc.json": {
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 292,
-      "archetypes": 214,
-      "cells": 19
-    },
-    "map_elites_ssf.json": {
-      "tier": "ssf",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 3987,
-      "archetypes": 1373,
-      "cells": 21
+      "episodes": 503,
+      "archetypes": 375,
+      "cells": 20
     }
   }
 }

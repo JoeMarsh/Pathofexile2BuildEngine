@@ -1952,9 +1952,11 @@ def _meta_totem_payload_gem(game_data: GameData | None, main_gem: GemInfo) -> Ge
             if g:
                 return g
     elif low == "spell totem" or "spell" in desc_low:
-        for cand in ("Grim Pillars", "Comet", "Entangle", "Spark", "Arc", "Fireball"):
+        from poe2_engine.data_extractor import requires_runic_ward_pool
+
+        for cand in ("Comet", "Spark", "Arc", "Fireball", "Entangle"):
             g = game_data.active_gems_by_name.get(cand) or game_data.gems_by_name.get(cand)
-            if g:
+            if g and not requires_runic_ward_pool(g):
                 return g
     return None
 

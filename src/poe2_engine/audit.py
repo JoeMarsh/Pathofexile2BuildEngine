@@ -1173,7 +1173,7 @@ def audit_site_exports(
                 str(sk_el.attrib.get("enabled", "true")).lower() != "false"
                 and str(sk_el.attrib.get("set1", "true")).lower() == "false"
                 and str(sk_el.attrib.get("set2", "true")).lower() != "false"
-                for sk_el in skill_els
+                for sk_el in root.findall(".//Skills//Skill")
             )
             if not has_bound_set2_skill:
                 violations["orphan_ws2_without_set2_skill"].append(f"{bid}: {len(rec_ws2_ids or xml_ws2_ids)} WS2 nodes with 0 Set-2 bound skills")

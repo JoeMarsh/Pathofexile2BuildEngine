@@ -2109,8 +2109,8 @@ def _build_leveling_roadmap(
                 if not glist:
                     continue
                 role = str(grp.get("role") or "utility")
-                # Weapon Set 2 clear skill activates at Stage 6 (when WS1/WS2 split unlocks)
-                if role == "clear":
+                # Weapon Set 2 clear skill activates progressively from Act 2+ once unlocked
+                if role == "clear" and cp.level < 20:
                     continue
                 pname = str(glist[0].get("n") or "")
                 if not pname or pname.lower() in seen_group_names:
@@ -2157,6 +2157,8 @@ def _build_leveling_roadmap(
                     if cp.level < 45:
                         continue
                     non_spirit_sec_cnt += 1
+                elif role == "clear":
+                    pass
                 else:
                     if non_spirit_sec_cnt >= max_non_spirit_sec:
                         continue
@@ -3623,9 +3625,46 @@ def export_static_site(
                 leveling_stages[idx_cp]["label"] = cp_def.label
             # Keep final stage gearSlots & progressive Weapon Set slices synced cleanly
             ws2_low_set_stg = {x.lower() for x in ws2_sks_rec}
+            fin_clear_grp = next((g for g in skill_groups if str(g.get("role") or "") == "clear" and g.get("gems")), None)
             for idx_st, stg_obj in enumerate(leveling_stages[:-1]):
+                st_lvl_c = int(stg_obj.get("level") or 1)
                 st_nodes_raw = [int(x) for x in (stg_obj.get("nodes") or ())]
                 st_asc_n = [n for n in st_nodes_raw if gd.nodes.get(n, {}).get("ascendancyName")]
+                if fin_clear_grp is not None and not (s1b or e.one_button) and st_lvl_c >= 20:
+                    cl_nm_c = str(fin_clear_grp["gems"][0].get("n") or "")
+                    cl_g_c = gd.gems_by_name.get(cl_nm_c)
+                    existing_st_low = {str(sg.get("name") or "").strip().lower() for sg in (stg_obj.get("skillGroups") or ())}
+                    if (
+                        cl_g_c is not None
+                        and cl_nm_c.lower() not in existing_st_low
+                        and gd.is_skill_unlocked(
+                            cl_g_c,
+                            st_lvl_c,
+                            ascendancy_name=asc.name,
+                            allocated_asc_nodes=st_asc_n,
+                            max_asc_points=len(st_asc_n),
+                        )
+                    ):
+                        st_act_g = gd.gems_by_name.get(str(stg_obj.get("skill") or ""))
+                        st_wt_ok = (not cl_g_c.weapon_types) or (
+                            st_act_g is not None and bool(set(cl_g_c.weapon_types) & set(st_act_g.weapon_types))
+                        )
+                        if st_wt_ok:
+                            cp_def_c = UNIFIED_LIFECYCLE_CHECKPOINTS[min(idx_st, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)]
+                            cl_sup_cap = 1 if st_lvl_c < 35 else (2 if st_lvl_c < 60 else 3)
+                            cl_sups_c = [
+                                str(gs["n"])
+                                for gs in fin_clear_grp["gems"][1:]
+                                if (gd.gems_by_name.get(str(gs["n"])) is not None and gd.gems_by_name[str(gs["n"])].req_level <= st_lvl_c)
+                            ][:cl_sup_cap]
+                            stg_obj.setdefault("skillGroups", []).append({
+                                "name": cl_g_c.name,
+                                "supports": cl_sups_c,
+                                "level": cp_def_c.gem_level,
+                                "quality": 0,
+                                "role": "clear",
+                                "unlockLevel": gd.skill_unlock_info(cl_g_c, ascendancy_name=asc.name).min_level,
+                            })
                 old_w2_set = {int(x) for x in (stg_obj.get("ws2") or ())}
                 st_main_n = [n for n in st_nodes_raw if n not in set(st_asc_n) and n not in old_w2_set]
                 st_w1, st_w2 = _slice_stage_weapon_sets(
@@ -3636,7 +3675,7 @@ def export_static_site(
                     st_main_n,
                     eff_w1_rec,
                     eff_w2_rec,
-                    int(stg_obj.get("level") or 1),
+                    st_lvl_c,
                     stg_obj.get("skillGroups") or [],
                     ws2_low_set_stg,
                 )
