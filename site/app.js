@@ -24,7 +24,7 @@ const state = {
   savedMap: new Map(),
 
   tier: "endgame",
-  playstyle: "balanced",
+  playstyle: "softcore",
   oneButton: false,
   onlyEngineCombos: false,
   onlySameSkill: false,
@@ -47,7 +47,7 @@ const state = {
   pinnedIds: [],
   activeBuildId: null,
   activePreferSaved: false,
-  activeVariant: "balanced",
+  activeVariant: "softcore",
   inspectorTab: "overview",
   activeLevelingStageIdx: 0,
   treeStageIdx: -1, // -1 = full endgame tree, 0..N-1 = leveling stage preview
@@ -55,7 +55,7 @@ const state = {
   tradeLeagues: ["Standard", "Hardcore"],
 
   matcher: {
-    style: "balanced",
+    style: "softcore",
     tier: "endgame",
     flavor: "any",
   },
@@ -2281,39 +2281,47 @@ function renderInspectorVariantBar(b, exp) {
     bar.innerHTML = "";
     return;
   }
-  const cur = state.activeVariant || "balanced";
+  const curRaw = state.activeVariant || "softcore";
+  const cur = curRaw === "balanced" ? "softcore" : curRaw;
   const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
   const isEndgameStage = stageCtx.mode === "endgame";
   const hcOk = b.hcViable === true;
   const hcPill = hcOk
-    ? `<span class="variant-hc-flag ok" title="Passes strict zero-death Hardcore floors (100% map &amp; boss survival, ≥40k EHP, ≥7.5k Phys / ≥24k Ele / ≥12k Chaos Max Hit)">HC ✓</span>`
-    : `<span class="variant-hc-flag warn" title="Softcore/Balanced shell — does not meet strict zero-death Hardcore survival &amp; Max-Hit floors">SC Only</span>`;
+    ? `<span class="variant-hc-flag ok" title="Passes deterministic HC missed-dodge &amp; recovery stress tests + zero-death certification">HC ✓</span>`
+    : `<span class="variant-hc-flag warn" title="Softcore build — does not meet strict zero-death Hardcore certification">SC Only</span>`;
   const starterNote = b.starterViable === false
-    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Budget for early carry stages">Item-Gated Endgame</span>`
-    : `<span class="micro-tag same-skill" title="Verified viable on 0-unique Starter / SSF gear">Starter / SSF Viable ✓</span>`;
+    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Budget for early carry stages">Trade / Item-Gated</span>`
+    : `<span class="micro-tag same-skill" title="Verified viable on 0-unique SSF / League Start gear">SSF Viable ✓</span>`;
 
-  const vBal = getActiveVariantRecord(b, exp, "balanced");
+  const vSc = getActiveVariantRecord(b, exp, "softcore") || getActiveVariantRecord(b, exp, "balanced");
   const vCur = getActiveVariantRecord(b, exp, cur);
   let variantDiffNote = "";
-  if (isEndgameStage && cur !== "balanced" && vBal && vCur) {
-    const differs = Math.round(Number(vCur.dps || 0)) !== Math.round(Number(vBal.dps || 0)) ||
-      Math.round(Number(vCur.ehp || 0)) !== Math.round(Number(vBal.ehp || 0));
+  if (isEndgameStage && cur === "hardcore" && vSc && vCur) {
+    const differs = Math.round(Number(vCur.dps || 0)) !== Math.round(Number(vSc.dps || 0)) ||
+      Math.round(Number(vCur.ehp || 0)) !== Math.round(Number(vSc.ehp || 0));
     variantDiffNote = differs
-      ? `<span class="micro-tag ws" title="Uses a dedicated ${cur === "hardcore" ? "Hardcore defensive" : "Softcore high-DPS"} passive/gear/Spirit variant at Lv 95 Endgame BiS">${cur === "hardcore" ? "Dedicated HC Setup" : "Dedicated SC Setup"}</span>`
-      : `<span class="micro-tag pivot-tag" title="Balanced setup already satisfies optimal ${cur === "hardcore" ? "Hardcore" : "Softcore"} allocation without sacrificing stats">All-Rounder (Shared Setup)</span>`;
+      ? `<span class="micro-tag ws" title="Uses a dedicated Hardcore defensive passive/gear/Spirit fork at Lv 95 Endgame BiS">Dedicated HC Fork</span>`
+      : `<span class="micro-tag pivot-tag" title="Softcore setup already satisfies Hardcore defensive requirements">Shared SC/HC Setup</span>`;
   }
 
   let stageTrunkChip = "";
+  const stgObj = stageCtx.stg || null;
+  const respecBadge = (stgObj && Number(stgObj.respecs || 0) > 0)
+    ? `<span class="micro-tag pivot-tag" title="Controlled milestone respec at this progression jump">Respec: ${Number(stgObj.respecs)} pts</span>`
+    : "";
+  const earlyUniqBadge = (stgObj && Array.isArray(stgObj.tradeEarlyUniques) && stgObj.tradeEarlyUniques.length)
+    ? `<span class="micro-tag ws" title="Trade leveling can equip this cheap unique early at its unlock level (SSF stays 0-Unique)">Trade Early Swap: ${esc(stgObj.tradeEarlyUniques.map((u) => u.name).join(", "))}</span>`
+    : "";
   if (!isEndgameStage) {
     const stgTitle = stageCtx.mode === "starter"
-      ? `Starter / SSF (Lv ${stageCtx.stg?.level || 88})`
+      ? `SSF · 0 Uniques (Lv ${stgObj?.level || 88})`
       : stageCtx.mode === "mid_game"
-        ? `Mid-Game ≤25D (Lv ${stageCtx.stg?.level || 92})`
-        : `${stageCtx.stg?.label || `Stage ${(stageCtx.stageIdx ?? 0) + 1}`} (Lv ${stageCtx.stg?.level || ""})`;
+        ? `Trade Mid-Game ≤25D (Lv ${stgObj?.level || 92})`
+        : `${stgObj?.label || `Stage ${(stageCtx.stageIdx ?? 0) + 1}`} (Lv ${stgObj?.level || ""})`;
     stageTrunkChip = `
       <span class="insp-variant-sep" aria-hidden="true"></span>
-      <span class="insp-trunk-note" title="Stages 1–8 share one unified Balanced leveling &amp; early-map trunk, then branch into Softcore / Balanced / Hardcore at Endgame BiS (Lv 95)">
-        Viewing <strong>${esc(stgTitle)}</strong> · Shared Balanced Trunk
+      <span class="insp-trunk-note" title="Acts 1–6 stay 0-respec; big milestone jumps allow controlled respecs">
+        Viewing <strong>${esc(stgTitle)}</strong>
         <button type="button" class="trunk-jump-btn" data-insp-budget="endgame">Endgame BiS →</button>
       </span>
     `;
@@ -2323,16 +2331,17 @@ function renderInspectorVariantBar(b, exp) {
   bar.innerHTML = `
     <div class="insp-variant-left">
       <div class="insp-variant-group">
-        <span class="insp-variant-lbl">Endgame Playstyle</span>
-        <div class="variant-seg" role="group" aria-label="Choose Endgame playstyle variant">
-          <button type="button" class="variant-btn ${isEndgameStage ? (cur === "balanced" ? "active" : "") : "active-trunk"}" data-insp-variant="balanced" title="${isEndgameStage ? "Balanced Endgame BiS setup" : "Stages 1–8 follow the unified Balanced trunk — click to jump to Balanced Endgame BiS"}">Balanced</button>
-          <button type="button" class="variant-btn ${isEndgameStage && cur === "softcore" ? "active" : ""}" data-insp-variant="softcore" title="Switch to Softcore Endgame BiS setup">Softcore</button>
-          <button type="button" class="variant-btn ${isEndgameStage && cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore" title="Switch to Hardcore Endgame BiS setup">Hardcore ${hcPill}</button>
+        <span class="insp-variant-lbl">Playstyle</span>
+        <div class="variant-seg" role="group" aria-label="Choose playstyle">
+          <button type="button" class="variant-btn ${cur === "softcore" ? "active" : ""}" data-insp-variant="softcore" title="Softcore: XP-safe Juiced T15 farming + fast Pinnacle boss burst">Softcore</button>
+          <button type="button" class="variant-btn ${cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore" title="Hardcore: zero-death + deterministic missed-dodge stress test">Hardcore ${hcPill}</button>
         </div>
       </div>
       ${stageTrunkChip}
     </div>
     <div class="insp-variant-meta">
+      ${respecBadge}
+      ${earlyUniqBadge}
       ${variantDiffNote}
       ${starterNote}
     </div>
@@ -2488,9 +2497,11 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
           spirit: vRec.spirit ?? b.spirit,
           spiritUnreserved: vRec.spiritUnreserved ?? b.spiritUnreserved,
           bossKillPct: vRec.bossKillPct ?? b.bossKillPct,
-          bossTtk: vRec.bossTtk ?? b.bossTtk,
+          bossFirstAttemptPct: vRec.bossFirstAttemptPct ?? b.bossFirstAttemptPct,
+          bossDeathlessPct: vRec.bossDeathlessPct ?? b.bossDeathlessPct,
+          bossTtk: vRec.bossKillTtk ?? vRec.bossTtk ?? b.bossTtk,
           mapsPerHour: vRec.mapsPerHour ?? b.mapsPerHour,
-          mapSurvivalPct: vRec.mapSurvivalPct ?? b.mapSurvivalPct,
+          mapSurvivalPct: vRec.mapDeathlessPct ?? vRec.mapSurvivalPct ?? b.mapSurvivalPct,
           manaPct: vRec.manaPct ?? b.manaPct,
           skillGroups: Array.isArray(vRec.skillGroups) && vRec.skillGroups.length ? vRec.skillGroups : b.skillGroups,
           mainNodes: Array.isArray(vRec.mainNodes) && vRec.mainNodes.length ? vRec.mainNodes : b.mainNodes,
@@ -2523,8 +2534,16 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
     ? `${fmtCompact(effB.dps)} (${fmtCompact(rawPobDps)} PoB)`
     : fmtCompact(effB.dps);
 
-  if (!bossVal) bossVal = `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${Number(effB.bossTtk || 0).toFixed(1)}s`;
-  if (!mapVal) mapVal = `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(0)}% surv)`;
+  if (!bossVal) {
+    const ttkVal = Number(effB.bossTtk || 0).toFixed(1);
+    if (effB.bossFirstAttemptPct != null) {
+      bossLbl = "Boss Kill / 1st-Try";
+      bossVal = `${ttkVal}s · ${Number(effB.bossFirstAttemptPct).toFixed(0)}% 1st · ${Number(effB.bossDeathlessPct ?? effB.bossFirstAttemptPct).toFixed(0)}% DL`;
+    } else {
+      bossVal = `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${ttkVal}s`;
+    }
+  }
+  if (!mapVal) mapVal = `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(1)}% DL)`;
 
   const statItems = [
     ["Effective DPS", effDpsLabel, "text-green"],

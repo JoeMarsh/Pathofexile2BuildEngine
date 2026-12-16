@@ -965,7 +965,8 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
 
     assert normalize_playstyle("sc") == "softcore"
     assert normalize_playstyle("hc") == "hardcore"
-    assert normalize_playstyle(None) == "balanced"
+    assert normalize_playstyle("balanced") == "softcore"
+    assert normalize_playstyle(None) == "softcore"
 
     # 1. Glass zoomer vs Tanky caster scoring across Softcore / Balanced / Hardcore
     glass_st = BuildStats.from_dict({
@@ -1033,18 +1034,18 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
 
     # 4. Separate archive paths per playstyle + zero-wait preview re-ranking + Web UI endpoints
     assert archive_path_for_budget("endgame", tmp_path, playstyle="balanced").name == "map_elites_endgame.json"
-    assert archive_path_for_budget("endgame", tmp_path, playstyle="softcore").name == "map_elites_endgame_sc.json"
+    assert archive_path_for_budget("endgame", tmp_path, playstyle="softcore").name == "map_elites_endgame.json"
     assert archive_path_for_budget("endgame", tmp_path, playstyle="hardcore").name == "map_elites_endgame_hc.json"
     assert archive_path_for_budget("endgame", tmp_path, one_button=True, playstyle="hardcore").name == "map_elites_endgame_hc_one_button.json"
 
     bal_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", tmp_path, playstyle="balanced"))
     bal_arch.record(ArchiveEntry(
-        archetype_key="Deadeye::Lightning Arrow", behavior_cell="boss_mid|map_fast|tank_glass",
+        archetype_key="Deadeye::Lightning Arrow", behavior_cell="boss_fast|map_fast|tank_glass",
         class_id=2, class_name="Ranger", ascendancy_id=1, ascendancy_name="Deadeye", main_skill="Lightning Arrow",
         supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
-        budget_tier="endgame", estimated_divines=90.0, pob_score=50.0, sim_combined=60.0,
-        sim_bosser=65.0, sim_mapper=88.0, sim_tank=40.0, effective_dps=420_000.0, total_ehp=18_000.0,
-        pinnacle_ttk=24.0, pinnacle_kill_rate=0.6, maps_per_hour=28.5, map_survival_rate=0.7, fitness=58.0,
+        budget_tier="endgame", estimated_divines=90.0, pob_score=64.0, sim_combined=74.0,
+        sim_bosser=82.0, sim_mapper=90.0, sim_tank=40.0, effective_dps=420_000.0, total_ehp=18_000.0,
+        pinnacle_ttk=12.0, pinnacle_kill_rate=0.92, maps_per_hour=28.5, map_survival_rate=0.98, fitness=69.5,
     ))
     bal_arch.record(ArchiveEntry(
         archetype_key="Disciple of Varashta::Firestorm", behavior_cell="boss_mid|map_mid|tank_high",

@@ -1832,5 +1832,41 @@ def benchmark_waystone_maps_cmd(
         return
 
 
+@app.command("train-unified")
+def train_unified_cmd(
+    episodes: int = typer.Option(240, help="Total episodes across the unified Gate A -> Multi-Fork campaign."),
+    workers: int = typer.Option(6, help="Parallel PoB2 worker processes."),
+    iterations: int = typer.Option(40, help="Tree optimizer SA iterations per episode."),
+    reset: bool = typer.Option(False, help="Reset Endgame SC, HC, and SSF archives for a clean v3 retrain."),
+    one_button: bool = typer.Option(False, "--one-button", help="Train 1-button archives."),
+    class_name: str | None = typer.Option(None, "--class", help="Optional class filter."),
+    ascendancy: str | None = typer.Option(None, "--ascendancy", help="Optional ascendancy filter."),
+    skill: str | None = typer.Option(None, "--skill", help="Optional skill filter."),
+    league: str = typer.Option("Standard", help="Economy league snapshot."),
+) -> None:
+    """Run the v3 Gate A -> Multi-Fork unified discovery campaign (Endgame SC + HC + Maxed SSF)."""
+    from poe2_engine.trainer import run_unified_fork_campaign
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    console.print(
+        f"[bold cyan]Starting v3 Unified Gate-Fork Campaign[/bold cyan] "
+        f"(episodes={episodes}, workers={workers}, reset={reset}, one_button={one_button})"
+    )
+    res = run_unified_fork_campaign(
+        game_data=gd,
+        economy=econ,
+        total_episodes=episodes,
+        workers=workers,
+        tree_iterations=iterations,
+        reset_archives=reset,
+        one_button=one_button,
+        class_filter=class_name,
+        ascendancy_filter=ascendancy,
+        skill_filter=skill,
+    )
+    console.print(f"[bold green]Unified Gate-Fork Campaign Complete:[/bold green] {json.dumps(res, indent=2)}")
+
+
 if __name__ == "__main__":
     app()

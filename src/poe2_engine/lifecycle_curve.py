@@ -349,9 +349,19 @@ def is_hardcore_viable_stats(
     if not is_ci and (chaos_res < 60.0 or (chaos_mh > 0.0 and chaos_mh < 12_000.0)):
         return False
 
+    # v3.0: if deterministic HC stress or per-scenario HC check was recorded and failed, reject immediately
+    if stats_map.get("hcStressPassed") is False:
+        return False
+    if stats_map.get("allHcScenariosPassed") is False:
+        return False
+    if stats_map.get("hcCertified") is True:
+        return True
+    # When deterministic HC stress explicitly passed, allow genuine Life+Armour+Block builds (>=6.25k Phys MH)
+    min_phys_hc = 6_250.0 if stats_map.get("hcStressPassed") is True else 7_500.0
+
     return bool(
         ehp >= 40_000.0
-        and phys_mh >= 7_500.0
+        and phys_mh >= min_phys_hc
         and ele_mh >= 24_000.0
         and dps >= 100_000.0
     )
@@ -396,15 +406,15 @@ def evaluate_playstyle_variants(
     format_skills_fn: Any,
     alt_entries: dict[str, ArchiveEntry] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate Balanced, Softcore, and Hardcore Endgame variants + honest hcViable status."""
+    """Evaluate canonical Softcore and Hardcore Endgame variants + honest hcViable status (v3.0)."""
     st_bal = base_ev.stats
     base_ev_paid = _ev_with_paid_dps(base_ev, base_paid_dps)
     clear_gem_bal = gd.gems_by_name.get(base_entry.clear_skill) if (base_entry.clear_skill and not s1b) else None
     sim_bal = simulate_build_suite(
-        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="balanced", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="softcore", tier_name="endgame", clear_gem=clear_gem_bal
     )
     sc_bal = score_evaluation(
-        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="balanced"
+        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
     )
     bal_pob_code = encode_pob_code(base_ev.pob_xml) if base_ev.pob_xml else ""
     bal_skills_ui = format_skills_fn(gd, base_spec.get("skills") or [], base_entry)
@@ -450,12 +460,24 @@ def evaluate_playstyle_variants(
             "spirit": round(stv.spirit, 0),
             "spiritUnreserved": round(stv.spirit_unreserved, 0),
             "bossKillPct": round(sim_v.pinnacle_boss.kill_rate * 100.0, 0),
-            "bossTtk": round(sim_v.pinnacle_boss.avg_ttk_seconds, 1),
+            "bossFirstAttemptPct": round(sim_v.pinnacle_boss.first_attempt_rate * 100.0, 0),
+            "bossDeathlessPct": round(sim_v.pinnacle_boss.deathless_rate * 100.0, 0),
+            "bossTtk": round(sim_v.pinnacle_boss.kill_ttk_seconds, 1),
+            "bossKillTtk": round(sim_v.pinnacle_boss.kill_ttk_seconds, 1),
+            "bossKillsPerHour": round(sim_v.pinnacle_boss.kills_per_hour, 1),
             "oneShotDeaths": int(sim_v.pinnacle_boss.one_shot_deaths),
             "mapsPerHour": round(sim_v.t15_map.maps_per_hour, 1),
-            "mapSurvivalPct": round(sim_v.t15_map.survival_rate * 100.0, 0),
+            "mapSurvivalPct": round(sim_v.t15_map.deathless_rate * 100.0, 1),
+            "mapDeathlessPct": round(sim_v.t15_map.deathless_rate * 100.0, 1),
+            "xpEfficiencyPct": round(sim_v.t15_map.xp_efficiency_factor * 100.0, 0),
+            "allHcScenariosPassed": bool(sim_v.t15_map.all_hc_scenarios_passed),
+            "hcStressPassed": bool(sim_v.hc_stress.passed) if sim_v.hc_stress is not None else False,
+            "hcStressMargin": round(float(sim_v.hc_stress.margin_score), 1) if sim_v.hc_stress is not None else 0.0,
             "manaPct": round(sim_v.pinnacle_boss.mana_uptime * 100.0, 0),
-            "score": round(0.55 * score_v + 0.45 * sim_v.combined_sim_score, 2),
+            "score": round(0.45 * score_v + 0.55 * sim_v.combined_sim_score, 2),
+            "simBosser": round(sim_v.bosser_sim_score, 1),
+            "simMapper": round(sim_v.mapper_sim_score, 1),
+            "simTank": round(sim_v.tank_sim_score, 1),
             "divines": round(float(getattr(src_e, "estimated_divines", 0.0) or 0.0), 1),
             "uniquesCount": len(uniq_list),
             "pobCode": pob_code_v,
@@ -599,7 +621,7 @@ def evaluate_playstyle_variants(
         paid_v = evaluate_paid_boss_cycle(gem, sup_objs, ev_fin.stats, ev_fin.group_witnesses, game_data=gd, one_button=s1b)
         ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v.realized_paid_dps)
         sim_v = simulate_build_suite(
-            ev_fin_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
+            ev_fin_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
         )
         sc_v = score_evaluation(
             ev_fin_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=cand_entry.estimated_divines, playstyle=ps
@@ -616,17 +638,8 @@ def evaluate_playstyle_variants(
             raw_items_v=list(c_spec.get("items") or c_gear.items or ()),
         )
 
-    # Softcore: evaluate balanced under SC rules, adapted SC from base, and optional dedicated SC entry
-    sim_bal_sc = simulate_build_suite(
-        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="softcore", tier_name="endgame", clear_gem=clear_gem_bal
-    )
-    sc_bal_sc = score_evaluation(
-        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
-    )
-    best_sc = _pack_variant(
-        base_ev, base_paid_dps, sim_bal_sc, sc_bal_sc.overall, bal_pob_code, bal_skills_ui,
-        [int(n) for n in (base_spec.get("nodes") or ())],
-    )
+    # Canonical Softcore (Balanced merged into Softcore in v3.0)
+    best_sc = bal_variant
     sc_adapted = _eval_candidate_for_playstyle(base_entry, "softcore", try_def_tree_swap=False)
     if (sc_adapted["score"], sc_adapted["dps"]) > (best_sc["score"], best_sc["dps"]):
         best_sc = sc_adapted
@@ -636,9 +649,9 @@ def evaluate_playstyle_variants(
         if (sc_ded["score"], sc_ded["dps"]) > (best_sc["score"], best_sc["dps"]):
             best_sc = sc_ded
 
-    # Hardcore: evaluate balanced under HC rules, defensively re-tuned base, and optional dedicated HC entry
+    # Hardcore: evaluate base under HC rules, defensively re-tuned base, and optional dedicated HC fork entry
     sim_bal_hc = simulate_build_suite(
-        base_ev_paid, main_gem=gem, boss_runs=8, map_runs=5, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
     )
     sc_bal_hc = score_evaluation(
         base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
@@ -650,12 +663,14 @@ def evaluate_playstyle_variants(
     hc_adapted = _eval_candidate_for_playstyle(base_entry, "hardcore", try_def_tree_swap=True)
     if (
         is_hardcore_viable_stats(hc_adapted, stage="endgame"),
+        hc_adapted["hcStressPassed"],
         hc_adapted["oneShotDeaths"] == 0,
         hc_adapted["mapSurvivalPct"] >= 100.0,
         hc_adapted["score"],
         hc_adapted["ehp"],
     ) > (
         is_hardcore_viable_stats(best_hc, stage="endgame"),
+        best_hc["hcStressPassed"],
         best_hc["oneShotDeaths"] == 0,
         best_hc["mapSurvivalPct"] >= 100.0,
         best_hc["score"],
@@ -667,12 +682,14 @@ def evaluate_playstyle_variants(
         hc_ded = _eval_candidate_for_playstyle(alt_hc, "hardcore", try_def_tree_swap=False)
         if (
             is_hardcore_viable_stats(hc_ded, stage="endgame"),
+            hc_ded["hcStressPassed"],
             hc_ded["oneShotDeaths"] == 0,
             hc_ded["mapSurvivalPct"] >= 100.0,
             hc_ded["score"],
             hc_ded["ehp"],
         ) > (
             is_hardcore_viable_stats(best_hc, stage="endgame"),
+            best_hc["hcStressPassed"],
             best_hc["oneShotDeaths"] == 0,
             best_hc["mapSurvivalPct"] >= 100.0,
             best_hc["score"],
@@ -683,8 +700,8 @@ def evaluate_playstyle_variants(
     hc_viable = is_hardcore_viable_stats(best_hc, stage="endgame")
 
     return {
-        "balanced": bal_variant,
         "softcore": best_sc,
+        "balanced": best_sc,  # Legacy alias -> canonical Softcore
         "hardcore": best_hc,
         "hc_viable": hc_viable,
     }
@@ -1526,3 +1543,75 @@ def normalize_catalog_power_curves(
         }
         b_rec["powerCurve"] = curve_obj
         exp["powerCurve"] = curve_obj
+
+
+def compute_milestone_respecs(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compute exact passive `respecs` count between consecutive stages.
+
+    Acts 1->6 stay 0-respec connected prefixes; big milestone jumps (A6 -> SSF, SSF -> <=25D,
+    <=25D -> BiS) accurately report the number of unallocated nodes when a fork pivots (e.g. CI/HoWA).
+    """
+    prev_nodes: set[int] = set()
+    for idx, stg in enumerate(stages):
+        cur_nodes = {int(n) for n in (stg.get("nodes") or ()) if str(n).isdigit()}
+        if idx == 0:
+            stg["respecs"] = 0
+        else:
+            dropped = len(prev_nodes - cur_nodes)
+            stg["respecs"] = int(dropped)
+        prev_nodes = cur_nodes
+    return stages
+
+
+def annotate_early_trade_unique_swaps(
+    gd: GameData,
+    econ: EconomySnapshot,
+    entry: ArchiveEntry,
+    stages: list[dict[str, Any]],
+    *,
+    max_early_divines: float = 2.0,
+) -> list[dict[str, Any]]:
+    """Annotate Trade campaign stages (`Acts 1-6`) when a cheap enabling unique (`<= 2 Div`,
+    `req_level <= stage.level`) can be equipped early instead of waiting until Endgame maps.
+
+    SSF progression always ignores `tradeEarlyUniques` and stays strictly 0-Unique from Act 1 -> Lv 95.
+    """
+    equipped = list(getattr(entry, "equipped_uniques", None) or ())
+    if not equipped or not stages:
+        return stages
+
+    cheap_candidates: list[dict[str, Any]] = []
+    for u in equipped:
+        if not isinstance(u, dict):
+            continue
+        uname = str(u.get("name") or "").strip()
+        uslot = str(u.get("slot") or "").strip()
+        if not uname:
+            continue
+        uobj = gd.uniques_by_name.get(uname)
+        req_lvl = int(getattr(uobj, "level_req", 0) or u.get("req_level", 0) or 0)
+        price = float(econ.unique_price(uname)) if hasattr(econ, "unique_price") else float(u.get("divines", 99.0) or 99.0)
+        if price <= max_early_divines and req_lvl <= 64:
+            cheap_candidates.append({
+                "name": uname,
+                "slot": uslot,
+                "reqLevel": req_lvl,
+                "divines": round(price, 2),
+            })
+
+    if not cheap_candidates:
+        return stages
+
+    # Only annotate Acts 1-6 (stages 0..5); stages 6..8 handle SSF / <=25D / BiS explicitly
+    n_camp = min(6, len(stages))
+    announced: set[str] = set()
+    for idx in range(n_camp):
+        stg = stages[idx]
+        lvl = int(stg.get("level", 15))
+        unlocked_here = [c for c in cheap_candidates if c["reqLevel"] <= lvl and c["name"] not in announced]
+        if unlocked_here:
+            stg["tradeEarlyUniques"] = unlocked_here
+            for c in unlocked_here:
+                announced.add(c["name"])
+    return stages
+

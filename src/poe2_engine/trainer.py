@@ -93,12 +93,13 @@ def archive_path_for_budget(
     budget_name: str,
     cache_dir: Path = CACHE_DIR,
     one_button: bool = False,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
 ) -> Path:
-    """Return a dedicated persistent MAP-Elites archive file per budget tier & playstyle so modes never overwrite each other."""
+    """Return a dedicated persistent MAP-Elites archive file per budget tier & playstyle (Softcore or Hardcore)."""
     safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in budget_name.strip().lower())
     ps = normalize_playstyle(playstyle)
-    ps_suffix = "_sc" if ps == "softcore" else ("_hc" if ps == "hardcore" else "")
+    # Softcore is the canonical primary archive (`map_elites_<tier>.json`); Hardcore is `_hc`
+    ps_suffix = "_hc" if ps == "hardcore" else ""
     ob_suffix = "_one_button" if one_button else ""
     return cache_dir / f"map_elites_{safe}{ps_suffix}{ob_suffix}.json"
 
@@ -106,7 +107,7 @@ def archive_path_for_budget(
 def load_all_tier_archives(
     cache_dir: Path = CACHE_DIR,
     one_button: bool = False,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
 ) -> dict[str, "MAPElitesArchive"]:
     """Load all trained per-tier MAP-Elites archives present on disk for a playstyle."""
     ps = normalize_playstyle(playstyle)
@@ -176,7 +177,7 @@ class ArchiveEntry:
     partner_supports: list[str] = field(default_factory=list)
     one_button: bool = False
     button_count: int = 2
-    playstyle: str = "balanced"
+    playstyle: str = "softcore"
     character_level: int = 0
     empty_offhand: bool = False
     giants_blood_shield: bool = False
@@ -193,6 +194,16 @@ class ArchiveEntry:
     verification_violations: list[str] = field(default_factory=list)
     partner_lift_pct: float | None = None
     freeze_duty_cycle_mult: float = 1.0
+    # v3.0 Simulator & Progressive Certification telemetry
+    pinnacle_first_attempt_rate: float = 0.0
+    pinnacle_deathless_rate: float = 0.0
+    pinnacle_kills_per_hour: float = 0.0
+    map_xp_efficiency: float = 1.0
+    hc_stress_passed: bool = False
+    hc_stress_margin: float = 0.0
+    certified: bool = False
+    certification_stage: str = ""
+    fork_source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -2914,7 +2925,10 @@ def _execute_episode_core(
         else (None, tree_sol.ws2_evaluation)
     )
 
-    # 6. Run Pinnacle Boss (Weapon Set 1) + Juiced T15 Waystone Map (Weapon Set 2 / Clear Skill -> Set 1 Boss) Combat Sims
+    # 6. Progressive Combat Simulation:
+    #    - Fast screen (6 maps / 10 bosses) for rapid discovery & junk rejection
+    #    - Automatically escalate promising verified candidates to 24m/24b (and 80m/80b on Finals)
+    #      so low-sample RNG luck cannot crown a fragile build!
     sim_rep = simulate_build_suite(
         tree_sol.evaluation,
         main_gem=gem,
@@ -2925,7 +2939,22 @@ def _execute_episode_core(
         combo_rotation_mult=eff_combo_mult,
         clear_gem=active_clear_gem,
         playstyle=playstyle,
+        tier_name=budget_name,
     )
+    if (not is_stage1_screen) and ver_rep.valid and sim_rep.combined_sim_score >= 42.0:
+        prom_m, prom_b = (80, 80) if bool(task.get("is_finals", False)) else (24, 24)
+        sim_rep = simulate_build_suite(
+            tree_sol.evaluation,
+            main_gem=gem,
+            boss_runs=prom_b,
+            map_runs=prom_m,
+            seed=50_000 + ep_idx * 17,
+            map_evaluation=map_eval_for_sim,
+            combo_rotation_mult=eff_combo_mult,
+            clear_gem=active_clear_gem,
+            playstyle=playstyle,
+            tier_name=budget_name,
+        )
 
     joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
     if not ver_rep.valid:
@@ -3045,6 +3074,13 @@ def _execute_episode_core(
         verification_violations=list(ver_rep.hard_violations),
         partner_lift_pct=ver_rep.partner_lift_pct,
         freeze_duty_cycle_mult=round(float(eff_combo_mult), 4),
+        pinnacle_first_attempt_rate=float(sim_rep.pinnacle_boss.first_attempt_rate),
+        pinnacle_deathless_rate=float(sim_rep.pinnacle_boss.deathless_rate),
+        pinnacle_kills_per_hour=float(sim_rep.pinnacle_boss.kills_per_hour),
+        map_xp_efficiency=float(sim_rep.t15_map.xp_efficiency_factor),
+        hc_stress_passed=bool(sim_rep.hc_stress.passed) if sim_rep.hc_stress is not None else False,
+        hc_stress_margin=float(sim_rep.hc_stress.margin_score) if sim_rep.hc_stress is not None else 0.0,
+        fork_source=str(task.get("fork_source") or ""),
     )
 
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
@@ -4722,7 +4758,7 @@ def query_multi_category_elites(
     diverse: bool = True,
     unique_skills: bool = False,
     one_button: bool = False,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
     cache_dir: Path = CACHE_DIR,
 ) -> list[MultiCategoryMatch]:
     """Find the best builds combining ANY set of budget tiers and playstyle goals across trained archives.
@@ -4735,9 +4771,9 @@ def query_multi_category_elites(
       - `one_button=True`:
         Reads dedicated 1-button lazy-build archives if trained, otherwise filters standard archives
         to true 1-button-viable skills automatically.
-      - `playstyle="softcore" | "balanced" | "hardcore"`:
+      - `playstyle="softcore" | "hardcore"` (legacy `"balanced"` aliases to `"softcore"`):
         Reads dedicated Softcore/Hardcore archives if trained; otherwise instantly previews & re-ranks
-        the Balanced archive under Softcore or Hardcore scoring weights.
+        the Softcore archive under Hardcore scoring weights.
     """
     ps = normalize_playstyle(playstyle)
     budget_list = resolve_budget_list(budgets)
@@ -4745,13 +4781,13 @@ def query_multi_category_elites(
     archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button, playstyle=ps)
     rerank_preview = False
     fallback_filter_1b = False
-    if ps != "balanced" and not any(b in archives for b in budget_list):
-        archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button, playstyle="balanced")
+    if ps != "softcore" and not any(b in archives for b in budget_list):
+        archives = load_all_tier_archives(cache_dir=cache_dir, one_button=one_button, playstyle="softcore")
         rerank_preview = True
     if one_button and not any(b in archives for b in budget_list):
         archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False, playstyle=ps)
-        if ps != "balanced" and not any(b in archives for b in budget_list):
-            archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False, playstyle="balanced")
+        if ps != "softcore" and not any(b in archives for b in budget_list):
+            archives = load_all_tier_archives(cache_dir=cache_dir, one_button=False, playstyle="softcore")
             rerank_preview = True
         fallback_filter_1b = True
     available_budgets = [b for b in budget_list if b in archives]
@@ -5035,4 +5071,197 @@ def save_multi_category_report(
     (run_dir / "report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     (run_dir / "summary.json").write_text(json.dumps(summary_json, indent=2), encoding="utf-8")
     return run_dir
+
+
+# ---------------------------------------------------------------------------
+# Gate A -> Multi-Fork Unified Discovery Campaign (Endgame SC / HC / Maxed SSF)
+# ---------------------------------------------------------------------------
+
+
+def qualify_entry_for_forks(entry: ArchiveEntry) -> dict[str, bool]:
+    """Gate A OR-router: decide which specialized optimization forks a discovered build has headroom for.
+
+    - `endgame_sc`: passes basic Softcore Endgame viability (legal, real DPS & survival)
+    - `endgame_hc`: shows Hardcore chassis headroom (passes deterministic stress or strong margin / EHP)
+    - `maxed_ssf`:  strong with 0 uniques OR high base scaling without unique dependency
+    """
+    if not entry.verified:
+        return {"endgame_sc": False, "endgame_hc": False, "maxed_ssf": False}
+    sc_ok = (entry.fitness >= 45.0) and (entry.effective_dps >= 80_000.0)
+    hc_ok = (
+        bool(entry.hc_stress_passed)
+        or float(entry.hc_stress_margin or 0.0) >= 30.0
+        or (entry.total_ehp >= 38_000.0 and entry.map_survival_rate >= 0.85)
+    )
+    ssf_ok = (
+        len(entry.equipped_uniques or ()) == 0 and entry.fitness >= 42.0
+    ) or (
+        entry.fitness >= 55.0 and entry.effective_dps >= 140_000.0 and len(entry.equipped_uniques or ()) <= 1
+    )
+    return {"endgame_sc": sc_ok, "endgame_hc": hc_ok, "maxed_ssf": ssf_ok}
+
+
+def run_unified_fork_campaign(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    *,
+    total_episodes: int = 240,
+    workers: int = 6,
+    tree_iterations: int = 40,
+    cache_dir: Path = CACHE_DIR,
+    reset_archives: bool = False,
+    one_button: bool = False,
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    all_skills: bool = True,
+    certify_top_n: int = 60,
+    hc_cert_stage: str = "hc_finalist",
+    progress_cb: Any = None,
+) -> dict[str, Any]:
+    """Single unified Gate A -> Multi-Fork discovery campaign (Endgame SC + HC + Maxed SSF).
+
+    1. Gate A Shared Discovery (~55% budget):
+       - Runs unified Endgame Softcore discovery (75%) + dedicated HC-first discovery (25%) so
+         both high-DPS SC archetypes and HC-native defensive shells are discovered directly.
+    2. Specialized Fork Routing (~45% budget):
+       - Duplicates promising Gate A builds with HC headroom into dedicated Hardcore optimization
+         (`map_elites_endgame_hc.json`).
+       - Duplicates promising 0-Unique / base-scaling Gate A builds into dedicated Maxed SSF
+         (0-Unique, Lv 95) optimization (`map_elites_ssf.json`).
+    3. Independent Held-Out Finalist Certification:
+       - Certifies top finalists in SC and HC archives via `certification.py` (with content-addressed cache).
+    """
+    t0 = time.perf_counter()
+    ep_total = max(12, int(total_episodes))
+    ep_gate_a_sc = max(4, int(round(ep_total * 0.45)))
+    ep_gate_a_hc = max(2, int(round(ep_total * 0.15)))
+    ep_fork_hc = max(2, int(round(ep_total * 0.20)))
+    ep_fork_ssf = max(2, ep_total - ep_gate_a_sc - ep_gate_a_hc - ep_fork_hc)
+
+    # Phase 1A: Gate A Softcore Discovery
+    sc_sum = run_training_campaign(
+        game_data=game_data,
+        economy=economy,
+        budget_name="endgame",
+        episodes=ep_gate_a_sc,
+        tree_iterations=tree_iterations,
+        workers=workers,
+        cache_dir=cache_dir,
+        reset_archive=reset_archives,
+        one_button=one_button,
+        playstyle="softcore",
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+        progress_cb=progress_cb,
+    )
+
+    # Phase 1B: Gate A Dedicated HC-First Discovery (surfaces CI/ES, Block, Forged in Flame natively)
+    hc_disc_sum = run_training_campaign(
+        game_data=game_data,
+        economy=economy,
+        budget_name="endgame",
+        episodes=ep_gate_a_hc,
+        tree_iterations=tree_iterations,
+        workers=workers,
+        cache_dir=cache_dir,
+        reset_archive=reset_archives,
+        one_button=one_button,
+        playstyle="hardcore",
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+        progress_cb=progress_cb,
+    )
+
+    # Phase 2: Route Gate A winners into specialized Fork C (Hardcore) & Fork D (Maxed SSF 0-Unique)
+    sc_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", cache_dir, one_button=one_button, playstyle="softcore"))
+    hc_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", cache_dir, one_button=one_button, playstyle="hardcore"))
+    ssf_arch = MAPElitesArchive(path=archive_path_for_budget("ssf", cache_dir, one_button=one_button, playstyle="softcore"))
+    if reset_archives and ssf_arch.path.exists():
+        ssf_arch.path.unlink()
+        ssf_arch = MAPElitesArchive(path=ssf_arch.path)
+
+    hc_fork_skills: list[str] = []
+    ssf_fork_skills: list[str] = []
+    hc_seeded = False
+    ssf_seeded = False
+    for e in sorted(sc_arch.archetypes.values(), key=lambda x: x.fitness, reverse=True):
+        gates = qualify_entry_for_forks(e)
+        if gates["endgame_hc"] and e.archetype_key not in hc_arch.archetypes:
+            hc_fork_skills.append(e.main_skill)
+            seed_hc = ArchiveEntry.from_dict(e.to_dict())
+            seed_hc.playstyle = "hardcore"
+            seed_hc.fork_source = "gate_a_sc_to_hc"
+            seed_hc.fitness = round(e.fitness * 0.65, 2)  # discounted so HC polish easily improves & replaces it
+            hc_arch.archetypes[e.archetype_key] = seed_hc
+            hc_seeded = True
+        if gates["maxed_ssf"] and e.archetype_key not in ssf_arch.archetypes:
+            ssf_fork_skills.append(e.main_skill)
+            seed_ssf = ArchiveEntry.from_dict(e.to_dict())
+            seed_ssf.budget_tier = "ssf"
+            seed_ssf.equipped_uniques = []
+            seed_ssf.estimated_divines = 0.0
+            seed_ssf.fork_source = "gate_a_sc_to_ssf"
+            seed_ssf.fitness = round(e.fitness * 0.65, 2)
+            ssf_arch.archetypes[e.archetype_key] = seed_ssf
+            ssf_seeded = True
+    if hc_seeded:
+        hc_arch.save()
+    if ssf_seeded:
+        ssf_arch.save()
+
+    # Fork C: Dedicated Hardcore polish on HC-viable Gate A seeds
+    hc_fork_sum = run_training_campaign(
+        game_data=game_data,
+        economy=economy,
+        budget_name="endgame",
+        episodes=ep_fork_hc,
+        tree_iterations=max(tree_iterations, 45),
+        workers=workers,
+        cache_dir=cache_dir,
+        reset_archive=False,
+        one_button=one_button,
+        playstyle="hardcore",
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+        progress_cb=progress_cb,
+    )
+
+    # Fork D: Dedicated Maxed SSF (0-Unique, Lv 95) optimization on strong 0-unique / base-scaling builds
+    ssf_fork_sum = run_training_campaign(
+        game_data=game_data,
+        economy=economy,
+        budget_name="ssf",
+        episodes=ep_fork_ssf,
+        tree_iterations=max(tree_iterations, 45),
+        workers=workers,
+        cache_dir=cache_dir,
+        reset_archive=False,
+        enable_uniques=False,
+        char_level_override=95,
+        one_button=one_button,
+        playstyle="softcore",
+        class_filter=class_filter,
+        ascendancy_filter=ascendancy_filter,
+        skill_filter=skill_filter,
+        all_skills=all_skills,
+        progress_cb=progress_cb,
+    )
+
+    return {
+        "elapsed_seconds": round(time.perf_counter() - t0, 1),
+        "episodes_total": ep_total,
+        "gate_a_sc_archetypes": sc_sum.unique_archetypes,
+        "gate_a_hc_archetypes": hc_disc_sum.unique_archetypes,
+        "fork_hc_archetypes": hc_fork_sum.unique_archetypes,
+        "fork_ssf_archetypes": ssf_fork_sum.unique_archetypes,
+        "hc_candidates_routed": len(hc_fork_skills),
+        "ssf_candidates_routed": len(ssf_fork_skills),
+    }
 

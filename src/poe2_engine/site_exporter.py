@@ -40,6 +40,8 @@ from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, lo
 from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
 from poe2_engine.lifecycle_curve import (
     UNIFIED_LIFECYCLE_CHECKPOINTS,
+    annotate_early_trade_unique_swaps,
+    compute_milestone_respecs,
     evaluate_lifecycle_stages_in_pob,
     evaluate_playstyle_variants,
     is_hardcore_viable_stats,
@@ -3183,11 +3185,14 @@ def _enrich_single_build_entry(
         gem,
         e,
         stages_init,
-        variants_data["balanced"],
+        variants_data["softcore"],
         s1b,
         _enforce_non_negative_spirit,
         endgame_spec=spec,
     )
+    if isinstance(lifecycle_data.get("stages"), list):
+        compute_milestone_respecs(lifecycle_data["stages"])
+        annotate_early_trade_unique_swaps(gd, econ, e, lifecycle_data["stages"])
 
     return {
         "sig": sig,
@@ -3302,7 +3307,7 @@ def export_static_site(
     for tier_name in SITE_EXPORT_TIERS:
         if tier_name not in BUDGET_TIERS:
             continue
-        for ps in ("balanced", "softcore", "hardcore"):
+        for ps in ("softcore", "hardcore"):
             for is_1b in (False, True):
                 ap = archive_path_for_budget(tier_name, cache_dir, one_button=is_1b, playstyle=ps)
                 if ap.exists():
@@ -3325,6 +3330,8 @@ def export_static_site(
                                     _ent_s.weapon_set2_nodes,
                                 )
                         raw_archives[(tier_name, ps, is_1b)] = arch
+                        if ps == "softcore":
+                            raw_archives[(tier_name, "balanced", is_1b)] = arch
                         archive_stats[ap.name] = {
                             "tier": tier_name,
                             "playstyle": ps,
@@ -4206,11 +4213,14 @@ def export_static_site(
                 k_num: variants_obj[ps_k].get(k_num)
                 for k_num in (
                     "dps", "pobDps", "ehp", "physMaxHit", "eleMaxHit", "chaosMaxHit",
-                    "bossKillPct", "bossTtk", "mapsPerHour", "mapSurvivalPct",
-                    "oneShotDeaths", "score", "spiritUnreserved", "divines", "uniquesCount",
+                    "bossKillPct", "bossFirstAttemptPct", "bossDeathlessPct", "bossTtk", "bossKillTtk", "bossKillsPerHour",
+                    "mapsPerHour", "mapSurvivalPct", "mapDeathlessPct", "xpEfficiencyPct",
+                    "hcStressPassed", "hcStressMargin", "allHcScenariosPassed",
+                    "oneShotDeaths", "score", "simBosser", "simMapper", "simTank",
+                    "spiritUnreserved", "divines", "uniquesCount",
                 )
             }
-            for ps_k in ("balanced", "softcore", "hardcore")
+            for ps_k in ("softcore", "hardcore", "balanced")
             if isinstance(variants_obj.get(ps_k), dict)
         }
 

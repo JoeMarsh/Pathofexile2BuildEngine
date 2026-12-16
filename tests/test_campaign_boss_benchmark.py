@@ -418,11 +418,11 @@ def test_waystone_mapping_pack_and_opt_in_interleaved_sim(game_data, empty_econ,
     ev79 = _level_aware_evasion_avoid_prob(ev.stats, 79, accuracy_base=1893)
     assert ev65 > ev79
 
-    # Baseline simulate_map_run (`interleaved=False`) remains deterministic & omits interleaved fields
+    # Baseline simulate_map_run (`interleaved=False`) remains deterministic & tracks raw completed_maps_per_elapsed_hour while omitting interleaved route_id
     base1 = simulate_map_run(ev.stats, main_gem=la, profile="waystone_t10", runs=4, seed=4242, interleaved=False)
     base2 = simulate_map_run(ev.stats, main_gem=la, profile="waystone_t10", runs=4, seed=4242, interleaved=False)
     assert base1 == base2
-    assert base1.completed_maps_per_elapsed_hour is None
+    assert base1.route_id is None and base1.completed_maps_per_elapsed_hour is not None
 
     # Opt-in interleaved run tracks separate completed_maps_per_elapsed_hour & post-boss cleanup objective
     inter_obj = simulate_map_run(

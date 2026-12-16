@@ -179,7 +179,7 @@
             <span class="tier-caption" aria-hidden="true"><span id="modeName">Endgame</span><span id="modeGoal"></span></span>
             <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
           </label>
-          <label class="select-field playstyle-select"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><select id="playstyleSwitcher" aria-label="Playstyle"><option>Balanced</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
+          <label class="select-field playstyle-select"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><select id="playstyleSwitcher" aria-label="Playstyle"><option value="softcore">Softcore</option><option value="hardcore">Hardcore</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
           <button type="button" class="btn btn-filter-toggle" id="btnToggleMoreFilters" aria-expanded="false" aria-controls="moreFiltersDrawer">
             <svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span>More Filters</span>
             <span class="filter-active-badge" id="activeFiltersBadge" hidden>0</span>
@@ -655,9 +655,8 @@
             <label class="control-group">
               <span class="ctrl-label">Playstyle</span>
               <select id="optPlaystyle">
-                <option value="balanced" selected>Balanced</option>
-                <option value="softcore">Softcore (1 Portal)</option>
-                <option value="hardcore">Hardcore (Zero-Death)</option>
+                <option value="softcore" selected>Softcore (XP-Safe T15 + Burst)</option>
+                <option value="hardcore">Hardcore (Zero-Death Certified)</option>
               </select>
             </label>
             <label class="control-group">

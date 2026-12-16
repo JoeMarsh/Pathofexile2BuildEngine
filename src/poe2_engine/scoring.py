@@ -15,9 +15,10 @@ PLAYSTYLE_ALIASES: dict[str, str] = {
     "sc": "softcore",
     "softcore": "softcore",
     "zoom": "softcore",
-    "balanced": "balanced",
-    "default": "balanced",
-    "standard": "balanced",
+    # Legacy aliases: Balanced was merged into Softcore in v3.0
+    "balanced": "softcore",
+    "default": "softcore",
+    "standard": "softcore",
     "hc": "hardcore",
     "hardcore": "hardcore",
 }
@@ -25,29 +26,24 @@ PLAYSTYLE_ALIASES: dict[str, str] = {
 PLAYSTYLE_INFO: dict[str, dict[str, str]] = {
     "softcore": {
         "label": "Softcore",
-        "short": "Zoom & Boss-Delete (65% DPS / 20% QoL / 15% Def, 1 portal revive)",
-        "tooltip": "Prioritizes raw DPS, fast boss TTK, move speed, and high maps/hr. Still enforces capped elemental resists and mana sustain, but relaxes Max-Hit floors and grants 1 portal revive so fast evasion/glass builds aren't forced into 30 defensive tree points.",
-    },
-    "balanced": {
-        "label": "Balanced",
-        "short": "All-Rounder (48% DPS / 37% Def / 15% QoL, single-life sims)",
-        "tooltip": "The default all-rounder balance: rewards high DPS and fast Waystone clear while still requiring reliable single-life Pinnacle boss kills and solid Phys/Ele Max Hit.",
+        "short": "Fast XP-Safe Farming & Boss Burst (≥98% Juiced T15, competent slam dodging)",
+        "tooltip": "Optimizes for fast, comfortable Juiced T15 farming (XP-safe survival) and fast Pinnacle boss kills. Uses the same combat mechanics as Hardcore, expects competent mechanical dodging on big telegraphs, and rewards offence, crowd control, mobility, and defensive layers together.",
     },
     "hardcore": {
         "label": "Hardcore",
-        "short": "Zero-Death Tank (60% Def / 28% DPS / 12% QoL, strict Max-Hit & no 1-shots)",
-        "tooltip": "Enforces 1.4x stricter Phys/Ele Max Hit floors, higher Chaos Res and Life/ES pools, and heavily punishes ANY Pinnacle one-shot or T15 map death. Surfaces unkillable HC ladder shells.",
+        "short": "Zero-Death Certified (explicit missed-dodge & recovery stress tests, all scenarios)",
+        "tooltip": "Uses the same combat simulation as Softcore but enforces zero observed deaths across all dangerous map scenarios and Pinnacle encounters, plus deterministic missed-dodge + recovery stress tests.",
     },
 }
 
 
 def normalize_playstyle(playstyle: str | None) -> str:
-    """Normalize playstyle aliases ('sc', 'softcore', 'balanced', 'hc', 'hardcore') to canonical key."""
+    """Normalize playstyle aliases ('sc', 'softcore', 'hc', 'hardcore', legacy 'balanced') to canonical key."""
     if not playstyle:
-        return "balanced"
+        return "softcore"
     key = str(playstyle).strip().lower()
     if key not in PLAYSTYLE_ALIASES:
-        raise ValueError(f"Unknown playstyle '{playstyle}'. Valid: softcore (sc), balanced, hardcore (hc)")
+        raise ValueError(f"Unknown playstyle '{playstyle}'. Valid: softcore (sc), hardcore (hc)")
     return PLAYSTYLE_ALIASES[key]
 
 
@@ -190,7 +186,7 @@ def score_evaluation(
     estimated_divines: float,
     campaign_mode: bool = False,
     combo_rotation_mult: float = 1.0,
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
 ) -> BuildScore:
     """Compute hard constraints + multi-objective scores from honest PoB2 stats."""
     ps = normalize_playstyle(playstyle)
@@ -218,12 +214,10 @@ def score_evaluation(
             penalty += short * 0.6
 
     chaos_floor = tier.target_min_chaos_res
-    chaos_weight = 0.25
+    chaos_weight = 0.12
     if ps == "hardcore":
         chaos_floor = min(75.0, max(chaos_floor + 20.0, 45.0))
         chaos_weight = 0.55
-    elif ps == "softcore":
-        chaos_weight = 0.10
     is_chaos_immune = (
         bool(getattr(s, "chaos_immune", False))
         or float(getattr(s, "chaos_max_hit", 0.0) or 0.0) >= 1e8
@@ -328,10 +322,11 @@ def score_evaluation(
         violations.append(f"Lethal ES-bypass with Chaos Inoculation (PhysMaxHit {s.phys_max_hit:.0f} with 1 Life)")
         penalty += 180.0
     pool = s.life + s.energy_shield + mom_mana
-    min_pool = 200.0 if campaign_mode else (2600.0 if ps == "hardcore" else (1100.0 if ps == "softcore" else 1500.0))
+    min_pool = 200.0 if campaign_mode else (3000.0 if ps == "hardcore" else 1800.0)
     if pool < min_pool:
         violations.append(f"Low Effective Pool ({pool:.0f} < {min_pool:.0f})")
-        penalty += 60.0 if ps == "hardcore" else (25.0 if ps == "softcore" else 40.0)
+        short_frac = (min_pool - pool) / max(1.0, min_pool)
+        penalty += (60.0 if ps == "hardcore" else 35.0) * (0.4 + 0.6 * short_frac)
 
     gc = load_game_constants()
     deflect_chance_cap = float(gc.get("deflectChanceCap", 95.0))
@@ -360,7 +355,7 @@ def score_evaluation(
     deflect_frac = (min(deflect_chance_cap, max(0.0, s.deflect_chance)) / 100.0) * (
         min(max_deflect_eff, max(0.0, deflect_eff)) / 100.0
     )
-    deflect_rel = 0.0 if ps == "hardcore" else (0.60 if ps == "softcore" else 0.45)
+    deflect_rel = 0.0 if ps == "hardcore" else 0.55
     deflect_mh_mult = 1.0 / max(0.65, 1.0 - deflect_frac * deflect_rel)
     eff_phys_max_hit = s.phys_max_hit * stagger_adj * deflect_mh_mult
     eff_ele_max_hit = s.min_ele_max_hit * stagger_adj * deflect_mh_mult
@@ -391,9 +386,11 @@ def score_evaluation(
             eff_total_ehp *= (1.0 + 0.18 * def_curse_up)
 
     if not campaign_mode:
-        mh_mult = 1.40 if ps == "hardcore" else (0.65 if ps == "softcore" else 1.0)
-        phys_pen_w = 80.0 if ps == "hardcore" else (16.0 if ps == "softcore" else 50.0)
-        ele_pen_w = 65.0 if ps == "hardcore" else (14.0 if ps == "softcore" else 42.0)
+        # Guardrail Max Hit floors: let combat sim evaluate Evasion/Block/Deflect/Freeze/Range honestly
+        # while catching paper-thin builds early in Softcore and enforcing strict margins in Hardcore.
+        mh_mult = 1.25 if ps == "hardcore" else 0.55
+        phys_pen_w = 75.0 if ps == "hardcore" else 18.0
+        ele_pen_w = 60.0 if ps == "hardcore" else 14.0
         target_phys = tier.target_min_phys_max_hit * mh_mult
         target_ele = tier.target_min_ele_max_hit * mh_mult
         if eff_phys_max_hit < target_phys:
@@ -539,12 +536,10 @@ def score_evaluation(
 
     qol_score = max(0.0, clear_bonus + speed_bonus + sustain_bonus + automation_qol_bonus)
 
-    if ps == "softcore":
-        overall = (dps_score * 0.65 + defense_score * 0.15 + qol_score * 0.20) - penalty
-    elif ps == "hardcore":
+    if ps == "hardcore":
         overall = (dps_score * 0.28 + defense_score * 0.60 + qol_score * 0.12) - penalty
     else:
-        overall = (dps_score * 0.48 + defense_score * 0.37 + qol_score * 0.15) - penalty
+        overall = (dps_score * 0.60 + defense_score * 0.20 + qol_score * 0.20) - penalty
     bosser = (dps_score * 0.62 + max_hit_term * 1.15 + ehp_term * 0.25) - penalty
     mapper = (dps_score * 0.38 + defense_score * 0.22 + qol_score * 1.25) - penalty
     tank = (defense_score * 0.78 + dps_score * 0.22) - penalty
