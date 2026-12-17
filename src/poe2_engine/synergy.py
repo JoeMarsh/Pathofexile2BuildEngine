@@ -824,7 +824,7 @@ class ProducerConsumerGraph:
                 if "slam" in p_tags_w or partner.name.lower() == "shield charge":
                     include_full = True
                     role = "co_dps_payoff"
-                    rot_mult = 0.78
+                    rot_mult = 0.55
                 else:
                     rot_mult = 0.88
             elif mech == "heavy_stun":

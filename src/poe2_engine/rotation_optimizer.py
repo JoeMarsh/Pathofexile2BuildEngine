@@ -224,24 +224,48 @@ def evaluate_paid_boss_cycle(
         target="pinnacle",
         skill_flags=stats.skill_flags,
     )
-    # Honest PoB2 cooldown & Rage-conflict cadence for Wall-Shatter detonators (zero hardcoded skill names!):
-    # When relying SOLELY on a cooldown-gated Warcry (e.g. Fortifying Cry 0.21/s on non-Warbringer vs Shield Wall 1.89/s),
-    # you cannot shatter every wall cast at full speed, and Warcries compete for Rage when Rageforged is active.
+    # Exact 1:1 alternating Wall-Shatter physics (zero hardcoded skill names!):
+    # In PoE2, shattering a Wall requires casting the Wall (1/spd_m) + casting the Detonator (1/spd_det).
+    # NEVER multiply the partner Slam's own DPS by Shield Wall's barricade_ov, and ALWAYS pay the real
+    # alternating cast/cooldown cycle time (so 8s-cooldown Warcries can't fake 1.8/s shatters, and Co-DPS
+    # Slams can't fake 200% simultaneous uptime + 3x fake barricade overlap!).
+    shatter_alt_base_dps: float | None = None
     if barricade_ov > 1.0 and shatter_gws:
-        has_attack_shatter = any(k == "attack" for _, k in shatter_gws)
-        if not has_attack_shatter:
-            main_spd_s = max(0.25, float(stats.speed or 1.0))
-            best_cry_spd = max(float(gw.speed or 0.0) for gw, _ in shatter_gws)
-            if best_cry_spd > 0.0 and best_cry_spd < main_spd_s * 0.70:
-                cd_duty = max(0.42, min(1.0, best_cry_spd / max(0.25, main_spd_s * 0.70)))
-                barricade_ov = 1.0 + (barricade_ov - 1.0) * cd_duty
-            sup_names_low_r = {
-                (s.name if hasattr(s, "name") else str(s)).strip().lower()
-                for s in (main_supports or ())
-            }
-            if any("rageforged" in sn for sn in sup_names_low_r):
-                barricade_ov = 1.0 + (barricade_ov - 1.0) * 0.88
-    overlap_main *= barricade_ov
+        main_gw_s = next((gw for gw in (group_witnesses or ()) if gw.index == 1), None)
+        main_own_dps_s = (
+            float(main_gw_s.own_dps)
+            if (main_gw_s is not None and float(main_gw_s.own_dps or 0.0) > 0.0)
+            else float(stats.combined_dps or stats.total_dps or stats.effective_dps or 0.0)
+        )
+        main_spd_s = max(
+            0.25,
+            float(main_gw_s.speed if (main_gw_s is not None and float(main_gw_s.speed or 0.0) > 0.0) else (stats.speed or 1.0)),
+        )
+        sup_names_low_r = {
+            (s.name if hasattr(s, "name") else str(s)).strip().lower()
+            for s in (main_supports or ())
+        }
+        has_rageforged_m = any("rageforged" in sn for sn in sup_names_low_r)
+        best_alt = 0.0
+        for det_gw, det_kind in shatter_gws:
+            det_spd = max(0.08, float(det_gw.speed or 0.75))
+            det_own_dps = float(det_gw.own_dps or 0.0) if det_kind == "attack" else 0.0
+            rage_mult = 0.90 if (det_kind == "warcry" and has_rageforged_m) else 1.0
+            t_cycle = (1.0 / main_spd_s) + (1.0 / det_spd)
+            wall_shatter_hit = (main_own_dps_s / main_spd_s) * barricade_ov * rage_mult
+            det_hit = (det_own_dps / det_spd) if det_own_dps > 0.0 else 0.0
+            alt_dps_cand = (wall_shatter_hit + det_hit) / t_cycle
+            # If a Warcry has a long cooldown (>2s), the player can still cast unshattered walls between cooldowns
+            if det_kind == "warcry" and (1.0 / det_spd) > 2.0:
+                filler_time = max(0.0, (1.0 / det_spd) - (1.0 / main_spd_s))
+                unshattered_dps = (main_own_dps_s / 2.4) * (filler_time / t_cycle)
+                alt_dps_cand += unshattered_dps
+            if alt_dps_cand > best_alt:
+                best_alt = alt_dps_cand
+        if best_alt > 0.0:
+            shatter_alt_base_dps = best_alt
+    else:
+        overlap_main *= barricade_ov
 
     # Count manual utility actions by real PoE2 cast & activation latency:
     # - Blasphemy (is_reservation): 0.000 manual overhead (0-button aura, bypasses activation delay).
@@ -446,18 +470,24 @@ def evaluate_paid_boss_cycle(
                     weave_extra = (2.4 / (2.4 + inf_weave_dt * 0.45)) if inf_weave_dt > 0.0 else 1.0
                     infusion_mult = (f_inf + (1.0 - f_inf) * uninf_ratio) * weave_extra
 
+        if shatter_alt_base_dps is not None:
+            # Exact 1:1 alternating wall+detonator cycle already pays partner cast time & excludes partner from barricade_ov!
+            base_pre_throttle = shatter_alt_base_dps * overlap_main
+            eff_partner_mult = 1.0
+        else:
+            base_pre_throttle = stats.effective_dps * overlap_main
+            eff_partner_mult = partner_mult
         realized = (
-            stats.effective_dps
-            * overlap_main
+            base_pre_throttle
             * eta_mana_solo
             * (1.0 - util_overhead)
-            * partner_mult
+            * eff_partner_mult
             * fuel_mult
             * proc_part_mult
             * totem_charge_mult
             * infusion_mult
         )
-        base_unthrottled = max(1.0, stats.effective_dps * overlap_main)
+        base_unthrottled = max(1.0, stats.effective_dps * max(overlap_main, barricade_ov))
         mult = min(1.0, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,

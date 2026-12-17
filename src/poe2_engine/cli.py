@@ -1845,6 +1845,8 @@ def train_unified_cmd(
     league: str = typer.Option("Standard", help="Economy league snapshot."),
 ) -> None:
     """Run the v3 Gate A -> Multi-Fork unified discovery campaign (Endgame SC + HC + Maxed SSF)."""
+    import json
+
     from poe2_engine.trainer import run_unified_fork_campaign
 
     gd = load_game_data()
