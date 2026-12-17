@@ -152,6 +152,7 @@ class BuildStats:
     has_infernal_flame: bool = False
     eternal_life: bool = False
     can_aggravate_bleed: bool = False
+    strikes_deal_splash: bool = False
     resonance_keystone: bool = False
     allocated_asc_notables: list[str] = field(default_factory=list)
     active_totem_limit: float = 0.0
@@ -347,6 +348,7 @@ class BuildStats:
             has_infernal_flame=bool(d.get("hasInfernalFlame", False)),
             eternal_life=bool(d.get("eternalLife", False)),
             can_aggravate_bleed=bool(d.get("canAggravateBleed", False)),
+            strikes_deal_splash=bool(d.get("strikesDealSplash", False)),
             resonance_keystone=bool(d.get("resonanceKeystone", False)),
             allocated_asc_notables=[str(x) for x in (d.get("allocatedAscNotables") or [])],
             active_totem_limit=max(0.0, float(d.get("activeTotemLimit", 0.0) or 0.0)),

@@ -2455,6 +2455,81 @@ def _execute_episode_core(
                 rep_ev_u, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
 
+        # 4b2. Post-Unique Support Re-Check: if unique swaps changed mechanics/costs/conversions
+        # (e.g. Blood Price granting Blood Magic, Original Sin Chaos conversion, Crown of Eyes, etc.),
+        # re-optimize main supports so obsolete pre-unique gems (like Efficiency II) upgrade organically!
+        if new_u_names != prev_u_names and tree_sol.evaluation.ok:
+            re_u_sups, _ = optimize_support_gems(
+                worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
+                candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
+                preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
+                one_button=one_button, main_count=main_count,
+            )
+            if re_u_sups and [s.name for s in re_u_sups] != [s.name for s in supports]:
+                re_u_util = (
+                    strip_rakiata_conflicting_utilities(utility_groups)
+                    if any(s.name.lower() == "rakiata's flow" for s in re_u_sups)
+                    else utility_groups
+                )
+                re_u_cfg = infer_earned_config(
+                    HONEST_BOSS_CONFIG, gem, spirit_gems, re_u_util,
+                    eval_stats=tree_sol.evaluation.stats, main_count=main_count,
+                    one_button=one_button, combo_pair=combo_pair, supports=re_u_sups, gear=gear,
+                )
+                re_u_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, re_u_sups, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices,
+                    tier.gem_level, tier.gem_quality, re_u_cfg,
+                    utility_groups=re_u_util, game_data=game_data, main_count=main_count,
+                    one_button=one_button,
+                )
+                ev_ru = worker.evaluate_spec(re_u_spec)
+                if ev_ru.ok:
+                    re_u_cfg2 = infer_earned_config(
+                        HONEST_BOSS_CONFIG, gem, spirit_gems, re_u_util,
+                        eval_stats=ev_ru.stats, main_count=main_count,
+                        one_button=one_button, combo_pair=combo_pair, supports=re_u_sups, gear=gear,
+                    )
+                    if re_u_cfg2 != re_u_cfg:
+                        re_u_spec["config"] = re_u_cfg2
+                        ev_ru2 = worker.evaluate_spec(re_u_spec)
+                        if ev_ru2.ok:
+                            ev_ru = ev_ru2
+                            re_u_cfg = re_u_cfg2
+                    if (
+                        ev_ru.stats.str_val < ev_ru.stats.req_str
+                        or ev_ru.stats.dex_val < ev_ru.stats.req_dex
+                        or ev_ru.stats.int_val < ev_ru.stats.req_int
+                    ):
+                        rep_attr_ru, rep_ev_ru = repair_attribute_choices(
+                            worker, game_data, cls, asc, gem, tree_sol.main_nodes, tree_sol.ascendancy_nodes,
+                            current_choices=tree_sol.attribute_choices,
+                            eval_result=ev_ru,
+                            stat_axis=stat_axis,
+                        )
+                        if rep_ev_ru.ok:
+                            ev_ru = rep_ev_ru
+                        else:
+                            rep_attr_ru = tree_sol.attribute_choices
+                    else:
+                        rep_attr_ru = tree_sol.attribute_choices
+                    sc_ru = score_evaluation(
+                        ev_ru, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                    )
+                    improves_score = sc_ru.overall > tree_sol.score.overall + 0.05
+                    clears_violation = (
+                        len(sc_ru.violations) < len(tree_sol.score.violations)
+                        and sc_ru.overall >= tree_sol.score.overall - 0.5
+                    )
+                    if improves_score or clears_violation:
+                        supports = re_u_sups
+                        utility_groups = re_u_util
+                        earned_cfg = re_u_cfg
+                        tree_sol.attribute_choices = rep_attr_ru
+                        tree_sol.evaluation = ev_ru
+                        tree_sol.score = sc_ru
+
     # 4c. Post-Tree / Post-Spirit / Post-Unique Mana-Sustain Support Safeguard:
     # Catches builds whose mana cost spiked after tree/Hollow Form/Archmage/Unique swaps (e.g. CI Hollow Form
     # Whirling Assault truncated to 4 links, or Archmage Spark) and re-runs optimize_support_gems on the full build!

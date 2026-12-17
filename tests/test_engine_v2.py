@@ -2012,6 +2012,143 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
     assert res_ssf_gear["changes"]["uniques_added"] == []
 
 
+def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
+    """Verify 3 general M.E.T.A. engine improvements:
+    1. Strikes deal Splash Damage (Weapon Mastery: Ruin / Tribal Fury) detected in Lua & credited in sim.py coverage.
+    2. Charge-producer partner skills (e.g. Engage) retain Charge Profusion II / utility supports instead of Heavy Swing.
+    3. Post-unique support re-check drops obsolete Efficiency II after equipping a Blood Magic unique (Blood Price).
+    """
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import (
+        _pick_utility_skill_groups,
+        infer_earned_config,
+        optimize_partner_supports,
+        optimize_support_gems,
+    )
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.synergy import get_synergy_graph
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    tier = BUDGET_TIERS["endgame"]
+
+    evis = gd.find_gem("Eviscerate")
+    sw = gd.find_gem("Shield Wall")
+    assert evis is not None and sw is not None
+    cls_d = gd.classes_by_name["Duelist"]
+    asc_maa = gd.find_ascendancy(cls_d, "Master at Arms")
+    cls_w = gd.classes_by_name["Warrior"]
+    asc_sok = gd.find_ascendancy(cls_w, "Smith of Kitava")
+    ruin_nid = next(nid for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip() == "Weapon Mastery: Ruin")
+    tribal_nid = next(nid for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip() == "Tribal Fury")
+    bp_u = next(u for u in gd.uniques if u.get("name") == "Blood Price" and "Blood Magic" in str(u.get("raw", "")))
+
+    w = PoBWorker()
+    try:
+        # 1. Strikes deal Splash Damage detection & sim.py coverage credit
+        base_spec = {
+            "classId": cls_d.id,
+            "ascendClassId": asc_maa.id,
+            "level": 90,
+            "nodes": [cls_d.start_node_id],
+            "skills": [{
+                "label": "Main",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "mainActiveSkill": 1,
+                "gems": [{"id": evis.id, "name": evis.name, "level": 20, "quality": 20}],
+            }],
+            "items": [
+                {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sword\nGreatsword\nQuality: 20\n150% increased Physical Damage"},
+            ],
+            "config": dict(HONEST_BOSS_CONFIG),
+        }
+        ev_no_splash = w.evaluate_spec(base_spec)
+        assert ev_no_splash.ok and not ev_no_splash.stats.strikes_deal_splash
+
+        ruin_spec = dict(base_spec, nodes=[cls_d.start_node_id, ruin_nid])
+        ev_ruin = w.evaluate_spec(ruin_spec)
+        assert ev_ruin.ok and ev_ruin.stats.strikes_deal_splash
+
+        tribal_anoint_spec = dict(
+            base_spec,
+            items=list(base_spec["items"]) + [
+                {"slot": "Amulet", "raw": "Rarity: RARE\nSplash Amulet\nGold Amulet\nAllocates Tribal Fury"},
+            ],
+        )
+        ev_tribal = w.evaluate_spec(tribal_anoint_spec)
+        assert ev_tribal.ok and ev_tribal.stats.strikes_deal_splash
+
+        cov_base = _skill_coverage_factor(evis, 1.0, ev_no_splash.stats)
+        cov_ruin = _skill_coverage_factor(evis, 1.0, ev_ruin.stats)
+        assert cov_ruin >= cov_base + 2.0, f"Expected >=+2.0 strike splash coverage, got {cov_base:.2f} -> {cov_ruin:.2f}"
+        # Non-strike skill does not get strike-only splash credit
+        assert _skill_coverage_factor(sw, 1.0, ev_ruin.stats) == _skill_coverage_factor(sw, 1.0, ev_no_splash.stats)
+
+        # 2. Charge-producer partner support preservation (Engage keeps Charge Profusion II, rejects Heavy Swing)
+        gear_evis = synthesize_gear_plan(
+            gd, evis, tier_name=tier.rare_tier, char_level=tier.character_level,
+            economy=econ, max_divines=tier.max_divines, ascendancy_name=asc_maa.name,
+            defense_profile_override="life_armour", offense_profile_override="hit_crit",
+            dual_wield=True, weapon_type_override="Two Hand Sword",
+        )
+        cp = get_synergy_graph(gd).resolve_combo_partner(evis, one_button=False)
+        assert cp is not None and cp.partner_skill == "Engage"
+        util_evis = _pick_utility_skill_groups(
+            gd, evis, gear=gear_evis, combo_pair=cp, spirit_gems=[], one_button=False, ascendancy_name=asc_maa.name,
+        )
+        main_sups_evis = [gd.support_gems_by_name[n] for n in ("Heavy Swing", "Close Combat II", "Rageforged II") if n in gd.support_gems_by_name]
+        cfg_evis = infer_earned_config(HONEST_BOSS_CONFIG, evis, [], util_evis, combo_pair=cp, supports=main_sups_evis, gear=gear_evis)
+        p_sups, _, ev_p = optimize_partner_supports(
+            w, gd, cls_d, asc_maa, evis, main_sups_evis, [], gear_evis,
+            [cls_d.start_node_id], {}, tier, cp, cfg_evis, util_evis,
+        )
+        assert ev_p.ok
+        assert "Charge Profusion II" in p_sups, f"Expected Charge Profusion II on Engage, got {p_sups}"
+        assert "Heavy Swing" not in p_sups, f"Expected Heavy Swing rejected on Engage primer, got {p_sups}"
+
+        # Non-charge primer (e.g. Shield Wall + Fortifying Cry warcry_shatter) must NOT get charge-gen supports forced on it
+        gear_sw = synthesize_gear_plan(
+            gd, sw, tier_name=tier.rare_tier, char_level=tier.character_level,
+            economy=econ, max_divines=tier.max_divines, ascendancy_name=asc_sok.name,
+            defense_profile_override="life_armour", offense_profile_override="hit_noncrit",
+        )
+        cp_sw = get_synergy_graph(gd).resolve_combo_partner(sw, one_button=False)
+        assert cp_sw is not None and cp_sw.partner_skill == "Fortifying Cry"
+        util_sw = _pick_utility_skill_groups(
+            gd, sw, gear=gear_sw, combo_pair=cp_sw, spirit_gems=[], one_button=False, ascendancy_name=asc_sok.name,
+        )
+        main_sups_sw = [gd.support_gems_by_name[n] for n in ("Heavy Swing", "Close Combat II", "Rageforged II") if n in gd.support_gems_by_name]
+        cfg_sw = infer_earned_config(HONEST_BOSS_CONFIG, sw, [], util_sw, combo_pair=cp_sw, supports=main_sups_sw, gear=gear_sw)
+        p_sups_sw, _, ev_p_sw = optimize_partner_supports(
+            w, gd, cls_w, asc_sok, sw, main_sups_sw, [], gear_sw,
+            [cls_w.start_node_id], {}, tier, cp_sw, cfg_sw, util_sw,
+        )
+        assert ev_p_sw.ok
+        assert not (set(p_sups_sw) & {"Enduring Impact II", "Frenzied Riposte", "Heightened Charges"}), (
+            f"Unexpected charge supports on non-charge warcry_shatter primer: {p_sups_sw}"
+        )
+
+        # 3. Post-unique Blood Magic support upgrade (Shield Wall drops Efficiency II once Blood Price is equipped)
+        gear_sw.items = [it for it in gear_sw.items if it["slot"] != "Helmet"] + [{"slot": "Helmet", "raw": bp_u["raw"]}]
+        gear_sw.equipped_uniques = [bp_u]
+        re_sups, ev_sw = optimize_support_gems(
+            w, gd, cls_w, asc_sok, tier.character_level, sw, [], gear_sw,
+            [cls_w.start_node_id], {}, tier, max_supports=tier.support_slots,
+            candidate_limit=32, config=HONEST_BOSS_CONFIG, utility_groups=[], one_button=False,
+        )
+        assert ev_sw.ok and ev_sw.stats.blood_magic is True
+        re_names = [s.name for s in re_sups]
+        assert "Efficiency II" not in re_names and "Efficiency I" not in re_names, (
+            f"Expected Blood Price Blood Magic build to drop Efficiency, got {re_names}"
+        )
+    finally:
+        w.close()
+
+
+
 
 
 

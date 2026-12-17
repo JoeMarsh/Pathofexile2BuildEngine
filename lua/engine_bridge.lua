@@ -1323,6 +1323,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local eternalLife = false
 	local eternalYouth = false
 	local canAggravateBleed = false
+	local strikesDealSplash = false
 	local resonanceKeystone = false
 	local allocatedAscNotables = {}
 	local allocatedKeystones = {}
@@ -1378,6 +1379,26 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					end
 					if string.find(low, "aggravat", 1, true) then
 						canAggravateBleed = true
+					end
+					if string.find(low, "strikes deal splash damage", 1, true) then
+						local allSdLow = string.lower(table.concat(node.sd, " "))
+						if not string.find(allSdLow, "overgrown totem", 1, true) then
+							strikesDealSplash = true
+						end
+					end
+				end
+			end
+		end
+	end
+	if not strikesDealSplash then
+		if build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.grantedPassives and build.spec and build.spec.tree and build.spec.tree.nodes then
+			for nodeId, _ in pairs(build.calcsTab.mainEnv.grantedPassives) do
+				local gnode = build.spec.tree.nodes[nodeId]
+				if gnode and gnode.sd then
+					local allSdLow = string.lower(table.concat(gnode.sd, " "))
+					if string.find(allSdLow, "strikes deal splash damage", 1, true) and not string.find(allSdLow, "overgrown totem", 1, true) then
+						strikesDealSplash = true
+						break
 					end
 				end
 			end
@@ -1441,6 +1462,14 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		end
 		return hasFlag(fname)
 	end
+	local hasBloodMagic = hasFlag("BloodMagic")
+		or hasFlag("Condition:HaveBloodMagic")
+		or hasSkillOrGlobalFlag("CostLifeInsteadOfMana")
+		or (safeNum(out.Mana) <= 0 and (
+			hasFlag("BloodMagicReserved")
+			or (modDB and safeNum(modDB:Sum("BASE", nil, "HybridManaAndLifeCost_Life")) >= 100)
+			or (skModList and safeNum(skModList:Sum("BASE", skCfg, "HybridManaAndLifeCost_Life")) >= 100)
+		))
 
 	local res = {
 		ok = true,
@@ -1535,7 +1564,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			chaosImmune = chaosImmune,
 			mindOverMatterPct = mindOverMatterPct,
 			manaUnreserved = manaUnreserved,
-			bloodMagic = hasFlag("BloodMagic"),
+			bloodMagic = hasBloodMagic,
 			lifeCost = lifeCost,
 			lifePerSecondCost = lifePerSecondCost,
 			lifeRecharge = lifeRechargeVal,
@@ -1546,6 +1575,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			hasInfernalFlame = hasInfernalFlame,
 			eternalLife = eternalLife,
 			canAggravateBleed = canAggravateBleed,
+			strikesDealSplash = strikesDealSplash or hasSkillOrGlobalFlag("MeleeSplash"),
 			resonanceKeystone = resonanceKeystone,
 			allocatedAscNotables = allocatedAscNotables,
 			allocatedKeystones = allocatedKeystones,

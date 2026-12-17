@@ -5456,11 +5456,15 @@ def optimize_partner_supports(
                 debuff_flagged_names.add(sg.name)
 
     for seed_n in (
+        *(combo_pair.partner_supports or ()),
         "Cold Exposure", "Fire Exposure", "Lightning Exposure", "Breachlord's Rift", "Corrosion",
-        "Strip Armour", "Concentrated Area", "Elemental Armament II", "Lightning Attunement",
-        "Cold Attunement", "Fire Attunement", "Deliberation", "Multishot II", "Overabundance II",
-        "Freeze", "Deep Freeze", "Ice Bite II", "Rapid Attacks II", "Rapid Casting II",
+        "Strip Armour", "Eroding Sands", "Uruk's Smelting", "Concentrated Area", "Elemental Armament II",
+        "Lightning Attunement", "Cold Attunement", "Fire Attunement", "Deliberation", "Multishot II",
+        "Overabundance II", "Freeze", "Deep Freeze", "Ice Bite II", "Rapid Attacks II", "Rapid Casting II",
         "Nimble Reload", "Double Barrel III", "Double Barrel II", "Magnified Area II", "Prolonged Duration II",
+        "Charge Profusion II", "Charge Profusion I", "Perpetual Charge", "Heightened Charges",
+        "Ancestral Call II", "Ancestral Call I", "Ancestral Advantage",
+        "Enduring Impact II", "Enduring Impact I", "Frenzied Riposte", "Frenzied Slicing",
     ):
         _try_add_cand(game_data.support_gems_by_name.get(seed_n) or game_data.gems_by_name.get(seed_n))
 
@@ -5531,7 +5535,31 @@ def optimize_partner_supports(
     # (Cold Exposure, Breachlord's Rift, Corrosion, etc.) are locked in, fill remaining primer slots (up to 3-4)
     # with role-appropriate buildup / AoE / reload / cast-speed utility supports!
     if not combo_pair.include_partner_in_full_dps and len(chosen) < min(3, max_p_slots):
-        # Data-driven PoB2 buildup/speed ranking for remaining primer sockets (never uses stale hardcoded gem names!)
+        # Data-driven PoB2 buildup/speed/charge-utility ranking for remaining primer sockets
+        def _primer_utility_bonus(trial_sups: list[GemInfo], *, include_charges: bool) -> float:
+            bonus = 0.0
+            for sg in trial_sups:
+                dlow = (sg.description or "").lower()
+                if include_charges and (
+                    "generate an additional charge" in dlow
+                    or "additional charge" in dlow
+                    or "grant an endurance charge" in dlow
+                    or "grant you a frenzy charge" in dlow
+                    or "gain a frenzy charge" in dlow
+                    or "gain a power charge" in dlow
+                ):
+                    bonus += 0.45 + (0.10 if "random type" in dlow else 0.0) + 0.01 * max(0, int(sg.tier or 0))
+                elif include_charges and (
+                    "not to remove each charge" in dlow
+                    or "benefits of that consumption to be doubled" in dlow
+                ):
+                    bonus += 0.30 + 0.01 * max(0, int(sg.tier or 0))
+                elif "ancestral boost" in dlow or "ancestrally boosted" in dlow:
+                    bonus += 0.22 + 0.02 * max(0, int(sg.tier or 0))
+                elif "cooldown recovery" in dlow or "more area of effect" in dlow or "more duration" in dlow:
+                    bonus += 0.08 + 0.01 * max(0, int(sg.tier or 0))
+            return bonus
+
         def _measure_primer_buildup_score(trial_sups: list[GemInfo]) -> tuple[EvaluationResult, float, float]:
             u_t = _with_p_sups(trial_sups)
             cfg_t = infer_earned_config(
@@ -5559,8 +5587,10 @@ def optimize_partner_supports(
                 b_score = p_gw.shock_chance * spd_p
             elif mech_low in ("ignite", "fire_infusion", "detonator"):
                 b_score = (p_gw.ignite_chance + 10.0) * spd_p
+            elif mech_low in ("frenzy_charge", "power_charge", "endurance_charge"):
+                b_score = spd_p * max(1.0, p_gw.projectile_count) * (1.0 + _primer_utility_bonus(trial_sups, include_charges=True))
             else:
-                b_score = spd_p * max(1.0, p_gw.projectile_count)
+                b_score = spd_p * max(1.0, p_gw.projectile_count) * (1.0 + _primer_utility_bonus(trial_sups, include_charges=False))
             return ev_t, float(ev_t.stats.effective_dps or 0.0), b_score
 
         _, _, cur_b_score = _measure_primer_buildup_score(chosen)

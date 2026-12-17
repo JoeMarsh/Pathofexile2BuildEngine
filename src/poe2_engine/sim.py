@@ -794,9 +794,23 @@ def _skill_coverage_factor(
         if float(stats.fork_count or 0.0) > 0.0:
             base += min(2.0, float(stats.fork_count) * 1.1)
 
+        # Strike Splash pack-clear coverage (e.g. Weapon Mastery: Ruin, Tribal Fury, Melee Splash)
+        # PoB2 does not add AoE/area tags for "Strikes deal Splash Damage", so credit it on non-totem Strike skills.
+        gem_tags_low = {t.lower() for t in (gem.tags if gem is not None else ())}
+        buffs_low = {b.lower() for b in (stats.active_buffs or [])}
+        asc_notables_low = {n.lower() for n in (getattr(stats, "allocated_asc_notables", None) or [])}
+        if "strike" in gem_tags_low and "totem" not in gem_tags_low:
+            has_strike_splash = (
+                bool(getattr(stats, "strikes_deal_splash", False))
+                or "weapon mastery: ruin" in asc_notables_low
+                or "tribal fury" in asc_notables_low
+                or any("splash" in b for b in buffs_low)
+            )
+            if has_strike_splash:
+                base += 2.2
+
         # Herald pack-clear explosions / auto-chaining stragglers / bleed & poison prolif
         # Strictly gated on matching PoB2 damage output / ailment capability so mismatched Heralds get 0 fake clear!
-        buffs_low = {b.lower() for b in (stats.active_buffs or [])}
         herald_bonus = 0.0
         has_cold_out = float(getattr(stats, "cold_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0) > 0.0 or ("cold" in set(gem.tags) if gem else False)
         has_light_out = float(getattr(stats, "lightning_dps", 0.0) or 0.0) > 0.0 or float(getattr(stats, "shock_chance", 0.0) or 0.0) > 0.0 or ("lightning" in set(gem.tags) if gem else False)
