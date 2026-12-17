@@ -614,7 +614,58 @@ def evaluate_playstyle_variants(
             ev_fin = worker.evaluate_spec(c_spec)
         if not (ev_fin.ok and ev_fin.pob_xml):
             return bal_variant
-        # Reject candidate variant if attribute requirements broke during leaf swap
+        # Repair attribute shortfalls caused by leaf swaps or support-gem attribute requirements
+        # before falling back to bal_variant (matches budget checkpoint & trainer repair pipeline).
+        if (
+            ev_fin.stats.str_val < ev_fin.stats.req_str
+            or ev_fin.stats.dex_val < ev_fin.stats.req_dex
+            or ev_fin.stats.int_val < ev_fin.stats.req_int
+        ):
+            c_nodes_all = [int(n) for n in (c_spec.get("nodes") or ())]
+            c_asc_n = [n for n in c_nodes_all if gd.nodes.get(n, {}).get("ascendancyName")]
+            c_main_n = [n for n in c_nodes_all if n not in set(c_asc_n)]
+            rep_attr_c, rep_ev_c = repair_attribute_choices(
+                worker,
+                gd,
+                cls,
+                asc,
+                gem,
+                c_main_n,
+                c_asc_n,
+                current_choices=c_spec.get("attributeChoices"),
+                eval_result=ev_fin,
+                weapon_sets=c_spec.get("weaponSets"),
+                active_weapon_set=int(c_spec.get("activeWeaponSet") or 1),
+                stat_axis=getattr(cand_entry, "stat_axis", ""),
+            )
+            if rep_ev_c.ok:
+                c_spec["attributeChoices"] = rep_attr_c
+                ev_fin = rep_ev_c
+            if (
+                ev_fin.stats.str_val < ev_fin.stats.req_str
+                or ev_fin.stats.dex_val < ev_fin.stats.req_dex
+                or ev_fin.stats.int_val < ev_fin.stats.req_int
+            ):
+                c_spec, ev_fin, _ = repair_rare_item_attributes(
+                    worker, gd, c_spec, ev_fin, rare_tier="endgame", target_ele_res=75.0
+                )
+            if (
+                ev_fin.stats.str_val < ev_fin.stats.req_str
+                or ev_fin.stats.dex_val < ev_fin.stats.req_dex
+                or ev_fin.stats.int_val < ev_fin.stats.req_int
+            ):
+                c_spec, ev_fin, _ = fit_off_attribute_gem_levels(worker, gd, c_spec, ev_fin)
+            c_spec["includeGroupWitness"] = True
+            c_spec["includeExports"] = True
+            ev_fin = worker.evaluate_spec(c_spec)
+            if ev_fin.ok and ev_fin.stats.spirit_unreserved < -1e-4:
+                c_spec["includeExports"] = False
+                enforce_spirit_fn(worker, c_spec, ev_fin, gd)
+                c_spec["includeExports"] = True
+                ev_fin = worker.evaluate_spec(c_spec)
+            if not (ev_fin.ok and ev_fin.pob_xml):
+                return bal_variant
+        # Reject candidate variant if attribute requirements are still unmet after repair
         if (
             ev_fin.stats.str_val < ev_fin.stats.req_str
             or ev_fin.stats.dex_val < ev_fin.stats.req_dex

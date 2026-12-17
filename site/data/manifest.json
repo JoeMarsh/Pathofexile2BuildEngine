@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T11:10:02Z",
+  "generatedAt": "2026-12-17T11:39:34Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,7 +8,7 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 6822,
+  "totalArchiveEpisodes": 6942,
   "totalArchiveEntries": 4347,
   "exportedBuildsCount": 833,
   "pobEnrichedCount": 833,
@@ -317,7 +317,7 @@
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 1176,
+      "episodes": 1296,
       "archetypes": 858,
       "cells": 25
     },
