@@ -19,7 +19,7 @@
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=46" />
+  <link rel="stylesheet" href="./styles.css?v=49" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -202,6 +202,9 @@
                 <button type="button" class="seg-btn" data-dedupe="all">All builds</button>
               </div>
             </div>
+            <button type="button" class="pill-toggle" id="btnUnqualified" hidden aria-pressed="false">
+              <span class="toggle-indicator"></span>Show unqualified builds
+            </button>
             <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show builds that use a single active button">
               <span class="toggle-indicator"></span>1-Button
             </button>
@@ -787,6 +790,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=58"></script>
+  <script type="module" src="./app.js?v=61"></script>
 </body>
 </html>

@@ -27,6 +27,7 @@ const state = {
   tier: "endgame",
   playstyle: "softcore",
   oneButton: false,
+  showUnqualified: false,
   onlyEngineCombos: false,
   onlySameSkill: false,
   onlyStarterViable: false,
@@ -924,6 +925,9 @@ function getCurrentViewMeta() {
 
 function applyActiveLensToBuild(b, tierKey = state.tier, playstyleKey = state.playstyle) {
   if (!b || !b.unified) return b;
+  if (playstyleKey === "hardcore" && b.hardcoreCheckpoints) {
+    b = {...b, ...b.hardcoreSummary, checkpoints: b.hardcoreCheckpoints};
+  }
   const vSum = (b.variantsSummary && (b.variantsSummary[playstyleKey] || b.variantsSummary.balanced)) || null;
   const cpKey = (tierKey === "league_start" || tierKey === "ssf") ? "starter" : (tierKey === "mid_game" ? "mid_game" : "endgame");
   const cp = (b.checkpoints && b.checkpoints[cpKey]) || null;
@@ -961,6 +965,41 @@ function applyActiveLensToBuild(b, tierKey = state.tier, playstyleKey = state.pl
   return forComboContext(out, vSum, cpKey === "endgame");
 }
 
+function toggleHCExploration() {
+  const keys = ["classFilter", "ascFilter", "search", "oneButton", "dedupe",
+    "onlyEngineCombos", "onlySameSkill", "onlyStarterViable", "onlyNew10"];
+  if (!state.showUnqualified) {
+    state.strictFilters = Object.fromEntries(keys.map(k => [k, state[k]]));
+  } else {
+    Object.assign(state, state.strictFilters);
+    state.strictFilters = null;
+    document.getElementById("searchInput").value = state.search;
+  }
+  state.showUnqualified = !state.showUnqualified;
+}
+
+function expandedHC() {
+  return state.playstyle === "hardcore" && state.showUnqualified;
+}
+
+function hcDetails(build, stage) {
+  const report = state.index.builds[build.id]?.hcChecks;
+  if (!report) return "";
+  const parts = [];
+  for (const key of ["endgame", "starter", "mid_game"]) {
+    const data = report[key];
+    if (!data) continue;
+    const label = {endgame: "HC endgame", starter: "Starter / SSF", mid_game: "Mid-game"}[key];
+    const shared = key !== "endgame" && report.shared ? " · shared checkpoint" : "";
+    const items = (data.failed || []).map(x => `<li>${esc(x)}</li>`);
+    for (const msg of data.missing || []) items.push(`<li class="hc-missing">Missing result · ${esc(msg)}</li>`);
+    parts.push(`<details ${key === "endgame" || key === stage ? "open" : ""}>
+      <summary>${label}${shared} · ${data.failed?.length ? "Unqualified" : "Incomplete evidence"}</summary>
+      <ul>${items.join("")}</ul></details>`);
+  }
+  return parts.length ? `<div class="hc-details">${parts.join("")}</div>` : "";
+}
+
 function getAllPoolRows(view) {
   if (!view) return [];
   const rows = [];
@@ -980,6 +1019,18 @@ function getAllPoolRows(view) {
     });
   }
   rows.sort((a, b) => b.viewScore - a.viewScore || b.dps - a.dps);
+  if (expandedHC()) {
+    // Use the canonical build pools, before any budget or Hardcore exclusions.
+    const pool = state.index.views[`endgame__balanced__${state.oneButton ? "1b" : "all"}`];
+    const ranked = new Set(rows.map(r => r.id));
+    for (const {id} of pool?.entries || []) {
+      const raw = state.index.builds[id];
+      if (ranked.has(id) || !raw?.variantsSummary?.hardcore) continue;
+      const b = applyActiveLensToBuild(raw);
+      rows.push({...b, unqualified: true, viewRank: Infinity, viewScore: 0, niches: [],
+        endgameDps: raw.variantsSummary.hardcore.dps, isDedicated1b: !!raw.oneButton});
+    }
+  }
   return rows;
 }
 
@@ -1000,6 +1051,7 @@ function getViewRows(ignoreClassAndSearch = false) {
 
   // Filter the full pool before choosing the best build for each skill.
   let filtered = getAllPoolRows(view);
+  if (state.workspaceTab === "analytics") filtered = filtered.filter(r => !r.unqualified);
   let searchRankMap = null;
   if (!ignoreClassAndSearch) {
     if (state.onlyEngineCombos) filtered = filtered.filter((r) => engineCombos(r).length);
@@ -1040,7 +1092,7 @@ function getViewRows(ignoreClassAndSearch = false) {
   state.lastPreDedupeCount = filtered.length;
   if (state.dedupe === "unique") filtered = dedupeBySkill(filtered);
   filtered.forEach((build, index) => {
-    build.viewRank = index + 1;
+    if (!build.unqualified) build.viewRank = index + 1;
     build._searchTier = searchRankMap?.get(build.id) ?? 0;
   });
 
@@ -1057,7 +1109,7 @@ function getViewRows(ignoreClassAndSearch = false) {
     value: (a, b) => (b.radar.value || 0) - (a.radar.value || 0),
   };
   const baseSort = sorters[state.sortBy] || sorters.score;
-  filtered.sort((a, b) => ((a._searchTier || 0) - (b._searchTier || 0)) || baseSort(a, b));
+  filtered.sort((a, b) => Number(!!a.unqualified) - Number(!!b.unqualified) || ((a._searchTier || 0) - (b._searchTier || 0)) || baseSort(a, b));
   return filtered;
 }
 
@@ -1101,7 +1153,19 @@ function renderTopBarAndControls() {
   const mode = state.manifest.tiers.find((t) => t.key === state.tier);
   document.getElementById("modeName").textContent = mode.label;
   document.getElementById("modeGoal").textContent = mode.short;
-  document.getElementById("classFilterSelect").value = state.classFilter;
+  const hcToggle = document.getElementById("btnUnqualified");
+  hcToggle.hidden = state.playstyle !== "hardcore";
+  hcToggle.setAttribute("aria-pressed", String(expandedHC()));
+  const pool = getAllPoolRows(getCurrentViewMeta());
+  const classes = new Set(pool.map(b => b.className));
+  const classSelect = document.getElementById("classFilterSelect");
+  for (const option of classSelect.options) {
+    option.hidden = !!option.value && state.playstyle === "hardcore" && !classes.has(option.value);
+  }
+  if (!classes.has(state.classFilter)) state.classFilter = "";
+  if (state.ascFilter && !pool.some(b => b.ascendancy === state.ascFilter &&
+      (!state.classFilter || b.className === state.classFilter))) state.ascFilter = "";
+  classSelect.value = state.classFilter;
   document.getElementById("playstyleSwitcher").title = state.manifest.playstyles[state.playstyle].tooltip;
   const obBtn = document.getElementById("btnOneButtonToggle");
   obBtn.setAttribute("aria-pressed", String(state.oneButton));
@@ -1178,14 +1242,14 @@ function renderFiltersAndProvenance() {
     const [cls, txt] = kindLabels[view.sourceKind] || ["prov-preview", view.sourceKind];
     prov.innerHTML = `
       <span class="prov-badge ${cls}">${esc(txt)}</span>
-      <span>Open a build to view its passive tree and leveling guide.</span>
+      <span>${expandedHC() ? "Unqualified builds are unranked. Open one to see failed and missing HC checks." : "Open a build to view its passive tree and leveling guide."}</span>
     `;
   }
 
   const hasFilter = Boolean(
-    state.classFilter || state.ascFilter || state.search.trim() || state.oneButton || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10 || state.dedupe !== "unique"
+    state.classFilter || state.ascFilter || state.search.trim() || expandedHC() || state.oneButton || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10 || state.dedupe !== "unique"
   );
-  document.getElementById("btnResetFilters").hidden = !(state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10);
+  document.getElementById("btnResetFilters").hidden = !(expandedHC() || state.classFilter || state.ascFilter || state.search.trim() || state.onlyEngineCombos || state.onlySameSkill || state.onlyStarterViable || state.onlyNew10);
   const clearAllBtn = document.getElementById("btnClearAllFilters");
   if (clearAllBtn) clearAllBtn.hidden = !hasFilter;
 
@@ -1232,6 +1296,7 @@ function renderFiltersAndProvenance() {
 
   // Count active drawer filters for the "More Filters" badge
   const drawerActiveItems = [];
+  if (expandedHC()) drawerActiveItems.push({ key: "unqualified", label: "Including unqualified" });
   if (state.ascFilter) drawerActiveItems.push({ key: "asc", label: `Ascendancy: ${state.ascFilter}` });
   if (state.oneButton) drawerActiveItems.push({ key: "1b", label: "1-Button Only" });
   if (state.onlyEngineCombos) drawerActiveItems.push({ key: "combos", label: "Engine Combos" });
@@ -1905,12 +1970,12 @@ function renderBuildsList(rows) {
             <div class="bc-banner-scrim" aria-hidden="true"></div>
 
             <div class="bc-banner-top">
-              <span class="bc-score" title="Engine Score · Rank #${b.viewRank}" aria-label="Engine Score ${b.viewScore.toFixed(1)}">${icon("score")}${b.viewScore.toFixed(1)}</span>
-              ${engineComboBadgeHtml(engineCombos(b)[0], true)}
+              ${b.unqualified ? '<span class="bc-score hc-warning">Unqualified · see checks</span>' : `<span class="bc-score" title="Engine Score · Rank #${b.viewRank}" aria-label="Engine Score ${b.viewScore.toFixed(1)}">${icon("score")}${b.viewScore.toFixed(1)}</span>`}
+              ${b.unqualified ? "" : engineComboBadgeHtml(engineCombos(b)[0], true)}
               <button type="button" class="bc-save" data-save-build="${id}" aria-pressed="${saved}" aria-label="${saved ? "Remove saved build" : "Save build"}" title="${saved ? "Remove saved build" : "Save build"}">${icon("save")}</button>
             </div>
             <div class="bc-banner-title">
-              <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</a></h3>
+              <h3 class="bc-skill"><a href="?build=${encodeURIComponent(b.id)}${state.playstyle === "hardcore" ? "&amp;variant=hardcore" : ""}" aria-label="${esc(b.mainSkill)} ${esc(b.ascendancy)} build">${esc(b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill)}</a></h3>
               <div class="bc-asc"><span>${esc(b.ascendancy)}</span> <span class="bc-asc-sep">·</span> ${esc(b.className)}${b.sameSkillStartToEnd ? ` <span class="bc-same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}${b.budgetTier !== "endgame" && b.endgameDps ? ` · Scales to ${fmtCompact(b.endgameDps)} DPS in Endgame` : ""}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}${(() => { const cm = curveTagMeta(b.powerCurve); return cm && (cm.cls === "smooth" || cm.cls === "spike") ? ` <span class="bc-curve-tag ${cm.cls}" title="${esc(b.powerCurve.summary || b.powerCurve.tag)}">${esc(cm.short)}</span>` : ""; })()}</div>
             </div>
           </div>
@@ -1941,7 +2006,7 @@ function renderBuildsList(rows) {
         const portraitSrc = ascendancyPortraitUrl(b.ascendancy, b.className);
         const pinned = state.pinnedIds.includes(b.id);
         return `<tr data-open-build="${esc(b.id)}" tabindex="0">
-          <td class="num"><strong>#${b.viewRank}</strong></td>
+          <td class="num"><strong>${b.unqualified ? "—" : `#${b.viewRank}`}</strong></td>
           <td>
             <div class="tbl-asc-cell">
               <img class="tbl-portrait" src="${esc(portraitSrc)}" alt="${esc(b.ascendancy)}" width="30" height="30" loading="lazy" style="border-color:${col}" />
@@ -1967,7 +2032,7 @@ function renderBuildsList(rows) {
           <td class="num">${b.bossKillPct.toFixed(0)}% / ${b.bossTtk.toFixed(1)}s</td>
           <td class="num">${b.mapsPerHour.toFixed(1)}</td>
           <td class="num">${b.uniques?.length || 0}</td>
-          <td class="num text-gold"><strong>${b.viewScore.toFixed(1)}</strong></td>
+          <td class="num text-gold"><strong>${b.unqualified ? "Unqualified" : b.viewScore.toFixed(1)}</strong></td>
           <td>
             <div style="display:flex;gap:5px">
               <button type="button" class="btn btn-sm btn-ghost-quiet btn-star ${state.savedMap.has(b.id) ? "saved" : ""}" data-save-build="${esc(b.id)}" title="Save snapshot">${state.savedMap.has(b.id) ? "★" : "☆"}</button>
@@ -2534,6 +2599,7 @@ function renderInspectorVariantBar(b, exp) {
       ${variantDiffNote}
       ${starterNote}
     </div>
+    ${cur === "hardcore" ? hcDetails(b, stageCtx.mode) : ""}
   `;
 }
 
@@ -4349,7 +4415,13 @@ function bindEvents() {
     renderAll();
   });
   document.getElementById("playstyleSwitcher").addEventListener("change", (e) => {
+    if (expandedHC()) toggleHCExploration();
     state.playstyle = e.target.value;
+    renderAll();
+  });
+
+  document.getElementById("btnUnqualified").addEventListener("click", () => {
+    toggleHCExploration();
     renderAll();
   });
 
@@ -4429,6 +4501,7 @@ function bindEvents() {
     state.classFilter = "";
     state.ascFilter = "";
     state.search = "";
+    state.showUnqualified = false;
     state.oneButton = false;
     state.onlyEngineCombos = false;
     state.onlySameSkill = false;
@@ -4574,6 +4647,8 @@ function bindEvents() {
         return;
       } else if (k === "new10") {
         state.onlyNew10 = false;
+      } else if (k === "unqualified") {
+        toggleHCExploration();
       } else if (k === "asc") {
         state.ascFilter = "";
       } else if (k === "1b") {
