@@ -637,7 +637,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       const opt = lastResult.optimized;
       const title = `${opt.main_skill} (M.E.T.A. Optimized)`;
       closeModal("optimizerModal");
-      const sid = await onImportOptimized(opt.pob_code, title, lastSavedId);
+      const sid = await onImportOptimized(opt.pob_code, title, lastSavedId, opt);
       if (sid) {
         lastSavedId = sid;
         const btn = $("btnViewBrowserOptTree");

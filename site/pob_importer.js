@@ -272,7 +272,7 @@ function parseRawPobItem(rawText, slotName) {
   return { slot: slotName, name, base, rarity, mods: mods.slice(0, 12) };
 }
 
-export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = "") {
+export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = "", simMeta = null) {
   const xmlText = await decodePobCodeToXml(rawCodeOrXml);
   const doc = new DOMParser().parseFromString(xmlText, "text/xml");
   if (doc.querySelector("parsererror")) {
@@ -471,9 +471,34 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
   const customTitle = customName.trim();
   const anointNodeId = anoint && topo?.notablesByName ? topo.notablesByName[anoint.toLowerCase()] || null : null;
 
+  const simStats = simMeta && typeof simMeta === "object" ? (simMeta.stats || null) : null;
+  const hasSimulatedStats = Boolean(
+    simStats && (
+      simStats.boss_ttk != null
+      || simStats.boss_kill_pct != null
+      || simStats.maps_per_hour != null
+    )
+  );
+  const effDpsFinal = hasSimulatedStats && Number(simStats.dps) > 0 ? Number(simStats.dps) : dps;
+  const effEhpFinal = hasSimulatedStats && Number(simStats.ehp) > 0 ? Number(simStats.ehp) : ehp;
+  const bossKillPct = hasSimulatedStats ? Number(simStats.boss_kill_pct ?? 0) : 0;
+  const bossFirstAttemptPct = hasSimulatedStats && simStats.boss_first_attempt_pct != null
+    ? Number(simStats.boss_first_attempt_pct)
+    : null;
+  const bossDeathlessPct = hasSimulatedStats && simStats.boss_deathless_pct != null
+    ? Number(simStats.boss_deathless_pct)
+    : null;
+  const bossTtk = hasSimulatedStats ? Number(simStats.boss_ttk ?? 0) : 0;
+  const mapsPerHour = hasSimulatedStats ? Number(simStats.maps_per_hour ?? 0) : 0;
+  const mapSurvivalPct = hasSimulatedStats ? Number(simStats.map_deathless_pct ?? 0) : 0;
+  const fitnessVal = simMeta && Number(simMeta.score) > 0
+    ? Number(simMeta.score)
+    : Math.round((radar.bossing + radar.clear + radar.tank) / 3);
+
   const buildObj = {
     id: savedId,
     isImportedPob: true,
+    hasSimulatedStats,
     archetypeKey: `${ascendancy}::${mainSkill}`,
     className,
     ascendancy,
@@ -485,13 +510,18 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     offenseProfile: "imported_pob",
     weaponType,
     divines: 0,
-    fitness: Math.round((radar.bossing + radar.clear + radar.tank) / 3),
-    dps,
-    ehp,
-    bossKillPct: 0,
-    bossTtk: 0,
-    mapsPerHour: 0,
-    mapSurvivalPct: 0,
+    fitness: fitnessVal,
+    dps: effDpsFinal,
+    pobDps: dps > effDpsFinal * 1.06 ? dps : effDpsFinal,
+    ehp: effEhpFinal,
+    bossKillPct,
+    bossFirstAttemptPct,
+    bossDeathlessPct,
+    bossTtk,
+    mapsPerHour,
+    mapSurvivalPct,
+    hcStressPassed: hasSimulatedStats ? Boolean(simStats.hc_stress_passed) : false,
+    hcStressMargin: hasSimulatedStats ? Number(simStats.hc_stress_margin ?? 0) : 0,
     manaPct: 100,
     deflectPct: Math.round(statMap.DeflectChance || 0),
     physMaxHit: physMaxHit || null,
@@ -537,7 +567,7 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
   const singleStage = {
     stage: 1,
     level: charLevel,
-    label: "Imported PoB2 Snapshot",
+    label: hasSimulatedStats ? "M.E.T.A. Optimized Snapshot" : "Imported PoB2 Snapshot",
     gearTier: "imported",
     skill: mainSkill,
     uncutTier: 13,
@@ -548,6 +578,14 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     ascPoints: ascNodes.length,
     newNodesCount: mainNodes.length,
     respecs: 0,
+    ...(hasSimulatedStats ? {
+      bossKillPct,
+      bossFirstAttemptPct,
+      bossDeathlessPct,
+      bossTtk,
+      mapsPerHour,
+      mapSurvivalPct,
+    } : {}),
     keystones,
     ascNotables: ascNotableNodes.map((nid) => topo?.nodes?.[String(nid)]?.n).filter(Boolean),
     nodes: [...mainNodes, ...ws2Nodes, ...ascNodes],

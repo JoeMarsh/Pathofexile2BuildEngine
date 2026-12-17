@@ -7,9 +7,9 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=3";
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
-import { importPob2CodeToSnapshot } from "./pob_importer.js?v=4";
+import { importPob2CodeToSnapshot } from "./pob_importer.js?v=5";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=18";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=19";
 
 const PAGE_SIZE = 12;
 
@@ -2534,16 +2534,30 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
     ? `${fmtCompact(effB.dps)} (${fmtCompact(rawPobDps)} PoB)`
     : fmtCompact(effB.dps);
 
+  const isUnsimulatedImport = Boolean(
+    b.isImportedPob
+    && !effB.hasSimulatedStats
+    && !Number(effB.bossTtk || 0)
+    && !Number(effB.mapsPerHour || 0)
+  );
   if (!bossVal) {
-    const ttkVal = Number(effB.bossTtk || 0).toFixed(1);
-    if (effB.bossFirstAttemptPct != null) {
-      bossLbl = "Boss Kill / 1st-Try";
-      bossVal = `${ttkVal}s · ${Number(effB.bossFirstAttemptPct).toFixed(0)}% 1st · ${Number(effB.bossDeathlessPct ?? effB.bossFirstAttemptPct).toFixed(0)}% DL`;
+    if (isUnsimulatedImport) {
+      bossVal = "Not simulated";
     } else {
-      bossVal = `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${ttkVal}s`;
+      const ttkVal = Number(effB.bossTtk || 0).toFixed(1);
+      if (effB.bossFirstAttemptPct != null) {
+        bossLbl = "Boss Kill / 1st-Try";
+        bossVal = `${ttkVal}s · ${Number(effB.bossFirstAttemptPct).toFixed(0)}% 1st · ${Number(effB.bossDeathlessPct ?? effB.bossFirstAttemptPct).toFixed(0)}% DL`;
+      } else {
+        bossVal = `${Number(effB.bossKillPct || 0).toFixed(0)}% · ${ttkVal}s`;
+      }
     }
   }
-  if (!mapVal) mapVal = `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(1)}% DL)`;
+  if (!mapVal) {
+    mapVal = isUnsimulatedImport
+      ? "Not simulated"
+      : `${Number(effB.mapsPerHour || 0).toFixed(1)} (${Number(effB.mapSurvivalPct || 0).toFixed(1)}% DL)`;
+  }
 
   const statItems = [
     ["Effective DPS", effDpsLabel, "text-green"],
@@ -4656,13 +4670,13 @@ function bindEvents() {
         .map(([name]) => name)
         .sort();
     },
-    onImportOptimized: async (pobCode, title, existingSavedId = null) => {
+    onImportOptimized: async (pobCode, title, existingSavedId = null, optMeta = null) => {
       try {
         if (existingSavedId && state.savedMap.has(existingSavedId)) {
           openInspector(existingSavedId, { preferSaved: true });
           return existingSavedId;
         }
-        const rec = await importPob2CodeToSnapshot(pobCode, state.topo, title);
+        const rec = await importPob2CodeToSnapshot(pobCode, state.topo, title, optMeta);
         const saved = await putSavedBuild(rec);
         state.savedMap.set(saved.savedId, saved);
         updateSavedCountUi();
