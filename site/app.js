@@ -674,10 +674,11 @@ async function loadBuildExport(buildId, preferSaved = false) {
   const saved = state.savedMap.get(buildId);
   const hasLive = Boolean(state.index && state.index.builds && state.index.builds[buildId]);
   if ((preferSaved || !hasLive) && saved && saved.exportData) {
-    return saved.exportData;
+    return inspectorRoute(saved.exportData, state.activeBuildId === buildId ? state.activeVariant : state.playstyle);
   }
   try {
-    return await loadLiveExport(buildId);
+    const key = state.activeBuildId === buildId ? state.activeVariant : state.playstyle;
+    return inspectorRoute(await loadLiveExport(buildId), key);
   } catch (err) {
     if (saved?.exportData && !hasUpdate(saved)) return saved.exportData;
     throw err;
@@ -715,6 +716,9 @@ function sameNodeList(a, b) {
 function getVariantStageTreeOverlay(b, exp, stageIdx) {
   const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
   if (!vRec) return null;
+  if (exp?.routes?.[state.activeVariant]) {
+    return { vRec, stageTree: null, prevStageTree: null };
+  }
   const stages = (exp && exp.levelingStages) || [];
   const hasStages = Array.isArray(vRec.stageTrees) && vRec.stageTrees.length === stages.length;
   if (hasStages && stageIdx >= 0 && stageIdx < stages.length && vRec.stageTrees[stageIdx]) {
@@ -2364,6 +2368,12 @@ function getActiveVariantRecord(b, exp, variantKey = state.activeVariant) {
   return null;
 }
 
+// Keep the cached export intact when a playstyle supplies its own leveling route.
+function inspectorRoute(exp, key = state.activeVariant) {
+  const route = exp?.routes?.[key];
+  return route ? { ...exp, ...route } : exp;
+}
+
 function resolveInspectorStageIndices(exp) {
   const stages = (exp && Array.isArray(exp.levelingStages)) ? exp.levelingStages : [];
   const count = stages.length || 9;
@@ -2494,8 +2504,8 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
 
   if (stageCtx.mode === "starter" || stageCtx.mode === "mid_game") {
     const isStarter = stageCtx.mode === "starter";
-    const cp = (b.checkpoints && b.checkpoints[isStarter ? "starter" : "mid_game"]) || {};
-    const vStg = (vRec && Array.isArray(vRec.stageTrees) && vRec.stageTrees[stageCtx.stageIdx]) || null;
+    const cp = (exp?.checkpoints || b.checkpoints)?.[isStarter ? "starter" : "mid_game"] || {};
+    const vStg = (!exp?.routes?.[state.activeVariant] && vRec && Array.isArray(vRec.stageTrees) && vRec.stageTrees[stageCtx.stageIdx]) || null;
     activeCharLvl = stg?.level || (isStarter ? 88 : 92);
     hdrText = isStarter
       ? `Combat stats · Starter / SSF (0-Uniq · Lv ${activeCharLvl})`
@@ -2740,7 +2750,18 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
 
   const pgEl = document.getElementById("inspPlayguide");
   if (pgEl) {
-    const pg = describeBuildPlaystyle(effB);
+    const pg = { ...describeBuildPlaystyle(effB) };
+    if (vRec?.rotationGuide) {
+      pg.feelLabel = stg?.feelLabel || vRec.rotationGuide.feelLabel || pg.feelLabel;
+      pg.feelTip = pg.feelLabel;
+      if (stageCtx.mode === "campaign") {
+        pg.clearLine = esc(stg.playTip);
+        pg.bossLine = esc(stg.bossTip || stg.playTip);
+      } else {
+        pg.clearLine = esc(vRec.rotationGuide.clear);
+        pg.bossLine = esc(vRec.rotationGuide.boss);
+      }
+    }
     pgEl.innerHTML = `
       <div class="insp-pg-head">
         <span class="insp-pg-title">Rotation &amp; Button Feel</span>
@@ -4037,6 +4058,9 @@ async function handleShareBuild(buildId) {
   const url = new URL(window.location.href);
   url.search = "";
   url.searchParams.set("build", buildId);
+  if (state.activeBuildId === buildId && state.activeExport?.routes?.[state.activeVariant]) {
+    url.searchParams.set("variant", state.activeVariant);
+  }
   if (state.inspectorTab === "leveling" || state.treeStageIdx >= 0) {
     url.searchParams.set("stage", String((state.activeLevelingStageIdx || 0) + 1));
   }
@@ -4111,10 +4135,11 @@ function renderSavedModal() {
 function resolveExportPobCode(buildId, exp) {
   if (!exp) return "";
   const isCurrentInsp = state.activeBuildId === buildId && document.getElementById("inspectorModal")?.classList.contains("open");
+  exp = inspectorRoute(exp, isCurrentInsp ? state.activeVariant : state.playstyle);
   const stgs = Array.isArray(exp.levelingStages) ? exp.levelingStages : [];
   if (isCurrentInsp) {
     const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
-    if ((stageCtx.mode === "starter" || stageCtx.mode === "mid_game") && stageCtx.stg?.pobCode) {
+    if (stageCtx.mode !== "endgame" && stageCtx.stg?.pobCode) {
       return stageCtx.stg.pobCode;
     }
     const vKey = state.activeVariant || "balanced";
@@ -4612,7 +4637,7 @@ function bindEvents() {
     const vBtn = e.target.closest("[data-insp-variant]");
     if ((!bBtn && !vBtn) || !state.activeBuildId) return;
     const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
-    const exp = state.activeExport || (await loadBuildExport(state.activeBuildId, state.activePreferSaved).catch(() => null));
+    let exp = state.activeExport || (await loadBuildExport(state.activeBuildId, state.activePreferSaved).catch(() => null));
     if (!b) return;
     const { starterIdx, midIdx } = resolveInspectorStageIndices(exp);
 
@@ -4634,6 +4659,12 @@ function bindEvents() {
 
     if (vBtn) {
       state.activeVariant = vBtn.dataset.inspVariant;
+      if (exp?.routes) {
+        exp = inspectorRoute(exp);
+        state.activeExport = exp;
+        renderOverviewPowerCurve(b, exp);
+        renderTreeStageBar(b, exp);
+      }
       if (exp && exp.levelingStages?.length) {
         applyInspectorTreeStage(b, exp, state.treeStageIdx);
         renderInspectorHighlights(b, exp);
@@ -5171,7 +5202,9 @@ async function boot() {
     const buildParam = params.get("build");
     if (buildParam) {
       const stgNum = Number(params.get("stage"));
+      const variant = params.get("variant");
       openInspector(buildParam, {
+        variant: ["hardcore", "softcore"].includes(variant) ? variant : undefined,
         stageIdx: Number.isFinite(stgNum) && stgNum >= 1 ? stgNum - 1 : undefined,
       });
     }
