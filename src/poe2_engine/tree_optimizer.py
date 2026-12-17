@@ -4258,7 +4258,7 @@ def sanitize_ci_es_bypass_nodes(
                         if p_nid in w1_set:
                             w1_set.remove(p_nid)
                             progressed = True
-                except nx.NetworkXNoPath:
+                except (nx.NetworkXNoPath, nx.NodeNotFound):
                     pass
             if not progressed:
                 break
@@ -4357,7 +4357,7 @@ def sanitize_ci_es_bypass_nodes(
                             continue
                         try:
                             sp_b = nx.shortest_path(g_safe, c_u, o)
-                        except nx.NetworkXNoPath:
+                        except (nx.NetworkXNoPath, nx.NodeNotFound):
                             continue
                         if best_bridge is None or len(sp_b) < len(best_bridge):
                             best_bridge = sp_b

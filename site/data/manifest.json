@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T02:09:33Z",
+  "generatedAt": "2026-12-17T11:10:02Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -8,10 +8,10 @@
     "Standard",
     "Hardcore"
   ],
-  "totalArchiveEpisodes": 19546,
-  "totalArchiveEntries": 8598,
-  "exportedBuildsCount": 853,
-  "pobEnrichedCount": 853,
+  "totalArchiveEpisodes": 6822,
+  "totalArchiveEntries": 4347,
+  "exportedBuildsCount": 833,
+  "pobEnrichedCount": 833,
   "tiers": [
     {
       "key": "league_start",
@@ -53,18 +53,13 @@
   "playstyles": {
     "softcore": {
       "label": "Softcore",
-      "short": "Zoom & Boss-Delete (65% DPS / 20% QoL / 15% Def, 1 portal revive)",
-      "tooltip": "Prioritizes raw DPS, fast boss TTK, move speed, and high maps/hr. Still enforces capped elemental resists and mana sustain, but relaxes Max-Hit floors and grants 1 portal revive so fast evasion/glass builds aren't forced into 30 defensive tree points."
-    },
-    "balanced": {
-      "label": "Balanced",
-      "short": "All-Rounder (48% DPS / 37% Def / 15% QoL, single-life sims)",
-      "tooltip": "The default all-rounder balance: rewards high DPS and fast Waystone clear while still requiring reliable single-life Pinnacle boss kills and solid Phys/Ele Max Hit."
+      "short": "Fast XP-Safe Farming & Boss Burst (\u226598% Juiced T15, competent slam dodging)",
+      "tooltip": "Optimizes for fast, comfortable Juiced T15 farming (XP-safe survival) and fast Pinnacle boss kills. Uses the same combat mechanics as Hardcore, expects competent mechanical dodging on big telegraphs, and rewards offence, crowd control, mobility, and defensive layers together."
     },
     "hardcore": {
       "label": "Hardcore",
-      "short": "Zero-Death Tank (60% Def / 28% DPS / 12% QoL, strict Max-Hit & no 1-shots)",
-      "tooltip": "Enforces 1.4x stricter Phys/Ele Max Hit floors, higher Chaos Res and Life/ES pools, and heavily punishes ANY Pinnacle one-shot or T15 map death. Surfaces unkillable HC ladder shells."
+      "short": "Zero-Death Certified (explicit missed-dodge & recovery stress tests, all scenarios)",
+      "tooltip": "Uses the same combat simulation as Softcore but enforces zero observed deaths across all dangerous map scenarios and Pinnacle encounters, plus deterministic missed-dodge + recovery stress tests."
     }
   },
   "classColors": {
@@ -302,61 +297,61 @@
     ]
   },
   "archives": {
-    "map_elites_league_start.json": {
-      "tier": "league_start",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 4396,
-      "archetypes": 1592,
-      "cells": 19
-    },
-    "map_elites_mid_game.json": {
-      "tier": "mid_game",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 4396,
-      "archetypes": 1592,
-      "cells": 19
-    },
     "map_elites_endgame.json": {
-      "tier": "endgame",
-      "playstyle": "balanced",
-      "oneButton": false,
-      "episodes": 2845,
-      "archetypes": 1592,
-      "cells": 19
-    },
-    "map_elites_endgame_one_button.json": {
-      "tier": "endgame",
-      "playstyle": "balanced",
-      "oneButton": true,
-      "episodes": 2507,
-      "archetypes": 1491,
-      "cells": 19
-    },
-    "map_elites_endgame_sc.json": {
       "tier": "endgame",
       "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 496,
-      "archetypes": 358,
-      "cells": 21
+      "episodes": 2352,
+      "archetypes": 1313,
+      "cells": 22
+    },
+    "map_elites_endgame_one_button.json": {
+      "tier": "endgame",
+      "playstyle": "softcore",
+      "oneButton": true,
+      "episodes": 576,
+      "archetypes": 397,
+      "cells": 17
     },
     "map_elites_endgame_hc.json": {
       "tier": "endgame",
       "playstyle": "hardcore",
       "oneButton": false,
-      "episodes": 510,
-      "archetypes": 381,
-      "cells": 19
+      "episodes": 1176,
+      "archetypes": 858,
+      "cells": 25
+    },
+    "map_elites_endgame_hc_one_button.json": {
+      "tier": "endgame",
+      "playstyle": "hardcore",
+      "oneButton": true,
+      "episodes": 448,
+      "archetypes": 310,
+      "cells": 16
     },
     "map_elites_ssf.json": {
       "tier": "ssf",
-      "playstyle": "balanced",
+      "playstyle": "softcore",
       "oneButton": false,
-      "episodes": 4396,
-      "archetypes": 1592,
-      "cells": 19
+      "episodes": 1342,
+      "archetypes": 732,
+      "cells": 14
+    },
+    "map_elites_endgame_ssf.json": {
+      "tier": "endgame_ssf",
+      "playstyle": "softcore",
+      "oneButton": false,
+      "episodes": 672,
+      "archetypes": 548,
+      "cells": 20
+    },
+    "map_elites_endgame_ssf_one_button.json": {
+      "tier": "endgame_ssf",
+      "playstyle": "softcore",
+      "oneButton": true,
+      "episodes": 256,
+      "archetypes": 189,
+      "cells": 14
     }
   }
 }
