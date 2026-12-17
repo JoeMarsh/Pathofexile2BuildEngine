@@ -356,13 +356,17 @@ def is_hardcore_viable_stats(
         return False
     if stats_map.get("hcCertified") is True:
         return True
-    # When deterministic HC stress explicitly passed, allow genuine Life+Armour+Block builds (>=6.25k Phys MH)
-    min_phys_hc = 6_250.0 if stats_map.get("hcStressPassed") is True else 7_500.0
+    # When deterministic HC stress explicitly passed, honor pure-Life Armour+Block Ele MH (>=17.5k) and
+    # raw-pool Max-Hit tanks (>=30k EHP when unmitigated Phys/Ele Max Hit >=10k/30k) alongside >=6.25k Phys MH.
+    hc_stress_ok = stats_map.get("hcStressPassed") is True
+    min_phys_hc = 6_250.0 if hc_stress_ok else 7_500.0
+    min_ele_hc = 17_500.0 if hc_stress_ok else 24_000.0
+    ehp_ok = ehp >= 40_000.0 or (hc_stress_ok and ehp >= 30_000.0 and phys_mh >= 10_000.0 and ele_mh >= 30_000.0)
 
     return bool(
-        ehp >= 40_000.0
+        ehp_ok
         and phys_mh >= min_phys_hc
-        and ele_mh >= 24_000.0
+        and ele_mh >= min_ele_hc
         and dps >= 100_000.0
     )
 

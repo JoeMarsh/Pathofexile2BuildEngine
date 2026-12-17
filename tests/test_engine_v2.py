@@ -2147,6 +2147,27 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     finally:
         w.close()
 
+    # 4. Pure-Life Armour+Block & Raw-Pool Max-Hit HC viability when deterministic HC stress passed
+    from poe2_engine.lifecycle_curve import is_hardcore_viable_stats
+
+    sok_hc = {
+        "dps": 465_695.0, "ehp": 183_734.0, "physMaxHit": 8_276.0, "eleMaxHit": 19_070.0,
+        "chaosMaxHit": 18_456.0, "life": 3_718.0, "es": 0.0, "fireRes": 75.0, "coldRes": 75.0,
+        "lightningRes": 75.0, "chaosRes": 75.0, "lifeRegen": 223.0, "bossKillPct": 100.0,
+        "mapSurvivalPct": 100.0, "hcStressPassed": True,
+    }
+    assert is_hardcore_viable_stats(sok_hc, stage="endgame") is True
+    assert is_hardcore_viable_stats({**sok_hc, "hcStressPassed": False}, stage="endgame") is False
+
+    evis_hc = {
+        "dps": 955_000.0, "ehp": 33_559.0, "physMaxHit": 15_579.0, "eleMaxHit": 55_631.0,
+        "chaosMaxHit": 40_547.0, "life": 2_818.0, "es": 6_528.0, "fireRes": 75.0, "coldRes": 75.0,
+        "lightningRes": 75.0, "chaosRes": 75.0, "lifeRegen": 150.0, "bossKillPct": 100.0,
+        "mapSurvivalPct": 100.0, "hcStressPassed": True,
+    }
+    assert is_hardcore_viable_stats(evis_hc, stage="endgame") is True
+    assert is_hardcore_viable_stats({**evis_hc, "physMaxHit": 8_000.0}, stage="endgame") is False
+
 
 
 
