@@ -245,8 +245,15 @@ def test_v3_gate_fork_routing_and_milestone_respecs() -> None:
     # Maxed Lv 95 SSF Endgame tier benchmarks against Juiced T15 + Pinnacle (not T10 early maps!)
     from poe2_engine.sim import TIER_SIM_BENCHMARKS
     from poe2_engine.trainer import TrainingSummary
+    from poe2_engine.wasm_packager import transpile_pob_lua_for_lua54
     esf = BUDGET_TIERS["endgame_ssf"]
     assert esf.is_ssf and not esf.allow_uniques and esf.character_level == 95 and esf.support_slots == 5
     assert TIER_SIM_BENCHMARKS["endgame_ssf"] == ("pinnacle_boss", "waystone_t15_juiced")
     ts = TrainingSummary(episodes_run=1, total_archive_episodes=1, cells_filled=1, archetypes_explored=1, top_elites=[])
     assert ts.archetypes_explored == 1
+
+    # Lua 5.4 WASM transpiler handles PoB2 optional method calls (`?.:method(...)`) cleanly
+    t1 = transpile_pob_lua_for_lua54('tradeName = (tradeName:match("^(.-)%s+%d+$") or tradeName)?.:lower()')
+    assert t1 == 'tradeName = __opt_call((tradeName:match("^(.-)%s+%d+$") or tradeName), "lower")'
+    t2 = transpile_pob_lua_for_lua54('local x = obj?.:gsub("%s+", "")')
+    assert t2 == 'local x = __opt_call(obj, "gsub", "%s+", "")'

@@ -9,7 +9,7 @@ import {
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=4";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=15";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=16";
 
 const PAGE_SIZE = 12;
 
@@ -1014,8 +1014,8 @@ function renderFiltersAndProvenance() {
   } else {
     const kindLabels = {
       dedicated: ["prov-dedicated", `Dedicated ${state.playstyle.toUpperCase()} Archive · ${fmtInt(view.episodes)} episodes · ${view.archetypes} archetypes`],
-      rerank_preview: ["prov-preview", `Re-ranked Preview from Balanced Archive (${fmtInt(view.episodes)} eps) using ${state.playstyle} weights`],
-      filtered_1b_preview: ["prov-preview", `1-Button Compatible Preview filtered from ${fmtInt(view.episodes)} Balanced episodes`],
+      rerank_preview: ["prov-preview", `Re-ranked Preview from Softcore Archive (${fmtInt(view.episodes)} eps) using ${state.playstyle} weights`],
+      filtered_1b_preview: ["prov-preview", `1-Button Compatible Preview filtered from ${fmtInt(view.episodes)} Softcore episodes`],
       hybrid_1b_preview: ["prov-preview", `Dedicated 1-Button + Compatible Skills from ${fmtInt(view.episodes)} episodes`],
       rerank_1b_preview: ["prov-preview", `1-Button + ${state.playstyle} Re-ranked Preview (${fmtInt(view.episodes)} eps)`],
     };
@@ -3529,9 +3529,9 @@ function openComparator() {
 function scoreMatcherCandidates() {
   const { style, tier, flavor } = state.matcher;
   const is1b = style === "one_button";
-  const ps = is1b ? "balanced" : style;
+  const ps = is1b ? "softcore" : (style === "balanced" ? "softcore" : style);
   const viewKey = `${tier}__${ps}__${is1b ? "1b" : "all"}`;
-  const view = state.index.views[viewKey] || getCurrentViewMeta();
+  const view = state.index.views[viewKey] || state.index.views[`${tier}__balanced__${is1b ? "1b" : "all"}`] || getCurrentViewMeta();
   if (!view) return [];
 
   let pool = view.entries
@@ -3578,9 +3578,8 @@ function scoreMatcherCandidates() {
 function renderMatcherModal() {
   const m = state.matcher;
   const styles = [
-    ["softcore", "Softcore", "Speed and damage"],
-    ["balanced", "Balanced", "Damage and defense"],
-    ["hardcore", "Hardcore", "Survival first"],
+    ["softcore", "Softcore", "XP-safe T15 speed and boss burst"],
+    ["hardcore", "Hardcore", "Zero-death survival first"],
     ["one_button", "One button", "Simple skill rotation"],
   ];
   const flavors = [

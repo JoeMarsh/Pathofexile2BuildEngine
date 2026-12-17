@@ -147,6 +147,13 @@ async function initLuaPoB2(pobBundle) {
       return obj[key]
     end
 
+    function __opt_call(obj, method, ...)
+      if obj == nil then return nil end
+      local fn = obj[method]
+      if fn == nil then return nil end
+      return fn(obj, ...)
+    end
+
     -- Lua 5.1 tostring(5.0) -> "5" parity for string-keyed PoB2 tables
     do
       local _orig_tostring = tostring
@@ -449,7 +456,7 @@ def _run_browser_optimize(params_json: str) -> str:
     res = optimize_pob_xml(
         p["source"],
         mode="keep_gear",
-        playstyle=p.get("playstyle", "balanced"),
+        playstyle=p.get("playstyle", "softcore"),
         budget_name=p.get("budget", "endgame"),
         tree_iterations=int(p.get("tree_iterations", 25)),
         optimize_supports=bool(p.get("optimize_supports", True)),

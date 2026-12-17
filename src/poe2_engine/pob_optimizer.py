@@ -472,8 +472,13 @@ def _serialize_build_snapshot(
             "spirit": round(st.spirit, 0),
             "mana_cost": round(st.mana_cost, 1),
             "boss_kill_pct": round(float(boss.get("kill_rate", 0.0)) * 100.0, 0),
-            "boss_ttk": round(float(boss.get("avg_ttk_s", boss.get("avg_ttk", 0.0))), 1),
+            "boss_first_attempt_pct": round(float(boss.get("first_attempt_rate", boss.get("kill_rate", 0.0))) * 100.0, 0),
+            "boss_deathless_pct": round(float(boss.get("deathless_rate", boss.get("kill_rate", 0.0))) * 100.0, 0),
+            "boss_ttk": round(float(boss.get("kill_ttk_s", boss.get("avg_ttk_s", boss.get("avg_ttk", 0.0)))), 1),
             "maps_per_hour": round(float(wmap.get("maps_per_hour", 0.0)), 1),
+            "map_deathless_pct": round(float(wmap.get("deathless_rate", wmap.get("survival_rate", 0.0))) * 100.0, 1),
+            "hc_stress_passed": bool((sim_dict.get("hc_stress") or {}).get("passed", False)),
+            "hc_stress_margin": round(float((sim_dict.get("hc_stress") or {}).get("margin_score", 0.0)), 1),
         },
         "supports": list(supports),
         "spirit_gems": list(insp_lists["spirit_gems"]),
@@ -487,7 +492,10 @@ def _compute_deltas(orig_snap: dict[str, Any], opt_snap: dict[str, Any]) -> dict
     os_ = orig_snap["stats"]
     ns_ = opt_snap["stats"]
     out: dict[str, dict[str, float]] = {}
-    keys = ["dps", "ehp", "life", "es", "phys_max_hit", "ele_max_hit", "boss_kill_pct", "boss_ttk", "maps_per_hour"]
+    keys = [
+        "dps", "ehp", "life", "es", "phys_max_hit", "ele_max_hit",
+        "boss_kill_pct", "boss_first_attempt_pct", "boss_ttk", "maps_per_hour", "map_deathless_pct",
+    ]
     for k in keys:
         a = float(os_.get(k, 0.0) or 0.0)
         b = float(ns_.get(k, 0.0) or 0.0)
@@ -964,7 +972,7 @@ def optimize_pob_xml(
     source: str,
     *,
     mode: str = "keep_gear",
-    playstyle: str = "balanced",
+    playstyle: str = "softcore",
     budget_name: str = "endgame",
     tree_iterations: int = 30,
     optimize_supports: bool = True,
@@ -1398,7 +1406,9 @@ def optimize_pob_xml(
 
         _emit(f"Benchmarking original {asc.name} — {main_gem.name}...")
         ev_orig, base_duty_mult = _wrap_paid_ev(ev_orig_raw, orig_supports)
-        sim_orig = simulate_build_suite(ev_orig, main_gem=main_gem, boss_runs=10, map_runs=6, playstyle=eff_ps).to_dict()
+        sim_orig = simulate_build_suite(
+            ev_orig, main_gem=main_gem, boss_runs=24, map_runs=24, playstyle=eff_ps, tier_name=eff_budget
+        ).to_dict()
         score_orig = score_evaluation(ev_orig, tier, main_gem, est_div, playstyle=eff_ps).overall
 
         orig_snap = _serialize_build_snapshot(
@@ -2242,7 +2252,9 @@ def optimize_pob_xml(
             opt_parsed["skill_groups"], opt_parsed["main_group_idx"], main_gem.name, gd
         )
         opt_supports = [str(g.attrib.get("nameSpec", "")).strip() for g in opt_sup_els if g.attrib.get("nameSpec")]
-        sim_opt = sim_orig if opt_xml == orig_xml else simulate_build_suite(ev_opt, main_gem=main_gem, boss_runs=10, map_runs=6, playstyle=eff_ps).to_dict()
+        sim_opt = sim_orig if opt_xml == orig_xml else simulate_build_suite(
+            ev_opt, main_gem=main_gem, boss_runs=24, map_runs=24, playstyle=eff_ps, tier_name=eff_budget
+        ).to_dict()
 
         opt_snap = _serialize_build_snapshot(
             label="M.E.T.A. Optimized" if eff_mode == "full_upgrade" else "Optimized (Your Gear)",

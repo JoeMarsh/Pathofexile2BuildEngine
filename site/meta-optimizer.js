@@ -88,7 +88,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=6", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=7", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -272,9 +272,15 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       ["Life / ES", `${fmtNum(os.life)} / ${fmtNum(os.es)}`, `${fmtNum(ns.life)} / ${fmtNum(ns.es)}`, dl.ehp, false, false],
       ["Phys Max Hit", fmtNum(os.phys_max_hit), fmtNum(ns.phys_max_hit), dl.phys_max_hit, false, false],
       ["Ele Max Hit", fmtNum(os.ele_max_hit), fmtNum(ns.ele_max_hit), dl.ele_max_hit, false, false],
-      ["Pinnacle Boss Kill %", `${os.boss_kill_pct}%`, `${ns.boss_kill_pct}%`, dl.boss_kill_pct, false, false],
-      ["Pinnacle Boss TTK", `${os.boss_ttk}s`, `${ns.boss_ttk}s`, dl.boss_ttk, true, false],
+      ["Pinnacle 1st-Try %", `${os.boss_first_attempt_pct ?? os.boss_kill_pct}%`, `${ns.boss_first_attempt_pct ?? ns.boss_kill_pct}%`, dl.boss_first_attempt_pct ?? dl.boss_kill_pct, false, false],
+      ["Pinnacle Kill Time", `${os.boss_ttk}s`, `${ns.boss_ttk}s`, dl.boss_ttk, true, false],
       ["T15 Maps / hr", `${os.maps_per_hour}`, `${ns.maps_per_hour}`, dl.maps_per_hour, false, false],
+      ...(os.map_deathless_pct != null || ns.map_deathless_pct != null
+        ? [["T15 Deathless %", `${os.map_deathless_pct ?? "—"}%`, `${ns.map_deathless_pct ?? "—"}%`, dl.map_deathless_pct ?? null, false, false]]
+        : []),
+      ...(os.hc_stress_passed != null || ns.hc_stress_passed != null
+        ? [["HC Stress Test", os.hc_stress_passed ? "Pass" : "Fail", ns.hc_stress_passed ? "Pass" : "Fail", null, false, false]]
+        : []),
       ["Resists (F/C/L/Ch)", `${os.fire_res}/${os.cold_res}/${os.lightning_res}/${os.chaos_res}`, `${ns.fire_res}/${ns.cold_res}/${ns.lightning_res}/${ns.chaos_res}`, null, false, false],
       ["Passives Used", `${o.passives_used} (+${o.asc_nodes_used} asc)`, `${n.passives_used} (+${n.asc_nodes_used} asc)`, null, false, false],
     ];
@@ -545,7 +551,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       type: "optimize",
       params: {
         source,
-        playstyle: $("optPlaystyle")?.value || "balanced",
+        playstyle: $("optPlaystyle")?.value || "softcore",
         budget: $("optBudget")?.value || "endgame",
         tree_iterations: depthCfg.tree_iterations,
         use_node_power: depthCfg.use_node_power,

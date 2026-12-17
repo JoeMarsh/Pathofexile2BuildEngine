@@ -609,7 +609,7 @@
         </div>
         <div class="method-item">
           <h4>How to read the rankings</h4>
-          <p>Engine Score weighs damage, defenses, and ease of play for your chosen playstyle. Softcore favors damage, Hardcore prioritizes survival, and Balanced weighs both. By default you see the top build for each main skill. Choose More Filters to see every variant.</p>
+          <p>Engine Score weighs damage, defenses, and ease of play for your chosen playstyle. Softcore optimizes fast XP-safe T15 farming and Pinnacle burst, while Hardcore enforces zero-death survival and missed-dodge stress checks. By default you see the top build for each main skill. Choose More Filters to see every variant.</p>
         </div>
         <div class="method-item">
           <h4>From a build to a character</h4>
@@ -663,9 +663,10 @@
               <span class="ctrl-label">Budget Rules</span>
               <select id="optBudget">
                 <option value="endgame" selected>Endgame</option>
+                <option value="endgame_ssf">Endgame SSF (Lv 95 · 0 Uniques)</option>
                 <option value="mid_game">Mid-Game</option>
                 <option value="league_start">League Start</option>
-                <option value="ssf">SSF</option>
+                <option value="ssf">Starter SSF</option>
               </select>
             </label>
             <label class="control-group">
@@ -757,6 +758,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=48"></script>
+  <script type="module" src="./app.js?v=49"></script>
 </body>
 </html>

@@ -57,8 +57,72 @@ def transpile_pob_lua_for_lua54(src: str) -> str:
             out,
         )
 
-    # 2. Optional chaining (`obj?.[expr]` and `obj?.prop`) with balanced bracket walk-back
+    # 2. Optional chaining (`obj?.:method(args)`, `obj?.[expr]`, and `obj?.prop`) with balanced bracket walk-back
     if "?." in out:
+        # 2a. Optional method calls (`obj?.:method(args)` -> `__opt_call(obj, "method", args)`)
+        idx = 0
+        while True:
+            idx = out.find("?.:", idx)
+            if idx == -1:
+                break
+            m_meth = _PROP_AFTER_OPT_RE.match(out[idx + 3 :])
+            if not m_meth:
+                idx += 3
+                continue
+            meth = m_meth.group(1)
+            open_p = idx + 3 + len(meth)
+            while open_p < len(out) and out[open_p] in " \t":
+                open_p += 1
+            if open_p >= len(out) or out[open_p] != "(":
+                idx += 3
+                continue
+            # Balanced walk-forward for argument list
+            e = open_p + 1
+            p_depth = 1
+            in_q: str | None = None
+            while e < len(out) and p_depth > 0:
+                ch = out[e]
+                if in_q:
+                    if ch == "\\" and e + 1 < len(out):
+                        e += 2
+                        continue
+                    if ch == in_q:
+                        in_q = None
+                else:
+                    if ch in ('"', "'"):
+                        in_q = ch
+                    elif ch == "(":
+                        p_depth += 1
+                    elif ch == ")":
+                        p_depth -= 1
+                e += 1
+            if p_depth != 0:
+                idx += 3
+                continue
+            # Balanced walk-back for receiver expression
+            s = idx - 1
+            depth = 0
+            while s >= 0:
+                ch = out[s]
+                if ch in "])":
+                    depth += 1
+                elif ch in "[(":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0 and not (ch.isalnum() or ch in "_."):
+                    break
+                s -= 1
+            obj_start = s + 1
+            obj = out[obj_start:idx].strip()
+            if not obj:
+                idx += 3
+                continue
+            args = out[open_p + 1 : e - 1].strip()
+            repl = f'__opt_call({obj}, "{meth}", {args})' if args else f'__opt_call({obj}, "{meth}")'
+            out = out[:obj_start] + repl + out[e:]
+            idx = obj_start + len(repl)
+
         idx = 0
         while True:
             idx = out.find("?.[", idx)
