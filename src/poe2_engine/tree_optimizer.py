@@ -58,6 +58,7 @@ def _keywords_for_skill(
     defense_profile: str,
     offense_profile: str = "hit_crit",
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     stat_axis: str = "",
 ) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
@@ -238,6 +239,23 @@ def _keywords_for_skill(
             ("life regeneration", 3.8),
             ("life leech", 3.8),
         ])
+    if dual_wield:
+        kws.extend([
+            ("while dual wielding", 5.8),
+            ("dual wielding", 5.0),
+            ("attack speed", 3.2),
+        ])
+        if weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe"):
+            kws.extend([
+                ("armour", 5.0),
+                ("armour also applies to elemental damage", 6.5),
+                ("armour applies to chaos damage", 5.0),
+                ("to strength", 5.0),
+                ("strength", 4.0),
+                ("maximum life", 5.5),
+                ("life leech", 4.2),
+                ("rage", 4.0),
+            ])
 
     if "spell" in tags and "attack" not in tags:
         kws.extend([("spell damage", 5.0), ("cast speed", 4.2), ("elemental damage", 3.5), ("maximum mana", 2.6), ("mana cost efficiency", 3.0)])
@@ -249,13 +267,13 @@ def _keywords_for_skill(
         # The Soul Meridian, Price of Freedom, Efficient Casting, Conservative Casting, Blood Rush)
         g_low_att = gem.name.strip().lower()
         is_heavy_mana_attack = (
-            g_low_att in ("flicker strike", "oil barrage", "falling thunder", "galvanic shards", "plasma blast", "ice shot", "shred", "maul", "snipe", "supercharged slam")
+            g_low_att in ("flicker strike", "eviscerate", "oil barrage", "falling thunder", "galvanic shards", "plasma blast", "ice shot", "shred", "maul", "snipe", "supercharged slam")
             or "channelling" in tags
             or "sustained" in tags
             or "strike" in tags
         )
         if is_heavy_mana_attack:
-            m_mult = 1.45 if g_low_att in ("flicker strike", "oil barrage") or "channelling" in tags or "sustained" in tags else 1.0
+            m_mult = 1.45 if g_low_att in ("flicker strike", "eviscerate", "oil barrage") or "channelling" in tags or "sustained" in tags else 1.0
             kws.extend([
                 ("mana cost efficiency", 4.5 * m_mult),
                 ("cost efficiency of attacks", 5.5 * m_mult),
@@ -570,11 +588,12 @@ def _excluded_node_phrases(
     weapon_type: str,
     offense_profile: str = "hit_crit",
     defense_profile: str = "",
+    dual_wield: bool = False,
 ) -> tuple[str, ...]:
     """Return stat phrases for weapon/archetype-exclusive notables that cannot affect this build."""
     tags = set(gem.tags)
     wt = weapon_type.lower()
-    excl: list[str] = ["while dual wielding", "dual wielding"]
+    excl: list[str] = [] if dual_wield else ["while dual wielding", "dual wielding"]
     if defense_profile in ("ci_es", "ci_evasion_es"):
         # Chaos Inoculation sets Maximum Life to 1 -> ANY "bypasses Energy Shield" passive (e.g. Heavy Buffer 5% bypass) causes 20-dmg instant death!
         excl.extend(["mana costs converted to life costs", "bypasses energy shield"])
@@ -928,6 +947,7 @@ def optimize_ascendancy_nodes_live(
     defense_profile: str = "",
     has_shield: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     weapon_type: str = "",
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
@@ -1177,16 +1197,25 @@ def optimize_ascendancy_nodes_live(
                 elif "avidity" in nlow and ("frenzy" in (main_gem.description or "").lower() or main_name_low in ("ice shot", "lightning arrow", "spiral volley")):
                     bonus += 4.0
 
-            # Master at Arms: credit Weapon Mastery: Ruin (Melee Splash), Conviction (Lucky Phys), Determination, Manifold Master!
+            # Master at Arms: credit Weapon Mastery: Ruin (Melee Splash), Conviction (Lucky Phys), Determination, Pinpoint, Manifold Master, Traditions of Combat!
             if asc_low == "master at arms" and not is_minion:
+                need_gb_asc = bool(giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")))
                 if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_name_low == "eviscerate"):
                     bonus += 9.5
                 elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
-                    bonus += 8.0
+                    bonus += 8.5 if offense_profile == "bleed" else 8.0
                 elif "weapon mastery: determination" in nlow and main_name_low == "eviscerate":
                     bonus += 6.5
-                elif "manifold master" in nlow and "attack" in main_tags:
+                elif "weapon mastery: pinpoint" in nlow and main_name_low == "eviscerate":
                     bonus += 5.5
+                elif "manifold master" in nlow and "attack" in main_tags:
+                    bonus += 9.0 if need_gb_asc else 5.5
+                elif "traditions of combat" in nlow and "attack" in main_tags:
+                    bonus += 8.0 if (need_gb_asc or main_name_low == "eviscerate" or offense_profile == "bleed") else 4.0
+                elif "vaal artefacts" in nlow and "attack" in main_tags:
+                    bonus += 10.0 if (need_gb_asc or offense_profile == "bleed") else 5.5
+                elif "karui artefacts" in nlow and "attack" in main_tags and defense_profile in ("life_armour", "life_evasion"):
+                    bonus += 7.5 if not need_gb_asc else 5.0
 
             # Stormweaver: credit Refracted Infusion + Storm's Recollection for Infusion spells (Ice Nova / Frost Wall / Comet / Arc)!
             if asc_low == "stormweaver" and is_spell and not is_minion:
@@ -1509,14 +1538,23 @@ def optimize_ascendancy_nodes_live(
                     elif "mirage deadeye" in nlow and ("bow" in main_tags or "projectile" in main_tags):
                         adj_v += 6.0
                 elif asc_low_cmp == "master at arms" and not is_minion:
+                    need_gb_cmp = bool(giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")))
                     if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_low_cmp == "eviscerate"):
                         adj_v += 9.5
                     elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
-                        adj_v += 8.0
+                        adj_v += 8.5 if offense_profile == "bleed" else 8.0
                     elif "weapon mastery: determination" in nlow and main_low_cmp == "eviscerate":
                         adj_v += 6.5
-                    elif "manifold master" in nlow and "attack" in main_tags:
+                    elif "weapon mastery: pinpoint" in nlow and main_low_cmp == "eviscerate":
                         adj_v += 5.5
+                    elif "manifold master" in nlow and "attack" in main_tags:
+                        adj_v += 9.0 if need_gb_cmp else 5.5
+                    elif "traditions of combat" in nlow and "attack" in main_tags:
+                        adj_v += 8.0 if (need_gb_cmp or main_low_cmp == "eviscerate" or offense_profile == "bleed") else 4.0
+                    elif "vaal artefacts" in nlow and "attack" in main_tags:
+                        adj_v += 10.0 if (need_gb_cmp or offense_profile == "bleed") else 5.5
+                    elif "karui artefacts" in nlow and "attack" in main_tags and defense_profile in ("life_armour", "life_evasion"):
+                        adj_v += 7.5 if not need_gb_cmp else 5.0
                 elif asc_low_cmp == "stormweaver" and is_spell and not is_minion:
                     if "refracted infusion" in nlow:
                         adj_v += 9.5 if main_low_cmp in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 5.0
@@ -2579,6 +2617,7 @@ def optimize_passive_tree(
     extra_keywords: list[tuple[str, float]] | None = None,
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     has_shield: bool = False,
     stat_axis: str = "",
     locked_keystones: list[str] | None = None,
@@ -2602,13 +2641,17 @@ def optimize_passive_tree(
     via `worker.evaluate_spec(...)` so we can use the ultra-fast `evaluate_tree_fast(...)` path!
     """
     rng = random.Random(rng_seed)
+    need_giants_blood = bool(
+        giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe"))
+    )
     keywords = _keywords_for_skill(
         main_gem, weapon_type, defense_profile,
         offense_profile=offense_profile, giants_blood_shield=giants_blood_shield,
-        stat_axis=stat_axis,
+        dual_wield=dual_wield, stat_axis=stat_axis,
     )
     exclude_phrases = _excluded_node_phrases(
-        main_gem, weapon_type, offense_profile=offense_profile, defense_profile=defense_profile
+        main_gem, weapon_type, offense_profile=offense_profile, defense_profile=defense_profile,
+        dual_wield=dual_wield,
     )
     if extra_keywords:
         keywords = keywords + list(extra_keywords)
@@ -2666,7 +2709,7 @@ def optimize_passive_tree(
                 eff_seed = hp_path
         except Exception:
             pass
-    if giants_blood_shield and 32349 in g and root in g:
+    if need_giants_blood and 32349 in g and root in g:
         try:
             gb_path = [n for n in nx.shortest_path(g, root, 32349) if n != root]
             if len(gb_path) <= max_passives - 15:
@@ -2829,6 +2872,7 @@ def optimize_passive_tree(
             defense_profile=defense_profile,
             has_shield=has_shield,
             giants_blood_shield=giants_blood_shield,
+            dual_wield=dual_wield,
             weapon_type=weapon_type,
         )
         best_attr, best_eval, best_score, best_obj = optimize_variant_choices_live(
@@ -3072,7 +3116,7 @@ def optimize_passive_tree(
             offense_profile=offense_profile,
             weapon_type=weapon_type,
             empty_offhand=empty_offhand,
-            giants_blood_shield=giants_blood_shield,
+            giants_blood_shield=need_giants_blood,
             protected=protected_nodes,
             has_shield=has_shield,
             stat_axis=stat_axis,
@@ -3137,6 +3181,7 @@ def _eligible_keystones(
     weapon_type: str = "",
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     has_shield: bool = False,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""

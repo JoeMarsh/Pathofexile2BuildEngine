@@ -491,6 +491,7 @@ def _promote_single_entry_worker(
             e.defense_profile or "es_hybrid",
             offense_profile=e.offense_profile or "hit_crit",
             giants_blood_shield=bool(e.giants_blood_shield),
+            dual_wield=bool(getattr(e, "dual_wield", False)),
             stat_axis=e.stat_axis or "",
         )
         excl = _excluded_node_phrases(
@@ -498,6 +499,7 @@ def _promote_single_entry_worker(
             w_type,
             offense_profile=e.offense_profile or "hit_crit",
             defense_profile=e.defense_profile or "",
+            dual_wield=bool(getattr(e, "dual_wield", False)),
         )
 
         new_asc = _adapt_ascendancy_nodes(

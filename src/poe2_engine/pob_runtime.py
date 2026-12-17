@@ -166,6 +166,7 @@ class BuildStats:
     chaos_dps: float = 0.0
     skill_flags: dict[str, bool] = field(default_factory=dict)
     bolt_count: float = 0.0
+    average_burst_hits: float = 0.0
     firing_rate: float = 0.0
     reload_time: float = 0.0
     effective_reload_time: float = 0.0
@@ -209,18 +210,24 @@ class BuildStats:
     consumes_freeze: bool = False
 
     def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
-        """Active mana drain/sec across per-use (`mana_cost`) and channelling (`mana_per_second_cost`) skills."""
+        """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
-        per_use = (max(0.0, self.mana_cost) / max(1.0, float(xbow_clip))) * rate
+        hits_per_use = max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
+        per_use = (max(0.0, self.mana_cost) / hits_per_use) * rate
         mps = max(0.0, self.mana_per_second_cost)
+        if self.mana_cost > 0.0 and hits_per_use > 1.0:
+            mps = mps / hits_per_use
         ch_duty = 0.68 if (self.mana_cost <= 0.0 and mps > 0.0) else 1.0
         return max(per_use, mps * ch_duty)
 
     def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
-        """Active life-cost drain/sec across per-use (`life_cost`), channelling (`life_per_second_cost`), and Blood Magic."""
+        """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
-        per_use = max(0.0, self.life_cost) * rate
+        hits_per_use = max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
+        per_use = (max(0.0, self.life_cost) / hits_per_use) * rate
         lps = max(0.0, self.life_per_second_cost)
+        if self.life_cost > 0.0 and hits_per_use > 1.0:
+            lps = lps / hits_per_use
         ch_duty = 0.68 if (self.life_cost <= 0.0 and lps > 0.0) else 1.0
         bm_drain = self.effective_mana_drain_per_sec(rate, xbow_clip) if self.blood_magic else 0.0
         return max(per_use, lps * ch_duty) + bm_drain
@@ -354,6 +361,7 @@ class BuildStats:
             chaos_dps=max(0.0, float(d.get("chaosDPS", 0.0) or 0.0)),
             skill_flags={str(k): bool(v) for k, v in (d.get("skillFlags") or {}).items()},
             bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            average_burst_hits=max(0.0, float(d.get("averageBurstHits", 0.0) or 0.0)),
             firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
             reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
             effective_reload_time=max(0.0, float(d.get("effectiveReloadTime", 0.0) or 0.0)),

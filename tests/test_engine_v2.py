@@ -1768,6 +1768,111 @@ def test_leaderboard_top10_archetype_fixes() -> None:
         w.close()
 
 
+def test_eviscerate_dual_wield_and_variations() -> None:
+    """Verify Warlug / Bleed / Dual-1H / Dual-2H Eviscerate support: PoB2 flicker scaling, averageBurstHits drain, Blood Price 1.0, Greentusk, Uruk's Smelting, and audit parity."""
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.economy import load_economy_snapshot
+    from poe2_engine.gear import requires_giants_blood_keystone, synthesize_gear_plan
+    from poe2_engine.optimizer import _pick_utility_skill_groups, infer_earned_config
+    from poe2_engine.pob_runtime import BuildStats, PoBWorker
+    from poe2_engine.synergy import get_synergy_graph
+    from poe2_engine.tree_optimizer import _excluded_node_phrases
+    from poe2_engine.uniques import _slot_compatible, rank_candidate_uniques
+    from poe2_engine.verifier import witness_earned_config
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(allow_network=False)
+    evis = gd.find_gem("Eviscerate")
+    assert evis is not None
+
+    # 1. Dual-wield gear synthesis (Giant's Blood Dual-2H & Dual-1H) + Giant's Blood keystone detection
+    tier = BUDGET_TIERS["endgame"]
+    gear_dw2h = synthesize_gear_plan(
+        gd, evis, tier_name=tier.rare_tier, char_level=tier.character_level,
+        economy=econ, max_divines=tier.max_divines, ascendancy_name="Master at Arms",
+        defense_profile_override="life_armour", offense_profile_override="hit_crit",
+        dual_wield=True, weapon_type_override="Two Hand Sword",
+    )
+    assert gear_dw2h.dual_wield is True and gear_dw2h.giants_blood_shield is False
+    assert requires_giants_blood_keystone(gear_dw2h.weapon_type, gear_dw2h.giants_blood_shield, gear_dw2h.dual_wield)
+    w2_dw2h = next((it for it in gear_dw2h.items if it["slot"] == "Weapon 2"), None)
+    assert w2_dw2h is not None and "Shield" not in w2_dw2h["raw"]
+
+    gear_dw1h = synthesize_gear_plan(
+        gd, evis, tier_name=tier.rare_tier, char_level=tier.character_level,
+        economy=econ, max_divines=tier.max_divines, ascendancy_name="Master at Arms",
+        defense_profile_override="life_armour", offense_profile_override="hit_crit",
+        dual_wield=True, weapon_type_override="One Hand Sword",
+    )
+    assert gear_dw1h.dual_wield is True
+    assert not requires_giants_blood_keystone(gear_dw1h.weapon_type, gear_dw1h.giants_blood_shield, gear_dw1h.dual_wield)
+
+    # Dual-wielding unblocks dual-wielding passives and blocks shields in Weapon 2
+    assert "dual wielding" not in _excluded_node_phrases(evis, "Two Hand Sword", dual_wield=True)
+    assert "dual wielding" in _excluded_node_phrases(evis, "Two Hand Sword", dual_wield=False)
+    assert _slot_compatible("shield", "Two Hand Sword", giants_blood_shield=True, dual_wield=True) is None
+    assert _slot_compatible("sword", "One Hand Sword", base="Sanctuary Sword", one_hand_sword_bases={"sanctuary sword"}) == "Weapon 1"
+    assert _slot_compatible("sword", "Two Hand Sword", base="Sanctuary Sword", one_hand_sword_bases={"sanctuary sword"}) is None
+
+    # 2. Blood Price 1.0 & Greentusk in cache + Blood Price ranked for Life/Armour physical attack builds
+    assert any(u.get("name") == "Blood Price" and "Blood Magic" in str(u.get("raw", "")) for u in gd.uniques)
+    assert any(u.get("name") == "Greentusk" and "Engage applies Parried" in str(u.get("raw", "")) for u in gd.uniques)
+    cands = rank_candidate_uniques(
+        gd, econ, evis, "Two Hand Sword", "life_armour", tier, 100.0,
+        limit=30, offense_profile="hit_crit", ascendancy_name="Master at Arms", dual_wield=True,
+    )
+    assert any(c.name == "Blood Price" for c in cands)
+    assert all(c.slot != "Weapon 2" for c in cands)
+
+    # 3. Eviscerate utility toolkit (Engage + Sandblast w/ Eroding Sands & Uruk's Smelting + Infernal Cry) & earned config parity
+    cp = get_synergy_graph(gd).resolve_combo_partner(evis, one_button=False)
+    assert cp is not None and cp.partner_skill == "Engage" and "Charge Profusion II" in cp.partner_supports
+    util = _pick_utility_skill_groups(gd, evis, gear=gear_dw2h, combo_pair=cp, spirit_gems=[], one_button=False, ascendancy_name="Master at Arms")
+    all_util_gems = {g["name"] for grp in util for g in grp.get("gems", [])}
+    assert {"Engage", "Sandblast", "Eroding Sands", "Uruk's Smelting", "Infernal Cry"} <= all_util_gems
+
+    st_mock = BuildStats.from_dict({"canArmourBreak": True, "manaCost": 100.0, "speed": 12.0, "averageBurstHits": 12.0})
+    assert abs(st_mock.effective_mana_drain_per_sec() - 100.0) < 1e-6
+    cfg_inf = infer_earned_config(HONEST_BOSS_CONFIG, evis, [], util, eval_stats=st_mock, gear=gear_dw2h)
+    cfg_wit, _ = witness_earned_config(HONEST_BOSS_CONFIG, evis, [], util, st_mock, game_data=gd)
+    assert cfg_inf.get("useFrenzyCharges") is True and cfg_wit.get("useFrenzyCharges") is True
+    assert cfg_inf.get("multiplierUruksSmeltingStacks") == 4 and cfg_wit.get("multiplierUruksSmeltingStacks") == 4
+
+    # 4. Live PoB2 check: Eviscerate scales dramatically with Frenzy Charges & reports averageBurstHits > 1
+    cls_d = gd.classes_by_name["Duelist"]
+    w = PoBWorker()
+    try:
+        base_spec = {
+            "classId": cls_d.id,
+            "ascendClassId": 0,
+            "level": 90,
+            "nodes": [cls_d.start_node_id],
+            "skills": [{
+                "label": "Main",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "mainActiveSkill": 1,
+                "gems": [{"id": evis.id, "name": evis.name, "level": 20, "quality": 20}],
+            }],
+            "items": [
+                {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sword\nGreatsword\nQuality: 20\n150% increased Physical Damage\nAdds 30 to 60 Physical Damage\n20% increased Attack Speed"},
+            ],
+            "config": {"enemyArmour": 0, "enemyPhysicalReduction": 0, "useFrenzyCharges": False},
+        }
+        ev0 = w.evaluate_spec(base_spec)
+        base_spec["config"]["useFrenzyCharges"] = True
+        ev3 = w.evaluate_spec(base_spec)
+        assert ev0.ok and ev3.ok
+        assert ev3.stats.average_burst_hits >= 9.0, f"Expected >=9 Eviscerate strikes at 3 Frenzy Q20, got {ev3.stats.average_burst_hits}"
+        assert ev3.stats.combined_dps > ev0.stats.combined_dps * 4.5, (
+            f"Expected >4.5x Eviscerate Frenzy DPS scaling, got {ev3.stats.combined_dps:.1f} vs {ev0.stats.combined_dps:.1f}"
+        )
+    finally:
+        w.close()
+
+
+
 
 
 

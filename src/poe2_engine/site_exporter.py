@@ -735,6 +735,7 @@ def _reconstruct_spec_and_gear(
         excluded_notables=alloc_notables,
         empty_offhand=bool(getattr(entry, "empty_offhand", False)),
         giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
+        dual_wield=bool(getattr(entry, "dual_wield", False)),
         weapon_type_override=wtype_override,
         stat_axis=stat_axis,
     )
@@ -1899,6 +1900,7 @@ def _build_leveling_roadmap(
                 offense_profile_override=entry.offense_profile or None,
                 empty_offhand=bool(getattr(entry, "empty_offhand", False)) if cp.level >= 88 else False,
                 giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if cp.gear_tier == "mid" else False,
+                dual_wield=bool(getattr(entry, "dual_wield", False)) if cp.gear_tier == "mid" else False,
                 stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if cp.gear_tier == "mid" else "",
             )
             if cp.gear_tier == "mid" and entry.equipped_uniques:
@@ -3056,6 +3058,7 @@ def _enrich_single_build_entry(
                     offense_profile_override=e.offense_profile or None,
                     empty_offhand=bool(getattr(e, "empty_offhand", False)),
                     giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
+                    dual_wield=bool(getattr(e, "dual_wield", False)),
                     stat_axis=str(getattr(e, "stat_axis", "") or "").strip().lower(),
                 )
                 rare_by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in (base_rare_gear.items or ())}

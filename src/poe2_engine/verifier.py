@@ -515,6 +515,13 @@ def witness_earned_config(
             cfg["usePowerCharges"] = True
         else:
             cfg["useFrenzyCharges"] = True
+    if "uruk's smelting" in equipped_names and (
+        stats.can_armour_break
+        or "eroding sands" in equipped_names
+        or "armour breaker" in equipped_names
+        or "splinter" in equipped_names
+    ):
+        cfg["multiplierUruksSmeltingStacks"] = 4
     if not one_button and mlow == "shield wall" and (
         any(n.endswith(" cry") for n in equipped_names) or "shield charge" in equipped_names
     ):

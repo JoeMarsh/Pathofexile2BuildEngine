@@ -897,6 +897,7 @@ def evaluate_lifecycle_stages_in_pob(
             excluded_notables=alloc_notables,
             empty_offhand=bool(getattr(entry, "empty_offhand", False)) if is_budget_checkpoint else False,
             giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if is_mid_stage else False,
+            dual_wield=bool(getattr(entry, "dual_wield", False)) if is_mid_stage else False,
             stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if is_mid_stage else "",
         )
         applied_uniques_div = 0.0

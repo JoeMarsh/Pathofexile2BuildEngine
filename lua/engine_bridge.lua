@@ -1579,6 +1579,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			chaosDPS = chaosDps,
 			skillFlags = skillFlagsOut,
 			boltCount = safeNum(out.BoltCount),
+			averageBurstHits = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.averageBurstHits),
 			firingRate = safeNum(out.FiringRate),
 			reloadTime = safeNum(out.ReloadTime),
 			effectiveReloadTime = safeNum(out.EffectiveReloadTime),

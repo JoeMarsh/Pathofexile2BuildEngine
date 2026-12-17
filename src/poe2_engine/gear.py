@@ -28,8 +28,26 @@ class GearPlan:
     empty_offhand: bool = False
     jewel_pool: list[str] = field(default_factory=list)
     giants_blood_shield: bool = False
+    dual_wield: bool = False
     stat_axis: str = ""
     skill_minion_id: str = ""
+
+
+DUAL_WIELD_1H_TYPES: tuple[str, ...] = (
+    "One Hand Sword", "One Hand Axe", "One Hand Mace", "Dagger", "Claw", "Flail",
+)
+GIANTS_BLOOD_2H_TYPES: tuple[str, ...] = ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")
+
+
+def requires_giants_blood_keystone(
+    weapon_type: str,
+    giants_blood_shield: bool = False,
+    dual_wield: bool = False,
+) -> bool:
+    """Return True when the weapon loadout requires Giant's Blood (32349): either 2H+Shield or Dual-2H."""
+    if giants_blood_shield:
+        return True
+    return bool(dual_wield and weapon_type in GIANTS_BLOOD_2H_TYPES)
 
 
 DEFENSE_PROFILES = ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es", "life_evasion", "life_armour")
@@ -1601,6 +1619,7 @@ def reselect_amulet_anoint(
         empty_offhand=gear_plan.empty_offhand,
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=gear_plan.giants_blood_shield,
+        dual_wield=gear_plan.dual_wield,
         stat_axis=gear_plan.stat_axis,
         skill_minion_id=gear_plan.skill_minion_id,
     )
@@ -2219,6 +2238,7 @@ def synthesize_gear_plan(
     excluded_notables: set[str] | None = None,
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     weapon_type_override: str | None = None,
     stat_axis: str = "",
 ) -> GearPlan:
@@ -2669,17 +2689,36 @@ def synthesize_gear_plan(
         items.append({"slot": "Weapon 1", "raw": w1_raw})
         items.append({"slot": "Weapon 1 Swap", "raw": w1_raw})
 
-    # 2. Weapon 2 (Offhand: EMPTY for Hollow Palm/Concoctions/Dance with Death; Quiver for Bow; Focus for Wand/Sceptre or Varashta Staff; Shield for 1H or Giant's Blood 2H Melee)
+    # 2. Weapon 2 (Offhand: EMPTY for Hollow Palm/Concoctions/Dance with Death; Dual-Wield 1H or Giant's Blood Dual-2H; Quiver for Bow; Focus for Wand/Sceptre or Varashta Staff; Shield for 1H or Giant's Blood 2H Melee)
     eff_empty_offhand = bool(empty_offhand) and not is_shield_skill
+    eff_dual_wield = (
+        bool(dual_wield)
+        and not eff_empty_offhand
+        and not is_shield_skill
+        and not is_unarmed_weapon
+        and not is_spell
+        and not is_minion
+        and (weapon_type in DUAL_WIELD_1H_TYPES or weapon_type in GIANTS_BLOOD_2H_TYPES)
+    )
     eff_gb_shield = (
         bool(giants_blood_shield)
+        and not eff_dual_wield
         and not eff_empty_offhand
         and not is_unarmed_weapon
-        and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")
+        and weapon_type in GIANTS_BLOOD_2H_TYPES
     )
     w2_raw: str | None = None
     if is_unarmed_weapon or eff_empty_offhand:
         w2_raw = None
+    elif eff_dual_wield:
+        # Matching off-hand weapon (Dual-1H or Giant's Blood Dual-2H, e.g. Warlug's dual 2H Greatswords)
+        w2_suf = list(w_suf)
+        if float(t["life_leech_pct"]) > 0 and not is_ci_profile and not any("Leeches " in str(s) for s in w2_suf):
+            if len(w2_suf) >= 3:
+                w2_suf[-1] = f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life"
+            else:
+                w2_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
+        w2_raw = _make_raw_item("Engine Offhand Weapon", w_base, _flatten_affixes(w_pre, w2_suf), quality=q, runes=w_runes, implicits=w_imps)
     elif is_shield_skill:
         # Triple-Armour Tawhoan Tower Shield (1,700+ Armour @ endgame!): Flat Armour + % Armour + Hybrid % Armour/Stun (strict 3P/3S, ZERO wasted +Life!)
         s_base = _pick_best_base(
@@ -4046,6 +4085,7 @@ def synthesize_gear_plan(
         empty_offhand=eff_empty_offhand,
         jewel_pool=jewel_pool,
         giants_blood_shield=eff_gb_shield,
+        dual_wield=eff_dual_wield,
         stat_axis=sa,
     )
 
@@ -4207,6 +4247,7 @@ def optimize_weapon_base_pob(
         empty_offhand=gear_plan.empty_offhand,
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=gear_plan.giants_blood_shield,
+        dual_wield=gear_plan.dual_wield,
         stat_axis=gear_plan.stat_axis,
         skill_minion_id=gear_plan.skill_minion_id,
     )

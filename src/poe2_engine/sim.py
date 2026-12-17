@@ -2683,7 +2683,9 @@ def simulate_map_run(
     coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
     # PoE2 base player movement speed from live `constants.json` (3.7 m/s in 0.5)
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
-    if pack_gem and "travel" in pack_gem.tags:
+    p_name_low = pack_gem.name.strip().lower() if pack_gem is not None else ""
+    is_flicker_teleporter = p_name_low in ("flicker strike", "eviscerate")
+    if pack_gem and ("travel" in pack_gem.tags or is_flicker_teleporter):
         move_mps *= 1.12
     if has_blink:
         move_mps *= 1.22
@@ -2694,9 +2696,14 @@ def simulate_map_run(
     is_ranged_clear = bool(ptags_move & {"projectile", "chaining", "minion", "totem"}) or (
         "spell" in ptags_move and "area" in ptags_move and "melee" not in ptags_move
     )
-    is_pure_melee = "melee" in ptags_move and not (ptags_move & {"projectile", "travel", "slam"}) and "area" not in ptags_move
-    if is_ranged_clear:
-        engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5) else 0.85
+    is_pure_melee = (
+        "melee" in ptags_move
+        and not (ptags_move & {"projectile", "travel", "slam"})
+        and "area" not in ptags_move
+        and not is_flicker_teleporter
+    )
+    if is_ranged_clear or is_flicker_teleporter:
+        engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5 or is_flicker_teleporter) else 0.85
     elif is_pure_melee:
         engage_dist_mult = 1.04
     else:

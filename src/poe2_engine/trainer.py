@@ -181,6 +181,7 @@ class ArchiveEntry:
     character_level: int = 0
     empty_offhand: bool = False
     giants_blood_shield: bool = False
+    dual_wield: bool = False
     stat_axis: str = ""
     discovered_combo: dict[str, Any] | None = None
     custom_jewel_raw: str = ""
@@ -609,6 +610,7 @@ def _apply_saved_uniques(
     unique_jewel_raw = gear.unique_jewel_raw
     empty_oh = bool(getattr(gear, "empty_offhand", False))
     gb_shield = bool(getattr(gear, "giants_blood_shield", False))
+    dw_flag = bool(getattr(gear, "dual_wield", False))
     applied: list[dict[str, Any]] = []
     extra_div = 0.0
     slot_savings = gear.estimated_divines * 0.12
@@ -658,6 +660,7 @@ def _apply_saved_uniques(
         unique_jewel_raw=unique_jewel_raw,
         empty_offhand=empty_oh,
         giants_blood_shield=gb_shield,
+        dual_wield=dw_flag,
     )
 
 
@@ -1457,9 +1460,9 @@ def _execute_episode_core(
         else:
             use_empty_offhand = rng.random() < 0.30
 
-    # Searchable `Giant's Blood` + Tower Shield axis for 2H Mace/Sword/Axe melee builds, Shield Wall,
-    # Fortifying Cry, and Ancestral Warrior Totem on Warrior/Mercenary/Druid (+6 2H Mace + Tower Shield)!
+    # Searchable `Giant's Blood` (+ Tower Shield OR Dual-2H Weapons, e.g. Warlug dual Greatswords!) & Dual-1H axis
     use_giants_blood = False
+    use_dual_wield = False
     is_2h_gb_melee = (
         (
             (
@@ -1486,8 +1489,13 @@ def _execute_episode_core(
         if gb_hops <= 24:
             if parent_dict and parent_dict.get("budget_tier") == budget_name:
                 saved_gb = bool(parent_dict.get("giants_blood_shield", False))
+                saved_dw = bool(parent_dict.get("dual_wield", False))
                 mut_gb = 0.20 if ((is_shield_wall_skill or is_fortifying_cry) and saved_gb) else 0.35
                 use_giants_blood = (not saved_gb) if rng.random() < mut_gb else saved_gb
+                if not is_shield_wall_skill and not is_fortifying_cry and mlow != "ancestral warrior totem":
+                    use_dual_wield = (not saved_dw) if rng.random() < 0.35 else saved_dw
+                    if use_dual_wield:
+                        use_giants_blood = False
             else:
                 if is_fortifying_cry:
                     gb_p = 0.85
@@ -1495,12 +1503,33 @@ def _execute_episode_core(
                     gb_p = 0.78
                 elif mlow == "ancestral warrior totem":
                     gb_p = 0.70 if cls.name.strip().lower() == "warrior" else 0.45
+                elif mlow == "eviscerate":
+                    # Explore Giant's Blood Dual-2H Greatswords (Warlug/Definitiv), 2H Single, 1H/Dual-1H, and GB+Shield!
+                    roll_ev = rng.random()
+                    if roll_ev < (0.45 if playstyle != "hardcore" else 0.25):
+                        use_dual_wield = True
+                        gb_p = 0.0
+                    elif roll_ev < 0.65:
+                        gb_p = 1.0
+                    else:
+                        gb_p = 0.0
                 else:
                     gb_p = 0.55 if playstyle == "hardcore" else 0.45
-                use_giants_blood = rng.random() < gb_p
-            if use_giants_blood:
+                if not use_dual_wield and rng.random() < gb_p:
+                    use_giants_blood = True
+                elif not use_giants_blood and not use_dual_wield and not is_shield_wall_skill and not is_fortifying_cry and mlow != "ancestral warrior totem":
+                    if rng.random() < (0.30 if playstyle != "hardcore" else 0.12):
+                        use_dual_wield = True
+            if use_giants_blood or use_dual_wield:
                 use_empty_offhand = False
-                def_override = "life_armour"
+                if use_giants_blood or playstyle == "hardcore" or mlow == "eviscerate":
+                    def_override = "life_armour"
+    elif is_1h_martial_attack and not use_empty_offhand and bool(gem_wts_low & {"one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}):
+        if parent_dict and parent_dict.get("budget_tier") == budget_name:
+            saved_dw1 = bool(parent_dict.get("dual_wield", False))
+            use_dual_wield = (not saved_dw1) if rng.random() < 0.30 else saved_dw1
+        else:
+            use_dual_wield = rng.random() < (0.35 if playstyle != "hardcore" else 0.15)
 
     # Blueprint overrides: lock combo stat_axis, offense/defense profiles, empty_offhand, Giant's Blood, and weapon unique
     stat_axis = ""
@@ -1539,6 +1568,7 @@ def _execute_episode_core(
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
         defense_profile_override=def_override, offense_profile_override=off_override,
         empty_offhand=use_empty_offhand, giants_blood_shield=use_giants_blood,
+        dual_wield=use_dual_wield,
         weapon_type_override=bp_weapon_override, stat_axis=stat_axis,
     )
     base_synth_slot_raws: dict[str, str] = {
@@ -1645,12 +1675,15 @@ def _execute_episode_core(
             gem, gear.weapon_type, gear.defense_profile,
             offense_profile=gear.offense_profile,
             giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+            dual_wield=bool(getattr(gear, "dual_wield", False)),
             stat_axis=stat_axis,
         )
         prot_set: set[int] = set()
         if gear.weapon_type.lower() == "unarmed":
             prot_set.add(64601)
-        if getattr(gear, "giants_blood_shield", False):
+        if getattr(gear, "giants_blood_shield", False) or (
+            getattr(gear, "dual_wield", False) and gear.weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")
+        ):
             prot_set.add(32349)
         if gear.defense_profile in ("ci_es", "ci_evasion_es"):
             prot_set.add(ci_nid_lookup)
@@ -1737,7 +1770,9 @@ def _execute_episode_core(
                 sup_seed_nodes = hp_path + [n for n in sup_seed_nodes if n not in set(hp_path)]
             except Exception:
                 pass
-    if getattr(gear, "giants_blood_shield", False):
+    if getattr(gear, "giants_blood_shield", False) or (
+        getattr(gear, "dual_wield", False) and gear.weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")
+    ):
         import networkx as nx
 
         gb_nid = 32349
@@ -1925,6 +1960,7 @@ def _execute_episode_core(
         extra_keywords=extract_unique_tree_keywords(gear),
         empty_offhand=gear.empty_offhand,
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        dual_wield=bool(getattr(gear, "dual_wield", False)),
         has_shield=has_shield_w2,
         stat_axis=stat_axis,
         locked_keystones=bp_locked_keystones or None,
@@ -2363,6 +2399,7 @@ def _execute_episode_core(
                 extra_keywords=extract_unique_tree_keywords(gear),
                 empty_offhand=gear.empty_offhand,
                 giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+                dual_wield=bool(getattr(gear, "dual_wield", False)),
                 has_shield=has_shield_u,
                 stat_axis=stat_axis,
                 locked_keystones=bp_locked_keystones or None,
@@ -3057,6 +3094,7 @@ def _execute_episode_core(
         character_level=tier.character_level,
         empty_offhand=bool(gear.empty_offhand),
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        dual_wield=bool(getattr(gear, "dual_wield", False)),
         stat_axis=stat_axis,
         discovered_combo=discovered_combo_meta,
         custom_jewel_raw=saved_custom_jewel_raw,
@@ -4414,6 +4452,7 @@ def _export_elites(
             excluded_notables=alloc_notables,
             empty_offhand=bool(getattr(e, "empty_offhand", False)),
             giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
+            dual_wield=bool(getattr(e, "dual_wield", False)),
             weapon_type_override=wtype_override_ex,
             stat_axis=str(getattr(e, "stat_axis", "") or ""),
         )
@@ -4967,6 +5006,7 @@ def save_multi_category_report(
                         offense_profile_override=e.offense_profile or None,
                         empty_offhand=bool(getattr(e, "empty_offhand", False)),
                         giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
+                        dual_wield=bool(getattr(e, "dual_wield", False)),
                         weapon_type_override=wtype_override_mc,
                         stat_axis=str(getattr(e, "stat_axis", "") or ""),
                     )

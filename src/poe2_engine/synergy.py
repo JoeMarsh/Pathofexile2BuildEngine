@@ -553,7 +553,7 @@ class ProducerConsumerGraph:
                     earned_config={"multiplierWitheredStackCount": 8},
                 )
 
-        # Duelist Eviscerate -> Engage (Sword + Buckler Parry Frenzy Charge & Explosion enabler)
+        # Duelist Eviscerate -> Engage (Greentusk / Parry Frenzy Charge & Explosion enabler)
         if main_gem.name.lower() == "eviscerate":
             eng = self.game_data.gems_by_name.get("Engage")
             if eng and self._weapons_compatible(main_gem, eng):
@@ -565,7 +565,7 @@ class ProducerConsumerGraph:
                     include_partner_in_full_dps=False,
                     rotation_dps_mult=0.88,
                     earned_config={"useFrenzyCharges": True},
-                    partner_supports=("Rapid Attacks II", "Concentrated Area"),
+                    partner_supports=("Rapid Attacks II", "Charge Profusion II", "Ancestral Call II", "Ancestral Advantage"),
                 )
 
         # Druid Werewolf Cross Slash -> Lunar Assault (Cold Freeze + Shred Ice Fragments enabler)

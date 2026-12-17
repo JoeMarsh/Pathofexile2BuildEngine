@@ -99,6 +99,7 @@ EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
     "conditionEnemyPoisoned",
     "multiplierWitheredStackCount",
     "conditionEnemyArmourBroken",
+    "multiplierUruksSmeltingStacks",
     "conditionFullMana",
     "useFrenzyCharges",
     "usePowerCharges",
@@ -543,9 +544,16 @@ def audit_reference_pob(
     }
     equipped_gems_low.add(skill_name.lower())
     has_resonance = bool(stats.get("resonanceKeystone", False))
-    gen_frenzy = "combat frenzy" in equipped_gems_low or (
-        "sniper's mark" in equipped_gems_low
-        and snipers_mark_procs(float(stats.get("critChance", 0.0) or 0.0), float(stats.get("speed", 0.0) or 0.0))
+    gen_frenzy = (
+        "combat frenzy" in equipped_gems_low
+        or (
+            "sniper's mark" in equipped_gems_low
+            and snipers_mark_procs(float(stats.get("critChance", 0.0) or 0.0), float(stats.get("speed", 0.0) or 0.0))
+        )
+        or (
+            skill_name.lower() == "eviscerate"
+            and ("engage" in equipped_gems_low or "parry" in equipped_gems_low)
+        )
     )
     gen_power = any(k in equipped_gems_low for k in ("lingering illusion", "profane ritual", "siphoning strike"))
     backed_earned: set[str] = set()
@@ -573,8 +581,10 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyPoisoned")
     if any("electrocute" in g for g in equipped_gems_low):
         backed_earned.add("conditionEnemyElectrocuted")
-    if bool(stats.get("canArmourBreak", False)) or any("armour breaker" in g for g in equipped_gems_low):
+    if bool(stats.get("canArmourBreak", False)) or any("armour breaker" in g or "eroding sands" in g for g in equipped_gems_low):
         backed_earned.add("conditionEnemyArmourBroken")
+        if "uruk's smelting" in equipped_gems_low:
+            backed_earned.add("multiplierUruksSmeltingStacks")
     if (gen_frenzy and not has_resonance):
         backed_earned.add("useFrenzyCharges")
     if (gen_power and not has_resonance) or (gen_frenzy and has_resonance):

@@ -371,6 +371,7 @@ def _apply_entry_uniques(game_data: GameData, gear: GearPlan, saved_uniques: lis
         empty_offhand=gear.empty_offhand,
         jewel_pool=list(gear.jewel_pool),
         giants_blood_shield=gear.giants_blood_shield,
+        dual_wield=gear.dual_wield,
         stat_axis=gear.stat_axis,
         skill_minion_id=gear.skill_minion_id,
     )

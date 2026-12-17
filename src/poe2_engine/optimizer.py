@@ -1230,6 +1230,28 @@ def _pick_utility_skill_groups(
         if md_gems:
             groups.append({"label": "Buff (Mantra of Destruction)", "enabled": True, "includeInFullDPS": False, "gems": md_gems})
             added_gem_names.add("mantra of destruction")
+    if not one_button and mlow == "eviscerate":
+        if "sandblast" not in added_gem_names:
+            sb_gems = _attach_supports(
+                "Sandblast",
+                ("Eroding Sands", "Uruk's Smelting", "Magnified Area II", "Prolonged Duration II"),
+                max_sups=4,
+            )
+            if sb_gems:
+                groups.append({"label": "Utility (Sandblast Armour Break)", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
+                added_gem_names.add("sandblast")
+        if (
+            "infernal cry" not in added_gem_names
+            and (gear is None or getattr(gear, "offense_profile", "") != "bleed")
+        ):
+            ic_gems = _attach_supports(
+                "Infernal Cry",
+                ("Echoing Cry", "Raging Cry", "Exposing Cry", "Tireless"),
+                max_sups=4,
+            )
+            if ic_gems:
+                groups.append({"label": "Warcry (Infernal Cry)", "enabled": True, "includeInFullDPS": False, "gems": ic_gems})
+                added_gem_names.add("infernal cry")
     if mlow == "oil barrage" and "profane ritual" not in added_gem_names:
         has_li_spirit = any(sg.name.lower() == "lingering illusion" for sg in (spirit_gems or ()))
         if not has_li_spirit and "lingering illusion" not in added_gem_names:
@@ -1603,11 +1625,15 @@ def _pick_spirit_gems(
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
     desc_low = (main_gem.description or "").lower()
-    has_shield = _has_shield_offhand(main_gem, weapon_type) or bool(
-        gear is not None
-        and (
-            getattr(gear, "giants_blood_shield", False)
-            or any(it.get("slot") == "Weapon 2" and "Shield" in str(it.get("raw", "")) for it in (gear.items or ()))
+    is_dw_gear = bool(gear is not None and getattr(gear, "dual_wield", False))
+    has_shield = (not is_dw_gear) and (
+        _has_shield_offhand(main_gem, weapon_type)
+        or bool(
+            gear is not None
+            and (
+                getattr(gear, "giants_blood_shield", False)
+                or any(it.get("slot") == "Weapon 2" and "Shield" in str(it.get("raw", "")) for it in (gear.items or ()))
+            )
         )
     )
     eff_off_prof = offense_profile or (getattr(gear, "offense_profile", "") if gear is not None else "")
@@ -2714,6 +2740,13 @@ def infer_earned_config(
                 cfg["usePowerCharges"] = True
             else:
                 cfg["useFrenzyCharges"] = True
+        if "uruk's smelting" in equipped_names and (
+            getattr(eval_stats, "can_armour_break", False)
+            or "eroding sands" in equipped_names
+            or "armour breaker" in equipped_names
+            or "splinter" in equipped_names
+        ):
+            cfg["multiplierUruksSmeltingStacks"] = 4
         if not one_button and mname == "shield wall" and (
             any(n.endswith(" cry") for n in equipped_names)
             or "shield charge" in equipped_names
@@ -4969,8 +5002,10 @@ def optimize_spirit_gems(
         if not one_button:
             cand_names.extend(["Projected Mirage", "Mirage Archer"])
         cand_names.extend(["Trinity", "Eternal Rage", "Wind Dancer", "Herald of Thunder", "Berserk", "Charge Regulation"])
-    if mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "falling thunder", "oil barrage", "shred", "galvanic shards", "shockburst shards"):
+    if mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "eviscerate", "falling thunder", "oil barrage", "shred", "galvanic shards", "shockburst shards"):
         cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Eternal Rage", "Berserk", "Lingering Illusion", "Combat Frenzy", "Savage Fury"])
+    if mlow == "eviscerate":
+        cand_names.extend(["Scavenged Plating", "Wind Dancer", "Berserk", "Herald of Blood"])
     if "attack" in tags:
         if "cold" in eff_tags:
             cand_names.append("Herald of Ice")

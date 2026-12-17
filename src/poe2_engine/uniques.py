@@ -442,6 +442,13 @@ def _is_giants_blood_shield_plan(gear_plan: GearPlan, giants_blood_shield: bool 
     return bool(getattr(gear_plan, "giants_blood_shield", False))
 
 
+def _is_dual_wield_plan(gear_plan: GearPlan, dual_wield: bool | None = None) -> bool:
+    """Return True if the build dual-wields a second weapon in Weapon 2 (Dual-1H or Giant's Blood Dual-2H)."""
+    if dual_wield is not None:
+        return bool(dual_wield)
+    return bool(getattr(gear_plan, "dual_wield", False))
+
+
 def _slot_compatible(
     category: str,
     weapon_type: str,
@@ -452,6 +459,9 @@ def _slot_compatible(
     one_hand_mace_bases: set[str] | None = None,
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
+    two_hand_sword_bases: set[str] | None = None,
+    one_hand_sword_bases: set[str] | None = None,
 ) -> str | None:
     """Resolve PoB2 equipment slot for a unique category (including 'generated' and 'flask'/Charm) given weapon_type."""
     cat = category.lower()
@@ -511,10 +521,29 @@ def _slot_compatible(
             return "Weapon 1"
         if cat == "talisman" and "talisman" in wt_low:
             return "Weapon 1"
+        if cat == "sword" and "sword" in wt_low:
+            b_low = base.strip().lower()
+            is_2h_sw = (
+                (two_hand_sword_bases is not None and b_low in two_hand_sword_bases)
+                or (
+                    one_hand_sword_bases is not None
+                    and b_low not in one_hand_sword_bases
+                    and any(k in b_low for k in ("greatsword", "longsword", "bastard", "arced blade", "claymore", "flamberge", "estoc"))
+                )
+            )
+            if "one hand" in wt_low and is_2h_sw:
+                return None
+            if "two hand" in wt_low and not is_2h_sw:
+                return None
+            return "Weapon 1"
+        if cat == "dagger" and "dagger" in wt_low:
+            return "Weapon 1"
+        if cat == "axe" and "axe" in wt_low:
+            return "Weapon 1"
         return None
 
     if slot == "Weapon 2":
-        if weapon_type == "Unarmed" or empty_offhand:
+        if weapon_type == "Unarmed" or empty_offhand or dual_wield:
             return None
         if cat == "quiver":
             return "Weapon 2" if weapon_type == "Bow" else None
@@ -614,6 +643,7 @@ def pick_pre_tree_unique_seed(
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
+    eff_dual_wield = _is_dual_wield_plan(gear_plan)
     eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
     cands = rank_candidate_uniques(
         game_data=game_data,
@@ -628,6 +658,7 @@ def pick_pre_tree_unique_seed(
         ascendancy_name=ascendancy_name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
+        dual_wield=eff_dual_wield,
         stat_axis=eff_stat_axis,
     )
     excl = {n.lower() for n in (exclude_names or ())}
@@ -688,6 +719,7 @@ def pick_pre_tree_unique_seed(
         empty_offhand=eff_empty_offhand,
         jewel_pool=list(gear_plan.jewel_pool),
         giants_blood_shield=eff_gb_shield,
+        dual_wield=eff_dual_wield,
         stat_axis=eff_stat_axis,
         skill_minion_id=gear_plan.skill_minion_id,
     )
@@ -846,6 +878,7 @@ def rank_candidate_uniques(
     ascendancy_name: str = "",
     empty_offhand: bool = False,
     giants_blood_shield: bool = False,
+    dual_wield: bool = False,
     stat_axis: str = "",
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
@@ -870,6 +903,8 @@ def rank_candidate_uniques(
     uses_charges = any(k in mlow for k in ("falling thunder", "flicker strike", "oil barrage")) or "charge" in desc_low
     two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
     one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
+    two_hand_sword_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Sword", [])}
+    one_hand_sword_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Sword", [])}
     valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
 
     scored: list[UniqueCandidate] = []
@@ -893,6 +928,9 @@ def rank_candidate_uniques(
             one_hand_mace_bases=one_hand_mace_bases,
             empty_offhand=empty_offhand,
             giants_blood_shield=giants_blood_shield,
+            dual_wield=dual_wield,
+            two_hand_sword_bases=two_hand_sword_bases,
+            one_hand_sword_bases=one_hand_sword_bases,
         )
         if not slot:
             continue
@@ -958,6 +996,9 @@ def rank_candidate_uniques(
         if nlow == "seed of cataclysm" and (not is_spell or offense_profile != "hit_crit"):
             continue
         if nlow == "sylvan's effigy" and "companion" not in tags:
+            continue
+        # Blood Price 1.0 grants Blood Magic -> never equip on ES-hybrid / Mana-stack / non-Life-attack builds!
+        if nlow == "blood price" and (defense_profile not in ("life_armour", "life_evasion") or sa == "mana_stack" or not is_attack):
             continue
         # Chaos Inoculation safety: NEVER equip ES-bypass (instant death!), Life-cost, Low-Life, Life-to-ES, or Chaos-Res-only uniques!
         if is_ci:
@@ -1054,6 +1095,8 @@ def rank_candidate_uniques(
             syn += 8.5
         elif nlow in ("the surrender", "svalinn") and giants_blood_shield:
             syn += 10.0
+        elif nlow == "blood price" and is_attack and defense_profile in ("life_armour", "life_evasion") and not is_ci:
+            syn += 15.0 if ("physical" in tags or offense_profile in ("hit_crit", "bleed")) else 9.0
         # Wave 4 Verified 0.5 Meta Uniques
         elif nlow == "bones of ullr" and is_minion:
             syn += 18.0  # 30% Undead Reservation Efficiency (7 -> 11 Skeletal Frost Mages = 1.57x!)
@@ -1669,6 +1712,7 @@ def optimize_unique_synergies(
 
     eff_empty_offhand = _is_empty_offhand_plan(gear_plan, empty_offhand)
     eff_gb_shield = _is_giants_blood_shield_plan(gear_plan, giants_blood_shield)
+    eff_dual_wield = _is_dual_wield_plan(gear_plan)
     eff_stat_axis = _normalize_stat_axis(stat_axis or getattr(gear_plan, "stat_axis", ""))
     heur_candidates = rank_candidate_uniques(
         game_data=game_data,
@@ -1683,6 +1727,7 @@ def optimize_unique_synergies(
         ascendancy_name=asc.name,
         empty_offhand=eff_empty_offhand,
         giants_blood_shield=eff_gb_shield,
+        dual_wield=eff_dual_wield,
         stat_axis=eff_stat_axis,
     )
 
@@ -1695,6 +1740,8 @@ def optimize_unique_synergies(
         max_single = min(effective_rem, tier.max_unique_divines)
         two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
         one_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Mace", [])}
+        two_hand_sword_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Sword", [])}
+        one_hand_sword_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("One Hand Sword", [])}
         valid_base_names = {str(b.get("name", "")).strip().lower() for b in game_data.bases if b.get("name")}
         is_ci_prof = gear_plan.defense_profile in ("ci_es", "ci_evasion_es")
         main_elem_probe = _element_for_skill(main_gem)
@@ -1721,6 +1768,9 @@ def optimize_unique_synergies(
                 one_hand_mace_bases=one_hand_mace_bases,
                 empty_offhand=eff_empty_offhand,
                 giants_blood_shield=eff_gb_shield,
+                dual_wield=eff_dual_wield,
+                two_hand_sword_bases=two_hand_sword_bases,
+                one_hand_sword_bases=one_hand_sword_bases,
             )
             if not slot or slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2"):
                 continue
@@ -2040,6 +2090,7 @@ def optimize_unique_synergies(
             offense_profile_override=cur_gear.offense_profile,
             empty_offhand=eff_empty_offhand,
             giants_blood_shield=eff_gb_shield,
+            dual_wield=eff_dual_wield,
             stat_axis=eff_stat_axis,
         )
         ref_slot_map = {str(it.get("slot", "")): str(it.get("raw", "")) for it in ref_rare_plan.items}
@@ -2111,6 +2162,7 @@ def optimize_unique_synergies(
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
+            dual_wield=eff_dual_wield,
             stat_axis=eff_stat_axis,
             skill_minion_id=cur_gear.skill_minion_id,
         )
@@ -2165,6 +2217,7 @@ def optimize_unique_synergies(
             empty_offhand=eff_empty_offhand,
             jewel_pool=list(cur_gear.jewel_pool),
             giants_blood_shield=eff_gb_shield,
+            dual_wield=eff_dual_wield,
             stat_axis=eff_stat_axis,
             skill_minion_id=cur_gear.skill_minion_id,
         )
@@ -2233,6 +2286,7 @@ def optimize_unique_synergies(
                     empty_offhand=eff_empty_offhand,
                     jewel_pool=list(cur_gear.jewel_pool),
                     giants_blood_shield=eff_gb_shield,
+                    dual_wield=eff_dual_wield,
                     stat_axis=eff_stat_axis,
                     skill_minion_id=cur_gear.skill_minion_id,
                 )
