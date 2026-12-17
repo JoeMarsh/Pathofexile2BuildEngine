@@ -464,6 +464,7 @@ def _run_browser_optimize(params_json: str) -> str:
         optimize_anoint=bool(p.get("optimize_anoint", True)),
         optimize_skill_kit=bool(p.get("optimize_skill_kit", False)),
         optimize_gear=bool(p.get("optimize_gear", False)),
+        build_leveling=bool(p.get("build_leveling", False)),
         unlock_keystones_ascendancy=bool(p.get("unlock_keystones_ascendancy", False)),
         use_node_power=bool(p.get("use_node_power", False)),
         two_round=bool(p.get("two_round", False)),

@@ -1298,6 +1298,7 @@ def optimize_pob_xml(
     optimize_anoint: bool = True,
     optimize_skill_kit: bool = False,
     optimize_gear: bool = False,
+    build_leveling: bool = False,
     unlock_keystones_ascendancy: bool = False,
     use_node_power: bool = False,
     two_round: bool = False,
@@ -3238,6 +3239,98 @@ def optimize_pob_xml(
             supports=opt_supports,
             has_build_json=bool(opt_build_json),
         )
+
+        # Optional: rebuild a zero-respec Act 1 -> 95 leveling roadmap anchored directly to the optimized tree
+        if build_leveling and not (cancel_fn and cancel_fn()):
+            try:
+                _emit("Building Act 1→95 leveling roadmap anchored to optimized tree…")
+                from poe2_engine.site_exporter import _build_leveling_roadmap
+                from poe2_engine.trainer import ArchiveEntry
+
+                opt_cls = gd.find_class(ev_opt.class_name) or cls
+                opt_asc = gd.find_ascendancy(opt_cls, ev_opt.ascendancy_name) or asc
+                opt_wt = _infer_weapon_type(insp_opt, main_gem, active_weapon_set=int(opt_parsed.get("active_weapon_set", 1)))
+                opt_def = _infer_defense_profile(ev_opt, opt_parsed["keystones"])
+                opt_off = _infer_offense_profile_from_eval(ev_opt, main_gem)
+                opt_anoint_n = ""
+                _, _oa = _extract_amulet_anoint(opt_xml)
+                if _oa:
+                    opt_anoint_n = _oa
+                opt_entry = ArchiveEntry(
+                    archetype_key=f"{opt_cls.name}/{opt_asc.name}/{main_gem.name}",
+                    behavior_cell="browser_opt",
+                    class_id=opt_cls.id,
+                    class_name=opt_cls.name,
+                    ascendancy_id=opt_asc.id,
+                    ascendancy_name=opt_asc.name,
+                    main_skill=main_gem.name,
+                    supports=list(opt_supports),
+                    spirit_gems=list(opt_lists["spirit_gems"]),
+                    main_nodes=list(opt_parsed["active_main_nodes"]),
+                    ascendancy_nodes=list(opt_parsed["asc_nodes"]),
+                    attribute_choices=dict(opt_parsed.get("attr_choices") or {}),
+                    budget_tier=eff_budget,
+                    estimated_divines=0.0,
+                    pob_score=float(score_opt),
+                    sim_combined=float(score_opt),
+                    sim_bosser=float(score_opt),
+                    sim_mapper=float(score_opt),
+                    sim_tank=float(score_opt),
+                    effective_dps=float(ev_opt.stats.effective_dps or 0.0),
+                    total_ehp=float(ev_opt.stats.total_ehp or 0.0),
+                    pinnacle_ttk=float(opt_snap["stats"].get("boss_ttk", 0.0) or 0.0),
+                    pinnacle_kill_rate=float(opt_snap["stats"].get("boss_kill_pct", 0.0) or 0.0) / 100.0,
+                    maps_per_hour=float(opt_snap["stats"].get("maps_per_hour", 0.0) or 0.0),
+                    map_survival_rate=float(opt_snap["stats"].get("map_deathless_pct", 0.0) or 0.0) / 100.0,
+                    fitness=float(score_opt),
+                    updated_at=time.time(),
+                    weapon_set1_nodes=list(opt_parsed.get("ws1_nodes") or []),
+                    weapon_set2_nodes=list(opt_parsed.get("ws2_nodes") or []),
+                    anoint_notable=opt_anoint_n,
+                    defense_profile=opt_def,
+                    offense_profile=opt_off,
+                    character_level=int(ev_opt.character_level or tier.character_level),
+                    playstyle=eff_ps,
+                )
+                opt_sp_low = {s.lower() for s in opt_lists["spirit_gems"]}
+                opt_final_skills: list[dict[str, Any]] = []
+                for sk_i, sk_el in enumerate(opt_parsed["skill_groups"]):
+                    if str(sk_el.attrib.get("enabled", "true")).lower() == "false":
+                        continue
+                    is_m = sk_i == opt_parsed["main_group_idx"]
+                    if not is_m and str(sk_el.attrib.get("source", "") or "").strip():
+                        continue
+                    gs_l = [
+                        {
+                            "n": str(ge.attrib.get("nameSpec", "") or "").strip(),
+                            "l": int(ge.attrib.get("level", 20) or 20),
+                            "q": int(ge.attrib.get("quality", 0) or 0),
+                        }
+                        for ge in sk_el.findall("Gem")
+                        if str(ge.attrib.get("enabled", "true")).lower() != "false"
+                        and str(ge.attrib.get("nameSpec", "") or "").strip()
+                    ]
+                    if not gs_l:
+                        continue
+                    role_l = "main" if is_m else ("spirit" if gs_l[0]["n"].lower() in opt_sp_low else "utility")
+                    opt_final_skills.append({
+                        "label": str(sk_el.attrib.get("label") or gs_l[0]["n"]),
+                        "role": role_l,
+                        "gems": gs_l,
+                    })
+                rebuilt_stgs = _build_leveling_roadmap(
+                    gd, opt_cls, opt_asc, main_gem, opt_entry, eff_budget, opt_final_skills, econ=econ,
+                )
+                for stg_r in rebuilt_stgs:
+                    st_asc_ids = [
+                        int(n) for n in (stg_r.get("nodes") or ())
+                        if gd.nodes.get(int(n), {}).get("ascendancyName")
+                        and not gd.nodes.get(int(n), {}).get("isAscendancyStart")
+                    ]
+                    stg_r["ascPoints"] = _asc_point_cost(gd, st_asc_ids)
+                opt_snap["leveling_stages"] = rebuilt_stgs
+            except Exception as _lvl_err:
+                notices.append(f"Leveling roadmap skipped: {_lvl_err}")
 
         # Diff lists (compare active legal trees, excluding class start root and inactive WS2)
         orig_nodes_set = set(orig_parsed["active_main_nodes"]) | set(orig_parsed["asc_nodes"])

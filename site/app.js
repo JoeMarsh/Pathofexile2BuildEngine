@@ -9,7 +9,7 @@ import {
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=6";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=20";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=21";
 
 const PAGE_SIZE = 12;
 
@@ -4681,9 +4681,33 @@ function bindEvents() {
           return existingSavedId;
         }
         const rec = await importPob2CodeToSnapshot(pobCode, state.topo, title, optMeta);
-        // If optimized from an existing site build (same Class + Ascendancy + Main Skill),
-        // preserve its Act 1 -> Mid leveling stages and attach the newly optimized Endgame BiS as the final stage!
-        if (srcBuildId) {
+        // Priority 1: Freshly rebuilt zero-respec Act 1 -> 95 leveling roadmap anchored directly to the newly optimized tree!
+        const rebuiltStages = Array.isArray(optMeta?.leveling_stages) ? optMeta.leveling_stages : [];
+        if (rebuiltStages.length >= 2) {
+          const priorStages = rebuiltStages.slice(0, -1).map((s) => JSON.parse(JSON.stringify(s)));
+          const prevStage = priorStages[priorStages.length - 1];
+          const optStage = rec.exportData.levelingStages[0];
+          const prevNodeSet = new Set((prevStage?.nodes || []).map(Number));
+          const newNodeSet = new Set((optStage?.nodes || []).map(Number));
+          let respecs = 0;
+          for (const n of prevNodeSet) {
+            if (!newNodeSet.has(n)) respecs += 1;
+          }
+          let newCnt = 0;
+          for (const n of newNodeSet) {
+            if (!prevNodeSet.has(n)) newCnt += 1;
+          }
+          optStage.stage = priorStages.length + 1;
+          optStage.label = "Endgame BiS (M.E.T.A. Optimized)";
+          optStage.gearTier = "endgame";
+          optStage.respecs = respecs;
+          optStage.newNodesCount = newCnt;
+          rec.exportData.levelingStages = [...priorStages, optStage];
+          rec.activeStageIdx = rec.exportData.levelingStages.length - 1;
+          rec.build.unified = true;
+          if (srcBuildId) rec.build.sourceBuildId = srcBuildId;
+        } else if (srcBuildId) {
+          // Priority 2: Carry forward Stages 1-8 from the source site build (same Class + Ascendancy + Main Skill)
           try {
             const srcBuild = state.index?.builds?.[srcBuildId] || state.savedMap.get(srcBuildId)?.build;
             const srcExp = await loadBuildExport(srcBuildId, false);

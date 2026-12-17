@@ -230,6 +230,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       unlockKeystones: false,
       anoint: true,
       gear: false,
+      leveling: false,
       minRespec: true,
     },
     max_skill: {
@@ -239,6 +240,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       unlockKeystones: true,
       anoint: true,
       gear: false,
+      leveling: true,
       minRespec: false,
     },
     full_overhaul: {
@@ -248,6 +250,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       unlockKeystones: true,
       anoint: true,
       gear: true,
+      leveling: true,
       minRespec: false,
     },
   };
@@ -260,6 +263,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       unlockKeystones: Boolean($("optUnlockKeystonesChk")?.checked),
       anoint: $("optAnointChk")?.checked !== false,
       gear: Boolean($("optGearChk")?.checked),
+      leveling: Boolean($("optLevelingChk")?.checked),
       minRespec: Boolean($("optMinRespec")?.checked),
     };
   }
@@ -284,6 +288,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       if (cur.tree) active.push(cur.unlockKeystones ? "Tree + Keystones/Asc" : "Tree");
       if (cur.anoint) active.push("Anoint");
       if (cur.gear) active.push("Gear & Uniques");
+      if (cur.leveling) active.push("Act 1→95 Leveling");
       const gearPrefix = cur.gear ? "Slot-by-slot Gear Upgrades" : "Keeps your exact gear";
       sumEl.textContent = active.length
         ? `${gearPrefix} · optimizing ${active.join(", ")}`
@@ -300,6 +305,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     if ($("optUnlockKeystonesChk")) $("optUnlockKeystonesChk").checked = cfg.unlockKeystones;
     if ($("optAnointChk")) $("optAnointChk").checked = cfg.anoint;
     if ($("optGearChk")) $("optGearChk").checked = cfg.gear;
+    if ($("optLevelingChk")) $("optLevelingChk").checked = cfg.leveling;
     if ($("optMinRespec")) $("optMinRespec").checked = cfg.minRespec;
     syncPresetUi();
   }
@@ -309,7 +315,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=9", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=10", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -704,6 +710,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         else if (low.includes("support")) stEl.textContent = "Supports…";
         else if (low.includes("finalizing")) stEl.textContent = "Finalizing…";
         else if (low.includes("anoint")) stEl.textContent = "Anoints…";
+        else if (low.includes("leveling")) stEl.textContent = "Leveling…";
         else if (low.includes("benchmark")) stEl.textContent = "Simulating…";
       }
     } else if (msg.type === "step") {
@@ -845,6 +852,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         optimize_anoint: $("optAnointChk")?.checked !== false,
         optimize_skill_kit: Boolean($("optSkillKitChk")?.checked),
         optimize_gear: Boolean($("optGearChk")?.checked),
+        build_leveling: Boolean($("optLevelingChk")?.checked),
         unlock_keystones_ascendancy: Boolean($("optUnlockKeystonesChk")?.checked),
         respec_penalty: $("optMinRespec")?.checked ? 0.22 : 0.0,
         rng_seed: rngSeed,
@@ -914,7 +922,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   document.querySelectorAll(".meta-preset-btn[data-opt-preset]").forEach((btn) => {
     btn.addEventListener("click", () => applyOptPreset(btn.dataset.optPreset));
   });
-  ["optSupportsChk", "optSkillKitChk", "optTreeChk", "optUnlockKeystonesChk", "optAnointChk", "optGearChk", "optMinRespec"].forEach((id) => {
+  ["optSupportsChk", "optSkillKitChk", "optTreeChk", "optUnlockKeystonesChk", "optAnointChk", "optGearChk", "optLevelingChk", "optMinRespec"].forEach((id) => {
     $(id)?.addEventListener("change", syncPresetUi);
   });
   syncPresetUi();
