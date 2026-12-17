@@ -789,6 +789,8 @@ class OptimizedBuild:
     ws2_evaluation: EvaluationResult | None = None
     utility_skills: list[str] = field(default_factory=list)
     keystones: list[str] = field(default_factory=list)
+    mark_search: dict[str, Any] = field(default_factory=dict)
+    loadouts: dict[str, Any] = field(default_factory=dict)
 
 
 def _pick_utility_skill_groups(
@@ -2080,7 +2082,7 @@ SNIPERS_MARK_MIN_UPTIME = 0.75
 
 
 def _pick_mark_name(main_gem: GemInfo, offense_profile: str) -> str:
-    """Mark for an attack skill; Sniper's Mark only for Dex skills with a crit-scaling offense profile, else ""."""
+    """Seed utility sockets before gear is known. Final builds compare legal Mark and Herald pairs."""
     from poe2_engine.skill_profiles import get_skill_profile
 
     tags = get_skill_profile(None, main_gem).effective_element_tags(main_gem)
@@ -2444,15 +2446,32 @@ def infer_earned_config(
     })
 
     if group_witnesses is not None and eval_stats is not None:
-        from poe2_engine.verifier import compute_freeze_duty_cycle
+        from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock
 
+        active = boss_witnesses(list(group_witnesses), one_button)
         freeze_dc = compute_freeze_duty_cycle(
-            main_gem, list(support_names), eval_stats, list(group_witnesses), one_button=one_button
+            main_gem, list(support_names), eval_stats, active, one_button=one_button
         )
-        can_freeze_boss = freeze_dc.can_freeze_pinnacle and not cannot_freeze_all
+        if has_sustained_shock(eval_stats, active, utility_groups, freeze_dc, one_button):
+            cfg["conditionEnemyShocked"] = True
+        else:
+            cfg.pop("conditionEnemyShocked", None)
+            cfg.pop("ShockStacks", None)
+        # A main-link restriction (e.g. Elemental Focus) does not disable a measured
+        # independent primer. Global restrictions already zero that group's buildup.
+        can_freeze_boss = freeze_dc.can_freeze_pinnacle and (
+            not cannot_freeze_all or freeze_dc.primer_group_index > 1
+        )
     else:
+        # A skill tag or socketed utility is not evidence of sustained Pinnacle Shock.
+        # Only a measured main hit can establish it before the group probe is ready.
+        if not campaign_mode and str(cfg.get("enemyIsBoss", "Pinnacle")).lower() != "none":
+            if main_has_ele_focus or shock_up < 0.70:
+                cfg.pop("conditionEnemyShocked", None)
+                cfg.pop("ShockStacks", None)
         non_main_freeze = (
-            not one_button
+            str(cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
+            and not one_button
             and not cannot_freeze_all
             and not cold_cannot_freeze
             and _has_unblocked_ailment_enabler(utility_groups, _secondary_freeze_enablers)
@@ -3427,16 +3446,11 @@ def _build_spec_dict(
 
             sk_prof_spec = get_skill_profile(game_data, main_gem)
             if sk_prof_spec.payoff_condition == "freeze":
-                _main_no_ele_ail = any(s.name.lower() in _NO_ELE_AILMENT_SUPPORTS for s in supports)
                 is_pack_target = str(spec_cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
-                combo_only_groups = [
-                    grp for grp in skills[1:]
-                    if str(grp.get("label", "")).lower().startswith(("combo (", "co-dps ("))
-                ]
+                # Socketing a cold skill cannot override a failed Pinnacle buildup check.
                 has_fz_enabler = (
-                    ((not one_button) and _has_unblocked_ailment_enabler(combo_only_groups, _SECONDARY_CHILL_ENABLERS))
-                    or (is_pack_target and _has_unblocked_ailment_enabler(skills[1:], _SECONDARY_CHILL_ENABLERS | frozenset({"herald of ice"})))
-                    or (not _main_no_ele_ail and bool(spec_cfg.get("conditionEnemyFrozen")))
+                    (is_pack_target and _has_unblocked_ailment_enabler(skills[1:], _SECONDARY_CHILL_ENABLERS | frozenset({"herald of ice"})))
+                    or bool(spec_cfg.get("conditionEnemyFrozen"))
                 )
                 fz_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_freeze_enabler=has_fz_enabler)
                 if fz_ss:
@@ -5720,6 +5734,11 @@ def run_endgame_optimization(
     progress_cb: Any = None,
 ) -> list[OptimizedBuild]:
     """Run Stage A (Coarse Screening) -> Stage B (Joint Supports + Uniques + Tree + Weapon-Set Split) -> Top-N."""
+    from poe2_engine.lifecycle_curve import _ev_with_paid_dps, recheck_site_conditions
+    from poe2_engine.loadout_search import Context, search_loadouts
+    from poe2_engine.mark_search import ICE, THUNDER, saved_sockets, select_mark_herald
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
     spirit_cap = 150 if tier.rare_tier in ("super_budget", "ssf", "starter") else 190
@@ -5903,7 +5922,36 @@ def run_endgame_optimization(
                     loaded_spec=loaded_spec,
                 )
 
+            # Compare on the finished gear and tree before ranking. Keep this exact
+            # spec through export so rebuilding the utility seed cannot undo the win.
+            finished = _build_spec_dict(
+                cls, asc, tier.character_level, gem, best_supports, spirit_gems, gear,
+                opt_tree.all_nodes, opt_tree.attribute_choices, tier.gem_level, tier.gem_quality, earned_cfg,
+                weapon_sets=opt_tree.weapon_sets_map or None, active_weapon_set=1,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            )
+            finished["includeGroupWitness"] = True
+            result = recheck_site_conditions(
+                worker, game_data, finished, worker.evaluate_spec(finished), gem, best_supports, False,
+            )
+            result, selection = select_mark_herald(worker, game_data, finished, result, gem, best_supports, False)
+            if not result.ok:
+                continue
+            paid = selection.get("dps") or evaluate_paid_boss_cycle(
+                gem, best_supports, result.stats, result.group_witnesses, game_data=game_data,
+            ).realized_paid_dps
+            opt_tree.evaluation = _ev_with_paid_dps(result, paid)
+            opt_tree.score = score_evaluation(opt_tree.evaluation, tier, gem, gear.estimated_divines)
+            if selection:
+                chosen = saved_sockets(finished["skills"])
+                spirit_gems = [g for g in spirit_gems if g.name not in (ICE, THUNDER)]
+                spirit_gems.extend(game_data.gems_by_name[g["gems"][0]["name"]] for g in chosen
+                                   if g["gems"][0]["name"] in (ICE, THUNDER))
+                utility_groups = [g for g in utility_groups if not g["gems"][0]["name"].endswith(" Mark")]
+                utility_groups.extend(g for g in chosen if g["gems"][0]["name"].endswith(" Mark"))
             refined.append({
+                "finished_spec": finished,
+                "mark_search": selection,
                 "class_info": cls,
                 "ascendancy": asc,
                 "main_gem": gem,
@@ -5930,18 +5978,10 @@ def run_endgame_optimization(
             utility_groups = w["utility_groups"]
             title = f"#{w['rank']} {w['niche']} - {asc.name} {gem.name}"
 
-            final_spec = _build_spec_dict(
-                cls, asc, tier.character_level, gem, w["supports"], w["spirit_gems"], gear,
-                tree_sol.all_nodes, tree_sol.attribute_choices,
-                tier.gem_level, tier.gem_quality, w["earned_cfg"],
-                include_exports=True, export_name=title,
-                weapon_sets=tree_sol.weapon_sets_map or None,
-                active_weapon_set=1,
-                utility_groups=utility_groups,
-                game_data=game_data,
-                main_count=w["main_count"],
-            )
-            final_eval = worker.evaluate_spec(final_spec)
+            final_spec = w["finished_spec"]
+            final_spec["includeExports"] = True
+            final_spec["exportMeta"]["name"] = title
+            final_eval = _ev_with_paid_dps(worker.evaluate_spec(final_spec), w["eval"].stats.effective_dps)
             final_score = score_evaluation(final_eval, tier, gem, gear.estimated_divines)
             pob_code = encode_pob_code(final_eval.pob_xml) if final_eval.pob_xml else ""
             ks_names = [
@@ -5972,6 +6012,14 @@ def run_endgame_optimization(
                     ws2_evaluation=tree_sol.ws2_evaluation,
                     utility_skills=[g["label"] for g in utility_groups],
                     keystones=ks_names,
+                    mark_search=w["mark_search"],
+                    loadouts=search_loadouts(
+                        worker, game_data, economy,
+                        Context(gem.name, len(final_spec["skills"]), gear.weapon_type, gear.offense_profile,
+                                gear.defense_profile, gear.estimated_divines, False, tier=tier.name,
+                                max_divines=eff_max_div, allow_uniques=enable_uniques),
+                        pob_code, final_eval.stats.effective_dps,
+                    ) if pob_code and tier.character_level >= 82 else {},
                 )
             )
         return winners
@@ -6004,6 +6052,17 @@ def save_optimization_outputs(
             (run_dir / f"{slug}.xml").write_text(b.evaluation.pob_xml, encoding="utf-8")
         if b.pob_code:
             (run_dir / f"{slug}.pob.txt").write_text(b.pob_code, encoding="utf-8")
+        loadouts = dict(b.loadouts)
+        for mode in ("mapping", "boss"):
+            pick = dict(loadouts.get(mode, {}))
+            code = pick.pop("pobCode", None)
+            if code:
+                pick["pob_code_file"] = f"{slug}.{mode}.pob.txt"
+                (run_dir / pick["pob_code_file"]).write_text(code, encoding="utf-8")
+            elif pick.get("status") == "kept":
+                pick["pob_code_file"] = f"{slug}.pob.txt"
+            if pick:
+                loadouts[mode] = pick
         if b.evaluation.poe2_build_json:
             (run_dir / f"{slug}.build").write_text(b.evaluation.poe2_build_json, encoding="utf-8")
 
@@ -6023,6 +6082,8 @@ def save_optimization_outputs(
             "main_skill": b.main_gem.name,
             "supports": [g.name for g in b.support_gems],
             "spirit_gems": [g.name for g in b.spirit_gems],
+            "mark_search": b.mark_search,
+            "loadouts": loadouts,
             "equipped_uniques": b.gear_plan.equipped_uniques,
             "weapon_type": b.gear_plan.weapon_type,
             "passives_used": len(b.main_nodes),
@@ -6053,7 +6114,7 @@ def save_optimization_outputs(
         })
 
     md_lines.append("")
-    for b in winners:
+    for b, summary in zip(winners, summary_json):
         s = b.evaluation.stats
         uniq_str = (
             ", ".join(f"`{u['name']}` ({u['slot']}, ~{u['divines']:.2f} Div)" for u in b.gear_plan.equipped_uniques)
@@ -6084,6 +6145,20 @@ def save_optimization_outputs(
             f"- **Constraints:** " + ("All gates passed" if b.score.feasible else "; ".join(b.score.violations)),
             "",
         ])
+
+        for mode, metric in (("boss", "sustained boss DPS"), ("mapping", "simulated T15 maps/hour")):
+            pick = b.loadouts.get(mode, {})
+            if pick.get("status") == "selected":
+                gain = f"+{100 * (pick['value'] / pick['baseline'] - 1):.1f}%" if pick["baseline"] else "First clears"
+                swaps = ", ".join(f"{e['target']} · {e['from'] or 'open'} → {e['to']}" for e in pick["changes"])
+                filename = summary["loadouts"][mode]["pob_code_file"]
+                md_lines.append(f"- [**{gain} {metric}**]({filename}) · {swaps}")
+                if mode == "mapping":
+                    base, winner = pick["baseRoute"], pick["route"]
+                    md_lines.append(f"  - {base['mapsPerHour']:.2f} → {winner['mapsPerHour']:.2f} completed maps/hour"
+                                    f" · {base['mappingDps']:,} → {winner['mappingDps']:,} pack and rare combat DPS"
+                                    f" · {winner['completed']}/{winner['attempts']} maps completed")
+        md_lines.append("")
 
     (run_dir / "report.md").write_text("\n".join(md_lines), encoding="utf-8")
     (run_dir / "summary.json").write_text(json.dumps(summary_json, indent=2), encoding="utf-8")

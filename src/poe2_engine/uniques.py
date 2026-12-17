@@ -469,7 +469,7 @@ def _slot_compatible(
     if cat == "generated":
         if "diamond" in base_low or "jewel" in base_low:
             return "Unique Jewel"
-        if "signet" in base_low or "ring" in base_low:
+        if "signet" in base_low or ("ring" in base_low and "ringmail" not in base_low):
             return "Ring 1"
         if any(k in base_low for k in ("ringmail", "armour", "garb", "cuirass", "robe", "vest", "jacket", "coat")):
             return "Body Armour"
@@ -880,6 +880,7 @@ def rank_candidate_uniques(
     giants_blood_shield: bool = False,
     dual_wield: bool = False,
     stat_axis: str = "",
+    per_slot_limit: int | None = 2,
 ) -> list[UniqueCandidate]:
     """Filter and pre-rank budget-legal PoE2 uniques for a given archetype & budget tier."""
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or remaining_divines <= 0.0:
@@ -1207,7 +1208,7 @@ def rank_candidate_uniques(
     for cand in scored:
         if len(picked) >= limit:
             break
-        if per_slot.get(cand.slot, 0) >= 2:
+        if per_slot_limit is not None and per_slot.get(cand.slot, 0) >= per_slot_limit:
             continue
         picked.append(cand)
         per_slot[cand.slot] = per_slot.get(cand.slot, 0) + 1
@@ -1964,7 +1965,7 @@ def optimize_unique_synergies(
         disabled-slot resolution (e.g. Bringer of Rain), resistance suffix rebalance, and Freeze duty cycle.
         """
         from poe2_engine.optimizer import infer_earned_config
-        from poe2_engine.verifier import compute_freeze_duty_cycle
+        from poe2_engine.verifier import compute_freeze_duty_cycle, restore_earned_mark_buffs, suspend_mark_buffs
 
         sup_name_list = [s.name for s in supports]
         need_grp_witness = is_freeze_consume_main
@@ -1982,6 +1983,10 @@ def optimize_unique_synergies(
             nodes, attribute_choices, tier.gem_level, tier.gem_quality, cfg1,
             utility_groups=utility_groups,
         )
+        # A candidate that breaks the primer must also lose the post-activation buff.
+        sp1["skills"] = copy.deepcopy(sp1["skills"])
+        marks = suspend_mark_buffs(sp1["skills"])
+        need_grp_witness = need_grp_witness or bool(marks)
         sp1["includeGroupWitness"] = need_grp_witness
         ev1 = _eval_unique_spec(sp1)
         if not ev1.ok:
@@ -2026,7 +2031,7 @@ def optimize_unique_synergies(
             gear=trial_gear,
             group_witnesses=ev1.group_witnesses if need_grp_witness else None,
         )
-        need_re_eval = (cfg2 != cfg1) or bool(ev1.stats.disabled_item_slots)
+        need_re_eval = (cfg2 != cfg1) or bool(ev1.stats.disabled_item_slots) or bool(marks)
         if _needs_suffix_rebalance(ev1.stats, tier.target_min_ele_res):
             rb_items, rb_changed = rebalance_rare_suffixes(
                 trial_gear.items, trial_used_slots, ev1.stats, tier.target_min_ele_res,
@@ -2042,6 +2047,10 @@ def optimize_unique_synergies(
                 utility_groups=utility_groups,
             )
             sp2["includeGroupWitness"] = need_grp_witness
+            if marks:
+                sp2["skills"] = copy.deepcopy(sp2["skills"])
+                freeze = compute_freeze_duty_cycle(main_gem, supports, ev1.stats, ev1.group_witnesses, game_data=game_data)
+                restore_earned_mark_buffs(suspend_mark_buffs(sp2["skills"]), freeze, ev1, False)
             ev2 = _eval_unique_spec(sp2)
             if not ev2.ok:
                 return None

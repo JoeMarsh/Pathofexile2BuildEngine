@@ -24,7 +24,8 @@ from poe2_engine.optimizer import (
     infer_earned_config,
     prune_unwitnessed_utility_groups,
 )
-from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
+from poe2_engine.mark_search import select_mark_herald, sync_stage_loadout
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 from poe2_engine.scoring import score_evaluation
@@ -43,9 +44,55 @@ from poe2_engine.trainer import (
 )
 from poe2_engine.tree_optimizer import repair_attribute_choices
 from poe2_engine.uniques import repair_rare_item_attributes
-from poe2_engine.verifier import witness_earned_config
+from poe2_engine.verifier import ACTIVATION_BUFF_MARKS, restore_earned_mark_buffs, suspend_mark_buffs, witness_earned_config
 
 CI_NODE_ID = 56349
+
+
+def recheck_site_conditions(
+    worker: PoBWorker,
+    gd: GameData,
+    spec: dict[str, Any],
+    ev: EvaluationResult,
+    gem: GemInfo,
+    supports: list[GemInfo],
+    one_button: bool,
+) -> EvaluationResult:
+    """Recheck the final kit without letting a Mark's reward enable its own trigger."""
+    cfg = spec["config"]
+    if not ev.ok:
+        return ev
+    skills = copy.deepcopy(spec["skills"])
+    suspended = suspend_mark_buffs(skills)
+    if not suspended and not cfg.get("conditionEnemyShocked"):
+        return ev
+    environment = {k: v for k, v in cfg.items() if k in (
+        "enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction", "resistancePenalty"
+    ) or k.startswith("quest")}
+    neutral_cfg = dict(HONEST_BOSS_CONFIG, **environment)
+    probe = dict(spec, skills=skills, config=neutral_cfg, includeExports=False, includeGroupWitness=True)
+    sync_main_skill_stat_set(probe, gem, "", game_data=gd)
+    neutral = worker.evaluate_spec(probe)
+    if not neutral.ok:
+        return neutral
+    spirit = [gd.gems_by_name[g["gems"][0]["name"]] for g in skills[1:]
+              if gd and g.get("gems") and g.get("enabled", True)
+              and g["gems"][0].get("name") in gd.gems_by_name
+              and gd.gems_by_name[g["gems"][0]["name"]].spirit_cost > 0]
+    earned, freeze = witness_earned_config(
+        neutral_cfg, gem, spirit, skills[1:], neutral.stats, group_witnesses=neutral.group_witnesses,
+        one_button=one_button, supports=supports, game_data=gd,
+    )
+    if suspended:
+        restore_earned_mark_buffs(suspend_mark_buffs(spec["skills"]), freeze, neutral, one_button)
+        spec["config"] = cfg = dict(earned, **environment)
+        sync_main_skill_stat_set(spec, gem, "", game_data=gd)
+    if not earned.get("conditionEnemyShocked"):
+        cfg.pop("conditionEnemyShocked", None)
+        cfg.pop("ShockStacks", None)
+    # Restore the configured build in the warm worker for passive-node scoring.
+    return worker.evaluate_spec(spec)
+
 
 # 9 Unified PoE2 1.0 Lifecycle & Budget Milestones:
 # Stages 1-6 = Six PoE2 1.0 Act Bosses (A1 Geonor -> A6 The Beast, 0-Respec Connected Prefix)
@@ -409,6 +456,7 @@ def evaluate_playstyle_variants(
     reconstruct_fn: Any,
     format_skills_fn: Any,
     alt_entries: dict[str, ArchiveEntry] | None = None,
+    base_search: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate canonical Softcore and Hardcore Endgame variants + honest hcViable status (v3.0)."""
     st_bal = base_ev.stats
@@ -433,13 +481,57 @@ def evaluate_playstyle_variants(
         nodes_v: list[int],
         cand_e: ArchiveEntry | None = None,
         raw_items_v: list[dict[str, Any]] | None = None,
+        variant_spec: dict[str, Any] | None = None,
+        search: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         stv = ev_v.stats
         src_e = cand_e or base_entry
-        asc_nids = [n for n in nodes_v if gd.nodes.get(int(n), {}).get("ascendancyName")]
-        main_nids = [n for n in nodes_v if n not in set(asc_nids)]
+        final_spec = variant_spec or base_spec
+        final_cfg = final_spec.get("config") or {}
+        ws_map_v = final_spec.get("weaponSets") or {}
+        ws1_nids = [int(k) for k, ws_i in ws_map_v.items() if str(k).isdigit() and int(ws_i) == 1]
+        ws2_nids = [int(k) for k, ws_i in ws_map_v.items() if str(k).isdigit() and int(ws_i) == 2]
+        if s1b or getattr(src_e, "one_button", False) or not ws1_nids or not ws2_nids:
+            ws1_nids = []
+            ws2_nids = []
+        ws2_set_v = set(ws2_nids)
+        asc_nids = [int(n) for n in nodes_v if gd.nodes.get(int(n), {}).get("ascendancyName")]
+        asc_set_v = set(asc_nids)
+        main_nids = [int(n) for n in nodes_v if int(n) not in asc_set_v and int(n) not in ws2_set_v]
         uniq_list = list(getattr(src_e, "equipped_uniques", None) or ())
+        anoint_name_v = str(getattr(src_e, "anoint_name", "") or "").strip()
+        anoint_nid_v = next(
+            (
+                int(nid)
+                for nid, nd in gd.nodes.items()
+                if str(nd.get("name") or "").strip().lower() == anoint_name_v.lower()
+                and not nd.get("ascendancyName")
+            ),
+            None,
+        ) if anoint_name_v else None
+        rotation = evaluate_paid_boss_cycle(
+            gem, src_e.supports, stv, ev_v.group_witnesses, game_data=gd, one_button=s1b,
+        )
         out_v: dict[str, Any] = {
+            "mechanicEvidence": {
+                "suppressedMarks": [
+                    g["gems"][0]["name"] for g in final_spec.get("skills", [])
+                    if g.get("gems") and g["gems"][0].get("name") in ACTIVATION_BUFF_MARKS
+                    and g["gems"][0].get("enableGlobal1") is False
+                ],
+                "freeze": bool(final_cfg.get("conditionEnemyFrozen") and rotation.can_freeze_pinnacle),
+                "freezeSource": rotation.primer_skill_name,
+                "freezeRate": rotation.primer_buildup_rate_pct_per_sec,
+                "consumesFreeze": rotation.is_consume_payoff,
+                "shock": bool(final_cfg.get("conditionEnemyShocked")),
+                "ignite": bool(final_cfg.get("conditionEnemyIgnited")),
+                "igniteDps": round(stv.ignite_dps),
+                "coldDps": round(stv.cold_dps),
+                "lightningDps": round(stv.lightning_dps),
+                "coldCanIgnite": stv.cold_can_ignite and stv.cold_cannot_freeze and not stv.cannot_ignite,
+                "lightningCanFreeze": stv.lightning_can_freeze,
+                "disabledSlots": stv.disabled_item_slots,
+            },
             "dps": round(paid_dps_v, 0),
             "pobDps": round(stv.effective_dps, 0),
             "ehp": round(stv.total_ehp, 0),
@@ -488,7 +580,14 @@ def evaluate_playstyle_variants(
             "skillGroups": skills_ui_v,
             "mainNodes": main_nids,
             "ascNodes": asc_nids,
+            "ws1Nodes": ws1_nids,
+            "ws2Nodes": ws2_nids,
+            "anoint": anoint_name_v,
+            "anointNodeId": anoint_nid_v,
         }
+        selected = base_search if variant_spec is None else search
+        if selected:
+            out_v["markSearch"] = selected
         if cand_e is not None and cand_e is not base_entry and raw_items_v:
             out_v["rawGearItems"] = list(raw_items_v)
             out_v["uniques"] = [
@@ -673,7 +772,13 @@ def evaluate_playstyle_variants(
         ):
             return bal_variant
 
+        ev_fin = recheck_site_conditions(worker, gd, c_spec, ev_fin, gem, sup_objs, s1b)
+        if not (ev_fin.ok and ev_fin.pob_xml):
+            return bal_variant
+        ev_fin, search = select_mark_herald(worker, gd, c_spec, ev_fin, gem, sup_objs, s1b)
         paid_v = evaluate_paid_boss_cycle(gem, sup_objs, ev_fin.stats, ev_fin.group_witnesses, game_data=gd, one_button=s1b)
+        if search:
+            paid_v.realized_paid_dps = search["dps"]
         ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v.realized_paid_dps)
         sim_v = simulate_build_suite(
             ev_fin_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
@@ -691,6 +796,8 @@ def evaluate_playstyle_variants(
             [int(n) for n in (c_spec.get("nodes") or ())],
             cand_e=cand_entry,
             raw_items_v=list(c_spec.get("items") or c_gear.items or ()),
+            variant_spec=c_spec,
+            search=search,
         )
 
     # Canonical Softcore (Balanced merged into Softcore in v3.0)
@@ -798,6 +905,8 @@ def evaluate_lifecycle_stages_in_pob(
         is_final = idx == n_total - 1
         lvl = int(stg.get("level", 15))
         if is_final:
+            if endgame_variant.get("markSearch"):
+                sync_stage_loadout(stg, endgame_variant["skillGroups"])
             stg["shortCode"] = "BiS"
             stg["budgetKey"] = "endgame"
             stg["pobDps"] = float(endgame_variant["dps"])
@@ -1048,6 +1157,9 @@ def evaluate_lifecycle_stages_in_pob(
             main_count=1,
             one_button=s1b,
         )
+        # A predicted Shock must not help a stage earn its own Shock.
+        spec_stg["config"].pop("conditionEnemyShocked", None)
+        spec_stg["config"].pop("ShockStacks", None)
         spec_stg["includeGroupWitness"] = True
         ev_stg = worker.evaluate_spec(spec_stg)
         if ev_stg.ok:
@@ -1076,7 +1188,7 @@ def evaluate_lifecycle_stages_in_pob(
                 HONEST_BOSS_CONFIG if is_budget_checkpoint else base_cfg_stg,
                 active_gem,
                 sp_objs,
-                u_grps_stg,
+                spec_stg["skills"][1:],
                 ev_stg.stats,
                 group_witnesses=ev_stg.group_witnesses,
                 one_button=s1b,
@@ -1124,6 +1236,15 @@ def evaluate_lifecycle_stages_in_pob(
                 if is_budget_checkpoint:
                     spec_stg["includeExports"] = True
                     ev_stg = worker.evaluate_spec(spec_stg)
+
+        ev_stg = recheck_site_conditions(worker, gd, spec_stg, ev_stg, active_gem, sup_objs, s1b)
+        stage_search = {}
+        if is_budget_checkpoint and ev_stg.ok:
+            ev_stg, stage_search = select_mark_herald(worker, gd, spec_stg, ev_stg, active_gem, sup_objs, s1b)
+            if stage_search:
+                from poe2_engine.site_exporter import _format_skill_groups
+
+                sync_stage_loadout(stg, _format_skill_groups(gd, spec_stg["skills"], entry))
 
         # Smart Pivot Check: if pivoting from carry_skill -> target_gem during Campaign Acts 1..6, verify target_gem >= 55% of carry_skill!
         piv_from = str(stg.get("pivotedFrom") or "")
@@ -1223,7 +1344,7 @@ def evaluate_lifecycle_stages_in_pob(
             if ev_stg.ok:
                 paid_s5 = evaluate_paid_boss_cycle(active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b)
                 if paid_s5.realized_paid_dps > 0:
-                    dps_s = round(paid_s5.realized_paid_dps, 0)
+                    dps_s = stage_search.get("dps", round(paid_s5.realized_paid_dps, 0))
                     stg["pobDps"] = dps_s
                 ev_s5_paid = _ev_with_paid_dps(ev_stg, dps_s)
                 sim_s5 = simulate_build_suite(ev_s5_paid, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="starter")
@@ -1296,7 +1417,7 @@ def evaluate_lifecycle_stages_in_pob(
             if ev_stg.ok:
                 paid_s6 = evaluate_paid_boss_cycle(active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b)
                 if paid_s6.realized_paid_dps > 0:
-                    dps_s = round(paid_s6.realized_paid_dps, 0)
+                    dps_s = stage_search.get("dps", round(paid_s6.realized_paid_dps, 0))
                     stg["pobDps"] = dps_s
                 x79_chk = evaluate_xesht_stage_check(worker, spec_stg, dps_s, scenario_level=79)
                 if x79_chk is not None:

@@ -137,6 +137,7 @@ class VerificationReport:
     warnings: list[str] = field(default_factory=list)
     repair_hints: list[str] = field(default_factory=list)
     witnessed_config: dict[str, Any] = field(default_factory=dict)
+    suppressed_mark_buffs: list[str] = field(default_factory=list)
     freeze_duty_cycle: FreezeDutyCycle = field(default_factory=FreezeDutyCycle)
     raw_pob_dps: float = 0.0
     witnessed_effective_dps: float = 0.0
@@ -189,6 +190,117 @@ def compute_freeze_duty_cycle(
     )
 
 
+ACTIVATION_BUFF_MARKS = {"Freezing Mark", "Voltaic Mark"}
+
+
+def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the sockets, but probe without PoB's unconditional post-activation buffs."""
+    suspended = []
+    for group in skills:
+        gems = group.get("gems")
+        if not gems or not group.get("enabled", True):
+            continue
+        gem = gems[0]
+        if (gem.get("name") in ACTIVATION_BUFF_MARKS and gem.get("enabled", True)
+                and gem.get("enableGlobal1", True)):
+            gem["enableGlobal1"] = False
+            suspended.append(gem)
+    return suspended
+
+
+def _activation_rates(stats: BuildStats, witnesses: list[GroupWitness], freeze: FreezeDutyCycle) -> dict[str, float]:
+    freeze_rate = freeze.primer_buildup_rate_pct_per_sec if freeze.can_freeze_pinnacle else 0.0
+    electro_rate = max([stats.electrocute_buildup_avg * stats.speed] + [
+        gw.electrocute_buildup_per_use * gw.speed for gw in witnesses
+    ])
+    pin_rate = max([stats.pin_buildup_avg * stats.speed] + [gw.pin_buildup_per_use * gw.speed for gw in witnesses])
+    return {
+        "freezing mark": freeze_rate,
+        "voltaic mark": electro_rate,
+        "assassin's mark": max(freeze_rate, electro_rate, pin_rate),
+    }
+
+
+def restore_earned_mark_buffs(
+    suspended: list[dict[str, Any]], freeze: FreezeDutyCycle, neutral: EvaluationResult, one_button: bool,
+) -> None:
+    """Require independent buildup for at least 70% coverage of the ten-second buff."""
+    if not suspended or one_button:
+        return
+    hits = boss_witnesses(neutral.group_witnesses, one_button)
+    rates = _activation_rates(neutral.stats, hits, freeze)
+    for mark in suspended:
+        if rates[mark["name"].lower()] * 10 >= 70 and any(w.is_mark and w.gem_name == mark["name"] for w in hits):
+            mark["enableGlobal1"] = True
+
+
+def _charged_mark_source(
+    utility_groups: list[dict[str, Any]] | None,
+    stats: BuildStats,
+    witnesses: list[GroupWitness],
+    freeze: FreezeDutyCycle,
+    one_button: bool,
+) -> str:
+    """Return a linked Mark with evidence for sustained six-second Shocked Ground."""
+    if one_button:
+        return ""
+    for group in utility_groups or ():
+        if not group.get("enabled", True) or str(group.get("label", "")).lower().strip().startswith(("clear", "set-2 clear")):
+            continue
+        gems = group.get("gems") or []
+        if not gems or not gems[0].get("enabled", True):
+            continue
+        if not any(g.get("enabled", True) and str(g.get("name", "")).strip().lower() == "charged mark" for g in gems[1:]):
+            continue
+        mark = str(gems[0].get("name", "")).strip()
+        name = mark.lower()
+        # A support, another socket group, or simply casting the Mark cannot activate it.
+        if not any(
+            gw.is_mark and gw.gem_name.lower() == name and "charged mark" in {s.lower() for s in gw.gems}
+            for gw in witnesses
+        ):
+            continue
+        if name == "sniper's mark":
+            hit_factor = stats.hit_chance / 100 if stats.skill_flags.get("attack") else 1.0
+            if stats.average_damage > 0 and _probabilistic_uptime(stats.crit_chance * hit_factor, stats.speed, 6.0) >= 0.70:
+                return mark
+            continue
+        # Being able to freeze once in a long fight doesn't sustain ground.
+        # Require enough buildup to reach 100% at least once per 6 / 0.70 seconds.
+        rate = _activation_rates(stats, witnesses, freeze).get(name, 0.0)
+        # No heavy-stun witness for Bloodhound's Mark. Never assume a boss kill.
+        if rate * 6.0 >= 70.0:
+            return mark
+    return ""
+
+
+def boss_witnesses(witnesses: list[GroupWitness], one_button: bool) -> list[GroupWitness]:
+    return [
+        gw for gw in witnesses
+        if not (gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
+        and not gw.is_herald
+        and (not gw.is_reservation or gw.is_minion or gw.is_meta)
+        and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
+    ]
+
+
+def has_sustained_shock(
+    stats: BuildStats,
+    active_witnesses: list[GroupWitness],
+    utility_groups: list[dict[str, Any]] | None,
+    freeze: FreezeDutyCycle,
+    one_button: bool,
+) -> bool:
+    """Direct Shock and triggered ground are independent routes to the same condition."""
+    if stats.cannot_shock:
+        return False
+    if _probabilistic_uptime(stats.shock_chance, max(0.25, stats.speed), 8.0) >= 0.70:
+        return True
+    if any(_probabilistic_uptime(gw.shock_chance, max(0.25, gw.speed), 8.0) >= 0.70 for gw in active_witnesses):
+        return True
+    return bool(_charged_mark_source(utility_groups, stats, active_witnesses, freeze, one_button))
+
+
 def witness_earned_config(
     base_config: dict[str, Any],
     main_gem: GemInfo,
@@ -226,6 +338,8 @@ def witness_earned_config(
             if grp_lbl_low.startswith(("clear", "set-2 clear")):
                 continue
             for g in grp.get("gems", ()):
+                if g.get("enabled", True) is False:
+                    continue
                 gn = str(g.get("name", "")).strip().lower()
                 if gn:
                     util_gem_names.add(gn)
@@ -249,13 +363,7 @@ def witness_earned_config(
         for gw in (group_witnesses or ())
         if not str(gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
     ]
-    active_witnesses = [
-        gw
-        for gw in witnesses
-        if not gw.is_herald
-        and (not gw.is_reservation or gw.is_minion or gw.is_meta)
-        and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
-    ]
+    active_witnesses = boss_witnesses(witnesses, one_button)
 
     # 2. Witnessed Elemental & Damaging Ailments from live PoB2 outputs
     freeze_dc = compute_freeze_duty_cycle(
@@ -282,13 +390,7 @@ def witness_earned_config(
             cfg["conditionEnemyChilled"] = True
 
     # Shock: witnessed >= 70% steady-state uptime over 8s Shock duration across any active non-herald group
-    best_shock_up = _probabilistic_uptime(stats.shock_chance, max(0.25, stats.speed), 8.0)
-    for gw in active_witnesses:
-        best_shock_up = max(best_shock_up, _probabilistic_uptime(gw.shock_chance, max(0.25, gw.speed), 8.0))
-    has_shocked_ground = ("charged mark" in equipped_names and any(n.endswith(" mark") for n in equipped_names)) or (
-        "shocking ground" in equipped_names
-    )
-    if not stats.cannot_shock and (best_shock_up >= 0.70 or has_shocked_ground):
+    if has_sustained_shock(stats, active_witnesses, utility_groups, freeze_dc, one_button):
         cfg["conditionEnemyShocked"] = True
 
     # Ignite: witnessed >= 70% steady-state uptime over 4s Ignite duration across any active non-herald group
@@ -576,6 +678,7 @@ def verify_build_spec(
     work_spec["config"] = neutral_cfg
     work_spec["includeGroupWitness"] = True
     work_spec["includeExports"] = False
+    suspended_marks = suspend_mark_buffs(work_spec.get("skills") or [])
 
     ev0 = worker.evaluate_spec(work_spec)
     if not ev0.ok:
@@ -625,6 +728,7 @@ def verify_build_spec(
         game_data=game_data,
     )
     work_spec["config"] = witnessed_cfg
+    restore_earned_mark_buffs(suspended_marks, freeze_dc, ev0, one_button)
     def _sync_conditional_stat_set(grp_dict: dict[str, Any], cfg_dict: dict[str, Any]) -> None:
         mlow_ss = main_gem.name.strip().lower()
         has_conditional_statset = (
@@ -782,6 +886,8 @@ def verify_build_spec(
 
     # Check if caller's requested spec["config"] claimed unearned conditions that PoB2 did NOT witness!
     orig_cfg = spec.get("config") or {}
+    if orig_cfg.get("conditionEnemyShocked") and not witnessed_cfg.get("conditionEnemyShocked"):
+        _add_violation("unearned_condition:conditionEnemyShocked", "clear_unearned_shock")
     if orig_cfg.get("conditionEnemyFrozen") and not witnessed_cfg.get("conditionEnemyFrozen"):
         hint = "evict_freeze_blocker" if st.cold_cannot_freeze or st.cannot_freeze else "clear_unearned_freeze"
         _add_violation("unearned_condition:conditionEnemyFrozen", hint)
@@ -871,6 +977,8 @@ def verify_build_spec(
         abl_spec["includeGroupWitness"] = True
         abl_spec["skills"][combo_grp_idx]["enabled"] = False
         abl_spec["config"] = neutral_cfg
+        _sync_conditional_stat_set(abl_spec["skills"][main_idx], neutral_cfg)
+        abl_marks = suspend_mark_buffs(abl_spec["skills"])
         ev_abl0 = worker.evaluate_spec(abl_spec)
         if ev_abl0.ok:
             abl_util = [g for i, g in enumerate(abl_spec["skills"]) if i != main_idx and g.get("enabled", True) is not False and g not in spirit_gems]
@@ -880,6 +988,7 @@ def verify_build_spec(
                 game_data=game_data,
             )
             abl_spec["config"] = abl_cfg
+            restore_earned_mark_buffs(abl_marks, abl_dc, ev_abl0, one_button)
             _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg)
             ev_abl = worker.evaluate_spec(abl_spec)
             if ev_abl.ok:
@@ -942,6 +1051,7 @@ def verify_build_spec(
         warnings=warnings,
         repair_hints=hints,
         witnessed_config=witnessed_cfg,
+        suppressed_mark_buffs=[m["name"] for m in suspended_marks if not m["enableGlobal1"]],
         freeze_duty_cycle=freeze_dc,
         raw_pob_dps=st.effective_dps,
         witnessed_effective_dps=round(witnessed_dps, 2),

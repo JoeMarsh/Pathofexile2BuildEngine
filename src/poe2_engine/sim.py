@@ -608,6 +608,7 @@ def _mitigated_damage(
     is_ele: bool = False,
     armour_applies_to_ele_pct: float = 0.0,
     ele_res: float = 75.0,
+    constants: dict[str, Any] | None = None,
 ) -> float:
     """Convert raw incoming hit to effective pool damage using PoB2's Max Hit Taken and PoE2's exact concave Armour curve.
 
@@ -619,7 +620,7 @@ def _mitigated_damage(
         return 0.0
     if max_hit_taken <= 1.0:
         return pool * 2.0
-    gc = load_game_constants()
+    gc = constants if constants is not None else load_game_constants()
     armour_ratio = max(1.0, float(gc.get("armourRatio", 10.0)))
     max_pdr = min(1.0, max(0.0, float(gc.get("maxPlayerPDR", 90.0)) / 100.0))
     if is_phys and armour > 0.0:
@@ -659,12 +660,13 @@ def _level_aware_evasion_avoid_prob(
     effective_level: int,
     accuracy_base: float | None = None,
     pob_evade_enemy_level: int | None = None,
+    constants: dict[str, Any] | None = None,
 ) -> float:
     """Compute PoB2-exact evasion chance against `effective_level` without letting a cached Lv 79/82 evade % mask it."""
     ks_low = {str(k).lower() for k in (getattr(stats, "allocated_keystones", None) or ())}
     if "unwavering stance" in ks_low:
         return 0.0
-    gc = load_game_constants()
+    gc = constants if constants is not None else load_game_constants()
     evade_cap = min(1.0, max(0.0, float(gc.get("evadeChanceCap", 95.0)) / 100.0))
     if pob_evade_enemy_level is not None and int(pob_evade_enemy_level) == int(effective_level) and stats.evade_chance > 0.0:
         return min(evade_cap, max(0.0, float(stats.evade_chance) / 100.0))
@@ -1891,6 +1893,27 @@ def _resolve_interleaved_route(
     return route, dict(scen.get("manual_only") or {})
 
 
+@dataclass
+class RouteTotals:
+    """Unrounded counters for pooling routes of different lengths and difficulty."""
+    attempts: int = 0
+    completions: int = 0
+    deathless: int = 0
+    elapsed: float = 0.0
+    combat: float = 0.0
+    travel: float = 0.0
+    boss: float = 0.0
+    cleared_hp: float = 0.0
+
+    @property
+    def maps_per_hour(self):
+        return 3600 * self.completions / self.elapsed if self.elapsed else 0.0
+
+    @property
+    def mapping_dps(self):
+        return self.cleared_hp / self.combat if self.combat else 0.0
+
+
 def _simulate_interleaved_waystone_route(
     stats: BuildStats,
     route: dict[str, Any],
@@ -1907,6 +1930,9 @@ def _simulate_interleaved_waystone_route(
     scenario_modifiers: dict[str, Any] | None = None,
     stats_already_adjusted_for_mods: bool = False,
     overlap: float = 0.0,
+    rotation_accounted: bool = False,
+    totals: RouteTotals | None = None,
+    constants: dict[str, Any] | None = None,
 ) -> MapSimReport:
     """Opt-in interleaved Waystone route simulator (`MAPPING.md` line 89).
 
@@ -1959,7 +1985,7 @@ def _simulate_interleaved_waystone_route(
         for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
     )
 
-    gc = load_game_constants()
+    gc = constants if constants is not None else load_game_constants()
     base_move_speed = max(1.0, float(gc.get("baseMoveSpeed", 3.7)))
     deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
     base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
@@ -1974,10 +2000,11 @@ def _simulate_interleaved_waystone_route(
         move_mps *= 1.22
 
     evade_p = _level_aware_evasion_avoid_prob(
-        stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level
+        stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level, constants=gc
     )
     evade_p_boss = _level_aware_evasion_avoid_prob(
-        b_stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level
+        b_stats, eff_level, accuracy_base=acc_base, constants=gc,
+        pob_evade_enemy_level=None if rotation_accounted else pob_evade_enemy_level,
     )
 
     max_life = max(1.0, stats.life)
@@ -2061,6 +2088,11 @@ def _simulate_interleaved_waystone_route(
     meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats)
     boss_cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
     delivered_boss_dps = max(1.0, b_stats.effective_dps * sg_boss * meta_dps_boss * boss_cadence * boss_res_mult)
+    if rotation_accounted:
+        # Candidate probes already paid for setup and single-target projectile overlap.
+        # Mana is simulated on the route and only pack hits receive area coverage.
+        delivered_pack_dps = max(1.0, stats.effective_dps * pack_curse_factor * pack_res_mult * meta_dps_pack)
+        delivered_boss_dps = max(1.0, b_stats.effective_dps * boss_res_mult * meta_dps_boss)
 
     pack_min_clear_s = 0.32 if has_blasphemy_map else 0.35
     if coverage >= 6.5 and (stats.speed >= 2.0 or has_herald_clear):
@@ -2068,6 +2100,14 @@ def _simulate_interleaved_waystone_route(
         pack_min_clear_s = max(0.18, 0.35 - fast_cut)
 
     eff_overlap = min(1.0, max(0.0, float(overlap)))
+    use_time = 0.0
+    if rotation_accounted and pack_gem and not set(pack_gem.tags) & {"minion", "totem", "trigger", "meta"}:
+        if stats.speed > 0:
+            use_time = 1.0 / stats.speed
+        if pack_gem.name.lower() in ("snipe", "flameblast", "plasma blast"):
+            use_time = max(use_time, 1.45)
+        if pack_gem.name.lower() == "hexblast":
+            use_time = max(use_time, 3.2)
     xbow_clip = (
         max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
         if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
@@ -2095,8 +2135,10 @@ def _simulate_interleaved_waystone_route(
     total_objective_s = 0.0
     total_full_route_s = 0.0
     total_mana_starved = 0
+    raw_seconds = 0.0
+    cleared_hp = 0.0
 
-    for _ in range(runs):
+    for run_idx in range(runs):
         life = max_life
         es = max_es
         mana = max_mana
@@ -2124,6 +2166,9 @@ def _simulate_interleaved_waystone_route(
             if dead:
                 break
             st_idx = int(step["index"])
+            if rotation_accounted:
+                # Extra rare swings on a slow setup must not change subsequent pack rolls.
+                rng.seed(seed + 1009 * run_idx + st_idx)
             st_kind = str(step["kind"])
             groups = step.get("enemies") or []
             walk_s = float(step.get("incoming_m") or 0.0) / move_mps
@@ -2232,10 +2277,10 @@ def _simulate_interleaved_waystone_route(
                                 if deflect_p > 0.0 and rng.random() < deflect_p:
                                     raw_b *= deflect_mult
                                 hit_b = (
-                                    _mitigated_damage(raw_b, phys_mh, pool, armour=b_stats.armour, is_phys=True)
+                                    _mitigated_damage(raw_b, phys_mh, pool, armour=b_stats.armour, is_phys=True, constants=gc)
                                     if is_phys_b
                                     else _mitigated_damage(
-                                        raw_b * 1.35, ele_mh, pool, armour=b_stats.armour, is_ele=True,
+                                        raw_b * 1.35, ele_mh, pool, armour=b_stats.armour, is_ele=True, constants=gc,
                                         armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                                     )
                                 )
@@ -2253,7 +2298,7 @@ def _simulate_interleaved_waystone_route(
                             raw_s = b_atk_max * 4.2 * shock_mult
                             if deflect_p > 0.0 and rng.random() < deflect_p:
                                 raw_s *= deflect_mult
-                            slam_b = _mitigated_damage(raw_s, phys_mh, pool, armour=b_stats.armour, is_phys=True)
+                            slam_b = _mitigated_damage(raw_s, phys_mh, pool, armour=b_stats.armour, is_phys=True, constants=gc)
                             if slam_b > 0.0:
                                 es_recharge_delay = es_delay_cfg
                                 es, mana, life, _ = _apply_hit_damage(
@@ -2299,6 +2344,9 @@ def _simulate_interleaved_waystone_route(
                 biggest = max((float(g["life"]) for g in groups), default=0.0)
                 work = max(biggest, hp / max(1.0, coverage))
                 floor_step = max(0.50, pack_min_clear_s) if st_kind == "rare" else pack_min_clear_s
+                if use_time:
+                    targets = sum(int(g["count"]) for g in groups)
+                    floor_step = max(floor_step, use_time * max(1.0, targets / coverage))
                 est_dur = max(floor_step, (work / delivered_pack_dps) * rng.uniform(0.90, 1.10))
 
                 # Action cost & mana starvation check BEFORE completing kills
@@ -2340,9 +2388,9 @@ def _simulate_interleaved_waystone_route(
                         raw_contact *= (1.0 - deflect_p) + deflect_p * deflect_mult
                     is_chaos_c = rng.random() < 0.12
                     mit_c = (
-                        (0.0 if chaos_immune else _mitigated_damage(raw_contact, chaos_mh, pool))
+                        (0.0 if chaos_immune else _mitigated_damage(raw_contact, chaos_mh, pool, constants=gc))
                         if is_chaos_c
-                        else _mitigated_damage(raw_contact, min(phys_mh, ele_mh), pool, armour=stats.armour, is_phys=True)
+                        else _mitigated_damage(raw_contact, min(phys_mh, ele_mh), pool, armour=stats.armour, is_phys=True, constants=gc)
                     )
                     if mit_c > 0.0:
                         es_recharge_delay = es_delay_cfg
@@ -2370,10 +2418,10 @@ def _simulate_interleaved_waystone_route(
                                 if deflect_p > 0.0 and rng.random() < deflect_p:
                                     raw_r *= deflect_mult
                                 mit_r = (
-                                    _mitigated_damage(raw_r, phys_mh, pool, armour=stats.armour, is_phys=True)
+                                    _mitigated_damage(raw_r, phys_mh, pool, armour=stats.armour, is_phys=True, constants=gc)
                                     if is_phys_r
                                     else _mitigated_damage(
-                                        raw_r * 1.25, ele_mh, pool, armour=stats.armour, is_ele=True,
+                                        raw_r * 1.25, ele_mh, pool, armour=stats.armour, is_ele=True, constants=gc,
                                         armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                                     )
                                 )
@@ -2400,6 +2448,8 @@ def _simulate_interleaved_waystone_route(
                         dead = True
                         break
 
+                # No overkill credit, no HP for a contact lost on the last portal.
+                cleared_hp += hp
                 # Active-combat + actual on-kill recovery (only credited after surviving the contact!)
                 if not chaos_immune:
                     life_gain = (
@@ -2446,6 +2496,7 @@ def _simulate_interleaved_waystone_route(
                 if stop_at_objective:
                     break
 
+        raw_seconds += clock_s
         if not dead and not had_death and objective_done:
             survivals += 1
         if not dead and objective_done:
@@ -2471,7 +2522,16 @@ def _simulate_interleaved_waystone_route(
     completion_rate = completions / max(1, runs)
     survival_rate = survivals / max(1, runs)
     weighted_mph = (3600.0 / max(30.0, avg_clear)) * (0.25 + 0.75 * completion_rate)
-    raw_completed_mph = (completions / (total_elapsed_s / 3600.0)) if total_elapsed_s > 0.0 else 0.0
+    raw_completed_mph = (3600 * completions / raw_seconds) if raw_seconds > 0.0 else 0.0
+    if totals is not None:
+        totals.attempts += runs
+        totals.completions += completions
+        totals.deathless += survivals
+        totals.elapsed += raw_seconds
+        totals.combat += total_pack_s
+        totals.travel += total_travel_s
+        totals.boss += total_boss_s
+        totals.cleared_hp += cleared_hp
 
     speed_score = min(65.0, 2.2 * min(22.0, weighted_mph) + 1.1 * max(0.0, weighted_mph - 22.0))
     if ps == "softcore":

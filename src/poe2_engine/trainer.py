@@ -71,6 +71,7 @@ from poe2_engine.uniques import (
     repair_rare_item_attributes,
 )
 from poe2_engine.verifier import verify_build_spec
+from poe2_engine.mark_search import ICE, THUNDER, restore_sockets, saved_sockets, select_mark_herald
 
 
 ARCHIVE_PATH = CACHE_DIR / "map_elites_archive.json"
@@ -205,6 +206,7 @@ class ArchiveEntry:
     certified: bool = False
     certification_stage: str = ""
     fork_source: str = ""
+    mark_herald_groups: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -2974,11 +2976,17 @@ def _execute_episode_core(
         rescored_solo_sups = chosen_solo_sups
         paid_combo_dps = float(ver_rep.witnessed_effective_dps or 0.0)
         paid_solo_dps = float(ver_solo.witnessed_effective_dps or 0.0)
+        # A partner may grant Exposure even if it cannot enable the Freeze payoff.
+        # Don't archive that incidental gain as a successful Freeze rotation.
+        failed_freeze_setup = (
+            combo_pair.mechanic == "freeze" and ver_rep.freeze_duty_cycle.is_consume_payoff
+            and (not ver_rep.freeze_duty_cycle.can_freeze_pinnacle
+                 or ver_rep.freeze_duty_cycle.primer_skill_name != combo_pair.partner_skill)
+        )
         if ver_solo.valid and (
-            paid_solo_dps >= paid_combo_dps * 0.99
+            failed_freeze_setup or paid_solo_dps >= paid_combo_dps * 0.99
             or (ver_rep.partner_lift_pct is not None and ver_rep.partner_lift_pct < 1.0)
         ):
-            # Solo (with proper non-payoff supports) beats or matches paid 2-button rotation!
             pruned_partner_name = combo_pair.partner_skill
             combo_pair = None
             partner_supports_opt = []
@@ -3031,7 +3039,35 @@ def _execute_episode_core(
     final_spec["config"] = earned_cfg
     sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
     eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+    # Config flags alone cannot turn off PoB's automatic post-activation Mark buffs.
+    for group in final_spec.get("skills", []):
+        if group.get("gems") and group["gems"][0].get("name") in ver_rep.suppressed_mark_buffs:
+            group["gems"][0]["enableGlobal1"] = False
     ev_fin2 = worker.evaluate_spec(final_spec)
+    chosen_sockets = None
+    if not is_stage1_screen and ver_rep.valid and ev_fin2.ok and tier.character_level >= 82:
+        # Compare on the repaired gear and final support set. Keep the original on any
+        # failed verification, including an invalidated Freeze payoff or dropped link.
+        trial_spec = copy.deepcopy(final_spec)
+        trial_ev, choice = select_mark_herald(worker, game_data, trial_spec, ev_fin2, gem, supports, one_button)
+        if choice:
+            trial_ver = verify_build_spec(
+                worker, game_data, trial_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=bool(combo_pair), inspect_roundtrip_xml=True,
+            )
+            if trial_ver.valid and trial_ver.xml_roundtrip_ok and (
+                not combo_pair or combo_pair.mechanic != "freeze"
+                or trial_ver.freeze_duty_cycle.primer_skill_name == combo_pair.partner_skill
+            ):
+                final_spec, ev_fin2, ver_rep = trial_spec, trial_ev, trial_ver
+                chosen_sockets = saved_sockets(final_spec["skills"])
+                spirit_gems = [g for g in spirit_gems if g.name not in (ICE, THUNDER)]
+                spirit_gems.extend(game_data.gems_by_name[g["gems"][0]["name"]] for g in chosen_sockets
+                                   if g["gems"][0]["name"] in (ICE, THUNDER))
+                earned_cfg = final_spec["config"]
+                eff_combo_mult = (ver_rep.freeze_duty_cycle.duty_cycle_mult * choice["dps"]
+                                  / max(1.0, ver_rep.witnessed_effective_dps))
+                ver_rep.witnessed_effective_dps = choice["dps"]
     if ev_fin2.ok:
         tree_sol.evaluation = ev_fin2
         tree_sol.score = score_evaluation(
@@ -3211,6 +3247,7 @@ def _execute_episode_core(
         verification_violations=list(ver_rep.hard_violations),
         partner_lift_pct=ver_rep.partner_lift_pct,
         freeze_duty_cycle_mult=round(float(eff_combo_mult), 4),
+        mark_herald_groups=chosen_sockets,
         pinnacle_first_attempt_rate=float(sim_rep.pinnacle_boss.first_attempt_rate),
         pinnacle_deathless_rate=float(sim_rep.pinnacle_boss.deathless_rate),
         pinnacle_kills_per_hour=float(sim_rep.pinnacle_boss.kills_per_hour),
@@ -4518,6 +4555,10 @@ def _export_elites(
     one_button: bool = False,
     playstyle: str = "softcore",
 ) -> Path | None:
+    from poe2_engine.lifecycle_curve import _ev_with_paid_dps, recheck_site_conditions
+    from poe2_engine.loadout_search import Context, search_loadouts
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
     if not top_elites:
         return None
     winners: list[OptimizedBuild] = []
@@ -4625,6 +4666,7 @@ def _export_elites(
             main_count=main_count,
             one_button=is_1b,
         )
+        restore_sockets(spec, e.mark_herald_groups, is_1b)
         s_sock_ex = getattr(e, "spatial_jewel_socket", None)
         if s_jewel_ex and s_sock_ex is not None:
             spec["uniqueJewelSocketNodeId"] = int(s_sock_ex)
@@ -4694,7 +4736,22 @@ def _export_elites(
         spec["config"] = earned_cfg
         sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=game_data)
         spec["includeExports"] = True
+        spec["includeGroupWitness"] = True
         ev = worker.evaluate_spec(spec)
+        selection = {}
+        if eff_tier.character_level >= 82 and ev.ok:
+            ev = recheck_site_conditions(worker, game_data, spec, ev, gem, sup_gems, is_1b)
+            ev, selection = select_mark_herald(worker, game_data, spec, ev, gem, sup_gems, is_1b)
+            if selection:
+                sp_gems = [g for g in sp_gems if g.name not in (ICE, THUNDER)]
+                sp_gems.extend(game_data.gems_by_name[g["gems"][0]["name"]] for g in saved_sockets(spec["skills"])
+                               if g["gems"][0]["name"] in (ICE, THUNDER))
+            if ev.ok:
+                paid = selection.get("dps") or evaluate_paid_boss_cycle(
+                    gem, sup_gems, ev.stats, ev.group_witnesses, game_data=game_data, one_button=is_1b,
+                ).realized_paid_dps
+                ev = _ev_with_paid_dps(ev, paid)
+                combo_rot_mult = 1.0
         ws2_ev = None
         if ws_map:
             ws2_ev = worker.evaluate_tree_fast(
@@ -4702,6 +4759,14 @@ def _export_elites(
                 weapon_sets=ws_map, active_weapon_set=2,
             )
         sc = score_evaluation(ev, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle)
+        code = encode_pob_code(ev.pob_xml) if ev.ok and ev.pob_xml else ""
+        loadouts = {}
+        if code and eff_tier.character_level >= 82 and eff_tier.name in BUDGET_TIERS:
+            ctx = Context(gem.name, len(spec["skills"]), gear.weapon_type, gear.offense_profile,
+                          gear.defense_profile, gear.estimated_divines, is_1b,
+                          hardcore=normalize_playstyle(playstyle) == "hardcore", tier=eff_tier.name,
+                          max_divines=eff_max_div)
+            loadouts = search_loadouts(worker, game_data, economy, ctx, code, ev.stats.effective_dps)
         winners.append(
             OptimizedBuild(
                 rank=idx + 1,
@@ -4718,11 +4783,14 @@ def _export_elites(
                 evaluation=ev,
                 score=sc,
                 spec=spec,
-                pob_code=encode_pob_code(ev.pob_xml) if ev.pob_xml else "",
+                pob_code=code,
+                mark_search=selection,
+                loadouts=loadouts,
                 weapon_set1_nodes=list(e.weapon_set1_nodes),
                 weapon_set2_nodes=list(e.weapon_set2_nodes),
                 ws2_evaluation=ws2_ev,
-                utility_skills=[g["label"] for g in utility_groups],
+                utility_skills=[g["label"] for g in spec["skills"][1:] if g.get("label", "").startswith(
+                    ("Utility", "Curse", "Mark", "Combo", "Empower", "Amplifier"))],
                 keystones=list(e.keystones),
             )
         )
@@ -5153,6 +5221,7 @@ def save_multi_category_report(
                         utility_groups=u_groups, game_data=game_data, main_count=main_count,
                         one_button=is_1b,
                     )
+                    restore_sockets(spec, e.mark_herald_groups, is_1b)
                     ev = worker.evaluate_spec(spec)
                     if gear.equipped_uniques and ev.ok:
                         u_slots = {str(u.get("slot", "")) for u in gear.equipped_uniques}

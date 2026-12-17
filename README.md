@@ -103,6 +103,14 @@ The `site/` folder is a zero-build static web app featuring an interactive DPS/E
    ```powershell
    .\.venv\Scripts\poe2-engine export-site
    ```
+   The endgame **Engine Combo** panel compares bossing and mapping for the chosen playstyle. Expand a setup to see the swaps, evidence and its PoB code. The main stats, rankings and header copy action still use the guide. Optimizer exports also include role-specific `.pob.txt` files for upgrades.
+
+   - Bossing ranks sustained single-target damage without adds. Mapping ranks simulated completed T15 maps per elapsed hour. The offline Waystone pack supplies compact and extended routes across three layouts. Every eligible candidate runs the same two batches of 18 attempts. Without that optional pack the bundled T15 profile supplies a single synthetic route for six attempts.
+   - Mapping DPS divides the life of cleared packs, magic monsters and rares by time in those fights, including time lost on failed contacts. The hourly rate includes travel, the map boss, portal retries and failed attempts through the last required objective. Looting and hideout time are excluded. The map boss uses the same candidate's conservative Pinnacle damage probe. These are simulation results. Coverage, action timing and incoming attacks are modeled.
+   - The engine requires higher completed maps/hour in both batches, at least as many completions overall, a gain of at least 0.5%, and deathless trials for Hardcore upgrades. Mapping DPS breaks ties. The comparison lists the other legal setups and explains rejections. Changes apply to the role recommendations only. Training rewards and the public leaderboard keep their existing metrics.
+   - The search keeps the main skill, weapon type and passive tree. It screens the local skill, support and unique catalogs for compatible changes, then tests a shortlist of singles, pairs and triples in PoB. Each selected component must improve the result compared with removing that swap. The combined improvement can come from independent effects. Only a positive interaction indicates performance above the product of individual gains.
+   - By default the search uses depth 1. Increase `export-site --loadout-depth 3` up to depth 8 for a wider, slower search. Results reflect the candidates tested. The engine retains the guide if it cannot reproduce a baseline or reopen a winning export. Softcore allows up to a 5% drop in effective HP and each max hit. Hardcore requires those values to hold or improve.
+   - Completed searches are cached per setup, playstyle, search settings, prices, engine inputs and local PoB revision. Running `export-site --no-pob` requires matching verified entries. Run the default export to rebuild missing entries.
 2. **Preview locally:**
    ```powershell
    python -m http.server 8080 -d site

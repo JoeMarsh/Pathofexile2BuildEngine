@@ -85,15 +85,20 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
         offense_profile_override="elemental_hit",
     )
     _boost_ring_attributes(gear)
+    # This one-node fixture has no Spirit investment beyond the 148 supplied by gear and quests.
     sp_gems = _pick_spirit_gems(
-        gd, fg, max_spirit=190, defense_profile=gear.defense_profile,
+        gd, fg, max_spirit=148, defense_profile=gear.defense_profile,
         weapon_type=gear.weapon_type, offense_profile=gear.offense_profile, gear=gear,
     )
     u_groups = _pick_utility_skill_groups(
         gd, fg, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
-        combo_pair=cpair, spirit_gems=sp_gems, max_spirit=190,
+        combo_pair=cpair, spirit_gems=sp_gems, max_spirit=148,
         weapon_type=gear.weapon_type, offense_profile=gear.offense_profile, ascendancy_name=asc.name,
     )
+    # Isolate the Freeze payoff. Cold Exposure grants a separate lift even without a Freeze.
+    for grp in u_groups:
+        if grp.get("gems") and grp["gems"][0]["name"] == "Permafrost Bolts":
+            grp["gems"] = [g for g in grp["gems"] if g["name"] != "Cold Exposure"]
     # Explicitly link Charged Mark onto Sniper's Mark to prove zero false-negative rejections on valid Mark supports!
     for grp in u_groups:
         if grp.get("gems") and grp["gems"][0]["name"] == "Sniper's Mark":
@@ -171,7 +176,7 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
     repaired_gear, _, _ = optimize_unique_synergies(
         worker, gd, econ, cls, asc, fg, sups, sp_gems, bad_gear,
         [cls.start_node_id], {}, tier, ev_td_base, sc_td_base, _build_spec_dict,
-        candidate_limit=6, config=cfg_clean, utility_groups=u_groups,
+        candidate_limit=6, config=rep_clean.witnessed_config, utility_groups=u_groups,
     )
     assert "The Three Dragons" not in {u["name"] for u in repaired_gear.equipped_uniques}
 
@@ -596,6 +601,9 @@ def test_full_episode_evicts_poisoned_parent_repairs_attributes_and_roundtrips_x
         tier=BUDGET_TIERS["endgame"], run_partner_ablation=True, inspect_roundtrip_xml=True,
     )
     assert rep.valid, f"Reconstructed ArchiveEntry failed verification: {rep.hard_violations}"
+    if entry.combo_partner:
+        assert rep.partner_skill == entry.combo_partner
+        assert rep.freeze_duty_cycle.can_freeze_pinnacle
     assert rep.xml_roundtrip_ok
     assert rep.dropped_slots == []
     assert rep.dropped_nodes == []

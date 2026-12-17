@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import copy
 import json
@@ -9,6 +10,7 @@ import math
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 from typing import Any, Callable
@@ -38,6 +40,9 @@ from poe2_engine.data_extractor import (
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
 from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
+from poe2_engine.herald_chains import HERALD, probe_boss_mark, probe_herald
+from poe2_engine.mark_search import restore_sockets, select_mark_herald
+from poe2_engine.verifier import ACTIVATION_BUFF_MARKS
 from poe2_engine.lifecycle_curve import (
     UNIFIED_LIFECYCLE_CHECKPOINTS,
     annotate_early_trade_unique_swaps,
@@ -46,6 +51,7 @@ from poe2_engine.lifecycle_curve import (
     evaluate_playstyle_variants,
     is_hardcore_viable_stats,
     normalize_catalog_power_curves,
+    recheck_site_conditions,
 )
 from poe2_engine.leveling import _bfs_connected_prefix, _candidate_leveling_skills
 from poe2_engine.optimizer import (
@@ -68,6 +74,7 @@ from poe2_engine.skill_profiles import get_skill_profile
 from poe2_engine.pob_runtime import PoBWorker, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import PLAYSTYLE_INFO, normalize_playstyle
+from poe2_engine.site_mechanics import apply_variant_mechanics
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph, is_one_button_skill
 from poe2_engine.trainer import (
     ArchiveEntry,
@@ -953,6 +960,7 @@ def _reconstruct_spec_and_gear(
         one_button=is_1b,
         clear_skill="" if is_1b else str(entry.clear_skill or ""),
     )
+    restore_sockets(spec, entry.mark_herald_groups, is_1b)
     s_sock = getattr(entry, "spatial_jewel_socket", None)
     if s_jewel and s_sock is not None:
         spec["uniqueJewelSocketNodeId"] = int(s_sock)
@@ -1549,6 +1557,121 @@ def _slice_stage_weapon_sets(
     # Match |WS1| == |WS2| cleanly (un-peel most recently peeled WS1 nodes back into stage trunk)
     matched_w1 = peeled_w1[: len(grown_w2)]
     return matched_w1, grown_w2
+
+
+def _extract_variant_pob_tree_meta(
+    pob_code: str,
+    notable_by_low: dict[str, int],
+) -> tuple[list[int], list[int], str, int | None]:
+    """Parse WeaponSet1/WeaponSet2 node IDs and Amulet anoint directly from a variant PoB2 share code."""
+    if not pob_code:
+        return [], [], "", None
+    try:
+        pad = "=" * ((4 - len(pob_code) % 4) % 4)
+        xml_bytes = zlib.decompress(base64.urlsafe_b64decode(pob_code + pad))
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return [], [], "", None
+
+    ws1_nodes: list[int] = []
+    ws2_nodes: list[int] = []
+    spec = root.find("./Tree/Spec")
+    if spec is not None:
+        ws1_el = spec.find("WeaponSet1")
+        ws2_el = spec.find("WeaponSet2")
+        if ws1_el is not None:
+            ws1_nodes = [int(x) for x in (ws1_el.attrib.get("nodes") or "").split(",") if x.strip().isdigit()]
+        if ws2_el is not None:
+            ws2_nodes = [int(x) for x in (ws2_el.attrib.get("nodes") or "").split(",") if x.strip().isdigit()]
+
+    anoint_name = ""
+    anoint_nid: int | None = None
+    for item_el in root.findall("./Items/Item"):
+        txt = item_el.text or ""
+        if "Allocates " not in txt:
+            continue
+        for raw_line in txt.splitlines():
+            clean_line = re.sub(r"^(?:\{[^}]*\})+", "", raw_line.strip()).strip()
+            if clean_line.startswith("Allocates "):
+                cand_nm = clean_line[len("Allocates "):].strip()
+                if cand_nm:
+                    anoint_name = cand_nm
+                    anoint_nid = notable_by_low.get(cand_nm.lower())
+                    break
+        if anoint_name:
+            break
+
+    return ws1_nodes, ws2_nodes, anoint_name, anoint_nid
+
+
+def _build_variant_stage_trees(
+    gd: GameData,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    v_main: list[int],
+    v_asc: list[int],
+    v_ws1: list[int],
+    v_ws2: list[int],
+    v_ws2_low_set: set[str],
+    base_stages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build a 0-respec connected A1 -> Endgame BiS tree progression anchored to a variant's own tree."""
+    if not base_stages or not v_main:
+        return []
+    asc_graph = gd.ascendancy_graphs.get(asc.name)
+    asc_start = asc.start_node_id
+    out: list[dict[str, Any]] = []
+    prev_set: set[int] = set()
+    n_stages = len(base_stages)
+
+    for idx, base_stg in enumerate(base_stages):
+        is_final = idx == n_stages - 1
+        cp_def = UNIFIED_LIFECYCLE_CHECKPOINTS[min(idx, len(UNIFIED_LIFECYCLE_CHECKPOINTS) - 1)]
+        stg_lvl = int(base_stg.get("level") or cp_def.level)
+        if is_final:
+            stg_asc = list(v_asc)
+            stg_main = list(v_main)
+            stg_w1 = list(v_ws1)
+            stg_w2 = list(v_ws2)
+            asc_pts = sum(1 for n in stg_asc if not gd.nodes.get(n, {}).get("isMultipleChoiceOption"))
+        else:
+            asc_cap = int(base_stg.get("ascPoints") if base_stg.get("ascPoints") is not None else cp_def.ascendancy_points)
+            if asc_graph is not None and asc_start is not None and asc_cap > 0 and v_asc:
+                stg_asc = _bfs_connected_prefix(asc_graph, asc_start, list(v_asc), asc_cap)
+            else:
+                stg_asc = []
+            asc_pts = sum(1 for n in stg_asc if not gd.nodes.get(n, {}).get("isMultipleChoiceOption"))
+            stage_main_graph = gd.main_graph_for(asc.name, stg_asc)
+            cand_pool = [n for n in v_main if n != 56349] if stg_lvl <= 65 else list(v_main)
+            pts_cap = int(cp_def.passive_points)
+            stg_main = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, cand_pool, pts_cap)
+            stg_w1, stg_w2 = _slice_stage_weapon_sets(
+                gd,
+                cls,
+                asc.name,
+                stg_asc,
+                stg_main,
+                v_ws1,
+                v_ws2,
+                stg_lvl,
+                base_stg.get("skillGroups") or [],
+                v_ws2_low_set,
+            )
+
+        stg_nodes = list(dict.fromkeys([*stg_main, *stg_w2, *stg_asc]))
+        cur_set = set(stg_nodes)
+        new_cnt = len(cur_set - prev_set) if prev_set else len(cur_set)
+        respecs = len(prev_set - cur_set) if prev_set else 0
+        out.append({
+            "nodes": stg_nodes,
+            "ws1": stg_w1,
+            "ws2": stg_w2,
+            "ascPoints": asc_pts,
+            "newNodesCount": new_cnt,
+            "respecs": respecs,
+        })
+        prev_set = cur_set
+    return out
 
 
 def _build_leveling_roadmap(
@@ -2875,8 +2998,9 @@ def _enrich_single_build_entry(
     sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
     spec["includeGroupWitness"] = True
     ev_gw = worker.evaluate_spec(spec)
-    if ev_gw.ok:
-        ev1 = ev_gw
+    if not ev_gw.ok:
+        return None
+    ev1 = ev_gw
     earned_cfg_site, _ = witness_earned_config(
         HONEST_BOSS_CONFIG,
         gem,
@@ -2936,12 +3060,19 @@ def _enrich_single_build_entry(
         spec["includeGroupWitness"] = True
         spec["includeExports"] = True
         ev = worker.evaluate_spec(spec)
+    ev = recheck_site_conditions(worker, gd, spec, ev, gem, sup_gems, s1b)
+    if not (ev.ok and ev.pob_xml):
+        return None
+    ev, mark_search = select_mark_herald(worker, gd, spec, ev, gem, sup_gems, s1b)
     if not (ev.ok and ev.pob_xml):
         return None
     st = ev.stats
     paid_site = evaluate_paid_boss_cycle(
         gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
     )
+    if mark_search:
+        paid_site.duty_cycle_mult *= mark_search["dps"] / max(1.0, paid_site.realized_paid_dps)
+        paid_site.realized_paid_dps = mark_search["dps"]
 
     # Score per-node marginal PoB2 contributions (+% DPS, +% EHP, +Spirit, +Mana/s) across allocated tree & Ascendancy nodes
     node_impacts: dict[str, list[float | int]] = {}
@@ -3127,6 +3258,7 @@ def _enrich_single_build_entry(
                     ab_spec["config"] = w_cfg_ab
                     sync_main_skill_stat_set(ab_spec, gem, gear.offense_profile, game_data=gd)
                     ev_ab = worker.evaluate_spec(ab_spec)
+                    ev_ab = recheck_site_conditions(worker, gd, ab_spec, ev_ab, gem, ab_sup_objs, s1b)
                     if ev_ab.ok:
                         paid_ab = evaluate_paid_boss_cycle(
                             gem, ab_sup_objs, ev_ab.stats, ev_ab.group_witnesses, game_data=gd, one_button=s1b
@@ -3190,6 +3322,7 @@ def _enrich_single_build_entry(
         _reconstruct_spec_and_gear,
         _format_skill_groups,
         alt_entries=alt_entries,
+        base_search=mark_search,
     )
     lifecycle_data = evaluate_lifecycle_stages_in_pob(
         worker,
@@ -3283,14 +3416,76 @@ def _enrich_site_build_worker_task(
         return bid, None
 
 
+def _fresh_site_evaluation(record: Any, signature: str) -> bool:
+    """Do not reuse pre-verification variants, including on a cache-only refresh."""
+    if not isinstance(record, dict) or record.get("sig") != signature or not record.get("lifecycle"):
+        return False
+    variants = record.get("variants") or {}
+    for key in ("balanced", "softcore", "hardcore"):
+        variant = variants.get(key) or {}
+        evidence = variant.get("mechanicEvidence")
+        if not evidence or not variant.get("pobCode"):
+            return False
+        choice = variant.get("markSearch")
+        if choice:
+            # Never mix a cached all-buffs-on PoB result with a different
+            # rotation, or restore ground that failed the paid uptime check.
+            if choice.get("dps") != variant.get("dps") or not choice.get("trials"):
+                return False
+            if "groundPct" in choice and (choice["groundPct"] >= 70) != bool(evidence.get("shock")):
+                return False
+            equipped = {g["gems"][0]["n"] for g in variant.get("skillGroups", []) if g.get("gems")}
+            if any(name and name not in equipped for name in (choice.get("mark"), choice.get("herald"))):
+                return False
+        if "suppressedMarks" not in evidence and any(
+            group.get("gems") and group["gems"][0]["n"] in ACTIVATION_BUFF_MARKS
+            for group in variant.get("skillGroups", [])
+        ):
+            return False
+    return True
+
+
+def _mechanics_worker(task: tuple[str, str, bool, str]) -> dict[str, Any]:
+    cache_dir, code, one_button, kind = task
+    worker, gd = _get_process_worker(), _get_worker_game_data(cache_dir)
+    if kind == "bossMark":
+        return probe_boss_mark(worker, gd, code)
+    return probe_herald(worker, gd, code, one_button)
+
+
+def _add_mechanic_evidence(
+    variants: list[tuple[dict[str, Any], bool]], cache_dir: Path, workers: int, progress_cb,
+) -> bool:
+    """Probe each eligible final export once, including variants from an earlier cache."""
+    pending: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
+    for variant, one_button in variants:
+        evidence = variant["mechanicEvidence"]
+        gems = {g["n"] for group in variant["skillGroups"] for g in group.get("gems", [])}
+        if HERALD in gems and "heraldProbe" not in evidence:
+            pending.setdefault((variant["pobCode"], one_button, "heraldProbe"), []).append(evidence)
+        if "Charged Mark" in gems and not one_button and evidence["shock"] and "bossMark" not in evidence:
+            pending.setdefault((variant["pobCode"], one_button, "bossMark"), []).append(evidence)
+    if not pending:
+        return False
+    tasks = [(str(cache_dir), *key) for key in pending]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(tasks), workers or 8)) as pool:
+        for i, ((key, records), probe) in enumerate(zip(pending.items(), pool.map(_mechanics_worker, tasks)), 1):
+            for record in records:
+                record[key[2]] = probe
+            if progress_cb:
+                progress_cb(i, len(tasks), "Testing Marks and Herald of Thunder against packs and lone bosses")
+    return True
+
+
 def export_static_site(
     out_dir: Path = PROJECT_ROOT / "site",
     cache_dir: Path = CACHE_DIR,
     top_per_view: int = 20,
     enrich_pob: bool = True,
-    max_new_evals: int = 400,
+    max_new_evals: int = 2500,
     progress_cb: Callable[[int, int, str], None] | None = None,
     workers: int = 0,
+    loadout_depth: int = 1,
 ) -> dict[str, Any]:
     """Export all trained MAP-Elites archives & PoE2 0_5 tree topology to `site/data/`."""
     t0 = time.perf_counter()
@@ -3605,13 +3800,16 @@ def export_static_site(
             ).encode("utf-8", errors="replace")
         )
         sig = (
-            f"v18|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"v20|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
             f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
             f"|{str(getattr(e, 'stat_axis', '') or '')}"
             f"|{raw_sm_id}"
         )
+        for source in (e, *alts_for_sig.values()):
+            if source.mark_herald_groups is not None:
+                sig += "|" + json.dumps(source.mark_herald_groups, sort_keys=True)
         expected_sigs[bid] = sig
         cached = eval_cache.get(bid)
         needs_combo_ablation = (
@@ -3620,8 +3818,7 @@ def export_static_site(
             and isinstance(cached, dict)
             and "combo_ablation" not in cached
         )
-        needs_lifecycle = isinstance(cached, dict) and ("variants" not in cached or "lifecycle" not in cached)
-        if not cached or cached.get("sig") != sig or needs_combo_ablation or needs_lifecycle:
+        if not _fresh_site_evaluation(cached, sig) or needs_combo_ablation:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
     pending_evals.sort(
         key=lambda row: (
@@ -3701,9 +3898,25 @@ def export_static_site(
     def _get_fresh_cached_ev(bid_key: str) -> dict[str, Any] | None:
         rec = eval_cache.get(bid_key)
         exp_sig = expected_sigs.get(bid_key)
-        if isinstance(rec, dict) and exp_sig and rec.get("sig") == exp_sig:
+        if exp_sig and _fresh_site_evaluation(rec, exp_sig):
             return rec
         return None
+
+    # Never overwrite previously calculated DPS and share codes with archive estimates
+    # after a verifier upgrade, an evaluation failure or a partial refresh.
+    missing = [bid for bid in unique_builds if not _get_fresh_cached_ev(bid)]
+    if missing:
+        raise RuntimeError(
+            f"Site refresh incomplete for {len(missing)} builds ({', '.join(missing[:4])}). "
+            "Run export-site with PoB enrichment to finish. Existing build data was preserved."
+        )
+
+    if enrich_pob and _add_mechanic_evidence([
+        (eval_cache[bid]["variants"][key], row[3])
+        for bid, row in unique_builds.items()
+        for key in ("softcore", "hardcore", "balanced")
+    ], cache_dir, workers, progress_cb):
+        eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
 
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         entries_by_bid[bid] = e
@@ -4144,9 +4357,21 @@ def export_static_site(
             "chaosMaxHit": ev_stats["chaos_max_hit"] if ev_stats else None,
         }
         variants_cached = cached_ev.get("variants") if isinstance(cached_ev, dict) else None
+        notable_by_low_v: dict[str, int] = {
+            str(nd.get("name") or "").strip().lower(): int(nid)
+            for nid, nd in gd.nodes.items()
+            if nd.get("name") and not nd.get("ascendancyName")
+        }
+        base_end_sig = (
+            tuple(eff_m_rec),
+            tuple(e.ascendancy_nodes),
+            tuple(eff_w1_rec),
+            tuple(eff_w2_rec),
+        )
         if isinstance(variants_cached, dict) and isinstance(variants_cached.get("balanced"), dict):
-            variants_obj = copy.deepcopy(variants_cached)
-            variants_obj["balanced"]["skillGroups"] = skill_groups
+            # Balanced aliases Softcore in memory. Detach them so fresh and cached
+            # exports consume the same gear and evidence exactly once per variant.
+            variants_obj = {key: copy.deepcopy(value) for key, value in variants_cached.items()}
             for ps_v in ("balanced", "softcore", "hardcore"):
                 v_rec = variants_obj.get(ps_v)
                 if isinstance(v_rec, dict):
@@ -4167,10 +4392,88 @@ def export_static_site(
                         for vu in (v_rec.get("uniques") or ()):
                             if isinstance(vu, dict) and vu.get("name"):
                                 referenced_uniques.add(str(vu["name"]))
-                    for v_grp in (v_rec.get("skillGroups") or ()):
+                    v_skill_groups = v_rec.get("skillGroups") or []
+                    for v_grp in v_skill_groups:
                         for vg in (v_grp.get("gems") or ()):
                             if vg.get("n"):
                                 referenced_gems.add(str(vg["n"]))
+                    # Hydrate each variant's OWN exact WS1/WS2 split, anoint, and 9-stage connected tree prefix
+                    # so Dedicated HC/SC forks never inherit Softcore WS nodes or jump abruptly at Endgame BiS.
+                    v_raw_main = [int(n) for n in (v_rec.get("mainNodes") or ())]
+                    v_raw_asc = [int(n) for n in (v_rec.get("ascNodes") or ())]
+                    if v_raw_main:
+                        pob_w1, pob_w2, pob_anoint, pob_anoint_nid = _extract_variant_pob_tree_meta(
+                            str(v_rec.get("pobCode") or ""),
+                            notable_by_low_v,
+                        )
+                        has_explicit_ws = isinstance(v_rec.get("ws1Nodes"), list) and isinstance(v_rec.get("ws2Nodes"), list)
+                        v_w1_in = [int(n) for n in v_rec["ws1Nodes"]] if has_explicit_ws else pob_w1
+                        v_w2_in = [int(n) for n in v_rec["ws2Nodes"]] if has_explicit_ws else pob_w2
+                        if s1b or e.one_button:
+                            v_w1_in, v_w2_in = [], []
+                        v_w2_in_set = set(v_w2_in)
+                        v_core_m = [n for n in v_raw_main if n not in v_w2_in_set]
+                        v_eff_m, v_eff_w1, v_eff_w2 = sanitize_ci_es_bypass_nodes(
+                            gd,
+                            cls.start_node_id,
+                            asc.name,
+                            v_raw_asc,
+                            v_core_m,
+                            v_w1_in,
+                            v_w2_in,
+                        )
+                        v_ws_meta = classify_weapon_set2_candidates(
+                            v_skill_groups if v_skill_groups else raw_skills_src,
+                            gd,
+                            asc_nodes=v_raw_asc,
+                            one_button=bool(s1b or e.one_button),
+                        )
+                        if v_ws_meta["mode"] == "none" or not v_ws_meta["group_indices"] or not v_eff_w2:
+                            v_eff_w1 = []
+                            v_eff_w2 = []
+                            v_ws1_lbl = ""
+                            v_ws2_lbl = ""
+                            v_ws2_sks: list[str] = []
+                            for v_grp_u in v_skill_groups:
+                                v_grp_u.pop("ws", None)
+                        else:
+                            v_ws1_lbl = str(v_ws_meta["ws1_label"])
+                            v_ws2_lbl = str(v_ws_meta["ws2_label"])
+                            v_ws2_sks = [str(x) for x in v_ws_meta["skill_names"]]
+                            v_ws2_low_tmp = {x.lower() for x in v_ws2_sks}
+                            for v_gi, v_grp_u in enumerate(v_skill_groups):
+                                vg0 = str((v_grp_u.get("gems") or [{}])[0].get("n") or "").strip().lower()
+                                if v_gi == 0:
+                                    v_grp_u["ws"] = 1
+                                elif vg0 in v_ws2_low_tmp:
+                                    v_grp_u["ws"] = 2
+                                else:
+                                    v_grp_u.pop("ws", None)
+                        v_rec["mainNodes"] = list(v_eff_m)
+                        v_rec["ascNodes"] = list(v_raw_asc)
+                        v_rec["ws1Nodes"] = list(v_eff_w1)
+                        v_rec["ws2Nodes"] = list(v_eff_w2)
+                        v_rec["ws1Label"] = v_ws1_lbl
+                        v_rec["ws2Label"] = v_ws2_lbl
+                        v_rec["ws2Skills"] = v_ws2_sks
+                        if not v_rec.get("anoint") and pob_anoint:
+                            v_rec["anoint"] = pob_anoint
+                            v_rec["anointNodeId"] = pob_anoint_nid
+                        v_sig = (tuple(v_eff_m), tuple(v_raw_asc), tuple(v_eff_w1), tuple(v_eff_w2))
+                        if v_sig != base_end_sig and leveling_stages:
+                            v_rec["stageTrees"] = _build_variant_stage_trees(
+                                gd,
+                                cls,
+                                asc,
+                                v_eff_m,
+                                v_raw_asc,
+                                v_eff_w1,
+                                v_eff_w2,
+                                {x.lower() for x in v_ws2_sks},
+                                leveling_stages,
+                            )
+                        else:
+                            v_rec.pop("stageTrees", None)
             hc_viable = is_hardcore_viable_stats(
                 variants_obj.get("hardcore") or variants_obj["balanced"],
                 stage="endgame",
@@ -4219,10 +4522,21 @@ def export_static_site(
         for ps_fill in ("balanced", "softcore", "hardcore"):
             v_fill = variants_obj.get(ps_fill)
             if isinstance(v_fill, dict):
+                apply_variant_mechanics(v_fill, resolved_gear_slots, e.main_skill, live_cp, live_cm)
+                if discovered_combo_obj is not None:
+                    # The measured lift belongs only to the exact kit we ablated.
+                    v_fill["discovered_combo"] = (
+                        discovered_combo_obj if v_fill.get("pobCode") == cached_ev["pob_code"] else None
+                    )
                 if v_fill.get("uniquesCount") is None:
                     v_fill["uniquesCount"] = len(v_fill["uniques"]) if isinstance(v_fill.get("uniques"), list) else base_uniq_cnt
                 if v_fill.get("divines") is None:
                     v_fill["divines"] = round(e.estimated_divines, 1)
+        live_cp = bal_v.get("comboPartner", live_cp)
+        live_cm = bal_v.get("comboMechanic", live_cm)
+        discovered_combo_obj = bal_v.get("discovered_combo")
+        if bal_v.get("skillGroups"):
+            skill_groups = bal_v["skillGroups"]
         variants_summary = {
             ps_k: {
                 k_num: variants_obj[ps_k].get(k_num)
@@ -4233,7 +4547,9 @@ def export_static_site(
                     "hcStressPassed", "hcStressMargin", "allHcScenariosPassed",
                     "oneShotDeaths", "score", "simBosser", "simMapper", "simTank",
                     "spiritUnreserved", "divines", "uniquesCount",
+                    "mechanicCombos", "comboPartner", "comboMechanic", "discovered_combo",
                 )
+                if k_num in variants_obj[ps_k]
             }
             for ps_k in ("softcore", "hardcore", "balanced")
             if isinstance(variants_obj.get(ps_k), dict)
@@ -4439,6 +4755,8 @@ def export_static_site(
         build_record["hasNew10"] = bool(is_new10_cls or is_new10_sk)
         if discovered_combo_obj is not None:
             build_record["discovered_combo"] = discovered_combo_obj
+        if bal_v.get("mechanicCombos"):
+            build_record["mechanicCombos"] = bal_v["mechanicCombos"]
         builds_out[bid] = build_record
 
         export_payload: dict[str, Any] = {
@@ -4463,8 +4781,14 @@ def export_static_site(
             export_payload["skillMinionLevel"] = skill_minion_level
         if discovered_combo_obj is not None:
             export_payload["discovered_combo"] = discovered_combo_obj
+        if bal_v.get("mechanicCombos"):
+            export_payload["mechanicCombos"] = bal_v["mechanicCombos"]
         exports_by_bid[bid] = export_payload
 
+    from poe2_engine.loadout_catalog import enrich_loadouts
+    new_loadouts = enrich_loadouts(
+        builds_out, exports_by_bid, cache_dir, econ, workers, enrich_pob, progress_cb, loadout_depth,
+    )
     # Normalize cross-catalog 7-stage Power Curves (Lv 14 -> Lv 95 BiS) and write per-build export JSONs
     normalize_catalog_power_curves(builds_out, exports_by_bid)
     for bid, export_payload in exports_by_bid.items():
@@ -4707,6 +5031,7 @@ def export_static_site(
         "exported_builds": len(builds_out),
         "pob_enriched": sum(1 for b in builds_out.values() if b["pobVerified"]),
         "new_pob_evals": new_evals_done,
+        "new_loadout_searches": new_loadouts,
         "views": len(views_out),
         "wasm_bundle": wasm_res,
         "elapsed_seconds": elapsed,

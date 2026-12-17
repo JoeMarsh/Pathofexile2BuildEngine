@@ -757,6 +757,7 @@ class PoBWorker:
         main_socket_group: int = 1,
         config: dict[str, Any] | None = None,
         include_group_witness: bool = False,
+        include_exports: bool = False,
     ) -> EvaluationResult:
         """Fast skill/support/spirit swap on the already-loaded PoB2 build (skips item & tree re-parsing!)."""
         payload: dict[str, Any] = {
@@ -767,6 +768,8 @@ class PoBWorker:
             payload["config"] = config
         if include_group_witness:
             payload["includeGroupWitness"] = True
+        if include_exports:
+            payload["includeExports"] = True
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 

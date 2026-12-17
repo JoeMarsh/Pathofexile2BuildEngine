@@ -1560,9 +1560,11 @@ def promote_tiers(
 def export_site(
     out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
     top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
-    no_pob: bool = typer.Option(False, "--no-pob", help="Skip single-worker PoB2 enrichment for uncached builds (instant pure-JSON refresh)."),
+    no_pob: bool = typer.Option(False, "--no-pob", help="Use verified cached builds only. Stop if any build needs a new PoB2 evaluation."),
     promote: bool = typer.Option(False, "--promote/--no-promote", help="Run legacy upward tier promotion before exporting."),
-    max_new_evals: int = typer.Option(2500, "--max-new-evals", help="Cap on uncached PoB2 evaluations per export."),
+    max_new_evals: int = typer.Option(2500, "--max-new-evals", help="Cap on uncached guide evaluations. Role trials run separately."),
+    loadout_depth: int = typer.Option(1, "--loadout-depth", min=1, max=8,
+                                    help="Breadth of the boss and mapping combination search per variant."),
 ) -> None:
     """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
     if promote:
@@ -1582,6 +1584,7 @@ def export_site(
             top_per_view=top,
             enrich_pob=not no_pob,
             max_new_evals=max_new_evals,
+            loadout_depth=loadout_depth,
             progress_cb=_cb,
         )
 
@@ -1589,7 +1592,7 @@ def export_site(
         f"[bold green]Static site data exported![/bold green] ([cyan]{res['out_dir']}[/cyan], {res['elapsed_seconds']}s)\n"
         f"  Tree Version: [bold]{res['tree_version']}[/bold] | Views: {res['views']} | "
         f"Unique Builds: {res['exported_builds']} | PoB2 Enriched: {res['pob_enriched']} "
-        f"(new evals: {res['new_pob_evals']})\n"
+        f"(new evals: {res['new_pob_evals']}, new loadout searches: {res['new_loadout_searches']})\n"
         f"  Preview locally: [cyan]python -m http.server 8080 -d {out_dir}[/cyan]"
     )
 

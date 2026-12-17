@@ -1383,6 +1383,48 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   padding: 2px 7px;
   font-size: 10.5px;
 }
+.bc-banner-top .engine-combo-badge {
+  margin-left: auto;
+  margin-right: 8px;
+  padding: 5px 8px;
+  background: #231826ed;
+}
+.combo-callout-note {
+  margin: 0;
+  border-left: 2px solid #e8ad55;
+  padding: 3px 0 3px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #e4d8c8;
+}
+.combo-callout-note strong { margin-right: 6px; color: #ffce80; }
+.combo-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  counter-reset: comboStep;
+  list-style: none;
+}
+.combo-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 6px;
+  background: #070e1b80;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #e6e9f2;
+}
+.combo-steps li::before {
+  counter-increment: comboStep;
+  content: counter(comboStep);
+  font-weight: 800;
+  color: #7dd3fc;
+}
+.combo-callout-head:not(:first-child) { border-top: 1px solid var(--border); padding-top: 10px; }
 .combo-callout {
   padding: 13px 15px;
   border-radius: var(--radius-md);
@@ -1394,6 +1436,39 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   gap: 9px;
 }
 .combo-callout[hidden] { display: none; }
+.role-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: #bfc6d6; font-size: 12px; }
+.role-title { color: #ffce80; font-size: 14px; }
+.role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 10px; align-items: start; margin-top: 9px; }
+.role-choice { min-width: 0; border: 1px solid #42465a; border-radius: 9px; background: #101520; color: #c5ccdb; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.role-choice:not(details), .role-choice summary { padding: 10px 13px; }
+.role-choice summary { cursor: pointer; }
+.role-choice summary:hover { background: #ffffff06; }
+.role-choice strong { color: #f0f3fb; }
+.role-choice b { margin-left: 6px; color: #f7c778; font-variant-numeric: tabular-nums; }
+.role-mapping b { color: #64d6ff; }
+.role-choice summary span { display: block; margin-left: 16px; color: #dde4ee; }
+.role-evidence { margin: 0 13px; padding: 2px 0 12px; border-top: 1px solid var(--border); }
+.role-evidence p, .role-evidence ul { margin: 8px 0; }
+.role-evidence ul { padding-left: 18px; }
+.role-evidence li + li { margin-top: 6px; }
+.role-evidence li div { color: #b2bed1; }
+.route-stats table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.route-stats th, .route-stats td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+.route-stats th:first-child { text-align: left; }
+.route-stats thead th { color: #79daff; }
+.route-stats tbody th { font-weight: 500; }
+.route-stats tbody td { color: #eef4fc; white-space: nowrap; }
+.route-stats small { display: block; color: #abb9ca; font-size: 11px; }
+.route-trials summary { color: #79daff; padding: 6px 0; font-weight: 600; }
+.route-scroll { max-height: 255px; overflow: auto; }
+.route-scroll thead { position: sticky; top: 0; background: #192333; }
+.mark-comparison { min-width: 0; font-size: 13px; line-height: 1.5; color: #e6e9f2; }
+.mark-comparison summary { color: #ffce80; font-weight: 700; cursor: pointer; }
+.mark-comparison p { margin: 8px 0; }
+.mark-table-wrap { overflow-x: auto; }
+.mark-comparison table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.mark-comparison td, .mark-comparison th { padding: 6px 10px; text-align: left; white-space: nowrap; border-top: 1px solid var(--border); }
+.mark-comparison .chosen { background: #10b98116; color: #73f5ca; font-weight: 700; }
 .combo-callout-head {
   display: flex;
   align-items: center;
@@ -2655,15 +2730,17 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   .scatter-wrap { height: 300px; }
 }
 
-/* Passive Tree Leveling Stage Scrubber & Stage Skills/Upgrade Panel */
+/* Global Leveling Stage Scrubber & Stage Skills/Upgrade Panel */
 .tree-stage-bar {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(11, 15, 25, 0.72);
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(15, 20, 32, 0.72);
 }
 .tree-stage-lbl {
   font-size: 10.5px;
@@ -2894,7 +2971,7 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(15, 20, 32, 0.78);

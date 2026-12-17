@@ -7,6 +7,7 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=3";
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
+import { engineCombos, forComboContext, matchesEngineCombo, markComparison, variantStageLinks, gainPercent, roleCode } from "./engine_combos.js?v=5";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=6";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
 import { initMetaOptimizer } from "./meta-optimizer.js?v=21";
@@ -332,12 +333,16 @@ function engineComboTooltip(dc) {
   if (!dc) return "";
   const parts = [];
   const label = dc.label || "Engine-Discovered Combo";
+  if (dc.scope === "mapping" && !dc.loadout) parts.push("Mapping · requires a kill");
   const syn = Number(dc.synergy_ratio || 0);
   parts.push(syn > 1.01 ? `${label} (${syn.toFixed(2)}× synergy)` : label);
   if (Array.isArray(dc.pieces) && dc.pieces.length) {
     parts.push(`Pieces: ${dc.pieces.join(" + ")}`);
   }
   if (dc.summary) parts.push(String(dc.summary));
+  if (dc.steps) parts.push(dc.steps.join(" → "));
+  if (dc.metric) parts.push(String(dc.metric));
+  if (dc.note) parts.push(String(dc.note));
   return parts.join(" · ");
 }
 
@@ -346,7 +351,9 @@ function engineComboBadgeHtml(dc, compact = false) {
   const syn = Number(dc.synergy_ratio || 0);
   const synTxt = syn > 1.05 ? ` · ${syn.toFixed(2)}×` : "";
   const tip = engineComboTooltip(dc);
-  const labelTxt = compact ? `⚡ Engine Combo${synTxt}` : `⚡ Engine-Discovered Combo${synTxt}`;
+  const labelTxt = dc.loadout ? (dc.scope === "mapping" ? "⚡ Mapping setup" : "⚡ Bossing setup") :
+    dc.scope === "mapping" ? "⚡ Mapping Combo" :
+    compact ? `⚡ Engine Combo${synTxt}` : dc.metric ? "⚡ Engine Combo · Boss" : `⚡ Engine-Discovered Combo${synTxt}`;
   return `<span class="engine-combo-badge ${compact ? "compact" : ""}" title="${esc(tip)}">${esc(labelTxt)}</span>`;
 }
 
@@ -358,6 +365,9 @@ function renderComboCalloutHtml(dc) {
   const axisLbl = formatStatAxisLabel(dc.stat_axis);
   const pieces = Array.isArray(dc.pieces) ? dc.pieces.filter(Boolean) : [];
   const liftPills = [];
+  const mapping = dc.scope === "mapping";
+  if (mapping) liftPills.push(`<span class="combo-lift-pill axis">Requires a kill · No lone-boss DPS</span>`);
+  else if (dc.metric) liftPills.push(`<span class="combo-lift-pill dps" title="Configured PoB2 output for this mechanic. Included in the build calculation.">${esc(dc.metric)}</span>`);
   if (syn > 1.01) liftPills.push(`<span class="combo-lift-pill syn">${syn.toFixed(2)}× Synergy</span>`);
   if (dpsLift > 1.05) liftPills.push(`<span class="combo-lift-pill dps">${dpsLift.toFixed(2)}× DPS Lift</span>`);
   else if (dpsLift > 0 && dpsLift <= 0.95) liftPills.push(`<span class="combo-lift-pill loss">${dpsLift.toFixed(2)}× DPS</span>`);
@@ -368,14 +378,124 @@ function renderComboCalloutHtml(dc) {
   return `
     <div class="combo-callout-head">
       <div class="combo-callout-title-row">
-        <span class="engine-combo-badge">⚡ Engine-Discovered Combo</span>
+        <span class="engine-combo-badge">${mapping ? "⚡ Engine Combo · Mapping" : dc.metric ? "⚡ Engine Combo · Boss" : "⚡ Engine-Discovered Combo"}</span>
         <strong class="combo-callout-label">${esc(dc.label || "Emergent Synergy")}</strong>
       </div>
       ${liftPills.length ? `<div class="combo-callout-lifts">${liftPills.join("")}</div>` : ""}
     </div>
     ${pieces.length ? `<div class="combo-callout-pieces">${pieces.map((p) => `<span class="combo-piece-chip">${esc(p)}</span>`).join(`<span class="combo-piece-plus" aria-hidden="true">+</span>`)}</div>` : ""}
     ${dc.summary ? `<p class="combo-callout-summary">${esc(dc.summary)}</p>` : ""}
+    ${dc.steps?.length ? `<ol class="combo-steps">${dc.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}
+    ${dc.note ? `<p class="combo-callout-note"><strong>${mapping ? "Limits" : "Trade-off"}</strong> ${esc(dc.note)}</p>` : ""}
   `;
+}
+
+function renderRouteStats(pick) {
+  const { baseRoute: base, route, alternatives = [] } = pick;
+  const count = r => `${r.completed}/${r.attempts}`;
+  const seconds = (r, key) => `${(r[key] / r.attempts).toFixed(1)}s`;
+  const metrics = [
+    ["Completed maps/hour", r => r.mapsPerHour.toFixed(2)],
+    ["Mapping DPS", r => fmtInt(r.mappingDps)],
+    ["Maps/h by batch", r => r.batchRates.map(n => n.toFixed(2)).join(" / ")],
+    ["Completed", count],
+    ["Deathless", r => `${r.deathless}/${r.attempts}`],
+    ["Time per attempt", r => seconds(r, "elapsed")],
+    ["Packs & rares", r => seconds(r, "combat")],
+    ["Travel", r => seconds(r, "travel")],
+    ["Map boss", r => seconds(r, "boss")],
+  ];
+  const changed = pick.status === "selected";
+  return `<div class="route-stats">
+    <p>Neutral T15 simulation · ${route.layouts} ${route.layouts === 1 ? "route" : "routes"} · ${route.attempts} attempts per setup · ${pick.trials} setups</p>
+    <table><thead><tr><th>Metric</th><th>Guide</th>${changed ? "<th>Mapping pick</th>" : ""}</tr></thead>
+      <tbody>${metrics.map(([label, show]) => `<tr><th>${label}</th><td>${show(base)}</td>${changed ? `<td>${show(route)}</td>` : ""}</tr>`).join("")}</tbody>
+    </table>
+    <p>Mapping DPS counts enemy life cleared during pack and rare combat. Maps/hour counts completed objectives over all elapsed time, including failed attempts, travel, retries and the boss.</p>
+    ${alternatives.length ? `<details class="route-trials"><summary>Compare ${alternatives.length} alternatives</summary>
+      <div class="route-scroll"><table><thead><tr><th>Changes</th><th>Map DPS</th><th>Maps/h</th><th>Clears</th></tr></thead>
+      <tbody>${alternatives.map(a => `<tr><th>${esc(a.changes.join(" + "))}<small>${esc(a.reason)}</small></th>
+        <td>${fmtCompact(a.mappingDps)}</td><td>${a.mapsPerHour.toFixed(2)}</td><td>${a.completed}/${route.attempts}</td></tr>`).join("")}</tbody></table></div>
+    </details>` : ""}
+  </div>`;
+}
+
+function renderLoadouts(build) {
+  const search = build.loadouts;
+  if (!search?.status) return "";
+  const title = '<strong class="role-title">Engine Combo · Endgame setups</strong>';
+  if (search.status !== "tested") {
+    return `<div class="role-header">${title}<span>Guide retained · Could not reproduce a reliable baseline.</span></div>`;
+  }
+  const cards = ["boss", "mapping"].map(mode => {
+    const pick = search[mode];
+    const map = mode === "mapping";
+    const label = map ? "Mapping" : "Bossing";
+    if (pick?.baseline == null || (map && (pick.metric !== "mapsPerHour" || !pick.route || !pick.baseRoute))) {
+      return `<div class="role-choice"><strong>${label}</strong> · No reliable comparison</div>`;
+    }
+    const changed = pick.status === "selected";
+    const value = n => map ? n.toFixed(2) : fmtInt(n);
+    const metric = map ? "simulated maps/h" : "sustained DPS";
+    const gain = changed ? (pick.baseline ? `+${gainPercent(pick)}%` : "First clears") : "Keep guide";
+    const headline = pick.changes.map(c => c.to).join(" + ") ||
+      (pick.trials > 1 ? "No verified upgrade" : "Only the guide passed");
+    const edits = pick.changes.map(c => `<li>
+      <strong>${esc(c.target)}</strong> · ${c.from ? esc(c.from) + " → " : "Add "}${esc(c.to)}
+      ${c.cost ? ` · ~${esc(c.cost)} Div` : ""}
+      ${c.effect ? `<div>${esc(c.effect)}</div>` : ""}
+      ${c.mechanics?.length ? `<div>Matched mechanics · ${esc(c.mechanics.map(m => m.replaceAll("_", " ")).join(", "))}</div>` : ""}
+      ${pick.changes.length > 1 ? `<div>Without this swap · ${value(c.without)} ${metric}</div>` : ""}
+    </li>`).join("");
+    const extra = pick.interactionPct;
+    const interaction = extra == null ? "" : extra === 0 ? "<p>The two changes scale independently.</p>" :
+      `<p>Combined effect is ${Math.abs(extra).toFixed(2)}% ${extra < 0 ? "below" : "above"} the product of the two individual multipliers.</p>`;
+    const limits = map
+      ? "Upgrades must improve both batches, gain at least 0.5% overall and maintain completions. Hardcore upgrades require deathless runs. The map boss uses each setup’s own Pinnacle damage. Looting and hideout time are excluded. The guide leaderboard uses a separate weighted benchmark."
+      : "Single target without adds. Accounts for setup and resource limits. Kill-triggered Herald damage is excluded.";
+    return `<details class="role-choice role-${mode}">
+      <summary><strong>${label}</strong> <b>${gain}</b> · ${map ? `${value(pick.value)} ${metric} · ${fmtCompact(pick.route.mappingDps)} DPS` : metric}
+        <span>${esc(headline)}</span></summary>
+      <div class="role-evidence">
+        ${map ? renderRouteStats(pick) : `<p><strong>${value(pick.baseline)} → ${value(pick.value)} ${metric}</strong> · ${pick.trials} valid setups</p>`}
+        <p>Shortlist · ${esc(search.pool?.skill)} skill changes · ${esc(search.pool?.support)} support changes · ${esc(search.pool?.unique)} unique changes</p>
+        ${edits ? `<ul>${edits}</ul>` : ""}${interaction}
+        ${pick.signals?.length ? `<p>${esc(pick.signals.join(" · "))}</p>` : ""}
+        ${changed ? `<p>Effective HP · ${fmtInt(pick.baseEhp)} → ${fmtInt(pick.ehp)}</p>` : ""}
+        ${changed && pick.maxHits ? `<p>Max hit (physical / elemental / chaos) · ${pick.baseMaxHits.map(fmtCompact).join(" / ")} → ${pick.maxHits.map(fmtCompact).join(" / ")}</p>` : ""}
+        <p>${limits}</p>
+        ${changed && roleCode(build, mode) ? `<button type="button" class="btn btn-sm btn-gold" data-role-code="${mode}">Copy ${map ? "mapping" : "boss"} PoB</button>` : ""}
+      </div>
+    </details>`;
+  });
+  return `<section class="role-panel"><div class="role-header">${title}
+    <span>Best of ${search.attempted} setups considered · Stats and header Copy PoB use the guide</span>
+    </div><div class="role-grid">${cards.join("")}</div></section>`;
+}
+
+function renderMarkComparison(choice) {
+  const comparison = markComparison(choice);
+  if (!comparison) return "";
+  const { rows, delta } = comparison;
+  const gain = delta > 0 ? ` · +${delta.toFixed(1)}% sustained boss DPS` : "";
+  const showHerald = rows.some(t => t.herald);
+  const showMark = rows.some(t => t.mark);
+  const coverage = choice.groundPct != null
+    ? ` Estimated Shocked Ground coverage is ${Number(choice.groundPct).toFixed(1)}% of hits against a stationary target.` : "";
+  return `<details class="mark-comparison">
+    <summary>Compare ${rows.length} tested setups${gain}</summary>
+    <p>Ranked by estimated sustained boss DPS after setup time.${showHerald ? " Switching Heralds requires a supported mapping trigger, which also breaks DPS ties. Kills add no damage against a lone boss." : ""}${coverage}</p>
+    <div class="mark-table-wrap"><table>
+      <thead><tr><th>Setup</th>${showMark ? "<th>Mark</th>" : ""}${showHerald ? "<th>Herald</th>" : ""}<th>Boss DPS</th>${showHerald ? "<th>Mapping trigger</th>" : ""}</tr></thead>
+      <tbody>${rows.map(t => `<tr class="${t.selected ? "chosen" : ""}">
+        <td>${t.selected ? (t.original ? "Kept original" : "Selected") : t.original ? "Original" : "Tested"}</td>
+        ${showMark ? `<td>${esc(t.mark || "None")}</td>` : ""}
+        ${showHerald ? `<td>${esc(t.herald || "None")}</td>` : ""}
+        <td>${Number(t.dps).toLocaleString("en-US")}</td>
+        ${showHerald ? `<td>${t.mapping ? (t.herald === "Herald of Thunder" ? "Shocked kill" : "Shatter") : t.herald ? "Unproven" : "—"}</td>` : ""}
+      </tr>`).join("")}</tbody>
+    </table></div>
+  </details>`;
 }
 
 function buildTradeUrl(slug, league = state.tradeLeague) {
@@ -583,37 +703,69 @@ function stripBraces(txt) {
   return String(txt || "").replace(/\{/g, "(").replace(/\}/g, ")");
 }
 
+function sameNodeList(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const setB = new Set(b.map(Number));
+  for (const n of a) {
+    if (!setB.has(Number(n))) return false;
+  }
+  return true;
+}
+
+function getVariantStageTreeOverlay(b, exp, stageIdx) {
+  const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
+  if (!vRec) return null;
+  const stages = (exp && exp.levelingStages) || [];
+  const hasStages = Array.isArray(vRec.stageTrees) && vRec.stageTrees.length === stages.length;
+  if (hasStages && stageIdx >= 0 && stageIdx < stages.length && vRec.stageTrees[stageIdx]) {
+    return {
+      vRec,
+      stageTree: vRec.stageTrees[stageIdx],
+      prevStageTree: stageIdx > 0 ? vRec.stageTrees[stageIdx - 1] : null,
+    };
+  }
+  return { vRec, stageTree: null, prevStageTree: null };
+}
+
 function buildStagePoe2Json(build, exp, stageIdx) {
   const stages = (exp && exp.levelingStages) || [];
   const stg = stages[stageIdx];
   if (!stg) return null;
 
-  // Use exact Headless PoB2-exported .build JSON for Endgame stage when available
-  if (stageIdx === stages.length - 1 && exp.poe2BuildJson) {
+  const vOverlay = getVariantStageTreeOverlay(build, exp, stageIdx);
+  const vStg = vOverlay && vOverlay.stageTree ? vOverlay.stageTree : null;
+  const vRec = vOverlay ? vOverlay.vRec : null;
+  const hasVariantTree = Boolean(vStg);
+
+  const endgame = stageIdx === stages.length - 1;
+  const baseExport = endgame && !hasVariantTree && exp.poe2BuildJson;
+  if (baseExport && (!vRec?.pobCode || vRec.pobCode === exp.pobCode)) {
     return exp.poe2BuildJson;
   }
 
   const ascCluster = state.topo.ascendancyClusters[build.ascendancy] || {};
-  const ws1Set = new Set(stg.ws1 || []);
-  const ws2Set = new Set(stg.ws2 || []);
+  const activeNodes = (vStg ? vStg.nodes : stg.nodes) || [];
+  const ws1Set = new Set((vStg ? vStg.ws1 : stg.ws1) || []);
+  const ws2Set = new Set((vStg ? vStg.ws2 : stg.ws2) || []);
 
   // Track which stage first allocated each node for clean in-game tooltips
   const firstSeen = new Map();
   for (let i = 0; i <= stageIdx; i++) {
     const s = stages[i];
-    for (const nid of s.nodes || []) {
+    const sNodes = (hasVariantTree && vRec?.stageTrees?.[i]?.nodes) || s.nodes || [];
+    for (const nid of sNodes) {
       if (!firstSeen.has(nid)) firstSeen.set(nid, s);
     }
   }
 
   const passives = [];
-  for (const nid of stg.nodes || []) {
+  for (const nid of activeNodes) {
     const nd = state.topo.nodes[String(nid)];
     if (!nd || !nd.sid) continue;
     const ws = ws1Set.has(nid) && !ws2Set.has(nid) ? 1 : ws2Set.has(nid) && !ws1Set.has(nid) ? 2 : 0;
     const fs = firstSeen.get(nid);
-    const ws1Txt = build.ws1Label || "Weapon Set 1 (Main DPS)";
-    const ws2Txt = build.ws2Label || (build.clearSkill ? `Weapon Set 2 (Clear: ${build.clearSkill})` : "Weapon Set 2");
+    const ws1Txt = (vRec && vRec.ws1Label) || build.ws1Label || "Weapon Set 1 (Main DPS)";
+    const ws2Txt = (vRec && vRec.ws2Label) || build.ws2Label || (build.clearSkill ? `Weapon Set 2 (Clear: ${build.clearSkill})` : "Weapon Set 2");
     const wsTag = ws === 1 ? ` | ${ws1Txt}` : ws === 2 ? ` | ${ws2Txt}` : "";
     const note =
       fs && fs.stage === stg.stage
@@ -627,7 +779,8 @@ function buildStagePoe2Json(build, exp, stageIdx) {
   }
 
   const skills = [];
-  for (const grp of stg.skillGroups || []) {
+  const links = variantStageLinks(stg, vRec, endgame);
+  for (const grp of links) {
     if (grp.innate || grp.role === "innate") continue;
     const gMeta = state.catalog.gems[grp.name];
     if (!gMeta || !gMeta.gid) continue;
@@ -642,6 +795,9 @@ function buildStagePoe2Json(build, exp, stageIdx) {
     skills.push(obj);
   }
 
+  if (baseExport && !vRec?.gearSlots?.length) return { ...baseExport, skills };
+  const spirit = endgame && vRec?.skillGroups?.length
+    ? links.filter(g => g.role === "spirit").map(g => g.name) : stg.spiritGems || [];
   return {
     name: stripBraces(`${build.ascendancy} ${build.mainSkill} - 0${stg.stage} ${stg.label} (Lv ${stg.level})`),
     ascendancy: ascCluster.internalId || "",
@@ -650,7 +806,7 @@ function buildStagePoe2Json(build, exp, stageIdx) {
       `Stage ${stg.stage}/${stages.length}: ${stg.label} (Lv ${stg.level})\n` +
         `Active Skill: ${stg.skill} (${stg.unlockLabel || (stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill")})\n` +
         `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
-        `Spirit: ${(stg.spiritGems || []).join(", ") || "None"}\n` +
+        `Spirit: ${spirit.join(", ") || "None"}\n` +
         `Passives: ${stg.passiveCount} (0 respecs)` +
         (stg.playTip ? `\nHow to Play: ${stg.playTip}` : "")
     ),
@@ -791,7 +947,7 @@ function applyActiveLensToBuild(b, tierKey = state.tier, playstyleKey = state.pl
     out.activeUniquesCount = cpKey === "starter" ? 0 : (cp.uniquesCount ?? (b.uniques?.length || 0));
     out.charLevel = cpKey === "starter" ? 88 : 92;
   }
-  return out;
+  return forComboContext(out, vSum, cpKey === "endgame");
 }
 
 function getAllPoolRows(view) {
@@ -835,7 +991,7 @@ function getViewRows(ignoreClassAndSearch = false) {
   let filtered = getAllPoolRows(view);
   let searchRankMap = null;
   if (!ignoreClassAndSearch) {
-    if (state.onlyEngineCombos) filtered = filtered.filter((r) => Boolean(r.discovered_combo));
+    if (state.onlyEngineCombos) filtered = filtered.filter((r) => engineCombos(r).length);
     if (state.onlySameSkill) filtered = filtered.filter((r) => Boolean(r.sameSkillStartToEnd));
     if (state.onlyStarterViable) filtered = filtered.filter((r) => r.starterViable !== false);
     if (state.onlyNew10) filtered = filtered.filter((r) => Boolean(r.hasNew10 || isNew10Class(r.className) || isNew10Asc(r.ascendancy) || isNew10Gem(r.mainSkill)));
@@ -865,18 +1021,7 @@ function getViewRows(ignoreClassAndSearch = false) {
           searchRankMap.set(r.id, 4);
           return true;
         }
-        if (r.discovered_combo) {
-          const dc = r.discovered_combo;
-          if (
-            (dc.label || "").toLowerCase().includes(q) ||
-            (dc.summary || "").toLowerCase().includes(q) ||
-            (dc.stat_axis || "").toLowerCase().includes(q) ||
-            (dc.pieces || []).some((p) => String(p).toLowerCase().includes(q))
-          ) {
-            searchRankMap.set(r.id, 4);
-            return true;
-          }
-        }
+        if (matchesEngineCombo(r, q)) { searchRankMap.set(r.id, 4); return true; }
         return false;
       });
     }
@@ -1036,7 +1181,7 @@ function renderFiltersAndProvenance() {
   // Update Engine Combos filter pill count (gracefully hidden when 0 combos exist in current filtered scope)
   const ecCountEl = document.getElementById("engineCombosCount");
   if (ecCountEl) {
-    let comboScope = poolRows.filter((r) => Boolean(r.discovered_combo));
+    let comboScope = poolRows.filter((r) => engineCombos(r).length);
     if (state.classFilter) comboScope = comboScope.filter((r) => r.className === state.classFilter);
     if (state.ascFilter) comboScope = comboScope.filter((r) => r.ascendancy === state.ascFilter);
     const comboCnt = state.dedupe === "unique" ? dedupeBySkill(comboScope).length : comboScope.length;
@@ -1504,7 +1649,7 @@ function describeBuildPlaystyle(b) {
     const g0 = grp.gems && grp.gems[0] ? grp.gems[0].n : "";
     if (!g0) continue;
     const lblLow = String(grp.label || "").toLowerCase();
-    if (grp.role === "main" || grp.role === "clear") continue;
+    if (grp.role === "main" || grp.role === "clear" || grp.bossSetup === false) continue;
     if (grp.role === "spirit" || lblLow.includes("blasphemy")) {
       spiritNames.push(lblLow.includes("blasphemy") && grp.gems[1] ? `Blasphemy (${grp.gems[1].n})` : g0);
     } else if (grp.role === "trigger") {
@@ -1750,6 +1895,7 @@ function renderBuildsList(rows) {
 
             <div class="bc-banner-top">
               <span class="bc-score" title="Engine Score · Rank #${b.viewRank}" aria-label="Engine Score ${b.viewScore.toFixed(1)}">${icon("score")}${b.viewScore.toFixed(1)}</span>
+              ${engineComboBadgeHtml(engineCombos(b)[0], true)}
               <button type="button" class="bc-save" data-save-build="${id}" aria-pressed="${saved}" aria-label="${saved ? "Remove saved build" : "Save build"}" title="${saved ? "Remove saved build" : "Save build"}">${icon("save")}</button>
             </div>
             <div class="bc-banner-title">
@@ -1801,7 +1947,7 @@ function renderBuildsList(rows) {
               ${(b.isNew10Skill || isNew10Gem(b.mainSkill)) ? `<span class="badge-new10">1.0 SKILL</span>` : ""}
               ${b.sameSkillStartToEnd ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Lv 1→End" : "Act 1→End"}</span>` : ""}
               ${b.budgetTier !== "endgame" && b.endgameDps ? `<span class="micro-tag" style="color:var(--gold-bright)" title="Verified Endgame version reaches ${fmtCompact(b.endgameDps)} DPS">→ ${fmtCompact(b.endgameDps)} EG</span>` : ""}
-              ${b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, true) : ""}
+              ${engineComboBadgeHtml(engineCombos(b)[0], true)}
               ${b.comboPartner && !state.oneButton ? `<span class="micro-tag combo">+${esc(b.comboPartner)}</span>` : ""}
             </div>
           </td>
@@ -1960,16 +2106,17 @@ function closeModal(id) {
 }
 
 function showInspectorTab(tab) {
-  state.inspectorTab = tab;
+  const normTab = tab === "gear" ? "leveling" : tab;
+  state.inspectorTab = normTab;
   document.querySelectorAll("#inspectorNav button").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.btab === tab));
+    btn.setAttribute("aria-pressed", String(btn.dataset.btab === normTab));
   });
-  document.getElementById("inspOverview").hidden = tab !== "overview";
-  document.getElementById("inspSkills").hidden = tab !== "skills";
-  document.getElementById("inspDetailsPane").hidden = tab === "overview" || tab === "skills";
-  document.getElementById("exportActions").hidden = tab !== "pobcode";
-  document.getElementById("tradeActions").hidden = tab === "pobcode";
-  document.getElementById("btnDownloadAllStagesZip").hidden = tab !== "leveling";
+  document.getElementById("inspOverview").hidden = normTab !== "overview";
+  document.getElementById("inspSkills").hidden = normTab !== "skills";
+  document.getElementById("inspDetailsPane").hidden = normTab === "overview" || normTab === "skills";
+  document.getElementById("exportActions").hidden = normTab !== "pobcode";
+  document.getElementById("tradeActions").hidden = normTab === "pobcode";
+  document.getElementById("btnDownloadAllStagesZip").hidden = normTab !== "leveling";
   document.querySelector("#inspectorModal .insp-body").scrollTop = 0;
 }
 
@@ -2290,7 +2437,7 @@ function renderInspectorVariantBar(b, exp) {
     ? `<span class="variant-hc-flag ok" title="Passes deterministic HC missed-dodge &amp; recovery stress tests + zero-death certification">HC ✓</span>`
     : `<span class="variant-hc-flag warn" title="Softcore build — does not meet strict zero-death Hardcore certification">SC Only</span>`;
   const starterNote = b.starterViable === false
-    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Budget for early carry stages">Trade / Item-Gated</span>`
+    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Gear for early carry stages">Trade / Item-Gated</span>`
     : `<span class="micro-tag same-skill" title="Verified viable on 0-unique SSF / League Start gear">SSF Viable ✓</span>`;
 
   const vSc = getActiveVariantRecord(b, exp, "softcore") || getActiveVariantRecord(b, exp, "balanced");
@@ -2304,7 +2451,6 @@ function renderInspectorVariantBar(b, exp) {
       : `<span class="micro-tag pivot-tag" title="Softcore setup already satisfies Hardcore defensive requirements">Shared SC/HC Setup</span>`;
   }
 
-  let stageTrunkChip = "";
   const stgObj = stageCtx.stg || null;
   const respecBadge = (stgObj && Number(stgObj.respecs || 0) > 0)
     ? `<span class="micro-tag pivot-tag" title="Controlled milestone respec at this progression jump">Respec: ${Number(stgObj.respecs)} pts</span>`
@@ -2312,20 +2458,6 @@ function renderInspectorVariantBar(b, exp) {
   const earlyUniqBadge = (stgObj && Array.isArray(stgObj.tradeEarlyUniques) && stgObj.tradeEarlyUniques.length)
     ? `<span class="micro-tag ws" title="Trade leveling can equip this cheap unique early at its unlock level (SSF stays 0-Unique)">Trade Early Swap: ${esc(stgObj.tradeEarlyUniques.map((u) => u.name).join(", "))}</span>`
     : "";
-  if (!isEndgameStage) {
-    const stgTitle = stageCtx.mode === "starter"
-      ? `SSF · 0 Uniques (Lv ${stgObj?.level || 88})`
-      : stageCtx.mode === "mid_game"
-        ? `Trade Mid-Game ≤25D (Lv ${stgObj?.level || 92})`
-        : `${stgObj?.label || `Stage ${(stageCtx.stageIdx ?? 0) + 1}`} (Lv ${stgObj?.level || ""})`;
-    stageTrunkChip = `
-      <span class="insp-variant-sep" aria-hidden="true"></span>
-      <span class="insp-trunk-note" title="Acts 1–6 stay 0-respec; big milestone jumps allow controlled respecs">
-        Viewing <strong>${esc(stgTitle)}</strong>
-        <button type="button" class="trunk-jump-btn" data-insp-budget="endgame">Endgame BiS →</button>
-      </span>
-    `;
-  }
 
   bar.hidden = false;
   bar.innerHTML = `
@@ -2337,7 +2469,6 @@ function renderInspectorVariantBar(b, exp) {
           <button type="button" class="variant-btn ${cur === "hardcore" ? "active" : ""}" data-insp-variant="hardcore" title="Hardcore: zero-death + deterministic missed-dodge stress test">Hardcore ${hcPill}</button>
         </div>
       </div>
-      ${stageTrunkChip}
     </div>
     <div class="insp-variant-meta">
       ${respecBadge}
@@ -2364,18 +2495,22 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
   if (stageCtx.mode === "starter" || stageCtx.mode === "mid_game") {
     const isStarter = stageCtx.mode === "starter";
     const cp = (b.checkpoints && b.checkpoints[isStarter ? "starter" : "mid_game"]) || {};
+    const vStg = (vRec && Array.isArray(vRec.stageTrees) && vRec.stageTrees[stageCtx.stageIdx]) || null;
     activeCharLvl = stg?.level || (isStarter ? 88 : 92);
     hdrText = isStarter
       ? `Combat stats · Starter / SSF (0-Uniq · Lv ${activeCharLvl})`
       : `Combat stats · Mid-Game (≤25D · Lv ${activeCharLvl})`;
     mapLbl = isStarter ? "T10 Maps / hr" : "T15 Maps / hr";
-    const stgNodes = Array.isArray(stg?.nodes) ? stg.nodes : [];
+    const stgNodes = Array.isArray(vStg?.nodes) ? vStg.nodes : (Array.isArray(stg?.nodes) ? stg.nodes : []);
+    const stgWs1 = vStg ? (vStg.ws1 || []) : (stg?.ws1 || []);
+    const stgWs2 = vStg ? (vStg.ws2 || []) : (stg?.ws2 || []);
+    const stgWs2Set = new Set(stgWs2.map(Number));
     const stgMain = [];
     const stgAsc = [];
     for (const nid of stgNodes) {
       const nd = state.topo?.nodes?.[String(nid)];
       if (nd && nd.a) stgAsc.push(nid);
-      else stgMain.push(nid);
+      else if (!stgWs2Set.has(Number(nid))) stgMain.push(nid);
     }
     effB = {
       ...b,
@@ -2411,10 +2546,14 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
       skillGroups: stg ? convertStageGroupsToOverviewGroups(stg, b) : b.skillGroups,
       mainNodes: stgMain.length ? stgMain : b.mainNodes,
       ascNodes: stgAsc.length ? stgAsc : b.ascNodes,
-      ws1Nodes: stg?.ws1 || [],
-      ws2Nodes: stg?.ws2 || [],
+      ws1Nodes: stgWs1,
+      ws2Nodes: stgWs2,
+      ws1Label: vStg ? (vRec.ws1Label || "") : b.ws1Label,
+      ws2Label: vStg ? (vRec.ws2Label || "") : b.ws2Label,
+      ws2Skills: vStg ? (vRec.ws2Skills || []) : b.ws2Skills,
     };
   } else if (stageCtx.mode === "campaign" && stg) {
+    const vStg = (vRec && Array.isArray(vRec.stageTrees) && vRec.stageTrees[stageCtx.stageIdx]) || null;
     activeCharLvl = stg.level || 14;
     hdrText = `Combat stats · ${stg.label} (Lv ${activeCharLvl})`;
     const bc = stg.bossCheck || null;
@@ -2424,13 +2563,16 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
       : `${stg.passiveCount || 0} pts · ${stg.ascPoints || 0} asc`;
     mapLbl = "Active Skill";
     mapVal = `${stg.skill || b.mainSkill} (${(stg.supports || []).length + 1}L)`;
-    const stgNodes = Array.isArray(stg.nodes) ? stg.nodes : [];
+    const stgNodes = Array.isArray(vStg?.nodes) ? vStg.nodes : (Array.isArray(stg.nodes) ? stg.nodes : []);
+    const stgWs1 = vStg ? (vStg.ws1 || []) : (stg.ws1 || []);
+    const stgWs2 = vStg ? (vStg.ws2 || []) : (stg.ws2 || []);
+    const stgWs2Set = new Set(stgWs2.map(Number));
     const stgMain = [];
     const stgAsc = [];
     for (const nid of stgNodes) {
       const nd = state.topo?.nodes?.[String(nid)];
       if (nd && nd.a) stgAsc.push(nid);
-      else stgMain.push(nid);
+      else if (!stgWs2Set.has(Number(nid))) stgMain.push(nid);
     }
     effB = {
       ...b,
@@ -2462,14 +2604,25 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
       skillGroups: convertStageGroupsToOverviewGroups(stg, b),
       mainNodes: stgMain.length ? stgMain : b.mainNodes,
       ascNodes: stgAsc,
-      ws1Nodes: stg.ws1 || [],
-      ws2Nodes: stg.ws2 || [],
+      ws1Nodes: stgWs1,
+      ws2Nodes: stgWs2,
+      ws1Label: vStg ? (vRec.ws1Label || "") : b.ws1Label,
+      ws2Label: vStg ? (vRec.ws2Label || "") : b.ws2Label,
+      ws2Skills: vStg ? (vRec.ws2Skills || []) : b.ws2Skills,
     };
   } else {
     const varName = (state.activeVariant || "balanced");
     const varCap = varName.charAt(0).toUpperCase() + varName.slice(1);
     activeCharLvl = b.charLevel || 95;
     hdrText = b.unified ? `Combat stats · Endgame BiS (${varCap} · Lv ${activeCharLvl})` : "Combat stats";
+    const vHasOwnMain = Boolean(vRec && Array.isArray(vRec.mainNodes) && vRec.mainNodes.length);
+    const vSameMainTree = !vHasOwnMain || sameNodeList(vRec.mainNodes, b.mainNodes);
+    const vWs1 = vRec && Array.isArray(vRec.ws1Nodes) ? vRec.ws1Nodes : (vSameMainTree ? (b.ws1Nodes || []) : []);
+    const vWs2 = vRec && Array.isArray(vRec.ws2Nodes) ? vRec.ws2Nodes : (vSameMainTree ? (b.ws2Nodes || []) : []);
+    const vWs2Set = new Set(vWs2.map(Number));
+    const vMainClean = vHasOwnMain
+      ? vRec.mainNodes.filter((nid) => !vWs2Set.has(Number(nid)))
+      : b.mainNodes;
     effB = vRec
       ? {
           ...b,
@@ -2504,16 +2657,22 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
           mapSurvivalPct: vRec.mapDeathlessPct ?? vRec.mapSurvivalPct ?? b.mapSurvivalPct,
           manaPct: vRec.manaPct ?? b.manaPct,
           skillGroups: Array.isArray(vRec.skillGroups) && vRec.skillGroups.length ? vRec.skillGroups : b.skillGroups,
-          mainNodes: Array.isArray(vRec.mainNodes) && vRec.mainNodes.length ? vRec.mainNodes : b.mainNodes,
+          mainNodes: vMainClean,
           ascNodes: Array.isArray(vRec.ascNodes) && vRec.ascNodes.length ? vRec.ascNodes : b.ascNodes,
-          ws1Nodes: Array.isArray(vRec.ws1Nodes) ? vRec.ws1Nodes : b.ws1Nodes,
-          ws2Nodes: Array.isArray(vRec.ws2Nodes) ? vRec.ws2Nodes : b.ws2Nodes,
-          ws2Skills: Array.isArray(vRec.ws2Skills) ? vRec.ws2Skills : b.ws2Skills,
-          ws2Label: vRec.ws2Label ?? b.ws2Label,
+          ws1Nodes: vWs1,
+          ws2Nodes: vWs2,
+          ws1Label: vRec.ws1Label !== undefined ? vRec.ws1Label : (vSameMainTree ? b.ws1Label : ""),
+          ws2Label: vRec.ws2Label !== undefined ? vRec.ws2Label : (vSameMainTree ? b.ws2Label : ""),
+          ws2Skills: Array.isArray(vRec.ws2Skills) ? vRec.ws2Skills : (vSameMainTree ? (b.ws2Skills || []) : []),
+          anoint: vRec.anoint || b.anoint,
+          anointNodeId: vRec.anointNodeId ?? b.anointNodeId,
         }
       : b;
   }
 
+  effB = forComboContext(effB, vRec, stageCtx.mode === "endgame");
+  if (effB.loadouts?.mapping?.route) mapLbl = "Weighted T15 maps / hr";
+  renderInspectorBadges(effB);
   const hdrEl = document.getElementById("inspCombatHdr");
   if (hdrEl) hdrEl.textContent = hdrText;
   const subEl = document.getElementById("inspSubtitle");
@@ -2639,6 +2798,82 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
   return effB;
 }
 
+function renderInspectorBadges(b) {
+  const savedRec = state.savedMap.get(state.activeBuildId);
+  const preferSaved = state.activePreferSaved;
+  const isLive = Boolean(state.index && state.index.builds && state.index.builds[state.activeBuildId]);
+  const boundCostBadge = b.skillMinionName && b.skillMinionSpirit
+    ? `<span class="micro-tag combo">${esc(b.skillMinionKind === "beast" ? `Beast: ${b.skillMinionName} (${b.skillMinionSpirit}% Spirit)` : `Spectre: ${b.skillMinionName} (${b.skillMinionSpirit} Spirit ea)`)}</span>`
+    : "";
+  const badges = [
+    b.isImportedPob
+      ? `<span class="saved-pill imported">PoB2 Import</span>`
+      : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
+    engineComboBadgeHtml(engineCombos(b)[0]),
+    b.sameSkillStartToEnd
+      ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Same Skill Lv 1→End" : "Same Skill Act 1→End"}</span>`
+      : (b.startSkill && b.startSkill !== b.mainSkill
+          ? `<span class="micro-tag pivot-tag" title="Levels with ${esc(b.startSkill)} before pivoting to ${esc(b.mainSkill)} at Lv ${b.unlockLevel || 52}">Levels w/ ${esc(b.startSkill)} → Lv ${b.unlockLevel || 52}</span>`
+          : ""),
+    b.budgetTier !== "endgame" && b.endgameDps
+      ? (b.endgameBuildId && state.index && state.index.builds && state.index.builds[b.endgameBuildId]
+          ? `<button type="button" class="micro-tag scale-tag" data-compare-endgame="${esc(b.id)}|${esc(b.endgameBuildId)}" title="Click to compare this ${esc(b.budgetTier.replace("_", " "))} build side-by-side against its Endgame version (${fmtCompact(b.endgameDps)} DPS${b.endgameEhp ? ` · ${fmtCompact(b.endgameEhp)} EHP` : ""})">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS ⇄</button>`
+          : `<span class="micro-tag scale-tag" style="cursor:default">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS</span>`)
+      : "",
+    boundCostBadge,
+    !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
+    isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
+    b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
+    b.oneButton ? `<span class="micro-tag ws">1-Button</span>` : "",
+    b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
+  ].filter(Boolean);
+  document.getElementById("inspBadges").innerHTML = badges.join("");
+
+  const comboCalloutEl = document.getElementById("inspComboCallout");
+  if (comboCalloutEl) {
+    const callouts = engineCombos(b).filter(dc => !dc.loadout).map(renderComboCalloutHtml);
+    const roles = renderLoadouts(b);
+    if (roles) callouts.unshift(roles);
+    const comparison = renderMarkComparison(b.markSearch);
+    if (comparison) callouts.push(comparison);
+    if (b.skillMinionHint) {
+      const mainCnt = b.skillGroups && b.skillGroups[0] && b.skillGroups[0].gems && b.skillGroups[0].gems[0] ? (b.skillGroups[0].gems[0].c || 1) : 1;
+      const totSpNote = b.skillMinionKind === "spectre" && b.skillMinionSpirit && mainCnt > 1
+        ? ` (${mainCnt}× × ${b.skillMinionSpirit} = ${mainCnt * b.skillMinionSpirit} base Spirit)`
+        : "";
+      callouts.push(
+        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.38);color:#e0f2fe;font-size:12.5px;line-height:1.45">
+          <strong style="color:#38bdf8">${b.skillMinionKind === "beast" ? "Captured Beast Target" : "Bound Spectre Target"}${esc(totSpNote)}:</strong> ${esc(b.skillMinionHint)}
+        </div>`
+      );
+    }
+    if (b.weaponType === "TrapTool" || b.weaponType === "Trap") {
+      callouts.push(
+        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12.5px;line-height:1.45">
+          <strong style="color:#fbbf24">1.0 Trap Early Preview (Disclaimer):</strong> Simulated on <a href="https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0" target="_blank" rel="noopener noreferrer" style="color:#fcd34d;text-decoration:underline">JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0</a> (open 1.0 PoB2 PRs + Trap cooldown/rearm shims). In-game <strong>.build</strong> planner downloads &amp; <strong>PoE2 Trade</strong> links work right now; stock Desktop PoB2 share codes require PoB2's upcoming 1.0 Trap release (or <code>--pob-channel preview</code> in the CLI).
+        </div>`
+      );
+    }
+    if (callouts.length) {
+      comboCalloutEl.innerHTML = callouts.join("");
+      for (const button of comboCalloutEl.querySelectorAll("[data-role-code]")) {
+        button.addEventListener("click", async () => {
+          const mode = button.dataset.roleCode;
+          const code = roleCode(b, mode);
+          try {
+            if (code && await copyText(code)) return showToast(`Copied ${mode} setup for PoB2`);
+          } catch { /* Clipboard access can be disabled. */ }
+          showToast("Could not copy the setup. Check clipboard access.");
+        });
+      }
+      comboCalloutEl.hidden = false;
+    } else {
+      comboCalloutEl.innerHTML = "";
+      comboCalloutEl.hidden = true;
+    }
+  }
+}
+
 async function openInspector(rawBuildId, opts = {}) {
   const resolvedRef = resolveLegacyBuildRef(rawBuildId);
   const buildId = resolvedRef.id;
@@ -2679,7 +2914,6 @@ async function openInspector(rawBuildId, opts = {}) {
     });
   }
 
-  const isLive = Boolean(state.index && state.index.builds && state.index.builds[state.activeBuildId]);
   const col = classColor(b.className);
   const titleSkill = b.customTitle || (b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill);
   document.getElementById("inspTitle").innerHTML =
@@ -2689,66 +2923,6 @@ async function openInspector(rawBuildId, opts = {}) {
     : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
   document.getElementById("inspSubtitle").textContent =
     `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
-
-  const boundCostBadge = b.skillMinionName && b.skillMinionSpirit
-    ? `<span class="micro-tag combo">${esc(b.skillMinionKind === "beast" ? `Beast: ${b.skillMinionName} (${b.skillMinionSpirit}% Spirit)` : `Spectre: ${b.skillMinionName} (${b.skillMinionSpirit} Spirit ea)`)}</span>`
-    : "";
-  const badges = [
-    b.isImportedPob
-      ? `<span class="saved-pill imported">PoB2 Import</span>`
-      : `<span class="rank-badge">Fitness ${b.fitness.toFixed(1)}</span>`,
-    b.discovered_combo ? engineComboBadgeHtml(b.discovered_combo, false) : "",
-    b.sameSkillStartToEnd
-      ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Same Skill Lv 1→End" : "Same Skill Act 1→End"}</span>`
-      : (b.startSkill && b.startSkill !== b.mainSkill
-          ? `<span class="micro-tag pivot-tag" title="Levels with ${esc(b.startSkill)} before pivoting to ${esc(b.mainSkill)} at Lv ${b.unlockLevel || 52}">Levels w/ ${esc(b.startSkill)} → Lv ${b.unlockLevel || 52}</span>`
-          : ""),
-    b.budgetTier !== "endgame" && b.endgameDps
-      ? (b.endgameBuildId && state.index && state.index.builds && state.index.builds[b.endgameBuildId]
-          ? `<button type="button" class="micro-tag scale-tag" data-compare-endgame="${esc(b.id)}|${esc(b.endgameBuildId)}" title="Click to compare this ${esc(b.budgetTier.replace("_", " "))} build side-by-side against its Endgame version (${fmtCompact(b.endgameDps)} DPS${b.endgameEhp ? ` · ${fmtCompact(b.endgameEhp)} EHP` : ""})">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS ⇄</button>`
-          : `<span class="micro-tag scale-tag" style="cursor:default">Endgame Ceiling: ${fmtCompact(b.endgameDps)} DPS</span>`)
-      : "",
-    boundCostBadge,
-    !isLive && !b.isImportedPob ? `<span class="saved-pill archived">Archived Snapshot · Retrain-Proof</span>` : "",
-    isLive && preferSaved && savedRec ? `<span class="saved-pill archived">Viewing Saved Snapshot</span>` : "",
-    b.comboPartner ? `<span class="micro-tag combo">Combo: ${esc(b.comboPartner)} (${esc(b.comboMechanic)})</span>` : "",
-    b.oneButton ? `<span class="micro-tag ws">1-Button</span>` : "",
-    b.ws2Nodes && b.ws2Nodes.length ? `<span class="micro-tag ws">WS1 ${b.ws1Nodes.length} / WS2 ${b.ws2Nodes.length}</span>` : "",
-  ].filter(Boolean);
-  document.getElementById("inspBadges").innerHTML = badges.join("");
-
-  const comboCalloutEl = document.getElementById("inspComboCallout");
-  if (comboCalloutEl) {
-    const callouts = [];
-    if (b.discovered_combo) {
-      callouts.push(renderComboCalloutHtml(b.discovered_combo));
-    }
-    if (b.skillMinionHint) {
-      const mainCnt = b.skillGroups && b.skillGroups[0] && b.skillGroups[0].gems && b.skillGroups[0].gems[0] ? (b.skillGroups[0].gems[0].c || 1) : 1;
-      const totSpNote = b.skillMinionKind === "spectre" && b.skillMinionSpirit && mainCnt > 1
-        ? ` (${mainCnt}× × ${b.skillMinionSpirit} = ${mainCnt * b.skillMinionSpirit} base Spirit)`
-        : "";
-      callouts.push(
-        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.38);color:#e0f2fe;font-size:12.5px;line-height:1.45">
-          <strong style="color:#38bdf8">${b.skillMinionKind === "beast" ? "Captured Beast Target" : "Bound Spectre Target"}${esc(totSpNote)}:</strong> ${esc(b.skillMinionHint)}
-        </div>`
-      );
-    }
-    if (b.weaponType === "TrapTool" || b.weaponType === "Trap") {
-      callouts.push(
-        `<div style="margin-top:${callouts.length ? "8px" : "0"};padding:9px 13px;border-radius:8px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12.5px;line-height:1.45">
-          <strong style="color:#fbbf24">1.0 Trap Early Preview (Disclaimer):</strong> Simulated on <a href="https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0" target="_blank" rel="noopener noreferrer" style="color:#fcd34d;text-decoration:underline">JoeMarsh/PathOfBuilding-PoE2@poeengine-1.0</a> (open 1.0 PoB2 PRs + Trap cooldown/rearm shims). In-game <strong>.build</strong> planner downloads &amp; <strong>PoE2 Trade</strong> links work right now; stock Desktop PoB2 share codes require PoB2's upcoming 1.0 Trap release (or <code>--pob-channel preview</code> in the CLI).
-        </div>`
-      );
-    }
-    if (callouts.length) {
-      comboCalloutEl.innerHTML = callouts.join("");
-      comboCalloutEl.hidden = false;
-    } else {
-      comboCalloutEl.innerHTML = "";
-      comboCalloutEl.hidden = true;
-    }
-  }
 
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Compare";
   updateSavedCountUi();
@@ -2877,7 +3051,7 @@ function renderTreeStageBar(b, exp) {
     return `${esc(sc)} <small>Lv ${s.level}</small>`;
   };
   bar.innerHTML = `
-    <span class="tree-stage-lbl">Stage &amp; Tree</span>
+    <span class="tree-stage-lbl">Stage</span>
     ${stages
       .map((s, idx) => {
         const isAct = (idx === lastIdx) ? (activeTreeIdx === -1 || activeTreeIdx === lastIdx) : (activeTreeIdx === idx);
@@ -2900,10 +3074,7 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
   const camMode = (camBtn && camBtn.dataset.cam) || "fit";
 
   if (normIdx < 0 || normIdx >= stages.length) {
-    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
-    const fullB = vRec && Array.isArray(vRec.mainNodes) && vRec.mainNodes.length
-      ? { ...b, mainNodes: vRec.mainNodes, ascNodes: vRec.ascNodes || b.ascNodes }
-      : effStatsBuild;
+    const fullB = effStatsBuild;
     document.getElementById("treeStatsHud").textContent =
       `${(fullB.mainNodes || []).length} Main · ${ascPointCount(fullB)} Asc` +
       (fullB.ws2Nodes && fullB.ws2Nodes.length ? ` · WS1 ${fullB.ws1Nodes.length} / WS2 ${fullB.ws2Nodes.length}` : "");
@@ -2914,35 +3085,50 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
 
   const stg = stages[stageIdx];
   const prev = stageIdx > 0 ? stages[stageIdx - 1] : null;
-  const prevSet = new Set(prev ? prev.nodes || [] : []);
+  const vOverlay = getVariantStageTreeOverlay(b, exp, stageIdx);
+  const vStg = vOverlay && vOverlay.stageTree ? vOverlay.stageTree : null;
+  const vPrevStg = vOverlay && vOverlay.prevStageTree ? vOverlay.prevStageTree : null;
+  const vRec = vOverlay ? vOverlay.vRec : null;
+  const prevNodesList = vStg ? (vPrevStg ? vPrevStg.nodes || [] : []) : (prev ? prev.nodes || [] : []);
+  const prevSet = new Set(prevNodesList.map(Number));
   const isFinal = stageIdx === stages.length - 1;
-  const stgNodes = stg.nodes || [];
+  const stgNodes = (vStg ? vStg.nodes : stg.nodes) || [];
+  const ws1Nodes = vStg
+    ? (vStg.ws1 || [])
+    : (isFinal ? (effStatsBuild.ws1Nodes || stg.ws1 || []) : (stg.ws1 || []));
+  const ws2Nodes = vStg
+    ? (vStg.ws2 || [])
+    : (isFinal ? (effStatsBuild.ws2Nodes || stg.ws2 || []) : (stg.ws2 || []));
+  const ws2Set = new Set(ws2Nodes.map(Number));
   const mainNodes = [];
   const ascNodes = [];
   for (const nid of stgNodes) {
     const nd = state.topo && state.topo.nodes ? state.topo.nodes[String(nid)] : null;
     if (nd && nd.a) ascNodes.push(nid);
-    else mainNodes.push(nid);
+    else if (!ws2Set.has(Number(nid))) mainNodes.push(nid);
   }
-  const ws1Nodes = isFinal ? (b.ws1Nodes || stg.ws1 || []) : (stg.ws1 || []);
-  const ws2Nodes = isFinal ? (b.ws2Nodes || stg.ws2 || []) : (stg.ws2 || []);
-  const finalMain = isFinal && (b.mainNodes || []).length ? b.mainNodes : mainNodes;
-  const finalAsc = isFinal && (b.ascNodes || []).length ? b.ascNodes : ascNodes;
+  const finalMain = isFinal && (effStatsBuild.mainNodes || []).length ? effStatsBuild.mainNodes : mainNodes;
+  const finalAsc = isFinal && (effStatsBuild.ascNodes || []).length ? effStatsBuild.ascNodes : ascNodes;
   const newStageNodes = prev
-    ? [...finalMain, ...finalAsc, ...ws1Nodes, ...ws2Nodes].filter((nid) => !prevSet.has(nid))
+    ? [...finalMain, ...finalAsc, ...ws1Nodes, ...ws2Nodes].filter((nid) => !prevSet.has(Number(nid)))
     : [];
+  const newCnt = vStg ? Number(vStg.newNodesCount ?? newStageNodes.length) : Number(stg.newNodesCount ?? newStageNodes.length);
+  const ascPts = vStg ? Number(vStg.ascPoints ?? stg.ascPoints ?? 0) : Number(stg.ascPoints ?? 0);
 
   const stageBuild = {
-    ...b,
+    ...effStatsBuild,
     mainNodes: finalMain,
     ascNodes: finalAsc,
     ws1Nodes,
     ws2Nodes,
-    anointNodeId: isFinal ? b.anointNodeId : null,
+    ws1Label: vStg && vRec ? (vRec.ws1Label || "") : effStatsBuild.ws1Label,
+    ws2Label: vStg && vRec ? (vRec.ws2Label || "") : effStatsBuild.ws2Label,
+    ws2Skills: vStg && vRec ? (vRec.ws2Skills || []) : effStatsBuild.ws2Skills,
+    anointNodeId: isFinal ? effStatsBuild.anointNodeId : null,
     newStageNodes,
   };
   document.getElementById("treeStatsHud").textContent =
-    `Stage ${stg.stage} (Lv ${stg.level}) · ${finalMain.length} Main${prev ? ` (+${stg.newNodesCount})` : ""} · ${stg.ascPoints} Asc` +
+    `Stage ${stg.stage} (Lv ${stg.level}) · ${finalMain.length} Main${prev ? ` (+${newCnt})` : ""} · ${ascPts} Asc` +
     (ws2Nodes.length ? ` · WS1 ${ws1Nodes.length} / WS2 ${ws2Nodes.length}` : "");
   if (inspectorTree) inspectorTree.setBuild(stageBuild, camMode);
   renderOverviewPowerCurve(b, exp);
@@ -3182,15 +3368,47 @@ function renderInspectorBottom(b, exp) {
     state.activeLevelingStageIdx = activeIdx;
     const activeStage = stages[activeIdx] || null;
     const isFinalStage = activeIdx === stages.length - 1;
-    const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
-    const rawStageGear = (activeStage && activeStage.gearSlots) || [];
+    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
+    const curPsRaw = (state.activeVariant || "softcore") === "balanced" ? "softcore" : (state.activeVariant || "softcore");
+    const curPsLabel = curPsRaw === "hardcore" ? "Hardcore" : "Softcore";
+    const hasDedicatedVariantGear = Boolean(isFinalStage && Array.isArray(vRec?.gearSlots) && vRec.gearSlots.length);
+    const hasDedicatedVariantTree = Boolean(vRec && Array.isArray(vRec.stageTrees) && vRec.stageTrees.length === stages.length);
+    const effWs1 = (isFinalStage && Array.isArray(vRec?.ws1Nodes)) ? vRec.ws1Nodes : (b.ws1Nodes || []);
+    const effWs2 = (isFinalStage && Array.isArray(vRec?.ws2Nodes)) ? vRec.ws2Nodes : (b.ws2Nodes || []);
+    const hasWeaponSwap = Boolean(effWs2.length || b.clearSkill);
+    const rawStageGear = hasDedicatedVariantGear
+      ? vRec.gearSlots
+      : ((activeStage && activeStage.gearSlots) || (isFinalStage ? (exp.gearSlots || []) : []));
     const stageGear = filterVisibleGearSlots(rawStageGear, hasWeaponSwap && isFinalStage);
+    const hasDistinctSwapItem = stageGear.some((it) => it.slot === "Weapon 1 Swap" || it.slot === "Weapon 2 Swap");
     const stageCapNote = activeStage
-      ? (isFinalStage ? `Full Endgame Gear + Uniques` : `Trade searches capped at Req Level ≤ ${activeStage.level}`)
+      ? (isFinalStage
+          ? (hasDedicatedVariantGear
+              ? `Endgame BiS · Dedicated ${curPsLabel} Gear`
+              : `Endgame BiS · ${curPsRaw === "hardcore" ? "Shared SC/HC Gear" : "Full Gear + Uniques"}`)
+          : `Req Level ≤ ${activeStage.level} · Shared SC/HC Gear${curPsRaw === "hardcore" && hasDedicatedVariantTree ? " · HC Tree Path" : ""}`)
       : "";
+    const isSlotChecked = (slot) =>
+      Boolean(checkedGear[`s${activeStage.stage}:${slot}`] || (isFinalStage && checkedGear[`endgame:${slot}`]));
     const stageCheckedCnt = activeStage
-      ? stageGear.filter((it) => Boolean(checkedGear[`s${activeStage.stage}:${it.slot}`])).length
+      ? stageGear.filter((it) => isSlotChecked(it.slot)).length
       : 0;
+    const activeStagePobCode = isFinalStage && vRec?.pobCode ? vRec.pobCode : (activeStage?.pobCode || "");
+    const wsHint = hasDistinctSwapItem
+      ? "Swap weapon slots included below with PoE2 Trade links"
+      : "Lock your main weapon/offhand across Weapon Sets I & II in inventory (no extra swap weapon needed)";
+    const ws1Hdr = (isFinalStage && vRec?.ws1Label) || b.ws1Label || "Weapon Set 1 (Main DPS)";
+    const ws2Hdr = (isFinalStage && vRec?.ws2Label) || b.ws2Label || (b.clearSkill ? "Weapon Set 2 (Clear)" : "Weapon Set 2 (Swap)");
+    const ws2SkillsList = (isFinalStage && Array.isArray(vRec?.ws2Skills) && vRec.ws2Skills.length)
+      ? vRec.ws2Skills
+      : (b.ws2Skills && b.ws2Skills.length ? b.ws2Skills : []);
+    const ws2SkillsTxt = ws2SkillsList.length ? ws2SkillsList.join(" + ") : (b.clearSkill || "Weapon Set 2");
+    const wsBannerHtml = hasWeaponSwap && isFinalStage
+      ? `<div class="ws-swap-banner">
+          <span><strong style="color:#fb7185">${esc(ws1Hdr)}:</strong> ${esc(b.mainSkill)}${effWs1.length ? ` (${effWs1.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">${esc(ws2Hdr)}:</strong> ${esc(ws2SkillsTxt)}${effWs2.length ? ` (${effWs2.length} pts)` : ""}</span>
+          <span style="font-size:11px;color:var(--muted)">${esc(wsHint)}</span>
+        </div>`
+      : "";
 
     const curveCardInLvl = renderPowerCurveHtml(b, exp, activeIdx, true);
     const bcAct = activeStage && activeStage.bossCheck ? activeStage.bossCheck : null;
@@ -3292,27 +3510,19 @@ function renderInspectorBottom(b, exp) {
                   ${stageGear.length ? `<span class="stage-lvl-badge" style="color:var(--green);border-color:rgba(61,220,151,0.4);background:rgba(61,220,151,0.12)">${stageCheckedCnt}/${stageGear.length} Equipped</span>` : ""}
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  ${activeStage.pobCode ? `<button type="button" class="btn btn-sm btn-gold" data-copy-stage-pob="${activeIdx}">Copy Stage PoB</button>` : ""}
+                  ${activeStagePobCode ? `<button type="button" class="btn btn-sm btn-gold" data-copy-stage-pob="${activeIdx}">Copy Stage PoB</button>` : ""}
                   <button type="button" class="btn btn-sm" data-dl-stage="${activeIdx}">Download stage ${activeStage.stage} (.build)</button>
                 </div>
               </div>
-              <div class="stage-pills" role="group" aria-label="Choose a progression or budget stage">
-                ${stages
-                  .map(
-                    (s, idx) => `<button type="button" class="stage-pill ${idx === activeIdx ? "active" : ""}" aria-pressed="${idx === activeIdx}" data-select-stage="${idx}">
-                      ${esc(s.shortCode || `Stage ${s.stage}`)} <small>Lv ${s.level}</small>
-                    </button>`
-                  )
-                  .join("")}
-              </div>
               ${stageMetricsHtml}
               ${renderStageSkillsHtml(b, stages, activeIdx)}
+              ${wsBannerHtml}
               ${
                 stageGear.length
                   ? `<div class="gear-grid">${stageGear
                       .map((it) => {
                         const key = `s${activeStage.stage}:${it.slot}`;
-                        return gearCardHtml(it, key, Boolean(checkedGear[key]));
+                        return gearCardHtml(it, key, isSlotChecked(it.slot));
                       })
                       .join("")}</div>`
                   : `<div style="color:var(--muted);font-size:12px">No gear slots exported for this stage.</div>`
@@ -3320,58 +3530,18 @@ function renderInspectorBottom(b, exp) {
             </div>`
           : ""
       }`;
-  } else if (state.inspectorTab === "gear") {
-    const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
-    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
-    const isEndgameGear = stageCtx.mode === "endgame";
-    const rawGearSource = isEndgameGear
-      ? ((Array.isArray(vRec?.gearSlots) && vRec.gearSlots.length) ? vRec.gearSlots : (exp.gearSlots || []))
-      : (stageCtx.stg?.gearSlots || exp.gearSlots || []);
-    const hasWeaponSwap = Boolean((b.ws2Nodes && b.ws2Nodes.length) || b.clearSkill);
-    const slots = filterVisibleGearSlots(rawGearSource, hasWeaponSwap && isEndgameGear);
-    const hasDistinctSwapItem = slots.some((it) => it.slot === "Weapon 1 Swap" || it.slot === "Weapon 2 Swap");
-    const gearCheckPrefix = isEndgameGear ? "endgame" : `s${stageCtx.stg?.stage || 1}`;
-    const eqCnt = slots.filter((it) => Boolean(checkedGear[`${gearCheckPrefix}:${it.slot}`])).length;
-    const gearContextLbl = isEndgameGear
-      ? `Endgame BiS (${(state.activeVariant || "balanced").charAt(0).toUpperCase() + (state.activeVariant || "balanced").slice(1)})`
-      : `Stage ${stageCtx.stg?.stage} · ${stageCtx.stg?.label} (Lv ${stageCtx.stg?.level})`;
-    const wsHint = hasDistinctSwapItem
-      ? "Swap weapon slots included below with PoE2 Trade links"
-      : "Lock your main weapon/offhand across Weapon Sets I & II in inventory (no extra swap weapon needed)";
-    const ws1Hdr = b.ws1Label || "Weapon Set 1 (Main DPS)";
-    const ws2Hdr = b.ws2Label || (b.clearSkill ? "Weapon Set 2 (Clear)" : "Weapon Set 2 (Swap)");
-    const ws2SkillsTxt = (b.ws2Skills && b.ws2Skills.length) ? b.ws2Skills.join(" + ") : (b.clearSkill || "Weapon Set 2");
-    const wsBanner = hasWeaponSwap && isEndgameGear
-      ? `<div class="ws-swap-banner">
-          <span><strong style="color:#fb7185">${esc(ws1Hdr)}:</strong> ${esc(b.mainSkill)}${b.ws1Nodes && b.ws1Nodes.length ? ` (${b.ws1Nodes.length} pts)` : ""} &nbsp;·&nbsp; <strong style="color:var(--cyan)">${esc(ws2Hdr)}:</strong> ${esc(ws2SkillsTxt)}${b.ws2Nodes && b.ws2Nodes.length ? ` (${b.ws2Nodes.length} pts)` : ""}</span>
-          <span style="font-size:11px;color:var(--muted)">${esc(wsHint)}</span>
-        </div>`
-      : "";
-    wrap.innerHTML = `
-      <div class="trade-banner">
-        <span>Showing <strong>${esc(gearContextLbl)}</strong> gear — click <strong>PoE2 Trade ↗</strong> to search in <strong data-trade-league-label>${esc(state.tradeLeague)}</strong>, or tick <strong>○ Got</strong> to track equipped items (<strong>${eqCnt}/${slots.length}</strong>).</span>
-        <span style="font-size:11px;color:var(--muted)">Switch Stage / Budget above for 0-Unique Starter, ≤25D Mid-Game, or Endgame BiS gear.</span>
-      </div>
-      ${wsBanner}
-      <div class="gear-grid">
-        ${slots
-          .map((it) => {
-            const key = `${gearCheckPrefix}:${it.slot}`;
-            return gearCardHtml(it, key, Boolean(checkedGear[key]));
-          })
-          .join("")}
-      </div>`;
   } else {
     const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
     const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
-    const stageHasCode = (stageCtx.mode === "starter" || stageCtx.mode === "mid_game") && Boolean(stageCtx.stg?.pobCode);
+    const stageHasCode = stageCtx.mode !== "endgame" && Boolean(stageCtx.stg?.pobCode);
     const code = stageHasCode ? stageCtx.stg.pobCode : ((vRec && vRec.pobCode) || exp.pobCode || "");
+    const curPsLbl = (state.activeVariant || "softcore") === "hardcore" ? "Hardcore" : "Softcore";
     const varLbl = stageHasCode
       ? `${stageCtx.stg.label} (Lv ${stageCtx.stg.level})`
-      : `${(state.activeVariant || "balanced").charAt(0).toUpperCase() + (state.activeVariant || "balanced").slice(1)} Endgame BiS`;
+      : `${curPsLbl} Endgame BiS`;
     wrap.innerHTML = code
       ? `<textarea class="pob-code-area" readonly onclick="this.select()">${esc(code)}</textarea>
-         <div class="insp-subtitle">Showing <strong>${esc(varLbl)}</strong> PoB2 code. Use Copy PoB to paste into Path of Building 2, or switch Stage / Budget &amp; Playstyle above.</div>`
+         <div class="insp-subtitle">Showing <strong>${esc(varLbl)}</strong> PoB2 code. Use Copy PoB to paste into Path of Building 2, or switch Playstyle &amp; Stage above.</div>`
       : `<div style="padding:12px;color:var(--muted)">PoB2 share code not yet enriched for this build. Run <code>poe2-engine export-site</code> (without <code>--no-pob</code>) to populate full PoB2 share codes.</div>`;
   }
 }
@@ -4464,12 +4634,13 @@ function bindEvents() {
 
     if (vBtn) {
       state.activeVariant = vBtn.dataset.inspVariant;
-      if (state.treeStageIdx !== -1 && exp) {
-        applyInspectorTreeStage(b, exp, -1);
+      if (exp && exp.levelingStages?.length) {
+        applyInspectorTreeStage(b, exp, state.treeStageIdx);
+        renderInspectorHighlights(b, exp);
       } else {
         renderInspectorVariantBar(b, exp);
         const effB = renderInspectorStatsAndSkillsForVariant(b, exp);
-        if (state.treeStageIdx === -1 && inspectorTree) {
+        if (inspectorTree) {
           const camBtn = document.querySelector("#treeCamMode .seg-btn.active");
           inspectorTree.setBuild(effB, (camBtn && camBtn.dataset.cam) || "fit");
         }
@@ -4496,17 +4667,22 @@ function bindEvents() {
       if (b && exp) {
         applyInspectorTreeStage(b, exp, idx);
         if (state.inspectorTab === "leveling") renderInspectorBottom(b, exp);
-        else showToast(`Previewing Stage ${idx + 1} (Lv ${exp.levelingStages?.[idx]?.level || ""}) on tree — open Progression & Budget for stage gear`);
+        else showToast(`Previewing Stage ${idx + 1} (Lv ${exp.levelingStages?.[idx]?.level || ""}) on tree — open Progression & Gear for stage gear`);
       }
       return;
     }
     const copyStgBtn = e.target.closest("[data-copy-stage-pob]");
     if (copyStgBtn && state.activeBuildId) {
       const idx = Number(copyStgBtn.dataset.copyStagePob);
+      const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
       const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
-      const stg = exp?.levelingStages?.[idx];
-      if (stg?.pobCode) {
-        await copyText(stg.pobCode);
+      const stages = exp?.levelingStages || [];
+      const stg = stages[idx];
+      const vRec = b && exp ? getActiveVariantRecord(b, exp, state.activeVariant) : null;
+      const isFinalStg = stages.length > 0 && idx === stages.length - 1;
+      const code = (isFinalStg && vRec?.pobCode) ? vRec.pobCode : stg?.pobCode;
+      if (code && stg) {
+        await copyText(code);
         showToast(`Copied Stage ${stg.stage} (${stg.label}) PoB2 share code!`);
       }
     }
@@ -4519,14 +4695,15 @@ function bindEvents() {
     const b = resolveBuild(state.activeBuildId, state.activePreferSaved);
     const exp = await loadBuildExport(state.activeBuildId, state.activePreferSaved);
     if (!b || !exp) return;
+    const stagesLen = (exp.levelingStages || []).length;
+    const syncIdx = idx >= 0 ? idx : Math.max(0, stagesLen - 1);
+    state.activeLevelingStageIdx = syncIdx;
     applyInspectorTreeStage(b, exp, idx);
-    if (idx >= 0) {
-      state.activeLevelingStageIdx = idx;
-      const savedRec = state.savedMap.get(state.activeBuildId);
-      if (savedRec && (state.activePreferSaved || !hasUpdate(savedRec))) {
-        const updated = await putSavedBuild({ ...savedRec, activeStageIdx: idx });
-        state.savedMap.set(updated.savedId, updated);
-      }
+    renderInspectorBottom(b, exp);
+    const savedRec = state.savedMap.get(state.activeBuildId);
+    if (savedRec && (state.activePreferSaved || !hasUpdate(savedRec))) {
+      const updated = await putSavedBuild({ ...savedRec, activeStageIdx: syncIdx });
+      state.savedMap.set(updated.savedId, updated);
     }
   });
 

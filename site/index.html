@@ -19,7 +19,7 @@
   <link rel="preload" href="./assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/hooded-mentor.webp" as="image" media="(width > 620px)" />
   <link rel="preload" href="./assets/hooded-mentor-mobile.webp" as="image" media="(max-width: 620px)" />
-  <link rel="stylesheet" href="./styles.css?v=42" />
+  <link rel="stylesheet" href="./styles.css?v=46" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -205,7 +205,7 @@
             <button type="button" class="pill-toggle" id="btnOneButtonToggle" aria-pressed="false" title="Show builds that use a single active button">
               <span class="toggle-indicator"></span>1-Button
             </button>
-            <button type="button" class="pill-toggle" id="btnEngineCombosToggle" aria-pressed="false" title="Only show combos discovered by the optimizer">
+            <button type="button" class="pill-toggle" id="btnEngineCombosToggle" aria-pressed="false" title="Show measured combos and mechanics observed in endgame PoB2 builds">
               <span class="toggle-indicator"></span>Engine Combos
               <span id="engineCombosCount" hidden>0</span>
             </button>
@@ -380,8 +380,7 @@
       <nav class="inspector-nav" id="inspectorNav" aria-label="Build details">
         <button type="button" data-btab="overview">Overview</button>
         <button type="button" data-btab="skills">Skills</button>
-        <button type="button" data-btab="leveling">Progression &amp; Budget</button>
-        <button type="button" data-btab="gear">Gear &amp; Trade</button>
+        <button type="button" data-btab="leveling">Progression &amp; Gear</button>
         <button type="button" data-btab="pobcode">Export</button>
       </nav>
       <div class="insp-body">
@@ -390,6 +389,7 @@
           <button type="button" class="btn btn-sm" id="btnReviewUpdate">Review update</button>
         </div>
         <div class="insp-variant-bar" id="inspVariantBar" hidden></div>
+        <div class="tree-stage-bar" id="treeStageBar" hidden></div>
         <div class="combo-callout" id="inspComboCallout" hidden></div>
 
         <div class="insp-hero-grid" id="inspOverview">
@@ -411,7 +411,6 @@
                 </div>
               </div>
             </div>
-            <div class="tree-stage-bar" id="treeStageBar" hidden></div>
             <div class="tree-canvas-wrap">
               <canvas id="inspectorTreeCanvas"></canvas>
               <div class="tree-node-tooltip" id="treeNodeTooltip" hidden></div>
@@ -788,6 +787,6 @@
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=53"></script>
+  <script type="module" src="./app.js?v=57"></script>
 </body>
 </html>
