@@ -1886,11 +1886,27 @@ def optimize_pob_xml(
                 cur_int_k = float(cur_ev.stats.int_val or 0.0)
                 cur_evasion_k = float(cur_ev.stats.evasion or 0.0)
 
-                # Candidate Spirit gems: existing + archetype picker + strong meta buffs
+                # Candidate Spirit gems: existing (preserving linked supports!) + archetype picker + strong meta buffs
                 existing_spirit_objs: list[GemInfo] = []
+                existing_spirit_els_by_name: dict[str, ET.Element] = {}
+                for idx_sk, sk in enumerate(p_kit["skill_groups"]):
+                    if idx_sk == g_m_idx or str(sk.attrib.get("source", "") or "").strip():
+                        continue
+                    if str(sk.attrib.get("enabled", "true")).lower() == "false":
+                        continue
+                    g_list = [g for g in sk.findall("Gem") if str(g.attrib.get("enabled", "true")).lower() != "false"]
+                    if not g_list:
+                        continue
+                    gn0 = str(g_list[0].attrib.get("nameSpec", "") or "").strip()
+                    gi0 = gd.gems_by_name.get(gn0)
+                    if gi0 is not None and not gi0.is_support and (
+                        gi0.spirit_cost > 0 or "persistent" in {t.lower() for t in gi0.tags}
+                    ):
+                        existing_spirit_els_by_name[gi0.name.lower()] = copy.deepcopy(sk)
+                        existing_spirit_objs.append(gi0)
                 for sp_nm in orig_lists.get("spirit_gems", []):
                     sp_o = gd.gems_by_name.get(sp_nm)
-                    if sp_o is not None and not sp_o.is_support:
+                    if sp_o is not None and not sp_o.is_support and sp_o.name.lower() not in {x.name.lower() for x in existing_spirit_objs}:
                         existing_spirit_objs.append(sp_o)
                 picked_spirits = _pick_spirit_gems(
                     gd,
@@ -1902,6 +1918,13 @@ def optimize_pob_xml(
                     playstyle=eff_ps,
                     max_gem_level=char_lvl_k,
                 )
+                picked_spirit_names_low = {sp_o.name.lower() for sp_o in picked_spirits}
+                _UTILITY_CLEAR_SPIRITS_LOW = frozenset({
+                    "herald of blood", "herald of ice", "herald of thunder", "herald of ash",
+                    "herald of plague", "time of need", "magma barrier", "iron ward",
+                    "convalescence", "scavenged plating", "eternal rage", "combat frenzy",
+                    "overwhelming presence", "blink", "lingering illusion",
+                })
                 extra_spirit_names = (
                     "Herald of Thunder", "Herald of Ice", "Herald of Ash", "Herald of Blood",
                     "Trinity", "Combat Frenzy", "Wind Dancer", "Ghost Dance", "Charge Regulation",
@@ -2045,17 +2068,26 @@ def optimize_pob_xml(
                         if k in allow_keys and v not in (None, False, 0, 0.0, "")
                     }
 
-                total_steps_k = len(cand_spirit_list[:10]) + len(cand_util_groups[:6])
+                total_steps_k = len(cand_spirit_list[:12]) + len(cand_util_groups[:6])
                 step_k = 0
 
-                # Greedy live PoB2 screening of Spirit buffs (strict Spirit + attribute budget)
-                for sp_g in cand_spirit_list[:10]:
+                # Greedy live PoB2 screening of Spirit buffs (strict Spirit + attribute budget).
+                # Preserves valid existing/archetype utility Spirit buffs (e.g. Herald of Blood,
+                # Time of Need, Magma Barrier, Iron Ward) whose clear/cleanse/trigger value PoB2
+                # doesn't reflect in raw single-target boss DPS!
+                for sp_g in cand_spirit_list[:12]:
                     if cancel_fn and cancel_fn():
                         break
                     step_k += 1
-                    sp_lvl = _cap_gem_level_for_attrs(sp_g, gem_lvl_k, cur_str_k, cur_dex_k, cur_int_k)
-                    sp_gems_spec: list[dict[str, Any]] = [{"name": sp_g.name, "level": sp_lvl, "quality": 0}]
-                    sp_el = _build_xml_skill_el(f"Spirit ({sp_g.name})", sp_gems_spec, gd)
+                    sp_low = sp_g.name.lower()
+                    if sp_low in ("ghost dance", "wind dancer") and cur_evasion_k < 400.0:
+                        continue
+                    if sp_low in existing_spirit_els_by_name:
+                        sp_el = copy.deepcopy(existing_spirit_els_by_name[sp_low])
+                    else:
+                        sp_lvl = _cap_gem_level_for_attrs(sp_g, gem_lvl_k, cur_str_k, cur_dex_k, cur_int_k)
+                        sp_gems_spec: list[dict[str, Any]] = [{"name": sp_g.name, "level": sp_lvl, "quality": 0}]
+                        sp_el = _build_xml_skill_el(f"Spirit ({sp_g.name})", sp_gems_spec, gd)
                     trial_els = [*kit_skill_els, sp_el]
                     trial_xml = _replace_xml_skill_groups(kit_xml, trial_els, main_group_idx=1)
                     trial_spirits = [*chosen_spirits, sp_g]
@@ -2080,10 +2112,17 @@ def optimize_pob_xml(
                     ev_tr, sc_tr = _score_opt(ev_tr0, cur_main_sups_k, wits=kit_wits)
                     tr_dps = float(ev_tr.stats.effective_dps or 0.0)
                     tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    keep_utility_sp = bool(
+                        (sp_low in existing_spirit_els_by_name or (sp_low in picked_spirit_names_low and sp_low in _UTILITY_CLEAR_SPIRITS_LOW))
+                        and tr_dps >= kit_best_dps * 0.995
+                        and tr_ehp >= kit_best_ehp * 0.995
+                        and sc_tr >= kit_best_score - 0.15
+                    )
                     improved_sp = bool(
                         sc_tr > kit_best_score + 0.08
                         or (tr_dps >= kit_best_dps * 1.015 and tr_ehp >= kit_best_ehp * 0.98)
                         or (tr_ehp >= kit_best_ehp * 1.04 and tr_dps >= kit_best_dps * 0.98)
+                        or keep_utility_sp
                     )
                     if improved_sp:
                         kit_skill_els = trial_els

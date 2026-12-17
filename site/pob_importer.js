@@ -240,6 +240,14 @@ function parseRawPobItem(rawText, slotName) {
     .map((l) => l.trim())
     .filter(Boolean);
   let rarity = "RARE";
+  let selectedVariant = null;
+  for (const ln of lines) {
+    const vm = ln.match(/^Selected Variant:\s*(\d+)/i);
+    if (vm) {
+      selectedVariant = vm[1];
+      break;
+    }
+  }
   const body = [];
   const skipPrefixes = [
     "Item Level:", "Quality:", "Sockets:", "Catalyst:", "CatalystQuality:",
@@ -254,6 +262,10 @@ function parseRawPobItem(rawText, slotName) {
       continue;
     }
     if (skipPrefixes.some((p) => ln.startsWith(p))) continue;
+    if (selectedVariant !== null) {
+      const vtag = ln.match(/\{variant:([0-9,]+)\}/i);
+      if (vtag && !vtag[1].split(",").includes(selectedVariant)) continue;
+    }
     const cleaned = ln.replace(/\{[^}]+\}/g, "").trim();
     if (cleaned) body.push(cleaned);
   }
@@ -360,7 +372,25 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     skillSets.find((s) => s.getAttribute("id") === activeSkillSetId) || skillSets[0] || skillsRoot;
   const skillEls = Array.from(skillContainer ? skillContainer.querySelectorAll(":scope > Skill") : []);
   const skillGroups = [];
+  const spiritNamesMeta = new Set(
+    (Array.isArray(simMeta?.spirit_gems) ? simMeta.spirit_gems : []).map((s) => String(s || "").trim().toLowerCase())
+  );
+  const KNOWN_SPIRIT_PREFIXES = [
+    "herald of ", "wind dancer", "ghost dance", "trinity", "combat frenzy", "charge regulation",
+    "charge infusion", "berserk", "eternal rage", "scavenged plating", "archmage", "convalescence",
+    "lingering illusion", "overwhelming presence", "time of need", "magma barrier", "iron ward",
+    "blasphemy", "grim feast", "blink", "cast on ", "cast when ", "withering presence",
+    "barkskin", "alchemist's boon", "attrition", "raging spirits", "elemental conflux",
+  ];
+  const isSpiritGroup = (lbl, leadName) => {
+    const ll = String(lbl || "").trim().toLowerCase();
+    const gl = String(leadName || "").trim().toLowerCase();
+    if (spiritNamesMeta.has(gl)) return true;
+    if (ll.startsWith("spirit") || ll.startsWith("passive aura")) return true;
+    return KNOWN_SPIRIT_PREFIXES.some((p) => gl === p || gl.startsWith(p));
+  };
   let mainSkill = "Imported Build";
+  const seenItemGranted = new Set();
 
   skillEls.forEach((sk, idx) => {
     if (sk.getAttribute("enabled") === "false") return;
@@ -380,13 +410,27 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     });
     if (!gems.length) return;
     const isMain = idx + 1 === mainSocketGroup || (skillGroups.length === 0 && !mainSkill);
+    const srcAttr = (sk.getAttribute("source") || "").trim();
+    // Skip PoB2's auto-generated unlinked weapon/shield default skills (Mace Strike, Raise Shield, Parry, Sword Slash, etc.)
+    if (!isMain && srcAttr) {
+      const leadKey = gems[0].n.toLowerCase();
+      if (gems.length <= 1 || seenItemGranted.has(leadKey)) return;
+      seenItemGranted.add(leadKey);
+    }
     if (idx + 1 === mainSocketGroup || (skillGroups.length === 0 && mainSkill === "Imported Build")) {
       mainSkill = gems[0].n;
     }
     const label = sk.getAttribute("label") || (isMain ? "Main Skill" : gems[0].n);
+    const role = isMain
+      ? "main"
+      : isSpiritGroup(label, gems[0].n)
+        ? "spirit"
+        : sk.getAttribute("includeInFullDPS") === "true"
+          ? "co_dps"
+          : "utility";
     skillGroups.push({
       label,
-      role: isMain ? "main" : sk.getAttribute("includeInFullDPS") === "true" ? "co_dps" : "utility",
+      role,
       fullDps: sk.getAttribute("includeInFullDPS") === "true",
       gems,
     });
@@ -573,9 +617,12 @@ export async function importPob2CodeToSnapshot(rawCodeOrXml, topo, customName = 
     uncutTier: 13,
     pivotedFrom: null,
     supports: skillGroups[0] ? skillGroups[0].gems.slice(1).map((g) => g.n) : [],
-    spiritGems: [],
+    spiritGems: skillGroups.filter((g) => g.role === "spirit" && g.gems?.[0]?.n).map((g) => g.gems[0].n),
     passiveCount: mainNodes.length,
-    ascPoints: ascNodes.length,
+    ascPoints: ascNodes.filter((nid) => {
+      const nd = topo?.nodes?.[String(nid)];
+      return !(nd && (nd.free || nd.t === "a"));
+    }).length,
     newNodesCount: mainNodes.length,
     respecs: 0,
     ...(hasSimulatedStats ? {

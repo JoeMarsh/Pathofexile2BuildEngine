@@ -31,6 +31,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   let running = false;
   let lastResult = null;
   let lastSavedId = null;
+  let sourceBuildId = null;
   let liveCurve = [];
   let liveFeed = [];
   let baselineStats = null;
@@ -637,7 +638,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       const opt = lastResult.optimized;
       const title = `${opt.main_skill} (M.E.T.A. Optimized)`;
       closeModal("optimizerModal");
-      const sid = await onImportOptimized(opt.pob_code, title, lastSavedId, opt);
+      const sid = await onImportOptimized(opt.pob_code, title, lastSavedId, opt, sourceBuildId);
       if (sid) {
         lastSavedId = sid;
         const btn = $("btnViewBrowserOptTree");
@@ -873,6 +874,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     bestSoFar = null;
     lastResult = null;
     lastSavedId = null;
+    sourceBuildId = null;
     deeperPassCount = 0;
     resetTargetSkillPicker();
     if ($("optLiveArena")) $("optLiveArena").hidden = true;
@@ -887,7 +889,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     if (focusInput) $("optPobInput")?.focus();
   }
 
-  function openWithCode(pobCode, label = "", autoStart = false) {
+  function openWithCode(pobCode, label = "", autoStart = false, srcBuildId = null) {
     const incoming = (pobCode || "").trim();
     const current = ($("optPobInput")?.value || "").trim();
     if (!running && (!incoming || incoming !== current)) {
@@ -895,6 +897,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     } else {
       clearError();
     }
+    sourceBuildId = srcBuildId || null;
     if ($("optPobInput")) $("optPobInput").value = incoming;
     if (incoming) syncDetectedSkills(incoming, false);
     else resetTargetSkillPicker();
@@ -919,6 +922,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   $("btnClearBrowserOpt")?.addEventListener("click", () => clearOptimizer(true));
   $("optPobInput")?.addEventListener("input", () => {
     deeperPassCount = 0;
+    sourceBuildId = null;
     const sub = $("optSubtitle");
     if (sub && sub.textContent?.startsWith("Loaded:")) {
       sub.textContent = "Custom PoB2 import · Optimizes your exact gear (Supports + Passive Tree + Anoint) 100% locally in your browser.";

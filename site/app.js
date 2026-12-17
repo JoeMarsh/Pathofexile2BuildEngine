@@ -7,9 +7,9 @@ import {
   parseBackupBundle,
 } from "./saved_store.js?v=3";
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
-import { importPob2CodeToSnapshot } from "./pob_importer.js?v=5";
+import { importPob2CodeToSnapshot } from "./pob_importer.js?v=6";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=19";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=20";
 
 const PAGE_SIZE = 12;
 
@@ -2518,7 +2518,9 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
   if (hdrEl) hdrEl.textContent = hdrText;
   const subEl = document.getElementById("inspSubtitle");
   if (subEl) {
-    const tierTxt = b.isImportedPob ? "Imported from PoB2" : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
+    const tierTxt = b.isImportedPob
+      ? (b.hasSimulatedStats ? (b.unified ? "M.E.T.A. Optimized · Lv 1→95" : "M.E.T.A. Optimized") : "Imported from PoB2")
+      : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
     subEl.textContent = `${b.className} · Level ${activeCharLvl} · ${tierTxt} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
   }
 
@@ -2682,7 +2684,9 @@ async function openInspector(rawBuildId, opts = {}) {
   const titleSkill = b.customTitle || (b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill);
   document.getElementById("inspTitle").innerHTML =
     `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
-  const tier = b.isImportedPob ? "Imported from PoB2" : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
+  const tier = b.isImportedPob
+    ? (b.hasSimulatedStats ? (b.unified ? "M.E.T.A. Optimized · Lv 1→95" : "M.E.T.A. Optimized") : "Imported from PoB2")
+    : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
   document.getElementById("inspSubtitle").textContent =
     `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
 
@@ -4361,7 +4365,7 @@ function bindEvents() {
         || state.savedMap.get(canonicalId)?.build;
       const lbl = b ? `${b.ascendancy} — ${b.mainSkill}` : canonicalId;
       closeModal("inspectorModal");
-      metaOptimizer.openWithCode(code, lbl, false);
+      metaOptimizer.openWithCode(code, lbl, false, canonicalId);
     } catch (err) {
       showToast(`Failed to load build into optimizer: ${err.message}`);
     }
@@ -4670,13 +4674,53 @@ function bindEvents() {
         .map(([name]) => name)
         .sort();
     },
-    onImportOptimized: async (pobCode, title, existingSavedId = null, optMeta = null) => {
+    onImportOptimized: async (pobCode, title, existingSavedId = null, optMeta = null, srcBuildId = null) => {
       try {
         if (existingSavedId && state.savedMap.has(existingSavedId)) {
           openInspector(existingSavedId, { preferSaved: true });
           return existingSavedId;
         }
         const rec = await importPob2CodeToSnapshot(pobCode, state.topo, title, optMeta);
+        // If optimized from an existing site build (same Class + Ascendancy + Main Skill),
+        // preserve its Act 1 -> Mid leveling stages and attach the newly optimized Endgame BiS as the final stage!
+        if (srcBuildId) {
+          try {
+            const srcBuild = state.index?.builds?.[srcBuildId] || state.savedMap.get(srcBuildId)?.build;
+            const srcExp = await loadBuildExport(srcBuildId, false);
+            const srcStages = Array.isArray(srcExp?.levelingStages) ? srcExp.levelingStages : [];
+            const sameIdentity = srcBuild && (
+              String(srcBuild.className || "").toLowerCase() === String(rec.build.className || "").toLowerCase()
+              && String(srcBuild.ascendancy || "").toLowerCase() === String(rec.build.ascendancy || "").toLowerCase()
+              && String(srcBuild.mainSkill || "").toLowerCase() === String(rec.build.mainSkill || "").toLowerCase()
+            );
+            if (sameIdentity && srcStages.length >= 2) {
+              const priorStages = srcStages.slice(0, -1).map((s) => JSON.parse(JSON.stringify(s)));
+              const prevStage = priorStages[priorStages.length - 1];
+              const optStage = rec.exportData.levelingStages[0];
+              const prevNodeSet = new Set((prevStage?.nodes || []).map(Number));
+              const newNodeSet = new Set((optStage?.nodes || []).map(Number));
+              let respecs = 0;
+              for (const n of prevNodeSet) {
+                if (!newNodeSet.has(n)) respecs += 1;
+              }
+              let newCnt = 0;
+              for (const n of newNodeSet) {
+                if (!prevNodeSet.has(n)) newCnt += 1;
+              }
+              optStage.stage = priorStages.length + 1;
+              optStage.label = "Endgame BiS (M.E.T.A. Optimized)";
+              optStage.gearTier = "endgame";
+              optStage.respecs = respecs;
+              optStage.newNodesCount = newCnt;
+              rec.exportData.levelingStages = [...priorStages, optStage];
+              rec.activeStageIdx = rec.exportData.levelingStages.length - 1;
+              rec.build.unified = true;
+              rec.build.sourceBuildId = srcBuildId;
+            }
+          } catch (_carryErr) {
+            // Fall back cleanly to single-stage snapshot if source export unavailable
+          }
+        }
         const saved = await putSavedBuild(rec);
         state.savedMap.set(saved.savedId, saved);
         updateSavedCountUi();
