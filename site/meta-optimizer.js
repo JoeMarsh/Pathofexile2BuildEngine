@@ -221,12 +221,94 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     skInp?.focus();
   }
 
+  const OPT_PRESETS = {
+    tune: {
+      supports: true,
+      skillKit: false,
+      tree: true,
+      unlockKeystones: false,
+      anoint: true,
+      gear: false,
+      minRespec: true,
+    },
+    max_skill: {
+      supports: true,
+      skillKit: true,
+      tree: true,
+      unlockKeystones: true,
+      anoint: true,
+      gear: false,
+      minRespec: false,
+    },
+    full_overhaul: {
+      supports: true,
+      skillKit: true,
+      tree: true,
+      unlockKeystones: true,
+      anoint: true,
+      gear: true,
+      minRespec: false,
+    },
+  };
+
+  function getCheckboxState() {
+    return {
+      supports: $("optSupportsChk")?.checked !== false,
+      skillKit: Boolean($("optSkillKitChk")?.checked),
+      tree: $("optTreeChk")?.checked !== false,
+      unlockKeystones: Boolean($("optUnlockKeystonesChk")?.checked),
+      anoint: $("optAnointChk")?.checked !== false,
+      gear: Boolean($("optGearChk")?.checked),
+      minRespec: Boolean($("optMinRespec")?.checked),
+    };
+  }
+
+  function syncPresetUi() {
+    const cur = getCheckboxState();
+    let matchedKey = "";
+    for (const [key, cfg] of Object.entries(OPT_PRESETS)) {
+      if (Object.keys(cfg).every((k) => Boolean(cur[k]) === Boolean(cfg[k]))) {
+        matchedKey = key;
+        break;
+      }
+    }
+    document.querySelectorAll(".meta-preset-btn[data-opt-preset]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.optPreset === matchedKey);
+    });
+    const sumEl = $("optModeSummary");
+    if (sumEl) {
+      const active = [];
+      if (cur.supports) active.push("Supports");
+      if (cur.skillKit) active.push("Skill Kit");
+      if (cur.tree) active.push(cur.unlockKeystones ? "Tree + Keystones/Asc" : "Tree");
+      if (cur.anoint) active.push("Anoint");
+      if (cur.gear) active.push("Gear & Uniques");
+      const gearPrefix = cur.gear ? "Slot-by-slot Gear Upgrades" : "Keeps your exact gear";
+      sumEl.textContent = active.length
+        ? `${gearPrefix} · optimizing ${active.join(", ")}`
+        : "Select at least one option above to optimize";
+    }
+  }
+
+  function applyOptPreset(key) {
+    const cfg = OPT_PRESETS[key];
+    if (!cfg) return;
+    if ($("optSupportsChk")) $("optSupportsChk").checked = cfg.supports;
+    if ($("optSkillKitChk")) $("optSkillKitChk").checked = cfg.skillKit;
+    if ($("optTreeChk")) $("optTreeChk").checked = cfg.tree;
+    if ($("optUnlockKeystonesChk")) $("optUnlockKeystonesChk").checked = cfg.unlockKeystones;
+    if ($("optAnointChk")) $("optAnointChk").checked = cfg.anoint;
+    if ($("optGearChk")) $("optGearChk").checked = cfg.gear;
+    if ($("optMinRespec")) $("optMinRespec").checked = cfg.minRespec;
+    syncPresetUi();
+  }
+
   function spawnWorker() {
     if (worker) {
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=8", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=9", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -367,19 +449,21 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     if (stEl) {
       stEl.textContent = info.phase === "skill_kit"
         ? `Skill Kit ${info.step}/${info.total}`
-        : info.phase === "supports"
-          ? `Supports ${info.step}/${info.total}`
-          : info.phase === "node_scan"
-            ? `Node Scan ${info.step}/${info.total}`
-            : info.phase === "pareto"
-              ? `Global ${info.step}/${info.total}`
-              : info.phase === "tree"
-                ? `Polish ${info.step}/${info.total}`
-                : info.phase === "anoint"
-                  ? `Anoint ${info.step}/${info.total}`
-                  : "Baseline";
+        : info.phase === "gear"
+          ? `Gear ${info.step}/${info.total}`
+          : info.phase === "supports"
+            ? `Supports ${info.step}/${info.total}`
+            : info.phase === "node_scan"
+              ? `Node Scan ${info.step}/${info.total}`
+              : info.phase === "pareto"
+                ? `Global ${info.step}/${info.total}`
+                : info.phase === "tree"
+                  ? `Polish ${info.step}/${info.total}`
+                  : info.phase === "anoint"
+                    ? `Anoint ${info.step}/${info.total}`
+                    : "Baseline";
     }
-    const showTesting = info.phase === "skill_kit" || info.phase === "tree" || info.phase === "pareto" || info.phase === "anoint";
+    const showTesting = info.phase === "skill_kit" || info.phase === "gear" || info.phase === "tree" || info.phase === "pareto" || info.phase === "anoint";
     if (dpsDeltaEl && base.dps > 0) {
       const pct = ((best.dps - base.dps) / base.dps) * 100;
       const deltaHtml = Math.abs(pct) < 0.1
@@ -434,6 +518,8 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
 
     const notices = Array.isArray(d.notices) ? d.notices.filter(Boolean) : [];
     const skillKitUsed = Boolean($("optSkillKitChk")?.checked);
+    const gearUsed = Boolean($("optGearChk")?.checked);
+    const gearChanges = Array.isArray(ch.gear_changes) ? ch.gear_changes : [];
     const hasSkillKitChanges = Boolean(
       (ch.spirit_added && ch.spirit_added.length) ||
       (ch.spirit_removed && ch.spirit_removed.length) ||
@@ -441,8 +527,9 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       (ch.skills_removed && ch.skills_removed.length) ||
       skillKitUsed
     );
-    const convergeTip = (!d.improved && !skillKitUsed)
-      ? `<div class="meta-notice-bar"><strong>Want bigger gains?</strong> Try enabling <b>Optimize Full Skill Kit (Spirit + Debuffs)</b>${$("optMinRespec")?.checked ? " or unchecking <b>Prefer Fewer Respecs</b>" : ""} above to let the engine prune overlapping skills and optimize Spirit buffs, curses, marks, and combos around <b>${esc(n.main_skill)}</b>.</div>`
+    const hasGearDiff = Boolean(gearChanges.length || gearUsed);
+    const convergeTip = (!d.improved && (!skillKitUsed || !gearUsed))
+      ? `<div class="meta-notice-bar"><strong>Want bigger gains?</strong> Try the <b>${!skillKitUsed ? "Max Out Skill" : "Full Overhaul"}</b> preset above${!gearUsed ? " (or enable <b>Gear &amp; Uniques</b>)" : ""} to unlock Spirit buffs, debuffs, full tree respec, and gear upgrades for <b>${esc(n.main_skill)}</b>.</div>`
       : "";
     const resultEl = $("optComparison");
     resultEl.hidden = false;
@@ -511,6 +598,21 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
             <div class="meta-diff-note"><b>Active Spirit Buffs:</b> ${esc((n.spirit_gems || []).join(", ") || "None")}</div>
           </div>
         ` : ""}
+        ${hasGearDiff ? `
+          <div class="meta-diff-card" style="grid-column: 1 / -1;">
+            <h4>Gear &amp; Uniques Diff (${gearChanges.length} slot${gearChanges.length === 1 ? "" : "s"} upgraded)</h4>
+            ${gearChanges.length
+              ? `<div class="meta-gear-diff-list">${gearChanges.map((g) => `
+                  <div class="meta-gear-diff-row">
+                    <span class="meta-gear-slot-tag">${esc(g.slot)}</span>
+                    <span class="meta-chip meta-chip-rem">− ${esc(g.before)}</span>
+                    <span class="meta-chip meta-chip-add">+ ${g.rarity === "UNIQUE" ? "Unique: " : ""}${esc(g.after)}</span>
+                  </div>
+                `).join("")}</div>`
+              : `<div class="meta-diff-chips"><span class="meta-chip-empty">Your existing gear already beats or matches every tested upgrade in this budget tier.</span></div>`
+            }
+          </div>
+        ` : ""}
         ${(ch.anoint_before || ch.anoint_after) ? `
           <div class="meta-diff-card" style="grid-column: 1 / -1;">
             <h4>Amulet Anoint Diff</h4>
@@ -550,7 +652,10 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       const depthEl = $("optDepth");
       const minRespecEl = $("optMinRespec");
       const relaxedRespec = Boolean(minRespecEl && minRespecEl.checked);
-      if (relaxedRespec) minRespecEl.checked = false;
+      if (relaxedRespec) {
+        minRespecEl.checked = false;
+        syncPresetUi();
+      }
       if (depthEl && depthEl.value !== "max_out") {
         depthEl.value = "max_out";
         showToast(relaxedRespec
@@ -594,6 +699,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         const low = text.toLowerCase();
         if (low.includes("decoding")) stEl.textContent = "Baseline…";
         else if (low.includes("skill kit")) stEl.textContent = "Skill Kit…";
+        else if (low.includes("gear")) stEl.textContent = "Gear…";
         else if (low.includes("support")) stEl.textContent = "Supports…";
         else if (low.includes("finalizing")) stEl.textContent = "Finalizing…";
         else if (low.includes("anoint")) stEl.textContent = "Anoints…";
@@ -737,6 +843,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         optimize_tree: $("optTreeChk")?.checked !== false,
         optimize_anoint: $("optAnointChk")?.checked !== false,
         optimize_skill_kit: Boolean($("optSkillKitChk")?.checked),
+        optimize_gear: Boolean($("optGearChk")?.checked),
         unlock_keystones_ascendancy: Boolean($("optUnlockKeystonesChk")?.checked),
         respec_penalty: $("optMinRespec")?.checked ? 0.22 : 0.0,
         rng_seed: rngSeed,
@@ -800,6 +907,14 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     openModal("optimizerModal");
     if (autoStart && incoming) startOptimize();
   }
+
+  document.querySelectorAll(".meta-preset-btn[data-opt-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => applyOptPreset(btn.dataset.optPreset));
+  });
+  ["optSupportsChk", "optSkillKitChk", "optTreeChk", "optUnlockKeystonesChk", "optAnointChk", "optGearChk", "optMinRespec"].forEach((id) => {
+    $(id)?.addEventListener("change", syncPresetUi);
+  });
+  syncPresetUi();
 
   $("btnClearBrowserOpt")?.addEventListener("click", () => clearOptimizer(true));
   $("optPobInput")?.addEventListener("input", () => {

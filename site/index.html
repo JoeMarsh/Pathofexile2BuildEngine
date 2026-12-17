@@ -648,7 +648,7 @@
 
         <div class="meta-opt-controls">
           <label class="control-group" style="margin:0;">
-            <span class="ctrl-label">PoB2 Share Code, XML, or pobb.in URL (your exact gear is preserved; missing gear/ascendancy auto-filled)</span>
+            <span class="ctrl-label">PoB2 Share Code, XML, or pobb.in URL (missing gear/ascendancy auto-filled)</span>
             <textarea id="optPobInput" class="pob-import-textarea" rows="3" placeholder="Paste any Path of Building 2 share code (eNr…), raw XML, or https://pobb.in/… link here…"></textarea>
           </label>
           <div id="optTargetSkillWrap" class="meta-target-skill-wrap" hidden>
@@ -658,6 +658,32 @@
                 <option value="">Auto-detect primary skill</option>
               </select>
             </label>
+          </div>
+          <div class="meta-opt-presets" role="group" aria-label="Optimization Mode Presets">
+            <button type="button" class="meta-preset-btn is-active" data-opt-preset="tune">
+              <strong>Tune My Build</strong>
+              <span>Safe · Keep gear &amp; skills</span>
+            </button>
+            <button type="button" class="meta-preset-btn" data-opt-preset="max_skill">
+              <strong>Max Out Skill</strong>
+              <span>Keep gear · Rebuild kit &amp; tree</span>
+            </button>
+            <button type="button" class="meta-preset-btn" data-opt-preset="full_overhaul">
+              <strong>Full Overhaul</strong>
+              <span>All + Gear &amp; Unique upgrades</span>
+            </button>
+          </div>
+          <div class="meta-opt-split">
+            <span class="ctrl-label">What to Optimize <span class="muted">(click a preset above or customize any toggle)</span></span>
+            <div class="meta-opt-checks">
+              <label title="Swap main skill support gems for higher PoB2 DPS &amp; sustain"><input type="checkbox" id="optSupportsChk" checked /> Supports</label>
+              <label title="Prune overlapping DPS gems and optimize Spirit buffs, curses, marks &amp; combo skills"><input type="checkbox" id="optSkillKitChk" /> Spirit &amp; Utility Skills</label>
+              <label title="Re-path your passive tree at the exact same passive point budget"><input type="checkbox" id="optTreeChk" checked /> Passive Tree</label>
+              <label title="Allow swapping imported Keystones and Ascendancy notables"><input type="checkbox" id="optUnlockKeystonesChk" /> Keystones &amp; Ascendancy</label>
+              <label title="Find the best Amulet anoint notable"><input type="checkbox" id="optAnointChk" checked /> Amulet Anoint</label>
+              <label title="Screen slot-by-slot rare &amp; budget-capped unique upgrades (keeps your item whenever yours is stronger)"><input type="checkbox" id="optGearChk" /> Gear &amp; Uniques</label>
+              <label title="Prefer minimal passive tree respec points"><input type="checkbox" id="optMinRespec" checked /> Keep Respecs Low</label>
+            </div>
           </div>
           <div class="meta-opt-row">
             <label class="control-group">
@@ -686,14 +712,7 @@
             </label>
           </div>
           <div class="meta-opt-footer">
-            <div class="meta-opt-checks">
-              <label><input type="checkbox" id="optSupportsChk" checked /> Optimize Supports</label>
-              <label><input type="checkbox" id="optTreeChk" checked /> Optimize Passive Tree</label>
-              <label><input type="checkbox" id="optAnointChk" checked /> Optimize Amulet Anoint</label>
-              <label><input type="checkbox" id="optMinRespec" checked /> Prefer Fewer Respecs</label>
-              <label title="Keep your exact gear and locked Main Skill, while rebuilding Spirit buffs, curses, marks, and combo skills for max potential"><input type="checkbox" id="optSkillKitChk" /> Optimize Full Skill Kit (Spirit + Debuffs)</label>
-              <label title="Allow swapping Keystones and Ascendancy notables instead of locking your imported ones"><input type="checkbox" id="optUnlockKeystonesChk" /> Unlock Keystones &amp; Ascendancy</label>
-            </div>
+            <span class="muted" id="optModeSummary" style="font-size:12px;">Keeps your exact gear · tunes Supports, Tree &amp; Anoint</span>
             <div class="meta-opt-btns">
               <button type="button" class="btn btn-sm" id="btnClearBrowserOpt" title="Clear input and previous results">Clear</button>
               <button type="button" class="btn btn-gold" id="btnStartBrowserOpt">Start Live Optimization</button>

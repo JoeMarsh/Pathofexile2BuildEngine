@@ -1970,6 +1970,46 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
     )
     assert float(res_kit["optimized"]["stats"]["dps"]) > float(res_base["optimized"]["stats"]["dps"]) * 1.10
     assert not any("spirit overflow" in w.lower() for w in res_kit["optimized"]["warnings"])
+    assert res_kit["changes"]["gear_changes"] == []
+
+    # 3. Opt-in slot-by-slot Gear Upgrades (upgrades weak mid-game gear to Endgame tier, keeping stronger pieces)
+    res_gear = optimize_pob_xml(
+        multi_xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="endgame",
+        override_main_skill="Lightning Spear",
+        optimize_skill_kit=False,
+        optimize_gear=True,
+        optimize_supports=True,
+        optimize_tree=False,
+        optimize_anoint=False,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_gear["ok"], res_gear.get("error")
+    assert res_gear["improved"] is True
+    assert len(res_gear["changes"]["gear_changes"]) >= 1
+    assert float(res_gear["optimized"]["stats"]["dps"]) > float(res_base["optimized"]["stats"]["dps"]) * 1.15
+    assert not any("spirit overflow" in w.lower() for w in res_gear["optimized"]["warnings"])
+
+    # 4. Gear upgrades under SSF budget strictly respect 0 Uniques
+    res_ssf_gear = optimize_pob_xml(
+        multi_xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="endgame_ssf",
+        override_main_skill="Lightning Spear",
+        optimize_skill_kit=False,
+        optimize_gear=True,
+        optimize_supports=False,
+        optimize_tree=False,
+        optimize_anoint=False,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_ssf_gear["ok"], res_ssf_gear.get("error")
+    assert res_ssf_gear["changes"]["uniques_added"] == []
 
 
 

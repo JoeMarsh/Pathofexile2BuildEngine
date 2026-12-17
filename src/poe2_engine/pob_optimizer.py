@@ -58,6 +58,7 @@ from poe2_engine.tree_optimizer import (
     repair_attribute_choices,
     score_node_relevance,
 )
+from poe2_engine.uniques import format_unique_for_pob, rank_candidate_uniques
 from poe2_engine.uniques import rebalance_spec_for_uniques
 
 
@@ -579,6 +580,102 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
             grp_dict["skillPart"] = int(str(sp_raw).strip())
         out.append(grp_dict)
     return out
+
+
+_GEAR_UPGRADE_SLOTS: tuple[str, ...] = (
+    "Weapon 1", "Weapon 2", "Body Armour", "Helmet", "Gloves", "Boots", "Belt", "Amulet", "Ring 1", "Ring 2",
+)
+
+
+def _parse_raw_item_header(raw_text: str) -> tuple[str, str, str]:
+    """Return `(rarity, name, base)` from a PoB2 raw item text block."""
+    lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()]
+    rarity = "RARE"
+    idx = 0
+    if lines and lines[0].upper().startswith("RARITY:"):
+        rarity = lines[0].split(":", 1)[1].strip().upper() or "RARE"
+        idx = 1
+    name = lines[idx] if idx < len(lines) else ""
+    base = lines[idx + 1] if (rarity in ("RARE", "UNIQUE", "RELIC") and idx + 1 < len(lines)) else name
+    if base.startswith(("Unique ID:", "Item Level:", "Quality:", "Sockets:", "LevelReq:", "Implicits:", "Variant:")):
+        base = name
+    return rarity, name, base
+
+
+def _extract_equipped_items_summary(xml_text: str) -> dict[str, dict[str, str]]:
+    """Return equipped item info keyed by slot name for the active `<ItemSet>`."""
+    out: dict[str, dict[str, str]] = {}
+    try:
+        root = ET.fromstring(xml_text)
+        items_el = root.find("Items")
+        if items_el is None:
+            return out
+        active_set_id = items_el.attrib.get("activeItemSet", "1")
+        item_sets = items_el.findall("ItemSet")
+        chosen_set = next((s for s in item_sets if s.attrib.get("id") == active_set_id), item_sets[0] if item_sets else None)
+        slot_els = chosen_set.findall("Slot") if chosen_set is not None else items_el.findall("Slot")
+        items_by_id = {str(el.attrib.get("id", "")): (el.text or "") for el in items_el.findall("Item")}
+        for sl in slot_els:
+            sname = str(sl.attrib.get("name", "") or "").strip()
+            iid = str(sl.attrib.get("itemId", "") or "").strip()
+            if not sname or not iid or iid == "0" or sname not in _GEAR_UPGRADE_SLOTS:
+                continue
+            raw = items_by_id.get(iid, "")
+            if not raw.strip():
+                continue
+            rarity, name, base = _parse_raw_item_header(raw)
+            label = name if rarity in ("UNIQUE", "RELIC") else (f"{name} ({base})" if (name and base and name != base) else (base or name))
+            out[sname] = {
+                "item_id": iid,
+                "rarity": rarity,
+                "name": name,
+                "base": base,
+                "label": label,
+                "raw": raw,
+            }
+    except Exception:
+        pass
+    return out
+
+
+def _replace_xml_slot_item(xml_text: str, slot_name: str, new_raw_text: str) -> str:
+    """Insert a new `<Item>` into `<Items>` and assign it to `slot_name` in the active `<ItemSet>`."""
+    if not slot_name or not (new_raw_text or "").strip():
+        return xml_text
+    try:
+        prev_anoint = ""
+        if slot_name == "Amulet":
+            _, prev_anoint = _extract_amulet_anoint(xml_text)
+        root = ET.fromstring(xml_text)
+        items_el = root.find("Items")
+        if items_el is None:
+            items_el = ET.SubElement(root, "Items", {"activeItemSet": "1"})
+        max_id = 0
+        for el in items_el.findall("Item"):
+            try:
+                max_id = max(max_id, int(el.attrib.get("id", "0") or 0))
+            except Exception:
+                pass
+        new_id = str(max_id + 1)
+        new_item_el = ET.SubElement(items_el, "Item", {"id": new_id})
+        new_item_el.text = "\n" + new_raw_text.strip() + "\n"
+
+        active_set_id = items_el.attrib.get("activeItemSet", "1")
+        item_sets = items_el.findall("ItemSet")
+        chosen_set = next((s for s in item_sets if s.attrib.get("id") == active_set_id), item_sets[0] if item_sets else None)
+        target_parent = chosen_set if chosen_set is not None else items_el
+        slot_el = next((sl for sl in target_parent.findall("Slot") if sl.attrib.get("name") == slot_name), None)
+        if slot_el is None:
+            slot_el = ET.SubElement(target_parent, "Slot", {"name": slot_name, "itemId": new_id})
+        else:
+            slot_el.attrib["itemId"] = new_id
+        updated_xml = ET.tostring(root, encoding="unicode")
+        # Preserve existing Amulet anoint on slot swaps if the replacement doesn't already allocate a notable
+        if slot_name == "Amulet" and prev_anoint and "allocates " not in new_raw_text.lower():
+            updated_xml = _replace_amulet_anoint_in_xml(updated_xml, new_id, prev_anoint)
+        return updated_xml
+    except Exception:
+        return xml_text
 
 
 def _extract_amulet_anoint(xml_text: str) -> tuple[str | None, str]:
@@ -1200,6 +1297,7 @@ def optimize_pob_xml(
     optimize_tree: bool = True,
     optimize_anoint: bool = True,
     optimize_skill_kit: bool = False,
+    optimize_gear: bool = False,
     unlock_keystones_ascendancy: bool = False,
     use_node_power: bool = False,
     two_round: bool = False,
@@ -2418,6 +2516,210 @@ def optimize_pob_xml(
             if optimize_supports:
                 working_xml, best_ev, best_score = _run_support_pass(working_xml, best_ev, best_score, "Round 1")
 
+            # 1b. Optional Slot-by-Slot Gear & Unique Upgrade Pass (keeps your item whenever yours is stronger!)
+            if optimize_gear and not (cancel_fn and cancel_fn()):
+                _emit(f"Screening slot-by-slot gear & unique upgrades ({tier.name} budget)…")
+                cur_g_items = _extract_equipped_items_summary(working_xml)
+                p_gear = _parse_xml_tree_and_skills(working_xml, gd)
+                wtype_g = _infer_weapon_type(insp_orig, main_gem, active_weapon_set=int(p_gear.get("active_weapon_set", 1)))
+                def_g = _infer_defense_profile(best_ev, p_gear["keystones"])
+                off_g = _infer_offense_profile_from_eval(best_ev, main_gem)
+                char_lvl_g = max(20, min(100, int(best_ev.character_level or tier.character_level)))
+                max_div_g = float(tier.max_divines or 0.0)
+                synth_plan = synthesize_gear_plan(
+                    gd,
+                    main_gem,
+                    tier_name=tier.rare_tier,
+                    char_level=char_lvl_g,
+                    economy=econ,
+                    max_divines=max_div_g,
+                    ascendancy_name=asc.name,
+                    defense_profile_override=def_g,
+                    offense_profile_override=off_g,
+                    weapon_type_override=wtype_g,
+                )
+                rare_cands: list[tuple[str, str]] = [
+                    (str(it["slot"]), str(it["raw"]))
+                    for it in (synth_plan.items or [])
+                    if str(it.get("slot", "")) in _GEAR_UPGRADE_SLOTS and str(it.get("raw", "")).strip()
+                ]
+                allow_u_g = bool(not tier.is_ssf and tier.allow_uniques and tier.max_uniques > 0 and max_div_g > 0.0)
+                uniq_cands = (
+                    rank_candidate_uniques(
+                        gd,
+                        econ,
+                        main_gem,
+                        wtype_g,
+                        def_g,
+                        tier,
+                        remaining_divines=max_div_g,
+                        limit=10,
+                        offense_profile=off_g,
+                        ascendancy_name=asc.name,
+                    )
+                    if allow_u_g
+                    else []
+                )
+                total_g_steps = len(rare_cands) + len(uniq_cands)
+                g_step = 0
+                ev_g_raw0 = w.evaluate_xml(working_xml)
+                base_g_req_str = float(ev_g_raw0.stats.req_str or 0.0) if ev_g_raw0.ok else 0.0
+                base_g_req_dex = float(ev_g_raw0.stats.req_dex or 0.0) if ev_g_raw0.ok else 0.0
+                base_g_req_int = float(ev_g_raw0.stats.req_int or 0.0) if ev_g_raw0.ok else 0.0
+                base_g_min_res = (
+                    min(float(ev_g_raw0.stats.fire_res or 0.0), float(ev_g_raw0.stats.cold_res or 0.0), float(ev_g_raw0.stats.lightning_res or 0.0))
+                    if ev_g_raw0.ok
+                    else 0.0
+                )
+                res_floor_g = min(70.0, base_g_min_res - 2.0) if base_g_min_res >= 65.0 else -100.0
+                best_g_dps = float(best_ev.stats.effective_dps or 0.0)
+                best_g_ehp = float(best_ev.stats.total_ehp or 0.0)
+
+                def _gear_trial_legal(ev_t: EvaluationResult) -> bool:
+                    if not ev_t.ok:
+                        return False
+                    st_t = ev_t.stats
+                    if float(st_t.spirit_unreserved or 0.0) < -0.5:
+                        return False
+                    if (
+                        st_t.req_str > max(st_t.str_val, base_g_req_str) + 0.5
+                        or st_t.req_dex > max(st_t.dex_val, base_g_req_dex) + 0.5
+                        or st_t.req_int > max(st_t.int_val, base_g_req_int) + 0.5
+                    ):
+                        return False
+                    if res_floor_g > -50.0:
+                        min_r = min(float(st_t.fire_res or 0.0), float(st_t.cold_res or 0.0), float(st_t.lightning_res or 0.0))
+                        if min_r < res_floor_g:
+                            return False
+                    return True
+
+                # Stage A: Tier-matched Rare slot upgrades (only replaces slots where upgrade genuinely beats equipped item)
+                for sl_nm, cand_raw in rare_cands:
+                    if cancel_fn and cancel_fn():
+                        break
+                    g_step += 1
+                    cur_sl = cur_g_items.get(sl_nm)
+                    if sl_nm == "Weapon 2" and not cur_sl and cur_g_items.get("Weapon 1"):
+                        w1_b = str(cur_g_items["Weapon 1"].get("base", "")).lower()
+                        if any(k in w1_b for k in ("bow", "crossbow", "staff", "quarterstaff", "two hand", "great", "maul", "talisman")):
+                            continue
+                    cand_xml = _replace_xml_slot_item(working_xml, sl_nm, cand_raw)
+                    ev_tr0 = w.evaluate_xml(cand_xml)
+                    if not _gear_trial_legal(ev_tr0):
+                        continue
+                    ev_tr, sc_tr = _score_opt(ev_tr0)
+                    tr_dps = float(ev_tr.stats.effective_dps or 0.0)
+                    tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    is_cur_unique = bool(cur_sl and cur_sl.get("rarity") in ("UNIQUE", "RELIC"))
+                    min_sc_gain = 2.0 if is_cur_unique else 0.25
+                    improved_g = bool(
+                        sc_tr > best_score + min_sc_gain
+                        and (
+                            (tr_dps >= best_g_dps * 1.02 and tr_ehp >= best_g_ehp * 0.975)
+                            or (tr_ehp >= best_g_ehp * 1.04 and tr_dps >= best_g_dps * 0.975)
+                        )
+                    )
+                    if improved_g:
+                        working_xml = cand_xml
+                        best_ev = ev_tr
+                        best_score = sc_tr
+                        best_g_dps = tr_dps
+                        best_g_ehp = tr_ehp
+                        cur_g_items = _extract_equipped_items_summary(working_xml)
+                    if step_cb is not None:
+                        _, c_nm, c_bs = _parse_raw_item_header(cand_raw)
+                        step_cb({
+                            "phase": "gear",
+                            "step": g_step,
+                            "total": max(1, total_g_steps),
+                            "cand_score": round(float(sc_tr), 1),
+                            "best_score": round(float(best_score), 1),
+                            "cand_dps": round(tr_dps, 0),
+                            "cand_ehp": round(tr_ehp, 0),
+                            "dps": round(best_g_dps, 0),
+                            "ehp": round(best_g_ehp, 0),
+                            "improved": improved_g,
+                            "message": f"Upgraded {sl_nm}: {c_bs or c_nm}" if improved_g else "",
+                        })
+
+                # Stage B: Budget-capped Synergistic Unique screening
+                spent_div_g = 0.0
+                equipped_u_names = {
+                    str(v.get("name", "")).strip().lower()
+                    for v in cur_g_items.values()
+                    if v.get("rarity") in ("UNIQUE", "RELIC")
+                }
+                equipped_u_slots = {
+                    sl for sl, v in cur_g_items.items() if v.get("rarity") in ("UNIQUE", "RELIC")
+                }
+                for uc in uniq_cands:
+                    if cancel_fn and cancel_fn():
+                        break
+                    g_step += 1
+                    if uc.name.strip().lower() in equipped_u_names:
+                        continue
+                    if len(equipped_u_slots) >= int(tier.max_uniques):
+                        break
+                    if spent_div_g + float(uc.divine_price or 0.0) > max_div_g + 1e-6:
+                        continue
+                    if uc.slot == "Ring":
+                        target_sl = "Ring 1" if "Ring 1" not in equipped_u_slots else ("Ring 2" if "Ring 2" not in equipped_u_slots else "")
+                    else:
+                        target_sl = uc.slot if uc.slot in _GEAR_UPGRADE_SLOTS else ""
+                    if not target_sl or target_sl in equipped_u_slots:
+                        continue
+                    old_raw_u = str((cur_g_items.get(target_sl) or {}).get("raw", ""))
+                    fmt_u_raw = format_unique_for_pob(
+                        uc.pob_raw,
+                        replaced_rare_raw=old_raw_u,
+                        main_gem_name=main_gem.name,
+                        slot=target_sl,
+                        tier_name=eff_budget,
+                        offense_profile=off_g,
+                        defense_profile=def_g,
+                    )
+                    if not fmt_u_raw.strip():
+                        continue
+                    cand_xml = _replace_xml_slot_item(working_xml, target_sl, fmt_u_raw)
+                    ev_tr0 = w.evaluate_xml(cand_xml)
+                    if not _gear_trial_legal(ev_tr0):
+                        continue
+                    ev_tr, sc_tr = _score_opt(ev_tr0)
+                    tr_dps = float(ev_tr.stats.effective_dps or 0.0)
+                    tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    improved_u = bool(
+                        sc_tr > best_score + 0.35
+                        and (
+                            (tr_dps >= best_g_dps * 1.03 and tr_ehp >= best_g_ehp * 0.97)
+                            or (tr_ehp >= best_g_ehp * 1.06 and tr_dps >= best_g_dps * 0.97)
+                        )
+                    )
+                    if improved_u:
+                        working_xml = cand_xml
+                        best_ev = ev_tr
+                        best_score = sc_tr
+                        best_g_dps = tr_dps
+                        best_g_ehp = tr_ehp
+                        spent_div_g += float(uc.divine_price or 0.0)
+                        equipped_u_names.add(uc.name.strip().lower())
+                        equipped_u_slots.add(target_sl)
+                        cur_g_items = _extract_equipped_items_summary(working_xml)
+                    if step_cb is not None:
+                        step_cb({
+                            "phase": "gear",
+                            "step": g_step,
+                            "total": max(1, total_g_steps),
+                            "cand_score": round(float(sc_tr), 1),
+                            "best_score": round(float(best_score), 1),
+                            "cand_dps": round(tr_dps, 0),
+                            "cand_ehp": round(tr_ehp, 0),
+                            "dps": round(best_g_dps, 0),
+                            "ehp": round(best_g_ehp, 0),
+                            "improved": improved_u,
+                            "message": f"Unique upgrade ({target_sl}): {uc.name}" if improved_u else "",
+                        })
+                w.evaluate_xml(working_xml)
+
             # 2. Passive Tree Optimization (with optional 3,500-node Global Node-Power + Steiner 2-Opt!)
             opt_xml = working_xml
             tree_changed = False
@@ -2868,8 +3170,26 @@ def optimize_pob_xml(
             ev_opt, main_gem=main_gem, boss_runs=24, map_runs=24, playstyle=eff_ps, tier_name=eff_budget
         ).to_dict()
 
+        orig_items_map = _extract_equipped_items_summary(orig_xml)
+        opt_items_map = _extract_equipped_items_summary(opt_xml)
+        gear_changes: list[dict[str, str]] = []
+        for sl_nm in _GEAR_UPGRADE_SLOTS:
+            o_it = orig_items_map.get(sl_nm)
+            n_it = opt_items_map.get(sl_nm)
+            if n_it and (not o_it or o_it.get("item_id") != n_it.get("item_id")):
+                gear_changes.append({
+                    "slot": sl_nm,
+                    "before": o_it["label"] if o_it else "Empty",
+                    "after": n_it["label"],
+                    "rarity": n_it.get("rarity", "RARE"),
+                })
+
         opt_snap = _serialize_build_snapshot(
-            label="M.E.T.A. Optimized" if eff_mode == "full_upgrade" else "Optimized (Your Gear)",
+            label=(
+                "M.E.T.A. Optimized"
+                if eff_mode == "full_upgrade"
+                else ("Optimized (Upgraded Gear)" if gear_changes else "Optimized (Your Gear)")
+            ),
             xml_text=opt_xml,
             ev=ev_opt,
             sim_dict=sim_opt,
@@ -2932,6 +3252,7 @@ def optimize_pob_xml(
                 "skills_removed": sorted(orig_act_set - opt_act_set),
                 "uniques_added": sorted(opt_u_set - orig_u_set),
                 "uniques_removed": sorted(orig_u_set - opt_u_set),
+                "gear_changes": gear_changes,
                 "keystones_added": sorted(opt_ks_set - orig_ks_set),
                 "keystones_removed": sorted(orig_ks_set - opt_ks_set),
                 "notables_added": sorted(opt_not_set - orig_not_set),

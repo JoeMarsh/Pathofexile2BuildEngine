@@ -3258,9 +3258,40 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
 .meta-opt-row select:hover { border-color: rgba(234, 190, 121, 0.5); }
 .meta-opt-row select:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 2px rgba(234, 190, 121, 0.16); }
 .meta-opt-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.meta-opt-checks { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-soft); }
+.meta-opt-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.meta-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+.meta-preset-btn strong { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.meta-preset-btn span { font-size: 11px; color: var(--text-muted); line-height: 1.25; }
+.meta-preset-btn:hover { border-color: rgba(234, 190, 121, 0.45); background: rgba(234, 190, 121, 0.06); }
+.meta-preset-btn.is-active {
+  border-color: rgba(234, 190, 121, 0.85);
+  background: rgba(234, 190, 121, 0.12);
+  box-shadow: 0 0 0 1px rgba(234, 190, 121, 0.28) inset;
+}
+.meta-preset-btn.is-active strong { color: #ffe2aa; }
+.meta-opt-split { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(15, 23, 42, 0.35); }
+.meta-opt-checks { display: flex; gap: 10px 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-soft); }
 .meta-opt-checks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .meta-opt-checks input { accent-color: var(--gold); }
+.meta-gear-diff-list { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; font-size: 12px; }
+.meta-gear-diff-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.meta-gear-slot-tag { font-weight: 700; color: var(--text); min-width: 82px; }
+@media (max-width: 720px) {
+  .meta-opt-presets { grid-template-columns: 1fr; }
+}
 .meta-opt-btns { display: flex; gap: 8px; align-items: center; }
 
 .meta-setup-box {
