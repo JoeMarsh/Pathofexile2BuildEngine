@@ -1558,16 +1558,21 @@ def optimize_pob_xml(
                 has_yoke = any("yoke of suffering" in u for u in all_uni_low)
                 has_original_sin = any("original sin" in u for u in all_uni_low)
                 chaos_heavy = float(getattr(cur_ev.stats, "chaos_dps", 0.0) or 0.0) > float(cur_ev.stats.effective_dps or 0.0) * 0.20
+                is_eternal_life_es = bool(getattr(cur_ev.stats, "eternal_life", False) and cur_ev.stats.energy_shield > 100.0)
                 low_life_recovery = bool(
                     not is_ci
                     and (asc.name.strip().lower() != "blood mage")
-                    and not getattr(cur_ev.stats, "eternal_life", False)
-                    and float(getattr(cur_ev.stats, "life_cost", 0.0) or 0.0) <= 0.5
                     and (
-                        max(0.0, cur_ev.stats.life_regen)
-                        + max(0.0, cur_ev.stats.life_leech_rate)
-                        + max(0.0, cur_ev.stats.life_on_hit_rate)
-                    ) < max(40.0, cur_ev.stats.life * 0.03)
+                        is_eternal_life_es
+                        or (
+                            float(getattr(cur_ev.stats, "life_cost", 0.0) or 0.0) <= 0.5
+                            and (
+                                max(0.0, cur_ev.stats.life_regen)
+                                + max(0.0, cur_ev.stats.life_leech_rate)
+                                + max(0.0, cur_ev.stats.life_on_hit_rate)
+                            ) < max(40.0, cur_ev.stats.life * 0.03)
+                        )
+                    )
                 )
                 mg_tags_low = {str(t).lower() for t in (getattr(main_gem, "tags", None) or ())}
                 is_ranged_main = bool(

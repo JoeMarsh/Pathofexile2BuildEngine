@@ -1282,11 +1282,15 @@ def simulate_boss_encounter(
                         mana = max(0.0, mana - mana_needed)
                     mana_ok_ticks += 1
                     uptime = base_uptime * dodge_dps_scale
-                    dmg = delivered_dps_base * dt * uptime * rng.uniform(0.92, 1.08)
-                    boss_hp -= dmg
-                    damage_dealt += dmg
-                    if life_spend_ps > 0.0 and not (eternal_life and es > 0.0):
-                        life -= life_spend_ps * dt * uptime
+                    if life_spend_ps > 0.0 and eternal_life and es > 0.0:
+                        # PoE2 1.0.0c: cannot pay Life cost while Eternal Life locks Life above 0 ES
+                        dmg = 0.0
+                    else:
+                        dmg = delivered_dps_base * dt * uptime * rng.uniform(0.92, 1.08)
+                        boss_hp -= dmg
+                        damage_dealt += dmg
+                        if life_spend_ps > 0.0:
+                            life -= life_spend_ps * dt * uptime
                     if es_sac_frac > 0.0 and es > 0.0:
                         es = max(0.0, es - max_es * es_sac_frac * casts_this_tick * uptime)
                     if self_ignite_dps > 0.0:

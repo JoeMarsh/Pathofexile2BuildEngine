@@ -4296,9 +4296,9 @@ def optimize_support_gems(
         spd = max(0.25, float(s.speed or 1.0))
         l_cost = max(0.0, float(getattr(s, "life_cost", 0.0) or 0.0))
         cur_life = float(getattr(s, "life", 0.0) or 0.0)
-        if l_cost > 0.0 and not getattr(s, "eternal_life", False):
-            # CI / 1-Life characters CANNOT pay Life cost (Lifetap / Extraction is illegal/suicidal!)
-            if is_ci_build or cur_life <= 50.0:
+        if l_cost > 0.0:
+            # CI / 1-Life AND PoE2 1.0.0c Lich Eternal Life (while ES > 0) CANNOT pay Life costs!
+            if is_ci_build or cur_life <= 50.0 or (getattr(s, "eternal_life", False) and float(getattr(s, "energy_shield", 0.0) or 0.0) > 100.0):
                 return 0.0
             l_drain = l_cost * spd
             l_rec = (

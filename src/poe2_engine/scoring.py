@@ -484,7 +484,11 @@ def score_evaluation(
         if is_ci_lc:
             penalty += 220.0
             violations.append("Uncastable Life-cost skill on 1-Life CI build")
-        elif not eternal_life_lc:
+        elif eternal_life_lc:
+            # PoE2 1.0.0c fix: skills with Life costs cannot be used while Lich Eternal Life prevents paying the Life cost!
+            penalty += 220.0
+            violations.append("Uncastable Life-cost skill under Eternal Life (1.0.0c)")
+        else:
             life_burn = life_burn_total
             has_life_remnants = (
                 "life remnants" in buffs_low_sc
