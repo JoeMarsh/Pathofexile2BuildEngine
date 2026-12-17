@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T20:18:43Z",
+  "generatedAt": "2026-12-17T02:09:33Z",
   "treeVersion": "1_0",
   "treeFile": "tree_1_0.json",
   "tradeLeagues": [
@@ -10,8 +10,8 @@
   ],
   "totalArchiveEpisodes": 19546,
   "totalArchiveEntries": 8598,
-  "exportedBuildsCount": 851,
-  "pobEnrichedCount": 851,
+  "exportedBuildsCount": 853,
+  "pobEnrichedCount": 853,
   "tiers": [
     {
       "key": "league_start",
