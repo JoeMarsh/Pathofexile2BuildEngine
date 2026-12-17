@@ -32,7 +32,7 @@ from poe2_engine.optimizer import (
     infer_earned_config,
     is_lineage_allowed_for_tier,
 )
-from poe2_engine.pob_runtime import EvaluationResult, GroupWitness, PoBWorker
+from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
@@ -657,6 +657,227 @@ def _set_xml_main_socket_group(xml_text: str, new_group_idx: int) -> str:
     return xml_text
 
 
+def _switch_xml_to_target_skill(
+    xml_text: str,
+    target_skill_name: str,
+    gd: GameData,
+) -> tuple[str, str, int]:
+    """Switch `<Build mainSocketGroup>` to the socket group containing `target_skill_name` (if present).
+
+    Returns `(updated_xml, matched_gem_name, group_idx_1based)`. If not found, returns `(xml_text, '', 0)`.
+    """
+    target_low = (target_skill_name or "").strip().lower()
+    if not target_low:
+        return xml_text, "", 0
+    try:
+        parsed = _parse_xml_tree_and_skills(xml_text, gd)
+        groups: list[ET.Element] = parsed["skill_groups"]
+        best_match: tuple[int, int, str, ET.Element, ET.Element] | None = None
+        for idx, grp in enumerate(groups):
+            grp_enabled = str(grp.attrib.get("enabled", "true")).lower() != "false"
+            for g_el in grp.findall("Gem"):
+                ns = str(g_el.attrib.get("nameSpec", "") or "").strip()
+                if not ns:
+                    continue
+                gi = gd.gems_by_name.get(ns) or gd.support_gems_by_name.get(ns)
+                if gi is not None and gi.is_support:
+                    continue
+                ns_low = ns.lower()
+                if ns_low == target_low:
+                    prio = 0 if grp_enabled else 1
+                elif ns_low.startswith(target_low) or target_low in ns_low:
+                    prio = 2 if grp_enabled else 3
+                else:
+                    continue
+                if best_match is None or prio < best_match[0]:
+                    best_match = (prio, idx + 1, ns, grp, g_el)
+        if best_match is None:
+            return xml_text, "", 0
+        _, grp_idx, matched_name, grp_el, gem_el = best_match
+        grp_el.attrib["enabled"] = "true"
+        grp_el.attrib["includeInFullDPS"] = "true"
+        gem_el.attrib["enabled"] = "true"
+        for other_grp in groups:
+            if other_grp is not grp_el and str(other_grp.attrib.get("includeInFullDPS", "")).lower() == "true":
+                other_grp.attrib["includeInFullDPS"] = "false"
+        root = parsed["root"]
+        build_el = root.find("Build")
+        if build_el is not None:
+            build_el.attrib["mainSocketGroup"] = str(grp_idx)
+        return ET.tostring(root, encoding="unicode"), matched_name, grp_idx
+    except Exception:
+        return xml_text, "", 0
+
+
+def _extract_non_spirit_active_skills(xml_text: str, main_skill_name: str, gd: GameData) -> list[str]:
+    """Return sorted non-support, non-Spirit active skill names (excluding the locked Main Skill & item-granted skills)."""
+    out: set[str] = set()
+    main_low = (main_skill_name or "").strip().lower()
+    try:
+        parsed = _parse_xml_tree_and_skills(xml_text, gd)
+        for grp in parsed["skill_groups"]:
+            if str(grp.attrib.get("enabled", "true")).lower() == "false":
+                continue
+            if str(grp.attrib.get("source", "") or "").strip():
+                continue
+            for g_el in grp.findall("Gem"):
+                if str(g_el.attrib.get("enabled", "true")).lower() == "false":
+                    continue
+                ns = str(g_el.attrib.get("nameSpec", "") or "").strip()
+                if not ns or ns.lower() == main_low:
+                    continue
+                gi = gd.gems_by_name.get(ns) or gd.support_gems_by_name.get(ns)
+                if gi is not None and (gi.is_support or gi.spirit_cost > 0 or ns.lower() == "blasphemy"):
+                    continue
+                if gi is None and ns.lower() in ("blasphemy",):
+                    continue
+                out.add(ns)
+    except Exception:
+        pass
+    return sorted(out)
+
+
+def _infer_offense_profile_from_eval(ev: EvaluationResult, main_gem: GemInfo) -> str:
+    """Infer offense scaling profile from live PoB2 damage shares and gem tags."""
+    tags = {str(t).lower() for t in (main_gem.tags or ())}
+    if "minion" in tags or "companion" in tags:
+        return "minion_spirit"
+    st = ev.stats
+    eff = max(1.0, float(st.effective_dps or st.combined_dps or 1.0))
+    if float(st.bleed_dps or 0.0) >= eff * 0.35:
+        return "bleed"
+    if float(st.poison_dps or 0.0) >= eff * 0.35:
+        return "poison"
+    if float(st.ignite_dps or 0.0) >= eff * 0.40:
+        return "ignite"
+    if float(st.chaos_dps or 0.0) >= eff * 0.55 and float(st.total_dot_dps or 0.0) >= eff * 0.35:
+        return "chaos_dot"
+    ele_dps = float(st.fire_dps or 0.0) + float(st.cold_dps or 0.0) + float(st.lightning_dps or 0.0)
+    if "attack" in tags and ele_dps >= eff * 0.55:
+        return "elemental_hit"
+    return "hit_crit"
+
+
+def _cap_gem_level_for_attrs(
+    gem: GemInfo,
+    max_lvl: int,
+    cur_str: float,
+    cur_dex: float,
+    cur_int: float,
+) -> int:
+    """Choose the highest gem level `1..max_lvl` whose attribute requirements fit comfortably in current attributes."""
+    cap = max(1, min(20, int(max_lvl)))
+    for lvl in range(cap, 0, -1):
+        # PoE2 gem attribute scaling is approximately linear with level (req_* stored at natural_max_level ~20)
+        frac = lvl / max(1.0, float(gem.natural_max_level or 20))
+        r_str = int(round((gem.req_str or 0) * frac))
+        r_dex = int(round((gem.req_dex or 0) * frac))
+        r_int = int(round((gem.req_int or 0) * frac))
+        if (r_str <= cur_str + 2) and (r_dex <= cur_dex + 2) and (r_int <= cur_int + 2):
+            return lvl
+    return 1
+
+
+def _build_xml_skill_el(
+    label: str,
+    gems_spec: list[dict[str, Any]],
+    gd: GameData,
+    *,
+    include_in_full_dps: bool = False,
+    enabled: bool = True,
+) -> ET.Element:
+    """Create a valid PoB2 `<Skill>` XML element from a list of `{name, level, quality}` dicts."""
+    sk_el = ET.Element("Skill", {
+        "enabled": "true" if enabled else "false",
+        "includeInFullDPS": "true" if include_in_full_dps else "false",
+        "label": label,
+        "mainActiveSkill": "1",
+        "mainActiveSkillCalcs": "1",
+        "slot": "",
+    })
+    for g in gems_spec:
+        gname = str(g.get("name", "") or "").strip()
+        if not gname:
+            continue
+        gi = gd.gems_by_name.get(gname) or gd.support_gems_by_name.get(gname)
+        attrs: dict[str, str] = {
+            "nameSpec": gi.name if gi is not None else gname,
+            "level": str(max(1, min(20, int(g.get("level", 20) or 20)))),
+            "quality": str(max(0, min(20, int(g.get("quality", 0) or 0)))),
+            "enabled": "true",
+            "enableGlobal1": "true",
+            "enableGlobal2": "true",
+            "count": str(max(1, int(g.get("count", 1) or 1))),
+        }
+        if gi is not None:
+            if gi.id:
+                attrs["gemId"] = gi.id
+            if gi.granted_effect_id:
+                attrs["skillId"] = gi.granted_effect_id
+        ET.SubElement(sk_el, "Gem", attrs)
+    return sk_el
+
+
+def _replace_xml_skill_groups(
+    xml_text: str,
+    new_skill_els: list[ET.Element],
+    main_group_idx: int = 1,
+) -> str:
+    """Replace the `<Skill>` list in the active `<SkillSet>` (or `<Skills>`) and update `mainSocketGroup`."""
+    root = ET.fromstring(xml_text)
+    skills_el = root.find("Skills")
+    if skills_el is None:
+        skills_el = ET.SubElement(root, "Skills", {"activeSkillSet": "1"})
+    active_set_id = skills_el.attrib.get("activeSkillSet", "1")
+    skill_sets = skills_el.findall("SkillSet")
+    container = (
+        next((ss for ss in skill_sets if ss.attrib.get("id") == active_set_id), skill_sets[0])
+        if skill_sets
+        else skills_el
+    )
+    for old_sk in list(container.findall("Skill")):
+        container.remove(old_sk)
+    for sk_el in new_skill_els:
+        container.append(copy.deepcopy(sk_el))
+    build_el = root.find("Build")
+    if build_el is not None:
+        build_el.attrib["mainSocketGroup"] = str(max(1, int(main_group_idx)))
+    return ET.tostring(root, encoding="unicode")
+
+
+def _upsert_xml_config_inputs(xml_text: str, cfg_updates: dict[str, Any]) -> str:
+    """Set or update earned `<Input>` flags/numbers inside the active `<ConfigSet>` of `xml_text`."""
+    if not cfg_updates:
+        return xml_text
+    try:
+        root = ET.fromstring(xml_text)
+        cfg_el = root.find("Config")
+        if cfg_el is None:
+            cfg_el = ET.SubElement(root, "Config", {"activeConfigSet": "1"})
+        active_id = cfg_el.attrib.get("activeConfigSet", "1")
+        csets = cfg_el.findall("ConfigSet")
+        cset = next((cs for cs in csets if cs.attrib.get("id") == active_id), csets[0] if csets else cfg_el)
+        by_name = {inp.attrib.get("name", ""): inp for inp in cset.findall("Input")}
+        for k, v in cfg_updates.items():
+            if v is None:
+                continue
+            inp = by_name.get(k)
+            if inp is None:
+                inp = ET.SubElement(cset, "Input", {"name": str(k)})
+                by_name[k] = inp
+            for attr_k in ("boolean", "number", "string"):
+                inp.attrib.pop(attr_k, None)
+            if isinstance(v, bool):
+                inp.attrib["boolean"] = "true" if v else "false"
+            elif isinstance(v, (int, float)):
+                inp.attrib["number"] = str(v)
+            else:
+                inp.attrib["string"] = str(v)
+        return ET.tostring(root, encoding="unicode")
+    except Exception:
+        return xml_text
+
+
 def _auto_select_primary_dps_group(
     xml_text: str,
     parsed: dict[str, Any],
@@ -978,9 +1199,12 @@ def optimize_pob_xml(
     optimize_supports: bool = True,
     optimize_tree: bool = True,
     optimize_anoint: bool = True,
+    optimize_skill_kit: bool = False,
+    unlock_keystones_ascendancy: bool = False,
     use_node_power: bool = False,
     two_round: bool = False,
     respec_penalty: float = 0.0,
+    rng_seed: int | None = None,
     override_main_skill: str | None = None,
     override_ascendancy: str | None = None,
     auto_fill_missing: bool = True,
@@ -1038,6 +1262,15 @@ def optimize_pob_xml(
         pass
 
     orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
+
+    # If the user explicitly locked a Target Main Skill that exists in the imported PoB2 XML,
+    # switch `<Build mainSocketGroup>` to that exact group BEFORE baseline evaluation!
+    if eff_mode == "keep_gear" and (override_main_skill or "").strip() and orig_parsed["enabled_skill_count"] > 0:
+        sw_xml_ov, sw_gem_ov, sw_idx_ov = _switch_xml_to_target_skill(orig_xml, override_main_skill.strip(), gd)
+        if sw_idx_ov > 0 and sw_xml_ov != orig_xml:
+            orig_xml = sw_xml_ov
+            orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
+            auto_filled_notes.append(f"Locked target skill: {sw_gem_ov} (Group #{sw_idx_ov})")
 
     # Auto-enable `conditionHaveTotem` when a build runs an active Totem skill (e.g. Shockwave Totem,
     # Ballista, Dark Effigy) alongside "while you have a Totem" notables or Warbringer totem ascendancies
@@ -1378,14 +1611,19 @@ def optimize_pob_xml(
                     out_s.append(so)
             return out_s
 
-        def _wrap_paid_ev(ev_in: EvaluationResult, s_names: list[str] | None = None) -> tuple[EvaluationResult, float]:
+        def _wrap_paid_ev(
+            ev_in: EvaluationResult,
+            s_names: list[str] | None = None,
+            wits: list[GroupWitness] | None = None,
+        ) -> tuple[EvaluationResult, float]:
             if not ev_in.ok:
                 return ev_in, 1.0
-            if getattr(ev_in, "_is_paid_wrapped", False):
+            if getattr(ev_in, "_is_paid_wrapped", False) and wits is None:
                 return ev_in, float(getattr(ev_in, "_paid_duty_mult", 1.0) or 1.0)
             s_objs = _sup_objs_from_names(s_names if s_names is not None else active_sup_names_ref[0])
+            eff_wits = norm_witnesses if wits is None else wits
             paid_m = evaluate_paid_boss_cycle(
-                main_gem, s_objs, ev_in.stats, norm_witnesses, game_data=gd, one_button=False
+                main_gem, s_objs, ev_in.stats, eff_wits, game_data=gd, one_button=False
             )
             duty_m = float(paid_m.duty_cycle_mult or 1.0)
             if paid_m.realized_paid_dps > 0.0:
@@ -1399,8 +1637,12 @@ def optimize_pob_xml(
         active_sup_names_ref: list[list[str]] = [list(orig_supports)]
         est_div = float(tier.max_divines or 0.0) * 0.5
 
-        def _score_opt(ev_in: EvaluationResult, s_names: list[str] | None = None) -> tuple[EvaluationResult, float]:
-            ev_p, _ = _wrap_paid_ev(ev_in, s_names)
+        def _score_opt(
+            ev_in: EvaluationResult,
+            s_names: list[str] | None = None,
+            wits: list[GroupWitness] | None = None,
+        ) -> tuple[EvaluationResult, float]:
+            ev_p, _ = _wrap_paid_ev(ev_in, s_names, wits=wits)
             sc_v = score_evaluation(ev_p, tier, main_gem, est_div, playstyle=eff_ps).overall if ev_p.ok else -1e9
             return ev_p, sc_v
 
@@ -1507,6 +1749,358 @@ def optimize_pob_xml(
             )
 
         if eff_mode == "keep_gear" and not zero_dps_unmodeled:
+            def _run_skill_kit_pass(
+                cur_xml: str,
+                cur_ev: EvaluationResult,
+                cur_score: float,
+            ) -> tuple[str, EvaluationResult, float, list[GroupWitness]]:
+                """Rebuild Spirit buffs & utility/debuff/combo groups around the locked Main Skill while keeping exact gear."""
+                _emit(f"Optimizing full skill kit (Spirit buffs + debuffs/combos) around {main_gem.name}…")
+                p_kit = _parse_xml_tree_and_skills(cur_xml, gd)
+                g_m_idx, _, _, cur_sup_els = _find_main_skill_group(
+                    p_kit["skill_groups"], p_kit["main_group_idx"], main_gem.name, gd
+                )
+                if g_m_idx < 0:
+                    return cur_xml, cur_ev, cur_score, norm_witnesses
+
+                # Preserve exact locked Main Skill group & item-granted groups (empty support slots padded greedily below)
+                main_grp_el = copy.deepcopy(p_kit["skill_groups"][g_m_idx])
+                main_grp_el.attrib["enabled"] = "true"
+                main_grp_el.attrib["includeInFullDPS"] = "true"
+                target_sup_slots = min(5, max(len(cur_sup_els), int(getattr(tier, "support_slots", 5) or 5)))
+
+                item_granted_els = [
+                    copy.deepcopy(sk)
+                    for idx_sk, sk in enumerate(p_kit["skill_groups"])
+                    if idx_sk != g_m_idx and str(sk.attrib.get("source", "") or "").strip()
+                ]
+
+                weapon_type_k = _infer_weapon_type(insp_orig, main_gem, active_weapon_set=int(p_kit.get("active_weapon_set", 1)))
+                def_prof_k = _infer_defense_profile(cur_ev, p_kit["keystones"])
+                off_prof_k = _infer_offense_profile_from_eval(cur_ev, main_gem)
+                char_lvl_k = max(20, min(100, int(cur_ev.character_level or tier.character_level)))
+                gem_lvl_k = min(20, max(1, (char_lvl_k // 4) - 2)) if char_lvl_k < 90 else 20
+                total_spirit_k = max(0, int(round(float(cur_ev.stats.spirit or 0.0))))
+                if total_spirit_k <= 0:
+                    total_spirit_k = 100
+                cur_str_k = float(cur_ev.stats.str_val or 0.0)
+                cur_dex_k = float(cur_ev.stats.dex_val or 0.0)
+                cur_int_k = float(cur_ev.stats.int_val or 0.0)
+                cur_evasion_k = float(cur_ev.stats.evasion or 0.0)
+
+                # Candidate Spirit gems: existing + archetype picker + strong meta buffs
+                existing_spirit_objs: list[GemInfo] = []
+                for sp_nm in orig_lists.get("spirit_gems", []):
+                    sp_o = gd.gems_by_name.get(sp_nm)
+                    if sp_o is not None and not sp_o.is_support:
+                        existing_spirit_objs.append(sp_o)
+                picked_spirits = _pick_spirit_gems(
+                    gd,
+                    main_gem,
+                    max_spirit=total_spirit_k,
+                    defense_profile=def_prof_k,
+                    weapon_type=weapon_type_k,
+                    offense_profile=off_prof_k,
+                    playstyle=eff_ps,
+                    max_gem_level=char_lvl_k,
+                )
+                extra_spirit_names = (
+                    "Herald of Thunder", "Herald of Ice", "Herald of Ash", "Herald of Blood",
+                    "Trinity", "Combat Frenzy", "Wind Dancer", "Ghost Dance", "Charge Regulation",
+                    "Berserk", "Eternal Rage", "Scavenged Plating", "Archmage", "Convalescence",
+                    "Lingering Illusion", "Overwhelming Presence", "Cast on Critical",
+                )
+                cand_spirit_list: list[GemInfo] = []
+                seen_sp: set[str] = set()
+                for sp_o in [*picked_spirits, *existing_spirit_objs]:
+                    if sp_o.name.lower() not in seen_sp and sp_o.name.lower() != main_gem.name.lower():
+                        seen_sp.add(sp_o.name.lower())
+                        cand_spirit_list.append(sp_o)
+                for sp_nm in extra_spirit_names:
+                    sp_o = gd.gems_by_name.get(sp_nm)
+                    if sp_o is None or sp_o.is_support or sp_o.name.lower() in seen_sp or sp_o.name.lower() == main_gem.name.lower():
+                        continue
+                    if sp_nm.lower() == "ghost dance" and cur_evasion_k < 400.0:
+                        continue
+                    if sp_nm.lower() == "archmage" and "spell" not in {t.lower() for t in main_gem.tags}:
+                        continue
+                    if sp_nm.lower() == "herald of blood" and off_prof_k != "bleed" and "physical" not in {t.lower() for t in main_gem.tags}:
+                        continue
+                    seen_sp.add(sp_o.name.lower())
+                    cand_spirit_list.append(sp_o)
+
+                # Candidate Utility / Debuff / Combo groups (Curse, Mark, Combo partner, Warcry, Buff)
+                combo_pair_k = get_synergy_graph(gd).resolve_combo_partner(main_gem, one_button=False)
+                cand_util_groups = _pick_utility_skill_groups(
+                    gd,
+                    main_gem,
+                    gem_level=gem_lvl_k,
+                    gem_quality=20,
+                    combo_pair=combo_pair_k,
+                    spirit_gems=picked_spirits,
+                    max_spirit=total_spirit_k,
+                    weapon_type=weapon_type_k,
+                    offense_profile=off_prof_k,
+                    ascendancy_name=asc.name,
+                    one_button=False,
+                )
+
+                # Start from clean pruned base: [Main Skill + item-granted skills]
+                kit_skill_els: list[ET.Element] = [main_grp_el, *item_granted_els]
+                kit_xml = _replace_xml_skill_groups(cur_xml, kit_skill_els, main_group_idx=1)
+                ev_kit_base = w.evaluate_xml(kit_xml)
+                if not ev_kit_base.ok:
+                    return cur_xml, cur_ev, cur_score, norm_witnesses
+                insp_kit_base = w.inspect_xml(kit_xml)
+                kit_wits = _normalize_witnesses_for_main(insp_kit_base.get("groupWitnesses") or [], 1)
+                cur_main_sups_k = [
+                    str(ge.attrib.get("nameSpec", "") or "").strip()
+                    for ge in main_grp_el.findall("Gem")
+                    if str(ge.attrib.get("nameSpec", "") or "").strip().lower() != main_gem.name.lower()
+                ]
+                ev_kit_best, kit_best_score = _score_opt(ev_kit_base, cur_main_sups_k, wits=kit_wits)
+                kit_best_dps = float(ev_kit_best.stats.effective_dps or 0.0)
+                kit_best_ehp = float(ev_kit_best.stats.total_ehp or 0.0)
+                base_req_str = float(ev_kit_base.stats.req_str or 0.0)
+                base_req_dex = float(ev_kit_base.stats.req_dex or 0.0)
+                base_req_int = float(ev_kit_base.stats.req_int or 0.0)
+
+                # Greedily pad under-linked Main Skill up to target_sup_slots (only keeping slots that improve DPS/score)
+                if len(cur_main_sups_k) < target_sup_slots:
+                    existing_low = {s.lower() for s in cur_main_sups_k}
+                    allow_lin_k = is_lineage_allowed_for_tier(tier.name, char_lvl_k)
+                    pad_cands = gd.get_compatible_supports(
+                        main_gem, max_level=char_lvl_k, limit=24, allow_lineage=allow_lin_k
+                    )
+                    for ps in pad_cands:
+                        if len(cur_main_sups_k) >= target_sup_slots:
+                            break
+                        if ps.name.lower() in existing_low or ps.name.lower() in ("hourglass", "atziri's allure"):
+                            continue
+                        if ps.name.lower().startswith(("lifetap", "atalui", "extraction", "elemental focus", "brutality")):
+                            continue
+                        pad_lvl = _cap_gem_level_for_attrs(ps, min(20, char_lvl_k), cur_str_k, cur_dex_k, cur_int_k)
+                        g_attrs: dict[str, str] = {
+                            "nameSpec": ps.name,
+                            "level": str(pad_lvl),
+                            "quality": "0",
+                            "enabled": "true",
+                            "enableGlobal1": "true",
+                            "enableGlobal2": "true",
+                            "count": "1",
+                        }
+                        if ps.id:
+                            g_attrs["gemId"] = ps.id
+                        if ps.granted_effect_id:
+                            g_attrs["skillId"] = ps.granted_effect_id
+                        cand_main_el = copy.deepcopy(main_grp_el)
+                        ET.SubElement(cand_main_el, "Gem", g_attrs)
+                        trial_pad_els = [cand_main_el, *item_granted_els]
+                        trial_pad_xml = _replace_xml_skill_groups(cur_xml, trial_pad_els, main_group_idx=1)
+                        ev_pad0 = w.evaluate_xml(trial_pad_xml)
+                        if not ev_pad0.ok:
+                            continue
+                        if (
+                            ev_pad0.stats.req_str > max(ev_pad0.stats.str_val, base_req_str) + 0.5
+                            or ev_pad0.stats.req_dex > max(ev_pad0.stats.dex_val, base_req_dex) + 0.5
+                            or ev_pad0.stats.req_int > max(ev_pad0.stats.int_val, base_req_int) + 0.5
+                        ):
+                            continue
+                        trial_sups = [*cur_main_sups_k, ps.name]
+                        ev_pad, sc_pad = _score_opt(ev_pad0, trial_sups, wits=kit_wits)
+                        pad_dps = float(ev_pad.stats.effective_dps or 0.0)
+                        if sc_pad >= kit_best_score - 0.1 and pad_dps >= kit_best_dps * 1.015:
+                            main_grp_el = cand_main_el
+                            kit_skill_els = trial_pad_els
+                            kit_xml = trial_pad_xml
+                            cur_main_sups_k = trial_sups
+                            existing_low.add(ps.name.lower())
+                            ev_kit_best = ev_pad
+                            kit_best_score = sc_pad
+                            kit_best_dps = pad_dps
+                            kit_best_ehp = float(ev_pad.stats.total_ehp or 0.0)
+
+                chosen_spirits: list[GemInfo] = []
+                chosen_util_dicts: list[dict[str, Any]] = []
+
+                def _earned_cfg_delta(sp_list: list[GemInfo], ut_list: list[dict[str, Any]], eval_st: BuildStats) -> dict[str, Any]:
+                    inferred = infer_earned_config(
+                        HONEST_BOSS_CONFIG,
+                        main_gem,
+                        sp_list,
+                        ut_list,
+                        combo_pair=combo_pair_k,
+                        eval_stats=eval_st,
+                    )
+                    # Only propagate newly earned active-buff/debuff keys (never overwrite user boss/res/quest config)
+                    allow_keys = {
+                        "windDancerStacks", "useFrenzyCharges", "usePowerCharges", "useEnduranceCharges",
+                        "multiplierRage", "conditionEnemyShocked", "conditionEnemyChilled", "conditionEnemyFrozen",
+                        "conditionEnemyIgnited", "conditionEnemyArmourBroken", "multiplierUruksSmeltingStacks",
+                        "conditionEnemyFireExposure", "conditionEnemyColdExposure", "conditionEnemyLightningExposure",
+                        "conditionEnemyCriticalWeakness", "conditionEnemyBleeding", "conditionEnemyPoisoned",
+                        "sigilOfPowerStages", "parryActive", "conditionInStealth", "conditionAmbushing",
+                        "conditionShieldWallSlammed", "configResonanceCount",
+                    }
+                    return {
+                        k: v for k, v in inferred.items()
+                        if k in allow_keys and v not in (None, False, 0, 0.0, "")
+                    }
+
+                total_steps_k = len(cand_spirit_list[:10]) + len(cand_util_groups[:6])
+                step_k = 0
+
+                # Greedy live PoB2 screening of Spirit buffs (strict Spirit + attribute budget)
+                for sp_g in cand_spirit_list[:10]:
+                    if cancel_fn and cancel_fn():
+                        break
+                    step_k += 1
+                    sp_lvl = _cap_gem_level_for_attrs(sp_g, gem_lvl_k, cur_str_k, cur_dex_k, cur_int_k)
+                    sp_gems_spec: list[dict[str, Any]] = [{"name": sp_g.name, "level": sp_lvl, "quality": 0}]
+                    sp_el = _build_xml_skill_el(f"Spirit ({sp_g.name})", sp_gems_spec, gd)
+                    trial_els = [*kit_skill_els, sp_el]
+                    trial_xml = _replace_xml_skill_groups(kit_xml, trial_els, main_group_idx=1)
+                    trial_spirits = [*chosen_spirits, sp_g]
+                    ev_tr0 = w.evaluate_xml(trial_xml)
+                    if not ev_tr0.ok:
+                        continue
+                    cfg_d = _earned_cfg_delta(trial_spirits, chosen_util_dicts, ev_tr0.stats)
+                    if cfg_d:
+                        trial_xml = _upsert_xml_config_inputs(trial_xml, cfg_d)
+                        ev_tr0 = w.evaluate_xml(trial_xml)
+                    if not ev_tr0.ok:
+                        continue
+                    # Reject Spirit overflow or newly introduced attribute requirement deficits
+                    if float(ev_tr0.stats.spirit_unreserved or 0.0) < -0.5:
+                        continue
+                    if (
+                        ev_tr0.stats.req_str > max(ev_tr0.stats.str_val, base_req_str) + 0.5
+                        or ev_tr0.stats.req_dex > max(ev_tr0.stats.dex_val, base_req_dex) + 0.5
+                        or ev_tr0.stats.req_int > max(ev_tr0.stats.int_val, base_req_int) + 0.5
+                    ):
+                        continue
+                    ev_tr, sc_tr = _score_opt(ev_tr0, cur_main_sups_k, wits=kit_wits)
+                    tr_dps = float(ev_tr.stats.effective_dps or 0.0)
+                    tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    improved_sp = bool(
+                        sc_tr > kit_best_score + 0.08
+                        or (tr_dps >= kit_best_dps * 1.015 and tr_ehp >= kit_best_ehp * 0.98)
+                        or (tr_ehp >= kit_best_ehp * 1.04 and tr_dps >= kit_best_dps * 0.98)
+                    )
+                    if improved_sp:
+                        kit_skill_els = trial_els
+                        kit_xml = trial_xml
+                        chosen_spirits = trial_spirits
+                        ev_kit_best = ev_tr
+                        kit_best_score = sc_tr
+                        kit_best_dps = tr_dps
+                        kit_best_ehp = tr_ehp
+                    if step_cb is not None:
+                        step_cb({
+                            "phase": "skill_kit",
+                            "step": step_k,
+                            "total": max(1, total_steps_k),
+                            "cand_score": round(float(sc_tr), 1),
+                            "best_score": round(float(kit_best_score), 1),
+                            "cand_dps": round(tr_dps, 0),
+                            "cand_ehp": round(tr_ehp, 0),
+                            "dps": round(kit_best_dps, 0),
+                            "ehp": round(kit_best_ehp, 0),
+                            "improved": improved_sp,
+                            "message": f"Added Spirit buff: {sp_g.name}" if improved_sp else "",
+                        })
+
+                # Greedy live PoB2 screening of Utility / Debuff / Combo groups
+                for ug in cand_util_groups[:6]:
+                    if cancel_fn and cancel_fn():
+                        break
+                    step_k += 1
+                    ug_gems_raw = list(ug.get("gems") or [])
+                    if not ug_gems_raw:
+                        continue
+                    lead_nm = str(ug_gems_raw[0].get("name", "") or "").strip()
+                    if not lead_nm or lead_nm.lower() == main_gem.name.lower():
+                        continue
+                    # Cap gem levels against character attributes so new curses/marks never trigger req warnings
+                    capped_gems: list[dict[str, Any]] = []
+                    for gdict in ug_gems_raw:
+                        gn = str(gdict.get("name", "") or "").strip()
+                        gi_u = gd.gems_by_name.get(gn) or gd.support_gems_by_name.get(gn)
+                        gl = int(gdict.get("level", gem_lvl_k) or gem_lvl_k)
+                        if gi_u is not None:
+                            gl = _cap_gem_level_for_attrs(gi_u, gl, cur_str_k, cur_dex_k, cur_int_k)
+                        capped_gems.append({"name": gn, "level": gl, "quality": int(gdict.get("quality", 0) or 0)})
+                    ug_el = _build_xml_skill_el(str(ug.get("label") or lead_nm), capped_gems, gd)
+                    trial_els = [*kit_skill_els, ug_el]
+                    trial_xml = _replace_xml_skill_groups(kit_xml, trial_els, main_group_idx=1)
+                    trial_utils = [*chosen_util_dicts, {**ug, "gems": capped_gems}]
+                    ev_tr0 = w.evaluate_xml(trial_xml)
+                    if not ev_tr0.ok:
+                        continue
+                    cfg_d = _earned_cfg_delta(chosen_spirits, trial_utils, ev_tr0.stats)
+                    if cfg_d:
+                        trial_xml = _upsert_xml_config_inputs(trial_xml, cfg_d)
+                        ev_tr0 = w.evaluate_xml(trial_xml)
+                    if not ev_tr0.ok:
+                        continue
+                    if (
+                        ev_tr0.stats.req_str > max(ev_tr0.stats.str_val, base_req_str) + 0.5
+                        or ev_tr0.stats.req_dex > max(ev_tr0.stats.dex_val, base_req_dex) + 0.5
+                        or ev_tr0.stats.req_int > max(ev_tr0.stats.int_val, base_req_int) + 0.5
+                    ):
+                        continue
+                    insp_tr = w.inspect_xml(trial_xml)
+                    trial_wits = _normalize_witnesses_for_main(insp_tr.get("groupWitnesses") or [], 1)
+                    ev_tr, sc_tr = _score_opt(ev_tr0, cur_main_sups_k, wits=trial_wits)
+                    tr_dps = float(ev_tr.stats.effective_dps or 0.0)
+                    tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    improved_ug = bool(
+                        sc_tr > kit_best_score + 0.08
+                        or (tr_dps >= kit_best_dps * 1.015 and tr_ehp >= kit_best_ehp * 0.98)
+                        or (tr_ehp >= kit_best_ehp * 1.04 and tr_dps >= kit_best_dps * 0.98)
+                    )
+                    if improved_ug:
+                        kit_skill_els = trial_els
+                        kit_xml = trial_xml
+                        kit_wits = trial_wits
+                        chosen_util_dicts = trial_utils
+                        ev_kit_best = ev_tr
+                        kit_best_score = sc_tr
+                        kit_best_dps = tr_dps
+                        kit_best_ehp = tr_ehp
+                    if step_cb is not None:
+                        step_cb({
+                            "phase": "skill_kit",
+                            "step": step_k,
+                            "total": max(1, total_steps_k),
+                            "cand_score": round(float(sc_tr), 1),
+                            "best_score": round(float(kit_best_score), 1),
+                            "cand_dps": round(tr_dps, 0),
+                            "cand_ehp": round(tr_ehp, 0),
+                            "dps": round(kit_best_dps, 0),
+                            "ehp": round(kit_best_ehp, 0),
+                            "improved": improved_ug,
+                            "message": f"Added skill synergy: {lead_nm}" if improved_ug else "",
+                        })
+
+                # Keep rebuilt kit if it improved over original (using exact synchronized paid-rotation witnesses)
+                insp_kit = w.inspect_xml(kit_xml)
+                new_wits = _normalize_witnesses_for_main(insp_kit.get("groupWitnesses") or [], 1)
+                ev_kit_ver0 = w.evaluate_xml(kit_xml)
+                if ev_kit_ver0.ok:
+                    ev_kit_ver, kit_ver_score = _score_opt(ev_kit_ver0, cur_main_sups_k, wits=new_wits)
+                    ver_dps = float(ev_kit_ver.stats.effective_dps or 0.0)
+                    ver_ehp = float(ev_kit_ver.stats.total_ehp or 0.0)
+                    if kit_ver_score >= cur_score - 0.5 and (
+                        kit_ver_score > cur_score + 0.05
+                        or ver_dps >= float(cur_ev.stats.effective_dps or 0.0) * 1.01
+                        or ver_ehp >= float(cur_ev.stats.total_ehp or 0.0) * 1.03
+                    ):
+                        active_sup_names_ref[0] = list(cur_main_sups_k)
+                        return kit_xml, ev_kit_ver, kit_ver_score, new_wits
+                w.evaluate_xml(cur_xml)
+                return cur_xml, cur_ev, cur_score, norm_witnesses
+
             def _run_support_pass(cur_xml: str, cur_ev: EvaluationResult, cur_score: float, round_label: str) -> tuple[str, EvaluationResult, float]:
                 p_cur = _parse_xml_tree_and_skills(cur_xml, gd)
                 g_i, _, _, sup_els = _find_main_skill_group(
@@ -1816,6 +2410,10 @@ def optimize_pob_xml(
                 w.evaluate_xml(cur_xml)
                 return cur_xml, cur_ev, cur_score
 
+            # 0. Optional Full Skill Kit Pass (keeps exact gear + locked Main Skill, optimizes Spirit buffs & utility/debuff gems)
+            if optimize_skill_kit and not (cancel_fn and cancel_fn()):
+                working_xml, best_ev, best_score, norm_witnesses = _run_skill_kit_pass(working_xml, best_ev, best_score)
+
             # 1. Support Gem Swap Pass (Round 1)
             if optimize_supports:
                 working_xml, best_ev, best_score = _run_support_pass(working_xml, best_ev, best_score, "Round 1")
@@ -1869,12 +2467,12 @@ def optimize_pob_xml(
                         step_cb({**info, "message": msg})
 
                     active_main_set = set(orig_parsed["active_main_nodes"])
-                    # Protect connected occupied jewel sockets AND all user-allocated Keystones
-                    # (never break Giant's Blood, Lord of the Wilds, CI, Blood Magic, Eldritch Battery, Whispers of Doom, Timeless Keystones!)
+                    # Protect connected occupied jewel sockets (and user-allocated Keystones unless unlocked!)
+                    # (never break Giant's Blood, Lord of the Wilds, CI, Blood Magic, Eldritch Battery, Whispers of Doom, Timeless Keystones unless explicitly unlocked!)
                     locked_keep_nodes = [
                         nid for nid in (
                             list(orig_parsed.get("jewel_socket_nodes") or [])
-                            + list(orig_parsed.get("keystone_node_ids") or [])
+                            + ([] if unlock_keystones_ascendancy else list(orig_parsed.get("keystone_node_ids") or []))
                         )
                         if nid in active_main_set
                     ]
@@ -1886,11 +2484,18 @@ def optimize_pob_xml(
                     )
                     eff_respec_pen = (
                         max(0.0, float(respec_penalty))
-                        if (was_hydrated_pre or ev_orig.stats.effective_dps < 5000.0)
+                        if (
+                            was_hydrated_pre
+                            or ev_orig.stats.effective_dps < 5000.0
+                            or float(respec_penalty) <= 0.0
+                            or optimize_skill_kit
+                            or unlock_keystones_ascendancy
+                        )
                         else max(0.08, float(respec_penalty))
                     )
                     inactive_ws_list = list(orig_parsed.get("inactive_ws_nodes") or [])
                     inactive_ws_map = dict(orig_parsed.get("inactive_ws_map") or {})
+                    tree_off_prof = _infer_offense_profile_from_eval(ev_pre_tree_raw, main_gem)
 
                     tree_sol = optimize_passive_tree(
                         worker=w,
@@ -1908,7 +2513,7 @@ def optimize_pob_xml(
                         seed_nodes=list(orig_parsed["active_main_nodes"]),
                         seed_asc_nodes=(
                             None
-                            if (auto_fill_missing and missing_asc)
+                            if ((auto_fill_missing and missing_asc) or unlock_keystones_ascendancy)
                             else (list(orig_parsed["asc_nodes"]) if orig_parsed["asc_nodes"] else None)
                         ),
                         seed_attr_choices=dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None,
@@ -1919,7 +2524,9 @@ def optimize_pob_xml(
                         extra_ws_map=inactive_ws_map,
                         accept_fn=_passes_regression_guardrails,
                         respec_penalty_per_node=eff_respec_pen,
+                        rng_seed=int(rng_seed) if rng_seed is not None else 42,
                         combo_rotation_mult=pre_tree_duty,
+                        offense_profile=tree_off_prof,
                         playstyle=eff_ps,
                         use_node_power=bool(use_node_power),
                         progress_cb=_emit,
@@ -2283,6 +2890,8 @@ def optimize_pob_xml(
         opt_sup_set = set(opt_supports)
         orig_sp_set = set(orig_lists["spirit_gems"])
         opt_sp_set = set(opt_lists["spirit_gems"])
+        orig_act_set = set(_extract_non_spirit_active_skills(orig_xml, main_gem.name, gd))
+        opt_act_set = set(_extract_non_spirit_active_skills(opt_xml, main_gem.name, gd))
         orig_u_set = set(orig_lists["uniques"])
         opt_u_set = set(opt_lists["uniques"])
         orig_ks_set = set(orig_parsed["keystones"])
@@ -2319,6 +2928,8 @@ def optimize_pob_xml(
                 "supports_removed": sorted(orig_sup_set - opt_sup_set),
                 "spirit_added": sorted(opt_sp_set - orig_sp_set),
                 "spirit_removed": sorted(orig_sp_set - opt_sp_set),
+                "skills_added": sorted(opt_act_set - orig_act_set),
+                "skills_removed": sorted(orig_act_set - opt_act_set),
                 "uniques_added": sorted(opt_u_set - orig_u_set),
                 "uniques_removed": sorted(orig_u_set - opt_u_set),
                 "keystones_added": sorted(opt_ks_set - orig_ks_set),

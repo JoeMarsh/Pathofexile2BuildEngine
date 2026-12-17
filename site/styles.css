@@ -3232,6 +3232,7 @@ html.card-tilt-disabled .build-card:hover .bc-banner-img {
   background: var(--bg-elev); border: 1px solid var(--border);
 }
 .meta-opt-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.45fr); gap: 12px; align-items: end; }
+.meta-target-skill-wrap select,
 .meta-opt-row select {
   width: 100%;
   height: 38px;

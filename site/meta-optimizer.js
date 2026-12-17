@@ -1,6 +1,8 @@
 // Client-Side Live M.E.T.A. Optimizer Controller for poeengine.com
 // Runs Pyodide + Wasmoon Lua 5.4 WASM inside ./meta-worker.js (100% in-browser, $0 server).
 
+import { decodePobCodeToXml } from "./pob_importer.js";
+
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -35,8 +37,144 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
   let bestSoFar = null;
   let startTs = 0;
   let timerId = null;
+  let deeperPassCount = 0;
+  let skillParseTimer = null;
+  let lastParsedSource = "";
 
   const $ = (id) => document.getElementById(id);
+
+  function resetTargetSkillPicker() {
+    const wrap = $("optTargetSkillWrap");
+    const sel = $("optTargetSkill");
+    const hint = $("optTargetSkillHint");
+    lastParsedSource = "";
+    if (sel) sel.innerHTML = `<option value="">Auto-detect primary skill</option>`;
+    if (hint) hint.textContent = "";
+    if (wrap) wrap.hidden = true;
+  }
+
+  async function parseActiveSkillsFromPob(rawSource) {
+    const raw = String(rawSource || "").trim();
+    if (!raw || raw.length < 24 || extractPobbId(raw)) return null;
+    try {
+      const xmlText = await decodePobCodeToXml(raw);
+      const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+      if (doc.querySelector("parsererror")) return null;
+
+      const buildEl = doc.querySelector("Build");
+      const mainSocketGroup = Math.max(1, Number(buildEl?.getAttribute("mainSocketGroup") || 1) || 1);
+      const skillsRoot = doc.querySelector("Skills");
+      if (!skillsRoot) return null;
+      const activeSkillSetId = skillsRoot.getAttribute("activeSkillSet");
+      const skillSets = Array.from(doc.querySelectorAll("Skills > SkillSet"));
+      const skillHost = skillSets.find((s) => s.getAttribute("id") === activeSkillSetId) || skillSets[0] || skillsRoot;
+      const skillEls = Array.from(skillHost ? skillHost.querySelectorAll("Skill") : []);
+      if (!skillEls.length) return null;
+
+      const knownActive = new Set(
+        (typeof getActiveSkills === "function" ? (getActiveSkills() || []) : [])
+          .map((n) => String(n || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      const detected = [];
+      const seen = new Set();
+      let currentMain = "";
+
+      skillEls.forEach((sk, idx) => {
+        if (sk.getAttribute("enabled") === "false") return;
+        const gemEls = Array.from(sk.querySelectorAll("Gem")).filter((g) => g.getAttribute("enabled") !== "false");
+        if (!gemEls.length) return;
+
+        const isMainGrp = idx + 1 === mainSocketGroup;
+        const activeInGrp = [];
+        let supportCount = 0;
+
+        gemEls.forEach((g, gIdx) => {
+          const name = (g.getAttribute("nameSpec") || g.getAttribute("skillId") || "").trim();
+          if (!name) return;
+          const gemId = g.getAttribute("gemId") || "";
+          const skillId = g.getAttribute("skillId") || "";
+          const isSupport =
+            /SupportGem/i.test(gemId) ||
+            /^Support/i.test(skillId) ||
+            (gIdx > 0 && knownActive.size > 0 && !knownActive.has(name.toLowerCase()));
+          if (isSupport) {
+            supportCount += 1;
+          } else {
+            activeInGrp.push(name);
+          }
+        });
+
+        const primaryName = activeInGrp[0] || (gemEls[0]?.getAttribute("nameSpec") || "").trim();
+        if (!primaryName) return;
+        if (isMainGrp && !currentMain) currentMain = primaryName;
+
+        for (const nm of activeInGrp.length ? activeInGrp : [primaryName]) {
+          const key = nm.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          detected.push({
+            name: nm,
+            groupIndex: idx + 1,
+            links: supportCount + 1,
+            isCurrentMain: isMainGrp && nm === primaryName,
+          });
+        }
+      });
+
+      if (!detected.length) return null;
+      return { currentMain: currentMain || detected[0].name, skills: detected };
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncDetectedSkills(rawSource, preserveSelection = true) {
+    const raw = String(rawSource || "").trim();
+    if (!raw) {
+      resetTargetSkillPicker();
+      return;
+    }
+    if (raw === lastParsedSource) return;
+    const parsed = await parseActiveSkillsFromPob(raw);
+    const wrap = $("optTargetSkillWrap");
+    const sel = $("optTargetSkill");
+    const hint = $("optTargetSkillHint");
+    if (!wrap || !sel) return;
+    if (!parsed || !parsed.skills.length) {
+      resetTargetSkillPicker();
+      return;
+    }
+    lastParsedSource = raw;
+    const prevVal = preserveSelection ? (sel.value || "") : "";
+    const autoLabel = parsed.currentMain
+      ? `Auto (${parsed.currentMain} · PoB active group)`
+      : "Auto-detect primary skill";
+    const opts = [
+      `<option value="">${esc(autoLabel)}</option>`,
+      ...parsed.skills.map((s) => {
+        const meta = [];
+        if (s.isCurrentMain) meta.push("Current");
+        if (s.links > 1) meta.push(`${s.links}-link`);
+        const suffix = meta.length ? ` (${meta.join(" · ")})` : "";
+        return `<option value="${esc(s.name)}">${esc(s.name)}${esc(suffix)}</option>`;
+      }),
+    ];
+    sel.innerHTML = opts.join("");
+    if (prevVal && parsed.skills.some((s) => s.name.toLowerCase() === prevVal.toLowerCase())) {
+      const match = parsed.skills.find((s) => s.name.toLowerCase() === prevVal.toLowerCase());
+      sel.value = match ? match.name : "";
+    } else {
+      sel.value = "";
+    }
+    if (hint) {
+      hint.textContent = parsed.skills.length > 1
+        ? `(${parsed.skills.length} active skills detected — pick one to lock & maximize)`
+        : "(1 active skill detected)";
+    }
+    wrap.hidden = false;
+  }
 
   function extractPobbId(raw) {
     const s = String(raw || "").trim();
@@ -88,7 +226,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       try { worker.terminate(); } catch {}
     }
     workerReady = false;
-    worker = new Worker("./meta-worker.js?v=7", { type: "module" });
+    worker = new Worker("./meta-worker.js?v=8", { type: "module" });
     worker.onmessage = handleWorkerMsg;
     worker.onerror = (err) => {
       setRunning(false);
@@ -227,19 +365,21 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     if (ehpEl) ehpEl.textContent = fmtNum(best.ehp);
     if (scEl) scEl.textContent = Number(best.score).toFixed(1);
     if (stEl) {
-      stEl.textContent = info.phase === "supports"
-        ? `Supports ${info.step}/${info.total}`
-        : info.phase === "node_scan"
-          ? `Node Scan ${info.step}/${info.total}`
-          : info.phase === "pareto"
-            ? `Global ${info.step}/${info.total}`
-            : info.phase === "tree"
-              ? `Polish ${info.step}/${info.total}`
-              : info.phase === "anoint"
-                ? `Anoint ${info.step}/${info.total}`
-                : "Baseline";
+      stEl.textContent = info.phase === "skill_kit"
+        ? `Skill Kit ${info.step}/${info.total}`
+        : info.phase === "supports"
+          ? `Supports ${info.step}/${info.total}`
+          : info.phase === "node_scan"
+            ? `Node Scan ${info.step}/${info.total}`
+            : info.phase === "pareto"
+              ? `Global ${info.step}/${info.total}`
+              : info.phase === "tree"
+                ? `Polish ${info.step}/${info.total}`
+                : info.phase === "anoint"
+                  ? `Anoint ${info.step}/${info.total}`
+                  : "Baseline";
     }
-    const showTesting = info.phase === "tree" || info.phase === "pareto" || info.phase === "anoint";
+    const showTesting = info.phase === "skill_kit" || info.phase === "tree" || info.phase === "pareto" || info.phase === "anoint";
     if (dpsDeltaEl && base.dps > 0) {
       const pct = ((best.dps - base.dps) / base.dps) * 100;
       const deltaHtml = Math.abs(pct) < 0.1
@@ -293,10 +433,22 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     };
 
     const notices = Array.isArray(d.notices) ? d.notices.filter(Boolean) : [];
+    const skillKitUsed = Boolean($("optSkillKitChk")?.checked);
+    const hasSkillKitChanges = Boolean(
+      (ch.spirit_added && ch.spirit_added.length) ||
+      (ch.spirit_removed && ch.spirit_removed.length) ||
+      (ch.skills_added && ch.skills_added.length) ||
+      (ch.skills_removed && ch.skills_removed.length) ||
+      skillKitUsed
+    );
+    const convergeTip = (!d.improved && !skillKitUsed)
+      ? `<div class="meta-notice-bar"><strong>Want bigger gains?</strong> Try enabling <b>Optimize Full Skill Kit (Spirit + Debuffs)</b>${$("optMinRespec")?.checked ? " or unchecking <b>Prefer Fewer Respecs</b>" : ""} above to let the engine prune overlapping skills and optimize Spirit buffs, curses, marks, and combos around <b>${esc(n.main_skill)}</b>.</div>`
+      : "";
     const resultEl = $("optComparison");
     resultEl.hidden = false;
     resultEl.innerHTML = `
       ${notices.length ? `<div class="meta-notice-bar"><strong>Smart Import Notes:</strong> ${esc(notices.join(" · "))}</div>` : ""}
+      ${convergeTip}
       <div class="meta-cmp-banner">
         <div>
           <div class="meta-cmp-headline">
@@ -348,6 +500,17 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
           <h4>Passive Tree Diff (${ch.respec_points || 0} Respec · +${ch.nodes_added_count || 0} / −${ch.nodes_removed_count || 0})</h4>
           <div class="meta-diff-chips">${chips([...(ch.keystones_added || []), ...(ch.notables_added || [])], [...(ch.keystones_removed || []), ...(ch.notables_removed || [])], "No notable/keystone changes — original tree kept.")}</div>
         </div>
+        ${hasSkillKitChanges ? `
+          <div class="meta-diff-card" style="grid-column: 1 / -1;">
+            <h4>Skill Kit Diff (Spirit Buffs &amp; Utility / Debuffs)</h4>
+            <div class="meta-diff-chips">${chips(
+              [...(ch.spirit_added || []).map((x) => `Spirit: ${x}`), ...(ch.skills_added || [])],
+              [...(ch.spirit_removed || []).map((x) => `Spirit: ${x}`), ...(ch.skills_removed || [])],
+              "No Spirit or utility skill changes — existing skill kit kept."
+            )}</div>
+            <div class="meta-diff-note"><b>Active Spirit Buffs:</b> ${esc((n.spirit_gems || []).join(", ") || "None")}</div>
+          </div>
+        ` : ""}
         ${(ch.anoint_before || ch.anoint_after) ? `
           <div class="meta-diff-card" style="grid-column: 1 / -1;">
             <h4>Amulet Anoint Diff</h4>
@@ -381,15 +544,24 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     });
     $("btnBrowserOptAgain")?.addEventListener("click", () => {
       if (!lastResult?.optimized?.pob_code) return;
+      deeperPassCount += 1;
       $("optPobInput").value = lastResult.optimized.pob_code;
+      syncDetectedSkills(lastResult.optimized.pob_code, true);
       const depthEl = $("optDepth");
+      const minRespecEl = $("optMinRespec");
+      const relaxedRespec = Boolean(minRespecEl && minRespecEl.checked);
+      if (relaxedRespec) minRespecEl.checked = false;
       if (depthEl && depthEl.value !== "max_out") {
         depthEl.value = "max_out";
-        showToast("Switched to Max Out on your upgraded build!");
+        showToast(relaxedRespec
+          ? "Switched to Max Out & unlocked full tree respec for deeper pass!"
+          : "Switched to Max Out on your upgraded build!");
       } else {
-        showToast("Running another Max Out pass on your upgraded build!");
+        showToast(relaxedRespec
+          ? "Unlocked full tree respec + fresh search seed for deeper pass!"
+          : `Running deeper Max Out pass #${deeperPassCount + 1} with a fresh search seed!`);
       }
-      startOptimize();
+      startOptimize({ isDeeperPass: true });
     });
   }
 
@@ -421,6 +593,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       if (stEl && text) {
         const low = text.toLowerCase();
         if (low.includes("decoding")) stEl.textContent = "Baseline…";
+        else if (low.includes("skill kit")) stEl.textContent = "Skill Kit…";
         else if (low.includes("support")) stEl.textContent = "Supports…";
         else if (low.includes("finalizing")) stEl.textContent = "Finalizing…";
         else if (low.includes("anoint")) stEl.textContent = "Anoints…";
@@ -509,6 +682,7 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         const fetched = await resolvePobSource(rawSource);
         source = fetched.code;
         if ($("optPobInput")) $("optPobInput").value = source;
+        await syncDetectedSkills(source, true);
         if ($("optSubtitle") && fetched.pobbId) {
           $("optSubtitle").textContent = `Loaded from pobb.in/${fetched.pobbId} · Optimizes your exact gear (or auto-fills missing gear/ascendancy) 100% in your browser.`;
         }
@@ -546,6 +720,9 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     const depthCfg = depthPreset === "quick"
       ? { tree_iterations: 15, use_node_power: false, two_round: false }
       : { tree_iterations: 60, use_node_power: true, two_round: true };
+    const targetSkill = (overrides?.mainSkill || ($("optTargetSkill")?.value || "")).trim();
+    if (!overrides?.isDeeperPass) deeperPassCount = 0;
+    const rngSeed = deeperPassCount > 0 ? (42 + deeperPassCount * 97) : 42;
 
     worker.postMessage({
       type: "optimize",
@@ -559,9 +736,12 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
         optimize_supports: $("optSupportsChk")?.checked !== false,
         optimize_tree: $("optTreeChk")?.checked !== false,
         optimize_anoint: $("optAnointChk")?.checked !== false,
+        optimize_skill_kit: Boolean($("optSkillKitChk")?.checked),
+        unlock_keystones_ascendancy: Boolean($("optUnlockKeystonesChk")?.checked),
         respec_penalty: $("optMinRespec")?.checked ? 0.22 : 0.0,
+        rng_seed: rngSeed,
         auto_fill_missing: true,
-        override_main_skill: overrides?.mainSkill || "",
+        override_main_skill: targetSkill,
         override_ascendancy: overrides?.ascendancy || "",
       },
     });
@@ -586,6 +766,8 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
     bestSoFar = null;
     lastResult = null;
     lastSavedId = null;
+    deeperPassCount = 0;
+    resetTargetSkillPicker();
     if ($("optLiveArena")) $("optLiveArena").hidden = true;
     if ($("optComparison")) {
       $("optComparison").hidden = true;
@@ -607,6 +789,8 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
       clearError();
     }
     if ($("optPobInput")) $("optPobInput").value = incoming;
+    if (incoming) syncDetectedSkills(incoming, false);
+    else resetTargetSkillPicker();
     const sub = $("optSubtitle");
     if (sub) {
       sub.textContent = label
@@ -619,10 +803,15 @@ export function initMetaOptimizer({ openModal, closeModal, showToast, copyText, 
 
   $("btnClearBrowserOpt")?.addEventListener("click", () => clearOptimizer(true));
   $("optPobInput")?.addEventListener("input", () => {
+    deeperPassCount = 0;
     const sub = $("optSubtitle");
     if (sub && sub.textContent?.startsWith("Loaded:")) {
       sub.textContent = "Custom PoB2 import · Optimizes your exact gear (Supports + Passive Tree + Anoint) 100% locally in your browser.";
     }
+    clearTimeout(skillParseTimer);
+    skillParseTimer = setTimeout(() => {
+      syncDetectedSkills($("optPobInput")?.value || "", true);
+    }, 180);
   });
   $("btnStartBrowserOpt")?.addEventListener("click", () => startOptimize());
   $("btnStopBrowserOpt")?.addEventListener("click", stopOptimize);

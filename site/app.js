@@ -9,7 +9,7 @@ import {
 import { buildChanges, matchingGearChecks } from "./build_updates.js?v=1";
 import { importPob2CodeToSnapshot } from "./pob_importer.js?v=4";
 import { initBuildCardTilt } from "./card_tilt_pbr.js?v=7";
-import { initMetaOptimizer } from "./meta-optimizer.js?v=16";
+import { initMetaOptimizer } from "./meta-optimizer.js?v=17";
 
 const PAGE_SIZE = 12;
 

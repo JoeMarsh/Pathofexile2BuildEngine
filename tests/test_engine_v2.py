@@ -1872,6 +1872,107 @@ def test_eviscerate_dual_wield_and_variations() -> None:
         w.close()
 
 
+def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
+    """Verify Target Main Skill lock, opt-in Full Skill Kit rebuilding, and Keystone/Ascendancy unlock on a multi-skill PoB2 build."""
+    import xml.etree.ElementTree as ET
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.pob_optimizer import optimize_pob_xml
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+
+    # Build a realistic Lv 92 Softcore multi-skill Spear PoB2 XML:
+    # Group #1 = Explosive Spear (active in PoB), Group #2 = Lightning Spear (under-linked 4L), Group #3 = Storm Lance
+    cls_h = gd.find_class("Huntress")
+    asc_a = gd.find_ascendancy(cls_h, "Amazon")
+    ls_gem = gd.find_gem("Lightning Spear")
+    es_gem = gd.find_gem("Explosive Spear")
+    sl_gem = gd.find_gem("Storm Lance")
+    sup_names = [n for n in ("Primal Armament", "Martial Tempo", "Lightning Infusion", "Elemental Armament II", "Rapid Attacks II", "Volt") if n in gd.support_gems_by_name][:3]
+    sups_ls = [gd.support_gems_by_name[n] for n in sup_names]
+    gear_h = synthesize_gear_plan(gd, ls_gem, tier_name="mid", char_level=92, economy=econ, max_divines=10.0, ascendancy_name=asc_a.name)
+    spec_h = _build_spec_dict(
+        cls_h, asc_a, 92, ls_gem, sups_ls, [], gear_h,
+        [cls_h.start_node_id], {}, 20, 0, {"enemyLevel": 82, "enemyIsBoss": "Pinnacle"},
+        include_exports=True, game_data=gd,
+    )
+    w = PoBWorker()
+    try:
+        ev_h = w.evaluate_spec(spec_h)
+        assert ev_h.ok and ev_h.pob_xml
+        base_xml = ev_h.pob_xml
+    finally:
+        w.close()
+
+    # Prepend Explosive Spear as Group #1 (and set mainSocketGroup="1"), append Storm Lance as Group #3
+    root = ET.fromstring(base_xml)
+    skills_el = root.find("Skills")
+    ss_el = skills_el.find("SkillSet") if skills_el is not None else None
+    parent_sk = ss_el if ss_el is not None else skills_el
+    es_grp = ET.Element("Skill", {"enabled": "true", "label": "Explosive Spear", "mainActiveSkill": "1", "includeInFullDPS": "true"})
+    ET.SubElement(es_grp, "Gem", {"enabled": "true", "level": "20", "quality": "0", "nameSpec": es_gem.name, "gemId": es_gem.id, "skillId": es_gem.granted_effect_id})
+    sl_grp = ET.Element("Skill", {"enabled": "true", "label": "Storm Lance", "mainActiveSkill": "1", "includeInFullDPS": "true"})
+    ET.SubElement(sl_grp, "Gem", {"enabled": "true", "level": "20", "quality": "0", "nameSpec": sl_gem.name, "gemId": sl_gem.id, "skillId": sl_gem.granted_effect_id})
+    parent_sk.insert(0, es_grp)
+    parent_sk.append(sl_grp)
+    root.find("Build").attrib["mainSocketGroup"] = "1"
+    multi_xml = ET.tostring(root, encoding="unicode")
+
+    # 1. Conservative mode with Target Main Skill locked to Lightning Spear (supports only, kit OFF)
+    res_base = optimize_pob_xml(
+        multi_xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="endgame",
+        override_main_skill="Lightning Spear",
+        optimize_skill_kit=False,
+        optimize_supports=True,
+        optimize_tree=False,
+        optimize_anoint=False,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_base["ok"], res_base.get("error")
+    assert res_base["original"]["main_skill"] == "Lightning Spear"
+    assert res_base["optimized"]["main_skill"] == "Lightning Spear"
+    assert any("Locked target skill: Lightning Spear" in n for n in res_base["notices"])
+    # Conservative mode never strips other active skills
+    assert res_base["changes"]["skills_removed"] == []
+
+    # 2. Opt-in Full Skill Kit + Unlock Keystones/Ascendancy + fresh rng_seed
+    res_kit = optimize_pob_xml(
+        multi_xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="endgame",
+        override_main_skill="Lightning Spear",
+        optimize_skill_kit=True,
+        unlock_keystones_ascendancy=True,
+        optimize_supports=True,
+        optimize_tree=False,
+        optimize_anoint=False,
+        rng_seed=139,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_kit["ok"], res_kit.get("error")
+    assert res_kit["original"]["main_skill"] == "Lightning Spear"
+    assert res_kit["optimized"]["main_skill"] == "Lightning Spear"
+    assert res_kit["improved"] is True
+    # Pruned redundant overlapping spear skill(s) and upgraded supports + Spirit/utility kit
+    assert "Explosive Spear" in res_kit["changes"]["skills_removed"]
+    assert len(res_kit["optimized"]["supports"]) >= 5
+    assert (
+        len(res_kit["changes"]["spirit_added"]) > 0
+        or len(res_kit["changes"]["skills_added"]) > 0
+    )
+    assert float(res_kit["optimized"]["stats"]["dps"]) > float(res_base["optimized"]["stats"]["dps"]) * 1.10
+    assert not any("spirit overflow" in w.lower() for w in res_kit["optimized"]["warnings"])
+
+
+
 
 
 

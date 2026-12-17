@@ -651,6 +651,14 @@
             <span class="ctrl-label">PoB2 Share Code, XML, or pobb.in URL (your exact gear is preserved; missing gear/ascendancy auto-filled)</span>
             <textarea id="optPobInput" class="pob-import-textarea" rows="3" placeholder="Paste any Path of Building 2 share code (eNr…), raw XML, or https://pobb.in/… link here…"></textarea>
           </label>
+          <div id="optTargetSkillWrap" class="meta-target-skill-wrap" hidden>
+            <label class="control-group" style="margin:0;">
+              <span class="ctrl-label">Target Main Skill to Maximize <span class="muted" id="optTargetSkillHint"></span></span>
+              <select id="optTargetSkill">
+                <option value="">Auto-detect primary skill</option>
+              </select>
+            </label>
+          </div>
           <div class="meta-opt-row">
             <label class="control-group">
               <span class="ctrl-label">Playstyle</span>
@@ -683,6 +691,8 @@
               <label><input type="checkbox" id="optTreeChk" checked /> Optimize Passive Tree</label>
               <label><input type="checkbox" id="optAnointChk" checked /> Optimize Amulet Anoint</label>
               <label><input type="checkbox" id="optMinRespec" checked /> Prefer Fewer Respecs</label>
+              <label title="Keep your exact gear and locked Main Skill, while rebuilding Spirit buffs, curses, marks, and combo skills for max potential"><input type="checkbox" id="optSkillKitChk" /> Optimize Full Skill Kit (Spirit + Debuffs)</label>
+              <label title="Allow swapping Keystones and Ascendancy notables instead of locking your imported ones"><input type="checkbox" id="optUnlockKeystonesChk" /> Unlock Keystones &amp; Ascendancy</label>
             </div>
             <div class="meta-opt-btns">
               <button type="button" class="btn btn-sm" id="btnClearBrowserOpt" title="Clear input and previous results">Clear</button>
