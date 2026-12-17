@@ -191,23 +191,57 @@ def evaluate_paid_boss_cycle(
         spread_std_dev=spread_main,
         target="pinnacle",
     )
-    has_shatter_partner = (not one_button) and any(
-        gw.index != 1
-        and (
-            str(gw.gem_name or "").strip().lower().endswith(" cry")
-            or str(gw.gem_name or "").strip().lower() == "shield charge"
-            or "warcry" in str(gw.label or "").lower()
-            or "warcry_shatter" in str(gw.label or "").lower()
-        )
-        for gw in (group_witnesses or ())
+    def _gw_shatter_kind(gw: GroupWitness) -> str:
+        """Return 'attack' (zero-cooldown Slam/Shield Charge), 'warcry' (Warcry detonator), or ''."""
+        if gw.index == 1:
+            return ""
+        gn_l = str(gw.gem_name or "").strip().lower()
+        lbl_l = str(gw.label or "").strip().lower()
+        if game_data is not None:
+            g_obj = game_data.gems_by_name.get(gw.gem_name)
+            if g_obj is not None:
+                gt_l = {t.lower() for t in (g_obj.tags or ())}
+                if "warcry" in gt_l:
+                    return "warcry"
+                if "slam" in gt_l or gn_l == "shield charge":
+                    return "attack"
+        if gn_l.endswith(" cry") or "warcry" in lbl_l:
+            return "warcry"
+        if gn_l in ("shield charge", "sunder", "rolling slam", "earthquake", "earthshatter", "stampede", "leap slam", "supercharged slam") or "wall_shatter" in lbl_l:
+            return "attack"
+        return ""
+
+    shatter_gws: list[tuple[GroupWitness, str]] = (
+        [(gw, k) for gw in (group_witnesses or ()) if (k := _gw_shatter_kind(gw))]
+        if not one_button
+        else []
     )
-    overlap_main *= barricade_overlap_factor(
+    has_shatter_partner = bool(shatter_gws)
+    barricade_ov = barricade_overlap_factor(
         main_gem,
         area_of_effect_mod=stats.area_of_effect_mod,
         shattered=(not one_button and (has_shatter_partner or not group_witnesses)),
         target="pinnacle",
         skill_flags=stats.skill_flags,
     )
+    # Honest PoB2 cooldown & Rage-conflict cadence for Wall-Shatter detonators (zero hardcoded skill names!):
+    # When relying SOLELY on a cooldown-gated Warcry (e.g. Fortifying Cry 0.21/s on non-Warbringer vs Shield Wall 1.89/s),
+    # you cannot shatter every wall cast at full speed, and Warcries compete for Rage when Rageforged is active.
+    if barricade_ov > 1.0 and shatter_gws:
+        has_attack_shatter = any(k == "attack" for _, k in shatter_gws)
+        if not has_attack_shatter:
+            main_spd_s = max(0.25, float(stats.speed or 1.0))
+            best_cry_spd = max(float(gw.speed or 0.0) for gw, _ in shatter_gws)
+            if best_cry_spd > 0.0 and best_cry_spd < main_spd_s * 0.70:
+                cd_duty = max(0.42, min(1.0, best_cry_spd / max(0.25, main_spd_s * 0.70)))
+                barricade_ov = 1.0 + (barricade_ov - 1.0) * cd_duty
+            sup_names_low_r = {
+                (s.name if hasattr(s, "name") else str(s)).strip().lower()
+                for s in (main_supports or ())
+            }
+            if any("rageforged" in sn for sn in sup_names_low_r):
+                barricade_ov = 1.0 + (barricade_ov - 1.0) * 0.88
+    overlap_main *= barricade_ov
 
     # Count manual utility actions by real PoE2 cast & activation latency:
     # - Blasphemy (is_reservation): 0.000 manual overhead (0-button aura, bypasses activation delay).

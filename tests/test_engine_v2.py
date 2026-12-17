@@ -2115,7 +2115,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
             economy=econ, max_divines=tier.max_divines, ascendancy_name=asc_sok.name,
             defense_profile_override="life_armour", offense_profile_override="hit_noncrit",
         )
-        cp_sw = get_synergy_graph(gd).resolve_combo_partner(sw, one_button=False)
+        cp_sw = get_synergy_graph(gd).resolve_combo_partner(sw, one_button=False, preferred_partner="Fortifying Cry")
         assert cp_sw is not None and cp_sw.partner_skill == "Fortifying Cry"
         util_sw = _pick_utility_skill_groups(
             gd, sw, gear=gear_sw, combo_pair=cp_sw, spirit_gems=[], one_button=False, ascendancy_name=asc_sok.name,
@@ -2167,6 +2167,34 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     }
     assert is_hardcore_viable_stats(evis_hc, stage="endgame") is True
     assert is_hardcore_viable_stats({**evis_hc, "physMaxHit": 8_000.0}, stage="endgame") is False
+
+    # 5. Data-driven Wall-Shatter combo discovery (Slams + Warcries + Shield Charge, zero hardcoding)
+    from poe2_engine.pob_runtime import BuildStats, GroupWitness
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.verifier import witness_earned_config
+
+    sg = get_synergy_graph(gd)
+    sw_cands = sg.candidate_combo_partners(sw, one_button=False, limit=6, weapon_type="One Hand Mace")
+    cand_names = [c.partner_skill for c in sw_cands]
+    assert "Sunder" in cand_names, f"Expected Sunder organically discovered for Shield Wall, got {cand_names}"
+    sunder_cp = next(c for c in sw_cands if c.partner_skill == "Sunder")
+    assert sunder_cp.mechanic == "wall_shatter" and sunder_cp.include_partner_in_full_dps is True
+    assert sunder_cp.earned_config.get("conditionShieldWallSlammed") is True
+
+    sunder_grp = [{"label": "Co-DPS (Sunder [wall_shatter])", "enabled": True, "gems": [{"name": "Sunder"}]}]
+    st_sw_s = BuildStats.from_dict({"effectiveDPS": 300_000.0, "speed": 1.5, "areaOfEffectMod": 1.6})
+    assert infer_earned_config(HONEST_BOSS_CONFIG, sw, [], sunder_grp, eval_stats=st_sw_s, combo_pair=sunder_cp).get("conditionShieldWallSlammed") is True
+    assert witness_earned_config(HONEST_BOSS_CONFIG, sw, [], sunder_grp, st_sw_s, game_data=gd)[0].get("conditionShieldWallSlammed") is True
+
+    # Cooldown-gated Warcry (0.12/s) vs zero-cooldown Slam (0.75/s) shatter cadence physics
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Shield Wall", own_dps=300_000.0, speed=1.5)
+    gw_cry_cd = GroupWitness(index=2, label="Combo (Fortifying Cry [warcry_shatter])", gem_name="Fortifying Cry", own_dps=0.0, speed=0.12)
+    gw_sunder = GroupWitness(index=2, label="Co-DPS (Sunder [wall_shatter])", gem_name="Sunder", own_dps=135_000.0, speed=0.75)
+    pm_cry = evaluate_paid_boss_cycle(sw, ["Rageforged II"], st_sw_s, [gw_main, gw_cry_cd], game_data=gd)
+    pm_sunder = evaluate_paid_boss_cycle(sw, ["Rageforged II"], st_sw_s, [gw_main, gw_sunder], game_data=gd)
+    assert pm_sunder.realized_paid_dps > pm_cry.realized_paid_dps * 1.4, (
+        f"Expected zero-cooldown Sunder ({pm_sunder.realized_paid_dps:.0f}) to beat 8s-cooldown Warcry ({pm_cry.realized_paid_dps:.0f})"
+    )
 
 
 

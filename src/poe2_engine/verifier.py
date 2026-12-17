@@ -522,9 +522,21 @@ def witness_earned_config(
         or "splinter" in equipped_names
     ):
         cfg["multiplierUruksSmeltingStacks"] = 4
-    if not one_button and mlow == "shield wall" and (
-        any(n.endswith(" cry") for n in equipped_names) or "shield charge" in equipped_names
-    ):
+    _has_slam_or_warcry = (
+        any(n.endswith(" cry") for n in equipped_names)
+        or "shield charge" in equipped_names
+        or any(
+            n != mlow
+            and (
+                (game_data is not None and (g_sh := game_data.gems_by_name.get(g_raw)) is not None and bool({"slam", "warcry"} & {t.lower() for t in (g_sh.tags or ())}))
+                or n in ("sunder", "rolling slam", "earthquake", "earthshatter", "stampede", "leap slam", "supercharged slam", "forge hammer")
+            )
+            for grp in (utility_groups or ())
+            for g in (grp.get("gems") or ())
+            if (g_raw := str(g.get("name", "") or "").strip()) and (n := g_raw.lower())
+        )
+    )
+    if not one_button and mlow == "shield wall" and _has_slam_or_warcry:
         cfg["conditionShieldWallSlammed"] = True
     if mlow == "incendiary shot":
         cfg["incendiaryShotFragmentsHit"] = max(

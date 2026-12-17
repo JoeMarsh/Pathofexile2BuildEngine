@@ -409,11 +409,17 @@ class ProducerConsumerGraph:
         if name_low == "dark effigy":
             consumes.add("chaos_dot")
 
-        # Warcry-Shatter & Heavy Stun & Bleed Payoffs
-        if "warcry" in tags:
+        # Warcry-Shatter, Wall-Shatter (Slams / Warcries / Shield Charge), Heavy Stun & Bleed Payoffs
+        is_non_minion_act = "minion" not in tags and "persistent" not in tags
+        is_repeatable_act = is_non_minion_act and "conditional" not in tags and "totem" not in tags
+        if "warcry" in tags and is_repeatable_act:
             produces.add("warcry_shatter")
+        if is_repeatable_act and ("slam" in tags or "warcry" in tags or name_low == "shield charge"):
+            produces.add("wall_shatter")
         if name_low in ("earthshatter", "forge hammer", "shield wall"):
             consumes.add("warcry_shatter")
+        if ("slams" in desc_low and "shatter" in desc_low) or name_low == "shield wall":
+            consumes.add("wall_shatter")
         if name_low in ("rolling slam", "flash grenade", "boneshatter", "maul") and name_low != "boneshatter":
             produces.add("heavy_stun")
         if name_low in ("boneshatter", "hammer of the gods") or "heavy stunned" in desc_low or "primed for stun" in desc_low:
@@ -492,14 +498,25 @@ class ProducerConsumerGraph:
         if not pw:
             return True  # Spells / curses / marks / spirit skills work with any weapon
         mw = set(main_gem.weapon_types or [])
+        _SHIELD_MAINHANDS = {"One Hand Mace", "Two Hand Mace", "One Hand Sword", "One Hand Axe", "Spear", "Dagger"}
         if not mw:
+            # Melee/Shield attacks with empty weaponTypes (e.g. Shield Wall, Shield Charge) pair with equipped mainhand Melee weapons!
+            if "attack" in m_tags and "melee" in m_tags and bool(pw & _SHIELD_MAINHANDS):
+                return True
             return False  # Don't ask a pure Spell caster to swap to a Bow/Quarterstaff mid-rotation
-        return bool(mw & pw)
+        if mw & pw:
+            return True
+        # Offhand Shield skills (Weapon 2) coexist with mainhand Melee weapons (Weapon 1, incl. Giant's Blood 2H Mace)
+        if ("Shield" in mw and bool(pw & _SHIELD_MAINHANDS)) or ("Shield" in pw and bool(mw & _SHIELD_MAINHANDS)):
+            return True
+        return False
 
     def resolve_combo_partner(
         self,
         main_gem: GemInfo,
         one_button: bool = False,
+        preferred_partner: str | None = None,
+        weapon_type: str | None = None,
     ) -> ComboPair | None:
         """Find the highest-value, weapon-compatible Producer or Co-DPS Payoff partner for `main_gem`.
 
@@ -524,6 +541,7 @@ class ProducerConsumerGraph:
             "poison_gas",
             "detonator",
             "lightning_rod",
+            "wall_shatter",
             "warcry_shatter",
             "heavy_stun",
             "bleed_payoff",
@@ -691,6 +709,21 @@ class ProducerConsumerGraph:
                 and self._weapons_compatible(main_gem, g)
                 and (g.tier > 0 or g.name in ("Whirling Slash", "Unearth", "Ball Lightning"))
             ]
+            if weapon_type:
+                wt_l = weapon_type.strip().lower()
+                candidates = [
+                    g for g in candidates
+                    if not g.weapon_types
+                    or any(w.lower() == wt_l for w in g.weapon_types)
+                    or ("shield" in {w.lower() for w in g.weapon_types} and "shield" in {w.lower() for w in (main_gem.weapon_types or ())})
+                ]
+            if preferred_partner:
+                pref_l = preferred_partner.strip().lower()
+                pref_matches = [g for g in candidates if g.name.lower() == pref_l]
+                if pref_matches:
+                    candidates = pref_matches
+                else:
+                    continue
             if not candidates:
                 continue
 
@@ -705,6 +738,19 @@ class ProducerConsumerGraph:
                 same_weap = 1 if (wtypes_low and bool({w.lower() for w in (g.weapon_types or ())} & wtypes_low)) else 0
                 passive_acc_pen = 0.25 if "passively generate" in gd_low else 1.0
                 merge_mult = 5.0 if g_prof.flags.get("merging") else 1.0
+                if mech == "wall_shatter":
+                    is_attack_shatter = 1 if ("slam" in gtags or nm == "shield charge") else 0
+                    has_cd = 1 if ("cooldown" in gtags or "warcry" in gtags or "channelling" in gtags) else 0
+                    is_grounded_slam = 1 if ("slam" in gtags and "travel" not in gtags and "channelling" not in gtags and "fire" not in gtags) else 0
+                    own_dps = float(g_prof.best.effective_dps or 0.0) if is_attack_shatter else 0.0
+                    # Purely data-driven: zero-cooldown repeatable grounded Slams > travel/cooldown Warcries; higher PoB2 DPS / tier first
+                    tier_rank = float(g.tier or 0) * (1.2 if "payoff" in gtags else 1.0)
+                    return (
+                        (1 - has_cd) * 2 + is_grounded_slam,
+                        own_dps if own_dps > 0.0 else tier_rank,
+                        is_attack_shatter,
+                        -float(g.cast_time or 0.75),
+                    )
                 if mech == "freeze":
                     buildup_score = round(float(g_prof.best.freeze_buildup_avg or 0.0) * merge_mult * passive_acc_pen, 4)
                     is_orb_or_same = 1 if (same_weap or bool(gtags & {"orb", "duration", "storm", "hazard"})) else 0
@@ -713,8 +759,6 @@ class ProducerConsumerGraph:
                     s_score = round(float(g_prof.best.shock_chance or 0.0) * merge_mult * passive_acc_pen, 3)
                     is_orb = 2 if bool(gtags & {"orb", "duration", "storm", "hazard"}) else same_weap
                     return (is_orb, s_score, -int(g.tier or 1), -float(g.cast_time or 0.75))
-                if main_gem.name.lower() == "shield wall" and nm == "fortifying cry":
-                    return (3, 1.0, 1, -float(g.cast_time or 0.75))
                 preferred = 2 if nm in (
                     "lingering illusion", "whirling slash", "ball lightning", "unearth", "lightning rod",
                     "essence drain", "contagion", "armour piercing rounds", "armour breaker",
@@ -773,10 +817,16 @@ class ProducerConsumerGraph:
             elif mech == "poison_gas":
                 rot_mult = 0.86
                 earned["conditionEnemyIgnited"] = True
-            elif mech == "warcry_shatter":
-                rot_mult = 0.88
-                if main_gem.name.lower() == "shield wall":
+            elif mech in ("wall_shatter", "warcry_shatter"):
+                p_tags_w = {t.lower() for t in (partner.tags or ())}
+                if main_gem.name.lower() == "shield wall" or "wall" in main_tags:
                     earned["conditionShieldWallSlammed"] = True
+                if "slam" in p_tags_w or partner.name.lower() == "shield charge":
+                    include_full = True
+                    role = "co_dps_payoff"
+                    rot_mult = 0.78
+                else:
+                    rot_mult = 0.88
             elif mech == "heavy_stun":
                 rot_mult = 0.85
                 earned["conditionEnemyHeavyStunned"] = True
@@ -828,11 +878,12 @@ class ProducerConsumerGraph:
         main_gem: GemInfo,
         one_button: bool = False,
         limit: int = 3,
+        weapon_type: str | None = None,
     ) -> list[ComboPair]:
         """Return up to `limit` distinct PoB2-derived Producer -> Consumer candidate pairs for paid-rotation competition."""
         if one_button:
             return []
-        primary = self.resolve_combo_partner(main_gem, one_button=False)
+        primary = self.resolve_combo_partner(main_gem, one_button=False, weapon_type=weapon_type)
         if primary is None:
             return []
         out: list[ComboPair] = [primary]
@@ -840,26 +891,41 @@ class ProducerConsumerGraph:
         sm = self.mechanics.get(main_gem.name)
         if sm is None:
             return out
-        for mech in list(sm.consumes):
-            for g in self.producers_by_mech.get(mech, []):
+        # Rank candidates by PoB2 effectiveness so the top `limit` includes the strongest Slams + Warcries
+        from poe2_engine.skill_profiles import get_skill_profile as _get_prof_c
+
+        mech_order = [primary.mechanic] + [m for m in sm.consumes if m != primary.mechanic]
+        for mech in mech_order:
+            prods = list(self.producers_by_mech.get(mech, []))
+            if mech == "wall_shatter":
+                def _ws_cand_key(g: GemInfo) -> tuple[int, float, int]:
+                    gt = set(g.tags)
+                    is_w = 1 if ("warcry" in gt or "channelling" in gt) else 0
+                    is_gslam = 1 if ("slam" in gt and "travel" not in gt and "channelling" not in gt and "fire" not in gt) else 0
+                    dps_c = float(_get_prof_c(self.game_data, g).best.effective_dps or 0.0)
+                    tier_c = float(g.tier or 0) * (1.2 if "payoff" in gt else 1.0)
+                    return (1 - is_w + is_gslam, dps_c if dps_c > 0.0 else tier_c, int(g.tier or 0))
+                slams_sorted = sorted([g for g in prods if "warcry" not in set(g.tags)], key=_ws_cand_key, reverse=True)
+                cries_sorted = sorted([g for g in prods if "warcry" in set(g.tags)], key=_ws_cand_key, reverse=True)
+                # Interleave top Slams + top Warcry so MAP-Elites competes BOTH zero-cooldown Slams and Warcries!
+                prods = slams_sorted[: max(1, limit - 2)] + cries_sorted[:2] + slams_sorted[max(1, limit - 2) :]
+            for g in prods:
                 if len(out) >= limit:
                     break
                 if g.name == main_gem.name or g.name.lower() in seen_p:
                     continue
                 if not self._weapons_compatible(main_gem, g) or g.tier <= 0:
                     continue
+                if weapon_type and g.weapon_types:
+                    wt_l = weapon_type.strip().lower()
+                    g_wts = {w.lower() for w in g.weapon_types}
+                    if wt_l not in g_wts and not ("shield" in g_wts and "shield" in {w.lower() for w in (main_gem.weapon_types or ())}):
+                        continue
+                cp = self.resolve_combo_partner(main_gem, one_button=False, preferred_partner=g.name, weapon_type=weapon_type)
+                if cp is None:
+                    continue
                 seen_p.add(g.name.lower())
-                out.append(
-                    ComboPair(
-                        main_skill=main_gem.name,
-                        partner_skill=g.name,
-                        mechanic=mech,
-                        role=primary.role,
-                        include_partner_in_full_dps=primary.include_partner_in_full_dps,
-                        rotation_dps_mult=primary.rotation_dps_mult,
-                        earned_config=dict(primary.earned_config),
-                    )
-                )
+                out.append(cp)
             if len(out) >= limit:
                 break
         return out

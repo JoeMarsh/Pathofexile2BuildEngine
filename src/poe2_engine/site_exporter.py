@@ -866,7 +866,13 @@ def _reconstruct_spec_and_gear(
     was_partner_pruned = (not entry.combo_partner) and (
         getattr(entry, "partner_lift_pct", None) is not None
     )
-    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=is_1b)
+    combo_pair = (
+        None
+        if was_partner_pruned
+        else get_synergy_graph(gd).resolve_combo_partner(
+            gem, one_button=is_1b, preferred_partner=entry.combo_partner or None, weapon_type=gear.weapon_type,
+        )
+    )
     alloc_ks_names = {
         str((gd.nodes.get(int(nid)) or {}).get("name", "")).strip().lower()
         for nid in all_nodes
@@ -2769,7 +2775,13 @@ def _enrich_single_build_entry(
     sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
     was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
-    combo_pair = None if was_partner_pruned else get_synergy_graph(gd).resolve_combo_partner(gem, one_button=s1b)
+    combo_pair = (
+        None
+        if was_partner_pruned
+        else get_synergy_graph(gd).resolve_combo_partner(
+            gem, one_button=s1b, preferred_partner=e.combo_partner or None,
+        )
+    )
     all_nodes_p1 = list(dict.fromkeys([*e.main_nodes, *e.weapon_set1_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
     tier_cfg = _resolve_tier_with_level(
         BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None

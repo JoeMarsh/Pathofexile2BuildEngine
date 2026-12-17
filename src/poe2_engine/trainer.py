@@ -1613,7 +1613,26 @@ def _execute_episode_core(
                     empty_offhand=gear.empty_offhand, stat_axis=stat_axis,
                 )
 
-    combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=one_button)
+    sg_tr = get_synergy_graph(game_data)
+    combo_cands = sg_tr.candidate_combo_partners(
+        gem, one_button=one_button, limit=6, weapon_type=gear.weapon_type
+    )
+    parent_cp_name = str(parent_dict.get("combo_partner") or "").strip() if parent_dict else ""
+    if not combo_cands:
+        combo_pair = None
+    elif len(combo_cands) == 1:
+        combo_pair = combo_cands[0]
+    elif parent_cp_name:
+        matched_cp = next((c for c in combo_cands if c.partner_skill.lower() == parent_cp_name.lower()), None)
+        mutate_cp_p = 0.0 if task.get("is_finals_polish") else 0.35
+        if matched_cp is not None and rng.random() >= mutate_cp_p:
+            combo_pair = matched_cp
+        else:
+            alt_cps = [c for c in combo_cands if c.partner_skill.lower() != parent_cp_name.lower()]
+            combo_pair = rng.choice(alt_cps) if alt_cps else combo_cands[0]
+    else:
+        # Discovery exploration: test primary + all weapon-compatible candidates so MAP-Elites discovers the true optimal partner!
+        combo_pair = combo_cands[0] if rng.random() < 0.45 else rng.choice(combo_cands)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
     spirit_gems = _pick_spirit_gems(
         game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile,
@@ -1636,9 +1655,14 @@ def _execute_episode_core(
                 used_sp_cost += sg_auto.spirit_cost
         if seeded_sp:
             spirit_gems = seeded_sp
+    same_partner_as_parent = bool(
+        parent_dict
+        and combo_pair is not None
+        and str(parent_dict.get("combo_partner") or "").strip().lower() == combo_pair.partner_skill.lower()
+    )
     parent_p_sups = (
         list(parent_dict.get("partner_supports") or [])
-        if (parent_dict and parent_dict.get("budget_tier") == budget_name)
+        if (same_partner_as_parent and parent_dict.get("budget_tier") == budget_name)
         else list(bp_locked_partner_supports)
     )
     if combo_pair and combo_pair.partner_skill.lower() == "permafrost bolts" and "Projectile Acceleration III" in parent_p_sups:
@@ -4556,7 +4580,13 @@ def _export_elites(
 
         is_1b = bool(one_button or e.one_button)
         was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
-        combo_pair = None if was_partner_pruned else get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=is_1b)
+        combo_pair = (
+            None
+            if was_partner_pruned
+            else get_synergy_graph(game_data).resolve_combo_partner(
+                gem, one_button=is_1b, preferred_partner=e.combo_partner or None, weapon_type=gear.weapon_type,
+            )
+        )
         combo_rot_mult = (
             float(getattr(e, "freeze_duty_cycle_mult", 0.0) or 0.0)
             if getattr(e, "freeze_duty_cycle_mult", None)
@@ -5093,7 +5123,9 @@ def save_multi_category_report(
                     ws_map.update({str(n): 2 for n in e.weapon_set2_nodes})
                     all_nodes = list(dict.fromkeys([*e.main_nodes, *e.weapon_set2_nodes, *e.ascendancy_nodes]))
                     is_1b = bool(e.one_button)
-                    combo_pair = get_synergy_graph(game_data).resolve_combo_partner(gem, one_button=is_1b)
+                    combo_pair = get_synergy_graph(game_data).resolve_combo_partner(
+                        gem, one_button=is_1b, preferred_partner=e.combo_partner or None, weapon_type=gear.weapon_type,
+                    )
                     title = f"#{m.rank} {bname}{' [1-Button]' if is_1b else ''} - {asc.name} {gem.name}"
                     u_groups = _pick_utility_skill_groups(
                         game_data, gem, gem_level=tier_cfg.gem_level, gem_quality=tier_cfg.gem_quality,

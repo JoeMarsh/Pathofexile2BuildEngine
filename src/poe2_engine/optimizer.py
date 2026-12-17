@@ -1177,7 +1177,11 @@ def _pick_utility_skill_groups(
         if er_gems:
             groups.append({"label": "Empower (Emergency Reload)", "enabled": True, "includeInFullDPS": False, "gems": er_gems})
             added_gem_names.add("emergency reload")
-    if is_melee_or_slam and "infernal cry" not in added_gem_names:
+    has_wall_shatter_combo = bool(
+        resolved_combo is not None
+        and resolved_combo.mechanic in ("wall_shatter", "warcry_shatter")
+    )
+    if is_melee_or_slam and "infernal cry" not in added_gem_names and not (mlow == "shield wall" and has_wall_shatter_combo):
         cry_name = (
             "Fortifying Cry" if mlow == "shield wall"
             else ("Seismic Cry" if (mlow == "fortifying cry" or ("slam" in tags and "fire" not in tags)) else "Infernal Cry")
@@ -2747,10 +2751,14 @@ def infer_earned_config(
             or "splinter" in equipped_names
         ):
             cfg["multiplierUruksSmeltingStacks"] = 4
+        _SLAM_SHATTER_FALLBACK = (
+            "sunder", "rolling slam", "earthquake", "earthshatter", "stampede",
+            "leap slam", "supercharged slam", "forge hammer", "shield charge",
+        )
         if not one_button and mname == "shield wall" and (
             any(n.endswith(" cry") for n in equipped_names)
-            or "shield charge" in equipped_names
-            or (combo_pair is not None and combo_pair.mechanic == "warcry_shatter")
+            or any(n in _SLAM_SHATTER_FALLBACK for n in equipped_names)
+            or (combo_pair is not None and combo_pair.mechanic in ("wall_shatter", "warcry_shatter"))
         ):
             cfg["conditionShieldWallSlammed"] = True
         if mname == "incendiary shot":

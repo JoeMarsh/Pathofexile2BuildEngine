@@ -1284,7 +1284,12 @@ def audit_site_exports(
         from poe2_engine.synergy import get_synergy_graph
 
         sg_aud = get_synergy_graph(game_data)
-        lp_aud = sg_aud.resolve_combo_partner(mg, one_button=False) if mg is not None else None
+        cp_aud = str(data.get("comboPartner") or b_idx_ws.get("comboPartner") or "").strip()
+        lp_aud = (
+            sg_aud.resolve_combo_partner(mg, one_button=False, preferred_partner=cp_aud or None)
+            if mg is not None
+            else None
+        )
 
         def _valid_mechs_for_pair(p_name_s: str) -> set[str]:
             if mg is None:
