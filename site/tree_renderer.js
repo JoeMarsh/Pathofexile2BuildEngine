@@ -723,6 +723,9 @@ export class PassiveTreeCanvas {
           ctx.beginPath();
           ctx.arc(nd.x, nd.y, rad, 0, Math.PI * 2);
           ctx.fill();
+          if (nd.ao?.length && this.build?.attrChoices?.[nid] && this.scale > 0.1 && this.showLabels && !isCompare) {
+            labelQueue.push({ x: nd.x, y: nd.y - rad - 36, text: resolved.name, color: "#eef2f9" });
+          }
           if (nd.t === "n" && (this.scale > 0.055 || (nd.a && this.mode === "asc")) && this.showLabels) {
             labelQueue.push({ x: nd.x, y: nd.y - rad - 36, text: resolved.name, color: nd.a ? "#7dd3fc" : "#eef2f9" });
           }

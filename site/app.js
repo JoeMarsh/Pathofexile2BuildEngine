@@ -1,4 +1,4 @@
-import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=6";
+import { PassiveTreeCanvas, resolveNodeForBuild } from "./tree_renderer.js?v=7";
 import {
   listSavedBuilds,
   putSavedBuild,
@@ -515,6 +515,7 @@ function initTradeLeagues() {
   } catch {
     saved = "";
   }
+  state.customTradeLeague = Boolean(saved);
   state.tradeLeague = saved || fromManifest[0] || "Standard";
   syncTradeLeagueControls();
 }
@@ -541,6 +542,7 @@ function syncTradeLeagueControls() {
 
 function setTradeLeague(newLeague) {
   const clean = (newLeague || "").trim() || "Standard";
+  state.customTradeLeague = true;
   state.tradeLeague = clean;
   try {
     localStorage.setItem("poe2_trade_league", clean);
@@ -678,9 +680,10 @@ async function loadBuildExport(buildId, preferSaved = false) {
   }
   try {
     const key = state.activeBuildId === buildId ? state.activeVariant : state.playstyle;
-    return inspectorRoute(await loadLiveExport(buildId), key);
+    const exp = await loadLiveExport(buildId);
+    return inspectorRoute(exp, state.activeBuildId === buildId ? state.activeVariant : key);
   } catch (err) {
-    if (saved?.exportData && !hasUpdate(saved)) return saved.exportData;
+    if (saved?.exportData && !hasUpdate(saved)) return inspectorRoute(saved.exportData, state.activeBuildId === buildId ? state.activeVariant : state.playstyle);
     throw err;
   }
 }
@@ -741,10 +744,13 @@ function buildStagePoe2Json(build, exp, stageIdx) {
   const vRec = vOverlay ? vOverlay.vRec : null;
   const hasVariantTree = Boolean(vStg);
 
+  if (stg.poe2BuildJson) {
+    return typeof stg.poe2BuildJson === "string" ? JSON.parse(stg.poe2BuildJson) : stg.poe2BuildJson;
+  }
   const endgame = stageIdx === stages.length - 1;
   const baseExport = endgame && !hasVariantTree && exp.poe2BuildJson;
   if (baseExport && (!vRec?.pobCode || vRec.pobCode === exp.pobCode)) {
-    return exp.poe2BuildJson;
+    return typeof exp.poe2BuildJson === "string" ? JSON.parse(exp.poe2BuildJson) : exp.poe2BuildJson;
   }
 
   const ascCluster = state.topo.ascendancyClusters[build.ascendancy] || {};
@@ -775,10 +781,11 @@ function buildStagePoe2Json(build, exp, stageIdx) {
       fs && fs.stage === stg.stage
         ? `NEW in Stage ${stg.stage} (${stg.label}, Lv ${stg.level})${wsTag}`
         : `Keep from Stage ${fs ? fs.stage : 1} (${fs ? fs.label : "Start"}, Lv ${fs ? fs.level : 14})${wsTag}`;
+    const chosen = stg.attrChoices?.[nid] && resolveNodeForBuild(nd, stg, nid)?.name;
     passives.push({
       id: nd.sid,
       weapon_set: ws,
-      additional_text: stripBraces(note),
+      additional_text: stripBraces(chosen ? `${note} · ${chosen}` : note),
     });
   }
 
@@ -811,7 +818,7 @@ function buildStagePoe2Json(build, exp, stageIdx) {
         `Active Skill: ${stg.skill} (${stg.unlockLabel || (stg.uncutTier > 0 ? `Uncut Skill Gem Lv ${stg.uncutTier}` : "Innate Skill")})\n` +
         `Supports: ${(stg.supports || []).join(", ") || "None"}\n` +
         `Spirit: ${spirit.join(", ") || "None"}\n` +
-        `Passives: ${stg.passiveCount} (0 respecs)` +
+        `Passives: ${stg.passiveCount} (${respecText(stg)})` +
         (stg.playTip ? `\nHow to Play: ${stg.playTip}` : "")
     ),
     passives,
@@ -2368,10 +2375,48 @@ function getActiveVariantRecord(b, exp, variantKey = state.activeVariant) {
   return null;
 }
 
-// Keep the cached export intact when a playstyle supplies its own leveling route.
+// A route view must always start with the original export. Switching back
+// should not inherit the previous route's optional metadata or checkpoints.
+const routeOrigins = new WeakMap();
+
 function inspectorRoute(exp, key = state.activeVariant) {
-  const route = exp?.routes?.[key];
-  return route ? { ...exp, ...route } : exp;
+  const base = routeOrigins.get(exp) || exp;
+  const mode = key === "balanced" ? "softcore" : key;
+  const route = base?.routes?.[mode];
+  if (!route) return base;
+  const view = { ...base, ...route, routeVariant: mode };
+  routeOrigins.set(view, base);
+  return view;
+}
+
+function routeBuild(build, exp) {
+  if (!exp?.routeVariant) return build;
+  const route = exp.routes[exp.routeVariant];
+  const variant = exp.variants?.[exp.routeVariant];
+  const stages = route.levelingStages || [];
+  const startSkill = stages[0]?.skill || build.startSkill;
+  const pivot = stages.find((stage) => stage.skill === build.mainSkill);
+  return {
+    ...build,
+    startSkill,
+    sameSkillStartToEnd: stages.length ? stages.every((s) => s.skill === build.mainSkill) : build.sameSkillStartToEnd,
+    pivotLevel: startSkill !== build.mainSkill ? pivot?.level : undefined,
+    attrChoices: variant?.attrChoices ?? build.attrChoices,
+    uniques: variant?.uniques ?? build.uniques,
+    powerCurve: route.powerCurve ?? build.powerCurve,
+    ...route.metadata,
+  };
+}
+
+function respecText(stage) {
+  const count = Number(stage?.respecs || 0);
+  const attrs = Number(stage?.attributeRespecs || 0);
+  return `${count} respec${count === 1 ? "" : "s"}${attrs ? ` · ${attrs} attribute${attrs === 1 ? "" : "s"}` : ""}`;
+}
+
+function selectedStageIndex(exp) {
+  const last = (exp?.levelingStages?.length || 0) - 1;
+  return state.treeStageIdx < 0 ? last : Math.min(last, state.treeStageIdx);
 }
 
 function resolveInspectorStageIndices(exp) {
@@ -2432,7 +2477,7 @@ function convertStageGroupsToOverviewGroups(stg, b) {
 function renderInspectorVariantBar(b, exp) {
   const bar = document.getElementById("inspVariantBar");
   if (!bar) return;
-  const hasVariants = Boolean((exp && exp.variants) || (b && b.variantsSummary));
+  const hasVariants = Boolean(exp?.variants || exp?.routes || b?.variantsSummary);
   if (!hasVariants || b.isImportedPob) {
     bar.hidden = true;
     bar.innerHTML = "";
@@ -2442,13 +2487,16 @@ function renderInspectorVariantBar(b, exp) {
   const cur = curRaw === "balanced" ? "softcore" : curRaw;
   const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
   const isEndgameStage = stageCtx.mode === "endgame";
-  const hcOk = b.hcViable === true;
+  const hcOk = (exp?.routes?.hardcore?.metadata?.hcViable ?? b.hcViable) === true;
   const hcPill = hcOk
     ? `<span class="variant-hc-flag ok" title="Passes deterministic HC missed-dodge &amp; recovery stress tests + zero-death certification">HC ✓</span>`
-    : `<span class="variant-hc-flag warn" title="Softcore build — does not meet strict zero-death Hardcore certification">SC Only</span>`;
-  const starterNote = b.starterViable === false
-    ? `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Gear for early carry stages">Trade / Item-Gated</span>`
-    : `<span class="micro-tag same-skill" title="Verified viable on 0-unique SSF / League Start gear">SSF Viable ✓</span>`;
+    : `<span class="variant-hc-flag warn" title="Does not meet the strict zero-death Hardcore test">HC risk</span>`;
+  const starterViable = exp?.routeVariant
+    ? exp.routes[exp.routeVariant].metadata?.starterViable ?? exp.checkpoints?.starter?.viable
+    : b.starterViable;
+  const starterNote = starterViable == null ? "" : starterViable
+    ? `<span class="micro-tag same-skill" title="Verified viable on 0-unique SSF / League Start gear">SSF Viable ✓</span>`
+    : `<span class="micro-tag pivot-tag" title="Item/threshold-gated setup — check Progression &amp; Gear for early carry stages">Trade / Item-Gated</span>`;
 
   const vSc = getActiveVariantRecord(b, exp, "softcore") || getActiveVariantRecord(b, exp, "balanced");
   const vCur = getActiveVariantRecord(b, exp, cur);
@@ -2463,7 +2511,7 @@ function renderInspectorVariantBar(b, exp) {
 
   const stgObj = stageCtx.stg || null;
   const respecBadge = (stgObj && Number(stgObj.respecs || 0) > 0)
-    ? `<span class="micro-tag pivot-tag" title="Controlled milestone respec at this progression jump">Respec: ${Number(stgObj.respecs)} pts</span>`
+    ? `<span class="micro-tag pivot-tag" title="Total points refunded at this stage">${respecText(stgObj)}</span>`
     : "";
   const earlyUniqBadge = (stgObj && Array.isArray(stgObj.tradeEarlyUniques) && stgObj.tradeEarlyUniques.length)
     ? `<span class="micro-tag ws" title="Trade leveling can equip this cheap unique early at its unlock level (SSF stays 0-Unique)">Trade Early Swap: ${esc(stgObj.tradeEarlyUniques.map((u) => u.name).join(", "))}</span>`
@@ -2680,6 +2728,14 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
       : b;
   }
 
+  if (stg && exp?.routeVariant) {
+    effB = {
+      ...effB,
+      mainSkill: stg.skill || b.mainSkill,
+      attrChoices: stg.attrChoices ?? (stageCtx.mode === "endgame" ? b.attrChoices : {}),
+      skillGroups: stg.skillGroups?.length ? convertStageGroupsToOverviewGroups(stg, b) : effB.skillGroups,
+    };
+  }
   effB = forComboContext(effB, vRec, stageCtx.mode === "endgame");
   if (effB.loadouts?.mapping?.route) mapLbl = "Weighted T15 maps / hr";
   renderInspectorBadges(effB);
@@ -2690,7 +2746,7 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
     const tierTxt = b.isImportedPob
       ? (b.hasSimulatedStats ? (b.unified ? "M.E.T.A. Optimized · Lv 1→95" : "M.E.T.A. Optimized") : "Imported from PoB2")
       : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
-    subEl.textContent = `${b.className} · Level ${activeCharLvl} · ${tierTxt} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
+    subEl.textContent = `${b.className} · Level ${activeCharLvl} · ${tierTxt} · ${stg?.weaponType || b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
   }
 
   const maxHitStr = effB.physMaxHit !== null && effB.physMaxHit !== undefined
@@ -2762,6 +2818,11 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
         pg.bossLine = esc(vRec.rotationGuide.boss);
       }
     }
+    if (exp?.routeVariant && stg) {
+      if (stg.playTip) pg.clearLine = esc(stg.playTip);
+      if (stg.bossTip) pg.bossLine = esc(stg.bossTip);
+      if (stg.assumptions) pg.passiveLine = "";
+    }
     pgEl.innerHTML = `
       <div class="insp-pg-head">
         <span class="insp-pg-title">Rotation &amp; Button Feel</span>
@@ -2770,6 +2831,7 @@ function renderInspectorStatsAndSkillsForVariant(b, exp) {
       <div class="insp-pg-rows">
         <div class="insp-pg-row"><strong class="pg-k">Map Clear:</strong> ${pg.clearLine}</div>
         <div class="insp-pg-row"><strong class="pg-k">Bosses &amp; Rares:</strong> ${pg.bossLine}</div>
+        ${stg?.assumptions ? `<div class="insp-pg-row"><strong class="pg-k">Assumptions</strong> ${esc(stg.assumptions)}</div>` : ""}
         ${pg.passiveLine ? `<div class="insp-pg-row"><strong class="pg-k">Always-On:</strong> ${pg.passiveLine}</div>` : ""}
         ${effB.ws2Nodes && effB.ws2Nodes.length && (effB.ws2Skills?.length || effB.clearSkill)
           ? `<div class="insp-pg-row"><strong class="pg-k">Auto-Swap (${effB.ws1Nodes.length}/${effB.ws2Nodes.length} pts):</strong> In Skill Menu (<strong>G</strong>), assign <b>${esc(effB.mainSkill)}</b> to <strong style="color:#fb7185">Set I</strong> and <b>${esc((effB.ws2Skills && effB.ws2Skills.length ? effB.ws2Skills : [effB.clearSkill]).join(" + "))}</b> to <strong style="color:#38bdf8">Set II</strong> — lock your main weapon/offhand across both sets in Inventory for 0ms instant passive toggling (never drops Spirit or minions).</div>`
@@ -2834,7 +2896,7 @@ function renderInspectorBadges(b) {
     b.sameSkillStartToEnd
       ? `<span class="micro-tag same-skill" title="${(b.unlockLevel || 1) <= 1 ? `Zero skill transitions — play ${esc(b.mainSkill)} from Level 1 straight through Endgame` : `Zero stage transitions — unlocks at Lv ${b.unlockLevel} in Act 1 and plays straight through Endgame`}">${(b.unlockLevel || 1) <= 1 ? "Same Skill Lv 1→End" : "Same Skill Act 1→End"}</span>`
       : (b.startSkill && b.startSkill !== b.mainSkill
-          ? `<span class="micro-tag pivot-tag" title="Levels with ${esc(b.startSkill)} before pivoting to ${esc(b.mainSkill)} at Lv ${b.unlockLevel || 52}">Levels w/ ${esc(b.startSkill)} → Lv ${b.unlockLevel || 52}</span>`
+          ? `<span class="micro-tag pivot-tag" title="${esc(b.mainSkill)}${b.unlockLevel ? ` unlocks at Lv ${Number(b.unlockLevel)}` : ""}">Start with ${esc(b.startSkill)}${b.unlockLevel ? ` · Unlock Lv ${Number(b.unlockLevel)}` : ""}${b.pivotLevel ? ` · Switch Lv ${Number(b.pivotLevel)}` : ""}</span>`
           : ""),
     b.budgetTier !== "endgame" && b.endgameDps
       ? (b.endgameBuildId && state.index && state.index.builds && state.index.builds[b.endgameBuildId]
@@ -2895,6 +2957,21 @@ function renderInspectorBadges(b) {
   }
 }
 
+function renderInspectorIdentity(b) {
+  document.getElementById("btnInspDownloadBuild").title = "Download .build";
+  document.getElementById("btnInspCopyPob").title = "Copy PoB2 code";
+  const col = classColor(b.className);
+  const titleSkill = b.customTitle || (b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill);
+  document.getElementById("inspTitle").innerHTML =
+    `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
+  const tier = b.isImportedPob
+    ? (b.hasSimulatedStats ? (b.unified ? "M.E.T.A. Optimized · Lv 1→95" : "M.E.T.A. Optimized") : "Imported from PoB2")
+    : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
+  document.getElementById("inspSubtitle").textContent =
+    `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
+  renderInspectorBadges(b);
+}
+
 async function openInspector(rawBuildId, opts = {}) {
   const resolvedRef = resolveLegacyBuildRef(rawBuildId);
   const buildId = resolvedRef.id;
@@ -2912,6 +2989,7 @@ async function openInspector(rawBuildId, opts = {}) {
   state.activeExport = (preferSaved && savedRec?.exportData)
     ? savedRec.exportData
     : (state.exportsCache.get(state.activeBuildId) || null);
+  state.activeExport = inspectorRoute(state.activeExport);
   const explicitStage = Number.isFinite(opts.stageIdx) ? opts.stageIdx : resolvedRef.stageIdx;
   const sharedStage = Number.isFinite(explicitStage);
   const { starterIdx: starterIdxDef, midIdx: midIdxDef } = resolveInspectorStageIndices(state.activeExport);
@@ -2935,16 +3013,7 @@ async function openInspector(rawBuildId, opts = {}) {
     });
   }
 
-  const col = classColor(b.className);
-  const titleSkill = b.customTitle || (b.skillMinionName ? `${b.mainSkill}: ${b.skillMinionName}` : b.mainSkill);
-  document.getElementById("inspTitle").innerHTML =
-    `${esc(titleSkill)} <span style="color:${col}">· ${esc(b.ascendancy)}</span>`;
-  const tier = b.isImportedPob
-    ? (b.hasSimulatedStats ? (b.unified ? "M.E.T.A. Optimized · Lv 1→95" : "M.E.T.A. Optimized") : "Imported from PoB2")
-    : (b.unified ? "Unified Lv 1→95 Guide" : (b.budgetTier || "Endgame"));
-  document.getElementById("inspSubtitle").textContent =
-    `${b.className} · Level ${b.charLevel} · ${tier} · ${b.weaponType} · ${(b.defenseProfile || "").replaceAll("_", " ")}`;
-
+  renderInspectorIdentity(routeBuild(b, state.activeExport));
   document.getElementById("btnInspPin").textContent = state.pinnedIds.includes(b.id) ? "Pinned ✓" : "Compare";
   updateSavedCountUi();
 
@@ -3083,10 +3152,39 @@ function renderTreeStageBar(b, exp) {
   `;
 }
 
+function syncGuideLocation(b, exp) {
+  const mode = exp?.routeVariant || (state.activeVariant === "hardcore" ? "hardcore" : "softcore");
+  if (!state.customTradeLeague && state.tradeLeagues?.length) {
+    const leagues = state.tradeLeagues;
+    state.tradeLeague = mode === "hardcore"
+      ? leagues.find((name) => /^HC |^Hardcore$/i.test(name)) || leagues[0]
+      : leagues[0];
+    syncTradeLeagueControls();
+  }
+  if (!exp?.routes || state.activePreferSaved || !state.index?.builds?.[b.id]) return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("build")) return;
+  url.searchParams.set("build", b.id);
+  url.searchParams.set("variant", mode);
+  url.searchParams.set("stage", String(selectedStageIndex(exp) + 1));
+  window.history.replaceState({}, "", url);
+}
+
 function applyInspectorTreeStage(b, exp, stageIdx) {
   const stages = (exp && exp.levelingStages) || [];
   const normIdx = (stages.length && stageIdx === stages.length - 1) ? -1 : stageIdx;
   state.treeStageIdx = normIdx;
+  syncGuideLocation(b, exp);
+  b = routeBuild(b, exp);
+  if (exp.routeVariant && stages.length) {
+    state.activeLevelingStageIdx = selectedStageIndex(exp);
+    renderInspectorIdentity(b);
+    renderInspectorHighlights(b, exp);
+    const active = stages[state.activeLevelingStageIdx];
+    const label = `Stage ${active.stage} · ${active.skill}`;
+    document.getElementById("btnInspDownloadBuild").title = `Download ${label} (.build)`;
+    document.getElementById("btnInspCopyPob").title = `Copy ${label} PoB2 code`;
+  }
   renderTreeStageBar(b, exp);
   renderInspectorVariantBar(b, exp);
   const effStatsBuild = renderInspectorStatsAndSkillsForVariant(b, exp);
@@ -3140,6 +3238,7 @@ function applyInspectorTreeStage(b, exp, stageIdx) {
     ...effStatsBuild,
     mainNodes: finalMain,
     ascNodes: finalAsc,
+    attrChoices: stg.attrChoices ?? (exp.routeVariant ? {} : b.attrChoices),
     ws1Nodes,
     ws2Nodes,
     ws1Label: vStg && vRec ? (vRec.ws1Label || "") : effStatsBuild.ws1Label,
@@ -3170,6 +3269,8 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
 
   // Build ordered "What to upgrade in this stage" chips
   const upgChips = [];
+  if (stg.respecs) upgChips.push(`<span class="stage-upg-chip upg-violet">${respecText(stg)}</span>`);
+  if (stg.weaponType) upgChips.push(`<span class="stage-upg-chip">${esc(stg.weaponType)}</span>`);
   if (stg.pivotedFrom) {
     upgChips.push(`<span class="stage-upg-chip upg-violet">Pivot Skill: ${esc(stg.pivotedFrom)} → ${esc(stg.skill)}</span>`);
   }
@@ -3188,7 +3289,7 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
   const curLinks = (stg.supports || []).length + 1;
   const prevLinks = prev ? (prev.supports || []).length + 1 : 0;
   if (prev && curLinks > prevLinks) {
-    upgChips.push(`<span class="stage-upg-chip">+1 Socket (${prevLinks}L → ${curLinks}L)</span>`);
+    upgChips.push(`<span class="stage-upg-chip">+${curLinks - prevLinks} socket${curLinks - prevLinks === 1 ? "" : "s"} (${prevLinks}L → ${curLinks}L)</span>`);
   }
 
   // Added / upgraded supports on main skill
@@ -3290,6 +3391,8 @@ function renderStageSkillsHtml(b, stages, activeIdx) {
         ${prev ? `<small>Green highlights changes since Stage ${prev.stage}</small>` : ""}
       </div>
       ${stg.playTip ? `<div class="stage-play-tip"><strong>How to Trigger &amp; Play:</strong> ${esc(stg.playTip)}</div>` : ""}
+      ${stg.bossTip ? `<div class="stage-play-tip"><strong>Boss rotation</strong> ${esc(stg.bossTip)}</div>` : ""}
+      ${stg.assumptions ? `<div class="stage-play-tip"><strong>Assumptions</strong> ${esc(stg.assumptions)}</div>` : ""}
       ${skillCardsHtml}
     </div>
   `;
@@ -3376,6 +3479,7 @@ function filterVisibleGearSlots(rawSlots, allowDistinctSwaps) {
 }
 
 function renderInspectorBottom(b, exp) {
+  b = routeBuild(b, exp);
   if (state.inspectorTab === "overview" || state.inspectorTab === "skills") return;
   const wrap = document.getElementById("inspBottomContent");
   const savedRec = state.savedMap.get(b.id);
@@ -3481,7 +3585,7 @@ function renderInspectorBottom(b, exp) {
               <th class="num">PoB2 DPS / EHP</th>
               <th>Active Skill &amp; Supports</th>
               <th>Spirit</th>
-              <th>Passives (0 Respecs)</th>
+              <th>Passives and respecs</th>
               <th>Stage Gear &amp; Export</th>
             </tr>
           </thead>
@@ -3506,7 +3610,7 @@ function renderInspectorBottom(b, exp) {
                     <div style="color:var(--text-soft);font-size:11.5px;margin-top:2px">${(s.supports || []).map(esc).join(" + ") || "—"}</div>
                   </td>
                   <td style="font-size:11.5px;color:var(--cyan)">${(s.spiritGems || []).map(esc).join(", ") || "—"}</td>
-                  <td class="mono">${s.passiveCount} pts <small style="color:var(--green)">(+${s.newNodesCount})</small> · ${s.ascPoints} asc</td>
+                  <td class="mono">${s.passiveCount} pts <small style="color:var(--green)">(+${s.newNodesCount})</small> · ${s.ascPoints} asc<br><small>${respecText(s)}</small></td>
                   <td>
                     <div style="display:flex;gap:5px;flex-wrap:wrap">
                       <button type="button" class="btn btn-sm ${idx === activeIdx ? "btn-gold" : ""}" data-select-stage="${idx}">Gear (${gCnt})</button>
@@ -3553,9 +3657,8 @@ function renderInspectorBottom(b, exp) {
       }`;
   } else {
     const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
-    const vRec = getActiveVariantRecord(b, exp, state.activeVariant);
-    const stageHasCode = stageCtx.mode !== "endgame" && Boolean(stageCtx.stg?.pobCode);
-    const code = stageHasCode ? stageCtx.stg.pobCode : ((vRec && vRec.pobCode) || exp.pobCode || "");
+    const stageHasCode = (exp.routeVariant || stageCtx.mode !== "endgame") && Boolean(stageCtx.stg?.pobCode);
+    const code = resolveExportPobCode(b.id, exp);
     const curPsLbl = (state.activeVariant || "softcore") === "hardcore" ? "Hardcore" : "Softcore";
     const varLbl = stageHasCode
       ? `${stageCtx.stg.label} (Lv ${stageCtx.stg.level})`
@@ -3563,7 +3666,7 @@ function renderInspectorBottom(b, exp) {
     wrap.innerHTML = code
       ? `<textarea class="pob-code-area" readonly onclick="this.select()">${esc(code)}</textarea>
          <div class="insp-subtitle">Showing <strong>${esc(varLbl)}</strong> PoB2 code. Use Copy PoB to paste into Path of Building 2, or switch Playstyle &amp; Stage above.</div>`
-      : `<div style="padding:12px;color:var(--muted)">PoB2 share code not yet enriched for this build. Run <code>poe2-engine export-site</code> (without <code>--no-pob</code>) to populate full PoB2 share codes.</div>`;
+      : `<div style="padding:12px;color:var(--muted)">No PoB2 code is available for this stage.</div>`;
   }
 }
 
@@ -4058,11 +4161,13 @@ async function handleShareBuild(buildId) {
   const url = new URL(window.location.href);
   url.search = "";
   url.searchParams.set("build", buildId);
-  if (state.activeBuildId === buildId && state.activeExport?.routes?.[state.activeVariant]) {
-    url.searchParams.set("variant", state.activeVariant);
-  }
-  if (state.inspectorTab === "leveling" || state.treeStageIdx >= 0) {
-    url.searchParams.set("stage", String((state.activeLevelingStageIdx || 0) + 1));
+  if (state.activeBuildId === buildId) {
+    const exp = state.activeExport;
+    if (exp?.routes) url.searchParams.set("variant", exp.routeVariant || (state.activeVariant === "hardcore" ? "hardcore" : "softcore"));
+    if (exp?.routeVariant || state.inspectorTab === "leveling" || state.treeStageIdx >= 0) {
+      const idx = exp?.routeVariant ? selectedStageIndex(exp) : state.activeLevelingStageIdx;
+      if (idx >= 0) url.searchParams.set("stage", String(idx + 1));
+    }
   }
   await copyText(url.toString());
   showToast("Copied direct build link to clipboard!");
@@ -4139,6 +4244,9 @@ function resolveExportPobCode(buildId, exp) {
   const stgs = Array.isArray(exp.levelingStages) ? exp.levelingStages : [];
   if (isCurrentInsp) {
     const stageCtx = resolveInspectorStageMode(exp, state.treeStageIdx);
+    if (exp.routeVariant && stageCtx.stg) {
+      return stageCtx.stg.pobCode || (stageCtx.mode === "endgame" ? exp.pobCode : "") || "";
+    }
     if (stageCtx.mode !== "endgame" && stageCtx.stg?.pobCode) {
       return stageCtx.stg.pobCode;
     }
@@ -4188,18 +4296,24 @@ async function handleOpenNinja(buildId) {
   }
 }
 
+function stageFilename(b, exp, stg, ver) {
+  const mode = exp.routeVariant ? ` ${exp.routeVariant}` : "";
+  const num = String(stg.stage).padStart(2, "0");
+  return `${b.ascendancy} ${b.mainSkill}${mode} - ${num} ${stg.label} Lv${stg.level} [${ver}].build`.replace(/[\\/:*?"<>|]/g, "-");
+}
+
 async function handleDownloadStage(buildId, stageIdx = null) {
   const preferSaved = state.activeBuildId === buildId && state.activePreferSaved;
   const b = resolveBuild(buildId, preferSaved);
   if (!b) return;
   const exp = await loadBuildExport(buildId, preferSaved);
   const stages = exp.levelingStages || [];
-  const idx = stageIdx === null ? Math.max(0, stages.length - 1) : stageIdx;
-  const jsonObj = buildStagePoe2Json(b, exp, idx);
+  const idx = stageIdx ?? (state.activeBuildId === buildId ? selectedStageIndex(exp) : stages.length - 1);
+  const jsonObj = buildStagePoe2Json(routeBuild(b, exp), exp, idx);
   if (!jsonObj) return;
   const stg = stages[idx];
   const ver = (state.manifest.treeVersion || "0_5").replace("_", ".");
-  const fname = `${b.ascendancy} ${b.mainSkill} - 0${stg.stage} ${stg.label.replace(/[\\/:*?"<>|]/g, "-")} Lv${stg.level} [${ver}].build`;
+  const fname = stageFilename(b, exp, stg, ver);
   downloadBlob(new Blob([JSON.stringify(jsonObj, null, 2)], { type: "application/json" }), fname);
   showToast(`Downloaded ${fname}`);
 }
@@ -4213,17 +4327,17 @@ async function handleDownloadAllZip(buildId) {
   const ver = (state.manifest.treeVersion || "0_5").replace("_", ".");
   const files = stages
     .map((stg, i) => {
-      const obj = buildStagePoe2Json(b, exp, i);
+      const obj = buildStagePoe2Json(routeBuild(b, exp), exp, i);
       if (!obj) return null;
       return {
-        name: `${b.ascendancy} ${b.mainSkill} - 0${stg.stage} ${stg.label.replace(/[\\/:*?"<>|]/g, "-")} Lv${stg.level} [${ver}].build`,
+        name: stageFilename(b, exp, stg, ver),
         content: JSON.stringify(obj, null, 2),
       };
     })
     .filter(Boolean);
   if (!files.length) return;
   const zipBlob = createStoreZip(files);
-  const safeSlug = `${b.ascendancy}_${b.mainSkill}_leveling_pack`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+  const safeSlug = `${b.ascendancy}_${b.mainSkill}${exp.routeVariant ? `_${exp.routeVariant}` : ""}_leveling_pack`.replace(/[^a-zA-Z0-9_-]+/g, "_");
   downloadBlob(zipBlob, `${safeSlug}.zip`);
   showToast(`Downloaded ${files.length}-stage .build pack (${safeSlug}.zip)`);
 }
@@ -4662,8 +4776,11 @@ function bindEvents() {
       if (exp?.routes) {
         exp = inspectorRoute(exp);
         state.activeExport = exp;
-        renderOverviewPowerCurve(b, exp);
-        renderTreeStageBar(b, exp);
+        if (exp.levelingStages?.length) {
+          applyInspectorTreeStage(b, exp, selectedStageIndex(exp));
+          renderInspectorBottom(b, exp);
+          return;
+        }
       }
       if (exp && exp.levelingStages?.length) {
         applyInspectorTreeStage(b, exp, state.treeStageIdx);
