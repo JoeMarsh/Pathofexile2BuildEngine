@@ -60,7 +60,7 @@ class BossProfile:
     arena_dot_dps: float = 0.0
     retries_allowed: int = 1
     survivable_heavy_phys: float = 5_000.0
-    survivable_heavy_ele: float = 15_000.0
+    survivable_heavy_ele: float = 12_000.0
     survivable_heavy_chaos: float = 3_800.0
 
 
@@ -300,7 +300,7 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         enemy_level=82,
         retries_allowed=1,
         survivable_heavy_phys=5_000.0,
-        survivable_heavy_ele=15_000.0,
+        survivable_heavy_ele=12_000.0,
         survivable_heavy_chaos=3_800.0,
     ),
     "pinnacle_xesht": BossProfile(

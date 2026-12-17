@@ -87,7 +87,8 @@ def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> t
         # Tri-Elemental flat attack scaling (Skysliver / Painter's Servant / The Taming / Yoke / Trinity)
         opts.append("elemental_hit")
     # Blood Mage's Blood Barbs lets elemental hits contribute to Bleed magnitude!
-    if asc_low == "blood mage" or "bleed" in tags or "bleeding" in desc_low or (is_attack and "physical" in tags):
+    # Exclude Shield Wall multi-segment shatter from Bleed detour (scales pure hit/AoE/Armour, not Bleed).
+    if (asc_low == "blood mage" or "bleed" in tags or "bleeding" in desc_low or (is_attack and "physical" in tags)) and mlow != "shield wall":
         opts.append("bleed")
     if "fire" in tags or "ignite" in desc_low or "burning" in desc_low:
         opts.append("ignite")
@@ -2700,7 +2701,7 @@ def synthesize_gear_plan(
             f"+{int(t['res'])}% to Lightning Resistance",
         ]
         s_runes = (
-            ["Perfect Iron Rune"] if (rune_tier == "soul_core" and tier_name == "endgame")
+            ["Perfect Iron Rune", "Perfect Iron Rune"] if (rune_tier == "soul_core" and tier_name == "endgame")
             else (["Greater Iron Rune"] if rune_tier in ("greater", "soul_core") else (["Iron Rune"] if rune_tier == "basic" else []))
         )
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
@@ -3009,9 +3010,13 @@ def synthesize_gear_plan(
         )
     )
     if is_smith_masterwork:
+        sm_runes = list(body_runes)
+        if rune_tier == "soul_core" and tier_name == "endgame" and "Tecrod's Gaze" not in sm_runes:
+            # Exceptional 3-socket Normal Body Armour for Smith's Masterwork: +1.5% Life Regen/s via Tecrod's Gaze (limit=1)
+            sm_runes.append("Tecrod's Gaze")
         items.append({
             "slot": "Body Armour",
-            "raw": _make_raw_item("Engine Chest", body_base, [], quality=q, runes=body_runes, implicits=body_imps, rarity="NORMAL"),
+            "raw": _make_raw_item("Engine Chest", body_base, [], quality=q, runes=sm_runes, implicits=body_imps, rarity="NORMAL"),
         })
     else:
         body_kind = _base_defense_kind(game_data, body_base, "Body Armour")
@@ -3332,6 +3337,9 @@ def synthesize_gear_plan(
                     if is_1_0
                     else f"{min(34, int(t['crit_dmg']))}% increased Critical Damage Bonus"
                 )
+            elif "melee" in main_gem.tags and max_lvl >= 41 and tier_name in ("mid", "endgame", "endgame_ssf"):
+                # ModItem.lua GlobalMeleeSkillGemLevel2 (Suffix, ilvl 41+, gloves): +2 to Level of all Melee Skills!
+                gloves_suf.append("+2 to Level of all Melee Skills")
             else:
                 gloves_suf.append(f"{_clamp_int(16 * sc, 5, 16)}% increased Attack Speed")
         elif is_spell and off_profile == "hit_crit" and int(t["crit_dmg"]) > 0:
@@ -3437,7 +3445,11 @@ def synthesize_gear_plan(
         else (
             ["Greater Iron Rune"]
             if (is_hollow_palm and not is_ci_profile and rune_tier in ("greater", "soul_core"))
-            else _pick_armour_runes("Boots", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+            else (
+                ["Farrul's Rune of the Chase"]
+                if (is_shield_skill and def_profile == "life_armour" and rune_tier == "soul_core" and tier_name == "endgame")
+                else _pick_armour_runes("Boots", def_profile, rune_tier, offense_profile=off_profile, tier_name=tier_name)
+            )
         )
     )
     items.append({
@@ -3708,6 +3720,12 @@ def synthesize_gear_plan(
             r1_suf = [
                 f"+{int(t['res'])}% to Lightning Resistance",
                 f"+{min(cap_single_attr_std, int(t['attr']))} to Strength",
+            ]
+        elif is_shield_skill and def_profile == "life_armour" and not is_ci_profile and int(t["chaos_res"]) > 0:
+            # Tower Shield + Helm + Belt already overcap Fire Res; cap Chaos Res at 75% on Ring 1 (freeing Boots for Farrul's Rune of the Chase!)
+            r1_suf = [
+                f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance",
+                f"+{int(t['res'])}% to Lightning Resistance",
             ]
         elif is_ele_spell and not tier_name.startswith("campaign"):
             # High-mana elemental casters (Spark/Arc/Comet/etc.) convert surplus 5th Fire Res into legal T1 % Mana Regeneration Rate!

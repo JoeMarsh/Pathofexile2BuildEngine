@@ -252,6 +252,21 @@ def test_v3_gate_fork_routing_and_milestone_respecs() -> None:
     ts = TrainingSummary(episodes_run=1, total_archive_episodes=1, cells_filled=1, archetypes_explored=1, top_elites=[])
     assert ts.archetypes_explored == 1
 
+    # Smith of Kitava :: Shield Wall upgrades (no Bleed detour, +2 Melee Gloves, 2x Perfect Iron Shield, 3-rune Smith chest, Farrul Boots)
+    from poe2_engine.gear import eligible_offense_profiles, synthesize_gear_plan
+    sw_gem = gd.find_gem("Shield Wall")
+    assert "bleed" not in eligible_offense_profiles(sw_gem, ascendancy_name="Smith of Kitava")
+    sw_gear = synthesize_gear_plan(
+        gd, sw_gem, tier_name="endgame", char_level=95, economy=econ,
+        ascendancy_name="Smith of Kitava", defense_profile_override="life_armour",
+    )
+    by_slot = {str(it.get("slot")): str(it.get("raw", "")) for it in sw_gear.items}
+    assert "+2 to Level of all Melee Skills" in by_slot["Gloves"]
+    assert by_slot["Weapon 2"].count("Perfect Iron Rune") >= 2
+    assert "Rarity: NORMAL" in by_slot["Body Armour"] and "Tecrod's Gaze" in by_slot["Body Armour"]
+    assert "Farrul's Rune of the Chase" in by_slot["Boots"]
+    assert "Soul Core of Opiloti" not in by_slot["Weapon 1"] and "Wolf Idol" not in by_slot["Gloves"]
+
     # Lua 5.4 WASM transpiler handles PoB2 optional method calls (`?.:method(...)`) cleanly
     t1 = transpile_pob_lua_for_lua54('tradeName = (tradeName:match("^(.-)%s+%d+$") or tradeName)?.:lower()')
     assert t1 == 'tradeName = __opt_call((tradeName:match("^(.-)%s+%d+$") or tradeName), "lower")'

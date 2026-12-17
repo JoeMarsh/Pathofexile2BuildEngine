@@ -3941,8 +3941,37 @@ def optimize_support_gems(
                 for pf_sup in ("Rakiata's Flow", "Elemental Armament II", "Fire Attunement", "Cold Attunement", "Lightning Attunement"):
                     _seed_support(pf_sup)
 
-        # Bleed & Shield Wall support seeding (Rake, Shield Wall, Blood Hunt, Blood Mage Elemental-Bleed)
-        if off_low == "bleed" or mlow in ("rake", "blood hunt", "shield wall") or (asc_low == "blood mage" and is_attack_skill):
+        # Shield Wall multi-segment shatter support seeding (AoE overlap, Blood Magic / Atalui's Bloodletting, pure phys/hit!)
+        if mlow == "shield wall":
+            for sw_sup in (
+                "Atalui's Bloodletting",
+                "Ahn's Citadel",
+                "Magnified Area II",
+                "Close Combat II",
+                "Heft",
+                "Heavy Swing",
+                "Rageforged II",
+                "Vorana's Siege",
+                "Pure Brutality",
+                "Brutality III",
+                "Fist of War II",
+                "Fist of War III",
+                "Fire Attunement",
+                "Stoicism II",
+            ):
+                _seed_support(sw_sup)
+
+        # Melee / Blood Magic Life-cost support seeding (Atalui's Bloodletting scales directly off Life cost!)
+        if is_attack_skill and ("melee" in main_tags or "physical" in main_tags):
+            has_blood_magic = any(
+                str(game_data.nodes.get(nid, {}).get("name", "")).strip().lower() == "blood magic"
+                for nid in (nodes or ())
+            )
+            if has_blood_magic or (def_prof_low == "life_armour" and mlow == "shield wall"):
+                _seed_support("Atalui's Bloodletting")
+
+        # Bleed support seeding (Rake, Blood Hunt, Blood Mage Elemental-Bleed — excludes Shield Wall shatter!)
+        if (off_low == "bleed" and mlow != "shield wall") or mlow in ("rake", "blood hunt") or (asc_low == "blood mage" and is_attack_skill and mlow != "shield wall"):
             for bl_sup in (
                 "Deep Cuts II",
                 "Bleed III",
@@ -4965,11 +4994,14 @@ def optimize_spirit_gems(
     if is_spell:
         cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
     if is_melee or "attack" in tags:
-        cand_names.extend(["Eternal Rage", "Berserk", "Charge Regulation", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
-    if gear.offense_profile == "bleed":
+        cand_names.extend(["Eternal Rage", "Berserk", "Charge Regulation", "Herald of Ash", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
+    if gear.offense_profile == "bleed" and mlow != "shield wall":
         cand_names.insert(0, "Herald of Blood")
         cand_names.insert(0, "Eternal Rage")
         cand_names.insert(1, "Berserk")
+    elif mlow == "shield wall" or (is_melee and "physical" in tags and gear.offense_profile != "bleed"):
+        cand_names.insert(0, "Herald of Ash")
+        cand_names.insert(0, "Eternal Rage")
     elif gear.offense_profile == "poison":
         cand_names.insert(0, "Herald of Plague")
     if has_shield:

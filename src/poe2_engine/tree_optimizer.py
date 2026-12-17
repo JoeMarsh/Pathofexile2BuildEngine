@@ -193,7 +193,16 @@ def _keywords_for_skill(
             ("physical damage", 5.5),
             ("area damage", 4.8),
         ])
-        if g_name_low in ("shield wall", "resonating shield", "shield charge") or offense_profile in ("bleed", "poison"):
+        if g_name_low == "shield wall":
+            # Shield Wall multi-segment shatter scales strongly with AoE (barricade overlap), Armour, Life Regen & Warcries!
+            kws.extend([
+                ("area of effect", 6.8),
+                ("life regeneration", 5.2),
+                ("maximum life", 5.5),
+                ("warcry", 4.5),
+                ("empowered attacks", 4.5),
+            ])
+        elif g_name_low in ("resonating shield", "shield charge") or offense_profile in ("bleed", "poison"):
             kws.extend([
                 ("bleeding", 6.0),
                 ("magnitude of bleeding", 6.5),
@@ -1190,10 +1199,16 @@ def optimize_ascendancy_nodes_live(
             if asc_low == "smith of kitava" and defense_profile == "life_armour":
                 if "smith's masterwork" in nlow:
                     bonus += 10.0
+                elif "heatproofing" in nlow:
+                    bonus += 7.5
                 elif "flowing metal" in nlow or "dedication to kitava" in nlow:
                     bonus += 6.5
+                elif "kitavan engraving" in nlow:
+                    bonus += 6.0
                 elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
                     bonus += 5.0
+                elif "support straps" in nlow or "leather bindings" in nlow:
+                    bonus += 4.5
 
             # Blood Mage: value Blood Barbs for Bleed/slow Ele attacks, AND value Crimson Power + Grasping Wounds
             # + Sunder the Flesh + Gore Spike cleanly for Blood Mage crit spells (Bone Cage, Spark, Comet)!
@@ -3192,14 +3207,22 @@ def _eligible_keystones(
             allowed.add("Giant's Blood")
         if ("melee" in tags and "physical" in tags) or offense_profile == "bleed":
             allowed.add("Crimson Assault")
-        # Mana-starved non-ES life-leech/life-regen attacks can live-test Blood Magic (converts Mana Cost -> Life Cost)
+        # Non-ES life-leech/life-regen attacks can live-test Blood Magic (solves mana starvation OR unlocks Atalui's Bloodletting!)
         mana_burn = st.effective_mana_drain_per_sec(max(0.5, st.speed))
         mana_rec = st.mana_regen + st.mana_leech_rate
+        life_rec = st.life_leech_rate + st.life_regen
         if (
             defense_profile not in ("es_hybrid", "ci_es", "ci_evasion_es")
             and st.life >= 1400.0
-            and mana_burn > max(25.0, mana_rec * 1.35)
-            and (st.life_leech_rate + st.life_regen) >= mana_burn * 0.50
+            and (
+                (mana_burn > max(25.0, mana_rec * 1.35) and life_rec >= mana_burn * 0.50)
+                or (
+                    defense_profile == "life_armour"
+                    and "melee" in tags
+                    and st.life >= 2200.0
+                    and life_rec >= max(35.0, mana_burn * 0.55)
+                )
+            )
         ):
             allowed.add("Blood Magic")
     if offense_profile == "bleed":
