@@ -3741,6 +3741,9 @@ def classify_weapon_set2_candidates(
             continue
         lead_low = lead_nm.lower()
         g_obj = game_data.gems_by_name.get(lead_nm)
+        # Do not assume the reservation targets or spike survive a weapon swap.
+        if game_data.gem_has_skill_type(g_obj, "Offering"):
+            continue
         if g_obj is None or g_obj.is_support or g_obj.spirit_cost > 0:
             continue
         # Skip passive auras, Blasphemy, Muster minions, rapid spam Detonators, Trigger meta-gems, and non-Martial-Master Combo consumers

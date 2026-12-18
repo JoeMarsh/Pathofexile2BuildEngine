@@ -73,7 +73,7 @@ def _seed(gd, doc, *, enemy_level=82, enemy_is_boss="Pinnacle"):
             continue
         if source and len(group.findall("Gem")) == 1:
             continue  # Unlinked grants are regenerated natively by PoB.
-        payload = _xml_skills_to_payload([group])[0]
+        payload = _xml_skills_to_payload([group], gd)[0]
         gem = gd.find_gem(payload["gems"][0]["name"])
         if gem and "travel" in gem.tags and not payload[f"set{active}"]:
             continue

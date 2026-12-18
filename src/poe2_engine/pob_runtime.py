@@ -228,6 +228,9 @@ class BuildStats:
     cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
     skill_trigger_rate: float = 0.0
+    trigger_energy_per_second: float = 0.0
+    trigger_max_energy: float = 0.0
+    trigger_source: str = ""
     allocated_keystones: list[str] = field(default_factory=list)
     disabled_item_slots: list[str] = field(default_factory=list)
     has_equipped_weapon: bool = True
@@ -253,6 +256,10 @@ class BuildStats:
     consumes_freeze: bool = False
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
+    minion_hit_chance: float = 0.0
+    minion_armour_break: float = 0.0
+    minion_break_duration: float = 0.0
+    minion_enemy_armour: float = 0.0
     active_minion_limit: int = 0
     skill_cooldown: float = 0.0
     chaos_not_double_es_damage: bool = False
@@ -263,7 +270,11 @@ class BuildStats:
 
     def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
         """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
+        # Synthetic encounter costs can be normalized to the simulator's 0.2/s
+        # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        if self.mana_per_second_cost > 0 and 0 < self.speed < 0.2:
+            rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use(xbow_clip)
         per_use = (max(0.0, self.mana_cost) / hits_per_use) * rate
         mps = max(0.0, self.mana_per_second_cost)
@@ -274,7 +285,11 @@ class BuildStats:
 
     def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
         """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
+        # Synthetic encounter costs can be normalized to the simulator's 0.2/s
+        # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        if self.life_per_second_cost > 0 and 0 < self.speed < 0.2:
+            rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use(xbow_clip)
         per_use = (max(0.0, self.life_cost) / hits_per_use) * rate
         lps = max(0.0, self.life_per_second_cost)
@@ -309,6 +324,10 @@ class BuildStats:
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
             speed=float(d.get("speed", 0.0)),
+            minion_hit_chance=float(d.get("minionHitChance", 0.0)),
+            minion_armour_break=float(d.get("minionArmourBreak", 0.0)),
+            minion_break_duration=float(d.get("minionBreakDuration", 0.0)),
+            minion_enemy_armour=float(d.get("minionEnemyArmour", 0.0)),
             minion_speed=float(d.get("minionSpeed", 0.0)),
             minion_hit_dps=float(d.get("minionHitDPS", 0.0)),
             active_minion_limit=int(d.get("activeMinionLimit", 0)),
@@ -476,6 +495,9 @@ class BuildStats:
             can_intimidate=bool(d.get("canIntimidate", False)),
             cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
+            trigger_energy_per_second=max(0.0, float(d.get("triggerEnergyPerSecond") or 0)),
+            trigger_max_energy=max(0.0, float(d.get("triggerMaxEnergy") or 0)),
+            trigger_source=str(d.get("triggerSource") or ""),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
             allocated_keystones=[str(x) for x in (d.get("allocatedKeystones") or [])],
             disabled_item_slots=[str(x) for x in (d.get("disabledItemSlots") or [])],
@@ -607,8 +629,13 @@ class GroupWitness:
     vortex_copy_damage_multiplier: float = 0.0
     hit_chance: float = 0.0
     duration: float = 0.0
+    wither_period: float = 0.0
+    chaos_debuff_dps: float = 0.0
+    debuff_multiplier: float = 0.0
+    curse_delay: float = 0.0
     impales_per_hit: float = 0.0
     trigger_rate: float = 0.0
+    cast_repeats: float = 1.0
     action_rate: float = 0.0
     max_stages: int = 0
     channel_time: float = 0.0
@@ -658,7 +685,12 @@ class GroupWitness:
             vortex_copy_damage_multiplier=max(0.0, float(d.get("vortexCopyDamageMultiplier") or 0)),
             hit_chance=max(0.0, float(d.get("hitChance") or 0)),
             duration=max(0.0, float(d.get("duration") or 0)),
+            wither_period=max(0.0, float(d.get("witherPeriod") or 0)),
+            chaos_debuff_dps=max(0.0, float(d.get("chaosDebuffDps") or 0)),
+            debuff_multiplier=max(0.0, float(d.get("debuffMultiplier") or 0)),
+            curse_delay=max(0.0, float(d.get("curseDelay") or 0)),
             impales_per_hit=max(0.0, float(d.get("impalesPerHit") or 0)),
+            cast_repeats=max(1.0, float(d.get("castRepeats") or 1)),
             trigger_rate=max(0.0, float(d.get("triggerRate") or 0)),
             action_rate=max(0.0, float(d.get("actionRate") or 0)),
             max_stages=max(0, int(d.get("maxStages") or 0)),

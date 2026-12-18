@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from functools import lru_cache
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -28,6 +29,32 @@ def active_set(parent, name):
     return next(x for x in parent.findall(name) if x.get("id", "1") == key)
 
 
+@lru_cache(maxsize=1)
+def gem_roles():
+    data = load(CACHE_DIR / "gems.json")
+    return ({g["name"]: set(g["tags"]) for g in data["active"]},
+            {g["name"] for g in data["support"]})
+
+
+def delivery(groups, skill):
+    """Prefer a direct comparison. Never treat another active as a support."""
+    direct = [(g, sets) for g, sets in groups if g[0] == skill and sets]
+    if direct:
+        gems, sets = max(direct, key=lambda x: len(x[0]))
+        return dict(host=None, active=[skill], index=1, links=gems[1:], sets=sets)
+    active, supports = gem_roles()
+    hosted = [(g, sets) for g, sets in groups if sets and skill in g[1:]
+              and skill in active and "meta" in active.get(g[0], ())]
+    if not hosted:
+        raise ValueError(f"No enabled direct or hosted {skill}")
+    gems, sets = max(hosted, key=lambda x: len(x[0]))
+    if any((n in active) == (n in supports) for n in gems[1:]):
+        raise ValueError("Ambiguous active or support in hosted group")
+    spells = [n for n in gems if n in active]
+    return dict(host=gems[0], active=spells, index=spells.index(skill)+1,
+                links=[n for n in gems[1:] if n in supports], sets=sets)
+
+
 def reference(data, skill):
     root = ET.fromstring(decode_pob_code(data["code"]))
     build = root.find("Build")
@@ -45,9 +72,8 @@ def reference(data, skill):
         gems = [g.get("nameSpec") for g in group.findall("Gem") if enabled(g) and g.get("nameSpec")]
         if enabled(group) and gems and enabled(group[0]) and group[0].get("nameSpec"):
             groups.append((gems, [i for i in (1, 2, 3) if group.get(f"set{i}") != "false"]))
-    if not any(names[0] == skill for names, _ in groups):
-        raise ValueError(f"{data['url']} lacks enabled {skill}")
-    return dict(asc=build.get("ascendClassName"), level=build.get("level"), groups=groups,
+    selected = delivery(groups, skill)
+    return dict(delivery=selected, asc=build.get("ascendClassName"), level=build.get("level"), groups=groups,
                 variants={x.get("nodeId"): int(x.get("effectId")) for x in spec.findall(".//VariantOverride")},
                 gear=gear, nodes=set(spec.get("nodes").split(",")),
                 sets={i: set(x.get("nodes", "").split(",")) - {""} for i in (1, 2, 3)
@@ -72,13 +98,14 @@ def candidate(result):
 
 def features(build, skill, tree, bases, prices):
     groups = build["groups"]
-    main, allowed = max(((g, sets) for g, sets in groups if g[0] == skill), key=lambda x: len(x[0]))
+    selected = delivery(groups, skill)
+    allowed = selected["sets"]
     # Keep one coherent set. Availability on multiple sets cannot establish cast order.
     primary = min(allowed)
     inactive = set().union(*(nodes for i, nodes in build["sets"].items() if i != primary))
     nodes = [tree[n] for n in build["nodes"] - inactive if n in tree]
-    out = dict(level=build["level"], primary=primary, supports=set(main[1:]),
-               skills={names[0] for names, _ in groups} - {skill},
+    out = dict(level=build["level"], primary=primary, supports=set(selected["links"]),
+               skills=({names[0] for names, _ in groups} | set(selected["active"])) - {skill},
                ascendancy={n["name"] for n in nodes if n.get("ascendancyName") and n.get("isNotable")},
                variants={opt["name"] for n in nodes for opt in n.get("variantOptions") or []
                          if opt["effectId"] == int(build["variants"].get(str(n["id"]), 0)) and n.get("ascendancyName")},

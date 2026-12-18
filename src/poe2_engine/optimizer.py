@@ -755,7 +755,7 @@ def _pick_mirage_secondary_ranged_gem(
 
 
 def _enforce_poe2_support_legality(skills: list[dict[str, Any]], game_data: GameData | None) -> None:
-    """Enforce PoE2 0.5 per-skill `gemFamily` exclusion AND global `MaxLineageCount = 1` across all skill groups."""
+    """Enforce PoE2 0.5 per-skill `gemFamily` exclusion AND one copy of each Lineage support across groups."""
     if game_data is None:
         return
     global_lineage_used: set[str] = set()
@@ -2282,6 +2282,11 @@ def infer_earned_config(
         return cfg
 
     tags = set(main_gem.tags)
+    from .armour_cycle import sustained_minion_break
+
+    # The player's capability flag cannot witness a summoned actor's hits,
+    # boss armour threshold, or a consuming link's reapplication cycle.
+    can_credit_break = "minion" not in tags and getattr(eval_stats, "can_armour_break", False)
     mname = main_gem.name.lower()
     equipped_names: set[str] = {mname}
     for sg in spirit_gems:
@@ -2580,47 +2585,12 @@ def infer_earned_config(
             cfg["conditionBleedAggravated"] = True
     if poison_up >= 0.70:
         cfg["conditionEnemyPoisoned"] = True
-    if "withering presence" in equipped_names:
-        # PoE2 0.5 ConfigOptions.lua: Withered stacks up to 10 (5% inc Chaos Damage Taken per stack)
-        cfg["multiplierWitheredStackCount"] = 10
-    elif eval_stats and getattr(eval_stats, "can_wither", False):
-        cfg["multiplierWitheredStackCount"] = 8
-    if eval_stats and getattr(eval_stats, "can_armour_break", False):
+    # Only the verifier has witnessed pulse intervals and durations.
+    if can_credit_break or sustained_minion_break(main_gem, eval_stats, group_witnesses):
         cfg["conditionEnemyArmourBroken"] = True
-    # Earned Full Mana (>90% Mana) for Zenith II ONLY when Zenith is linked, not a Totem, MoM/Pyromantic Pact are off, AND continuous mana recovery >= drain!
-    if eval_stats and "totem" not in tags and any(sn in ("zenith ii", "zenith i") for sn in support_names):
-        mom_z = float(getattr(eval_stats, "mind_over_matter_pct", 0.0) or 0.0)
-        m_max_z = float(getattr(eval_stats, "mana", 0.0) or 0.0)
-        m_unres_z = float(getattr(eval_stats, "mana_unreserved", m_max_z) or 0.0)
-        if (
-            mom_z <= 0.0
-            and not getattr(eval_stats, "blood_magic", False)
-            and not getattr(eval_stats, "has_infernal_flame", False)
-            and (m_max_z <= 0.0 or m_unres_z >= m_max_z * 0.90)
-        ):
-            m_cost_z = max(0.0, float(getattr(eval_stats, "mana_cost", 0.0) or 0.0))
-            m_rec_z = (
-                max(0.0, float(getattr(eval_stats, "mana_regen", 0.0) or 0.0))
-                + max(0.0, float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0))
-                + max(0.0, float(getattr(eval_stats, "mana_on_hit_rate", 0.0) or 0.0))
-            )
-            is_chan_z = (
-                "channelling" in tags
-                or "sustained" in tags
-                or mname in ("soul extraction", "incinerate", "bonestorm")
-            )
-            is_ref_z = (not is_chan_z) and (
-                ("totem" in tags)
-                or (
-                    float(getattr(eval_stats, "total_dot_dps", 0.0) or 0.0)
-                    > float(getattr(eval_stats, "effective_dps", 0.0) or 0.0) * 0.55
-                    and "duration" in tags
-                    and "repeatable" not in tags
-                )
-            )
-            eff_z_spd = min(0.45, hit_speed) if is_ref_z else hit_speed
-            if m_cost_z <= 0.0 or m_rec_z >= (m_cost_z * eff_z_spd * 1.05):
-                cfg["conditionFullMana"] = True
+    from .spell_delivery import above_ninety_mana
+    if above_ninety_mana(eval_stats, tags, supports, group_witnesses, utility_groups):
+        cfg["conditionAbove90Mana"] = True
 
     # 3. Earned Charges & Rage (only when a real generator is socketed or PoB2 flag is set; respects Resonance keystone!)
     has_resonance = bool(eval_stats and getattr(eval_stats, "resonance_keystone", False))
@@ -2751,7 +2721,7 @@ def infer_earned_config(
             cfg.pop("enemyCriticalWeaknessStacks", None)
         if getattr(eval_stats, "can_corrode", False):
             cfg["multiplierCorrosionStackCount"] = 4
-        if "scavenged plating" in equipped_names and getattr(eval_stats, "can_armour_break", False):
+        if "scavenged plating" in equipped_names and can_credit_break:
             cfg["scavengedPlatingStacks"] = 10
         if float(getattr(eval_stats, "life_leech_rate", 0.0) or 0.0) > 0.0:
             cfg["conditionLeeching"] = True
@@ -2816,8 +2786,8 @@ def infer_earned_config(
         ):
             cfg["conditionInStealth"] = True
             cfg["conditionAmbushing"] = True
-        if "uruk's smelting" in equipped_names and (
-            getattr(eval_stats, "can_armour_break", False)
+        if "minion" not in tags and "uruk's smelting" in equipped_names and (
+            can_credit_break
             or "eroding sands" in equipped_names
             or "armour breaker" in equipped_names
             or "splinter" in equipped_names
@@ -3528,7 +3498,7 @@ def _build_spec_dict(
     if not one_button and any("culmination" in s.name.lower() for s in supports):
         spec_cfg.setdefault("multiplierCombo", 6)
 
-    # Enforce PoE2 0.5 per-skill gemFamily exclusion & global MaxLineageCount = 1 across ALL socket groups
+    # Enforce PoE2 0.5 per-skill gemFamily exclusion & one copy of each Lineage support across groups
     _enforce_poe2_support_legality(skills, game_data)
 
     # Final safety net: NEVER allow Elemental Focus / Elemental Armament III on Main Skill to pair with illegal main-skill Elemental Ailments
@@ -3587,6 +3557,12 @@ def _build_spec_dict(
             spec_dict["beastList"] = [eff_spec_minion]
         elif main_gem.name.lower() == "summon spectre":
             spec_dict["spectreList"] = [eff_spec_minion]
+    if game_data is not None:
+        from .offering import missing_offering_targets
+
+        missing = missing_offering_targets(game_data, skills, active_weapon_set, spec_dict["items"])
+        if missing:
+            skills[:] = [group for idx, group in enumerate(skills) if not idx or idx not in missing]
     if weapon_sets:
         from poe2_engine.tree_optimizer import bind_weapon_set_skills_in_spec
 
@@ -3656,7 +3632,15 @@ def optimize_support_gems(
     `continuity_bonus` (default +8% marginal tie-breaker) so fresh-start leveling reuses existing
     supports whenever DPS is comparable while still allowing much stronger early supports to win.
     """
-    cfg = config or HONEST_BOSS_CONFIG
+    from .armour_cycle import sustained_minion_break
+
+    cfg = dict(config or HONEST_BOSS_CONFIG)
+    # The incoming config belongs to the previous link set. Price the
+    # unlinked summon and each replacement against intact Armour first.
+    recheck_break = {"minion", "persistent"}.issubset(main_gem.tags)
+    if recheck_break:
+        cfg.pop("conditionEnemyArmourBroken", None)
+        cfg.pop("multiplierUruksSmeltingStacks", None)
     pref_set = set(preferred_supports or ())
     # Strict Lineage Support Tier Gate (uses canonical is_lineage_allowed_for_tier!)
     allow_lin = is_lineage_allowed_for_tier(getattr(tier, "name", ""), min(int(level), int(max_gem_level)))
@@ -4483,7 +4467,12 @@ def optimize_support_gems(
         if batch_sups:
             for row in batch_sups:
                 r_dps = float(row.get("dps", 0.0) or 0.0)
-                if r_dps <= best_raw_dps * 1.005:
+                # A break provider can be neutral in the intact-Armour
+                # batch and still cross the threshold in a full trial.
+                raises_break = recheck_break and (
+                    float(row.get("minionArmourBreak", 0) or 0) > best_eval.stats.minion_armour_break
+                )
+                if r_dps <= best_raw_dps * 1.005 and not raises_break:
                     continue
                 r_name = str(row.get("name", "") or "")
                 sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
@@ -4542,8 +4531,8 @@ def optimize_support_gems(
 
     def _cfg_for_support_trial(trial_sups: list[GemInfo]) -> dict[str, Any]:
         out_c = dict(cfg)
-        if base_mana_healthy and any(s.name.lower() in ("zenith ii", "zenith i") for s in trial_sups):
-            out_c["conditionFullMana"] = True
+        out_c.pop("conditionFullMana", None)
+        out_c.pop("conditionAbove90Mana", None)
         if any(s.name.lower() in _NO_ELE_AILMENT_SUPPORTS for s in trial_sups):
             if not _partner_owns_shock:
                 out_c.pop("conditionEnemyShocked", None)
@@ -4571,28 +4560,33 @@ def optimize_support_gems(
     ]
 
     # Single-pass screening of damage candidate supports using fast Lua skill-only eval (keeps items/tree warm!)
-    # Only credit Zenith II's >90% Mana bonus during screening when continuous mana recovery >= drain (matching infer_earned_config)!
-    base_mana_healthy = False
-    if best_eval.ok:
-        _bs = best_eval.stats
-        _b_rec = (
-            max(0.0, float(_bs.mana_regen or 0.0))
-            + max(0.0, float(_bs.mana_leech_rate or 0.0))
-            + max(0.0, float(_bs.mana_on_hit_rate or 0.0))
-        )
-        _b_spd = max(0.25, float(_bs.speed or 1.0))
-        _b_mom = float(getattr(_bs, "mind_over_matter_pct", 0.0) or 0.0)
-        _b_chan = "channelling" in main_tags_eval or "sustained" in main_tags_eval
-        _b_ref = (not _b_chan) and (
-            ("totem" in main_tags_eval)
-            or (
-                float(getattr(_bs, "total_dot_dps", 0.0) or 0.0) > float(_bs.effective_dps or 0.0) * 0.55
-                and "duration" in main_tags_eval
-                and "repeatable" not in main_tags_eval
-            )
-        )
-        _b_drain = _bs.effective_mana_drain_per_sec(min(0.45, _b_spd) if _b_ref else _b_spd)
-        base_mana_healthy = (_b_mom <= 0.0) and ((_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05))
+    def _trial_evaluation(spec, links):
+        nonlocal last_cfg
+        from .spell_delivery import above_ninety_mana
+
+        trial_cfg = spec["config"]
+        result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"],
+                                             trial_cfg if trial_cfg != last_cfg else None)
+        last_cfg = trial_cfg
+        if not result.ok:
+            return result
+        earned = {}
+        if above_ninety_mana(result.stats, main_tags_eval, links, result.group_witnesses, utility_groups):
+            earned["conditionAbove90Mana"] = True
+        if recheck_break and sustained_minion_break(main_gem, result.stats, _base_witnesses):
+            earned["conditionEnemyArmourBroken"] = True
+        if earned:
+            last_cfg = dict(trial_cfg, **earned)
+            result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], last_cfg)
+        return result
+
+    # Compare against a baseline with the same threshold test. The batch
+    # above deliberately saw intact Armour so it could not inherit payoffs.
+    if recheck_break and best_eval.ok and sustained_minion_break(main_gem, best_eval.stats, _base_witnesses):
+        last_cfg = dict(base_spec["config"], conditionEnemyArmourBroken=True)
+        best_eval = worker.evaluate_skills_fast(base_spec["skills"], base_spec["mainSocketGroup"], last_cfg)
+        best_raw_dps = _eval_dps_metric(best_eval, enforce_mana=False)
+
     marginal: list[tuple[float, GemInfo]] = []
     if screen is not None:
         screen["baseline"] = best_raw_dps
@@ -4604,10 +4598,7 @@ def optimize_support_gems(
             tier.gem_level, tier.gem_quality, sup_cfg, utility_groups=utility_groups, game_data=game_data,
             main_count=main_count, one_button=one_button,
         )
-        cfg_arg = test_spec["config"] if test_spec["config"] != last_cfg else None
-        ev = worker.evaluate_skills_fast(test_spec["skills"], test_spec["mainSocketGroup"], cfg_arg)
-        if cfg_arg is not None:
-            last_cfg = cfg_arg
+        ev = _trial_evaluation(test_spec, [sup])
         if ev.ok:
             s_dps = _eval_dps_metric(ev, enforce_mana=False)
             if screen is not None:
@@ -4664,10 +4655,7 @@ def optimize_support_gems(
                 tier.gem_level, tier.gem_quality, trial_cfg, utility_groups=utility_groups, game_data=game_data,
                 main_count=main_count, one_button=one_button,
             )
-            cfg_arg = spec["config"] if spec["config"] != last_cfg else None
-            ev = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], cfg_arg)
-            if cfg_arg is not None:
-                last_cfg = cfg_arg
+            ev = _trial_evaluation(spec, trial)
             if ev.ok:
                 s_dps = _eval_dps_metric(ev, enforce_mana=False)
                 # Freeze-consuming payoff supports (e.g. Biting Frost I/II) grant SkillConsumesFreeze:
@@ -4741,10 +4729,7 @@ def optimize_support_gems(
                     tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
                     main_count=main_count, one_button=one_button,
                 )
-                cfg_arg = spec_ms["config"] if spec_ms["config"] != last_cfg else None
-                ev_ms = worker.evaluate_skills_fast(spec_ms["skills"], spec_ms["mainSocketGroup"], cfg_arg)
-                if cfg_arg is not None:
-                    last_cfg = cfg_arg
+                ev_ms = _trial_evaluation(spec_ms, trial_ms)
                 if not ev_ms.ok:
                     continue
                 s_dps_ms = _eval_dps_metric(ev_ms, enforce_mana=True)
@@ -5421,6 +5406,22 @@ def optimize_spirit_gems(
     return best_list, best_eval, best_score, best_cfg
 
 
+def _partner_support_budget(game_data, base_spec, economy, limit, gear_cost):
+    """The base spec has the partner unlinked, so replacing it releases only its own spend."""
+    from .economy import equipped_lineage_cost
+
+    occupied = {
+        g["name"].casefold()
+        for group in base_spec["skills"] if group.get("enabled", True)
+        for g in group.get("gems", ()) if g.get("enabled", True)
+        if _is_lineage_support(game_data, g.get("name", ""))
+    }
+    remaining = None if limit is None else max(
+        0.0, limit - gear_cost - equipped_lineage_cost(game_data, base_spec, economy)
+    )
+    return occupied, remaining
+
+
 def optimize_partner_supports(
     worker: PoBWorker,
     game_data: GameData,
@@ -5438,6 +5439,10 @@ def optimize_partner_supports(
     utility_groups: list[dict[str, Any]],
     main_count: int = 1,
     candidate_limit: int = 24,
+    *,
+    economy: EconomySnapshot | None = None,
+    max_divines: float | None = None,
+    trace: dict | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], EvaluationResult]:
     """Universal PoB2 support optimizer for 2-skill combo partners (Co-DPS AND Setup/Primer partners).
 
@@ -5482,7 +5487,6 @@ def optimize_partner_supports(
     is_xbow_p = "ammunition" in p_tags or any("crossbow" in w.lower() for w in (partner_gem.weapon_types or ()))
     is_close_range_p = ("melee" in p_tags) or is_xbow_p or is_spear
     allow_partner_lin = is_lineage_allowed_for_tier(getattr(tier, "name", ""), tier.character_level)
-    main_lineage_names: set[str] = {s.name.lower() for s in main_supports if s.is_lineage}
 
     def _with_p_sups(sup_objs: list[GemInfo]) -> list[dict[str, Any]]:
         out_u = [dict(g) for g in utility_groups]
@@ -5500,6 +5504,11 @@ def optimize_partner_supports(
         nodes, attribute_choices, tier.gem_level, tier.gem_quality, base_cfg,
         utility_groups=base_u, game_data=game_data, main_count=main_count,
     )
+    occupied, remaining = _partner_support_budget(
+        game_data, base_p_spec, economy, max_divines, gear.estimated_divines
+    )
+    if trace is not None:
+        trace.update(available=remaining, exclusions={}, skill=partner_gem.name)
     best_eval = worker.evaluate_spec(base_p_spec)
     if best_eval.ok:
         base_cfg2 = infer_earned_config(
@@ -5559,8 +5568,13 @@ def optimize_partner_supports(
             return
         if sg.unlock_level > tier.character_level:
             return
-        if sg.is_lineage and (not allow_partner_lin or bool(main_lineage_names)):
-            return
+        if sg.is_lineage:
+            if not allow_partner_lin or sg.name.casefold() in occupied:
+                if trace is not None:
+                    trace["exclusions"][sg.name] = "lineage_in_use" if allow_partner_lin else "tier"
+                return
+            if not _affordable_supports([sg], remaining, economy, trace):
+                return
         clow = sg.name.lower()
         if partner_is_ele_enabler and (clow in _NO_ELE_AILMENT_SUPPORTS or game_data.gem_has_skill_type(sg, "SkillConsumesFreeze")):
             return
@@ -5664,7 +5678,7 @@ def optimize_partner_supports(
     for _, sup in marginal:
         if len(chosen) >= max_p_slots:
             break
-        if sup.is_lineage and (bool(main_lineage_names) or any(c.is_lineage for c in chosen)):
+        if not _affordable_supports(chosen + [sup], remaining, economy, trace):
             continue
         fams = _support_fams(game_data, sup)
         if fams & used_fams:
@@ -5765,7 +5779,10 @@ def optimize_partner_supports(
             used_fams.update(_support_fams(game_data, win_ug))
             best_eval = win_ev_u
 
-    final_u = _with_p_sups(chosen) if chosen else utility_groups
+    # Keep the measured empty baseline if every inherited link was rejected.
+    final_u = _with_p_sups(chosen)
+    if trace is not None:
+        trace["selected"] = [s.name for s in chosen]
     return [g.name for g in chosen], final_u, best_eval
 
 

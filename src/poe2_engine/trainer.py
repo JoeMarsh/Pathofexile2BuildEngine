@@ -2469,22 +2469,24 @@ def _run_loadout(
 
     # 3c. Universal PoB2 Support Optimization for ALL 2-Skill Combo Partners (Co-DPS & Setup/Enabler Partners!)
     partner_supports_opt: list[str] = list(parent_p_sups)
-    main_has_lin = any(s.is_lineage for s in supports)
-    if main_has_lin and partner_supports_opt:
-        partner_supports_opt = [
-            sn for sn in partner_supports_opt
-            if not (game_data.support_gems_by_name.get(sn) and game_data.support_gems_by_name[sn].is_lineage)
-        ]
+    occupied_lineages = {s.name.casefold() for s in supports if s.is_lineage}
+    partner_supports_opt = [name for name in partner_supports_opt if name.casefold() not in occupied_lineages]
     if (
         not is_stage1_screen
         and not one_button
         and combo_pair is not None
-        and (not partner_supports_opt or rng.random() < 0.45)
+        and (not partner_supports_opt or rng.random() < 0.45
+             or (not tier.is_ssf and gear.estimated_divines
+                 + equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
+                 + sum(economy.price_of_lineage_support(s.name) for s in supports if s.is_lineage)
+                 > eff_max_div + 1e-8))
     ):
         partner_supports_opt, utility_groups, ev_p = optimize_partner_supports(
             worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier, combo_pair,
             earned_cfg, utility_groups, main_count=main_count,
+            economy=economy, max_divines=None if tier.is_ssf else eff_max_div,
+            trace=selection.setdefault("partner_links", {}) if selection is not None else None,
         )
         if ev_p.ok:
             earned_cfg = infer_earned_config(

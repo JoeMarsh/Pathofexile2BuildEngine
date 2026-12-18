@@ -24,6 +24,9 @@ def fingerprint(paths, root):
 
 def environment():
     def head(root):
+        if not (root / ".git").exists():
+            # A source archive may live under an unrelated Git checkout.
+            return None
         return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
 
     return dict(python=platform.python_version(), engine_head=head(PROJECT_ROOT), preview_head=head(POB_ROOT),

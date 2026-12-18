@@ -15,11 +15,21 @@ python scripts/discovery_campaign.py "Master at Arms" Eviscerate build/anchor/ma
 
 The command accepts frozen local reference exports. It never fetches a live character or passes references to the generation worker. All declared seeds run, including repeated layouts. If generation has completed and the review stopped, use the same command with `--resume`. Review checks the frozen environment, task settings, prices and seed window. Keep failed seeds in the denominator. The command does not edit the engine or make a release.
 
+For different equipment budgets, replace `--budget 800` with `--ceilings caps.json --per-reference 4` for five players and 20 seeds. Freeze an array of 20 finite positive numbers in seed order. Set each cap to that reference's quoted subtotal plus a documented allowance for missing prices. For synthetic gear, measure the unmodified starting rare plan before ranking and state that this is a model allowance. Save a separate table of target, unknowns, allowance and cap. Only the numbers in the array reach generation. Check that the entire starting plan fits.
+
+Assign consecutive blocks in sorted reference filename order before running. A failed trial keeps its place. With this option, `assigned.csv`, `best.csv` and sampled interventions use those assignments. `comparisons.csv` retains all pairs for exploration. Count players with no accepted trials as failures. Check actual spending after export within the declared band (default 25% either side). Label partial prices as subtotals and never force purchases to fill a budget.
+
 1. Read `outcomes.json` and `codes/archive.json` before using any score. Confirm the application preserved the primary group, gear, passives, bindings, payment and DPS. Check `sources.json` for reference limitations.
 2. Read `best.csv` together with `comparisons.csv`, `market.json` and `differences.csv`. The chosen row is the closest structural comparison in its price band. It does not certify performance.
 3. Use `inventory.csv` to locate the exact goal. Follow the key into `events.json` for the original decision evidence, `inventory-plan.json` for the full input, and `sample/records.jsonl` for the later substitution. A shared key means the same seed and intervention, even if several players requested it.
 4. Read `coverage.json` by category. Separate a whole-build evaluation containing a node from an isolated change to that node. A reason recorded in a local search pass does not apply to the entire generator. Never credit an item-name screen as an exact multi-item test.
 5. Use `investigate.csv` as a work queue. The ordering favours gaps recurring across players, then tested cases and seed coverage. Entries can be legitimate constraints or deliberate tradeoffs. Check the first cause before calling one a bug. Use step 5 for intervention and control design. Record the untouched first-pass verdict before fixing anything.
+
+### Spell delivery check
+
+Run `python scripts/discovery_delivery.py <campaign> <separate-output>` after a direct spell campaign. The command tries eligible Energy hosts and repeatable drivers from game data. It requires the native source, active spell, binding, attributes and Spirit to agree. Read `delivery.csv` with the seed JSON. A funded trial has at least one paid payload and no missed payments on the paced schedule. An untriggered host is a failed setup. Neither a single activation nor a high damage snapshot establishes sustained performance.
+
+Compare 60 seconds alone, with utilities, with reserved trigger costs, and six ten-second windows separated by six seconds. This regeneration-only diagnostic uses expected Energy, excludes damage from the driver, and resets partial progress at phase boundaries. It tests a limited driver pool and only reuses freed slots. Reprice any resulting changes and run full legality checks before proposing an alternative. Keep all post-search trials separate from the blind result.
 
 ## Starter prompt for a new operator
 

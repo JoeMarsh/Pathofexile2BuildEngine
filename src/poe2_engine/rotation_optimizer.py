@@ -236,6 +236,102 @@ def melee_setup_costs(
     )
 
 
+def paid_debuff_cycle(
+    stats: BuildStats, groups: list[GroupWitness], one_button: bool,
+    seconds: float = SUSTAINED_BOSS_HORIZON_SECONDS,
+) -> PaidBossRotationMetrics | None:
+    """Price a sustained spell debuff, optional curse and dependent totem.
+
+    Use a single application of the native DoT. Burst hits, extra projectiles
+    from other debuffs and damage before a manual curse activates are omitted.
+    Schedule the next action by expiry, accounting for cast, swap, activation
+    and payment. A refresh never stacks with the previous application.
+    """
+    main = next((g for g in groups if g.index == 1), None)
+    if not (main and main.chaos_debuff_dps and main.duration and main.speed
+            and not main.is_reservation and not main.totem_duration):
+        return None
+    if stats.blood_magic or stats.has_infernal_flame or seconds <= 0:
+        return None
+    actions = [main]
+    partner = None
+    for g in groups:
+        if g is main or g.is_reservation or g.is_herald:
+            continue
+        if g.label.lower().startswith(("clear", "set-2 clear", "travel (")):
+            continue
+        if one_button:
+            continue
+        if g.is_curse and g.duration and g.speed:
+            actions.append(g)
+        elif g.included_in_full_dps and g.totem_duration and g.totem_placement_time and g.debuff_multiplier:
+            if partner:
+                return None
+            partner = g
+            actions.append(g)
+        else:
+            return None
+    if any(g.life_cost or g.cooldown for g in actions):
+        return None
+    # Native Full DPS can include clear-only debuffs. Divide out the exact
+    # witnessed multiplier, then credit just one projectile with the DoT up.
+    extra = 0.0
+    if partner and main.included_in_full_dps and sum(g.included_in_full_dps for g in groups) == 2:
+        extra = max(0.0, stats.effective_dps - main.own_dps) / partner.debuff_multiplier
+
+    pool = mana = max(0.0, stats.mana_unreserved)
+    regen = max(0.0, stats.mana_regen)
+    active = {g.index: (0.0, 0.0) for g in actions}
+    elapsed = damage = spend = waiting = setup = swaps = 0.0
+    uses = 0
+
+    def advance(dt):
+        nonlocal elapsed, damage, mana
+        end = min(elapsed + dt, seconds)
+        mana = min(pool, mana + regen * (end - elapsed))
+        start, stop = elapsed, end
+        for g in actions:
+            if g is not partner:
+                a, b = active[g.index]
+                start, stop = max(a, start), min(b, stop)
+        damage += max(0.0, stop - start) * main.chaos_debuff_dps
+        if partner:
+            a, b = active[partner.index]
+            damage += max(0.0, min(stop, b) - max(start, a)) * extra
+        elapsed = end
+
+    while elapsed < seconds:
+        g = min(actions, key=lambda x: active[x.index][1] - x.curse_delay)
+        cast = g.totem_placement_time or 1 / g.speed
+        swap = WEAPON_OR_SKILL_SWAP_SECONDS if g.weapon_set == 2 else 0.0
+        due = active[g.index][1] - cast - g.curse_delay
+        advance(max(swap, due - elapsed))
+        if g.mana_cost > pool or (mana < g.mana_cost and not regen):
+            advance(seconds)
+            break
+        if mana < g.mana_cost:
+            delay = min(seconds - elapsed, (g.mana_cost - mana) / regen)
+            advance(delay)
+            waiting += delay
+        if elapsed >= seconds:
+            break
+        mana -= g.mana_cost
+        spend += g.mana_cost
+        advance(cast + g.curse_delay)
+        active[g.index] = (elapsed, elapsed + (g.totem_duration or g.duration))
+        if g is not main:
+            uses += 1
+            setup += cast
+        advance(swap)
+        swaps += 2 * swap
+    dps = damage / seconds
+    return PaidBossRotationMetrics(
+        realized_paid_dps=dps, duty_cycle_mult=min(1.0, dps / max(1.0, stats.effective_dps)),
+        cycle_mana=spend, setup_uses=uses, setup_seconds=setup, switch_seconds=swaps,
+        utility_overhead_frac=min(1.0, (setup + swaps) / seconds), mana_throttle_mult=1 - waiting / seconds,
+    )
+
+
 def evaluate_paid_boss_cycle(
     main_gem: GemInfo,
     main_supports: list[str] | list[GemInfo],
@@ -436,6 +532,10 @@ def evaluate_paid_boss_cycle(
             )
     if not is_consume_payoff:
         from poe2_engine.data_extractor import requires_mana_fuel_spending
+
+        timed = paid_debuff_cycle(stats, group_witnesses or [], one_button)
+        if timed is not None:
+            return timed
 
         # Non-consuming skill: check if a separate manual Combo partner requires periodic refresh casts
         partner_mult = 1.0

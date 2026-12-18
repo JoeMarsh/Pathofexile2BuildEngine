@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import asdict
 import json
+import math
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,17 +40,30 @@ def planned_layout(gd, task, *, include_scaling=False):
     raise RuntimeError("Trainer did not reach gear synthesis")
 
 
+def load_ceilings(path, seed, count, fallback):
+    """Only numeric ceilings cross the blind boundary. No reference identifiers or gear."""
+    if path is None:
+        return {i: fallback for i in range(seed, seed + count)}
+    values = json.loads(path.read_bytes())
+    if not isinstance(values, list) or len(values) != count or any(
+        type(n) not in (int, float) or not math.isfinite(n) or n <= 0 for n in values
+    ):
+        raise ValueError("Provide one finite positive budget per declared seed in order")
+    return dict(enumerate(values, seed))
+
+
 def search(args, gd, economy):
     """Sample each distinct layout in seed order, independent of validation results."""
     asc, skill = args.ascendancy, args.skill
     cid = next(c.id for c, a, g in enumerate_archetypes(gd) if (a.name, g.name) == (asc, skill))
     layouts = defaultdict(list)
     tasks = {}
+    ceilings = load_ceilings(getattr(args, "ceilings", None), args.seed, args.starts, args.budget)
     for seed in range(args.seed, args.seed + args.starts):
         task = dict(cache_dir=str(CACHE_DIR), ep_idx=1, arm_key=f"{asc}::{skill}", class_id=cid,
                     ascendancy_name=asc, main_skill=skill, budget_name="endgame", mode="explore",
                     tree_iterations=12, playstyle=args.mode, audit_map_runs=6, economy=economy.to_dict(),
-                    seed=seed, max_divines_override=args.budget, discovery_trace=True,
+                    seed=seed, max_divines_override=ceilings[seed], discovery_trace=True,
                     dependency_search=not args.control)
         layouts[str(planned_layout(gd, task, include_scaling=args.scaling))].append(seed)
         tasks[seed] = task
@@ -70,6 +84,7 @@ def search(args, gd, economy):
 def diagnose(args, gd, economy):
     """Verify the original separately from proposals. No proposal changes its score."""
     out = args.output.resolve()
+    ceilings = load_ceilings(getattr(args, "ceilings", None), args.seed, args.starts, args.budget)
     rows = []
     with closing(PoBWorker()) as worker:
         for path in sorted(out.glob("[0-9]*.json")):
@@ -83,7 +98,8 @@ def diagnose(args, gd, economy):
                 raise ValueError(f"Trial identity mismatch in {path}")
             gem = gd.find_gem(entry["main_skill"])
             tier = BUDGET_TIERS[entry["budget_tier"]]
-            remaining = (args.budget if args.budget is not None else tier.max_divines) - entry["estimated_divines"]
+            cap = ceilings[int(path.stem)] if getattr(args, "ceilings", None) else args.budget
+            remaining = (cap if cap is not None else tier.max_divines) - entry["estimated_divines"]
             options = list(discover_charge_setup(worker, gd, spec, gem, economy, remaining))
             report = verify_build_spec(worker, gd, spec, gem, tier=tier, inspect_roundtrip_xml=True)
             rows.append(dict(seed=path.stem, valid=report.valid,
@@ -105,7 +121,9 @@ if __name__ == "__main__":
     parser.add_argument("--diagnose", action="store_true")
     parser.add_argument("--control", action="store_true", help="Record screens with dependency search off")
     parser.add_argument("--mode", choices=("softcore", "hardcore"), default="softcore")
-    parser.add_argument("--budget", type=float)
+    pricing = parser.add_mutually_exclusive_group()
+    pricing.add_argument("--budget", type=float)
+    pricing.add_argument("--ceilings", type=Path, help="JSON array with one numeric cap per seed")
     parser.add_argument("--starts", type=int, default=24)
     parser.add_argument("--seed", type=int, default=125)
     parser.add_argument("--per-layout", type=int, default=2)

@@ -280,6 +280,29 @@ def _charged_mark_source(
     return ""
 
 
+def periodic_wither(witnesses: list[GroupWitness], seconds: float = 60.0) -> float:
+    """Mean stacks in a fresh boss window, assuming continuous aura contact.
+
+    A pulse starts after one interval. Its contribution ends at expiry,
+    replacement by the tenth later pulse, or the end of the window.
+    Count the strongest active source only. Unmeasured hit and entry
+    applications are omitted. PoB configuration takes whole stacks.
+    """
+    best = 0.0
+    for group in witnesses:
+        period = group.wither_period
+        if not (group.is_reservation and group.weapon_set != 2 and 0 < period < seconds and group.duration > 0):
+            continue
+        lifetime = min(group.duration, 10 * period)
+        # Integrate the complete pulses and the arithmetic tail separately.
+        count = math.floor(seconds / period)
+        complete = math.floor((seconds - lifetime) / period)
+        tail = count - complete
+        area = complete * lifetime + tail * (seconds - (count + complete + 1) * period / 2)
+        best = max(best, area / seconds)
+    return min(10.0, best)
+
+
 def boss_witnesses(witnesses: list[GroupWitness], one_button: bool) -> list[GroupWitness]:
     return [
         gw for gw in witnesses
@@ -334,6 +357,11 @@ def witness_earned_config(
         cfg["ascDeflectedRecently"] = True
 
     tags = set(main_gem.tags)
+    from .armour_cycle import sustained_minion_break
+
+    # The player's capability flag cannot witness a summoned actor's hits,
+    # boss armour threshold, or a consuming link's reapplication cycle.
+    can_credit_break = "minion" not in tags and stats.can_armour_break
     mlow = main_gem.name.strip().lower()
     skill_flags = stats.skill_flags or {}
     sup_names = [s.name.strip().lower() for s in (supports or ())]
@@ -442,10 +470,9 @@ def witness_earned_config(
             cfg["conditionEnemyPoisoned"] = True
 
     # Wither & Armour Break & Corrosion
-    if "withering presence" in equipped_names:
-        cfg["multiplierWitheredStackCount"] = 10
-    elif stats.can_wither:
-        cfg["multiplierWitheredStackCount"] = 8
+    stacks = int(periodic_wither(witnesses))
+    if stacks:
+        cfg["multiplierWitheredStackCount"] = stacks
     from poe2_engine.melee_discovery import applies_sundered_armour, armour_opener, witnessed_stance
 
     if not one_button and stats.speed > 0 and witnessed_stance(game_data, main_gem, active_witnesses):
@@ -457,32 +484,15 @@ def witness_earned_config(
         if fracture and stats.speed * fracture[0].armour_break_duration > 2:
             cfg["conditionEnemyArmourBroken"] = True
             cfg["conditionEnemySunderedArmour"] = True
-    elif stats.can_armour_break:
+    elif can_credit_break or sustained_minion_break(main_gem, stats, group_witnesses):
         cfg["conditionEnemyArmourBroken"] = True
     if stats.can_corrode:
         cfg["multiplierCorrosionStackCount"] = 4
 
-    # 3. Full Mana (`Zenith I/II`) — amortizing Crossbow magazine reloads, excluding channelling/MoM drains!
+    from .spell_delivery import above_ninety_mana
     hit_speed = max(0.25, stats.speed)
-    mom_pct_v = float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0)
-    mana_pool_ok = stats.mana <= 0.0 or stats.mana_unreserved >= stats.mana * 0.90
-    if any(sn in ("zenith i", "zenith ii") for sn in sup_set) and not stats.blood_magic and mom_pct_v <= 0.0 and mana_pool_ok:
-        is_xbow = bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0
-        clip = max(1.0, stats.bolt_count) if is_xbow else 1.0
-        eff_cost = max(0.0, stats.mana_cost) / clip
-        is_channelling_or_sustained = (
-            "channelling" in tags
-            or "sustained" in tags
-            or mlow in ("soul extraction", "incinerate", "bonestorm")
-        )
-        is_ref = (not is_channelling_or_sustained) and (
-            ("totem" in tags)
-            or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in tags and "repeatable" not in tags)
-        )
-        eff_spd = min(0.45, hit_speed) if is_ref else hit_speed
-        m_rec = max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)
-        if eff_cost <= 0.0 or m_rec >= eff_cost * eff_spd * 1.05:
-            cfg["conditionFullMana"] = True
+    if above_ninety_mana(stats, tags, supports, active_witnesses, utility_groups):
+        cfg["conditionAbove90Mana"] = True
 
     # 4. Witnessed Electrocute / Pin / Crit -> Charges (respecting Resonance & per-use charge drains!)
     best_elec_rate = max(
@@ -585,7 +595,7 @@ def witness_earned_config(
     if stats.can_apply_critical_weakness:
         cfg["conditionEnemyCriticalWeakness"] = True
         cfg["enemyCriticalWeaknessStacks"] = 10
-    if "scavenged plating" in equipped_names and stats.can_armour_break:
+    if "scavenged plating" in equipped_names and can_credit_break:
         cfg["scavengedPlatingStacks"] = 10
     if stats.life_leech_rate > 0.0:
         cfg["conditionLeeching"] = True
@@ -638,8 +648,8 @@ def witness_earned_config(
     ):
         cfg["conditionInStealth"] = True
         cfg["conditionAmbushing"] = True
-    if "uruk's smelting" in equipped_names and (
-        stats.can_armour_break
+    if "minion" not in tags and "uruk's smelting" in equipped_names and (
+        can_credit_break
         or "eroding sands" in equipped_names
         or "armour breaker" in equipped_names
         or "splinter" in equipped_names
@@ -704,6 +714,13 @@ def verify_build_spec(
     work_spec["config"] = neutral_cfg
     work_spec["includeGroupWitness"] = True
     work_spec["includeExports"] = False
+    from .offering import missing_offering_targets
+
+    missing = missing_offering_targets(
+        game_data, work_spec.get("skills") or [], work_spec.get("activeWeaponSet", 1), work_spec.get("items"),
+    )
+    for idx in missing:
+        work_spec["skills"][idx]["enabled"] = False
     suspended_marks = suspend_mark_buffs(work_spec.get("skills") or [])
 
     ev0 = worker.evaluate_spec(work_spec)
@@ -865,6 +882,9 @@ def verify_build_spec(
             violations.append(v)
         if hint and hint not in hints:
             hints.append(hint)
+
+    for idx, (available, required) in missing.items():
+        _add_violation(f"offering_without_skeletons:{idx + 1}:{available}/{required}", "check_cast_set_skeletons")
 
     # --- INVARIANT 1: Disabled Item Slots & Invoker Body-Armour-Spirit Dependency ---
     from .tree_recovery import weapon_requirement_issues

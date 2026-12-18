@@ -306,3 +306,27 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
                        sum(balances) / max(1, sum(uses)),
                        *(n/max(k, 1) for n, k in zip(balances, uses)),
                        *(n/max(k, 1) for n, k in zip(funded, uses)))
+
+
+def sustained_minion_break(gem, stats, witnesses) -> bool:
+    """One persistent actor in continuous contact. No multi-minion overlap.
+
+    Require at least 70% fully broken time per break + rebuild cycle.
+    Include first spawn latency and the crossing hit in the rebuild time.
+    No contribution from the player's capability flag or consuming hits.
+    """
+    if stats is None or not {"minion", "persistent"}.issubset(gem.tags):
+        return False
+    if any(getattr(w, "consumes_armour_break", False) for w in witnesses or ()):
+        return False
+    amount = getattr(stats, "minion_armour_break", 0)
+    if amount <= 0 or stats.minion_enemy_armour <= 0 or stats.minion_hit_dps <= 0:
+        return False
+    rate = stats.minion_speed * min(100, stats.minion_hit_chance) / 100
+    duration = stats.minion_break_duration
+    if rate <= 0 or duration <= 0 or stats.spirit_unreserved < 0:
+        return False
+    if "duration" in gem.tags and not (stats.active_minion_limit > 0 and stats.skill_cooldown > 0):
+        return False
+    rebuild = stats.skill_cooldown + math.ceil(stats.minion_enemy_armour / amount) / rate
+    return duration / (duration + rebuild) >= 0.70

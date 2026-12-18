@@ -576,7 +576,6 @@ class ProducerConsumerGraph:
                     role="co_dps_payoff",
                     include_partner_in_full_dps=True,
                     rotation_dps_mult=0.88,
-                    earned_config={"multiplierWitheredStackCount": 8},
                 )
 
         # A mandatory spender needs a separate producer. Shortlist compatible
@@ -659,7 +658,6 @@ class ProducerConsumerGraph:
                     role="setup",
                     include_partner_in_full_dps=True,
                     rotation_dps_mult=0.88,
-                    earned_config={"multiplierWitheredStackCount": 8},
                 )
 
         # Producer -> Detonator: Poison Trap -> Fire Trap (both use TrapTool + unlocks Leave No Trace & Dread Engineer's Concoction!)
@@ -853,7 +851,6 @@ class ProducerConsumerGraph:
                 include_full = True
                 role = "co_dps_payoff"
                 rot_mult = 0.88
-                earned["multiplierWitheredStackCount"] = 8
             elif mech == "poison_gas":
                 rot_mult = 0.86
                 earned["conditionEnemyIgnited"] = True
@@ -1214,4 +1211,3 @@ def candidate_clear_skills(
 
     scored.sort(key=lambda r: (-r[0], r[1].tier, r[1].name))
     return [g for _, g in scored[:limit]]
-

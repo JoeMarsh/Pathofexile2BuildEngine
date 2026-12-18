@@ -514,7 +514,7 @@ def _compute_deltas(orig_snap: dict[str, Any], opt_snap: dict[str, Any]) -> dict
     return out
 
 
-def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any]]:
+def _xml_skills_to_payload(skill_groups: list[ET.Element], gd=None) -> list[dict[str, Any]]:
     """Convert XML `<Skill>` elements to the compact dict list accepted by `ENGINE_EVAL_SKILLS_FAST`."""
     out: list[dict[str, Any]] = []
     for grp in skill_groups:
@@ -547,6 +547,24 @@ def _xml_skills_to_payload(skill_groups: list[ET.Element]) -> list[dict[str, Any
                 "enableGlobal2": str(g.attrib.get("enableGlobal2", "true")).lower() != "false",
                 "count": max(1, cnt),
             }
+            # Dynamic display names can describe a captured monster rather than its gem.
+            minion = g.get("skillMinion", "").strip()
+            if minion:
+                if gd is not None and gid:
+                    canonical = gd.gems_by_id.get(gid)
+                    if canonical is not None:
+                        g_dict["name"] = canonical.name
+                g_dict["skillMinion"] = minion
+                action = g.get("skillMinionSkill", "")
+                if action.isdigit() and int(action) > 0:
+                    g_dict["skillMinionSkill"] = int(action)
+                    for lookup in g.findall("MinionSkillIndexLookup"):
+                        if lookup.get("grantedEffect") != g_dict["skillId"]:
+                            continue
+                        for mapping in lookup.findall("MinionSkillIndexMap"):
+                            index = mapping.get("statSetIndex", "")
+                            if mapping.get("skillIndex") == action and index.isdigit() and int(index) > 0:
+                                g_dict["skillMinionSkillStatSet"] = int(index)
             if str(g.attrib.get("corrupted", "false")).lower() == "true":
                 g_dict["corrupted"] = True
             cl_raw = str(g.attrib.get("corruptLevel", "") or "").strip()
@@ -2486,7 +2504,7 @@ def optimize_pob_xml(
                     and not (is_ranged_main and s.name.lower().startswith("close combat"))
                     and not ((is_minion_main or has_original_sin or chaos_heavy or ailment_dependent) and s.name.lower().startswith("brutality"))
                 ]
-                skills_payload = _xml_skills_to_payload(p_cur["skill_groups"])
+                skills_payload = _xml_skills_to_payload(p_cur["skill_groups"], gd)
                 main_grp_gems = skills_payload[g_i]["gems"] if g_i < len(skills_payload) else []
                 sup_gem_indices: list[int] = []
                 low_main = main_gem.name.lower()

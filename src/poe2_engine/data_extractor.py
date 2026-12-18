@@ -1040,10 +1040,16 @@ class GameData:
         st_dmg = self.skill_type_map.get("Damage")
         st_dot = self.skill_type_map.get("DamageOverTime")
         st_attack = self.skill_type_map.get("Attack")
-        has_direct_dmg_st = bool(
-            active_gem.skill_types
-            & {x for x in (st_hit, st_dmg, st_dot, st_attack) if x is not None}
-        )
+        damage_types = {x for x in (st_hit, st_dmg, st_dot, st_attack) if x is not None}
+        has_direct_dmg_st = bool(active_gem.skill_types & damage_types)
+        # A persistent summon can have a non-hitting parent and a damaging child.
+        # Keep child types out of the parent (especially for ignoreMinionTypes).
+        child = active_gem.minion_skill_types if is_minion and st_creates_minion in active_gem.skill_types else ()
+        damaging_child = not damage_types.isdisjoint(child) and st_offering not in active_gem.skill_types
+        child_tags = {
+            key.lower() for key in ("Attack", "Spell", "Melee", "Strike", "Area", "Projectile", "Slam")
+            if damaging_child and self.skill_type_map.get(key) in child
+        }
         is_offering_or_buff_only = (
             (
                 "buff" in active_tags
@@ -1055,6 +1061,7 @@ class GameData:
             and "meta" not in active_tags
             and not is_attack
             and not has_direct_dmg_st
+            and not damaging_child
             and not (
                 bool(st_creates_minion and st_creates_minion in active_gem.skill_types)
                 and not bool(st_offering and st_offering in active_gem.skill_types)
@@ -1064,15 +1071,18 @@ class GameData:
         # Minion gem tags omit projectile/area/spell even when the minion casts AoE projectile spells
         # (e.g. Skeletal Frost Mage, Storm Mage, Arsonist, Sniper, Djinn).
         is_caster_minion = is_minion and (
+            "spell" in child_tags or
             any(k in active_name_low for k in ("mage", "spectre", "wardbound", "navira", "kelari", "ruzhan", "unearth", "cleric"))
             or any(k in active_desc_low for k in ("caster", "spell", "mage", "djinn"))
         )
         is_ranged_minion = is_minion and (
+            "projectile" in child_tags or
             is_caster_minion
             or any(k in active_name_low for k in ("arsonist", "sniper", "supporting fire"))
             or any(k in active_desc_low for k in ("ranged", "bomb", "arrow", "projectile", "artillery"))
         )
         is_area_minion = is_minion and (
+            "area" in child_tags or
             is_ranged_minion
             or "area" in active_tags
             or "detonator" in active_tags
@@ -1175,9 +1185,10 @@ class GameData:
             ):
                 continue
             # Filter obvious incompatibilities
-            if is_attack and "spell" in sup_tags and "attack" not in sup_tags:
+            eligible_tags = active_tags if sup.ignore_minion_types else active_tags | child_tags
+            if is_attack and "spell" not in eligible_tags and "spell" in sup_tags and "attack" not in sup_tags:
                 continue
-            if is_spell and "attack" in sup_tags and "spell" not in sup_tags:
+            if is_spell and "attack" not in eligible_tags and "attack" in sup_tags and "spell" not in sup_tags:
                 continue
             # Note: Minion Pact has `"minion" in sup_tags` + `ignore_minion_types=True` (drains a nearby minion to boost YOUR self-cast hit/DoT).
             # `can_support_gem` blocks Minion Pact on persistent minions; keep it off non-minion archetypes that lack minions to drain.
@@ -1185,9 +1196,9 @@ class GameData:
                 continue
             if is_minion and sup.ignore_minion_types and not has_direct_dmg_st:
                 continue
-            if "melee" in sup_tags and "melee" not in active_tags:
+            if "melee" in sup_tags and "melee" not in eligible_tags:
                 continue
-            if "strike" in sup_tags and "strike" not in active_tags:
+            if "strike" in sup_tags and "strike" not in eligible_tags:
                 continue
             if "projectile" in sup_tags and "projectile" not in active_tags and not (is_ranged_minion or is_meta_totem):
                 continue
@@ -1195,7 +1206,7 @@ class GameData:
                 continue
             if "channelling" in sup_tags and "channelling" not in active_tags:
                 continue
-            if "slam" in sup_tags and "slam" not in active_tags:
+            if "slam" in sup_tags and "slam" not in eligible_tags:
                 continue
             if "grenade" in sup_tags and "grenade" not in active_tags:
                 continue
@@ -1241,12 +1252,12 @@ class GameData:
                 continue
             if "physical" in name_low and ele_tags and "physical" not in active_tags:
                 continue
-            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed"):
+            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed") and not (damaging_child and "physical" in active_tags):
                 continue
             if is_pure_phys and sup_eles and any(k in name_low for k in ("mastery", "penetration", "attunement")):
                 continue
 
-            overlap = len(active_tags & sup_tags)
+            overlap = len(eligible_tags & sup_tags)
             tier_bonus = 1.6 if sup.is_lineage else (1.4 if sup.tier >= 3 else (0.7 if sup.tier == 2 else 0.0))
             score = overlap * 1.8 + tier_bonus
             if name_low in prefer_tier2_over_tier3:

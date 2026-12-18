@@ -407,13 +407,16 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			local maxStages = 0
 			if targetGe and targetGe.statSets then
 				for ssIdx, ss in ipairs(targetGe.statSets) do
+					local ssAdditionalSkeleton, ssFreeMinions, ssInitialMinions
 					local ssCanShotgun = false
 					local ssProjNotFired = false
 					local ssNeverFreeze = false
 					local ssBaseProj = 0
 					local ssSpreadStd = 0
 					for _, stName in ipairs(ss.stats or {}) do
-						if stName == "projectiles_can_shotgun" then
+						if stName == "skill_offering_targets_an_additional_skeleton" then
+							ssAdditionalSkeleton = true
+						elseif stName == "projectiles_can_shotgun" then
 							ssCanShotgun = true
 						elseif stName == "projectiles_are_not_fired" then
 							ssProjNotFired = true
@@ -429,6 +432,10 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 								or string.find(cs[1], "max_number_of_stages", 1, true)
 							) then
 								maxStages = math.max(maxStages, tonumber(cs[2]) or 0)
+							elseif cs[1] == "first_X_minions_have_0_base_spirit_reservation" then
+								ssFreeMinions = tonumber(cs[2])
+							elseif cs[1] == "skill_desired_initial_amount" then
+								ssInitialMinions = tonumber(cs[2])
 							elseif cs[1] == "base_number_of_projectiles" then
 								ssBaseProj = math.max(ssBaseProj, tonumber(cs[2]) or 0)
 							elseif cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
@@ -445,6 +452,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 						index = ssIdx,
 						gasPart = gasPart,
 						label = ss.label or ("Part " .. tostring(ssIdx)),
+						additionalSkeleton = ssAdditionalSkeleton,
+						freeInitialMinions = ssFreeMinions and math.min(ssFreeMinions, ssInitialMinions or 0),
 						canShotgun = ssCanShotgun,
 						projectilesNotFired = ssProjNotFired,
 						neverFreeze = ssNeverFreeze,
@@ -1063,6 +1072,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
+	local armourTarget = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
 	local minCombDps = (out.Minion and safeNum(out.Minion.CombinedDPS)) or 0
 	local playerEffDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
 	local effectiveDps = math.max(playerEffDps, minCombDps)
@@ -1485,11 +1495,20 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			totalDotDPS = safeNum(out.TotalDotDPS),
 			averageDamage = safeNum(out.AverageDamage),
 			speed = safeNum(out.Speed),
+			minionHitChance = safeNum(out.Minion and out.Minion.HitChance),
+			minionArmourBreak = safeNum(out.Minion and not out.Minion.ConsumesArmourBreak and not out.ConsumesArmourBreak
+				and safeNum(out.Duration) == 0 and out.Minion.ArmourBreakPerHit),
+			minionBreakDuration = safeNum(out.Minion and out.Minion.ArmourBreakDuration),
+			minionEnemyArmour = safeNum(out.Minion and armourTarget and armourTarget.modDB
+				and armourTarget.modDB:Sum("BASE", { source = "Config" }, "Armour")),
 			minionSpeed = safeNum(out.Minion and out.Minion.Speed),
 			minionHitDPS = safeNum(out.Minion and out.Minion.TotalDPS),
 			activeMinionLimit = safeNum(out.ActiveMinionLimit),
 			skillCooldown = safeNum(out.Cooldown),
 			skillTriggerRate = safeNum(out.SkillTriggerRate),
+			triggerEnergyPerSecond = safeNum(out.EnergyPerSecond),
+			triggerMaxEnergy = safeNum(out.MaxEnergy),
+			triggerSource = mainSkill and mainSkill.skillData and mainSkill.skillData.triggerSourceUUID or "",
 			critChance = safeNum(out.CritChance),
 			critMultiplier = safeNum(out.CritMultiplier),
 			hitChance = safeNum(out.HitChance),
@@ -1636,7 +1655,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			fissureCount = safeNum(out.FissureCount),
 			skillFlags = skillFlagsOut,
 			boltCount = safeNum(out.BoltCount),
-			averageBurstHits = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.averageBurstHits),
+			-- Preview includes repeats in Speed but bills one use for the sequence.
+			averageBurstHits = safeNum((mainSkill and mainSkill.skillData and mainSkill.skillData.averageBurstHits)
+				or (safeNum(out.Repeats) > 1 and out.Repeats)),
 			burstMoreSpeed = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.flickersMoreSpeed),
 			firingRate = safeNum(out.FiringRate),
 			reloadTime = safeNum(out.ReloadTime),
@@ -2006,9 +2027,32 @@ local function collectGroupWitnesses()
 					end
 				end
 			end
+			-- A periodic reservation needs a duration calculation even though
+			-- its own DPS is zero. Read the enabled instance with level and
+			-- quality bonuses applied, never an item tooltip or a gem name.
+			local witherPeriod = 0
+			local chaosDebuff, debuffMultiplier = false, 0
+			for _, mod in ipairs(gwSs and gwSs.baseMods or {}) do
+				if mod.name == "Multiplier:ChaosDebuff" and mod[1] and mod[1].effectType == "Debuff" and not mod[2] then
+					chaosDebuff = true
+				elseif mod.name == "DPS" and mod.type == "MORE" and mod[1] and mod[1].var == "ChaosDebuff" then
+					local count = enemy.modDB:GetMultiplier("ChaosDebuff")
+					debuffMultiplier = 1 + (count * mod.value + (mod[1].base or 0)) / 100
+				end
+			end
+			if gwSs and gwSs.statMap and gwSs.statMap.skill_withering_presence_frequency_ms then
+				local env = build.calcsTab.mainEnv
+				for _, skill in ipairs(env.player.activeSkillList) do
+					if skill.socketGroup == grp and skill.activeEffect.grantedEffect == gwGe and not (skill.skillFlags and skill.skillFlags.disable) then
+						local stats = calcLib.buildSkillInstanceStats(skill.activeEffect, gwGe, gwSs, env.useAltGemQualityStats)
+						witherPeriod = safeNum(stats.skill_withering_presence_frequency_ms) / 1000
+						break
+					end
+				end
+			end
 			if gIdx == savedMainGrp then
 				gOut = build.calcsTab and build.calcsTab.mainOutput
-			elseif ((not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
+			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
 				local cf = ensureCalcFunc()
 				if cf then
 					local okG, oTry = pcall(function()
@@ -2180,8 +2224,13 @@ local function collectGroupWitnesses()
 				vortexCopyDamageMultiplier = safeNum(gOut and gOut.VortexCopyDamageMultiplier),
 				hitChance = safeNum(gOut and gOut.HitChance),
 				duration = safeNum(gOut and gOut.Duration),
+				witherPeriod = witherPeriod,
+				chaosDebuffDps = chaosDebuff and safeNum(gOut and gOut.ChaosDot) or 0,
+				debuffMultiplier = debuffMultiplier,
+				curseDelay = safeNum(gOut and gOut.CurseDelay),
 				impalesPerHit = safeNum(gOut and gOut.ImpalesPerHit),
 				triggerRate = safeNum(gOut and gOut.SkillTriggerRate),
+			castRepeats = safeNum(gOut and gOut.Repeats),
 				actionRate = safeNum(gOut and (gOut.CastRate or gOut.TrapThrowingSpeed or (gOut.MainHand and gOut.MainHand.CastRate))),
 				maxStages = safeNum(maxStages),
 				channelTime = safeNum(gOut and gOut.ChannelTime),
@@ -4678,6 +4727,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							canApplyCriticalWeakness = hf("ApplyCriticalWeakness") or hf("Condition:ApplyCriticalWeakness"),
 							canCorrode = hf("Condition:CanCorrode"),
 							canArmourBreak = hf("Condition:CanArmourBreak"),
+							minionArmourBreak = safeNum(o.Minion and o.Minion.ArmourBreakPerHit),
 							canParry = hf("CanParry"),
 							armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
 							armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),

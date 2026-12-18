@@ -88,7 +88,8 @@ def plan(gd, ours, target, skill, player, tree, bases):
         emit("variants", name, kind="variant", name=name, effect=name)
     for name in sorted(b["supports"]-a["supports"]):
         emit("supports", name, kind="support", name=name)
-    if a["supports"] != b["supports"]:
+    if a["supports"] != b["supports"] and not target.get("delivery", {}).get("host"):
+        # An entire hosted package cannot replace a direct skill's support links.
         emit("main_links", skill, kind="main_links", name=skill, links=main_links(target, skill))
     sources = source_slots(player)
     providers = provider_groups(player, target["gear"])
@@ -107,6 +108,8 @@ def plan(gd, ours, target, skill, player, tree, bases):
         else:
             emit("skills", name, **grants(gd, target, name, sources))
     for name in sorted(b["skills"]):
+        if name == target.get("delivery", {}).get("host"):
+            continue  # Hosted spells are not utility supports.
         variants = {tuple(g[1:]) for g, _ in target["groups"] if g[0] == name and len(g)>1}
         current = {tuple(g[1:]) for g, _ in ours["groups"] if g[0] == name}
         for links in sorted(variants-current):
