@@ -130,3 +130,107 @@ def test_each_support_earns_its_own_minion_break(data, monkeypatch, incoming):
     assert config == {"conditionEnemyArmourBroken": incoming}
     assert [s.name for s in links] == ["Armour Demolisher II"]
     assert result.stats.effective_dps == 115
+
+
+def test_one_actor_ramp_and_independent_player_rage(data):
+    from dataclasses import replace
+    from poe2_engine.minion_rage import minion_contact, minion_ramp_stacks
+
+    gem = data.find_gem("Ravenous Swarm")
+    stats = BuildStats.from_dict({
+        "minionRageOnHit": 5, "minionMaximumRage": 30, "minionInherentRageLossDelay": 4,
+        "minionInherentRageLoss": 5, "minionHitChance": 100, "minionSpeed": 4, "minionHitDPS": 10,
+        "activeMinionLimit": 5, "skillCooldown": 0.5,
+    })
+    trace = minion_contact(gem, stats)
+    assert trace.time_to_cap == pytest.approx(2.75)  # 11th attack, excluding first spawn
+    assert minion_ramp_stacks(gem, stats) == 13  # 0, 5, 5, ... 25, 25
+    assert minion_ramp_stacks(gem, replace(stats, active_minion_limit=1)) == 13
+    assert minion_contact(gem, stats, seconds=60, active_window=3, gap=10).mean < trace.mean
+    for changes in (dict(minion_hit_chance=0), dict(minion_rage_cost=1), dict(minion_summon_duration=5),
+                    dict(minion_rage_on_hit=0, rage_on_hit=5), dict(spirit_unreserved=-1)):
+        assert minion_ramp_stacks(gem, replace(stats, **changes)) == 0
+    base = {"multiplierRage": 30, "multiplierMinionRage": 30}
+    for cfg in (infer_earned_config(base, gem, [], [], stats),
+                witness_earned_config(base, gem, [], [], stats, game_data=data)[0]):
+        assert cfg["multiplierMinionRage"] == 13
+        assert not cfg.get("multiplierRage")
+
+
+def test_native_rage_belongs_only_to_the_supported_minion(data):
+    from contextlib import closing
+    from poe2_engine.minion_rage import minion_ramp_stacks
+    from poe2_engine.pob_runtime import PoBWorker
+
+    gem = data.find_gem("Ravenous Swarm")
+    with closing(PoBWorker()) as worker:
+        def evaluate(stacks, linked=True):
+            gems = [dict(name=gem.name, level=20)]
+            if linked:
+                gems.append(dict(name="Rage III", level=1))
+            ev = worker.evaluate_spec(dict(
+                classId=2, ascendancyId=0, level=90, nodes=[], items=[], skills=[dict(gems=gems)],
+                activeWeaponSet=1, mainSocketGroup=1,
+                config=dict(customMods="+500 to Spirit", multiplierMinionRage=stacks),
+            ))
+            assert ev.ok, ev.error
+            return ev.stats
+
+        cold = evaluate(0)
+        assert cold.minion_rage_on_hit == 5 and not cold.rage_on_hit
+        ramp = minion_ramp_stacks(gem, cold)
+        assert 0 < ramp < cold.minion_maximum_rage
+        warm, full = evaluate(ramp), evaluate(30)
+        assert warm.minion_rage == ramp and not warm.current_rage
+        assert cold.effective_dps < warm.effective_dps < full.effective_dps
+        assert cold.minion_speed == warm.minion_speed > full.minion_speed
+        unlinked = evaluate(30, linked=False)
+        assert not unlinked.minion_rage_on_hit and not unlinked.minion_rage
+
+
+@pytest.mark.parametrize("provider", ["Corrosion", "Armour Demolisher II"])
+def test_branch_baseline_and_conditional_socket_exchange(data, monkeypatch, provider):
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.gear import GearPlan
+    from poe2_engine.optimizer import optimize_support_gems
+    from poe2_engine.pob_runtime import EvaluationResult
+
+    gains = {"Brutality II": 40, "Feeding Frenzy II": 30, provider: 10}
+
+    class Worker:
+        def witness_groups(self):
+            return []
+
+        def score_supports(self, **kwargs):
+            return {"scores": {name: {"name": name, "dps": 100 + gain} for name, gain in gains.items()}}
+
+        def evaluate_spec(self, spec):
+            return self.evaluate_skills_fast(spec["skills"], 1, spec["config"])
+
+        def evaluate_skills_fast(self, skills, index, config):
+            names = {g["name"] for g in skills[index - 1]["gems"][1:]}
+            dps = 100 + sum(gains.get(name, 0) for name in names)
+            if provider in names and "Feeding Frenzy II" in names:
+                dps += 80
+            return EvaluationResult.from_raw({"ok": True, "stats": {
+                "effectiveDPS": dps,
+                "minionArmourBreak": 1 if "Armour Demolisher II" in names else 0,
+            }})
+
+    pool = [data.support_gems_by_name[n] for n in gains]
+    monkeypatch.setattr(data, "get_compatible_supports", lambda *a, **k: pool)
+    c = next(c for c in data.classes.values() if c.name == "Witch")
+    logs = []
+    links, result = optimize_support_gems(
+        Worker(), data, c, c.ascendancies[0], 95, data.find_gem("Ravenous Swarm"), [],
+        GearPlan([], 1, "Sceptre", "es_hybrid", "minion_spirit"), [], {}, BUDGET_TIERS["endgame"],
+        2, screen_log=logs,
+    )
+    assert {s.name for s in links} == {"Feeding Frenzy II", provider}
+    assert result.stats.effective_dps == 220
+    stack = logs[0]["stack"]
+    if provider == "Corrosion":
+        assert next(row for row in stack if row["branch"] == "alternative")["before"] == 100
+    else:
+        wins = [row for row in stack if row["branch"] == "exchange" and row["status"] == "accepted"]
+        assert wins[0]["before"] == 170 and wins[0]["replacing"] == "Brutality II"

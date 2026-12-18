@@ -153,7 +153,9 @@ def _active_unique_text(raw: str) -> str:
 
 def _extract_rare_inheritance(rare_raw: str) -> tuple[list[str], list[str], list[str]]:
     """Extract (catalyst_lines, rune_lines, enchant_lines) from a replaced crafted rare item."""
-    if not rare_raw:
+    # A previous unique can grant extra sockets, incompatible runes or
+    # a free allocation that an unrelated replacement cannot inherit.
+    if not rare_raw or rare_raw.lstrip().startswith("Rarity: UNIQUE"):
         return [], [], []
     cat_lines: list[str] = []
     rune_lines: list[str] = []
@@ -1950,7 +1952,9 @@ def optimize_unique_synergies(
                 slot=slot,
                 divine_price=round(price, 3),
                 synergy_score=10.0,
-                pob_raw=pob_raw,
+                # The batch payload already contains the probe slot's runes.
+                # Reformat from the source once the actual slot is known.
+                pob_raw=pob_raw if slot == "Unique Jewel" else raw,
             )
 
         if batch_payload:

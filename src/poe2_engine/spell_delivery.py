@@ -67,14 +67,17 @@ def spell_screen(stats, groups, *, hosted=False, siblings=(), weapon_set=1,
         for g in groups:
             if g.index in (1, driver.index) or g.is_minion:
                 continue
-            if g.trigger_rate and g.mana_cost > 0 and g.weapon_set in (0, weapon_set):
+            if (g.trigger_rate and (g.mana_cost or g.life_cost or g.mana_per_second_cost or g.life_per_second_cost)
+                    and g.weapon_set in (0, weapon_set)):
                 auto[g.index] = g
             elif (not g.trigger_rate and not g.is_meta and not g.is_reservation and g.speed > 0
                   and (g.is_mark or g.is_curse or g.label.lower().startswith(("combo (", "exposure (")))):
                 manual[g.index] = g
     actions = [driver, *manual.values(), *auto.values()]
-    if any(g.life_cost for g in [*actions, *siblings, stats]):
+    if any(g.life_cost or getattr(g, "life_per_second_cost", 0) for g in [*actions, *siblings, stats]):
         raise ValueError("Life payment required")
+    if any(not g.mana_cost and getattr(g, "mana_per_second_cost", 0) for g in [*actions, *siblings, stats]):
+        raise ValueError("Continuous payment required")
     if any(not math.isfinite(g.mana_cost) or g.mana_cost < 0 for g in [*actions, *siblings, stats]):
         raise ValueError("Invalid cost")
     mana = _Pool(stats.mana_unreserved, stats.mana_regen)
@@ -103,9 +106,18 @@ def spell_screen(stats, groups, *, hosted=False, siblings=(), weapon_set=1,
                 dt += 2 * WEAPON_OR_SKILL_SWAP_SECONDS
             cost = current.mana_cost
             target = cost
-            if main and reserve and hosted:
-                target += max(0., math.floor(fuel + progress + 1e-8) * trigger_cost - dt * mana.regen)
+            if main and reserve:
+                # Automatic utilities and the payload may come due on the same
+                # driver use. Reserve their combined bill before committing.
+                bill = math.floor(fuel + progress + 1e-8) * trigger_cost
+                for i, g in auto.items():
+                    events = extras[i] + g.trigger_rate * driver.cast_repeats / driver.speed
+                    bill += math.floor(events + 1e-8) * g.mana_cost
+                target += max(0., bill - dt * mana.regen)
             delay = mana.time_to(target)
+            if not math.isfinite(delay):
+                failed[current.gem_name] += 1
+                break
             if not math.isfinite(dt) or dt <= 0 or now + delay + dt > end + 1e-8:
                 break
             mana.advance(delay)
@@ -166,9 +178,16 @@ def energy_hosts(gd, spec):
     main = gd.find_gem(groups[0]["gems"][0]["name"])
     if not main or not gd.gem_has_skill_type(main, "Triggerable") or "spell" not in main.tags:
         return
-    reserves = [(i, g.spirit_cost) for i, group in enumerate(groups[1:], 1)
-                if group.get("enabled", True) and group.get("gems")
-                and (g := gd.find_gem(group["gems"][0]["name"])) and g.spirit_cost > 0]
+    reserves = []
+    for i, group in enumerate(groups[1:], 1):
+        if not group.get("enabled", True) or not group.get("gems") or not group.get("set1", True):
+            continue
+        try:
+            gem = gd.find_gem(group["gems"][0]["name"])
+        except KeyError:
+            continue  # Uncatalogued grants cannot free a known reservation.
+        if gem and gem.spirit_cost > 0 and not gem.from_item:
+            reserves.append((i, gem.spirit_cost))
     occupied = {g["gems"][0]["name"] for g in groups if g.get("gems")}
     for host in sorted(gd.active_gems, key=lambda g: g.name):
         if (host.from_item or host.tier < 1 or host.unlock_level > spec["level"]

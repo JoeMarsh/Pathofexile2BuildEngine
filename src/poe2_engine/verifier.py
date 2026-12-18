@@ -556,6 +556,10 @@ def witness_earned_config(
                              supports=supports or sup_names, one_button=one_button)
     if stacks:
         cfg["multiplierRage"] = stacks
+    from .minion_rage import minion_ramp_stacks
+    minion_stacks = minion_ramp_stacks(main_gem, stats)
+    if minion_stacks:
+        cfg["multiplierMinionRage"] = minion_stacks
 
     # 5. Capability-driven Combat States (Crossbow, Traps, Totems, Companions, Curses, Marks, Exposures, Leech)
     if bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0:
@@ -843,8 +847,12 @@ def verify_build_spec(
     from .rage_pricing import snapshot_stacks
     final_rage = snapshot_stacks(main_gem, ev.stats, ev.group_witnesses, game_data,
                                  supports=main_sup_gems, one_button=one_button, weapon_set=ev.active_weapon_set)
-    if final_rage != witnessed_cfg.get("multiplierRage", 0):
+    from .minion_rage import minion_ramp_stacks
+    final_minion = minion_ramp_stacks(main_gem, ev.stats)
+    if (final_rage != witnessed_cfg.get("multiplierRage", 0)
+            or final_minion != witnessed_cfg.get("multiplierMinionRage", 0)):
         witnessed_cfg["multiplierRage"] = final_rage
+        witnessed_cfg["multiplierMinionRage"] = final_minion
         ev = worker.evaluate_spec(work_spec)
         if not ev.ok:
             return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])

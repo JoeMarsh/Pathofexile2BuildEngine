@@ -64,7 +64,7 @@ def search(args, gd, economy):
                     ascendancy_name=asc, main_skill=skill, budget_name="endgame", mode="explore",
                     tree_iterations=12, playstyle=args.mode, audit_map_runs=6, economy=economy.to_dict(),
                     seed=seed, max_divines_override=ceilings[seed], discovery_trace=True,
-                    dependency_search=not args.control)
+                    dependency_search=not args.control, explore_layouts=True)
         layouts[str(planned_layout(gd, task, include_scaling=args.scaling))].append(seed)
         tasks[seed] = task
     out = args.output

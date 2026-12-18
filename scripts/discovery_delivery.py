@@ -1,7 +1,6 @@
 """Read-only post-search comparison. No reference data, no training or campaign writes."""
 import argparse
 from contextlib import closing
-from copy import deepcopy
 import csv
 import hashlib
 import json
@@ -10,7 +9,7 @@ from pathlib import Path
 from discovery_evidence import environment
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.pob_runtime import PoBWorker
-from poe2_engine.progression_skills import _skill_group
+from poe2_engine.delivery_discovery import control, names, drivers, driver_trial
 from poe2_engine.spell_delivery import energy_hosts, source_group, spell_screen
 
 def digest(data):
@@ -20,46 +19,6 @@ def save(path, row):
     draft = path.with_suffix(".tmp")
     draft.write_text(json.dumps(row,indent=2,sort_keys=True,allow_nan=False)+"\n",encoding="utf-8")
     draft.replace(path)
-
-def control(spec):
-    result = deepcopy(spec)
-    result["includeGroupWitness"] = True
-    result["includeExports"] = False
-    result["config"] = {k:v for k,v in spec["config"].items() if k.startswith("quest")}
-    result["config"].update(enemyLevel=82,enemyIsBoss="Pinnacle",enemyDistance=10,multiplierRage=0)
-    if result.get("mainSocketGroup",1)!=1:
-        raise ValueError("Requires primary slot one")
-    result["skills"][0].update(mainActiveSkill=1,pinMainActiveSkill=True)
-    result["skills"][0]["gems"][0].pop("statSet",None)
-    return result
-
-def names(spec):
-    return [g["gems"][0]["name"] for g in spec["skills"]]
-
-def drivers(gd, base):
-    """Choose one unlinked, repeatable projectile per element. No host input."""
-    occupied = set(names(base))
-    skip = {"meta","travel","channelling","minion","curse","buff","trigger","totem","payoff",
-            "duration","sustained","conditional","detonator"}
-    elements = {"fire","cold","lightning"}
-    for gem in sorted(gd.active_gems,key=lambda x:(x.cast_time,x.name)):
-        tags = set(gem.tags)
-        if (gem.tier <= 0 or gem.from_item or gem.is_spirit or gem.cooldown or gem.cast_time<=0
-                or gem.unlock_level>base["level"] or gem.name in occupied or tags & skip
-                or not {"projectile","spell","repeatable"} <= tags or not elements & tags):
-            continue
-        elements -= tags
-        yield gem
-
-def driver_trial(host, direct, gem):
-    # Reuse a group vacated by a reservation. No assumed extra active slots.
-    if len(host["skills"]) >= len(direct["skills"]):
-        return None
-    trial=deepcopy(host)
-    group=_skill_group(gem,trial["level"],"Driver")
-    group.update(set1=True,set2=False,set3=False)
-    trial["skills"].append(group)
-    return trial
 
 def evaluate(worker, spec, direct, extra=None):
     target=names(direct)[0]

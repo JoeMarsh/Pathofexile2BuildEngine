@@ -257,6 +257,13 @@ class BuildStats:
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
     minion_hit_chance: float = 0.0
+    minion_rage_on_hit: float = 0.0
+    minion_rage: float = 0.0
+    minion_maximum_rage: float = 0.0
+    minion_rage_loss_delay: float = 0.0
+    minion_rage_loss: float = 0.0
+    minion_rage_cost: float = 0.0
+    minion_summon_duration: float = 0.0
     minion_armour_break: float = 0.0
     minion_break_duration: float = 0.0
     minion_enemy_armour: float = 0.0
@@ -325,6 +332,13 @@ class BuildStats:
             average_damage=float(d.get("averageDamage", 0.0)),
             speed=float(d.get("speed", 0.0)),
             minion_hit_chance=float(d.get("minionHitChance", 0.0)),
+            minion_rage_on_hit=float(d.get("minionRageOnHit", 0.0)),
+            minion_rage=float(d.get("minionRage", 0.0)),
+            minion_maximum_rage=float(d.get("minionMaximumRage", 0.0)),
+            minion_rage_loss_delay=float(d.get("minionInherentRageLossDelay", 0.0)),
+            minion_rage_loss=float(d.get("minionInherentRageLoss", 0.0)),
+            minion_rage_cost=float(d.get("minionRageCost", 0.0)),
+            minion_summon_duration=float(d.get("minionSummonDuration", 0.0)),
             minion_armour_break=float(d.get("minionArmourBreak", 0.0)),
             minion_break_duration=float(d.get("minionBreakDuration", 0.0)),
             minion_enemy_armour=float(d.get("minionEnemyArmour", 0.0)),
@@ -800,6 +814,7 @@ class EvaluationResult:
     poe2_build_json: str | None = None
     group_witnesses: list[GroupWitness] = field(default_factory=list)
     error: str | None = None
+    applied_supports: list[str] = field(default_factory=list)
 
     @classmethod
     def from_raw(cls, raw: dict[str, Any]) -> "EvaluationResult":
@@ -830,6 +845,7 @@ class EvaluationResult:
             pob_xml=raw.get("pobXml"),
             poe2_build_json=raw.get("poe2BuildJson"),
             group_witnesses=[GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)],
+            applied_supports=list(raw.get("appliedSupports") or []),
         )
 
 

@@ -1276,9 +1276,32 @@ def rescore_main_supports_for_witnessed_state(
     tier: BudgetTier,
     offense_profile: str = "",
     can_freeze_pinnacle: bool = False,
+    *,
+    link_budget: float | None = None,
+    economy=None,
+    trace: dict | None = None,
 ) -> list[GemInfo]:
     """Re-rank main-skill supports in 1 Lua batch call when statSet/conditions change (e.g. solo unfrozen fallback)."""
     from poe2_engine.data_extractor import support_family_keys
+
+    from poe2_engine.economy import equipped_lineage_cost, price_of_lineage_support
+
+    # Drop only the main group from the cost. A solo probe can release
+    # a partner's paid links while retaining other reservations.
+    available = None if link_budget is None else max(
+        0.0, link_budget - equipped_lineage_cost(game_data, {"skills": spec.get("skills", [])[1:]}, economy))
+    if trace is not None:
+        trace.update(available=available, incumbent=[g.name for g in current_supports], exclusions={})
+
+    def affordable(support):
+        if not support.is_lineage or available is None:
+            return True
+        price = price_of_lineage_support(support.name, economy)
+        if price <= available + 1e-8:
+            return True
+        if trace is not None:
+            trace["exclusions"][support.name] = dict(reason="over_budget", price=price, available=available)
+        return False
 
     max_s = min(len(current_supports) if current_supports else tier.support_slots, tier.support_slots)
     if max_s <= 0:
@@ -1304,7 +1327,7 @@ def rescore_main_supports_for_witnessed_state(
     if not compat_pool:
         return [
             cs for cs in current_supports
-            if game_data.can_support_gem(main_gem, cs)
+            if game_data.can_support_gem(main_gem, cs) and affordable(cs)
             and (can_freeze_pinnacle or not game_data.gem_has_skill_type(cs, "SkillConsumesFreeze"))
         ][:max_s]
 
@@ -1315,7 +1338,7 @@ def rescore_main_supports_for_witnessed_state(
         bare_spec["skills"][0]["gems"] = [bare_spec["skills"][0]["gems"][0]]
     ev_base = worker.evaluate_spec(bare_spec)
     if not ev_base.ok:
-        return current_supports[:max_s]
+        return [cs for cs in current_supports if affordable(cs)][:max_s]
     base_dps = float(ev_base.stats.effective_dps or 0.0)
     batch_res = worker.score_supports(
         candidate_ids=[s.id for s in compat_pool],
@@ -1344,7 +1367,7 @@ def rescore_main_supports_for_witnessed_state(
         if not can_freeze_pinnacle and game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
             continue
         fams = set(support_family_keys(sg))
-        if fams & used_fams:
+        if fams & used_fams or not affordable(sg):
             continue
         picked.append(sg)
         used_fams.update(fams)
@@ -1363,10 +1386,12 @@ def rescore_main_supports_for_witnessed_state(
         if not can_freeze_pinnacle and game_data.gem_has_skill_type(fallback_s, "SkillConsumesFreeze"):
             continue
         fams = set(support_family_keys(fallback_s))
-        if fams & used_fams:
+        if fams & used_fams or not affordable(fallback_s):
             continue
         picked.append(fallback_s)
         used_fams.update(fams)
         if fallback_s.is_lineage:
             used_lin = True
+    if trace is not None:
+        trace.update(selected=[g.name for g in picked], baseline=base_dps)
     return picked

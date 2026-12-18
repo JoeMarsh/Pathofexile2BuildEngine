@@ -166,6 +166,19 @@ The first command writes `plan.json`. Confirm every pair is present. The history
 - Always check **what got replaced**. A support can be a good addition but lose when it displaces the wrong link. For a changed setup the current search takes up to five distinct main-support challengers from the native screen, then tries its best paid improvement in the other screened, affordable and unlocked slots. Find `slot_recheck` in the log. This is a bounded search. It never proves optimality among all possible link sets.
 - `review_alternative` flags an improvement in at least one of DPS and EHP without a loss in the other. Inspect cost, timing, utility, clear, defence, uncertainty and realistic acquisition before recommending it. `tradeoff` needs the objective stated. `same_measured_values` can hide an unmodelled effect. `unobserved` cannot be interpreted as a deliberate rejection.
 
+### Read the decision evidence
+
+Use the original `blind/<seed>.json` and `events.json` before reading the intervention results. Start with `coverage.csv` for one row per comparison. Use `assigned.csv` to restrict the rows to each seed's preassigned player. The full inventory compares each seed with every player for diagnostics. Never count those extra pairs as blind successes.
+
+- `selection.synthesis` records the generated equipment before ranking. Check the requested and actual weapons, tier, base scores, level and special exclusions, then compare with `final_items`. A named preference can bypass numeric ranking. `base_screen` covers the base only. `synthesis_only` includes fixed templates and layouts without an offhand. Neither shows that an exact player item was priced or rolled.
+- `partner_routes` records producer and consumer matches. `graph_only` means the search has no direct utility comparison for that goal. A missing edge can hide defence, movement or reservation value. `component_or_inventory` can include a support from a larger combination. Keep all four limited categories separate from `unobserved` and from actual trials.
+- For a support, inspect `screens[].damage`, `stack`, `damage_winner`, budget checks, mana trials and final links. Independent stacks should start at the unlinked score. Exchanges compare against the whole incumbent. An accepted addition can lose to a later branch. Compare the binding threshold and the final winner before describing a rejection.
+- Inspect `selection.spell_delivery.trials` for host, driver, active links, payment, phase breaks and reimport. A funded payload under expected energy is only a screen. Unverified event timing, manual activation or life payment must remain explicit.
+- For debuffs, inspect `refresh_comparison` when present. Compare both complete searches, payment, EHP, combined fitness and the winning reason. Check `dependencies.refresh_links` on both the winner and the rejected search to see whether links transferred. A skipped comparison has no measured winner.
+- For persistent minions, inspect the gain, first cap time and pre-cap stacks on the single-support screen. Verify how many actors survive and maintain contact before extrapolating that estimate. An opening ramp is not a continuous boss average.
+
+Report direct paid trials, preliminary screens, limited evidence and unobserved decisions separately. Retain the previous evidence categories when comparing across revisions so that adding context cannot be mistaken for closing an optimisation gap.
+
 ## 5. Isolate and repair the first cause
 
 For a suspected mechanics error, complete [the evidence checks](#checking-a-mechanic) before changing a rule.

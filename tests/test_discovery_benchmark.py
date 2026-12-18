@@ -125,7 +125,8 @@ def test_longer_route_can_win_without_a_charge_mechanic(monkeypatch):
     log=[]
     result=challenge_nearby_notables(NS(evaluate_spec=evaluate),gd,spec,None,None,report(100),log,layout=layout)
     assert result[0]["nodes"]==[1,2,3,4,5]
-    assert [(r["target"],r["status"]) for r in log]==[(5,"selected"),(8,"outside_local_radius")]
+    assert [(r["target"],r["status"]) for r in log]==[(5,"selected"),(8,"outscored")]
+    assert log[1]["search"] == "extended" and log[1]["paid_rank"] == 2
     assert not challenge_nearby_notables(NS(),gd,dict(spec,requireIndependentCharges=True),None,None,
                                          report(100),[],layout=layout)
 

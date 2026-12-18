@@ -1475,8 +1475,17 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			or (skModList and safeNum(skModList:Sum("BASE", skCfg, "HybridManaAndLifeCost_Life")) >= 100)
 		))
 
+	-- A socketed support can be rejected for the triggered payload even if it
+	-- supports its host. Report only effects attached to the selected skill.
+	local appliedSupports = {}
+	for _, effect in ipairs(mainSkill and mainSkill.effectList or {}) do
+		if effect.grantedEffect.support and effect.srcInstance then
+			table.insert(appliedSupports, effect.srcInstance.nameSpec)
+		end
+	end
 	local res = {
 		ok = true,
+		appliedSupports = appliedSupports,
 		characterLevel = build.characterLevel or 1,
 		className = build.spec.curClassName or "",
 		ascendancyName = build.spec.curAscendClassName or "None",
@@ -1496,6 +1505,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			averageDamage = safeNum(out.AverageDamage),
 			speed = safeNum(out.Speed),
 			minionHitChance = safeNum(out.Minion and out.Minion.HitChance),
+			minionRageOnHit = safeNum(out.Minion and out.Minion.RageOnHit),
+			minionRage = safeNum(out.Minion and out.Minion.Rage),
+			minionMaximumRage = safeNum(out.Minion and out.Minion.MaximumRage),
+			minionInherentRageLossDelay = safeNum(out.Minion and out.Minion.InherentRageLossDelay),
+			minionInherentRageLoss = safeNum(out.Minion and out.Minion.InherentRageLoss),
+			minionRageCost = safeNum(out.Minion and (out.Minion.RageforgedCost or out.Minion.RageCost)),
+			minionSummonDuration = safeNum(out.Minion and out.Duration),
 			minionArmourBreak = safeNum(out.Minion and not out.Minion.ConsumesArmourBreak and not out.ConsumesArmourBreak
 				and safeNum(out.Duration) == 0 and out.Minion.ArmourBreakPerHit),
 			minionBreakDuration = safeNum(out.Minion and out.Minion.ArmourBreakDuration),
@@ -4728,6 +4744,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							canCorrode = hf("Condition:CanCorrode"),
 							canArmourBreak = hf("Condition:CanArmourBreak"),
 							minionArmourBreak = safeNum(o.Minion and o.Minion.ArmourBreakPerHit),
+							minionRageOnHit = safeNum(o.Minion and o.Minion.RageOnHit),
 							canParry = hf("CanParry"),
 							armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
 							armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),

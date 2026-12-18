@@ -2646,6 +2646,10 @@ def infer_earned_config(
     stacks = snapshot_stacks(main_gem, eval_stats, group_witnesses, one_button=one_button)
     if stacks:
         cfg["multiplierRage"] = stacks
+    from .minion_rage import minion_ramp_stacks
+    minion_stacks = minion_ramp_stacks(main_gem, eval_stats)
+    if minion_stacks:
+        cfg["multiplierMinionRage"] = minion_stacks
 
     # 3b. Capability-driven PoB2 ConfigOptions.lua combat states (Crossbows, Traps, Totems, Companions,
     #     Exposures, Crit Weakness, Corrosion, Curses/Marks/Warcries, Leech, Impale, Flame Wall, Rising Tempest)
@@ -3624,6 +3628,7 @@ def optimize_support_gems(
     screen_log: list[dict] | None = None,
     support_allowance: float | None = None,
     economy: EconomySnapshot | None = None,
+    reserve_mana: bool = False,
 ) -> tuple[list[GemInfo], EvaluationResult]:
     """Greedily pick the best unique support gems verified directly by PoB2 DPS gain.
 
@@ -3637,6 +3642,8 @@ def optimize_support_gems(
     cfg = dict(config or HONEST_BOSS_CONFIG)
     # The incoming config belongs to the previous link set. Price the
     # unlinked summon and each replacement against intact Armour first.
+    from .minion_rage import minion_ramp_stacks
+    cfg.pop("multiplierMinionRage", None)
     recheck_break = {"minion", "persistent"}.issubset(main_gem.tags)
     if recheck_break:
         cfg.pop("conditionEnemyArmourBroken", None)
@@ -4472,7 +4479,10 @@ def optimize_support_gems(
                 raises_break = recheck_break and (
                     float(row.get("minionArmourBreak", 0) or 0) > best_eval.stats.minion_armour_break
                 )
-                if r_dps <= best_raw_dps * 1.005 and not raises_break:
+                raises_rage = recheck_break and (
+                    float(row.get("minionRageOnHit", 0) or 0) > best_eval.stats.minion_rage_on_hit
+                )
+                if r_dps <= best_raw_dps * 1.005 and not (raises_break or raises_rage):
                     continue
                 r_name = str(row.get("name", "") or "")
                 sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
@@ -4573,6 +4583,9 @@ def optimize_support_gems(
         earned = {}
         if above_ninety_mana(result.stats, main_tags_eval, links, result.group_witnesses, utility_groups):
             earned["conditionAbove90Mana"] = True
+        minion_stacks = minion_ramp_stacks(main_gem, result.stats)
+        if minion_stacks:
+            earned["multiplierMinionRage"] = minion_stacks
         if recheck_break and sustained_minion_break(main_gem, result.stats, _base_witnesses):
             earned["conditionEnemyArmourBroken"] = True
         if earned:
@@ -4582,12 +4595,15 @@ def optimize_support_gems(
 
     # Compare against a baseline with the same threshold test. The batch
     # above deliberately saw intact Armour so it could not inherit payoffs.
-    if recheck_break and best_eval.ok and sustained_minion_break(main_gem, best_eval.stats, _base_witnesses):
-        last_cfg = dict(base_spec["config"], conditionEnemyArmourBroken=True)
-        best_eval = worker.evaluate_skills_fast(base_spec["skills"], base_spec["mainSocketGroup"], last_cfg)
+    if recheck_break and best_eval.ok and (
+        sustained_minion_break(main_gem, best_eval.stats, _base_witnesses)
+        or minion_ramp_stacks(main_gem, best_eval.stats)
+    ):
+        best_eval = _trial_evaluation(base_spec, chosen)
         best_raw_dps = _eval_dps_metric(best_eval, enforce_mana=False)
 
     marginal: list[tuple[float, GemInfo]] = []
+    conditional = set()
     if screen is not None:
         screen["baseline"] = best_raw_dps
         screen["shortlist"] = [s.name for s in candidates]
@@ -4603,11 +4619,26 @@ def optimize_support_gems(
             s_dps = _eval_dps_metric(ev, enforce_mana=False)
             if screen is not None:
                 screen["damage"][sup.name] = dict(dps=s_dps, passed=s_dps > best_raw_dps * 1.005)
+                if getattr(ev.stats, "minion_rage_on_hit", 0):
+                    from .minion_rage import minion_contact
+                    trace = minion_contact(main_gem, ev.stats)
+                    cap = trace.time_to_cap if trace else None
+                    screen["damage"][sup.name].update(
+                        minion_rage=ev.stats.minion_rage, minion_gain=ev.stats.minion_rage_on_hit,
+                        minion_speed=ev.stats.minion_speed, minion_hit_chance=ev.stats.minion_hit_chance,
+                        minion_cold_mean=trace.mean if trace else None,
+                        minion_first_cap_s=cap + ev.stats.skill_cooldown if cap is not None else None,
+                    )
             if s_dps > best_raw_dps * 1.005:
                 gain = s_dps - best_raw_dps
                 if sup.name in pref_set:
                     gain *= 1.0 + continuity_bonus
                 marginal.append((gain, sup))
+                if recheck_break and (
+                    ev.stats.minion_rage_on_hit > best_eval.stats.minion_rage_on_hit
+                    or ev.stats.minion_armour_break > best_eval.stats.minion_armour_break
+                ):
+                    conditional.add(sup.name)
 
         elif screen is not None:
             screen["damage"][sup.name] = dict(error=ev.error or "pob_eval_failed")
@@ -4617,37 +4648,67 @@ def optimize_support_gems(
     def _is_poison_sup_name(sl: str) -> bool:
         return ("poison" in sl) or ("bursting plague" in sl) or ("corrosion" in sl)
 
-    def _greedy_stack(skip_brutality: bool = False) -> tuple[list[GemInfo], set[str], float, EvaluationResult]:
+    # Each independent branch starts at the same unlinked score. Only a
+    # one-for-one exchange is compared against a completed stack.
+    unlinked = best_raw_dps, best_eval
+
+    def _greedy_stack(skip_brutality=False, *, exchange=None):
         nonlocal last_cfg
         loc_chosen: list[GemInfo] = []
         loc_used: set[str] = set()
-        loc_dps = best_raw_dps
-        loc_eval = best_eval
-        for _, sup in marginal:
+        loc_dps, loc_eval = unlinked
+        branch = "alternative" if skip_brutality else "ordinary"
+        pool = enumerate(marginal, 1)
+        if exchange is not None:
+            slot, proposed, loc_dps, loc_eval = exchange
+            loc_chosen = chosen[:slot] + chosen[slot + 1:]
+            loc_used = set().union(*(_support_fams(game_data, link) for link in loc_chosen))
+            branch = "exchange"
+            pool = [proposed]
+        for rank, (gain, sup) in pool:
+            attempt = {}
+            if screen is not None:
+                attempt.update(support=sup.name, incumbent=[g.name for g in loc_chosen], before=loc_dps,
+                               rank=rank, gain=gain, limit=eff_max_supports, threshold=loc_dps * 1.002,
+                               branch=branch)
+                if exchange is not None:
+                    attempt.update(replacing=chosen[slot].name, incumbent=[g.name for g in chosen])
+                screen.setdefault("stack", []).append(attempt)
             if len(loc_chosen) >= eff_max_supports:
-                break
+                if screen is None:
+                    break
+                attempt["status"] = "sockets_full"
+                continue
             sup_low = sup.name.lower()
             if skip_brutality and "brutality" in sup_low:
+                attempt["status"] = "alternative_branch"
                 continue
             # Enforce PoB2 gemFamily mutual exclusion (handles Bleed I-IV, Arbiter's Ignition, and all 49 cross-name groups!)
             fams = _support_fams(game_data, sup)
             if fams & loc_used:
+                attempt["status"] = "family_conflict"
                 continue
             # Never stack two mana-sustain supports together (e.g. Defy II + Efficiency II / Lifetap)
             if sup_low in _MANA_SUSTAIN_SUPPORTS and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in loc_chosen):
+                attempt["status"] = "second_sustain_support"
                 continue
             # BUG-S2: Never stack Biting Frost alongside Brutality!
             if "biting frost" in sup_low and any("brutality" in s.name.lower() for s in loc_chosen):
+                attempt["status"] = "incompatible_damage"
                 continue
             if "brutality" in sup_low and any("biting frost" in s.name.lower() for s in loc_chosen):
+                attempt["status"] = "incompatible_damage"
                 continue
             # PoE2 Brutality disables Chaos damage, which zeroes out Poison — enforce Brutality vs Poison mutual exclusion!
             if _is_poison_sup_name(sup_low) and any("brutality" in s.name.lower() for s in loc_chosen):
+                attempt["status"] = "incompatible_damage"
                 continue
             if "brutality" in sup_low and any(_is_poison_sup_name(s.name.lower()) for s in loc_chosen):
+                attempt["status"] = "incompatible_damage"
                 continue
             trial = loc_chosen + [sup]
             if not _affordable_supports(trial, support_allowance, economy, screen):
+                attempt["status"] = "over_budget"
                 continue
             trial_cfg = _cfg_for_support_trial(trial)
             spec = _build_spec_dict(
@@ -4656,6 +4717,8 @@ def optimize_support_gems(
                 main_count=main_count, one_button=one_button,
             )
             ev = _trial_evaluation(spec, trial)
+            if not ev.ok:
+                attempt.update(status="evaluation_failed", reason=ev.error)
             if ev.ok:
                 s_dps = _eval_dps_metric(ev, enforce_mana=False)
                 # Freeze-consuming payoff supports (e.g. Biting Frost I/II) grant SkillConsumesFreeze:
@@ -4674,6 +4737,7 @@ def optimize_support_gems(
                         unfrozen_fallback_dps=loc_dps,
                     )
                     s_dps = paid_bf.realized_paid_dps / max(1.0, paid_bf.shotgun_overlap)
+                attempt.update(status="accepted" if s_dps > loc_dps * 1.002 else "below_gain", dps=s_dps)
                 if s_dps > loc_dps * 1.002:
                     loc_chosen = trial
                     loc_used.update(fams)
@@ -4689,13 +4753,30 @@ def optimize_support_gems(
         if alt_dps > best_raw_dps * 1.005:
             chosen, used_names, best_raw_dps, best_eval = alt_chosen, alt_used, alt_dps, alt_eval
 
+    # A conditional provider may rank below a flat multiplier in isolation
+    # and beat it after other links change hit cadence. Try at most two
+    # providers, replacing each socket against the same frozen stack.
+    if conditional and len(chosen) == eff_max_supports and chosen:
+        equipped = {link.name for link in chosen}
+        offers = [pair for pair in enumerate(marginal, 1)
+                  if pair[1][1].name in conditional - equipped]
+        winner = (chosen, used_names, best_raw_dps, best_eval)
+        for offer in offers[:2]:
+            for slot in range(len(chosen)):
+                result = _greedy_stack(exchange=(slot, offer, best_raw_dps, best_eval))
+                if len(result[0]) == len(chosen) and result[2] > winner[2]:
+                    winner = result
+        chosen, used_names, best_raw_dps, best_eval = winner
+    if screen is not None:
+        screen["damage_winner"] = dict(links=[g.name for g in chosen], dps=best_raw_dps)
+
     # Phase 2: Post-stack single-slot mana-sustain safeguard (ZERO Lifetap+Efficiency double-tax; ZERO Lifetap on CI!).
     # Only trigger when mana is genuinely unsustainable AFTER gear/tree regen+leech (higher bar pre-tree so
     # healthy builds don't waste damage slots before tree mana nodes are allocated!).
     mana_trigger_thresh = 1.08 if has_full_tree else 1.45
     already_has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in chosen)
     needs_repair = best_eval.ok and not already_has_mana_sup and _mana_deficit_ratio(best_eval) > mana_trigger_thresh
-    if needs_repair and any(g.index == 1 and g.chaos_debuff_dps and g.duration for g in _base_witnesses):
+    if needs_repair and not reserve_mana and any(g.index == 1 and g.chaos_debuff_dps and g.duration for g in _base_witnesses):
         # The fast worker can hold a rejected trial. Re-evaluate the exact
         # retained links before deciding whether cast spam predicts a deficit.
         from .rotation_optimizer import paid_debuff_cycle
@@ -4711,6 +4792,7 @@ def optimize_support_gems(
             needs_repair = False
             if screen is not None:
                 screen["refresh_payment"] = dict(links=[g.name for g in chosen], spend=cycle.cycle_mana,
+                                                 paid_dps=cycle.realized_paid_dps,
                                                  spam_ratio=_mana_deficit_ratio(best_eval), result="no_wait")
     if needs_repair:
         cur_sust_dps = _eval_dps_metric(best_eval, enforce_mana=True)
@@ -4749,8 +4831,15 @@ def optimize_support_gems(
                 )
                 ev_ms = _trial_evaluation(spec_ms, trial_ms)
                 if not ev_ms.ok:
+                    if screen is not None:
+                        screen.setdefault("mana_trials", []).append(dict(
+                            links=[g.name for g in trial_ms], error=ev_ms.error or "pob_eval_failed"))
                     continue
                 s_dps_ms = _eval_dps_metric(ev_ms, enforce_mana=True)
+                if screen is not None:
+                    screen.setdefault("mana_trials", []).append(dict(
+                        links=[g.name for g in trial_ms], spam_dps=s_dps_ms,
+                        spam_ratio=_mana_deficit_ratio(ev_ms)))
                 if s_dps_ms <= 0.0:
                     continue
                 if best_sub is None or s_dps_ms > best_sub[3]:
@@ -4800,6 +4889,12 @@ def optimize_support_gems(
                 if sub_lt[3] > ref_dps * 1.08:
                     picked_sub = sub_lt
 
+        if screen is not None:
+            screen["mana_decision"] = dict(
+                incumbent=[g.name for g in chosen], spam_dps=cur_sust_dps, spam_ratio=cur_deficit,
+                minimum_dps=cur_sust_dps * accept_mult, maximum_ratio=cur_deficit * 0.92,
+                best_non_lifetap=[g.name for g in best_non_lt[0]] if best_non_lt else [],
+                lifetap_considered=lt_needed, replaced=picked_sub is not None)
         if picked_sub is not None:
             chosen, used_names, best_eval, _ = picked_sub
 
@@ -5686,6 +5781,10 @@ def optimize_partner_supports(
     marginal: list[tuple[float, GemInfo]] = []
     for sup in candidates:
         ev, tdps = _eval_partner_trial([sup])
+        if trace is not None:
+            trace.setdefault("damage", {})[sup.name] = (
+                dict(dps=tdps, threshold=best_dps * 1.003, passed=tdps > best_dps * 1.003)
+                if ev.ok else dict(error=ev.error or "pob_eval_failed"))
         if ev.ok and tdps > best_dps * 1.003:
             marginal.append((tdps - best_dps, sup))
     marginal.sort(key=lambda x: x[0], reverse=True)
@@ -5693,16 +5792,28 @@ def optimize_partner_supports(
     chosen: list[GemInfo] = []
     used_fams: set[str] = set()
     max_p_slots = min(tier.support_slots, 4 if not combo_pair.include_partner_in_full_dps else tier.support_slots)
-    for _, sup in marginal:
+    for idx, (_, sup) in enumerate(marginal):
         if len(chosen) >= max_p_slots:
+            if trace is not None:
+                trace.setdefault("stack", []).append(dict(links=[g.name for g in chosen],
+                    status="full", untested=[g.name for _, g in marginal[idx:]]))
             break
         if not _affordable_supports(chosen + [sup], remaining, economy, trace):
             continue
         fams = _support_fams(game_data, sup)
         if fams & used_fams:
+            if trace is not None:
+                trace.setdefault("stack", []).append(dict(links=[g.name for g in chosen],
+                    status="family_conflict", candidate=sup.name))
             continue
         trial = chosen + [sup]
         ev, tdps = _eval_partner_trial(trial)
+        if trace is not None:
+            trace.setdefault("stack", []).append(dict(
+                links=[g.name for g in trial], incumbent=best_dps,
+                **(dict(dps=tdps, threshold=best_dps * 1.002,
+                        status="added" if tdps > best_dps * 1.002 else "below_threshold")
+                   if ev.ok else dict(status="error", error=ev.error or "pob_eval_failed"))))
         if ev.ok and tdps > best_dps * 1.002:
             chosen = trial
             used_fams.update(fams)

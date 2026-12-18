@@ -127,6 +127,11 @@ def scope(goal, facts):
     if not facts:
         return "unobserved"
     kind=goal["kind"]
+    stages = {f["stage"] for f in facts}
+    if stages == {"graph"}:
+        return "graph_only"
+    if stages <= {"rare_template", "magic_template", "offhand_layout", "base_rank"}:
+        return "base_screen" if "base_rank" in stages else "synthesis_only"
     if kind in ("pair","item","utility_links","main_links"):
         return "component_or_inventory"
     for fact in facts:
@@ -187,6 +192,10 @@ def triage(out,rows,folder):
             reason="isolate "+(row["blocker"].split(":")[0] or verdict)
         elif row["scope"]=="unobserved":
             reason="missing trace"
+        elif row["scope"] == "graph_only":
+            reason="missing utility trial"
+        elif row["scope"] in ("synthesis_only", "base_screen"):
+            reason="missing item roll comparison"
         elif row["scope"]=="component_or_inventory":
             reason="missing combination test"
         else:

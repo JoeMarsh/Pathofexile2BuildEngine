@@ -231,7 +231,7 @@ def paid_spec(worker, gd, gem, supports, spec, ev, *, one_button=False):
     return replace(paid, realized_paid_dps=result.dps) if result else paid
 
 
-def alternative_support(worker, gd, gem, supports, spec, tier, report, locked):
+def alternative_support(worker, gd, gem, supports, spec, tier, report, locked, **rescore_options):
     """Challenge a spending support while preserving the other socket choices."""
     from copy import deepcopy
     from .data_extractor import support_family_keys
@@ -245,7 +245,7 @@ def alternative_support(worker, gd, gem, supports, spec, tier, report, locked):
     probe["config"] = dict(report.witnessed_config, multiplierRage=0)
     ranked = rescore_main_supports_for_witnessed_state(
         worker, gd, probe, gem, supports, tier, offense_profile=spec.get("offenseProfile", ""),
-        can_freeze_pinnacle=report.freeze_duty_cycle.can_freeze_pinnacle,
+        can_freeze_pinnacle=report.freeze_duty_cycle.can_freeze_pinnacle, **rescore_options,
     )
     kept = [s for i, s in enumerate(supports) if i != chosen]
     families = {k for s in kept for k in support_family_keys(s)}

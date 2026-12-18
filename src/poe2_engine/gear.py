@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 import json
 from pathlib import Path
 import re
@@ -610,6 +610,7 @@ def _pick_best_base(
     max_req_level: int,
     prefer_defense: str | None = None,
     prefer_names: tuple[str, ...] | None = None,
+    trace: list | None = None,
 ) -> str:
     """Choose the highest-level valid standard PoE2 item base matching type & level (excluding Genesis/special bases)."""
     candidates = game_data.bases_by_type.get(base_type, [])
@@ -621,12 +622,20 @@ def _pick_best_base(
     if not eligible:
         eligible = pool
 
+    def record(winner, rule, ranked):
+        if trace is not None:
+            trace.append(dict(base_type=base_type, level_cap=max_req_level, preference=prefer_defense,
+                              rule=rule, winner=winner, scores=ranked,
+                              filtered={r["name"]: "special" if r not in pool else "level"
+                                        for r in candidates if r not in eligible}))
+        return winner
+
     if prefer_names:
         for pname in prefer_names:
             plow = pname.lower()
             hit = next((b for b in eligible if str(b.get("name", "")).strip().lower() == plow), None)
             if hit is not None:
-                return str(hit["name"])
+                return record(str(hit["name"]), "preferred_base", {r["name"]: None for r in eligible} if trace is not None else {})
 
     def _score(b: dict[str, Any]) -> tuple[int, int, int]:
         arm = b.get("armour") or {}
@@ -666,7 +675,8 @@ def _pick_best_base(
         return (pref, primary_val, int(b.get("reqLevel", 1)))
 
     eligible.sort(key=_score, reverse=True)
-    return str(eligible[0]["name"])
+    return record(str(eligible[0]["name"]), "defence_then_level",
+                  {r["name"]: _score(r) for r in eligible} if trace is not None else {})
 
 
 def _element_for_skill(gem: GemInfo, game_data: GameData | None = None) -> str:
@@ -2283,8 +2293,11 @@ def synthesize_gear_plan(
     dual_wield: bool = False,
     weapon_type_override: str | None = None,
     stat_axis: str = "",
+    explore_offhand: str | None = None,
+    base_trace: list | None = None,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
+    pick_base = partial(_pick_best_base, trace=base_trace)
     sa = _normalize_stat_axis(stat_axis)
     t = TIER_MODS.get(tier_name, TIER_MODS["starter"])
     sc = float(t.get("scale", 0.78))
@@ -2763,7 +2776,7 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Offhand Weapon", w_base, _flatten_affixes(w_pre, w2_suf), quality=q, runes=w_runes, implicits=w_imps)
     elif is_shield_skill:
         # Triple-Armour Tawhoan Tower Shield (1,700+ Armour @ endgame!): Flat Armour + % Armour + Hybrid % Armour/Stun (strict 3P/3S, ZERO wasted +Life!)
-        s_base = _pick_best_base(
+        s_base = pick_base(
             game_data, "Shield", max_lvl, prefer_defense="armour",
             prefer_names=("Tawhoan Tower Shield", "Vaal Tower Shield", "Fortress Tower Shield", "Blacksteel Tower Shield"),
         )
@@ -2788,7 +2801,7 @@ def synthesize_gear_plan(
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
     elif eff_gb_shield and not game_data.gem_has_skill_type(main_gem, "SkillConsumesFrenzyChargesOnUse"):
         # Giant's Blood 2H Melee + High-Block Tower Shield (strict 3P/3S: Life + % Block + % Armour / 3x Ele Res)
-        s_base = _pick_best_base(
+        s_base = pick_base(
             game_data, "Shield", max_lvl, prefer_defense="armour",
             prefer_names=("Tawhoan Tower Shield", "Vaal Tower Shield", "Fortress Tower Shield", "Blacksteel Tower Shield"),
         )
@@ -2821,7 +2834,7 @@ def synthesize_gear_plan(
                     disc_quivers = tuple(dq)
             except Exception:
                 disc_quivers = None
-        q_base = _pick_best_base(game_data, "Quiver", max_lvl, prefer_names=disc_quivers)
+        q_base = pick_base(game_data, "Quiver", max_lvl, prefer_names=disc_quivers)
         q_imps = _resolve_base_implicits(game_data, q_base, tier_name, base_type="Quiver")
         q_bow_cap = 45 if is_1_0 else 59
         q_pspd_cap = 40 if is_1_0 else 46
@@ -2880,7 +2893,24 @@ def synthesize_gear_plan(
             )
 
         w2_raw = _make_raw_item("Engine Quiver", q_base, _flatten_affixes(q_pre, q_suf), quality=0, implicits=q_imps)
-    elif weapon_type in ("Wand", "Sceptre") or (weapon_type == "Staff" and asc_low == "disciple of varashta"):
+    elif weapon_type == "Wand" and explore_offhand == "Sceptre" and is_1_0:
+        # A caster may trade the offensive focus for reservation capacity.
+        # Require a full affix witness even when PoB labels a sceptre as a non-weapon.
+        from .affix_witness import explain_explicit
+        name = pick_base(game_data, "Sceptre", max_lvl)
+        rec = _find_base_record(game_data, name, "Sceptre")
+        mods = [
+            f"{min(int(t['sceptre_spirit_pct']), cap_sceptre_spirit_pct)}% increased Spirit",
+            f"+{_clamp_int(150 * sc, 25, 164)} to maximum Mana",
+            f"+{sa_attr_std} to Intelligence",
+            f"{_clamp_int(t['mana_regen_pct'], 15, cap_mana_regen)}% increased Mana Regeneration Rate",
+        ]
+        if not rec or not explain_explicit(mods, rec["tags"], item_level=char_level):
+            raise ValueError("No legal offhand affix witness for this sceptre layout")
+        else:
+            w2_raw = _make_raw_item("Engine Sceptre", name, mods, quality=q,
+                                    implicits=_resolve_base_implicits(game_data, name, tier_name, base_type="Sceptre"))
+    elif (weapon_type in ("Wand", "Sceptre") and explore_offhand != "Shield") or (weapon_type == "Staff" and asc_low == "disciple of varashta"):
         # Focus: strict 3P/3S with ceilings live-clamped from game_data.constants['modItemCaps']
         disc_foci: tuple[str, ...] | None = None
         if max_lvl >= 65:
@@ -2892,7 +2922,7 @@ def synthesize_gear_plan(
                     disc_foci = tuple(df)
             except Exception:
                 disc_foci = None
-        f_base = _pick_best_base(game_data, "Focus", max_lvl, prefer_defense="es", prefer_names=disc_foci)
+        f_base = pick_base(game_data, "Focus", max_lvl, prefer_defense="es", prefer_names=disc_foci)
         f_imps = _resolve_base_implicits(game_data, f_base, tier_name, base_type="Focus")
         if is_minion:
             if is_1_0:
@@ -3043,7 +3073,7 @@ def synthesize_gear_plan(
                 )
                 if "Grants Skill: Parry" in (b.get("implicit") or "")
             )
-        s_base = _pick_best_base(game_data, "Shield", max_lvl, prefer_defense=arm_pref, prefer_names=parry_bases)
+        s_base = pick_base(game_data, "Shield", max_lvl, prefer_defense=arm_pref, prefer_names=parry_bases)
         s_imps = _resolve_base_implicits(game_data, s_base, tier_name, base_type="Shield")
         s_kind = _base_defense_kind(game_data, s_base, "Shield")
         if is_ci_profile:
@@ -3077,7 +3107,7 @@ def synthesize_gear_plan(
         ("Vile Robe", "Feathered Raiment", "Flowing Raiment") if (def_profile == "ci_es" and arm_pref == "es")
         else (("Sleek Jacket", "Primal Markings", "Austere Garb", "Falconer's Jacket") if (def_profile in ("evasion_es", "ci_evasion_es") and arm_pref == "ev_es") else None)
     )
-    body_base = _pick_best_base(
+    body_base = pick_base(
         game_data, "Body Armour", max_lvl,
         prefer_defense="armour" if is_smith_masterwork else arm_pref,
         prefer_names=None if is_smith_masterwork else body_pref_names,
@@ -3202,7 +3232,7 @@ def synthesize_gear_plan(
     )
     helm_pref = "es" if use_pure_es_helm else arm_pref
     helm_pref_names = ("Ancestral Tiara", "Kamasan Tiara", "Sorcerous Tiara") if use_pure_es_helm else None
-    helm_base = _pick_best_base(game_data, "Helmet", max_lvl, prefer_defense=helm_pref, prefer_names=helm_pref_names)
+    helm_base = pick_base(game_data, "Helmet", max_lvl, prefer_defense=helm_pref, prefer_names=helm_pref_names)
     helm_imps = _resolve_base_implicits(game_data, helm_base, tier_name, base_type="Helmet")
     helm_kind = _base_defense_kind(game_data, helm_base, "Helmet")
     if sa == "mana_stack":
@@ -3307,7 +3337,7 @@ def synthesize_gear_plan(
         ("Sirenscale Gloves", "Vaal Gloves", "Opulent Gloves") if (def_profile == "ci_es" and arm_pref == "es")
         else (("Secured Wraps", "Vaal Wraps", "Elegant Wraps") if (def_profile == "ci_evasion_es" and arm_pref == "ev_es") else None)
     )
-    gloves_base = _pick_best_base(game_data, "Gloves", max_lvl, prefer_defense=arm_pref, prefer_names=gloves_pref_names)
+    gloves_base = pick_base(game_data, "Gloves", max_lvl, prefer_defense=arm_pref, prefer_names=gloves_pref_names)
     gloves_imps = _resolve_base_implicits(game_data, gloves_base, tier_name, base_type="Gloves")
     gloves_kind = _base_defense_kind(game_data, gloves_base, "Gloves")
     gloves_pre: list[str | tuple[str, ...]] = []
@@ -3464,7 +3494,7 @@ def synthesize_gear_plan(
         ("Sekhema Sandals", "Sandsworn Sandals", "Luxurious Slippers") if (def_profile == "ci_es" and arm_pref == "es")
         else (("Daggerfoot Shoes", "Quickslip Shoes", "Charmed Shoes") if (def_profile == "ci_evasion_es" and arm_pref == "ev_es") else None)
     )
-    boots_base = _pick_best_base(game_data, "Boots", max_lvl, prefer_defense=arm_pref, prefer_names=boots_pref_names)
+    boots_base = pick_base(game_data, "Boots", max_lvl, prefer_defense=arm_pref, prefer_names=boots_pref_names)
     boots_imps = _resolve_base_implicits(game_data, boots_base, tier_name, base_type="Boots")
     boots_kind = _base_defense_kind(game_data, boots_base, "Boots")
     boots_pre: list[str | tuple[str, ...]] = [f"{min(35, int(t['ms']))}% increased Movement Speed"]
@@ -3563,7 +3593,7 @@ def synthesize_gear_plan(
             if (is_minion or is_spell or is_meta_trigger or def_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"))
             else ("Pearlescent Amulet", "Stellar Amulet", "Solar Amulet", "Bloodstone Amulet")
         )
-    amu_base = _pick_best_base(game_data, "Amulet", max_lvl, prefer_names=amu_pref)
+    amu_base = pick_base(game_data, "Amulet", max_lvl, prefer_names=amu_pref)
     amu_imps = _resolve_base_implicits(game_data, amu_base, tier_name, base_type="Amulet")
     if sa == "mana_stack":
         # Mana Stacker Amulet: Legal T1 +to maximum Mana (<=189) + % increased maximum Mana (<=8%) + Spirit/ES = 3P!
@@ -3671,7 +3701,7 @@ def synthesize_gear_plan(
     })
 
     # 8. Belt (strict <=3P / <=3S; standard Belt with real Charm Slots implicit!)
-    belt_base = _pick_best_base(game_data, "Belt", max_lvl, prefer_names=("Fine Belt", "Utility Belt", "Heavy Belt", "Double Belt", "Mail Belt", "Plate Belt", "Wide Belt", "Rawhide Belt"))
+    belt_base = pick_base(game_data, "Belt", max_lvl, prefer_names=("Fine Belt", "Utility Belt", "Heavy Belt", "Double Belt", "Mail Belt", "Plate Belt", "Wide Belt", "Rawhide Belt"))
     belt_imps = _resolve_base_implicits(game_data, belt_base, tier_name, base_type="Belt")
     if sa == "mana_stack":
         belt_pre: list[str | tuple[str, ...]] = [
@@ -3733,7 +3763,7 @@ def synthesize_gear_plan(
     })
 
     # 9. Rings 1 & 2 (+ Ring 3 for Ritualist's AdditionalRingSlot!) — strict <=3P / <=3S + matched Catalysts!
-    ring_base = _pick_best_base(
+    ring_base = pick_base(
         game_data, "Ring", max_lvl,
         prefer_names=("Prismatic Ring", "Topaz Ring", "Sapphire Ring", "Ruby Ring", "Lazuli Ring", "Iron Ring")
         if (is_ci_profile or sa)
@@ -4154,6 +4184,7 @@ def synthesize_gear_plan(
                 force_hollow_palm=force_hollow_palm, excluded_notables=excluded_notables,
                 empty_offhand=empty_offhand, giants_blood_shield=giants_blood_shield,
                 dual_wield=dual_wield, weapon_type_override=weapon_type_override,
+                explore_offhand=explore_offhand, base_trace=base_trace,
                 stat_axis=stat_axis,
             )
 

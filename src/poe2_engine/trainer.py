@@ -187,6 +187,7 @@ class ArchiveEntry:
     dual_wield: bool = False
     stat_axis: str = ""
     discovered_combo: dict[str, Any] | None = None
+    synthesis_offhand: str = ""
     custom_jewel_raw: str = ""
     custom_rare_items: dict[str, str] = field(default_factory=dict)
     spatial_jewel_raw: str = ""
@@ -1157,6 +1158,24 @@ def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str
     """When an upgrade removes another item, compare the complete competing loadout."""
     chosen = _run_loadout(worker, game_data, task)
     missing = chosen.pop("_displaced_slots", [])
+    # A paid refresh can spare a damage socket early, yet change the later
+    # tree, reservations and gear. Compare complete searches, never a final
+    # gem swap. Share the one-extra-search limit with slot preservation.
+    def funded_refresh(result):
+        return task.get("discovery_trace") and task.get("dependency_search") and any(
+            s.get("refresh_payment") for s in result["discovery"]["screens"]
+        )
+
+    if funded_refresh(chosen):
+        if not missing:
+            from .refresh_search import compare_refresh
+
+            source = chosen.get("audit_spec", {})
+            groups = source.get("skills", []) if source.get("mainSocketGroup", 1) == 1 else []
+            links = groups[0]["gems"] if groups and chosen["entry"]["verified"] else []
+            reserve = _run_loadout(worker, game_data, task, refresh_links=links)
+            return compare_refresh(chosen, reserve)
+        chosen["discovery"]["refresh_comparison"] = dict(reason="slot_comparison", winner=None)
     if not missing:
         return chosen
     # Keep the seed, budget, blueprint, mandatory uniques and map screen identical.
@@ -1176,6 +1195,8 @@ def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str
         return legal, stress, entry["fitness"]
 
     winner = other if rank(other) > rank(chosen) else chosen
+    if winner is other and funded_refresh(other):
+        other["discovery"]["refresh_comparison"] = dict(reason="slot_comparison", winner=None)
     winner["slot_comparison"] = {
         "displaced": missing,
         "ordinary": rank(chosen),
@@ -1217,9 +1238,10 @@ def _run_loadout(
     worker: PoBWorker,
     game_data: GameData,
     task: dict[str, Any],
-    *, preserve_slots: bool = False,
+    *, preserve_slots: bool = False, refresh_links: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Run one complete MAP-Elites episode (supports + tree SA + uniques + weapon-set + Boss/Map sim)."""
+    reserve_mana = refresh_links is not None
     ep_idx = int(task["ep_idx"])
     arm_key = str(task["arm_key"])
     class_id = int(task["class_id"])
@@ -1697,13 +1719,21 @@ def _run_loadout(
         elif use_giants_blood or rng.random() < 0.5:
             family = rng.choice(two_hand_options)
 
+    selection = {} if task.get("discovery_trace") else None
+    from .discovery_trace import caster_layout
+    explore_family, explore_offhand = caster_layout(game_data, gem, seed) if (
+        task.get("explore_layouts") and tier.rare_tier == "endgame" and not (family or parent_dict or blueprint or use_empty_offhand
+                                            or use_dual_wield or use_giants_blood)
+    ) else (None, None)
+    family = family or explore_family
+    base_trace = [] if selection is not None else None
     gear = synthesize_gear_plan(
         game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
         economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
         defense_profile_override=def_override, offense_profile_override=off_override,
         empty_offhand=use_empty_offhand, giants_blood_shield=use_giants_blood,
         dual_wield=use_dual_wield,
-        weapon_type_override=family, stat_axis=stat_axis,
+        weapon_type_override=family, stat_axis=stat_axis, explore_offhand=explore_offhand, base_trace=base_trace,
     )
     if gear.rare_tier and gear.rare_tier != tier.rare_tier:
         tier = replace(tier, rare_tier=gear.rare_tier)
@@ -1713,6 +1743,9 @@ def _run_loadout(
         if it.get("slot") and "Swap" not in str(it.get("slot", ""))
     }
 
+    if selection is not None:
+        from .discovery_trace import gear_record
+        selection["synthesis"] = gear_record(gear, base_trace, explore_family, explore_offhand)
     # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf and tier.max_uniques >= 1:
         if bp_resolved_uniques:
@@ -1749,7 +1782,6 @@ def _run_loadout(
                     empty_offhand=gear.empty_offhand, stat_axis=stat_axis,
                 )
 
-    selection = {} if task.get("discovery_trace") else None
     sg_tr = get_synergy_graph(game_data)
     combo_cands = sg_tr.candidate_combo_partners(
         gem, one_button=one_button, limit=6, weapon_type=gear.weapon_type,
@@ -1757,6 +1789,8 @@ def _run_loadout(
     )
     if selection is not None:
         selection["partner_pool"] = [p.partner_skill for p in combo_cands]
+        from .discovery_trace import partner_routes
+        selection["partner_routes"] = partner_routes(sg_tr, gem, combo_cands, one_button)
     if gear.dual_wield or gear.empty_offhand or (
         gear.weapon_type.startswith("Two Hand") and not gear.giants_blood_shield
     ):
@@ -2012,6 +2046,7 @@ def _run_loadout(
             preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
             one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+            reserve_mana=reserve_mana,
         )
     elif mode == "from_zero" and parent_dict is None:
         from poe2_engine.data_extractor import support_family_keys
@@ -2052,6 +2087,7 @@ def _run_loadout(
                 sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
                 config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+                reserve_mana=reserve_mana,
             )
     else:
         supports, _ = optimize_support_gems(
@@ -2059,6 +2095,7 @@ def _run_loadout(
             sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+            reserve_mana=reserve_mana,
         )
 
     if any(s.name.lower() == "rakiata's flow" for s in supports):
@@ -2198,6 +2235,7 @@ def _run_loadout(
             tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+            reserve_mana=reserve_mana,
         )
         if len(re_sups) > len(supports):
             supports = re_sups
@@ -2678,6 +2716,7 @@ def _run_loadout(
                 preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
                 one_button=one_button, main_count=main_count,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+                reserve_mana=reserve_mana,
             )
             if re_u_sups and [s.name for s in re_u_sups] != [s.name for s in supports]:
                 re_u_util = (
@@ -2771,6 +2810,7 @@ def _run_loadout(
                     candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
                     one_button=one_button, preferred_supports={s.name for s in supports},
                     screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+                    reserve_mana=reserve_mana,
                 )
                 if re_mana_sups and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in re_mana_sups):
                     re_m_util = (
@@ -3058,6 +3098,7 @@ def _run_loadout(
                 tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
                 candidate_limit=24, config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
+                reserve_mana=reserve_mana,
             )
             if re_bf_sups:
                 supports = re_bf_sups
@@ -3099,6 +3140,13 @@ def _run_loadout(
         inspect_roundtrip_xml=bool(not is_stage1_screen),
     )
 
+    def rescore_options(stage):
+        trace = None
+        if selection is not None:
+            trace = selection.setdefault("rescores", {}).setdefault(stage, {})
+        return dict(link_budget=None if tier.is_ssf else eff_max_div - gear.estimated_divines,
+                    economy=economy, trace=trace)
+
     # Independent Paid Boss Rotation Competition: compare paid 2-button combo against re-scored 1-button Solo!
     if not is_stage1_screen and not one_button and combo_pair is not None:
         solo_utils = [
@@ -3133,6 +3181,7 @@ def _run_loadout(
             worker, game_data, solo_probe_for_rescore, gem, supports, tier,
             offense_profile=gear.offense_profile,
             can_freeze_pinnacle=ver_solo_same.freeze_duty_cycle.can_freeze_pinnacle,
+            **rescore_options("solo"),
         )
         solo_spec = solo_spec_same
         ver_solo = ver_solo_same
@@ -3171,10 +3220,19 @@ def _run_loadout(
             and (not ver_rep.freeze_duty_cycle.can_freeze_pinnacle
                  or ver_rep.freeze_duty_cycle.primer_skill_name != combo_pair.partner_skill)
         )
+        if selection is not None:
+            selection["rescores"]["solo"].update(
+                original_dps=ver_solo_same.witnessed_effective_dps, solo_dps=paid_solo_dps,
+                combo_dps=paid_combo_dps, valid=ver_solo.valid,
+                compared_links=[g.name for g in rescored_solo_sups], failed_freeze=failed_freeze_setup,
+                partner_lift=ver_rep.partner_lift_pct, decision="retain_combo",
+            )
         if ver_solo.valid and (
             failed_freeze_setup or paid_solo_dps >= paid_combo_dps * 0.99
             or (ver_rep.partner_lift_pct is not None and ver_rep.partner_lift_pct < 1.0)
         ):
+            if selection is not None:
+                selection["rescores"]["solo"]["decision"] = "choose_solo"
             pruned_partner_name = combo_pair.partner_skill
             combo_pair = None
             partner_supports_opt = []
@@ -3208,6 +3266,7 @@ def _run_loadout(
         supports = rescore_main_supports_for_witnessed_state(
             worker, game_data, final_spec, gem, supports, tier,
             offense_profile=gear.offense_profile, can_freeze_pinnacle=False,
+            **rescore_options("freeze"),
         )
         final_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
@@ -3253,7 +3312,7 @@ def _run_loadout(
             and any(game_data.gem_has_skill_type(s, "ConsumesRage") for s in supports)):
         from .rage_pricing import alternative_support
         alternative = alternative_support(worker, game_data, gem, supports, final_spec, tier,
-                                          ver_rep, bp_locked_supports)
+                                          ver_rep, bp_locked_supports, **rescore_options("rage"))
         if alternative:
             proposal, proposed_supports = alternative
             contender = verify_build_spec(
@@ -3426,7 +3485,17 @@ def _run_loadout(
                                           if int(v)==1 and int(n) not in hidden]
             tree_sol.attribute_choices = dict(final_spec["attributeChoices"])
             tree_sol.ws2_evaluation = None
+    if refresh_links and ver_rep.valid and not blueprint and playstyle == "softcore":
+        from .refresh_search import restore_damage_links
+
+        cross = restore_damage_links(worker, game_data, final_spec, gem, tier, one_button,
+                                     ver_rep, refresh_links, dependency_log)
+        if cross:
+            final_spec, ver_rep, supports = cross
+            tree_sol.ws2_evaluation = None
     if selection is not None:
+        from .discovery_trace import item_snapshots
+        selection["final_items"] = item_snapshots(final_spec["items"])
         selection["final_groups"] = [[g["name"] for g in s.get("gems",())] for s in final_spec["skills"]]
         selection["final_uniques"] = [dict(name=u["name"],slot=u.get("slot")) for u in gear.equipped_uniques]
         selection["charge_attempts"] = paid_support_log
@@ -3499,7 +3568,7 @@ def _run_loadout(
         raw_fin = str(it_fin.get("raw", ""))
         if not sl_fin or "Swap" in sl_fin or "Rarity: UNIQUE" in raw_fin:
             continue
-        if raw_fin and raw_fin != base_synth_slot_raws.get(sl_fin, ""):
+        if raw_fin and (raw_fin != base_synth_slot_raws.get(sl_fin, "") or (explore_offhand and sl_fin == "Weapon 2")):
             saved_custom_rare_items[sl_fin] = raw_fin
 
     # 5b. Independent Pack-Clear Sequence Optimizer (Set 2 / fast same-weapon or kept primer clear setup)
@@ -3731,10 +3800,11 @@ def _run_loadout(
         empty_offhand=bool(gear.empty_offhand),
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
         dual_wield=bool(getattr(gear, "dual_wield", False)),
-        weapon_family=gear.weapon_type if family in two_hand_options else "",
+        weapon_family=gear.weapon_type if explore_family or family in two_hand_options else "",
         stat_axis=stat_axis,
         discovered_combo=discovered_combo_meta,
         custom_jewel_raw=saved_custom_jewel_raw,
+        synthesis_offhand=explore_offhand or "",
         custom_rare_items=saved_custom_rare_items,
         spatial_jewel_raw=saved_spatial_jewel_raw,
         spatial_jewel_socket=saved_spatial_jewel_socket,
@@ -3763,7 +3833,18 @@ def _run_loadout(
         fork_source=str(task.get("fork_source") or ""),
     )
 
+    if selection is not None and task.get("dependency_search") and not is_stage1_screen:
+        from .delivery_discovery import explore_delivery
+        if one_button or blueprint or not ver_rep.valid:
+            selection["spell_delivery"] = {"skip": "constrained_or_unverified"}
+        else:
+            selection["spell_delivery"] = explore_delivery(
+                worker, game_data, final_spec, gem, economy, gear.estimated_divines,
+                None if tier.is_ssf else eff_max_div,
+            )
     preserve_verified_loadout(entry, final_spec)
+    if selection is not None:
+        selection["witnessed_dps"] = ver_rep.witnessed_effective_dps
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
     return {
         **({"discovery": {"screens": support_screens or [], "dependencies": dependency_log, "selection":selection}}

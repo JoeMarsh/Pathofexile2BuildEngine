@@ -744,6 +744,7 @@ def _reconstruct_spec_and_gear(
         giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
         dual_wield=bool(getattr(entry, "dual_wield", False)),
         weapon_type_override=wtype_override or getattr(entry, 'weapon_family', '') or None,
+        explore_offhand=getattr(entry, "synthesis_offhand", "") or None,
         stat_axis=stat_axis,
     )
     gear = _apply_saved_uniques(

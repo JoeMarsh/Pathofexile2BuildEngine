@@ -9,13 +9,101 @@ from audit_discovery import load
 from poe2_engine.data_extractor import load_game_data
 
 
+def _equipment(selection, goal):
+    from poe2_engine.discovery_trace import item_snapshots
+
+    synthesis = selection.get("synthesis") or {}
+    for slot, raw in goal.get("gear", {}).items():
+        target = item_snapshots([dict(slot=slot, raw=raw)]).get(slot)
+        if not target:
+            continue
+        items = synthesis.get("items", {})
+        initial = items.get(slot)
+        final = selection.get("final_items", {}).get(slot)
+        if not initial:
+            if slot in ("Weapon 2", "Weapon 2 Swap") and slot.replace("2", "1") in items:
+                yield dict(stage="offhand_layout", slot=slot, result="no_initial_offhand",
+                           weapon=synthesis.get("weapon"), final=final, exact_roll_tested=False)
+            continue
+        if target["rarity"] == "MAGIC" and initial["rarity"] == "MAGIC":
+            # Magic names include affixes. A different name proves no base ranking.
+            yield dict(stage="magic_template", slot=slot, result="generated",
+                       chosen=initial["name"], requested=target["name"],
+                       final=final and final["name"], exact_roll_tested=False)
+            continue
+        if target["rarity"] != "RARE":
+            continue
+        base = target["base"]
+        yield dict(stage="rare_template", slot=slot, result="same_base" if base == initial["base"] else "different_base",
+                   target=target, generated=initial, final=final, tier=synthesis.get("tier"),
+                   profile=synthesis.get("defence"), weapon=synthesis.get("weapon"), exact_roll_tested=False)
+        for event in synthesis.get("bases", []):
+            winner = event["winner"]
+            ranks = event["scores"]
+            if winner != initial["base"] or (base not in ranks and base not in event["filtered"]):
+                continue
+            yield dict(stage="base_rank", slot=slot, result=event["filtered"].get(base) or
+                       ("selected_base" if base == winner else event["rule"]),
+                       base=base, score=ranks.get(base), winner=winner, winner_score=ranks.get(winner),
+                       preference=event.get("preference"), level_cap=event["level_cap"], exact_roll_tested=False)
+
+
+def _components(discovery, selection, goal, primary):
+    name, kind = goal["name"], goal["kind"]
+    if kind in ("pair", "item"):
+        yield from _equipment(selection, goal)
+    if kind in ("skill", "item_skill", "grant", "utility_links"):
+        route = selection.get("partner_routes", {}).get(name)
+        if route:
+            yield dict(stage="graph", result=route["status"], edges=route.get("edges", []))
+        partner = selection.get("partner_links") or {}
+        if kind == "utility_links" and partner.get("skill") == name:
+            yield dict(stage="partner_links", result="screened_group", evidence=partner)
+        delivery = selection.get("spell_delivery") or {}
+        for trial in delivery.get("trials", []):
+            if name in (trial.get("host"), trial.get("driver"), trial.get("added")):
+                yield dict(stage="delivery", result=trial["status"], evidence=trial,
+                           decision=delivery.get("decision"))
+    if kind not in ("main_links", "support"):
+        return
+    wanted = [name] if kind == "support" else goal["links"]
+    main = name if kind == "main_links" else primary
+    for i, screen in enumerate(discovery.get("screens", [])):
+        if main and screen["skill"] != main:
+            continue
+        for r in screen.get("stack", []):
+            if r["support"] in wanted or r.get("replacing") in wanted:
+                yield dict(stage="stack", screen=i, result=r["status"], evidence=r, chosen=screen["selected"], winner=screen.get("damage_winner"))
+        for r in screen.get("budget_rejections", []):
+            if set(wanted).intersection(r["supports"]):
+                yield dict(stage="support_cost", screen=i, result="over_budget", evidence=r)
+        for r in screen.get("mana_trials", []):
+            if (name in r["links"] if kind == "support" else sorted(r["links"]) == sorted(wanted)):
+                yield dict(stage="mana", screen=i, result="error" if "error" in r else "evaluated",
+                           evidence=r, decision=screen.get("mana_decision"))
+        if kind == "main_links":
+            for link in wanted:
+                if link in screen["damage"] or link in screen["exclusions"]:
+                    yield dict(stage="link_component", screen=i, result=screen["exclusions"].get(link, "screened"),
+                               support=link, test=screen["damage"].get(link), chosen=screen["selected"])
+    for branch, check in selection.get("rescores", {}).items():
+        names = set(check.get("exclusions", {})).union(check.get("selected", []), check.get("incumbent", []))
+        if names.intersection(wanted):
+            yield dict(stage="rescore", result=check.get("decision", branch), branch=branch, evidence=check)
+    comparison = discovery.get("refresh_comparison") or {}
+    arms = [comparison.get(key, {}) for key in ("refresh", "reserve")]
+    if comparison.get("winner") and any(set(wanted).intersection(arm["links"]) for arm in arms):
+        yield dict(stage="refresh", result=comparison["winner"], reason=comparison["reason"],
+                   refresh=arms[0], reserve=arms[1])
+
+
 def decision(trial, goal):
     """The historical search may have used a very different intermediate build."""
     discovery = trial.get("discovery", {})
     dep = discovery.get("dependencies", trial)
     selection = discovery.get("selection") or {}
     name, kind = goal["name"], goal["kind"]
-    facts = []
+    facts = list(_components(discovery, selection, goal, trial.get("entry", {}).get("main_skill")))
     if kind=="utility_links":
         for r in dep.get("setup_links",[]):
             if r["producer"]==name and r["added"] in goal["links"]:

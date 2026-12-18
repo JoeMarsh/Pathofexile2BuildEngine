@@ -374,7 +374,7 @@ def challenge_nearby_notables(worker, gd, spec, gem, tier, baseline, log, *, lim
     graph, root = _graph(gd, spec)
     used = set(map(int, spec["nodes"]))
     core = ((used & set(graph)) - set(map(int, spec.get("weaponSets", {})))) | {root}
-    reach = radius+2 if layout else radius
+    reach = radius+4 if layout else radius
     paths = nx.multi_source_dijkstra_path_length(graph, sorted(core), cutoff=reach)
     branch = {int(n) for n, mode in spec.get("weaponSets", {}).items()
               if int(mode) == 1 and int(n) in graph and int(n) in used}
@@ -392,7 +392,12 @@ def challenge_nearby_notables(worker, gd, spec, gem, tier, baseline, log, *, lim
     proposals = []
     for node in sorted(graph if layout else paths.keys() | alternate.keys()):
         meta = gd.nodes[node]
-        if node in used or not meta.get("isNotable") or meta.get("isKeystone"):
+        if node in used:
+            continue
+        if meta.get("isKeystone") and layout:
+            log.append(dict(target=node, name=meta["name"], status="keystone_outside_notable_search"))
+            continue
+        if not meta.get("isNotable") or meta.get("isKeystone"):
             continue
         row = dict(target=node, name=meta["name"], status="no_shared_path", reach=reach,
                    shared_hops=paths.get(node), primary_hops=alternate.get(node))
@@ -436,12 +441,26 @@ def challenge_nearby_notables(worker, gd, spec, gem, tier, baseline, log, *, lim
             screens.append((row,trial))
         seen.add(row["target"])
     optional.sort(key=lambda pair:-pair[0].get("net_per_point",0))
+    if layout:
+        # Keep the existing short-route budget. Reserve a small separate
+        # shortlist for deeper branches, avoiding a distance-only veto.
+        deeper = [pair for pair in optional if len(pair[0]["added"]) > radius + 2]
+        optional = [pair for pair in optional if len(pair[0]["added"]) <= radius + 2]
+        for rank, (row, trial) in enumerate(deeper, 1):
+            row.update(route_rank=rank, route_limit=4, search="extended")
+            if rank <= 4:
+                screens.append((row, trial))
+            else:
+                row.update(status="route_limit")
     for rank,(row,trial) in enumerate(optional,1):
         row.update(route_rank=rank, route_limit=extra_routes)
         if rank<=extra_routes:
             screens.append((row,trial))
         else:
             row.update(status="route_limit")
+    # Stable ties should favour fewer point changes, including when a
+    # longer proposal came from the separate extended shortlist.
+    screens.sort(key=lambda pair: len(pair[0]["added"]) + len(pair[0]["removed"]))
     for row,trial in screens:
         ev = worker.evaluate_spec(dict(trial, includeExports=False, config=baseline.witnessed_config))
         if not ev.ok:

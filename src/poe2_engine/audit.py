@@ -48,6 +48,7 @@ POTENTIAL_PADDING_KEYS = {
     "useFrenzyCharges",
     "useEnduranceCharges",
     "multiplierRage",
+    "multiplierMinionRage",
     "buffOnslaught",
     "buffArcaneSurge",
     # Enemy Ailments & Armour Break (PoB2 ConfigOptions.lua)
@@ -110,6 +111,7 @@ EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
     "usePowerCharges",
     "useEnduranceCharges",
     "multiplierRage",
+    "multiplierMinionRage",
     "conditionReloadedRecently",
     "multiplierBoltsReloadedPer6Seconds",
     "multiplierBoltsReloadedPer8Seconds",
@@ -590,12 +592,19 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyArmourBroken")
         if "uruk's smelting" in equipped_gems_low:
             backed_earned.add("multiplierUruksSmeltingStacks")
-    if cfg_in.get("conditionUsedSkillFromReadyStanceRecently") or cfg_in.get("conditionEnemySunderedArmour"):
+    if (cfg_in.get("conditionUsedSkillFromReadyStanceRecently") or cfg_in.get("conditionEnemySunderedArmour")
+            or cfg_in.get("multiplierMinionRage")):
         from poe2_engine.data_extractor import load_game_data
         from poe2_engine.melee_discovery import applies_sundered_armour
 
         gd = load_game_data(cache_dir, auto_extract=False)
         main = gd.gems_by_name.get(skill_name)
+        if main and cfg_in.get("multiplierMinionRage"):
+            from .minion_rage import minion_ramp_stacks
+            from .pob_runtime import BuildStats
+
+            if float(cfg_in["multiplierMinionRage"]) <= minion_ramp_stacks(main, BuildStats.from_dict(stats)):
+                backed_earned.add("multiplierMinionRage")
         active = [gd.gems_by_name.get(w.get("gemName")) for w in raw.get("groupWitnesses", [])
                   if float(w.get("speed") or 0) > 0]
         if gd.gem_has_skill_type(main, "ReadiedSkill") and any(
@@ -613,9 +622,9 @@ def audit_reference_pob(
         backed_earned.add("usePowerCharges")
     if gen_power and has_resonance:
         backed_earned.add("useEnduranceCharges")
-    if bool(stats.get("canGainRage", False)) or any(
-        k in equipped_gems_low for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry")
-    ):
+    if (bool(stats.get("canGainRage", False)) or stats.get("rageOnHit")
+            or any(w.get("rageOnHit") for w in raw.get("groupWitnesses", []))
+            or equipped_gems_low.intersection({"eternal rage", "raging cry"})):
         backed_earned.add("multiplierRage")
     if bool(stats.get("canApplyFireExposure", False)):
         backed_earned.add("conditionEnemyFireExposure")

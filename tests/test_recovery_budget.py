@@ -121,3 +121,73 @@ def test_partner_summary_uses_only_verified_enabled_links():
     group["enabled"] = False
     preserve_verified_loadout(entry, spec)
     assert entry.partner_supports == []
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("other,expected", [(True, "Heavy Swing"), (False, "Medved's Felling")])
+def test_witnessed_rescore_charges_auxiliary_links_and_refunds_main(gd, monkeypatch, fallback, other, expected):
+    from types import SimpleNamespace
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.rotation_optimizer import rescore_main_supports_for_witnessed_state
+
+    paid, free = [gd.find_gem(n) for n in ("Medved's Felling", "Heavy Swing")]
+    assert paid.is_lineage and not free.is_lineage
+    economy = EconomySnapshot("test", 0, unique_prices_divine={paid.name: 7.25})
+    spec = {"skills": [{"gems": [{"name": "Eviscerate"}, {"name": paid.name}]},
+                       {"enabled": other, "gems": [{"name": paid.name}]}]}
+    monkeypatch.setattr(gd, "get_compatible_supports", lambda *a, **k: [paid, free])
+    monkeypatch.setattr(gd, "can_support_gem", lambda *a: True)
+    worker = SimpleNamespace(
+        evaluate_spec=lambda spec: SimpleNamespace(ok=True, stats=SimpleNamespace(effective_dps=100)),
+        score_supports=lambda **kw: {"scores": {} if fallback else {
+            1: {"name": paid.name, "dps": 150}, 2: {"name": free.name, "dps": 120}}},
+    )
+    trace = {}
+    links = rescore_main_supports_for_witnessed_state(
+        worker, gd, spec, gd.find_gem("Eviscerate"), [paid], BUDGET_TIERS["endgame"],
+        link_budget=7.25, economy=economy, trace=trace, can_freeze_pinnacle=True)
+    assert links[0].name == expected
+    assert trace["available"] == (0 if other else 7.25)
+    if other:
+        assert trace["exclusions"][paid.name] == dict(reason="over_budget", price=7.25, available=0)
+
+
+def test_unique_replacement_cannot_inherit_granted_sockets():
+    from poe2_engine.uniques import format_unique_for_pob
+
+    previous = "Rarity: UNIQUE\nDonor\nPlate\nSockets: S S S S\nRune: Iron Rune"
+    replacement = "Receiver\nPlate\n+25 to Strength"
+    result = format_unique_for_pob(replacement, replaced_rare_raw=previous, slot="Body Armour")
+    assert "Sockets:" not in result and "Rune:" not in result
+    rare = "Rarity: RARE\nEngine Chest\nPlate\nSockets: S S\nRune: Iron Rune"
+    result = format_unique_for_pob(replacement, replaced_rare_raw=rare, slot="Body Armour")
+    assert "Sockets: S S" in result and "Rune: Iron Rune" in result
+
+
+def test_replay_preserves_offhand_when_a_unique_displaced_a_shield(gd):
+    from poe2_engine.trainer import _apply_saved_uniques
+
+    def plan(offhand):
+        return synthesize_gear_plan(gd, gd.find_gem("Comet"), "endgame", 95,
+                                    weapon_type_override="Wand", explore_offhand=offhand)
+
+    def hands(gear):
+        equipped = _apply_saved_uniques(gd, gear, [dict(slot="Weapon 2", name="Threaded Light")])
+        return [i["raw"] for i in equipped.items if i["slot"].startswith("Weapon 2")]
+
+    from dataclasses import MISSING, fields
+    from poe2_engine.site_exporter import _reconstruct_spec_and_gear
+
+    cls, asc = next((c, a) for c in gd.classes.values() for a in c.ascendancies if a.name == "Stormweaver")
+    data = {field.name: 0 for field in fields(ArchiveEntry)
+            if field.default is MISSING and field.default_factory is MISSING}
+    data.update(class_id=cls.id, ascendancy_name=asc.name, main_skill="Comet", synthesis_offhand="Shield",
+                supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
+                budget_tier="endgame", weapon_family="Wand", equipped_uniques=[dict(slot="Weapon 2",
+                            name="Threaded Light", base="Woven Focus", divines=0.1)])
+    entry = ArchiveEntry.from_dict(data)
+    original = hands(plan("Shield"))
+    assert original and original[0] == original[1]
+    _, replay, _, _ = _reconstruct_spec_and_gear(gd, EconomySnapshot("test", 0), entry, "endgame", False)
+    assert [i["raw"] for i in replay.items if i["slot"].startswith("Weapon 2")] == original
+    assert ArchiveEntry.__dataclass_fields__["synthesis_offhand"].default == ""
