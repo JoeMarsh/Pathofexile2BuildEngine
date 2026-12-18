@@ -106,3 +106,18 @@ def test_verified_utilities_survive_without_charge_setup():
     spec["skills"] = skills[:1]
     preserve_verified_loadout(entry, spec)
     assert entry.verified_utilities["groups"] == []
+
+def test_partner_summary_uses_only_verified_enabled_links():
+    from types import SimpleNamespace
+    from poe2_engine.trainer import preserve_verified_loadout
+
+    entry = SimpleNamespace(verified=True, custom_rare_items={}, charge_setup=None,
+                            one_button=False, main_skill="A", budget_tier="endgame",
+                            combo_partner="B", partner_supports=["Removed"])
+    group = {"gems": [{"name": "B"}, {"name": "Valid"}, {"name": "Disabled", "enabled": False}]}
+    spec = dict(level=95, skills=[{"gems": [{"name": "A"}]}, group], items=[])
+    preserve_verified_loadout(entry, spec)
+    assert entry.partner_supports == ["Valid"]
+    group["enabled"] = False
+    preserve_verified_loadout(entry, spec)
+    assert entry.partner_supports == []

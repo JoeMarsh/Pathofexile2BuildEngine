@@ -4285,10 +4285,20 @@ def sanitize_ci_es_bypass_nodes(
     # Spirit, Minion Life, or WS1 Attributes) and ensure core (allocMode=0) and WS2 are 100% connected & balanced!
     if w1_list or w2_list:
         g_ws = game_data.main_graph_for(asc_name, list(asc_nodes or ()))
+        # Branch search permits an offensive notable with an incidental
+        # attribute. Keep its explicit binding on export. Promoting it to
+        # shared would grant free stats on swap and truncate the other set.
+        def protected_primary(n):
+            node = game_data.nodes.get(n, {})
+            mixed = (node.get("isNotable") and not node.get("isAttribute")
+                     and any(str(stat).strip() and not _ATTR_STAT_RE.search(str(stat).lower())
+                             for stat in node.get("stats") or ()))
+            return is_trunk_protected_node(node, allow_attribute_bridge=bool(mixed))
+
         bad_w1 = {
             n
             for n in w1_list
-            if is_trunk_protected_node(game_data.nodes.get(n, {}), allow_attribute_bridge=False)
+            if protected_primary(n)
         }
         bad_w2 = {
             n

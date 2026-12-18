@@ -307,6 +307,7 @@ def paid_debuff_cycle(
         due = active[g.index][1] - cast - g.curse_delay
         advance(max(swap, due - elapsed))
         if g.mana_cost > pool or (mana < g.mana_cost and not regen):
+            waiting += seconds - elapsed
             advance(seconds)
             break
         if mana < g.mana_cost:

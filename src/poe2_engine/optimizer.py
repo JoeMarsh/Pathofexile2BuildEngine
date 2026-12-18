@@ -4694,7 +4694,25 @@ def optimize_support_gems(
     # healthy builds don't waste damage slots before tree mana nodes are allocated!).
     mana_trigger_thresh = 1.08 if has_full_tree else 1.45
     already_has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in chosen)
-    if best_eval.ok and not already_has_mana_sup and _mana_deficit_ratio(best_eval) > mana_trigger_thresh:
+    needs_repair = best_eval.ok and not already_has_mana_sup and _mana_deficit_ratio(best_eval) > mana_trigger_thresh
+    if needs_repair and any(g.index == 1 and g.chaos_debuff_dps and g.duration for g in _base_witnesses):
+        # The fast worker can hold a rejected trial. Re-evaluate the exact
+        # retained links before deciding whether cast spam predicts a deficit.
+        from .rotation_optimizer import paid_debuff_cycle
+
+        retained = _build_spec_dict(
+            cls, asc, level, main_gem, chosen, spirit_gems, gear, nodes, attribute_choices,
+            tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
+            main_count=main_count, one_button=one_button,
+        )
+        checked = _trial_evaluation(retained, chosen)
+        cycle = paid_debuff_cycle(checked.stats, worker.witness_groups(), one_button) if checked.ok else None
+        if cycle is not None and cycle.realized_paid_dps > 0 and cycle.mana_throttle_mult >= 1.0 - 1e-8:
+            needs_repair = False
+            if screen is not None:
+                screen["refresh_payment"] = dict(links=[g.name for g in chosen], spend=cycle.cycle_mana,
+                                                 spam_ratio=_mana_deficit_ratio(best_eval), result="no_wait")
+    if needs_repair:
         cur_sust_dps = _eval_dps_metric(best_eval, enforce_mana=True)
         cur_deficit = _mana_deficit_ratio(best_eval)
         primary_mana_names: tuple[str, ...] = (

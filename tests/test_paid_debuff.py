@@ -60,3 +60,12 @@ def test_one_funded_debuff_only_regardless_of_native_multiplier(factor):
     plan = paid_debuff_cycle(s, [spell(), totem, clear], False, 4)
     assert plan.cycle_mana == 15
     assert plan.realized_paid_dps == pytest.approx((3.5 * 100 + 2.5 * 10) / 4)
+
+
+def test_a_depleted_pool_is_not_reported_as_a_fully_funded_refresh():
+    result = paid_debuff_cycle(replace(stats(), mana_regen=0, mana_unreserved=10), [spell()], False, 20)
+    assert result.realized_paid_dps > 0
+    assert 0 < result.mana_throttle_mult < 1
+    impossible = paid_debuff_cycle(replace(stats(), mana_unreserved=9), [spell()], False, 20)
+    assert impossible.realized_paid_dps == impossible.mana_throttle_mult == 0
+    assert paid_debuff_cycle(stats(), [spell()], False, 20).mana_throttle_mult == 1

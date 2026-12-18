@@ -1194,6 +1194,15 @@ def preserve_verified_loadout(entry, spec):
             entry.custom_rare_items[item["slot"]] = item["raw"]
     if spec.get("mainSocketGroup", 1) != 1 or not spec.get("skills"):
         return
+    # Later legality and reservation repairs can remove proposed links.
+    # Derive the archive summary and inherited links from the verified group.
+    partner = getattr(entry, "combo_partner", "")
+    if partner:
+        matches = [group["gems"] for group in spec["skills"][1:]
+                   if group.get("enabled", True) and group.get("gems")
+                   and group["gems"][0].get("enabled", True)
+                   and group["gems"][0].get("name") == partner]
+        entry.partner_supports = [g["name"] for g in matches[0][1:] if g.get("enabled", True)] if len(matches) == 1 else []
     if not entry.charge_setup:
         entry.verified_utilities = dict(
             level=spec["level"], tier=entry.budget_tier, one_button=entry.one_button, skill=entry.main_skill,

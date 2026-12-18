@@ -19,6 +19,12 @@ def test_unequal_intact_weapon_sets_do_not_grant_free_shared_passives():
             nodes={n:dict(name="Damage",stats=["4% increased Damage"]) for n in graph})
     main, first, second = [1,2,3,4,5],[2,3,4,5],[6,7,8]
     assert sanitize_ci_es_bypass_nodes(gd,0,"Test",[],main,first,second)==(main,first,second)
+    gd.nodes[4].update(isNotable=True, stats=["10% increased Damage", "+10 to Dexterity"])
+    assert sanitize_ci_es_bypass_nodes(gd,0,"Test",[],main,first,second)==(main,first,second)
+    for protected in (["+10 to Dexterity"], ["5% increased maximum Life", "+10 to Dexterity"]):
+        gd.nodes[4]["stats"] = protected
+        assert 4 not in sanitize_ci_es_bypass_nodes(gd,0,"Test",[],main,first,second)[1]
+    gd.nodes[4].update(isNotable=False, stats=["4% increased Damage"])
     gd.nodes[2]["isKeystone"]=True
     assert 2 not in sanitize_ci_es_bypass_nodes(gd,0,"Test",[],main,first,second)[1]
 
