@@ -57,3 +57,52 @@ def test_archive_preserves_verified_swap_and_bound_utility(gd):
     assert [g["slot"] for g in after["items"]] == ["Weapon 1 Swap", "Weapon 1 Set 3"]
     after["skills"][2]["gems"].pop()
     assert entry.charge_setup["verified_groups"][1] == curse
+
+
+def test_support_screen_prices_whole_trial_and_records_actual_room(gd):
+    from poe2_engine.optimizer import _affordable_supports
+
+    gem = gd.support_gems_by_name
+    first, second = gem["Medved's Felling"], gem["Uul-Netol's Embrace"]
+    free = gem["Heavy Swing"]
+    economy = EconomySnapshot("test", 0, unique_prices_divine={first.name: 4.25, second.name: 6})
+    screen = {"exclusions": {}}
+    assert _affordable_supports([first, free], 4.25, economy, screen)
+    assert _affordable_supports([second], 6, economy, screen)
+    assert not _affordable_supports([first, second], 10, economy, screen)
+    assert screen["budget_rejections"] == [
+        dict(supports=[first.name, second.name], required=10.25, available=10)
+    ]
+    assert not screen["exclusions"]
+    assert not _affordable_supports([second], 5.99, economy, screen)
+    assert screen["exclusions"] == {second.name: "over_budget"}
+    assert _affordable_supports([free], 0, None)
+    assert _affordable_supports([first], None, None)
+    assert not _affordable_supports([first], 0, None)
+
+
+def test_cold_start_spreads_blueprints_before_repeating():
+    from poe2_engine.trainer import _prioritize_blueprints
+    pool = [("a", "a1"), ("a", "a2"), ("b", "b1"), ("c", "c1"), ("a", "a3")]
+    pulls = {"b": 1, "c": 2}
+    assert _prioritize_blueprints(pool, {}) == [pool[0], pool[2], pool[3], pool[1]]
+    assert _prioritize_blueprints(pool, pulls) == [pool[0], pool[1], pool[2]]
+    assert pulls == {"b": 1, "c": 2}
+
+
+def test_verified_utilities_survive_without_charge_setup():
+    from types import SimpleNamespace
+    from poe2_engine.trainer import preserve_verified_loadout
+
+    entry = SimpleNamespace(verified=True, custom_rare_items={}, charge_setup=None,
+                            one_button=False, main_skill="A", budget_tier="endgame")
+    skills = [{"gems": [{"name": "A"}]}, {"gems": [{"name": "B"}]}]
+    spec = dict(level=95, skills=skills, items=[])
+    preserve_verified_loadout(entry, spec)
+    assert entry.charge_setup is None
+    assert entry.verified_utilities["groups"] == skills[1:]
+    skills[1]["gems"].append({"name": "C"})
+    assert entry.verified_utilities["groups"][0]["gems"] == [{"name": "B"}]
+    spec["skills"] = skills[:1]
+    preserve_verified_loadout(entry, spec)
+    assert entry.verified_utilities["groups"] == []

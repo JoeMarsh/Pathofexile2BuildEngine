@@ -18,7 +18,7 @@ from poe2_engine.data_extractor import (
     GemInfo,
     support_family_keys,
 )
-from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier
+from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, price_of_lineage_support
 from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
@@ -3606,6 +3606,24 @@ def _build_spec_dict(
     return spec_dict
 
 
+def _affordable_supports(
+    links: list[GemInfo], available: float | None, economy: EconomySnapshot | None, screen: dict | None = None,
+) -> bool:
+    """Check all paid links together, including during greedy and replacement trials."""
+    if available is None:
+        return True
+    paid = [g for g in links if g.is_lineage]
+    cost = sum(price_of_lineage_support(g.name, economy) for g in paid)
+    if cost <= max(0.0, available) + 1e-8:
+        return True
+    if screen is not None:
+        screen.setdefault("budget_rejections", []).append(dict(
+            supports=[g.name for g in paid], required=cost, available=max(0.0, available)))
+        if len(paid) == 1:
+            screen["exclusions"][paid[0].name] = "over_budget"
+    return False
+
+
 def optimize_support_gems(
     worker: PoBWorker,
     game_data: GameData,
@@ -3628,6 +3646,8 @@ def optimize_support_gems(
     one_button: bool = False,
     main_count: int = 1,
     screen_log: list[dict] | None = None,
+    support_allowance: float | None = None,
+    economy: EconomySnapshot | None = None,
 ) -> tuple[list[GemInfo], EvaluationResult]:
     """Greedily pick the best unique support gems verified directly by PoB2 DPS gain.
 
@@ -4538,6 +4558,9 @@ def optimize_support_gems(
                 out_c.pop("conditionEnemyFireExposure", None)
         return out_c
 
+    if support_allowance is not None:
+        candidates = [s for s in candidates if _affordable_supports([s], support_allowance, economy, screen)]
+
     # Phase 1: Pick pure DAMAGE supports first! Keep pure mana-cost supports (Lifetap / Efficiency / Inspiration)
     # out of the greedy damage-support loop so we NEVER double-tax main links with Lifetap + Efficiency II
     # or waste damage slots before gear/tree mana sustain is evaluated!
@@ -4633,6 +4656,8 @@ def optimize_support_gems(
             if "brutality" in sup_low and any(_is_poison_sup_name(s.name.lower()) for s in loc_chosen):
                 continue
             trial = loc_chosen + [sup]
+            if not _affordable_supports(trial, support_allowance, economy, screen):
+                continue
             trial_cfg = _cfg_for_support_trial(trial)
             spec = _build_spec_dict(
                 cls, asc, level, main_gem, trial, spirit_gems, gear, nodes, attribute_choices,
@@ -4709,6 +4734,8 @@ def optimize_support_gems(
                     candidate_trials.append(chosen[:drop_idx] + chosen[drop_idx + 1 :] + [ms_gem])
             best_sub: tuple[list[GemInfo], set[str], EvaluationResult, float] | None = None
             for trial_ms in candidate_trials:
+                if not _affordable_supports(trial_ms, support_allowance, economy, screen):
+                    continue
                 spec_ms = _build_spec_dict(
                     cls, asc, level, main_gem, trial_ms, spirit_gems, gear, nodes, attribute_choices,
                     tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,

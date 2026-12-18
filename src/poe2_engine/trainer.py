@@ -214,6 +214,7 @@ class ArchiveEntry:
     weapon_family: str = ""
     charge_setup: dict[str, Any] | None = None
     rare_tier: str = ""
+    verified_utilities: dict[str, Any] | None = None
 
     @property
     def partner_was_pruned(self) -> bool:
@@ -601,6 +602,8 @@ def _append_experience(entry: ArchiveEntry, sim_dict: dict[str, Any], path: Path
     record = {
         "timestamp": entry.updated_at,
         "archetype": entry.archetype_key,
+        "verified": entry.verified,
+        "verification_violations": list(entry.verification_violations),
         "behavior_cell": entry.behavior_cell,
         "budget_tier": entry.budget_tier,
         "supports": entry.supports,
@@ -1189,7 +1192,14 @@ def preserve_verified_loadout(entry, spec):
     for item in spec.get("items", ()):
         if item["slot"].endswith(" Swap") and item.get("raw", "").startswith("Rarity: RARE"):
             entry.custom_rare_items[item["slot"]] = item["raw"]
-    if entry.charge_setup and spec.get("mainSocketGroup", 1) == 1:
+    if spec.get("mainSocketGroup", 1) != 1 or not spec.get("skills"):
+        return
+    if not entry.charge_setup:
+        entry.verified_utilities = dict(
+            level=spec["level"], tier=entry.budget_tier, one_button=entry.one_button, skill=entry.main_skill,
+            groups=copy.deepcopy(spec["skills"][1:]),
+        )
+    else:
         entry.charge_setup = dict(entry.charge_setup, verified_level=spec["level"],
                                   verified_groups=copy.deepcopy(spec["skills"][1:]))
 
@@ -1971,6 +1981,15 @@ def _run_loadout(
 
     support_screens = [] if task.get("discovery_trace") else None
     dependency_log = {}
+    from .economy import equipped_lineage_cost
+    from .optimizer import _affordable_supports
+
+    def support_allowance() -> float | None:
+        if tier.is_ssf:
+            return None
+        reserved = equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
+        return max(0.0, eff_max_div - gear.estimated_divines - reserved)
+
     # 1. Support gem selection / mutation (strict Lineage budget gate & Minion Instability ban!)
     allow_lin = is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level)
     is_minion_main = "minion" in set(gem.tags)
@@ -1983,7 +2002,7 @@ def _run_loadout(
             config=earned_cfg, utility_groups=utility_groups,
             preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
             one_button=one_button,
-            screen_log=support_screens,
+            screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
         )
     elif mode == "from_zero" and parent_dict is None:
         from poe2_engine.data_extractor import support_family_keys
@@ -1997,6 +2016,8 @@ def _run_loadout(
         supports = []
         used_families: set[str] = set()
         for sup in pool:
+            if not _affordable_supports(supports + [sup], support_allowance(), economy):
+                continue
             fams = support_family_keys(sup)
             if fams & used_families:
                 continue
@@ -2013,21 +2034,22 @@ def _run_loadout(
             and (not is_minion_main or n.lower() != "minion instability")
         ][: tier.support_slots]
         sup_recheck_p = 0.65 if task.get("is_finals_polish") else 0.35
-        if rng.random() < sup_recheck_p or len(supports) < tier.support_slots or (
+        needs_reprice = not _affordable_supports(supports, support_allowance(), economy)
+        if rng.random() < sup_recheck_p or len(supports) < tier.support_slots or needs_reprice or (
             str(parent_dict.get("offense_profile") or "") != gear.offense_profile
         ):
             supports, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
                 config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
-                screen_log=support_screens,
+                screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
             )
     else:
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
-            screen_log=support_screens,
+            screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
         )
 
     if any(s.name.lower() == "rakiata's flow" for s in supports):
@@ -2166,7 +2188,7 @@ def _run_loadout(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
-            screen_log=support_screens,
+            screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
         )
         if len(re_sups) > len(supports):
             supports = re_sups
@@ -2494,11 +2516,16 @@ def _run_loadout(
             return _build_spec_dict(*args, **kwargs)
 
         before_unique_slots = {it["slot"] for it in gear.items if it.get("slot") and it.get("raw")}
+        # Reserve priced supports while comparing item combinations.
+        reserved_links = equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
+        reserved_links += sum(economy.price_of_lineage_support(s.name) for s in supports if s.is_lineage)
+        if tier.is_ssf:
+            reserved_links = 0.0
         gear, ev_u, sc_u = optimize_unique_synergies(
             worker, game_data, economy, cls, asc, gem, supports, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier,
             tree_sol.evaluation, tree_sol.score, _spec_fn_u,
-            max_divines_override=eff_max_div, candidate_limit=10,
+            max_divines_override=max(0.0, eff_max_div - reserved_links), candidate_limit=10,
             config=earned_cfg, utility_groups=utility_groups, playstyle=playstyle,
             empty_offhand=gear.empty_offhand,
             locked_uniques=locked_uniques_set, stat_axis=stat_axis, preserve_slots=preserve_slots,
@@ -2639,7 +2666,7 @@ def _run_loadout(
                 candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
                 preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
                 one_button=one_button, main_count=main_count,
-                screen_log=support_screens,
+                screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
             )
             if re_u_sups and [s.name for s in re_u_sups] != [s.name for s in supports]:
                 re_u_util = (
@@ -2732,7 +2759,7 @@ def _run_loadout(
                     tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
                     candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
                     one_button=one_button, preferred_supports={s.name for s in supports},
-                    screen_log=support_screens,
+                    screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
                 )
                 if re_mana_sups and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in re_mana_sups):
                     re_m_util = (
@@ -3019,7 +3046,7 @@ def _run_loadout(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
                 candidate_limit=24, config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
-                screen_log=support_screens,
+                screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
             )
             if re_bf_sups:
                 supports = re_bf_sups
@@ -3185,6 +3212,30 @@ def _run_loadout(
             run_partner_ablation=False, inspect_roundtrip_xml=bool(not is_stage1_screen),
         )
 
+    # Optional curses selected before scaling may no longer fit the final damage mix.
+    # Only remove the exact utility the verifier rejected. Recheck every legal constraint.
+    if (ver_rep.mismatched_curses and final_spec.get("mainSocketGroup", 1) == 1
+            and (not combo_pair or combo_pair.partner_skill.lower() not in ver_rep.mismatched_curses)
+            and all(v.startswith("mismatched_curse:") for v in ver_rep.hard_violations)):
+        rejected = set(ver_rep.mismatched_curses)
+
+        def retained(group):
+            links = group.get("gems") or []
+            return (not links or not group.get("enabled", True) or not links[0].get("enabled", True)
+                    or links[0].get("name", "").strip().lower() not in rejected)
+
+        proposal = copy.deepcopy(final_spec)
+        proposal["skills"][1:] = [g for g in proposal["skills"][1:] if retained(g)]
+        contender = verify_build_spec(worker, game_data, proposal, gem, tier=tier, one_button=one_button,
+                                      run_partner_ablation=bool(combo_pair), inspect_roundtrip_xml=True)
+        accepted = contender.valid and contender.xml_roundtrip_ok
+        dependency_log["curse_repair"] = dict(violations=list(ver_rep.hard_violations),
+                                               removed=sorted(rejected), accepted=accepted,
+                                               remaining=list(contender.hard_violations))
+        if accepted:
+            final_spec, ver_rep = proposal, contender
+            utility_groups = [g for g in utility_groups or [] if retained(g)]
+
     # A support that wins on a fully funded hit may lose over the rotation.
     # Rank replacements without Rage, then verify both at their own cadence.
     if (ver_rep.valid and not is_stage1_screen and ver_rep.rage_price
@@ -3202,7 +3253,6 @@ def _run_loadout(
                     and contender.witnessed_effective_dps > ver_rep.witnessed_effective_dps):
                 supports, final_spec, ver_rep = proposed_supports, proposal, contender
 
-    from .economy import equipped_lineage_cost
     from .charge_discovery import try_charge_setup
     charge_setup = None
     if not is_stage1_screen and not one_button and enable_weapon_sets and enable_uniques:
@@ -4259,6 +4309,18 @@ class TournamentController:
         }
 
 
+def _prioritize_blueprints(pool, pulls):
+    """Fill the first trial for each archetype before scheduling second trials."""
+    scheduled = dict(pulls)
+    rounds = [[], []]
+    for key, blueprint in pool:
+        n = scheduled.get(key, 0)
+        if n < len(rounds):
+            rounds[n].append((key, blueprint))
+            scheduled[key] = n + 1
+    return rounds[0] + rounds[1]
+
+
 def train_on_simulator(
     game_data: GameData,
     economy: EconomySnapshot,
@@ -4449,14 +4511,7 @@ def train_on_simulator(
                 # Prioritize unvisited / lightly-visited blueprint arms first when resuming an archive,
                 # and cap up-front blueprint queue to unvisited/single-pull blueprints so resumed slices
                 # never re-loop the same seeded arms instead of advancing Tournament breadth & sleeper stages!
-                prioritized_pool = [
-                    pair
-                    for _, pair in sorted(
-                        enumerate(legal_seed_pool),
-                        key=lambda iv: (archive.arm_pulls.get(iv[1][0], 0), iv[0]),
-                    )
-                    if archive.arm_pulls.get(pair[0], 0) < 2
-                ]
+                prioritized_pool = _prioritize_blueprints(legal_seed_pool, archive.arm_pulls)
                 target_seed_eps = max(
                     0,
                     min(

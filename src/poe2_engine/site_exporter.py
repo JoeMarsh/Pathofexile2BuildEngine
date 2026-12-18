@@ -962,6 +962,14 @@ def _reconstruct_spec_and_gear(
     from .charge_discovery import equip_charge_setup
     if equip_charge_setup(gd, spec, getattr(entry, "charge_setup", None)):
         gear.items = spec["items"]
+    # For exact restores, keep verified links including intentionally empty slots.
+    # A changed budget, control scheme or Spirit allowance still requires a fresh selection.
+    saved = getattr(entry, "verified_utilities", None)
+    if (saved and entry.verified and not entry.charge_setup and max_spirit is None
+            and spec.get("mainSocketGroup", 1) == 1
+            and saved["tier"] == budget_name and saved["level"] == spec["level"]
+            and saved["one_button"] == is_1b and saved["skill"] == entry.main_skill):
+        spec["skills"][1:] = copy.deepcopy(saved["groups"])
     s_sock = getattr(entry, "spatial_jewel_socket", None)
     if getattr(entry, "socket_jewels", None):
         spec["socketJewels"] = dict(entry.socket_jewels)

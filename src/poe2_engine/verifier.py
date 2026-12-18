@@ -153,6 +153,7 @@ class VerificationReport:
     xml_roundtrip_ok: bool = True
     dropped_slots: list[str] = field(default_factory=list)
     dropped_nodes: list[int] = field(default_factory=list)
+    mismatched_curses: list[str] = field(default_factory=list)
 
 
 def compute_freeze_duty_cycle(
@@ -1043,18 +1044,22 @@ def verify_build_spec(
     ele_share = shares["Fire"] + shares["Cold"] + shares["Lightning"]
     chaos_share = shares["Chaos"]
     has_rakiata_main = "rakiata's flow" in {s.lower() for s in main_sup_names}
+    mismatches = []
     for grp in util_groups:
         gems = grp.get("gems") or []
         if not gems:
             continue
         g0_low = str(gems[0].get("name", "")).strip().lower()
         if g0_low == "elemental weakness" and ele_share < 0.10 and chaos_share >= 0.55:
+            mismatches.append(g0_low)
             _add_violation("mismatched_curse:elemental_weakness_on_chaos_build", "swap_chaos_curse")
         elif g0_low == "elemental weakness" and has_rakiata_main:
             _add_violation("rakiatas_flow_with_ele_weakness_anti_synergy", "strip_rakiata_curses")
         elif g0_low == "vulnerability" and phys_share < 0.08 and chaos_share >= 0.70:
+            mismatches.append(g0_low)
             _add_violation("mismatched_curse:vulnerability_on_chaos_build", "swap_chaos_curse")
         elif g0_low == "vulnerability" and phys_share < 0.08 and ele_share >= 0.75:
+            mismatches.append(g0_low)
             _add_violation("mismatched_curse:vulnerability_on_elemental_build", "swap_elemental_curse")
 
     # --- INVARIANT 8: Single-Use Cost Affordability (Crossbow Reload-Amortized) ---
@@ -1199,6 +1204,7 @@ def verify_build_spec(
     return VerificationReport(
         valid=(len(violations) == 0),
         hard_violations=violations,
+        mismatched_curses=mismatches,
         warnings=warnings,
         repair_hints=hints,
         witnessed_config=witnessed_cfg,

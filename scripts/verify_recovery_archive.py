@@ -25,6 +25,26 @@ def summarize(spec):
     return items, skills
 
 
+def replay_socket_dps(worker, gd, spec, entry):
+    """Match the trainer's time-weighted objective without selecting a new setup."""
+    from poe2_engine.mark_search import HONEST_BOSS_CONFIG, ICE, MARKS, THUNDER, measure_socket_setup, saved_sockets
+
+    candidate = deepcopy(spec)
+    groups = saved_sockets(candidate["skills"])
+    names = [g["gems"][0]["name"] for g in groups]
+    mark = next((name for name in names if name in MARKS), "")
+    herald = next((name for name in names if name in (ICE, THUNDER)), "")
+    candidate.update(config=dict(HONEST_BOSS_CONFIG), includeGroupWitness=True)
+    loaded = worker.evaluate_spec(candidate)
+    if not loaded.ok:
+        return None
+    supports = [gd.support_gems_by_name[name] for name in entry.supports]
+    measured = measure_socket_setup(worker, gd, candidate, gd.find_gem(entry.main_skill), supports,
+                                    entry.one_button, loaded.main_skill_name, mark=mark, herald=herald)
+    # select_mark_herald stores the weighted trial to the nearest whole DPS.
+    return round(measured[1]) if measured else None
+
+
 def check(worker, gd, econ, path, out, *, as_saved=False):
     trial = json.loads(path.read_bytes())
     entry = ArchiveEntry.from_dict(trial["entry"])
@@ -57,6 +77,11 @@ def check(worker, gd, econ, path, out, *, as_saved=False):
                   original=entry.effective_dps, dps=report.witnessed_effective_dps, issues=report.hard_violations,
                   warnings=report.warnings, xml=report.xml_roundtrip_checked and report.xml_roundtrip_ok,
                   needs_payment=needs_payment, payment=report.charge_payment)
+    if report.valid and entry.mark_herald_groups is not None:
+        result["snapshot_dps"] = result["dps"]
+        result["dps"] = replay_socket_dps(worker, gd, spec, entry)
+        if result["dps"] is None:
+            result["issues"] = [*result["issues"], "socket_price_unavailable"]
     if report.valid and result["xml"] and (not needs_payment or report.charge_payment):
         spec.update(config=report.witnessed_config, includeExports=True)
         ev = worker.evaluate_spec(spec)
