@@ -31,6 +31,9 @@ Use [run note], [price file], [budget], [seed plan] and [output path].
 Start at step [number]. First verify the evidence needed from the previous step.
 Keep player files [reference folder] out of generation. Work locally with Preview.
 Investigate one unresolved difference at a time, beginning with [category, goal or first blocker].
+For uncertain mechanics, follow “Checking a mechanic”. Check the local game database against the installed files.
+Cross-check online using only explicitly verified PoE2 1.0.0+ evidence applicable to the target game patch.
+Record both checks. A conflict or missing evidence stays unknown. Never infer a version from a page date.
 Report what the engine chose instead and why. Quote the search trace or say unobserved.
 Test legal access and the paired result independently. Include what changed to pay for the choice.
 Fix only a reproducible general defect. No hints, likeness bonuses or named-build exceptions.
@@ -49,6 +52,15 @@ Stop if the inputs cannot be matched or the comparison needs a decision about ob
 | Can we discover it? | Generate again without player data, targets or hints. Independently reload winners and retained alternatives. | Separate counts for primary selections, alternatives and forced diagnostics |
 
 A diagnostic success establishes one reachable path under the verifier. A failed bounded search identifies a blocker in that search. Neither proves a universal answer. A difference can be a sensible tradeoff. Never add a reward for matching the player.
+
+### Checking a mechanic
+
+Use these checks for a missing or disputed effect, eligibility rule, cost, trigger, timing assumption or surprising result. Keep the evidence outside the blind search.
+
+1. **Identify the target.** Record the exact PoE2 game patch and league separately from the Steam build ID, tree version and PoB revision. A tree labelled `1_0` or a recent upload does not establish a game patch.
+2. **Query the [local game database](local-game-index.md) first.** Run `info` with `--steam` against the installed client and use the same check on lookups. Confirm the snapshot matches the target patch. Record the client build, table, internal effect or stat ID, level, quality, units and role. Distinguish the socketable gem from item grants and monster effects. If data is missing, ambiguous or stale, inspect the matching installed balance files or rebuild into a separate database. Preserve frozen snapshots. A missing row does not prove that the effect cannot happen.
+3. **Check online independently.** Accept mechanics evidence only for **Path of Exile 2 patch 1.0.0 or later**. Require an explicit game version or a traceable versioned source for the specific claim. Start with official patch notes and hotfixes. Check intervening changes through the target patch, including lettered hotfixes. Do not apply a later change retroactively. A current page, search snippet, league name, guide date or PoB release number alone is insufficient. Exclude PoE1, pre-1.0.0 and unversioned claims. Record the URL, version evidence, date checked and relevant rule. Use poe.ninja for player choices and prices. A popularity ranking cannot establish a mechanic.
+4. **Test the rule.** Compare a minimal positive case with a negative control in pinned Preview and the engine. Client stats can establish a value while leaving server timing, hit overlap or sustained uptime unknown. Seek a matching in-game observation for those questions. If the sources conflict or a required check is unavailable, state what remains unknown, show the result without the disputed benefit and keep material gaps open. Never tune the model to make a reference win.
 
 ## 1. Freeze the experiment
 
@@ -146,6 +158,8 @@ The first command writes `plan.json`. Confirm every pair is present. The history
 
 ## 5. Isolate and repair the first cause
 
+For a suspected mechanics error, complete [the evidence checks](#checking-a-mechanic) before changing a rule.
+
 Example for a selectable ascendancy effect. Use the effect name or ID from the current comparison. These commands never change generation.
 
 ~~~powershell
@@ -190,6 +204,9 @@ Primary selections, retained alternatives and diagnostic-only successes
 For each gap
   Reference choice and preferred option, seed and weapon set
   Trigger, provider, cost, displaced pieces and eligibility
+  Target game patch, client build, database freshness, table, effect ID and value with units
+  Online URL, explicit PoE2 patch evidence (1.0.0+), date checked and applicability through target patch
+  Positive and negative controls, disagreements, missing evidence and conservative result
   Observed stage, attempt ID, winner, binding rule or unobserved
   Controlled substitution, signed changes, uptime and uncertainty
   Reverse test, conclusion and evidence file with key

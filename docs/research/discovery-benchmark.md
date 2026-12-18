@@ -2,6 +2,10 @@
 
 Keep one family active at a time. Use [the operator guide](discovery-method.md) to investigate any failures. The unit of transfer is a previously unseen build family. New characters or new random seeds from an already investigated family test repeatability only. Keep the first frozen result even if the build improves later.
 
+## Evidence for new runs
+
+Record the exact PoE2 game patch. Apply the [mechanics evidence checks](discovery-method.md#checking-a-mechanic) before crediting a disputed interaction. Check the local game database against the installed files and verify online claims against **PoE2 1.0.0 or later** for the target patch. Mark unsupported claims unknown. Keep the historical runs on their original pins.
+
 ## Rules recorded before reading the holdout results
 
 - Use every seed in the declared window exactly once. Record the full denominator, including failed search, export, reimport or timeout. No player data or player-specific gear enters the search. No rematching prices from the results.
