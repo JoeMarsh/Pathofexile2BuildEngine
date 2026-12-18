@@ -52,6 +52,14 @@ def load_ceilings(path, seed, count, fallback):
     return dict(enumerate(values, seed))
 
 
+def blind_task(asc, skill, cid, seed, mode, economy, ceiling, *, control=False):
+    return dict(cache_dir=str(CACHE_DIR), ep_idx=1, arm_key=f"{asc}::{skill}", class_id=cid,
+                ascendancy_name=asc, main_skill=skill, budget_name="endgame", mode="explore",
+                tree_iterations=12, playstyle=mode, audit_map_runs=6, economy=economy.to_dict(),
+                seed=seed, max_divines_override=ceiling, discovery_trace=True,
+                dependency_search=not control, explore_layouts=True)
+
+
 def search(args, gd, economy):
     """Sample each distinct layout in seed order, independent of validation results."""
     asc, skill = args.ascendancy, args.skill
@@ -60,11 +68,7 @@ def search(args, gd, economy):
     tasks = {}
     ceilings = load_ceilings(getattr(args, "ceilings", None), args.seed, args.starts, args.budget)
     for seed in range(args.seed, args.seed + args.starts):
-        task = dict(cache_dir=str(CACHE_DIR), ep_idx=1, arm_key=f"{asc}::{skill}", class_id=cid,
-                    ascendancy_name=asc, main_skill=skill, budget_name="endgame", mode="explore",
-                    tree_iterations=12, playstyle=args.mode, audit_map_runs=6, economy=economy.to_dict(),
-                    seed=seed, max_divines_override=ceilings[seed], discovery_trace=True,
-                    dependency_search=not args.control, explore_layouts=True)
+        task = blind_task(asc, skill, cid, seed, args.mode, economy, ceilings[seed], control=args.control)
         layouts[str(planned_layout(gd, task, include_scaling=args.scaling))].append(seed)
         tasks[seed] = task
     out = args.output

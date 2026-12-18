@@ -3,7 +3,11 @@
 **Assignment for the operator**
 Work on one ascendancy, primary skill, league and mode. Show whether the generator can independently produce at least one legal, mechanically similar variant. For every important difference, check access, selection and consequences. Keep the build open while a core interaction remains unexplained. Do not publish, train the catalogue, change PoB channels or move to another build during this procedure.
 
-## One-command benchmark
+## Choose the experiment first
+
+For the ranked **20 SC and 5 HC Ninja mechanics audits**, follow [unlimited discovery](ninja-audit.md) and the [Neon and Helium handoff](neon-helium-handoff.md). Start with SC01 Eviscerate. Use the evidence rules and mechanic checks here. Skip the priced commands, market inputs, spending bands and budget matching throughout this guide. Keep all in-game costs and conditions. Stop before making economic or catalogue claims.
+
+## One-command benchmark for priced comparisons
 
 Read [the benchmark rules](discovery-benchmark.md) first. Use this shorter workflow for a first-pass transfer test. The longer paired workflow below isolates changes and reruns the full intervention matrix. Use the same environment and reference file format as step 1. Start with a new run directory. The following example repeats a historical window. Pick a fresh, registered seed range for a blind transfer test.
 
@@ -31,7 +35,7 @@ Run `python scripts/discovery_delivery.py <campaign> <separate-output>` after a 
 
 Compare 60 seconds alone, with utilities, with reserved trigger costs, and six ten-second windows separated by six seconds. This regeneration-only diagnostic uses expected Energy, excludes damage from the driver, and resets partial progress at phase boundaries. It tests a limited driver pool and only reuses freed slots. Reprice any resulting changes and run full legality checks before proposing an alternative. Keep all post-search trials separate from the blind result.
 
-## Starter prompt for a new operator
+## Starter prompt for a priced comparison
 
 Copy this block, fill in the brackets and give it to the next model with this repository and the run artifacts.
 

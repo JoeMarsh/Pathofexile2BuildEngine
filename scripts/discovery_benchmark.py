@@ -29,8 +29,8 @@ def table(path, rows):
         writer.writerows(rows)
 
 
-def match(row, market, tolerance):
-    """Treat both unquoted and wholly empty baskets as incomparable."""
+def structural_match(row):
+    """Compare the two builds without using prices, outcomes or the reference's DPS."""
     parts={}
     for title,keys in zip(("tree","asc","gear","links"),COMPONENTS):
         scores=[]
@@ -39,6 +39,13 @@ def match(row, market, tolerance):
             if denominator:
                 scores.append(2*int(row[key])/denominator)
         parts[title]=mean(scores) if scores else None
+    return dict(player=row["reference"],character=row["name"],seed=str(row["seed"]),
+                score=mean(v for v in parts.values() if v is not None),**parts,
+                **{k:row[k] for k in row if k not in ("name","seed","reference")})
+
+
+def match(row, market, tolerance):
+    """Treat both unquoted and wholly empty baskets as incomparable."""
     a,b=(market[str(row[key])] for key in ("seed","reference"))
     price_a,price_b=a["subtotal"],b["subtotal"]
     gap=price_a/price_b-1 if price_a>0 and price_b>0 else None
@@ -47,18 +54,17 @@ def match(row, market, tolerance):
     matched=gap is not None and abs(gap)<=tolerance+1e-10
     status=("unknown" if gap is None else "outside" if not matched else
             "subtotal_only" if partial else "quoted_items")
-    return dict(player=row["reference"],character=row["name"],seed=str(row["seed"]),
-                cost_band=status,gap=gap,engine_subtotal=price_a,player_subtotal=price_b,
-                engine_unknown=unknown[0],player_unknown=unknown[1],
-                score=mean(v for v in parts.values() if v is not None),**parts,
-                **{k:row[k] for k in row if k not in ("name","seed","reference")})
+    return dict(**structural_match(row),cost_band=status,gap=gap,engine_subtotal=price_a,
+                player_subtotal=price_b,engine_unknown=unknown[0],player_unknown=unknown[1])
 
 
-def choose(rows):
+def choose(rows, *, structural_only=False):
     by_player=defaultdict(list)
     for row in rows:
         by_player[row["player"]].append(row)
     def priority(row):
+        if structural_only:
+            return -row["score"], int(row["seed"])
         inside=row["cost_band"] in ("subtotal_only","quoted_items")
         gap=abs(row["gap"]) if row["gap"] is not None else float("inf")
         return (not inside, -row["score"] if inside else gap, gap if inside else -row["score"], int(row["seed"]))

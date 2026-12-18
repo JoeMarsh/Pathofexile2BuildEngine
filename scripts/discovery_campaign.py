@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from audit_discovery import load
-from discovery_benchmark import choose, diversity, dump, history, match, selected_plan, table, triage
+from discovery_benchmark import choose, diversity, dump, history, match, selected_plan, structural_match, table, triage
 from discovery_diagnostics import build_plan, fingerprints
 from discovery_gate import require, state
 from discovery_search import load_ceilings
@@ -62,7 +62,7 @@ def archive_issues(row):
     return reasons
 
 
-def verify(folder, plan, economy, budget):
+def verify(folder, plan, economy, budget, *, unlimited=False):
     raw=folder/"blind"
     accepted=folder/"accepted"
     codes=folder/"codes"
@@ -80,7 +80,7 @@ def verify(folder, plan, economy, budget):
             issues=results[f.stem]=[]
             if not trial.get("ok") or not e.get("verified"):
                 issues.extend(e.get("verification_violations") or [trial.get("error") or "invalid"])
-            elif e["estimated_divines"]>plan["tasks"][f.stem]["max_divines_override"]+1e-8:
+            elif not unlimited and e["estimated_divines"]>plan["tasks"][f.stem]["max_divines_override"]+1e-8:
                 issues.append("over_budget")
             else:
                 issues.extend(tree_issues(gd,trial["audit_spec"]))
@@ -122,43 +122,55 @@ def assigned_comparisons(rows, players, seed, count, per_player):
 
 
 def review(args):
-    folder,refs,prices=args.run,args.references,args.prices
-    raw,accepted,codes=folder/"blind",folder/"accepted",folder/"codes"
-    plan=load(raw/"plans.json")
+    folder,prices=args.run,args.prices
+    plan=load(folder/"blind"/"plans.json")
     econ=EconomySnapshot.from_dict(load(prices))
     validate_plan(args,plan,econ)
     require(load(folder/"environment.json")==state(prices),"Engine, Preview, environment or prices changed")
     passed=verify(folder,plan,econ,args.budget)
+    summary=compare(folder,args.references,args.skill,plan,passed,args.probe_workers,
+                    prices=prices,band=args.band,per_reference=args.per_reference,seed=args.seed,count=args.count)
+    require(state(prices)==load(folder/"environment.json"),"Input drift during validation")
+    dump(folder/"summary.json",summary)
+    print(summary,flush=True)
+
+
+def compare(folder, refs, skill, plan, passed, probe_workers, *, prices=None, band=None,
+            per_reference=None, seed=None, count=None):
+    raw,accepted,codes=folder/"blind",folder/"accepted",folder/"codes"
     stats=diversity(accepted,folder)
     # References first enter here, after the entire frozen search and reconstruction.
     players=sorted(refs.glob("*.json"))
     require(players,"No references")
     manifest=dict(refs={p.name:sha256(p.read_bytes()).hexdigest() for p in players},
                   trials={p.name:sha256(p.read_bytes()).hexdigest() for p in raw.glob("[0-9]*.json")},
-                  band=args.band)
-    if args.per_reference:
-        manifest["per_reference"]=args.per_reference
+                  band=band)
+    if per_reference:
+        manifest["per_reference"]=per_reference
     pin=folder/"comparison-inputs.json"
     if pin.exists():
         require(load(pin)==manifest,"Changed comparison inputs")
     else:
         dump(pin,manifest)
-    warning=run_script(folder,"discovery_import",args.skill,refs,folder/"sources.json",allow_warning=True)
+    warning=run_script(folder,"discovery_import",skill,refs,folder/"sources.json",allow_warning=True)
     sources=load(folder/"sources.json")
     require(set(sources)=={f.stem for f in players},"Incomplete reference audit")
     run_script(folder,"gap_matrix",refs,codes,folder/"matrix.csv")
     run_script(folder,"gap_code_comparison",codes,refs,folder/"differences.csv")
-    run_script(folder,"market_appraisal",prices,folder/"market.json","--skill",args.skill,
-               "--files",*players,*(codes/f"{i}.pob" for i in passed))
-    market=load(folder/"market.json")
+    market=None
+    if prices is not None:
+        run_script(folder,"market_appraisal",prices,folder/"market.json","--skill",skill,
+                   "--files",*players,*(codes/f"{i}.pob" for i in passed))
+        market=load(folder/"market.json")
     with (folder/"matrix.csv").open(encoding="utf8",newline="") as stream:
-        comparisons=[match(r,market,args.band) for r in csv.DictReader(stream)]
+        comparisons=[structural_match(r) if market is None else match(r,market,band)
+                     for r in csv.DictReader(stream)]
     require(len(comparisons)==len(players)*len(passed),"Incomplete comparisons")
-    paired=assigned_comparisons(comparisons,players,args.seed,args.count,args.per_reference)
-    if args.per_reference:
+    paired=assigned_comparisons(comparisons,players,seed,count,per_reference)
+    if per_reference:
         require(len(paired)==len(passed),"Incomplete assigned pairs")
         table(folder/"assigned.csv",paired)
-    best=choose(paired)
+    best=choose(paired,structural_only=market is None)
     table(folder/"comparisons.csv",comparisons)
     table(folder/"best.csv",best)
     files=sorted(accepted.glob("[0-9]*.json"))
@@ -175,15 +187,14 @@ def review(args):
     else:
         dump(pin,sample)
     if sample["tasks"]:
-        run_script(folder,"discovery_diagnostics",accepted,codes,refs,out,"--workers",args.probe_workers)
+        run_script(folder,"discovery_diagnostics",accepted,codes,refs,out,"--workers",probe_workers)
         require(assemble(accepted,[out],out,market),"Unfinished sampled interventions")
     summary=triage(folder,rows,out)
     summary.update(planned=len(plan["selected"]),verified=len(passed),sources=len(players),search=stats,
-                   source_warnings=bool(warning),in_band=sum(r["cost_band"] in ("subtotal_only","quoted_items")
-                                                            for r in best))
-    require(state(prices)==load(folder/"environment.json"),"Input drift during validation")
-    dump(folder/"summary.json",summary)
-    print(summary,flush=True)
+                   source_warnings=bool(warning))
+    if market is not None:
+        summary["in_band"]=sum(r["cost_band"] in ("subtotal_only","quoted_items") for r in best)
+    return summary
 
 
 def main():
