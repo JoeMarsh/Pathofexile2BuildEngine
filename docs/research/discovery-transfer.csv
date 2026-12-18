@@ -1,5 +1,5 @@
 ascendancy,skill,mode,exposure,first_pass,passing_seeds,engine_fixes,preview_fixes,diagnostic_fixes,record
 Master at Arms,Eviscerate,softcore,pilot,unresolved,,,,,discovery-holdout.md
-Stormweaver,Comet,softcore,catalogue,planned,,,,,
-Infernalist,Ravenous Swarm,softcore,catalogue,planned,,,,,
-Lich,Essence Drain,softcore,catalogue,planned,,,,,
+Stormweaver,Comet,softcore,catalogue,technical,0,,,,discovery-first-transfer.md
+Infernalist,Ravenous Swarm,softcore,catalogue,failed,0,,,,discovery-first-transfer.md
+Lich,Essence Drain,softcore,catalogue,unresolved,0,,,,discovery-first-transfer.md
