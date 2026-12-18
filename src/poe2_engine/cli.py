@@ -1593,7 +1593,7 @@ def export_site(
         f"  Tree Version: [bold]{res['tree_version']}[/bold] | Views: {res['views']} | "
         f"Unique Builds: {res['exported_builds']} | PoB2 Enriched: {res['pob_enriched']} "
         f"(new evals: {res['new_pob_evals']}, new loadout searches: {res['new_loadout_searches']})\n"
-        f"  Preview locally: [cyan]python -m http.server 8080 -d {out_dir}[/cyan]"
+        f"  Build index: [cyan]{out_dir / 'data' / 'builds_index.json'}[/cyan]"
     )
 
 

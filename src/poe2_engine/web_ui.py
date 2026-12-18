@@ -8,6 +8,8 @@ workers forge, evolve, and rank builds live.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from html import escape
 import json
 import os
 import threading
@@ -18,7 +20,7 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -135,10 +137,11 @@ def _get_mechanisms_v2_summary(tree_version: str | None = None) -> dict[str, Any
 
 def _get_site_status() -> dict[str, Any]:
     """Inspect mounted local Build Explorer (site/) availability and last export manifest."""
-    has_site = (SITE_DIR / "index.html").is_file()
+    has_site = SITE_DIR.is_dir()
     manifest_path = SITE_DIR / "data" / "manifest.json"
     info: dict[str, Any] = {
         "available": has_site,
+        "after_training_export": _HUB.after_training_export is not None,
         "exported": False,
         "explore_url": "/explore/",
         "site_dir": str(SITE_DIR),
@@ -175,6 +178,7 @@ class _LiveRunHub:
     """Thread-safe hub managing active training runs and broadcasting live SSE events."""
 
     def __init__(self) -> None:
+        self.after_training_export: Callable[[Path], None] | None = None
         self._lock = threading.Lock()
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]] = []
         self._thread: threading.Thread | None = None
@@ -580,7 +584,7 @@ class _LiveRunHub:
 
                 user_cancelled = cancel_ev.is_set() and not time_up_ev.is_set()
                 site_export_res: dict[str, Any] | None = None
-                if auto_export_site and not user_cancelled and SITE_DIR.is_dir():
+                if auto_export_site and not user_cancelled and total_ep_run > 0:
                     _set_phase("exporting_site", "Exporting unified lifecycle builds to Local Build Explorer (/explore)...")
                     site_export_res = export_static_site(
                         out_dir=SITE_DIR,
@@ -589,6 +593,9 @@ class _LiveRunHub:
                         enrich_pob=True,
                         progress_cb=lambda cur, tot, lbl: _set_phase("exporting_site", f"Exporting [{cur}/{tot}] {lbl}"),
                     )
+                    if self.after_training_export and not (cancel_ev.is_set() and not time_up_ev.is_set()):
+                        _set_phase("exporting_site", "Running the configured post-training task...")
+                        _finish_training_export(site_export_res, self.after_training_export)
                 done_payload = {
                     "ok": True,
                     "cancelled": user_cancelled,
@@ -652,11 +659,23 @@ async def index_page(request: Request) -> HTMLResponse:
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
 
-async def crest_asset(request: Request) -> Response:
-    crest = SITE_DIR / "assets" / "crest.svg"
-    if crest.is_file():
-        return FileResponse(crest, media_type="image/svg+xml")
-    return Response(status_code=404)
+async def export_listing(request: Request) -> Response:
+    data = SITE_DIR / "data"
+    links = [
+        '<li><a href="data/exports/' + escape(item.name) + '">' + escape(item.stem) + '</a></li>'
+        for item in sorted((data / "exports").glob("*.json"))
+        if item.stem.replace("_", "").replace("-", "").isalnum()
+    ]
+    content = (
+        '<a href="data/builds_index.json">Build index</a><ul>' + "".join(links) + "</ul>"
+        if links else "<p>Export build data from the training dashboard to see guides here.</p>"
+    )
+    return HTMLResponse(
+        '<!doctype html><meta charset="utf-8"><title>Local build exports</title>'
+        '<style>body{font:16px/1.6 system-ui;max-width:64rem;margin:3em auto;'
+        'background:#101317;color:#eee}a{color:#eabe79}</style>'
+        '<a href="/">Training dashboard</a><h1>Local build exports</h1>' + content
+    )
 
 
 async def explore_redirect(request: Request) -> Response:
@@ -1479,8 +1498,6 @@ async def api_site_export(request: Request) -> JSONResponse:
             {"ok": False, "error": "Stop the active training run before exporting the Build Explorer site."},
             status_code=409,
         )
-    if not SITE_DIR.is_dir():
-        return JSONResponse({"ok": False, "error": f"Site directory not found: {SITE_DIR}"}, status_code=404)
     top_per_view = 20
     enrich_pob = True
     max_new_evals = 2500
@@ -1614,11 +1631,19 @@ async def api_benchmark_waystone_maps(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=400)
 
 
-def create_web_app() -> Starlette:
+def _finish_training_export(result: dict[str, Any], callback: Callable[[Path], None]) -> None:
+    if not result.get("ok") or not (result.get("wasm_bundle") or {}).get("ok"):
+        raise RuntimeError("Incomplete export. Check the optimizer bundles before publishing.")
+    callback(Path(result["out_dir"]) / "data")
+
+
+def create_web_app(*, after_training_export: Callable[[Path], None] | None = None) -> Starlette:
     """Create the local Starlette web GUI app."""
+    _HUB.after_training_export = after_training_export
+    SITE_DIR.mkdir(exist_ok=True, parents=True)
     routes: list[Any] = [
         Route("/", index_page, methods=["GET"]),
-        Route("/assets/crest.svg", crest_asset, methods=["GET"]),
+        Route("/explore/", export_listing, methods=["GET"]),
         Route("/explore", explore_redirect, methods=["GET"]),
         Route("/api/bootstrap", api_bootstrap, methods=["GET"]),
         Route("/api/leaderboard", api_leaderboard, methods=["GET"]),
@@ -1646,12 +1671,14 @@ def create_web_app() -> Starlette:
         Route("/api/benchmarks/campaign-bosses", api_benchmark_campaign_bosses, methods=["POST"]),
         Route("/api/benchmarks/waystone-maps", api_benchmark_waystone_maps, methods=["POST"]),
     ]
-    if SITE_DIR.is_dir():
-        routes.append(Mount("/explore", app=StaticFiles(directory=str(SITE_DIR), html=True), name="explore"))
+    routes.append(Mount("/explore", app=StaticFiles(directory=str(SITE_DIR)), name="explore"))
     return Starlette(debug=False, routes=routes)
 
 
-def launch_web_ui(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+def launch_web_ui(
+    host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True, *,
+    after_training_export: Callable[[Path], None] | None = None,
+) -> None:
     """Start Uvicorn locally and optionally open the default web browser."""
     import uvicorn
 
@@ -1665,5 +1692,5 @@ def launch_web_ui(host: str = "127.0.0.1", port: int = 8765, open_browser: bool 
                 pass
         threading.Thread(target=_open, daemon=True).start()
 
-    app = create_web_app()
+    app = create_web_app(after_training_export=after_training_export)
     uvicorn.run(app, host=host, port=port, log_level="warning")

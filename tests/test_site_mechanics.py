@@ -207,6 +207,8 @@ def test_variant_uses_own_gear_and_keeps_unearned_sockets_as_utility():
 def test_published_combos_match_exported_damage_and_conditions():
     """Audit the shipped catalog without starting a worker or retraining anything."""
     data = Path(__file__).resolve().parents[1] / "site" / "data"
+    if not (data / "builds_index.json").is_file():
+        pytest.skip("Requires a local export-site catalogue")
     builds = json.loads((data / "builds_index.json").read_bytes())["builds"]
     for bid, build in builds.items():
         summaries = build.get("variantsSummary", {})

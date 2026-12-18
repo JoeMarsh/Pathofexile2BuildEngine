@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from poe2_engine import __version__ as ENGINE_VERSION
-from poe2_engine.config import CACHE_DIR, POB_ROOT, PROJECT_ROOT
+from poe2_engine.config import CACHE_DIR, LUA_BRIDGE_PATH, POB_ROOT, PROJECT_ROOT
 from poe2_engine.setup_helper import get_engine_status
 
 _BINARY_SKIP_EXTS = frozenset({
@@ -262,8 +262,8 @@ def _collect_pob2_headless_files(pob_root: Path, tree_version: str) -> dict[str,
     files: dict[str, str] = {}
     pob_src = pob_root / "src"
     pob_runtime_lua = pob_root / "runtime" / "lua"
-    compat_dir = PROJECT_ROOT / "lua" / "compat"
-    bridge_file = PROJECT_ROOT / "lua" / "engine_bridge.lua"
+    bridge_file = LUA_BRIDGE_PATH
+    compat_dir = bridge_file.parent / "compat"
 
     def _add_file(rel_key: str, full_path: Path) -> None:
         key = rel_key.replace("\\", "/").lstrip("./")
@@ -326,7 +326,7 @@ def _collect_pob2_headless_files(pob_root: Path, tree_version: str) -> dict[str,
 
 def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
     """Collect the `poe2_engine` Python package and extracted cache JSONs for Pyodide."""
-    pkg_dir = PROJECT_ROOT / "src" / "poe2_engine"
+    pkg_dir = Path(__file__).resolve().parent
     py_files: dict[str, str] = {}
     skip_py = {"web_ui.py", "cli.py", "mcp_server.py", "wasm_packager.py"}
     for p in sorted(pkg_dir.glob("*.py")):

@@ -35,7 +35,7 @@ PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the 
 
 ## What It Does
 
-- **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Zero-CLI Engine v2 dashboard with real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, **Single-Build Optimize & Compare** (Keep Gear 3,500-Node Scan + Amulet Anoint or Full M.E.T.A. Upgrade), mounted Local Build Explorer (`/explore/`), 1-click **Copy PoB2**, and **Install `.build` Guide to PoE2**.
+- **Live Web Foundry (`Launch_UI.bat` / `poe2-engine ui`):** Zero-CLI Engine v2 dashboard with real-time ranked leaderboard, live SVG fitness curve, MAP-Elites niche grid, **Single-Build Optimize & Compare** (Keep Gear 3,500-Node Scan + Amulet Anoint or Full M.E.T.A. Upgrade), local export browser (`/explore/`), 1-click **Copy PoB2**, and **Install `.build` Guide to PoE2**.
 - **Patch-Agnostic (`poe2-engine update`):** Pulls all skills, ascendancy-granted skills, passives, keystones, bases, and uniques straight from PoB2 — auto-parses a **Producer → Consumer 2-skill combo graph**, pairs slow boss nukes with **Set-2 Map Clear Skills**, and searches **6 Defense Profiles** (`es_hybrid`, `evasion_es`, `ci_es`, `ci_evasion_es`, `life_evasion`, `life_armour`), **Offense Axes** (`hit_crit`, `elemental_hit`, `bleed`, `ignite`, `poison`, `chaos_dot`, `minion_spirit`), and **Stat-Stacker Axes** (`str_stack`, `dex_stack`, `int_stack`, `mana_stack`).
 - **Fast Black-Box Combo Discovery (`poe2-engine discover-combos`):** Screens unique, keystone, ascendancy, support, and stat-stacker interactions in parallel LuaJIT PoB2 workers for superadditive synergy spikes, then locks winning blueprints into full MAP-Elites + Pinnacle/T15 combat verification.
 - **Focused Modes:** Search all skills × all ascendancies, compare ascendancies for a **single Class**, find the best build for a **single Ascendancy or Skill**, toggle **One-Button / Lazy Build** mode (passive `Blasphemy` aura, zero manual curses/marks), or deep-polish one build from your Top 10.
@@ -88,16 +88,16 @@ Set up https://github.com/JoeMarsh/Pathofexile2BuildEngine.git on my machine:
 # Generate & install Act 1 -> Endgame PoE2 BuildPlanner .build pack + unified PoB2 share code
 .\.venv\Scripts\poe2-engine guide --budget endgame --rank 1 --install-poe2
 
-# Refresh static showcase website data in site/ from trained archives
+# Refresh local build data in site/data/ from trained archives
 .\.venv\Scripts\poe2-engine export-site
 ```
 
 </details>
 
 <details>
-<summary><b>Static Build Showcase Website (GitHub Pages / Vercel)</b></summary>
+<summary><b>Training exports</b></summary>
 
-The `site/` folder is a zero-build static web app featuring an interactive DPS/EHP/Clear Meta Explorer, interactive PoE2 passive tree constellation renderer (all classes & ascendancies), side-by-side build comparator, 3-click Build Matcher, PoB2 share code export, and 6-stage `.build` leveling pack downloads.
+The exporter writes build summaries, PoB codes, passive trees and optimizer bundles to a local directory. The training dashboard lists exported guides at `/explore/`. Choose another destination with `export-site --out-dir PATH`.
 
 1. **Refresh `site/data/` after any training sweep or PoE2 patch:**
    ```powershell
@@ -111,13 +111,8 @@ The `site/` folder is a zero-build static web app featuring an interactive DPS/E
    - The search keeps the main skill, weapon type and passive tree. It screens the local skill, support and unique catalogs for compatible changes, then tests a shortlist of singles, pairs and triples in PoB. Each selected component must improve the result compared with removing that swap. The combined improvement can come from independent effects. Only a positive interaction indicates performance above the product of individual gains.
    - By default the search uses depth 1. Increase `export-site --loadout-depth 3` up to depth 8 for a wider, slower search. Results reflect the candidates tested. The engine retains the guide if it cannot reproduce a baseline or reopen a winning export. Softcore allows up to a 5% drop in effective HP and each max hit. Hardcore requires those values to hold or improve.
    - Completed searches are cached per setup, playstyle, search settings, prices, engine inputs and local PoB revision. Running `export-site --no-pob` requires matching verified entries. Run the default export to rebuild missing entries.
-2. **Preview locally:**
-   ```powershell
-   python -m http.server 8080 -d site
-   ```
-3. **Deploy automatically (live at [poeengine.com](https://poeengine.com)):**
-   - **Vercel (Primary):** Configured via [`vercel.json`](vercel.json) (`outputDirectory: "site"`) and linked to `poeengine.com`. Pushing updated `site/` data to `main` (or running `npx vercel --prod`) deploys directly to `https://poeengine.com`.
-   - **GitHub Pages (Mirror):** Enable **Settings → Pages → Source: GitHub Actions**; pushes touching `site/` automatically deploy via [`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml).
+
+2. Run `poe2-engine ui` to browse the local exports. After a successful run the dashboard can refresh them automatically. Keep the automatic export switch off for short experiments.
 
 </details>
 
