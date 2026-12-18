@@ -1,0 +1,112 @@
+from copy import deepcopy
+from types import SimpleNamespace as NS
+
+import pytest
+
+from poe2_engine.charge_discovery import charge_producers, discover_charge_setup, hand_candidates
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.economy import EconomySnapshot
+from poe2_engine.gear import giants_blood_weapon_types, synthesize_gear_plan
+from poe2_engine.pob_runtime import GroupWitness
+from poe2_engine.synergy import get_synergy_graph
+
+
+@pytest.fixture(scope="module")
+def gd():
+    return load_game_data(auto_extract=False)
+
+
+def test_exclusion_reason_preserves_ranking(gd):
+    skill = gd.find_gem("Eviscerate")
+    log = {}
+    plain = gd.get_compatible_supports(skill, limit=999)
+    traced = gd.get_compatible_supports(skill, limit=999, exclusion_log=log)
+    assert plain == traced
+    assert gd.can_support_gem(skill, gd.find_gem("Medved's Felling"))
+    assert log["Medved's Felling"] == "lose life based on your rage"
+    assert "Medved's Felling" not in {g.name for g in traced}
+    paid = gd.get_compatible_supports(skill, limit=999, price_rage_life=True)
+    assert "Medved's Felling" in {g.name for g in paid}
+
+
+def test_matching_two_hand_bases_and_charge_producers(gd):
+    skill = gd.find_gem("Eviscerate")
+    assert giants_blood_weapon_types(skill, gd, 95) == ("Two Hand Sword",)
+    assert not giants_blood_weapon_types(gd.find_gem("Ice Shot"), gd, 95)
+    assert not giants_blood_weapon_types(skill, gd, 0)
+    for name in ("Eviscerate", "Slicing Winds"):
+        gem = gd.find_gem(name)
+        assert "Engage" in charge_producers(gd, gem)
+        graph = get_synergy_graph(gd)
+        pair = graph.resolve_combo_partner(gem, weapon_type="Two Hand Sword")
+        assert pair.partner_skill == "Engage" and not pair.partner_supports
+        assert graph.resolve_combo_partner(gem, one_button=True) is None
+    assert "Greentusk" in set(hand_candidates(gd, gd.find_gem("Engage")))
+    assert not list(hand_candidates(gd, gd.find_gem("Disengage")))
+    gear = synthesize_gear_plan(gd, skill, "endgame", 95, dual_wield=True,
+                                weapon_type_override="Two Hand Sword")
+    assert gear.dual_wield and gear.weapon_type == "Two Hand Sword"
+
+
+def test_charge_proposal_needs_actual_hit_eligibility(gd):
+    original = {"nodes": [50042], "items": [], "skills": [{"gems": [{"name": "Engage"}]}]}
+    snapshot = deepcopy(original)
+    economy = EconomySnapshot("Test", 0, unique_prices_divine={"Greentusk": 1})
+    hit = GroupWitness(index=1, label="", gem_name="Engage", weapon_set=3,
+                       applies_parried_on_hit=True, preserves_parried_on_hit=True,
+                       counts_as_consuming_parried=True, frenzy_on_parried_consumption=3,
+                       speed=2, hit_chance=92, life_cost=5)
+    stats = NS(disabled_item_slots=[], spirit_unreserved=0, mana=10, life=10, str_val=10,
+               dex_val=10, int_val=10, req_str=10, req_dex=10, req_int=10)
+
+    def evaluate(spec):
+        assert spec["activeWeaponSet"] == 3 and spec["mainSocketGroup"] == 1
+        assert len(spec["items"]) == 2 and not spec["config"].get("useFrenzyCharges")
+        return NS(ok=True, stats=stats, active_weapon_set=3, group_witnesses=[hit])
+
+    def search(spec=original, budget=2):
+        return list(discover_charge_setup(NS(evaluate_spec=evaluate), gd, spec,
+                                          gd.find_gem("Eviscerate"), economy, budget))
+
+    assert search()[0].charges_per_trigger == 3
+    assert not search(budget=1.99)
+    assert not search(dict(original, one_button=True))
+    assert not search(dict(original, nodes=[]))
+    assert not search(dict(original, items=[{"slot": "Weapon 1 Set 3"}]))
+    assert not search(dict(original, weaponSets={"5": 3}))
+    for obj, attr, value in [(hit, "weapon_set", 1), (hit, "life_cost", 10),
+                              (hit, "hit_chance", 0), (hit, "counts_as_consuming_parried", False),
+                              (hit, "applies_parried_on_hit", False), (stats, "req_dex", 11),
+                              (stats, "disabled_item_slots", ["Weapon 2 Set 3"])]:
+        previous = getattr(obj, attr)
+        setattr(obj, attr, value)
+        assert not search()
+        setattr(obj, attr, previous)
+    assert original == snapshot
+
+
+
+def test_reassign_shared_attribute_only_if_every_occupied_set_can_afford_it():
+    from poe2_engine.charge_discovery import _repair_travel
+    probe = {"items": [{"slot": "Weapon 1 Swap"}], "weaponSets": {"1": 1}, "activeWeaponSet": 3,
+             "attributeChoices": {"1": 1, "2": 1, "3": 2, "4": 123456}}
+    probe["skills"] = [{"gems": [{"name": "Main"}], "set2": False},
+                       {"gems": [{"name": "Other"}], "set2": True}]
+    gd = NS(nodes={i: {"isAttribute": True} for i in range(1, 4)})
+    margin = {1: 15, 2: 10, 3: -3}
+    stats = NS(str_val=115, req_str=100, dex_val=110, req_dex=100, int_val=103, req_int=100,
+               disabled_item_slots=[], spirit_unreserved=0)
+
+    def evaluate(spec):
+        active = spec["activeWeaponSet"]
+        result = deepcopy(stats)
+        if active == 2:
+            assert spec["mainSocketGroup"] == 2
+            result.str_val = 101
+        return NS(ok=True, active_weapon_set=active, stats=result)
+
+    result = _repair_travel(NS(evaluate_spec=evaluate), gd, probe, margin)
+    assert result[0] == (("3", 3),)
+    assert probe["attributeChoices"]["3"] == 2
+    stats.dex_val = 101
+    assert _repair_travel(NS(evaluate_spec=evaluate), gd, probe, margin) is None

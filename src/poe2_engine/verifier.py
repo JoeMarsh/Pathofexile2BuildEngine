@@ -144,6 +144,11 @@ class VerificationReport:
     total_ehp: float = 0.0
     partner_skill: str = ""
     partner_lift_pct: float | None = None
+    detonation_cycle: BuildStats | None = None
+    detonation_part: int = 0
+    detonation_note: str = ""
+    charge_payment: dict[str, Any] = field(default_factory=dict)
+    rage_price: dict[str, Any] = field(default_factory=dict)
     xml_roundtrip_checked: bool = False
     xml_roundtrip_ok: bool = True
     dropped_slots: list[str] = field(default_factory=list)
@@ -322,6 +327,10 @@ def witness_earned_config(
     cfg.setdefault("enemyIsBoss", "Pinnacle")
     cfg.setdefault("enemyLevel", 82)
     cfg.setdefault("purpleFlameStacks", 0)
+    # Price repeated hits after the opening guarantee has been consumed.
+    # Ordinary deflection remains active. Never inherit a user's recent-event flag.
+    if getattr(stats, "conditional_deflect", False):
+        cfg["ascDeflectedRecently"] = True
 
     tags = set(main_gem.tags)
     mlow = main_gem.name.strip().lower()
@@ -436,7 +445,18 @@ def witness_earned_config(
         cfg["multiplierWitheredStackCount"] = 10
     elif stats.can_wither:
         cfg["multiplierWitheredStackCount"] = 8
-    if stats.can_armour_break:
+    from poe2_engine.melee_discovery import applies_sundered_armour, armour_opener, witnessed_stance
+
+    if not one_button and stats.speed > 0 and witnessed_stance(game_data, main_gem, active_witnesses):
+        cfg["conditionUsedSkillFromReadyStanceRecently"] = True
+    if applies_sundered_armour(main_gem):
+        # The first connected hit applies the debuff and refreshes the
+        # opener's duration. Only a subsequent hit benefits.
+        fracture = None if one_button else armour_opener(main_gem, active_witnesses)
+        if fracture and stats.speed * fracture[0].armour_break_duration > 2:
+            cfg["conditionEnemyArmourBroken"] = True
+            cfg["conditionEnemySunderedArmour"] = True
+    elif stats.can_armour_break:
         cfg["conditionEnemyArmourBroken"] = True
     if stats.can_corrode:
         cfg["multiplierCorrosionStackCount"] = 4
@@ -478,6 +498,15 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     can_proc_snipers = "sniper's mark" in equipped_names and crit_up_4s >= 0.65
     gen_frenzy = can_proc_cf or can_proc_snipers
+    from .charge_cycle import independent_source, needs_frenzy
+    if needs_frenzy(game_data, main_gem):
+        from .charge_discovery import charge_producers
+        source = independent_source(witnesses)
+        manual = stats.can_parry and any(n.lower() in equipped_names for n in charge_producers(game_data, main_gem))
+        gen_frenzy = not one_button and bool(source or manual)
+        if source and gen_frenzy and not stats.resonance_keystone and stats.frenzy_capacity > 0:
+            # One successful setup per burst. Do not silently fill extra capacity.
+            cfg["overrideFrenzyCharges"] = min(stats.frenzy_capacity, source.frenzy_on_parried_consumption)
     has_combo_power_chimes = "ailith's chimes" in equipped_names and (
         "melee" in tags
         or bool(skill_flags.get("melee"))
@@ -511,12 +540,11 @@ def witness_earned_config(
         if gen_power and not consumes_power_every_use:
             cfg["usePowerCharges"] = True
 
-    # Rage
-    if (
-        any(k in equipped_names for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
-        or stats.can_gain_rage
-    ):
-        cfg["multiplierRage"] = int(min(60, max(30, round(stats.maximum_rage or 30.0))))
+    from .rage_pricing import snapshot_stacks
+    stacks = snapshot_stacks(main_gem, stats, witnesses, game_data,
+                             supports=supports or sup_names, one_button=one_button)
+    if stacks:
+        cfg["multiplierRage"] = stacks
 
     # 5. Capability-driven Combat States (Crossbow, Traps, Totems, Companions, Curses, Marks, Exposures, Leech)
     if bool(skill_flags.get("crossbow")) or "ammunition" in tags or stats.reload_time > 0.0:
@@ -609,14 +637,6 @@ def witness_earned_config(
     ):
         cfg["conditionInStealth"] = True
         cfg["conditionAmbushing"] = True
-    if not one_button and mlow == "eviscerate" and (
-        "engage" in equipped_names or "parry" in equipped_names
-    ):
-        cfg["parryActive"] = True
-        if stats.resonance_keystone:
-            cfg["usePowerCharges"] = True
-        else:
-            cfg["useFrenzyCharges"] = True
     if "uruk's smelting" in equipped_names and (
         stats.can_armour_break
         or "eroding sands" in equipped_names
@@ -660,12 +680,17 @@ def verify_build_spec(
     one_button: bool = False,
     run_partner_ablation: bool = False,
     inspect_roundtrip_xml: bool = False,
+    inspection_evidence: dict | None = None,
 ) -> VerificationReport:
     """Run full PoB2-witnessed mechanical verification, duty-cycle scoring, optional ablation & XML round-trip."""
     import re
 
-    from poe2_engine.optimizer import _default_stat_set_for_gem
+    if inspection_evidence is not None:
+        inspection_evidence.clear()
 
+    from poe2_engine.optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
+
+    one_button = one_button or bool(spec.get("one_button"))
     work_spec = copy.deepcopy(spec)
     # 1. Strip all conditional combat flags first so PoB2 witnesses true buildup/ailment rates cleanly
     neutral_cfg = {
@@ -707,7 +732,7 @@ def verify_build_spec(
         if idx == main_idx or grp.get("enabled", True) is False:
             continue
         gems = grp.get("gems") or []
-        if not gems:
+        if not gems or gems[0].get("enabled") is False:
             continue
         g0 = game_data.gems_by_name.get(str(gems[0].get("name", ""))) or game_data.gems_by_id.get(str(gems[0].get("id", "")))
         if g0 and (g0.spirit_cost > 0 or g0.is_spirit) and "ammunition" not in set(g0.tags):
@@ -729,7 +754,8 @@ def verify_build_spec(
     )
     work_spec["config"] = witnessed_cfg
     restore_earned_mark_buffs(suspended_marks, freeze_dc, ev0, one_button)
-    def _sync_conditional_stat_set(grp_dict: dict[str, Any], cfg_dict: dict[str, Any]) -> None:
+
+    def _sync_conditional_stat_set(grp_dict: dict[str, Any], cfg_dict: dict[str, Any], groups: list[dict[str, Any]]) -> None:
         mlow_ss = main_gem.name.strip().lower()
         has_conditional_statset = (
             game_data.gem_has_skill_type(main_gem, "SkillConsumesFreeze")
@@ -742,8 +768,10 @@ def verify_build_spec(
                 if has_conditional_statset or "statSet" not in g_entry:
                     ss = _default_stat_set_for_gem(
                         main_gem,
-                        has_freeze_enabler=bool(cfg_dict.get("conditionEnemyFrozen")),
-                        has_power_charges=bool(cfg_dict.get("usePowerCharges")),
+                        offense_profile=spec.get("offenseProfile", ""),
+                        **resolve_stat_set_conditions_from_groups(
+                            cfg_dict, groups, spirit_gems, one_button=one_button, game_data=game_data
+                        ),
                     )
                     if ss:
                         g_entry["statSet"] = ss
@@ -752,7 +780,36 @@ def verify_build_spec(
                 break
 
     if skills_list and main_grp.get("gems"):
-        _sync_conditional_stat_set(main_grp, witnessed_cfg)
+        _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+
+    # A paid detonation needs a separate usable skill. A trail or the cloud
+    # itself is insufficient to enable the ascendancy's Detonator modifier.
+    from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
+    detonation = None
+    parts = gas_parts(game_data, main_gem)
+    if parts and not one_button:
+        from .rotation_optimizer import paid_detonation
+        active = {g["gems"][0].get("name") for g in util_groups if g.get("gems")
+                  and g.get("enabled", True) and g["gems"][0].get("enabled", True)
+                  and g.get("label", "").lower().startswith(("combo (", "detonator ("))}
+        if main_grp["gems"][0].get("statSet") == parts[1] and active:
+            probe = copy.deepcopy(work_spec)
+            probe["skills"][main_idx]["gems"][0]["statSet"] = parts[0]
+            cloud = worker.evaluate_spec(probe)
+            duration = next((w.duration for w in cloud.group_witnesses if w.gem_name == main_gem.name
+                             and w.weapon_set == ev0.active_weapon_set), 0)
+            for w in cloud.group_witnesses:
+                partner = game_data.gems_by_name.get(w.gem_name)
+                if (w.gem_name != main_gem.name and w.gem_name in active and w.average_damage > 0
+                        and w.weapon_set == ev0.active_weapon_set and partner and "detonator" in partner.tags
+                        and paid_detonation(ev0.stats, w, partner, duration=duration)):
+                    detonation = (w, partner)
+                    break
+            if not detonation:
+                # The trainer can now compare the independently re-scored solo setup.
+                return VerificationReport(valid=False, hard_violations=["unwitnessed_cloud_detonation"],
+                                          repair_hints=["replace_slow_detonator"], witnessed_config=witnessed_cfg)
+            witnessed_cfg["ascDetonatedByDetonator"] = True
 
     work_spec["includeExports"] = bool(inspect_roundtrip_xml)
     ev = worker.evaluate_spec(work_spec)
@@ -763,10 +820,40 @@ def verify_build_spec(
             witnessed_config=witnessed_cfg,
         )
 
+    # Charges, movement and the selected part can change the action rate
+    # relative to the neutral pass. Export a snapshot for the final cadence.
+    from .rage_pricing import snapshot_stacks
+    final_rage = snapshot_stacks(main_gem, ev.stats, ev.group_witnesses, game_data,
+                                 supports=main_sup_gems, one_button=one_button, weapon_set=ev.active_weapon_set)
+    if final_rage != witnessed_cfg.get("multiplierRage", 0):
+        witnessed_cfg["multiplierRage"] = final_rage
+        ev = worker.evaluate_spec(work_spec)
+        if not ev.ok:
+            return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])
+
     # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
+    cycle = paid_detonation(ev.stats, *detonation) if detonation else None
+    cycle_note = f"One release per cloud, {cycle.speed:.3f} explosions/s" if cycle else ""
+    if (parts and not detonation and main_grp["gems"][0].get("statSet") == parts[0]
+            and any(w.is_reservation and has_ignited_trail(game_data, game_data.gems_by_name.get(w.gem_name))
+                    for w in ev.group_witnesses)):
+        # Compare movement against the cloud even when the cloud alone
+        # deals zero DPS. Export the winning PoB part, simulate its paid rate.
+        main_grp["gems"][0]["statSet"] = parts[1]
+        blast = worker.evaluate_spec(work_spec)
+        paid, note = paid_ground_stats(game_data, main_gem, ev, ev, blast)
+        if note:
+            ev, cycle, cycle_note = blast, paid, note
+        else:
+            main_grp["gems"][0]["statSet"] = parts[0]
+    # The cycle already includes one release per cloud. Avoid also charging
+    # the generic four-second partner refresh.
+    groups = [w for w in ev.group_witnesses if not detonation or w.index != detonation[0].index]
     freeze_dc = compute_freeze_duty_cycle(
-        main_gem, main_sup_gems, ev.stats, ev.group_witnesses, one_button=one_button, game_data=game_data
+        main_gem, main_sup_gems, cycle or ev.stats, groups, one_button=one_button, game_data=game_data
     )
+    if cycle:
+        freeze_dc.duty_cycle_mult *= cycle.speed / ev.stats.speed
     st = ev.stats
     violations: list[str] = []
     warnings: list[str] = []
@@ -779,6 +866,9 @@ def verify_build_spec(
             hints.append(hint)
 
     # --- INVARIANT 1: Disabled Item Slots & Invoker Body-Armour-Spirit Dependency ---
+    from .tree_recovery import weapon_requirement_issues
+    for issue in weapon_requirement_issues(game_data, work_spec):
+        _add_violation(issue, "repair_weapon_requirements")
     if st.disabled_item_slots:
         _add_violation(
             "disabled_item_slots:" + ",".join(st.disabled_item_slots),
@@ -808,11 +898,14 @@ def verify_build_spec(
         _add_violation("hollow_palm_while_armed", "evict_dead_keystone:Hollow Palm Technique")
 
     w1_classes = _normalize_weapon_classes(st.equipped_weapon1_type)
+    from .data_extractor import allocated_stats
+    if "trap" in main_gem.tags and w1_classes and not (w1_classes & set(main_gem.weapon_types)):
+        _add_violation(f"incompatible_trap_weapon:{st.equipped_weapon1_type}", "equip_trap")
     for nid in (work_spec.get("nodes") or ()):
         nmeta = game_data.nodes.get(int(nid))
         if not nmeta or not nmeta.get("ascendancyName"):
             continue
-        for ln in (nmeta.get("stats") or ()):
+        for ln in allocated_stats(nmeta, nid, work_spec.get("attributeChoices")):
             m_grant = re.search(r"Grants Skill:\s*(.+)$", str(ln).strip(), re.I)
             if not m_grant:
                 continue
@@ -842,6 +935,18 @@ def verify_build_spec(
 
     # --- INVARIANT 5: Dead Conditional Skills, Dead Freeze-Consume Supports, Hotfix 9 & Captured Minion Integrity ---
     mlow_verify = main_gem.name.strip().lower()
+    if "Calculated Traps" in main_sup_names and not resolve_stat_set_conditions_from_groups(
+        witnessed_cfg, util_groups, one_button=one_button, game_data=game_data
+    )["has_detonator"]:
+        _add_violation("calculated_traps_without_detonator", "remove_calculated_traps_or_equip_detonator")
+    from .charge_cycle import needs_frenzy
+    if needs_frenzy(game_data, main_gem):
+        if not witnessed_cfg.get("useFrenzyCharges"):
+            _add_violation(mlow_verify.replace(" ", "_") + "_without_frenzy_source", "verify_charge_setup")
+        elif not witnessed_cfg.get("overrideFrenzyCharges"):
+            warnings.append("conditional_frenzy_requires_parry")
+            if spec.get("requireIndependentCharges"):
+                _add_violation("no_independent_frenzy_opener", "find_independent_producer")
     main_g0 = (main_grp.get("gems") or [{}])[0] if (main_grp.get("gems")) else {}
     main_cnt_val = int(main_g0.get("count", 1) or 1)
     if main_cnt_val > 1 and (
@@ -886,6 +991,10 @@ def verify_build_spec(
 
     # Check if caller's requested spec["config"] claimed unearned conditions that PoB2 did NOT witness!
     orig_cfg = spec.get("config") or {}
+    for key in ("ascDetonatedByDetonator", "decayConsumed", "hazardTriggersPerSecond", "conditionUsedSkillFromReadyStanceRecently",
+                "conditionEnemySunderedArmour"):
+        if orig_cfg.get(key) and not witnessed_cfg.get(key):
+            _add_violation(f"unearned_condition:{key}", "clear_unearned_condition")
     if orig_cfg.get("conditionEnemyShocked") and not witnessed_cfg.get("conditionEnemyShocked"):
         _add_violation("unearned_condition:conditionEnemyShocked", "clear_unearned_shock")
     if orig_cfg.get("conditionEnemyFrozen") and not witnessed_cfg.get("conditionEnemyFrozen"):
@@ -961,7 +1070,8 @@ def verify_build_spec(
         if idx == main_idx or grp.get("enabled", True) is False:
             continue
         lbl = str(grp.get("label", ""))
-        if lbl.lower().startswith("combo (") and grp.get("gems"):
+        if (lbl.lower().startswith("combo (") and grp.get("gems")
+                and grp["gems"][0].get("enabled") is not False):
             combo_grp_idx = idx
             partner_name = str(grp["gems"][0].get("name", ""))
             break
@@ -971,17 +1081,52 @@ def verify_build_spec(
         if freeze_dc.realized_paid_dps > 0
         else (st.effective_dps * freeze_dc.duty_cycle_mult)
     )
+    charge_payment = {}
+    if needs_frenzy(game_data, main_gem) and witnessed_cfg.get("overrideFrenzyCharges"):
+        from dataclasses import asdict
+        plan = evaluate_paid_boss_cycle(main_gem, main_sup_gems, st, groups, game_data, one_button=one_button).charge_cycle
+        if plan is None or plan.error or st.removable_frenzy != witnessed_cfg["overrideFrenzyCharges"]:
+            _add_violation("unpayable_charge_cycle", "check_producer_and_resources")
+            warnings.append("charge_setup:" + ((plan.error if plan else "") or "inconsistent_charge_count"))
+        else:
+            charge_payment = asdict(plan)
+    if st.life_loss_percent_per_five_rage and st.life_cost + st.rage_life_loss_on_use >= st.life:
+        _add_violation("unfunded_life_on_use", "replace_life_spending_support")
+    from .rage_pricing import price_spec
+    rage = price_spec(worker, game_data, main_gem, main_sup_gems, work_spec, ev, one_button=one_button)
+    if rage:
+        if getattr(rage, "rejection", ""):
+            _add_violation("unpayable_rotation", "repair_resource_costs")
+            warnings.append(rage.rejection)
+        witnessed_dps *= rage.factor
+    if charge_payment:
+        from .charge_cycle import setup_crit_buff
+        buff = setup_crit_buff(worker, work_spec, ev, charge_payment)
+        if buff.get("error"):
+            _add_violation(buff["error"], "verify_supported_skill")
+        elif buff:
+            charge_payment["setup_crit_buff"] = buff
+            witnessed_dps *= buff["factor"]
+    if charge_payment and st.vampiric_support_interval:
+        from .charge_cycle import timed_support
+        boost = timed_support(worker, work_spec, ev, charge_payment)
+        if boost.get("error"):
+            _add_violation(boost["error"], "verify_supported_skill")
+        elif boost:
+            charge_payment["timed_boost"] = boost
+            witnessed_dps *= boost["factor"]
     if run_partner_ablation and combo_grp_idx is not None:
         abl_spec = copy.deepcopy(work_spec)
         abl_spec["includeExports"] = False
         abl_spec["includeGroupWitness"] = True
         abl_spec["skills"][combo_grp_idx]["enabled"] = False
         abl_spec["config"] = neutral_cfg
-        _sync_conditional_stat_set(abl_spec["skills"][main_idx], neutral_cfg)
+        # Keep the same filtered utility groups as the primary evaluation.
+        abl_util = [g for g in util_groups if g is not skills_list[combo_grp_idx]]
+        _sync_conditional_stat_set(abl_spec["skills"][main_idx], neutral_cfg, abl_util)
         abl_marks = suspend_mark_buffs(abl_spec["skills"])
         ev_abl0 = worker.evaluate_spec(abl_spec)
         if ev_abl0.ok:
-            abl_util = [g for i, g in enumerate(abl_spec["skills"]) if i != main_idx and g.get("enabled", True) is not False and g not in spirit_gems]
             abl_cfg, abl_dc = witness_earned_config(
                 HONEST_BOSS_CONFIG, main_gem, spirit_gems, abl_util, ev_abl0.stats,
                 group_witnesses=ev_abl0.group_witnesses, one_button=one_button, supports=main_sup_gems,
@@ -989,7 +1134,7 @@ def verify_build_spec(
             )
             abl_spec["config"] = abl_cfg
             restore_earned_mark_buffs(abl_marks, abl_dc, ev_abl0, one_button)
-            _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg)
+            _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg, abl_util)
             ev_abl = worker.evaluate_spec(abl_spec)
             if ev_abl.ok:
                 abl_dc2 = compute_freeze_duty_cycle(
@@ -1002,6 +1147,10 @@ def verify_build_spec(
                     if abl_dc2.realized_paid_dps > 0
                     else (ev_abl.stats.effective_dps * abl_dc2.duty_cycle_mult),
                 )
+                abl_rage = price_spec(worker, game_data, main_gem, main_sup_gems, abl_spec, ev_abl,
+                                      one_button=one_button)
+                if abl_rage:
+                    without_dps = max(1.0, without_dps * abl_rage.factor)
                 partner_lift = round(((witnessed_dps - without_dps) / without_dps) * 100.0, 2)
                 if partner_lift < 1.0:
                     warnings.append(f"low_partner_synergy_lift:{partner_name}:{partner_lift:.2f}%")
@@ -1021,6 +1170,8 @@ def verify_build_spec(
             _add_violation("xml_roundtrip_eval_failed", "rebuild_xml")
         else:
             insp = insp_res.get("inspection") or {}
+            if inspection_evidence is not None:
+                inspection_evidence.update(xml=ev.pob_xml, inspection=insp, stats=insp_res.get("stats") or {})
             dropped_slots = [str(s) for s in (insp.get("droppedSlots") or [])]
             dropped_nodes = [int(n) for n in (insp.get("droppedNodes") or [])]
             dis_xml = [str(s) for s in (insp.get("disabledItemSlots") or [])]
@@ -1053,6 +1204,11 @@ def verify_build_spec(
         witnessed_config=witnessed_cfg,
         suppressed_mark_buffs=[m["name"] for m in suspended_marks if not m["enableGlobal1"]],
         freeze_duty_cycle=freeze_dc,
+        detonation_cycle=cycle,
+        detonation_part=parts[1] if cycle else 0,
+        detonation_note=cycle_note,
+        charge_payment=charge_payment,
+        rage_price=rage.summary() if rage else {},
         raw_pob_dps=st.effective_dps,
         witnessed_effective_dps=round(witnessed_dps, 2),
         total_ehp=st.total_ehp,

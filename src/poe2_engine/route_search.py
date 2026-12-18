@@ -4,8 +4,7 @@ from __future__ import annotations
 import copy
 from functools import lru_cache
 
-from poe2_engine.data_extractor import load_game_constants
-from poe2_engine.sim import MAP_PROFILES, RouteTotals, _simulate_interleaved_waystone_route
+from poe2_engine.sim import MAP_PROFILES, RoutePayment, RouteTotals, _simulate_interleaved_waystone_route, _snapshot_constants
 
 # Two independent batches. All candidates see the same layout order and contact rolls.
 SEEDS = (71391, 987431)
@@ -54,16 +53,57 @@ def _route_stats(probe, *, pack):
         # Shotgun pellets spent on one enemy can't also hit the entire group.
         st.effective_dps /= max(1, probe["overlap"])
         st.active_buffs = probe["packBuffs"]
-    st.speed *= 1 - probe["overhead"]
+    # Cycle rates already include setup/utility time. A held channel
+    # delivers its first hit before the end of the hold.
+    if "cycleRate" in probe and not probe.get("holdSeconds"):
+        st.speed = probe["cycleRate"]
+    else:
+        st.speed *= 1 - probe["overhead"]
     return st
 
 
+def _route_payment(probe):
+    """Translate a witnessed rotation to route costs before mana downtime."""
+    st = probe["stats"]
+    duty = 1 - probe["overhead"]
+    if "cycleRate" in probe:
+        rate = probe["cycleRate"]
+        mana, life = probe["cycleMana"], probe["cycleLife"]
+        hold = probe.get("holdSeconds", 0.0)
+        # A sustained hold can end at any hit. Split the startup cost from
+        # continuous drain, without charging once per hit or per stage.
+        continuous_mana = max(0.0, mana - st.mana_cost) if hold else 0.0
+        continuous_life = max(0.0, life - st.life_cost) if hold else 0.0
+        mana -= continuous_mana
+        life -= continuous_life
+        mps, lps = continuous_mana * rate, continuous_life * rate
+    else:
+        clip = max(1.0, st.bolt_count) if st.reload_time > 0 else 1.0
+        rate = max(0.0, st.speed) * duty / max(clip, st.average_burst_hits)
+        mana, life = st.mana_cost, st.life_cost
+        # PoB's per-second figure may already include the price per use.
+        mana_rate = st.effective_mana_drain_per_sec(st.speed, clip)
+        life_rate = st.effective_life_drain_per_sec(st.speed, clip)
+        if st.blood_magic:
+            life_rate -= mana_rate  # conversion is applied below for both paths
+        mps = max(0.0, mana_rate * duty - mana * rate)
+        lps = max(0.0, life_rate * duty - life * rate)
+    if st.blood_magic:
+        life += mana
+        lps += mps
+    if st.blood_magic or st.has_infernal_flame:
+        mana = mps = 0.0
+    return RoutePayment(rate, mana, life, mps, lps)
+
+
+@_snapshot_constants
 def run_routes(gem, pack, boss, hardcore):
     """Use the boss probe of this exact candidate, never the bossing winner."""
     stats = _route_stats(pack, pack=True)
     boss_stats = _route_stats(boss, pack=False)
+    pack_payment = _route_payment(pack)
+    boss_payment = _route_payment(boss)
     totals = RouteTotals()
-    constants = load_game_constants()
     rates = []
     for seed in SEEDS:
         elapsed, completions = totals.elapsed, totals.completions
@@ -71,7 +111,8 @@ def run_routes(gem, pack, boss, hardcore):
             _simulate_interleaved_waystone_route(
                 stats, route, main_gem=gem, boss_stats=boss_stats, playstyle="hardcore" if hardcore else "softcore",
                 runs=RUNS_PER_ROUTE, seed=seed + idx * 100003, stop_at_objective=True,
-                rotation_accounted=True, totals=totals, pob_evade_enemy_level=79, constants=constants,
+                rotation_accounted=True, totals=totals, pob_evade_enemy_level=79,
+                pack_payment=pack_payment, boss_payment=boss_payment,
             )
         rates.append(round(3600 * (totals.completions - completions) / max(.001, totals.elapsed - elapsed), 5))
     return {

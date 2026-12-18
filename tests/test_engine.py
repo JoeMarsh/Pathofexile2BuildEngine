@@ -1530,7 +1530,9 @@ def test_wave3_uniques_jewels_inheritance_and_flasks() -> None:
     )
     path_sock = nx.shortest_path(gd.main_graph, sorc.start_node_id, sock_nid)[1:]
     spec_rare_j = _build_spec_dict(sorc, sw, 95, spark, sups, [], gear, path_sock, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
-    gear.unique_jewel_raw = format_unique_for_pob(gd.uniques_by_name["Prism of Belief"]["raw"], main_gem_name="Spark", slot="Unique Jewel")
+    gear.unique_jewel_raw = format_unique_for_pob(gd.uniques_by_name["Prism of Belief"]["raw"],
+                                                 main_gem_name="Spark", slot="Unique Jewel", skill_level_roll=3)
+    assert "+3 to Level of all Spark Skills" in gear.unique_jewel_raw
     spec_prism = _build_spec_dict(sorc, sw, 95, spark, sups, [], gear, path_sock, {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
     w = PoBWorker()
     try:
@@ -1575,6 +1577,7 @@ def test_wave4_synergies_non_linear_armour_and_cc_window() -> None:
 
 
 def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
+    from poe2_engine.lifecycle_curve import UNIFIED_LIFECYCLE_CHECKPOINTS
     from poe2_engine.site_exporter import build_tree_topology, export_static_site
 
     gd = load_game_data(CACHE_DIR, auto_extract=True)
@@ -1616,9 +1619,10 @@ def test_site_exporter_topology_and_static_export(tmp_path: Path) -> None:
     assert len(catalog["gems"]) >= 5
     first_bid = next(iter(index["builds"]))
     exp = json.loads((tmp_path / "data" / "exports" / f"{first_bid}.json").read_text(encoding="utf-8"))
-    assert len(exp["levelingStages"]) == 7
+    expected_levels = [cp.level for cp in UNIFIED_LIFECYCLE_CHECKPOINTS]
+    assert [stage["level"] for stage in exp["levelingStages"]] == expected_levels
     assert index.get("unified") is True
-    assert "powerCurve" in exp and len(exp["powerCurve"]["points"]) == 7
+    assert [point["level"] for point in exp["powerCurve"]["points"]] == expected_levels
     assert "variants" in exp and {"balanced", "softcore", "hardcore"} <= set(exp["variants"].keys())
     assert exp["levelingStages"][0]["respecs"] == 0
     assert any(it.get("tradeSlug") for it in exp["gearSlots"])
@@ -1855,6 +1859,8 @@ def test_snipers_mark_only_for_crit_dex_attacks() -> None:
 
 
 def test_tamed_companion_and_summon_spectre_live_pob2_parity() -> None:
+    import networkx as nx
+
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import (
         HONEST_BOSS_CONFIG,
@@ -1892,7 +1898,14 @@ def test_tamed_companion_and_summon_spectre_live_pob2_parity() -> None:
         sups_sw = [gd.support_gems_by_name[n] for n in ("Feeding Frenzy II", "Brutality III", "Minion Mastery", "Concentrated Area") if n in gd.support_gems_by_name]
         zekoa_id = "Metadata/Monsters/Quadrilla/QuadrillaBossMinion2"
         gear_sw.skill_minion_id = zekoa_id
-        spec_sw = _build_spec_dict(huntress, sw, 95, tc, sups_sw, [], gear_sw, [], {}, 20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd)
+        # Spirit Walker alone cannot summon a unique beast. PoB requires the connected notable.
+        locked = _build_spec_dict(huntress, sw, 95, tc, sups_sw, [], gear_sw, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+        blocked = w.evaluate_spec(locked)
+        assert blocked.ok and blocked.stats.effective_dps == 0
+        graph = gd.ascendancy_graphs[sw.name]
+        notable = next(n for n in graph if gd.nodes[n].get("name") == "The Natural Order")
+        path = nx.shortest_path(graph, sw.start_node_id, notable)
+        spec_sw = _build_spec_dict(huntress, sw, 95, tc, sups_sw, [], gear_sw, path, {}, 20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd)
         ev_sw = w.evaluate_spec(spec_sw)
         assert ev_sw.ok and ev_sw.stats.effective_dps > 50_000
         assert ev_sw.stats.spirit_unreserved >= 0

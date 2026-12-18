@@ -1137,7 +1137,7 @@ def construct_act_checkpoint_spec(
     gear_plan.items = cap_charms_to_belt(gear_plan.items)
 
     base_player_cfg = build_act_encounter_player_config(act, encounter_area_level)
-    attr_choices = {int(k): int(v) for k, v in (build_export.get("attrChoices") or {}).items()}
+    attr_choices = {str(k): int(v) for k, v in (build_export.get("attrChoices") or {}).items()}
     spec = _build_spec_dict(
         cls,
         asc,
@@ -1175,7 +1175,7 @@ def construct_act_checkpoint_spec(
         )
         if rep_ev.ok:
             spec["attributeChoices"] = rep_attr
-            ev = rep_ev
+            ev = worker.evaluate_spec(spec)
         if not fast_mode:
             target_res = 50.0 if act <= 2 else (65.0 if act <= 4 else 75.0)
             spec, ev, _ = repair_rare_item_attributes(

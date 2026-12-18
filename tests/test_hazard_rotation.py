@@ -1,0 +1,130 @@
+"""Check trap budgets independently of any ladder character."""
+from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.hazard_rotation import hazard_actions, pack_hazard_stats, paid_hazards, spectral_damage
+from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
+from poe2_engine.trigger_rotation import apply_granted_rotation
+
+
+def hazard(name, **kwargs):
+    return GroupWitness(1, "", name, **kwargs)
+
+
+def test_weighted_spectral_storage_consumed_once_per_eligible_hit():
+    a = hazard("a", stored_impale_damage=40, impale_source_weight=0.5,
+               impale_applications_per_hit=3, hit_chance=50)
+    b = replace(a, stored_impale_damage=100, impale_source_weight=1)
+    c = hazard("c", spectral_hit_multiplier=0.75, spectral_area_multiplier=0.45,
+               impale_extractions_per_hit=2, average_damage=50, hit_chance=50)
+    # Six actual stacks per second, 540 total stored. One extractor
+    # per second consumes one stack on average after accuracy.
+    assert spectral_damage([(a, 2), (b, 1), (c, 1)]) == pytest.approx((108, 1))
+    assert spectral_damage([(a, 2), (b, 1), (c, 15)]) == pytest.approx((648, 6))
+    assert spectral_damage([(a, 2), (replace(c, impale_chance=1), 1)]) == (0, 0)
+    assert spectral_damage([(c, 100)]) == (0, 0)
+    mixed = replace(c, impale_applications_per_hit=1, stored_impale_damage=40,
+                    impale_source_weight=0.4, impale_extractions_per_hit=0.2)
+    # 80% crit and 50% accuracy leave 0.1 eligible extraction per attack.
+    assert spectral_damage([(mixed, 10)]) == pytest.approx((120, 1))
+
+
+def test_meta_throws_share_one_action_but_pay_each_payload():
+    gd = SimpleNamespace(gems_by_name={k: SimpleNamespace(tags={"trap", "hazard"}) for k in ("meta", "d")})
+    main = hazard("main", speed=1, action_rate=2, hazard_rearm_chance=135)
+    child = hazard("a", speed=1, cooldown=1, mana_cost=2, average_damage=10, hazard_rearm_chance=50)
+    other = replace(child, gem_name="b", hazard_rearm_chance=0)
+    wrapper = hazard("meta", is_meta=True, action_rate=2, average_damage=999,
+                     nested_hazards=[child, other, child])
+    extra = replace(child, gem_name="d", action_rate=2)
+    assert hazard_actions(gd, main, [wrapper, extra], False) == [(child, 1), (other, 1)]
+    assert hazard_actions(gd, main, [wrapper, extra], True) == []
+    assert hazard_actions(gd, main, [replace(wrapper, weapon_set=2)], False) == []
+    proc = hazard("dart", own_dps=40, trigger_rate=2, mana_cost=3)
+    ev = SimpleNamespace(ok=True, active_weapon_set=1, group_witnesses=[main, wrapper, proc],
+                         stats=BuildStats.from_dict({"speed": 1, "effectiveDPS": 100, "manaCost": 5}))
+
+    def observe(config, active):
+        assert config["hazardTriggersPerSecond"] == pytest.approx(2.35 + 1.5 + 1)
+        return ev
+
+    stats, _ = paid_hazards(gd, main, proc, ev, observe, False)
+    assert stats.effective_dps == 165  # main already includes all rearms
+    assert stats.effective_mana_drain_per_sec() == 15
+
+
+def test_batches_free_actions_but_do_not_create_cooldown_charges():
+    gd = SimpleNamespace(gems_by_name={"b": SimpleNamespace(tags={"trap", "hazard"})})
+    main = hazard("a", speed=2, action_rate=2, cooldown=0.5)
+    b = hazard("b", speed=4, action_rate=2, cooldown=0.8, average_damage=1, trap_batch=2)
+    assert not hazard_actions(gd, main, [b], False)
+    assert hazard_actions(gd, replace(main, trap_batch=2), [b], False) == [(b, 1.25)]
+
+
+def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():
+    main = hazard("main", speed=1, average_damage=100, hazard_rearm_chance=135, hazard_rearm_time=4)
+    proc = hazard("proc", own_dps=15, trigger_rate=1, mana_cost=2)
+    # 235 from hits, plus 10 from another source that cannot be scaled by rearms.
+    st = BuildStats.from_dict({"speed": 1, "totalDPS": 235, "effectiveDPS": 245, "manaCost": 5})
+    ev = SimpleNamespace(ok=True, active_weapon_set=1, group_witnesses=[main, proc], stats=st)
+    assert pack_hazard_stats(st, replace(main, hazard_rearm_time=0)) is st
+    assert pack_hazard_stats(st, replace(main, hazard_rearm_time=0.8)).effective_dps == pytest.approx(210)
+    assert pack_hazard_stats(st, main).effective_dps == pytest.approx(110)
+
+    def observe(config, active):
+        assert config == {"hazardTriggersPerSecond": 1}
+        return ev
+
+    stats, _ = paid_hazards(None, main, proc, ev, observe, True, pack=True)
+    assert stats.effective_dps == pytest.approx(125)
+    assert stats.effective_mana_drain_per_sec() == 7
+    assert st.effective_dps == 245
+    assert stats.total_dps == st.total_dps == 235
+
+
+def test_native_rearm_interval_expiry_and_weapon_set_buffs():
+    weapon = {"slot": "Weapon 1", "raw": (
+        "Rarity: Normal\nHeavy Trap\nImplicits: 2\nTrap Rearm time is 4 seconds\n"
+        "Traps have 100% Surpassing Chance to Rearm"
+    )}
+    skills = [
+        {"gems": [{"name": "Freezing Trap", "level": 20}, {"name": "Rearm II", "level": 1}],
+         "includeInFullDPS": True},
+        {"gems": [{"name": "Ghost Dance", "level": 20}], "set1": False},
+        {"gems": [{"name": "Wind Dancer", "level": 20}], "enabled": False},
+        {"gems": [{"name": "Cluster Trap", "level": 20}, {"name": "Cooldown Recovery II", "level": 1}]},
+    ]
+    spec = dict(classId=2, ascendancyId=0, level=90, nodes=[], items=[weapon], skills=skills,
+                config={"customMods": "+500 to Spirit"}, includeGroupWitness=True,
+                activeWeaponSet=1, mainSocketGroup=1)
+    with closing(PoBWorker()) as worker:
+        base = worker.evaluate_spec(spec)
+        assert base.ok, base.error
+        assert {"Freezing Trap", "Rearm II", "Cluster Trap", "Cooldown Recovery II"} <= set(base.stats.active_buffs)
+        assert not {"Ghost Dance", "Wind Dancer"}.intersection(base.stats.active_buffs)
+        main = base.group_witnesses[0]
+        assert (main.hazard_rearm_chance, main.hazard_rearm_time) == (135, 4)
+        gd = load_game_data(auto_extract=False)
+        solo, _ = apply_granted_rotation(worker, gd, gd.find_gem(main.gem_name), spec, base, pack=True)
+        assert solo.stats.effective_dps == pytest.approx(base.stats.total_dps / 2.35)
+
+        skills[1]["set1"] = True
+        skills[0]["gems"].append({"name": "Delayed Reaction", "level": 1})
+        late = worker.evaluate_spec(spec)
+        assert late.ok, late.error
+        assert "Ghost Dance" in late.stats.active_buffs
+        assert late.stats.spirit_unreserved < base.stats.spirit_unreserved
+        assert late.group_witnesses[0].hazard_rearm_chance == 0
+
+        # A faster rearm can enable one expiry trigger, never a second.
+        weapon["raw"] = weapon["raw"].replace("4 seconds", "1 second")
+        early = worker.evaluate_spec(spec)
+        assert early.ok, early.error
+        main = early.group_witnesses[0]
+        assert (main.hazard_rearm_chance, main.hazard_rearm_time) == (100, 2)
+        assert early.stats.total_dps == pytest.approx(2 * late.stats.total_dps)
+        assert pack_hazard_stats(early.stats, main).effective_dps == pytest.approx(late.stats.total_dps)

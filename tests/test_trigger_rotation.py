@@ -1,0 +1,102 @@
+"""Event, weapon and resource controls for PoB-granted rotations."""
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.pob_runtime import BuildStats, GroupWitness
+from poe2_engine.trigger_rotation import copied_pack_stats, triggered_stats
+
+
+@pytest.fixture(scope="module")
+def gd():
+    return load_game_data(auto_extract=False)
+
+
+def case(*witnesses):
+    stats = BuildStats.from_dict({"effectiveDPS": 100, "speed": 2, "manaCost": 10, "manaPerSecondCost": 20})
+    return SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=witnesses)
+
+
+def test_hazard_uses_spare_actions_and_one_trigger_output(gd):
+    main = GroupWitness(1, "", "Shrapnel Trap", speed=2, cooldown=1, action_rate=2)
+    extra = GroupWitness(2, "", "Cluster Trap", speed=2, action_rate=2, impale_applications_per_hit=3,
+                         average_damage=50, mana_cost=5)
+    proc = GroupWitness(3, "", "Dart Traps", projectile_count=4)
+
+    def evaluate(config, active):
+        assert config == {"hazardTriggersPerSecond": 2}
+        return case(replace(proc, trigger_rate=1.5, own_dps=40))
+
+    ev = case(main, extra, proc)
+    st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate)
+    assert "1.500/s" in note
+    assert st.effective_dps == 190
+    assert st.effective_mana_drain_per_sec() == 25
+    assert ev.stats.effective_dps == 100
+    # The same two subskills cannot be counted a second time.
+    for bad in (replace(proc, included_in_full_dps=True), replace(proc, weapon_set=2)):
+        ev = case(main, extra, bad)
+        assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None) == (ev.stats, "")
+
+
+def test_zero_trigger_duplicate_and_no_spare_action(gd):
+    main = GroupWitness(1, "", "Freezing Trap", speed=1, action_rate=1)
+    proc = GroupWitness(2, "", "Dart Traps", speed=1)
+    extra = GroupWitness(3, "", "Cluster Trap", speed=1, action_rate=3, impale_applications_per_hit=3,
+                         average_damage=1000)
+    ev = case(main, proc, extra)
+    positive = replace(proc, trigger_rate=1, own_dps=40)
+    for result in (case(proc), case(positive, positive), case(replace(positive, trigger_rate=2))):
+        def evaluate(config, active):
+            assert config["hazardTriggersPerSecond"] == 1
+            return result
+        assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate) == (ev.stats, "")
+
+
+def test_decay_requires_payment_and_hit_chance(gd):
+    main = GroupWitness(1, "", "Blade Vortex", speed=10, hit_chance=50, decay_on_hit=100,
+                        average_damage=40, blade_hits=8, blade_hit_rate=2)
+    grant = GroupWitness(2, "", "Herald of Chayula", is_herald=True)
+    ev = case(main, grant)
+
+    def evaluate(config, active):
+        if active:
+            assert active == grant.gem_name
+            return case(replace(grant, speed=2))
+        assert config == {"decayConsumed": 100}
+        return case(replace(grant, average_damage=400, own_dps=800))
+
+    st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate)
+    assert "1.50s" in note
+    assert st.effective_dps == 320
+    assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, one_button=True) == (ev.stats, "")
+    ev.stats.spirit_unreserved = -1
+    assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None) == (ev.stats, "")
+
+
+def test_vortex_replaces_shot_and_pays_for_one_setup(gd):
+    main = GroupWitness(1, "", "Gas Arrow", speed=2)
+    grant = GroupWitness(2, "", "Blazing Vortex", vortex_copies=7, vortex_max_hits=3, vortex_limit=8,
+                         vortex_cooldown=0.5, vortex_copy_damage_multiplier=0.9,
+                         speed=0.2, duration=10, action_rate=2, mana_cost=50)
+    ev = case(main, grant)
+    assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None) == (ev.stats, "")
+    st, _ = triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, pack=True)
+    assert st.effective_dps == pytest.approx(107)
+    assert st.effective_mana_drain_per_sec() == 25
+    assert copied_pack_stats(ev.stats, replace(grant, vortex_copies=1)) is ev.stats
+    assert copied_pack_stats(ev.stats, replace(grant, duration=0)) is ev.stats
+
+
+def test_zero_cost_hazard_pays_the_full_cost_of_manual_setup(gd):
+    main = GroupWitness(1, "", "Shrapnel Trap", speed=1, action_rate=2)
+    extra = GroupWitness(2, "", "Cluster Trap", speed=1, action_rate=2, impale_applications_per_hit=3,
+                         average_damage=50, mana_cost=80)
+    proc = GroupWitness(3, "", "Dart Traps")
+    ev = case(main, extra, proc)
+    ev.stats = replace(ev.stats, mana_cost=0, mana_per_second_cost=0)
+    st, _ = triggered_stats(gd, gd.find_gem(main.gem_name), ev,
+                            lambda *_: case(replace(proc, trigger_rate=2, own_dps=40)))
+    assert st.effective_mana_drain_per_sec() == 80

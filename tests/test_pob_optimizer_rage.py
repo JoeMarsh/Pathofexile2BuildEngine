@@ -1,0 +1,106 @@
+"""Verify imports and returns through the same XML calls used by the browser."""
+import json
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+from poe2_engine.pob_optimizer import _price_xml_rotation, _upsert_xml_config_inputs, optimize_pob_xml
+from poe2_engine.pob_runtime import EvaluationResult
+from poe2_engine.pob_xml import decode_pob_code
+
+
+@pytest.fixture(scope="module")
+def gd():
+    from poe2_engine.data_extractor import load_game_data
+    return load_game_data(auto_extract=False)
+
+
+XML = """<PathOfBuilding><Build mainSocketGroup="2"/><Config activeConfigSet="2">
+<ConfigSet id="1"><Input name="multiplierRage" number="21"/></ConfigSet>
+<ConfigSet id="2"><Input name="conditionLeeching" boolean="true"/>
+<Input name="multiplierRage" number="30"/></ConfigSet></Config></PathOfBuilding>"""
+
+
+class XmlWorker:
+    def __init__(self, gain=5, ignore=False):
+        self.calls = []
+        self.gain = gain
+        self.ignore = ignore
+
+    def inspect_xml(self, text):
+        cfg = ET.fromstring(text).find("Config")
+        assert cfg.find("ConfigSet[@id='1']/Input").get("number") == "21"
+        active = cfg.find("ConfigSet[@id='2']")
+        assert active.find("Input[@name='conditionLeeching']").get("boolean") == "true"
+        n = 30 if self.ignore else int(active.find("Input[@name='multiplierRage']").get("number"))
+        self.calls.append(n)
+        dps = (100 + n) * (2 if n >= 10 else 1)
+        return dict(ok=True, mainSkillName="Earthquake", activeWeaponSet=2,
+                    stats=dict(effectiveDPS=dps, currentRage=n, maximumRage=30, speed=1, hitChance=100),
+                    groupWitnesses=[
+                        dict(index=1, gemName="Heavy Swing", weaponSet=1, speed=3, rageOnHit=30),
+                        dict(index=2, gemName="Earthquake", weaponSet=2, speed=1, hitChance=100,
+                             rageCost=10, rageOnHit=self.gain, ownDPS=dps)])
+
+    def evaluate_xml(self, text):
+        return EvaluationResult.from_raw(self.inspect_xml(text))
+
+
+def test_paid_xml_owns_witnesses_and_restores_representative(gd):
+    worker = XmlWorker()
+    gem = gd.find_gem("Earthquake")
+    adjusted, ev, damage, _, report = _price_xml_rotation(worker, gd, gem, [], XML, 2)
+    assert 105 < damage < 220
+    assert [g.index for g in ev.group_witnesses] == [1]
+    assert worker.calls[-1] == int(report["mean"]) == ev.stats.current_rage
+    assert 0 < report["bonus_by_group"]["2"] < 1
+    assert _price_xml_rotation(worker, gd, gem, [], adjusted, 2)[2] == pytest.approx(damage)
+    # A proposed edit loses the generator. No inherited witnesses or Rage.
+    worker.gain = 0
+    _, ev, damage, _, report = _price_xml_rotation(worker, gd, gem, [], adjusted, 2)
+    assert ev.stats.current_rage == 0 and damage == 100
+    assert report["bonus_by_group"]["2"] == 0
+
+
+def test_refuse_unverified_xml_sample_and_skip_probes_for_non_rage(gd):
+    gem = gd.find_gem("Earthquake")
+    with pytest.raises(ValueError, match="Unverified"):
+        _price_xml_rotation(XmlWorker(ignore=True), gd, gem, [], XML, 2)
+    worker = XmlWorker(gain=0)
+    neutral = _upsert_xml_config_inputs(XML, {"multiplierRage": 0})
+    adjusted, _, damage, _, summary = _price_xml_rotation(worker, gd, gem, [], neutral, 2)
+    assert worker.calls == [0] and adjusted == neutral
+    assert damage == 100 and summary is None
+
+
+def test_live_xml_uses_paid_dps_without_claiming_a_configuration_only_upgrade(gd):
+    path = Path("site/data/exports/smith_of_kitava_shield_wall.json")
+    if not path.exists():
+        pytest.skip("local catalog unavailable")
+    source = json.loads(path.read_bytes())["variants"]["hardcore"]["pobCode"]
+    xml = _upsert_xml_config_inputs(decode_pob_code(source), {
+        "multiplierRage": 30, "conditionEnemyArmourBroken": True, "conditionLeeching": True,
+    })
+    result = optimize_pob_xml(
+        xml, game_data=gd, playstyle="hardcore", override_main_skill="Shield Wall",
+        optimize_supports=False, optimize_tree=False, optimize_anoint=False,
+    )
+    assert result["ok"] and not result["improved"]
+    before, after = result["original"], result["optimized"]
+    assert before["stats"] == after["stats"]
+    assert round(after["rage"]["dps"]) == after["stats"]["dps"]
+    payment = after["rage"]["payment"]
+    assert payment == before["rage"]["payment"]
+    assert payment["cycles"] > 0 and payment["overlap_hits"] == 1
+    assert payment["wall_cost"] > 0 and payment["slam_cost"] > 0
+    assert payment["waiting"] > 0 and payment["uptime"] < 1
+    assert payment["dps"] == after["rage"]["dps"]
+    optimized = ET.fromstring(decode_pob_code(after["pob_code"]))
+    for key in ("conditionLeeching", "conditionEnemyArmourBroken"):
+        assert optimized.find(f".//Input[@name='{key}']").get("boolean") == "false"
+    def stacks(snapshot):
+        root = ET.fromstring(decode_pob_code(snapshot["pob_code"]))
+        return int(root.find(".//Input[@name='multiplierRage']").get("number"))
+    assert stacks(before) == 30
+    assert stacks(after) == int(after["rage"]["mean"]) < 30

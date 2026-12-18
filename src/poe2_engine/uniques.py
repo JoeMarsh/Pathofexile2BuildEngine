@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import (
+    TIER_MODS,
     TWO_HAND_WEAPON_TYPES,
     GearPlan,
     _element_for_skill,
     _is_shield_attack_skill,
     _normalize_stat_axis,
+    _pick_armour_runes,
     _stat_rune_for_axis,
+    cap_charms_to_belt,
 )
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
@@ -61,6 +64,29 @@ class UniqueCandidate:
     divine_price: float
     synergy_score: float
     pob_raw: str
+
+
+def unique_search_tier(tier: BudgetTier, override: float | None) -> BudgetTier:
+    """Follow an explicit total ceiling, preserving independent per-item caps."""
+    if override is None:
+        return tier
+    total = max(0.0, float(override))
+    per_item = tier.max_unique_divines
+    if tier.max_divines > 0 and per_item >= tier.max_divines:
+        per_item = total
+    return replace(tier, max_divines=total, max_unique_divines=min(per_item, total))
+
+
+def _unique_quote(economy: EconomySnapshot, name: str, base: str) -> float:
+    """Runemastered and standard variants can trade at very different prices."""
+    default = economy.price_of_unique(name, default_divines=3.0)
+    return economy.price_of_unique(f"{name}|{base}", default_divines=default) if base else default
+
+
+def _rare_slot_credit(gear: GearPlan) -> float:
+    """Estimate the replacement credit from rare spending only."""
+    unique_cost = sum(float(u.get("divines", 0.) or 0.) for u in gear.equipped_uniques)
+    return max(0., gear.estimated_divines - unique_cost) * .12
 
 
 def _active_unique_text(raw: str) -> str:
@@ -200,6 +226,7 @@ def format_unique_for_pob(
     defense_profile: str = "",
     element: str = "",
     stat_axis: str = "",
+    skill_level_roll: int | None = None,
 ) -> str:
     """Format PoB2 unique text with Rarity: UNIQUE, Current Version/Variant, and inherited Runes/Anoints/Catalysts."""
     text = raw.strip()
@@ -208,19 +235,20 @@ def format_unique_for_pob(
         return ""
     sa = _normalize_stat_axis(stat_axis)
 
-    # Archetype-matched synthesis for Prism of Belief (matches Uniques/Special/Generated.lua: Limited to 1, no Radius!)
-    if "prism of belief" in lines[0].lower() and main_gem_name:
-        tlow = (tier_name or "endgame").strip().lower()
-        prism_lvl = 3 if tlow == "endgame" else (2 if tlow in ("mid", "mid_game") else 1)
-        return "\n".join([
-            "Rarity: UNIQUE",
-            "Prism of Belief",
-            "Diamond",
-            "Limited to: 1",
-            "Implicits: 0",
-            f"+{prism_lvl} to Level of all {main_gem_name} Skills",
-            "Corrupted",
-        ])
+    # Never fabricate a skill variant. Use the lowest exported roll when the
+    # market only quotes the base rather than a particular gem and level.
+    if main_gem_name and slot in ("", "Unique Jewel") and "to Level of all " in text and "Variant: " in text:
+        rolls = re.findall(r"\{variant:(\d+)\}\+\((\d+)-(\d+)\) to Level of all (.+?) Skills$", text, re.M)
+        if rolls and "Limited to: 1" in lines and lines[1] == "Diamond":
+            for _, low, high, skill in rolls:
+                if skill == main_gem_name:
+                    roll = int(low) if skill_level_roll is None else skill_level_roll
+                    if not isinstance(roll, int) or not int(low) <= roll <= int(high):
+                        raise ValueError("Skill level roll is outside the exported range")
+                    return "\n".join(["Rarity: UNIQUE", lines[0], lines[1], "Limited to: 1",
+                                     "Implicits: 0", f"+{roll} to Level of all {skill} Skills",
+                                     *(["Corrupted"] if "Corrupted" in lines else [])])
+            return ""
 
     variant_count = 0
     current_idx = 0
@@ -357,8 +385,39 @@ def format_unique_for_pob(
         q_idx = min(3, len(out))
         out.insert(q_idx, "Quality: 20")
 
+    # Current variants can grant sockets through a modifier instead of a Sockets header.
+    # Respect explicit counts on imported items, including legacy or corrupted copies.
+    if "augment socket" in text.lower() and not any(ln.startswith(("Sockets:", "Rune:", "{rune}")) for ln in out):
+        selected = next((ln.split(":", 1)[1].strip() for ln in out if ln.startswith("Selected Variant:")), "")
+        count, rune_slot = 0, slot
+        for ln in out:
+            variant = re.match(r"^\{variant:([\d,]+)\}", ln)
+            if variant:
+                if selected not in variant[1].split(","):
+                    continue
+                ln = ln[variant.end():]
+            sockets = re.fullmatch(r"Has (\d+) Augment Sockets?", ln, re.I)
+            override = re.fullmatch(r"This item gains bonuses from Socketed Items as though it was a (.+)", ln, re.I)
+            if sockets:
+                count = int(sockets[1])
+            if override:
+                rune_slot = override[1].title()
+        if count:
+            out.append("Sockets: " + " ".join(["S"] * count))
+            if rune_slot in ("Body Armour", "Helmet", "Gloves", "Boots"):
+                tier = str(TIER_MODS.get(tlow, {}).get("rune_tier", "none"))
+                runes = _pick_armour_runes(rune_slot, defense_profile, tier, offense_profile, tlow, stat_axis=sa)
+                if runes:
+                    # Do not repeat limited Soul Cores or Idols in the remaining sockets.
+                    filler = _stat_rune_for_axis(sa, tier, tlow) or (
+                        "Greater Iron Rune" if tier in ("soul_core", "greater") else "Iron Rune")
+                    out.extend(f"Rune: {name}" for name in (runes + [filler] * count)[:count])
+            return "\n".join(out)
+
     # Fill innate sockets on socket-scaling uniques (Morior Invictus: 4 sockets, Darkness Enthroned: 2 sockets)
     sock_idx = next((i for i, ln in enumerate(out) if ln.startswith("Sockets:")), None)
+    if sock_idx is not None and "augment socket" in text.lower():
+        return "\n".join(out)
     has_runes = any(ln.startswith(("Rune: ", "{rune}")) for ln in out)
     if sock_idx is not None and not has_runes and (is_morior_invictus or is_darkness_enthroned or slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Belt", "Weapon 1", "Weapon 2")):
         sock_tokens = [tok for tok in out[sock_idx].split(":", 1)[1].split() if tok]
@@ -633,10 +692,11 @@ def pick_pre_tree_unique_seed(
     stat_axis: str = "",
 ) -> GearPlan:
     """Equip 1 budget-legal high-synergy / build-defining Unique BEFORE passive tree SA so the tree builds around it."""
-    budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
+    tier = unique_search_tier(tier, max_divines_override)
+    budget_cap = tier.max_divines
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or budget_cap <= 0.0:
         return gear_plan
-    slot_rare_savings = gear_plan.estimated_divines * 0.12
+    slot_rare_savings = _rare_slot_credit(gear_plan)
     effective_rem = max(0.0, budget_cap - gear_plan.estimated_divines) + slot_rare_savings
     if effective_rem <= 0.02:
         return gear_plan
@@ -702,6 +762,8 @@ def pick_pre_tree_unique_seed(
             element=_element_for_skill(main_gem), stat_axis=eff_stat_axis,
         )
         new_items = _replace_slot_item(gear_plan.items, cand.slot, inh_raw)
+        if cand.slot == "Belt":
+            new_items = cap_charms_to_belt(new_items)
 
     return GearPlan(
         items=new_items,
@@ -944,7 +1006,10 @@ def rank_candidate_uniques(
             if weapon_type == "Staff" and is_qstaff_base:
                 continue
 
-        price = economy.price_of_unique(name, default_divines=3.0)
+        price = _unique_quote(economy, name, base)
+        if slot == "Unique Jewel" and "Variant: " in raw:
+            from .economy import CHASE_UNIQUE_FLOOR_DIVINES
+            price = max(price, CHASE_UNIQUE_FLOOR_DIVINES.get(name.lower(), 0.))
         if price > max_single:
             continue
 
@@ -1655,13 +1720,15 @@ def _replace_slot_item(items: list[dict[str, str]], slot: str, raw: str) -> list
     out: list[dict[str, str]] = []
     replaced = False
     swap_slot = "Weapon 1 Swap" if slot == "Weapon 1" else ("Weapon 2 Swap" if slot == "Weapon 2" else None)
+    current_raw = next((it["raw"] for it in items if it["slot"] == slot), None)
     replaced_swap = False
     for it in items:
         if it["slot"] == slot:
             out.append({"slot": slot, "raw": raw})
             replaced = True
         elif swap_slot and it["slot"] == swap_slot:
-            out.append({"slot": swap_slot, "raw": raw})
+            # Keep a separately equipped alternate weapon, but update a mirror.
+            out.append({"slot": swap_slot, "raw": raw} if it["raw"] == current_raw else dict(it))
             replaced_swap = True
         else:
             out.append(dict(it))
@@ -1670,6 +1737,52 @@ def _replace_slot_item(items: list[dict[str, str]], slot: str, raw: str) -> list
     if swap_slot and not replaced_swap:
         out.append({"slot": swap_slot, "raw": raw})
     return out
+
+
+def _dual_unique_trials(gear, candidates, used, tier, rare_credit, main_gem, element, stat_axis,
+                        already_probed=()):
+    """Try individual hands and matched pairs even when one main-hand swap lost."""
+    if not gear.dual_wield:
+        return
+    slots = {it["slot"]: it["raw"] for it in gear.items}
+    for candidate in candidates:
+        if candidate.slot != "Weapon 1":
+            continue
+        for hands in (("Weapon 1",), ("Weapon 2",), ("Weapon 1", "Weapon 2")):
+            if hands == ("Weapon 1",) and candidate.name in already_probed:
+                continue
+            if len(gear.equipped_uniques) + len(hands) > tier.max_uniques:
+                continue
+            if any(slot not in slots or slot in used or slot + " Swap" in used
+                   or not slots[slot].lower().startswith("rarity: rare") for slot in hands):
+                continue
+            price = gear.estimated_divines + len(hands) * (candidate.divine_price - rare_credit)
+            if candidate.divine_price > tier.max_unique_divines or price > tier.max_divines + 1e-6:
+                continue
+            trial = copy.deepcopy(gear)
+            trial.estimated_divines = round(max(0., price), 2)
+            for slot in hands:
+                raw = format_unique_for_pob(
+                    candidate.pob_raw, replaced_rare_raw=slots[slot], main_gem_name=main_gem.name,
+                    slot=slot, tier_name=tier.name, offense_profile=gear.offense_profile,
+                    defense_profile=gear.defense_profile, element=element, stat_axis=stat_axis,
+                )
+                trial.items = _replace_slot_item(trial.items, slot, raw)
+                trial.equipped_uniques.append(dict(name=candidate.name, slot=slot, base=candidate.base,
+                                                   divines=candidate.divine_price))
+            yield trial, set(hands)
+
+
+def _trim_unusable_charms(gear: GearPlan, protected: set[str], preserve_slots: bool) -> bool:
+    """Never score a third charm on a two-slot belt or evict a protected item."""
+    usable = cap_charms_to_belt(gear.items)
+    if len(usable) == len(gear.items):
+        return True
+    lost = {i["slot"] for i in gear.items} - {i["slot"] for i in usable}
+    if preserve_slots or lost & protected:
+        return False
+    gear.items = usable
+    return True
 
 
 def optimize_unique_synergies(
@@ -1698,15 +1811,18 @@ def optimize_unique_synergies(
     giants_blood_shield: bool | None = None,
     locked_uniques: set[str] | None = None,
     stat_axis: str = "",
+    preserve_slots: bool = False,
+    screen_trace: dict[str, Any] | None = None,
 ) -> tuple[GearPlan, EvaluationResult, BuildScore]:
     """Test budget-legal PoE2 unique item swaps directly in Headless PoB2 and keep strict upgrades."""
-    budget_cap = tier.max_divines if max_divines_override is None else min(tier.max_divines, max_divines_override)
+    tier = unique_search_tier(tier, max_divines_override)
+    budget_cap = tier.max_divines
     if tier.is_ssf or not tier.allow_uniques or tier.max_uniques <= 0 or budget_cap <= 0.0:
         return gear_plan, baseline_eval, baseline_score
 
     remaining = max(0.0, budget_cap - gear_plan.estimated_divines)
     # Allow reallocating part of the rare budget toward a strong unique (replacing a rare slot saves ~12% rare cost)
-    slot_rare_savings = gear_plan.estimated_divines * 0.12
+    slot_rare_savings = _rare_slot_credit(gear_plan)
     effective_rem = remaining + slot_rare_savings
     if effective_rem <= 0.02:
         return gear_plan, baseline_eval, baseline_score
@@ -1737,6 +1853,10 @@ def optimize_unique_synergies(
     # so zero uniques are ever dropped by missing handwritten `elif` synergy rules!
     locked_uniques_slots_pre = _locked_unique_slots(gear_plan.items, gear_plan.equipped_uniques, gear_plan.unique_jewel_raw, locked_uniques)
     pob_batch_winners: list[UniqueCandidate] = []
+    dual_pool: list[tuple[float, UniqueCandidate]] = []
+    if screen_trace is not None:
+        screen_trace.update(budget_cap=budget_cap, per_item_cap=tier.max_unique_divines, filters=[], trials=[],
+                            remaining=effective_rem, batch={}, heuristic=[c.name for c in heur_candidates])
     if hasattr(worker, "score_items") and baseline_eval.ok:
         max_single = min(effective_rem, tier.max_unique_divines)
         two_hand_mace_bases = {str(b.get("name", "")).strip().lower() for b in game_data.bases_by_type.get("Two Hand Mace", [])}
@@ -1755,9 +1875,13 @@ def optimize_unique_synergies(
             name = str(u.get("name", ""))
             base = str(u.get("base", ""))
             raw = str(u.get("raw", ""))
+            event = dict(name=name,base=base,status="missing_input")
+            if screen_trace is not None:
+                screen_trace["filters"].append(event)
             if not name or not raw:
                 continue
             if base and valid_base_names and base.strip().lower() not in valid_base_names:
+                event["status"]="unknown_base"
                 continue
             slot = _slot_compatible(
                 cat,
@@ -1774,15 +1898,20 @@ def optimize_unique_synergies(
                 one_hand_sword_bases=one_hand_sword_bases,
             )
             if not slot or slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2"):
+                event.update(status="other_slot_stage" if slot else "incompatible_slot",slot=slot)
                 continue
             if cat == "staff":
                 is_qs_b = "quarterstaff" in base.lower() or "quarterstaff" in raw[:300].lower()
                 if (gear_plan.weapon_type == "Quarterstaff") != is_qs_b:
+                    event["status"]="staff_family"
                     continue
-            price = economy.price_of_unique(name, default_divines=3.0)
+            price = _unique_quote(economy, name, base)
+            event.update(slot=slot,price=price,cap=max_single)
             if price > max_single:
+                event["status"]="over_budget"
                 continue
             low_u = _active_unique_text(raw)
+            event["status"]="mechanic_filter"
             if "cannot deal" in low_u or "deal no damage" in low_u or "maximum life becomes 1" in low_u:
                 continue
             if ("can't use body armour" in low_u or "cannot use body armour" in low_u) and (
@@ -1808,8 +1937,12 @@ def optimize_unique_synergies(
                 stat_axis=eff_stat_axis,
             )
             if not pob_raw:
+                event["status"]="format_failed"
                 continue
+            event["status"]="submitted"
             batch_payload.append({"id": name, "slot": probe_slot, "raw": pob_raw})
+            if screen_trace is not None:
+                screen_trace["batch"][name] = dict(slot=probe_slot, price=price)
             cand_by_id[name] = UniqueCandidate(
                 name=name,
                 base=base,
@@ -1846,6 +1979,8 @@ def optimize_unique_synergies(
                         c_ehp = max(1.0, float(sc_dict.get("ehp", 0.0) or 0.0))
                         c_sp_unres = float(sc_dict.get("spiritUnreserved", 0.0) or 0.0)
                         if c_sp_unres < -1.0 and b_sp >= 0.0:
+                            if screen_trace is not None:
+                                screen_trace["batch"][uname]["rejected"] = "insufficient_spirit"
                             continue
                         # Credit both DPS lift and EHP lift (plus Spirit gain for persistent minion builds)
                         dps_log = math.log(c_dps / b_dps)
@@ -1862,10 +1997,17 @@ def optimize_unique_synergies(
                             ) - 42.0,
                         )
                         pob_val = 1.45 * dps_log + 0.55 * max(-0.35, ehp_log) + sp_bonus - 0.004 * res_drop
+                        if screen_trace is not None:
+                            screen_trace["batch"][uname].update(score=pob_val, dps_ratio=c_dps / b_dps,
+                                                               ehp_ratio=c_ehp / b_ehp)
+                        if eff_dual_wield and uc.slot == "Weapon 1":
+                            # Preserve the unsocketed source. A second weapon must inherit
+                            # its own slot's runes, never the main hand's limited rune.
+                            source = game_data.uniques_by_name.get(uc.name, {})
+                            if source.get("base") == uc.base and source.get("raw"):
+                                dual_pool.append((pob_val, replace(uc, pob_raw=source["raw"])))
                         if pob_val > 0.015 or dps_log > 0.04 or ehp_log > 0.10:
-                            import dataclasses as _dc
-
-                            ranked_batch.append((pob_val, _dc.replace(uc, synergy_score=round(10.0 + 25.0 * pob_val, 2))))
+                            ranked_batch.append((pob_val, replace(uc, synergy_score=round(10.0 + 25.0 * pob_val, 2))))
                     ranked_batch.sort(key=lambda x: x[0], reverse=True)
                     per_slot_b: dict[str, int] = {}
                     for _val, uc in ranked_batch:
@@ -1884,7 +2026,11 @@ def optimize_unique_synergies(
             seen_u_names.add(uc.name.lower())
         if len(candidates) >= max(candidate_limit, 10):
             break
-    if not candidates and not gear_plan.equipped_uniques:
+    ranked_weapons = sorted(dual_pool, key=lambda pair: pair[0], reverse=True)
+    shortlist = [c for _, c in ranked_weapons[:max(0, min(6, candidate_limit))]]
+    if screen_trace is not None:
+        screen_trace.update(single=[c.name for c in candidates], dual=[c.name for c in shortlist])
+    if not candidates and not dual_pool and not gear_plan.equipped_uniques:
         return gear_plan, baseline_eval, baseline_score
 
     cfg = config or HONEST_BOSS_CONFIG
@@ -1967,6 +2113,8 @@ def optimize_unique_synergies(
         from poe2_engine.optimizer import infer_earned_config
         from poe2_engine.verifier import compute_freeze_duty_cycle, restore_earned_mark_buffs, suspend_mark_buffs
 
+        if not _trim_unusable_charms(trial_gear, trial_used_slots, preserve_slots):
+            return None
         sup_name_list = [s.name for s in supports]
         need_grp_witness = is_freeze_consume_main
         cfg1 = infer_earned_config(
@@ -2011,7 +2159,7 @@ def optimize_unique_synergies(
         # Handle PoB2-witnessed disabled item slots (e.g. The Bringer of Rain disabling Body Armour)
         if ev1.stats.disabled_item_slots:
             dis_set = set(ev1.stats.disabled_item_slots)
-            if dis_set & locked_slots:
+            if preserve_slots or dis_set & locked_slots:
                 return None
             asc_nots_low = {str(x).lower() for x in (ev1.stats.allocated_asc_notables or ())}
             if "Body Armour" in dis_set and "lead me through grace..." in asc_nots_low:
@@ -2101,15 +2249,15 @@ def optimize_unique_synergies(
             giants_blood_shield=eff_gb_shield,
             dual_wield=eff_dual_wield,
             stat_axis=eff_stat_axis,
+            weapon_type_override=cur_gear.weapon_type,
         )
         ref_slot_map = {str(it.get("slot", "")): str(it.get("raw", "")) for it in ref_rare_plan.items}
         for pu in list(pre_uniques):
             pu_slot = str(pu.get("slot", ""))
-            pu_name = str(pu.get("name", ""))
             pu_div = float(pu.get("divines", 0.0) or 0.0)
             evict_gear = copy.deepcopy(cur_gear)
             evict_gear.equipped_uniques = [
-                u for u in evict_gear.equipped_uniques if str(u.get("name", "")) != pu_name
+                u for u in evict_gear.equipped_uniques if str(u.get("slot", "")) != pu_slot
             ]
             if pu_slot == "Unique Jewel":
                 evict_gear.unique_jewel_raw = ""
@@ -2132,7 +2280,7 @@ def optimize_unique_synergies(
                     used_slots = set(evict_used)
                     base_res_w = evict_res
 
-    if not candidates:
+    if not candidates and not dual_pool:
         return cur_gear, best_eval, best_score
 
     # Evaluate each candidate single-slot swap and rank by true PoB2 witnessed score delta
@@ -2140,6 +2288,9 @@ def optimize_unique_synergies(
     near_synergy: list[tuple[float, UniqueCandidate]] = []
     for cand in candidates:
         target_slot = _resolve_target_slot(cand.slot, used_slots, cur_gear.items)
+        event = dict(name=cand.name,base=cand.base,slot=target_slot,status="no_open_slot")
+        if screen_trace is not None:
+            screen_trace["trials"].append(event)
         if not target_slot:
             continue
         trial_items = list(cur_gear.items)
@@ -2155,6 +2306,7 @@ def optimize_unique_synergies(
             )
             trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
+        event.update(total=trial_div,limit=budget_cap,status="over_budget")
         if trial_div > budget_cap + 1e-6:
             continue
         trial_gear = GearPlan(
@@ -2177,17 +2329,41 @@ def optimize_unique_synergies(
         )
         w_res = _eval_witnessed_unique_trial(trial_gear, used_slots | {target_slot})
         if w_res is None:
+            event["status"]="failed_witness"
             continue
         _, _, sc, cand_cfg = w_res
         if is_freeze_consume_main and best_cfg.get("conditionEnemyFrozen") and not cand_cfg.get("conditionEnemyFrozen"):
+            event["status"]="lost_freeze"
             continue
         delta = sc.overall - best_score.overall
+        event.update(status="improvement" if delta>=min_score_gain else "below_minimum_gain",
+                     gain=delta,minimum=min_score_gain,baseline=best_score.overall)
         if delta >= min_score_gain:
             improvements.append((delta, cand))
         elif delta >= -0.4:
             near_synergy.append((delta, cand))
 
     improvements.sort(key=lambda x: x[0], reverse=True)
+
+    # Compare to the strongest ordinary weapon gain before filling either hand.
+    if shortlist:
+        checked = {c.name for c in candidates if c.slot == "Weapon 1"}
+        winner = None
+        threshold = best_score.overall + max((delta for delta, c in improvements if c.slot == "Weapon 1"),
+                                             default=min_score_gain)
+        for trial, hands in _dual_unique_trials(cur_gear, shortlist, used_slots, tier,
+                                                slot_rare_savings, main_gem, main_elem,
+                                                eff_stat_axis, checked):
+            result = _eval_witnessed_unique_trial(trial, used_slots | hands)
+            if not result or result[2].overall < threshold or (winner and result[2].overall <= threshold):
+                continue
+            if is_freeze_consume_main and best_cfg.get("conditionEnemyFrozen") and not result[3].get("conditionEnemyFrozen"):
+                continue
+            threshold = result[2].overall
+            winner = result, hands
+        if winner:
+            (cur_gear, best_eval, best_score, best_cfg), hands = winner
+            used_slots.update(hands)
 
     # Greedily equip up to tier.max_uniques verifying cumulative witnessed synergy in PoB2
     for _, cand in improvements:

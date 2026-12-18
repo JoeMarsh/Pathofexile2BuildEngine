@@ -27,6 +27,8 @@ from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
 
 # Config checkboxes commonly used for paper stat-padding on ladder PoBs unless backed by equipped skills/gear
 POTENTIAL_PADDING_KEYS = {
+    "decayConsumed",
+    "hazardTriggersPerSecond",
     "conditionEnemyFullLife",
     "conditionEnemyLowLife",
     "conditionLowLife",
@@ -57,6 +59,8 @@ POTENTIAL_PADDING_KEYS = {
     "conditionEnemyPoisoned",
     "conditionEnemyElectrocuted",
     "conditionEnemyArmourBroken",
+    "conditionEnemySunderedArmour",
+    "conditionUsedSkillFromReadyStanceRecently",
     "conditionEnemyFireExposure",
     "conditionEnemyColdExposure",
     "conditionEnemyLightningExposure",
@@ -65,7 +69,6 @@ POTENTIAL_PADDING_KEYS = {
     "conditionReloadedRecently",
     "TriggeredTrapsRecently",
     "conditionHaveTotem",
-    "companionInPresence",
     "conditionImpaledRecently",
     "flameWallAddedDamage",
     "conditionLeechingLife",
@@ -99,6 +102,8 @@ EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
     "conditionEnemyPoisoned",
     "multiplierWitheredStackCount",
     "conditionEnemyArmourBroken",
+    "conditionEnemySunderedArmour",
+    "conditionUsedSkillFromReadyStanceRecently",
     "multiplierUruksSmeltingStacks",
     "conditionFullMana",
     "useFrenzyCharges",
@@ -113,6 +118,8 @@ EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
     "multiplierTrapTriggeredRecently",
     "conditionHaveTotem",
     "conditionSummonedTotemRecently",
+    # PoB defaults this to true and gates it on HaveCompanion. It is
+    # inert without a companion, so it is excluded from POTENTIAL_PADDING_KEYS.
     "companionInPresence",
     "conditionEnemyCursed",
     "conditionCursedEnemyRecently",
@@ -550,11 +557,9 @@ def audit_reference_pob(
             "sniper's mark" in equipped_gems_low
             and snipers_mark_procs(float(stats.get("critChance", 0.0) or 0.0), float(stats.get("speed", 0.0) or 0.0))
         )
-        or (
-            skill_name.lower() == "eviscerate"
-            and ("engage" in equipped_gems_low or "parry" in equipped_gems_low)
-        )
     )
+    if skill_name.lower() == "eviscerate":
+        gen_frenzy = "engage" in equipped_gems_low and stats.get("canParry", False)
     gen_power = any(k in equipped_gems_low for k in ("lingering illusion", "profane ritual", "siphoning strike"))
     backed_earned: set[str] = set()
     if (
@@ -562,7 +567,7 @@ def audit_reference_pob(
         or any(any(w in g for w in ("ice", "cold", "frost", "chill", "freez", "glacial", "comet", "permafrost")) for g in equipped_gems_low)
     ):
         backed_earned.add("conditionEnemyChilled")
-    if float(stats.get("freezeChance", 0.0) or 0.0) >= 15.0 or "freezing mark" in equipped_gems_low:
+    if float(stats.get("freezeChance", 0.0) or 0.0) >= 15.0:
         backed_earned.add("conditionEnemyFrozen")
     if (
         float(stats.get("shockChance", 0.0) or 0.0) >= 10.0
@@ -585,6 +590,23 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyArmourBroken")
         if "uruk's smelting" in equipped_gems_low:
             backed_earned.add("multiplierUruksSmeltingStacks")
+    if cfg_in.get("conditionUsedSkillFromReadyStanceRecently") or cfg_in.get("conditionEnemySunderedArmour"):
+        from poe2_engine.data_extractor import load_game_data
+        from poe2_engine.melee_discovery import applies_sundered_armour
+
+        gd = load_game_data(cache_dir, auto_extract=False)
+        main = gd.gems_by_name.get(skill_name)
+        active = [gd.gems_by_name.get(w.get("gemName")) for w in raw.get("groupWitnesses", [])
+                  if float(w.get("speed") or 0) > 0]
+        if gd.gem_has_skill_type(main, "ReadiedSkill") and any(
+            gd.gem_has_skill_type(g, "EntersReadiedStance") for g in active
+        ):
+            backed_earned.add("conditionUsedSkillFromReadyStanceRecently")
+        if (main and applies_sundered_armour(main) and cfg_in.get("conditionEnemyArmourBroken")
+                and not cfg_in.get("multiplierArmourBreak")
+                and any(float(w.get("armourBreakPerHit") or 0) > 0 and float(w.get("speed") or 0) > 0
+                        for w in raw.get("groupWitnesses", []))):
+            backed_earned.add("conditionEnemySunderedArmour")
     if (gen_frenzy and not has_resonance):
         backed_earned.add("useFrenzyCharges")
     if (gen_power and not has_resonance) or (gen_frenzy and has_resonance):
@@ -603,8 +625,6 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyLightningExposure")
     if bool(stats.get("canApplyCriticalWeakness", False)):
         backed_earned.add("conditionEnemyCriticalWeakness")
-    if bool(stats.get("haveCompanion", False)) or "tamed companion" in equipped_gems_low:
-        backed_earned.add("companionInPresence")
     if bool(stats.get("canImpale", False)):
         backed_earned.add("conditionImpaledRecently")
     if bool(stats.get("canBlind", False)) or any("blind" in g for g in equipped_gems_low):
@@ -637,6 +657,11 @@ def audit_reference_pob(
         and k not in backed_earned
         and (v is True or (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0))
     ]
+    # Engage consumes Parried. A fresh Parry before Eviscerate would need
+    # separate evidence, even when the equipped sword permits it.
+    if (skill_name.lower() == "eviscerate" and "engage" in equipped_gems_low
+            and cfg_in.get("parryActive") is True):
+        padding.append("parryActive")
 
     # Look up matching archetype in our trained per-tier archive
     arch_path = archive_path_for_budget(budget_tier, cache_dir)
@@ -920,14 +945,9 @@ def audit_site_exports(
                 and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
                 for lbl, gs in sec_labeled
             )
-            has_charged_mark = any(
-                "charged mark" in {x.lower() for x in gs}
-                and any(x.lower().endswith(" mark") for x in gs)
-                for gs in sec_groups
-            )
             bad_ef = []
             if cfg.get("conditionEnemyShocked") is True and not (
-                _has_sec(_SECONDARY_SHOCK_ENABLERS) or has_charged_mark or has_active_non_ef_partner
+                _has_sec(_SECONDARY_SHOCK_ENABLERS) or has_active_non_ef_partner
             ):
                 bad_ef.append("Shocked")
             if cfg.get("conditionEnemyIgnited") is True and not (

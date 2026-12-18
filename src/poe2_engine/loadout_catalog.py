@@ -17,7 +17,7 @@ from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.route_search import routes
 
 
-def search_revision(cache_dir, economy):
+def search_revision(cache_dir, economy, *, guide=False):
     """Include the resolved local PoB commit, not just its branch name."""
     try:
         rev = subprocess.check_output(["git", "-C", str(POB_ROOT), "rev-parse", "HEAD"],
@@ -25,17 +25,22 @@ def search_revision(cache_dir, economy):
     except (OSError, subprocess.CalledProcessError):
         rev = str(POB_ROOT).encode()
     h = hashlib.sha256(rev)
-    for name in ("loadout_search", "mark_search", "rotation_optimizer", "verifier", "synergy", "sim",
+    common = ("mark_search", "rotation_optimizer", "verifier", "synergy", "sim",
                  "uniques", "combo_discovery", "data_extractor", "config", "trainer", "optimizer",
-                 "pob_optimizer", "pob_runtime", "skill_profiles", "economy", "scoring",
-                 "route_search", "waystone_map_benchmark"):
+                 "pob_runtime", "skill_profiles", "economy", "scoring",
+                 "rage", "rage_pricing", "rage_actions",
+                 "melee_cadence", "melee_discovery", "herald_chains", "site_mechanics", "loadout_catalog")
+    extra = (("site_exporter", "lifecycle_curve", "gear", "campaign_boss_benchmark") if guide else
+             ("loadout_search", "route_search", "waystone_map_benchmark", "pob_optimizer"))
+    for name in (*common, *extra):
         h.update(Path(__file__).with_name(name + ".py").read_bytes().replace(b"\r\n", b"\n"))
     for source in (LUA_BRIDGE_PATH, *(cache_dir / f"{n}.json" for n in
                                     ("gems", "uniques", "tree", "bases", "beasts_spectres", "constants"))):
         if source.exists():
             h.update(source.read_bytes())
     h.update(json.dumps(economy.unique_prices_divine, sort_keys=True).encode())
-    h.update(json.dumps(routes(), sort_keys=True).encode())
+    if not guide:
+        h.update(json.dumps(routes(), sort_keys=True).encode())
     return h.hexdigest()
 
 
@@ -208,4 +213,3 @@ def enrich_loadouts(builds, exports, cache_dir, economy, workers, enrich_pob, pr
                 if key == "softcore":
                     row["loadouts"] = selected
     return len(pending)
-

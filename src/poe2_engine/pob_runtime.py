@@ -96,10 +96,16 @@ class BuildStats:
     req_int: float
     evade_chance: float = 0.0
     deflect_chance: float = 0.0
+    conditional_deflect: bool = False
     deflect_effect: float = 40.0
     spell_block_chance: float = 0.0
     es_regen: float = 0.0
     life_leech_rate: float = 0.0
+    life_leech_overflow: bool = False
+    life_leech_full_factor: float = 1.
+    # Fraction of a combined paid recovery budget actually banked above full.
+    # None means the encounter is using unpriced native leech.
+    paid_overflow_fraction: float | None = None
     mana_leech_rate: float = 0.0
     es_leech_rate: float = 0.0
     life_on_hit_rate: float = 0.0
@@ -157,6 +163,16 @@ class BuildStats:
     allocated_asc_notables: list[str] = field(default_factory=list)
     active_totem_limit: float = 0.0
     bleed_dps: float = 0.0
+    bleed_duration: float = 0.0
+    cull_multiplier: float = 1.0
+    blood_loss_hit_dps: float = 0.0
+    blood_loss_kill_leech: float = 0.0
+    blood_loss_consume_leech: float = 0.0
+    blood_loss_leech_duration: float = 0.0
+    reservation_dps_multiplier: float = 1.0
+    moving_skill_speed: float = 0.0
+    final_combo_part: int = 0
+    pulse_seconds: float = 0.0
     ignite_dps: float = 0.0
     poison_dps: float = 0.0
     impale_dps: float = 0.0
@@ -165,13 +181,38 @@ class BuildStats:
     cold_dps: float = 0.0
     lightning_dps: float = 0.0
     chaos_dps: float = 0.0
+    wall_length: float = 0.0
+    wall_limit: int = 0
+    wall_delay: float = 0.0
+    wall_radius: float = 0.0
+    wall_reach: float = 0.0
+    fissure_count: int = 0
     skill_flags: dict[str, bool] = field(default_factory=dict)
     bolt_count: float = 0.0
+    burst_more_speed: float = 0.0
     average_burst_hits: float = 0.0
     firing_rate: float = 0.0
     reload_time: float = 0.0
     effective_reload_time: float = 0.0
+    vampiric_support_interval: float = 0.0
     maximum_rage: float = 30.0
+    current_rage: float = 0.0
+    minimum_rage: float = 0.0
+    rage_regen: float = 0.0
+    rage_loss_delay: float = 4.0
+    rage_loss_rate: float = 5.0
+    rage_hit_interval: float = 0.5
+    rage_life_loss_on_use: float = 0.0
+    life_loss_percent_per_five_rage: float = 0.0
+    frenzy_capacity: int = 0
+    removable_frenzy: int = 0
+    frenzy_duration: float = 0.0
+    rage_on_hit: float = 0.0
+    gain_maximum_rage_on_hit_chance: float = 0.0
+    rage_on_ignite: float = 0.0
+    rage_on_kill: float = 0.0
+    rage_cost: float = 0.0
+    rage_skip_chance: float = 0.0
     can_apply_fire_exposure: bool = False
     can_apply_cold_exposure: bool = False
     can_apply_lightning_exposure: bool = False
@@ -182,6 +223,7 @@ class BuildStats:
     can_blind: bool = False
     can_maim: bool = False
     can_impale: bool = False
+    can_parry: bool = False
     can_intimidate: bool = False
     cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
@@ -209,27 +251,36 @@ class BuildStats:
     projectiles_not_fired: bool = False
     spread_std_dev: float = 0.0
     consumes_freeze: bool = False
+    minion_speed: float = 0.0
+    minion_hit_dps: float = 0.0
+    active_minion_limit: int = 0
+    skill_cooldown: float = 0.0
+    chaos_not_double_es_damage: bool = False
+
+    def hits_per_use(self, xbow_clip: float = 1.0) -> float:
+        """PoB can report speed in strikes or bolts while charging once per use."""
+        return max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
 
     def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
         """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
-        hits_per_use = max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
+        hits_per_use = self.hits_per_use(xbow_clip)
         per_use = (max(0.0, self.mana_cost) / hits_per_use) * rate
         mps = max(0.0, self.mana_per_second_cost)
         if self.mana_cost > 0.0 and hits_per_use > 1.0:
             mps = mps / hits_per_use
-        ch_duty = 0.68 if (self.mana_cost <= 0.0 and mps > 0.0) else 1.0
+        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and mps > 0.0) else 1.0
         return max(per_use, mps * ch_duty)
 
     def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
         """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
-        hits_per_use = max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
+        hits_per_use = self.hits_per_use(xbow_clip)
         per_use = (max(0.0, self.life_cost) / hits_per_use) * rate
         lps = max(0.0, self.life_per_second_cost)
         if self.life_cost > 0.0 and hits_per_use > 1.0:
             lps = lps / hits_per_use
-        ch_duty = 0.68 if (self.life_cost <= 0.0 and lps > 0.0) else 1.0
+        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and lps > 0.0) else 1.0
         bm_drain = self.effective_mana_drain_per_sec(rate, xbow_clip) if self.blood_magic else 0.0
         return max(per_use, lps * ch_duty) + bm_drain
 
@@ -258,6 +309,10 @@ class BuildStats:
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
             speed=float(d.get("speed", 0.0)),
+            minion_speed=float(d.get("minionSpeed", 0.0)),
+            minion_hit_dps=float(d.get("minionHitDPS", 0.0)),
+            active_minion_limit=int(d.get("activeMinionLimit", 0)),
+            skill_cooldown=float(d.get("skillCooldown", 0.0)),
             crit_chance=float(d.get("critChance", 0.0)),
             crit_multiplier=float(d.get("critMultiplier", 0.0)),
             hit_chance=float(d.get("hitChance", 0.0)),
@@ -292,10 +347,13 @@ class BuildStats:
             req_int=float(d.get("reqInt", 0.0)),
             evade_chance=float(d.get("evadeChance", 0.0)),
             deflect_chance=float(d.get("deflectChance", 0.0)),
+            conditional_deflect=bool(d.get("conditionalDeflect", False)),
             deflect_effect=float(d.get("deflectEffect", 40.0) or 40.0),
             spell_block_chance=float(d.get("spellBlockChance", 0.0)),
             es_regen=float(d.get("esRegen", 0.0)),
             life_leech_rate=float(d.get("lifeLeechRate", 0.0)),
+            life_leech_overflow=bool(d.get("lifeLeechOverflow", False)),
+            life_leech_full_factor=float(d.get("lifeLeechFullFactor", 1.)),
             mana_leech_rate=float(d.get("manaLeechRate", 0.0)),
             es_leech_rate=float(d.get("esLeechRate", 0.0)),
             life_on_hit_rate=float(d.get("lifeOnHitRate", 0.0)),
@@ -334,6 +392,7 @@ class BuildStats:
             cannot_dodge_roll=bool(d.get("cannotDodgeRoll", False)),
             no_life_flask_recovery=bool(d.get("noLifeFlaskRecovery", False)),
             chaos_immune=bool(d.get("chaosImmune", False)),
+            chaos_not_double_es_damage=bool(d.get("chaosNotDoubleESDamage", False)),
             mind_over_matter_pct=max(0.0, min(100.0, float(d.get("mindOverMatterPct", 0.0) or 0.0))),
             mana_unreserved=max(0.0, float(d.get("manaUnreserved", 0.0) or 0.0)),
             blood_magic=bool(d.get("bloodMagic", False)),
@@ -353,6 +412,16 @@ class BuildStats:
             allocated_asc_notables=[str(x) for x in (d.get("allocatedAscNotables") or [])],
             active_totem_limit=max(0.0, float(d.get("activeTotemLimit", 0.0) or 0.0)),
             bleed_dps=max(0.0, float(d.get("bleedDPS", 0.0) or 0.0)),
+            bleed_duration=max(0.0, float(d.get("bleedDuration") or 0)),
+            cull_multiplier=float(d.get("cullMultiplier") or 1),
+            blood_loss_hit_dps=float(d.get("bloodLossHitDPS") or 0),
+            blood_loss_kill_leech=float(d.get("bloodLossKillLeech") or 0),
+            blood_loss_consume_leech=float(d.get("bloodLossConsumeLeech") or 0),
+            blood_loss_leech_duration=float(d.get("bloodLossLeechDuration") or 0),
+            reservation_dps_multiplier=float(d.get("reservationDpsMultiplier") or 1),
+            moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
+            final_combo_part=int(d.get("finalComboPart") or 0),
+            pulse_seconds=max(0.0, float(d.get("pulseSeconds") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
             impale_dps=max(0.0, float(d.get("impaleDPS", 0.0) or 0.0)),
@@ -361,13 +430,38 @@ class BuildStats:
             cold_dps=max(0.0, float(d.get("coldDPS", 0.0) or 0.0)),
             lightning_dps=max(0.0, float(d.get("lightningDPS", 0.0) or 0.0)),
             chaos_dps=max(0.0, float(d.get("chaosDPS", 0.0) or 0.0)),
+            wall_length=float(d.get("wallLength") or 0),
+            wall_limit=int(d.get("wallLimit") or 0),
+            wall_delay=float(d.get("wallDelay") or 0),
+            wall_radius=float(d.get("wallRadius") or 0),
+            wall_reach=float(d.get("wallReach") or 0),
+            fissure_count=int(d.get("fissureCount") or 0),
             skill_flags={str(k): bool(v) for k, v in (d.get("skillFlags") or {}).items()},
             bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            burst_more_speed=float(d.get("burstMoreSpeed") or 0),
             average_burst_hits=max(0.0, float(d.get("averageBurstHits", 0.0) or 0.0)),
             firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
             reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
             effective_reload_time=max(0.0, float(d.get("effectiveReloadTime", 0.0) or 0.0)),
-            maximum_rage=max(30.0, float(d.get("maximumRage", 30.0) or 30.0)),
+            vampiric_support_interval=max(0.0, float(d.get("vampiricSupportInterval") or 0)),
+            maximum_rage=max(0.0, float(d.get("maximumRage", 30.0) or 0)),
+            current_rage=max(0.0, float(d.get("currentRage", 0) or 0)),
+            minimum_rage=max(0.0, float(d.get("minimumRage", 0) or 0)),
+            rage_regen=max(0.0, float(d.get("rageRegen", 0) or 0)),
+            rage_loss_delay=max(0.0, float(d.get("rageLossDelay", 4) or 0)),
+            rage_loss_rate=max(0.0, float(d.get("rageLossRate", 5) or 0)),
+            rage_hit_interval=max(0.0, float(d.get("rageHitInterval", 0.5) or 0)),
+            rage_life_loss_on_use=float(d.get("rageLifeLossOnUse") or 0),
+            life_loss_percent_per_five_rage=float(d.get("lifeLossPercentPerFiveRage") or 0),
+            frenzy_capacity=int(d.get("frenzyCapacity") or 0),
+            removable_frenzy=int(d.get("removableFrenzy") or 0),
+            frenzy_duration=float(d.get("frenzyDuration") or 0),
+            rage_on_hit=max(0.0, float(d.get("rageOnHit", 0) or 0)),
+            gain_maximum_rage_on_hit_chance=float(d.get("gainMaximumRageOnHitChance") or 0),
+            rage_on_ignite=max(0.0, float(d.get("rageOnIgnite", 0) or 0)),
+            rage_on_kill=max(0.0, float(d.get("rageOnKill", 0) or 0)),
+            rage_cost=max(0.0, float(d.get("rageCost", 0) or 0)),
+            rage_skip_chance=max(0.0, float(d.get("rageSkipChance", 0) or 0)),
             can_apply_fire_exposure=bool(d.get("canApplyFireExposure", False)),
             can_apply_cold_exposure=bool(d.get("canApplyColdExposure", False)),
             can_apply_lightning_exposure=bool(d.get("canApplyLightningExposure", False)),
@@ -378,6 +472,7 @@ class BuildStats:
             can_blind=bool(d.get("canBlind", False)),
             can_maim=bool(d.get("canMaim", False)),
             can_impale=bool(d.get("canImpale", False)),
+            can_parry=bool(d.get("canParry", False)),
             can_intimidate=bool(d.get("canIntimidate", False)),
             cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
@@ -450,6 +545,86 @@ class GroupWitness:
     is_curse: bool = False
     is_mark: bool = False
     is_meta: bool = False
+    area_radius: float = 0.0
+    blade_limit: float = 0.0
+    blade_damage_per_additional_impale: float = 0.0
+    blade_durability_cost_normal: float = 0.0
+    impale_limit: float = 0.0
+    impale_extractions_per_hit: float = 0.0
+    hazard_rearm_chance: float = 0.0
+    hazard_rearm_time: float = 0.0
+    impale_damage: float = 0.0
+    stored_impale_damage: float = 0.0
+    impale_source_weight: float = 0.0
+    spectral_hit: float = 0.0
+    spectral_area: float = 0.0
+    trigger_damage: float = 0.0
+    trap_batch: float = 0.0
+    ignite_dps: float = 0.0
+    ignite_duration: float = 0.0
+    poison_dps: float = 0.0
+    poison_duration: float = 0.0
+    poison_stacks_max: float = 0.0
+    impale_chance: float = 0.0
+    spectral_hit_multiplier: float = 0.0
+    spectral_area_multiplier: float = 0.0
+    totem_placement_time: float = 0.0
+    totem_attack_speed: float = 0.0
+    totem_duration: float = 0.0
+    warcry_cast_time: float = 0.0
+    armour_break_per_hit: float = 0.0
+    armour_break_min: float = 0.0
+    armour_break_max: float = 0.0
+    armour_break_crit_min: float = 0.0
+    armour_break_crit_max: float = 0.0
+    armour_break_duration: float = 15.0
+    consumes_armour_break: bool = False
+    refreshes_armour_break: bool = False
+    breaks_below_zero: bool = False
+    recovery: dict[str, float] = field(default_factory=dict)
+    delayed_recovery: dict[str, float] = field(default_factory=dict)
+    enemy_base_armour: float = 0.0
+    nested_hazards: list[GroupWitness] = field(default_factory=list)
+    included_in_full_dps: bool = False
+    weapon_set: int = 0
+    cooldown: float = 0.0
+    decay_on_hit: float = 0.0
+    applies_parried_on_hit: bool = False
+    blazing_critical_duration: float = 0.0
+    frenzy_on_parried_consumption: int = 0
+    preserves_parried_on_hit: bool = False
+    counts_as_consuming_parried: bool = False
+    blood_loss_consumed: float = 0.0
+    blood_loss_consume_leech: float | None = None
+    blood_loss_instant_leech: float = 0.0
+    blood_loss_leech_duration: float = 0.0
+    blood_loss_as_life_loss: float = 0.0
+    blood_loss_rate_limit: float = 0.0
+    vortex_copies: float = 0.0
+    vortex_max_hits: float = 0.0
+    vortex_limit: float = 0.0
+    vortex_cooldown: float = 0.0
+    vortex_copy_damage_multiplier: float = 0.0
+    hit_chance: float = 0.0
+    duration: float = 0.0
+    impales_per_hit: float = 0.0
+    trigger_rate: float = 0.0
+    action_rate: float = 0.0
+    max_stages: int = 0
+    channel_time: float = 0.0
+    rage_on_hit: float = 0.0
+    gain_maximum_rage_on_hit_chance: float = 0.0
+    rage_on_ignite: float = 0.0
+    rage_on_kill: float = 0.0
+    rage_cost: float = 0.0
+    rage_skip_chance: float = 0.0
+    detonation_time: float = 0.0
+    detonation_limit: float = 0.0
+    detonation_damage: float = 0.0
+    impact_dps: float = 0.0
+    blade_hits: float = 0.0
+    blade_hit_rate: float = 0.0
+    impale_applications_per_hit: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
@@ -457,9 +632,90 @@ class GroupWitness:
             index=int(d.get("index", 1) or 1),
             label=str(d.get("label", "") or ""),
             gem_name=str(d.get("gemName", "") or ""),
+            nested_hazards=[cls.from_dict(w) for w in d.get("nestedHazards") or () if isinstance(w, dict)],
             gem_id=str(d.get("gemId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],
+            included_in_full_dps=bool(d.get("includedInFullDPS", False)),
+            weapon_set=max(0, int(d.get("weaponSet") or 0)),
+            cooldown=max(0.0, float(d.get("cooldown") or 0)),
+            decay_on_hit=max(0.0, float(d.get("decayOnHit") or 0)),
+            applies_parried_on_hit=bool(d.get("appliesParriedOnHit")),
+            blazing_critical_duration=max(0.0, float(d.get("blazingCriticalDuration") or 0)),
+            frenzy_on_parried_consumption=max(0, int(d.get("frenzyOnParriedConsumption") or 0)),
+            preserves_parried_on_hit=bool(d.get("preservesParriedOnHit")),
+            counts_as_consuming_parried=bool(d.get("countsAsConsumingParried")),
+            blood_loss_consumed=max(0.0, float(d.get("bloodLossConsumed") or 0)),
+            blood_loss_consume_leech=(max(0.0, float(d["bloodLossConsumeLeech"]))
+                                      if d.get("bloodLossConsumeLeech") is not None else None),
+            blood_loss_instant_leech=max(0.0, float(d.get("bloodLossInstantLeech") or 0)),
+            blood_loss_leech_duration=max(0.0, float(d.get("bloodLossLeechDuration") or 0)),
+            blood_loss_as_life_loss=max(0.0, float(d.get("bloodLossAsLifeLoss") or 0)),
+            blood_loss_rate_limit=max(0.0, float(d.get("bloodLossRateLimit") or 0)),
+            vortex_copies=max(0.0, float(d.get("vortexCopies") or 0)),
+            vortex_max_hits=max(0.0, float(d.get("vortexMaxHits") or 0)),
+            vortex_limit=max(0.0, float(d.get("vortexLimit") or 0)),
+            vortex_cooldown=max(0.0, float(d.get("vortexCooldown") or 0)),
+            vortex_copy_damage_multiplier=max(0.0, float(d.get("vortexCopyDamageMultiplier") or 0)),
+            hit_chance=max(0.0, float(d.get("hitChance") or 0)),
+            duration=max(0.0, float(d.get("duration") or 0)),
+            impales_per_hit=max(0.0, float(d.get("impalesPerHit") or 0)),
+            trigger_rate=max(0.0, float(d.get("triggerRate") or 0)),
+            action_rate=max(0.0, float(d.get("actionRate") or 0)),
+            max_stages=max(0, int(d.get("maxStages") or 0)),
+            channel_time=max(0.0, float(d.get("channelTime") or 0)),
+            rage_on_hit=max(0.0, float(d.get("rageOnHit", 0) or 0)),
+            gain_maximum_rage_on_hit_chance=float(d.get("gainMaximumRageOnHitChance") or 0),
+            rage_on_ignite=max(0.0, float(d.get("rageOnIgnite", 0) or 0)),
+            rage_on_kill=max(0.0, float(d.get("rageOnKill", 0) or 0)),
+            rage_cost=max(0.0, float(d.get("rageCost", 0) or 0)),
+            rage_skip_chance=max(0.0, float(d.get("rageSkipChance", 0) or 0)),
+            detonation_time=max(0.0, float(d.get("detonationTime", 0) or 0)),
+            detonation_limit=max(0.0, float(d.get("detonationLimit", 0) or 0)),
+            detonation_damage=max(0.0, float(d.get("detonationDamage", 0) or 0)),
+            impact_dps=max(0.0, float(d.get("impactDPS", 0) or 0)),
+            blade_hits=max(0.0, float(d.get("bladeHits") or 0)),
+            blade_hit_rate=max(0.0, float(d.get("bladeHitRate") or 0)),
+            impale_applications_per_hit=max(0.0, float(d.get("impaleApplicationsPerHit") or 0)),
+            area_radius=max(0.0, float(d.get("areaRadius") or 0)),
+            blade_limit=max(0.0, float(d.get("bladeLimit") or 0)),
+            blade_damage_per_additional_impale=max(0.0, float(d.get("bladeDamagePerAdditionalImpale") or 0)),
+            blade_durability_cost_normal=max(0.0, float(d.get("bladeDurabilityCostNormal") or 0)),
+            impale_limit=max(0.0, float(d.get("impaleLimit") or 0)),
+            impale_extractions_per_hit=max(0.0, float(d.get("impaleExtractionsPerHit") or 0)),
+            hazard_rearm_chance=max(0.0, float(d.get("hazardRearmChance") or 0)),
+            hazard_rearm_time=max(0.0, float(d.get("hazardRearmTime") or 0)),
+            impale_damage=max(0.0, float(d.get("impaleDamage") or 0)),
+            stored_impale_damage=max(0.0, float(d.get("storedImpaleDamage") or 0)),
+            impale_source_weight=max(0.0, float(d.get("impaleSourceWeight") or 0)),
+            spectral_hit=max(0.0, float(d.get("spectralHit") or 0)),
+            spectral_area=max(0.0, float(d.get("spectralArea") or 0)),
+            trigger_damage=max(0.0, float(d.get("triggerDamage") or 0)),
+            trap_batch=max(0.0, float(d.get("trapBatch") or 0)),
+            ignite_dps=max(0.0, float(d.get("igniteDps") or 0)),
+            ignite_duration=max(0.0, float(d.get("igniteDuration") or 0)),
+            poison_dps=max(0.0, float(d.get("poisonDps") or 0)),
+            poison_duration=max(0.0, float(d.get("poisonDuration") or 0)),
+            poison_stacks_max=max(0.0, float(d.get("poisonStacksMax") or 0)),
+            impale_chance=max(0.0, float(d.get("impaleChance") or 0)),
+            spectral_hit_multiplier=max(0.0, float(d.get("spectralHitMultiplier") or 0)),
+            spectral_area_multiplier=max(0.0, float(d.get("spectralAreaMultiplier") or 0)),
             own_dps=max(0.0, float(d.get("ownDPS", 0.0) or 0.0)),
+            totem_placement_time=max(0.0, float(d.get("totemPlacementTime") or 0.0)),
+            totem_attack_speed=max(0.0, float(d.get("totemAttackSpeed") or 0.0)),
+            totem_duration=max(0.0, float(d.get("totemDuration") or 0.0)),
+            warcry_cast_time=max(0.0, float(d.get("warcryCastTime") or 0.0)),
+            armour_break_per_hit=max(0.0, float(d.get("armourBreakPerHit", 0.0) or 0.0)),
+            armour_break_min=max(0.0, float(d.get("armourBreakMin", 0.0) or 0.0)),
+            armour_break_max=max(0.0, float(d.get("armourBreakMax", 0.0) or 0.0)),
+            armour_break_crit_min=max(0.0, float(d.get("armourBreakCritMin", 0.0) or 0.0)),
+            armour_break_crit_max=max(0.0, float(d.get("armourBreakCritMax", 0.0) or 0.0)),
+            armour_break_duration=max(0.0, float(d.get("armourBreakDuration", 15.0) or 15.0)),
+            consumes_armour_break=bool(d.get("consumesArmourBreak", False)),
+            refreshes_armour_break=bool(d.get("refreshesArmourBreak", False)),
+            breaks_below_zero=bool(d.get("breaksBelowZero", False)),
+            recovery=dict(d.get("recovery") or {}),
+            delayed_recovery=dict(d.get("future") or {}),
+            enemy_base_armour=max(0.0, float(d.get("enemyBaseArmour", 0.0) or 0.0)),
             average_damage=max(0.0, float(d.get("averageDamage", 0.0) or 0.0)),
             freeze_buildup_avg=max(0.0, float(d.get("freezeBuildupAvg", 0.0) or 0.0)),
             freeze_buildup_per_use=max(0.0, float(d.get("freezeBuildupPerUse", 0.0) or 0.0)),

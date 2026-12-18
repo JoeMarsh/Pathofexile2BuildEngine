@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import math
+from dataclasses import replace
 from functools import lru_cache
 from itertools import product
 from typing import Any
@@ -11,7 +12,9 @@ from typing import Any
 from poe2_engine.config import HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
-from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+from poe2_engine.rage_actions import rage_schedule
+from poe2_engine.rage_pricing import RageCurve, has_rage
+from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, release_period
 from poe2_engine.verifier import (
     boss_witnesses, has_sustained_shock, restore_earned_mark_buffs,
     suspend_mark_buffs, witness_earned_config,
@@ -211,18 +214,58 @@ def _mapping_trigger(ev, herald, mark, one_button):
 
 
 def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expected_name,
-                         mark="", herald="", require_activation=False, offense_profile=""):
+                         mark="", herald="", require_activation=False, offense_profile="", *, mapping=False):
     """Evaluate a single target from neutral witnesses, including intermittent Mark states."""
     from poe2_engine.trainer import sync_main_skill_stat_set
 
     skills = candidate["skills"]
     environment = candidate["config"]
+    environment.pop("multiplierRage", None)
+
     def probe(skills, cfg):
         return worker.evaluate_skills_fast(skills, config=cfg, include_group_witness=True)
 
-    def cycle(result):
-        return evaluate_paid_boss_cycle(gem, supports, result.stats, result.group_witnesses,
-                                        game_data=gd, one_button=one_button)
+    def contact_cycle(cycle, st):
+        # The route sim pays mana during combat and recovers during travel.
+        if mapping and not st.has_infernal_flame:
+            return replace(cycle, mana_throttle_mult=1)
+        return cycle
+
+    def price(result, state_cfg):
+        # Fast trials are overlays on the currently loaded XML. Vary only the
+        # resource in this exact Mark / ground state, preserving tree and gear.
+        if not result.ok or result.main_skill_name != expected_name:
+            return math.nan, 0
+        if not mapping and not one_button and getattr(result.stats, "wall_limit", 0):
+            from .rotation_payments import replay_rotation
+            try:
+                replay = replay_rotation(worker, gd, dict(candidate, config=state_cfg),
+                                         trials=8, loaded=True)
+            except ValueError:
+                return math.nan, 0
+            if replay:
+                return replay["dps"], math.floor(replay["mean_rage"] + 1e-8)
+        if not has_rage(result.stats, result.group_witnesses):
+            cycle = evaluate_paid_boss_cycle(gem, supports, result.stats, result.group_witnesses,
+                                             game_data=gd, one_button=one_button)
+            return cycle.realized_paid_dps, 0
+        curve = RageCurve(gd, gem, supports, result,
+                          lambda n: probe(skills, dict(state_cfg, multiplierRage=n)),
+                          one_button=one_button)
+        if mapping:
+            # Retain both actions of a paid combination in short pack contacts.
+            cycle = contact_cycle(curve.paid, result.stats)
+            curve.schedule = rage_schedule(gem, result.stats, result.group_witnesses, gd, paid=cycle,
+                                           one_button=one_button, weapon_set=result.active_weapon_set,
+                                           channel_seconds=1)
+        try:
+            priced = curve.price(**({"active_window": 1, "gap": 1} if mapping else {}))
+        except ValueError:
+            # A stack probe failed or changed the paid rotation.
+            return math.nan, 0
+        if not priced:
+            return (curve.paid.realized_paid_dps, int(result.stats.minimum_rage))
+        return priced.dps, math.floor(priced.trace.mean + 1e-8)
 
     suspended = suspend_mark_buffs(skills)
     sync_main_skill_stat_set(candidate, gem, offense_profile, game_data=gd)
@@ -243,16 +286,19 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
     on = probe(skills, cfg)
     if not _legal(on, mark, herald) or on.main_skill_name != expected_name:
         return None
-    paid = cycle(on)
-    dps = paid.realized_paid_dps
     shock_pct = None
     if mark == SNIPER:
+        paid = evaluate_paid_boss_cycle(gem, supports, on.stats, on.group_witnesses,
+                                        game_data=gd, one_button=one_button)
         group = next(g for g in skills if _names(g)[:1] == [SNIPER])
         st = neutral.stats
         crit = st.crit_chance * (st.hit_chance / 100 if st.skill_flags.get("attack") else 1)
         if crit <= 0:
             return None
-        rate = st.speed * (1 - paid.utility_overhead_frac) * paid.mana_throttle_mult
+        main = next((w for w in neutral.group_witnesses if w.index == 1 and w.gem_name == gem.name), None)
+        period = release_period(gem, main, st.speed)
+        rate = (1 / period if period else st.speed) * (1 - paid.utility_overhead_frac)
+        rate *= contact_cycle(paid, on.stats).mana_throttle_mult
         direct = has_sustained_shock(st, boss_witnesses(neutral.group_witnesses, one_button), [], freeze, one_button)
         states = sniper_states(crit, rate, "Eternal Mark" in _names(group))
         ground = bool(cfg.get("conditionEnemyShocked") and not direct and "Charged Mark" in _names(group))
@@ -267,23 +313,37 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
                 if not _legal(on, mark, herald):
                     return None
                 ground = False
+    dps, snapshot = price(on, cfg)
+    if not math.isfinite(dps):
+        return None
+    if mark == SNIPER:
+        # Distinct states can have different damage curves. Reuse an identical
+        # state when Shocked Ground is disabled or independently sustained.
+        prices = {(True, ground): dps}
         weighted = 0.0
         for (marked, shocked), weight in states.items():
             if weight < 1e-9:
                 continue
-            state_cfg = dict(cfg)
-            if ground and not shocked:
-                state_cfg.pop("conditionEnemyShocked", None)
-                state_cfg.pop("ShockStacks", None)
-            group["gems"][0]["enableGlobal1"] = marked
-            result = on if marked and state_cfg == cfg else probe(skills, state_cfg)
-            if not result.ok:
-                weighted = 0
-                break
-            weighted += weight * cycle(result).realized_paid_dps
+            key = (marked, ground and shocked)
+            if key not in prices:
+                state_cfg = dict(cfg)
+                if ground and not shocked:
+                    state_cfg.pop("conditionEnemyShocked", None)
+                    state_cfg.pop("ShockStacks", None)
+                group["gems"][0]["enableGlobal1"] = marked
+                prices[key], _ = price(probe(skills, state_cfg), state_cfg)
+            weighted += weight * prices[key]
         group["gems"][0]["enableGlobal1"] = True
         dps = weighted
     if dps <= 0 or not math.isfinite(dps):
+        return None
+    # Keep one representative integer in the share code. Its raw damage is
+    # checked on re-import, but never substitutes for the weighted DPS above.
+    if snapshot != cfg.get("multiplierRage", 0):
+        cfg["multiplierRage"] = snapshot
+        on = probe(skills, cfg)
+    if (not _legal(on, mark, herald) or on.main_skill_name != expected_name
+            or on.stats.current_rage != snapshot):
         return None
     return on, dps, shock_pct, neutral
 
@@ -333,6 +393,7 @@ def select_mark_herald(
             continue
         checked = worker.evaluate_spec(winner)
         if (not _legal(checked, row["mark"], row["herald"]) or checked.main_skill_name != ev.main_skill_name
+                or checked.stats.current_rage != winner["config"].get("multiplierRage", 0)
                 or not math.isclose(checked.stats.effective_dps, raw, rel_tol=1e-4)
                 or (spec.get("includeExports") and not checked.pob_xml)):
             continue

@@ -32,6 +32,7 @@ local _currentJewelTemplate = nil
 local _currentUniqueJewel = nil
 local _currentUniqueJewelSocket = nil
 local _autoJewelPool = {}
+local _socketJewels, _socketJewelIds = {}, {}
 local _autoUniqueJewelId = nil
 local _pristineDefaultConfig = nil
 
@@ -62,9 +63,9 @@ local function resolveChannelAdjustedDps(o)
 	local fullDps = safeNum(o.FullDPS)
 	local chanTime = safeNum(o.ChannelTime)
 	local spd = safeNum(o.Speed)
-	-- PoB2 CalcOffence sets ChannelTime = stages / Speed on channel-release skills (e.g. Flameblast)
-	-- and hides TotalDPS in the UI (showAverage=true), while leaving internal TotalDPS = AverageHit * Speed.
-	if chanTime > 0 and spd > 0 and (chanTime * spd) > 1.25 then
+	-- CalcOffence already uses HitSpeed for skills such as Snipe. Only convert
+	-- attack/cast rate to release rate if PoB did not supply a separate hit rate.
+	if not o.HitSpeed and chanTime > 0 and spd > 0 and (chanTime * spd) > 1.25 then
 		local ratio = 1.0 / (chanTime * spd)
 		local oldHit = totalDps
 		totalDps = totalDps * ratio
@@ -122,23 +123,6 @@ function ENGINE_INIT()
 						if type(lrow2) == "table" and lrow2.cost and type(ge1.levels[lv]) == "table" and not ge1.levels[lv].cost then
 							ge1.levels[lv].cost = lrow2.cost
 						end
-					end
-				end
-			end
-		end
-	end)
-	-- Allow Daggers alongside Trap/TrapTool on PoE2 1.0 Shadow Trap skills (e.g. dual-Dagger Cluster Trap Infiltrator)
-	pcall(function()
-		if data and data.skills then
-			local trapBases = {
-				"FreezingTrap", "ConcussiveTrap", "FireTrap", "PoisonTrap",
-				"ElectrocutionTrap", "NullTrap", "ClusterTrap", "ShrapnelTrap",
-			}
-			for _, baseId in ipairs(trapBases) do
-				for _, suf in ipairs({ "ThrowPlayer", "Player" }) do
-					local sk = data.skills[baseId .. suf]
-					if sk and type(sk.weaponTypes) == "table" and (sk.weaponTypes["Trap"] or sk.weaponTypes["TrapTool"]) then
-						sk.weaponTypes["Dagger"] = true
 					end
 				end
 			end
@@ -452,8 +436,14 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 							end
 						end
 					end
+					local gasPart
+					if targetGe.skillTypes and targetGe.skillTypes[SkillType.CreatesGasCloud] and calcLib.gasSkillPart then
+						local partStats = calcLib.buildSkillInstanceStats({ level = 1, quality = 0 }, targetGe, ss)
+						gasPart = calcLib.gasSkillPart(partStats)
+					end
 					table.insert(statSetsOut, {
 						index = ssIdx,
+						gasPart = gasPart,
 						label = ss.label or ("Part " .. tostring(ssIdx)),
 						canShotgun = ssCanShotgun,
 						projectilesNotFired = ssProjNotFired,
@@ -1128,12 +1118,17 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
 	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
 
-	-- Collect enabled persistent/spirit/defensive buff gem names so simulator knows active layers
+	local itemSet = build.itemsTab and build.itemsTab.activeItemSet
+	local activeWs = tonumber(build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet)
+		or tonumber(itemSet and itemSet.weaponSet) or ((itemSet and itemSet.useSecondWeaponSet) and 2 or 1)
+
+	-- The simulator consumes linked gems as well as defensive reservations.
+	-- Groups restricted to another weapon set cannot grant either on this set.
 	local activeBuffs = {}
 	local seenBuffs = {}
 	if build.skillsTab and build.skillsTab.socketGroupList then
 		for _, grp in ipairs(build.skillsTab.socketGroupList) do
-			if grp.enabled ~= false then
+			if grp.enabled ~= false and grp["set" .. activeWs] ~= false then
 				for _, g in ipairs(grp.gemList or {}) do
 					if g.enabled ~= false then
 						local gname = g.nameSpec or (g.gemData and g.gemData.name)
@@ -1157,8 +1152,6 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	if esDelay <= 0 then esDelay = 4.0 end
 	local aoeMod = safeNum(out.AreaOfEffectMod)
 	if aoeMod <= 0 then aoeMod = 1.0 end
-	local activeWs = (build.itemsTab and build.itemsTab.activeItemSet and build.itemsTab.activeItemSet.useSecondWeaponSet) and 2 or 1
-
 	local modDB = build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB
 	local function hasFlag(name)
 		if not modDB then return false end
@@ -1216,6 +1209,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local mainCanShotgun = skillFlagsOut.merging
 	local mainProjNotFired = false
 	local mainSpreadStdDev = 0
+	local finalPart, thirdPart, pulseMs = 0, 0, 0
 	if type(activeStatSetTbl) == "table" then
 		for _, stName in ipairs(activeStatSetTbl.stats or {}) do
 			if stName == "projectiles_can_shotgun" then
@@ -1225,6 +1219,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			end
 		end
 		for _, cs in ipairs(activeStatSetTbl.constantStats or {}) do
+			if cs[1] == "statset_index_for_final_animation_combo_index" then finalPart = cs[2] end
+			if cs[1] == "statset_index_for_third_animation_combo_index" then thirdPart = cs[2] end
+			if cs[1] == "perforate_drill_hit_frequency_ms" then pulseMs = cs[2] end
 			if type(cs) == "table" and cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
 				mainSpreadStdDev = tonumber(cs[2]) or 0
 			end
@@ -1414,18 +1411,15 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		local checkSlots = {
 			"Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Belt", "Ring 1", "Ring 2", "Ring 3",
 		}
-		if activeWs == 2 then
-			local w1s = build.itemsTab.slots["Weapon 1 Swap"]
-			if w1s and w1s.selItemId and w1s.selItemId > 0 and build.itemsTab.items[w1s.selItemId] and not activeItemList["Weapon 1"] then
-				table.insert(disabledItemSlots, "Weapon 1 Swap")
+		-- Equipped slots have a weapon-set suffix, mainEnv.itemList always
+		-- indexes the active weapons by their unsuffixed names.
+		for hand = 1, 2 do
+			local base = "Weapon " .. hand
+			local slotName = weaponSetSlotName(base, activeWs)
+			local slot = build.itemsTab.slots[slotName]
+			if slot and slot.selItemId and slot.selItemId > 0 and build.itemsTab.items[slot.selItemId] and not activeItemList[base] then
+				table.insert(disabledItemSlots, slotName)
 			end
-			local w2s = build.itemsTab.slots["Weapon 2 Swap"]
-			if w2s and w2s.selItemId and w2s.selItemId > 0 and build.itemsTab.items[w2s.selItemId] and not activeItemList["Weapon 2"] then
-				table.insert(disabledItemSlots, "Weapon 2 Swap")
-			end
-		else
-			table.insert(checkSlots, 1, "Weapon 2")
-			table.insert(checkSlots, 1, "Weapon 1")
 		end
 		for _, sname in ipairs(checkSlots) do
 			local sock = build.itemsTab.slots[sname]
@@ -1491,6 +1485,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			totalDotDPS = safeNum(out.TotalDotDPS),
 			averageDamage = safeNum(out.AverageDamage),
 			speed = safeNum(out.Speed),
+			minionSpeed = safeNum(out.Minion and out.Minion.Speed),
+			minionHitDPS = safeNum(out.Minion and out.Minion.TotalDPS),
+			activeMinionLimit = safeNum(out.ActiveMinionLimit),
+			skillCooldown = safeNum(out.Cooldown),
 			skillTriggerRate = safeNum(out.SkillTriggerRate),
 			critChance = safeNum(out.CritChance),
 			critMultiplier = safeNum(out.CritMultiplier),
@@ -1517,6 +1515,17 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			evasion = safeNum(out.Evasion),
 			evadeChance = safeNum(out.EvadeChance),
 			deflectChance = safeNum(out.DeflectChance),
+			-- Keep a guarantee that expires on deflection separate from unconditional deflection.
+			conditionalDeflect = (function()
+				for _, mod in ipairs(modDB and modDB.mods and modDB.mods.AlwaysDeflect or {}) do
+					for _, tag in ipairs(mod) do
+						if tag.type == "Condition" and tag.var == "DeflectedRecently" and tag.neg then
+							return true
+						end
+					end
+				end
+				return false
+			end)(),
 			deflectEffect = safeNum(out.DeflectEffect),
 			blockChance = safeNum(out.BlockChance),
 			spellBlockChance = safeNum(out.SpellBlockChance),
@@ -1553,6 +1562,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			poisonChance = safeNum(out.PoisonChance),
 			canGainRage = hasFlag("Condition:CanGainRage"),
 			canArmourBreak = hasFlag("Condition:CanArmourBreak"),
+			canParry = hasFlag("CanParry"),
 			canWither = hasFlag("Condition:CanWither"),
 			additionalRingSlot = hasFlag("AdditionalRingSlot"),
 			socketRunesOnCharacter = hasFlag("SocketRunesOnCharacter"),
@@ -1562,6 +1572,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			cannotDodgeRoll = cannotDodgeRoll,
 			noLifeFlaskRecovery = noLifeFlaskRecovery,
 			chaosImmune = chaosImmune,
+			chaosNotDoubleESDamage = hasFlag("ChaosNotDoubleESDamage"),
 			mindOverMatterPct = mindOverMatterPct,
 			manaUnreserved = manaUnreserved,
 			bloodMagic = hasBloodMagic,
@@ -1599,6 +1610,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			dealNoLightning = hasSkillOrGlobalFlag("DealNoLightning"),
 			activeTotemLimit = activeTotemLim,
 			bleedDPS = safeNum(out.BleedDPS),
+			bleedDuration = safeNum(out.BleedDuration),
+			cullMultiplier = safeNum(out.CullMultiplier or 1),
+			bloodLossHitDPS = dmgOut == skOut and safeNum(out.PhysicalHitBloodLoss) / 100 * math.max(0, physicalDps - physDotDps) or 0,
+			bloodLossKillLeech = safeNum(out.KilledBloodLossLifeLeech) / 100,
+			bloodLossConsumeLeech = safeNum(out.ConsumedBloodLossLifeLeech) / 100,
+			bloodLossLeechDuration = safeNum(out.PhysicalHitBloodLoss) > 0 and safeNum(out.LifeLeechDuration) or 0,
+			reservationDpsMultiplier = safeNum(out.ReservationDpsMultiplier or 1),
+			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
+			finalComboPart = thirdPart == 1 and finalPart > 1 and finalPart or 0,
+			pulseSeconds = pulseMs / 1000,
 			igniteDPS = safeNum(out.IgniteDPS),
 			poisonDPS = safeNum(out.PoisonDPS),
 			impaleDPS = safeNum(out.ImpaleDPS),
@@ -1607,9 +1628,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			coldDPS = coldDps,
 			lightningDPS = lightningDps,
 			chaosDPS = chaosDps,
+			wallLength = safeNum(out.WallMaximumLength),
+			wallLimit = safeNum(out.ShieldWallLimit),
+			wallDelay = safeNum(out.WallExpandDelay),
+			wallRadius = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.radiusSecondary),
+			wallReach = safeNum(out.AreaOfEffectRadius),
+			fissureCount = safeNum(out.FissureCount),
 			skillFlags = skillFlagsOut,
 			boltCount = safeNum(out.BoltCount),
 			averageBurstHits = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.averageBurstHits),
+			burstMoreSpeed = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.flickersMoreSpeed),
 			firingRate = safeNum(out.FiringRate),
 			reloadTime = safeNum(out.ReloadTime),
 			effectiveReloadTime = safeNum(out.EffectiveReloadTime),
@@ -1617,7 +1645,27 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			projectilesNotFired = mainProjNotFired,
 			spreadStdDev = mainSpreadStdDev,
 			consumesFreeze = skillFlagsOut.consumesFreeze,
-			maximumRage = math.max(30, safeNum(out.MaximumRage)),
+			maximumRage = safeNum(out.MaximumRage or data.gameConstants.BaseMaximumRage),
+			minimumRage = safeNum(out.MinimumRage),
+			currentRage = safeNum(out.Rage),
+			vampiricSupportInterval = safeNum(out.VampiricSupportInterval),
+			lifeLeechOverflow = out.LifeLeechOverflow == true,
+			lifeLeechFullFactor = safeNum(out.LifeLeechFullFactor or 1),
+			rageLifeLossOnUse = safeNum(out.RageLifeLossOnUse),
+			lifeLossPercentPerFiveRage = safeNum(out.LifeLossPercentPerFiveRage),
+			frenzyCapacity = safeNum(out.FrenzyChargesMax) - safeNum(out.FrenzyChargesMin),
+			removableFrenzy = safeNum(out.RemovableFrenzyCharges),
+			frenzyDuration = safeNum(out.FrenzyChargesDuration),
+			rageRegen = safeNum(out.RageRegenRecovery),
+			rageLossDelay = safeNum(out.InherentRageLossDelay or data.gameConstants.BaseRageLossDelayMs / 1000),
+			rageLossRate = safeNum(out.InherentRageLoss or data.gameConstants.BaseRageLossPerMinute / 60),
+			rageHitInterval = 0.5, -- Rage glossary, shared by all hits
+			rageOnHit = safeNum(out.RageOnHit),
+			gainMaximumRageOnHitChance = safeNum(out.GainMaximumRageOnHitChance),
+			rageOnIgnite = safeNum(out.RageOnIgnite),
+			rageOnKill = safeNum(out.RageOnKill),
+			rageCost = safeNum(out.RageforgedCost or out.RageCost),
+			rageSkipChance = safeNum(out.RageSkipChance),
 			canApplyFireExposure = hasFlag("Condition:CanApplyFireExposure"),
 			canApplyColdExposure = hasFlag("Condition:CanApplyColdExposure"),
 			canApplyLightningExposure = hasFlag("Condition:CanApplyLightningExposure"),
@@ -1780,7 +1828,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 									local wType = base.type or ""
 									local extraMult = (martialRedPct > 0 and not casterWeaponTypes[wType]) and martialMult or 1
 									req = math.floor(rawR * reqMultWeapon * extraMult)
-									if ignoreMainHandStr and attr == "Str" and (rSrc.sourceSlot == "Weapon 1" or rSrc.sourceSlot == "Weapon 1 Swap") then
+									if ignoreMainHandStr and attr == "Str" and rSrc.sourceSlot and baseWeaponSlotName(rSrc.sourceSlot) == "Weapon 1" then
 										skipReq = true
 									end
 								else
@@ -1844,6 +1892,19 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	return res
 end
 
+local function recover(out)
+    if not out then return nil end
+    local r = { LifeLeechFullFactor = safeNum(out.LifeLeechFullFactor or 1) }
+    for _,key in ipairs({"LifeLeechOverflow","LifeLeechOnFull","LifeRegenOverflow","LifeFlaskOverflow","ManaRegenOverflow","ManaFlaskOverflow"}) do
+        r[key] = out[key] and 1 or 0
+    end
+    for _,res in ipairs({"Life","Mana","EnergyShield"}) do
+        for _,k in ipairs({"LeechAmountPerHit","LeechAmountInstant","LeechDuration","LeechInstantProportion","LeechRateTotal","OnHit","RegenRecovery","Unreserved"}) do
+            r[res..k]=safeNum(out[res..k])
+        end
+    end
+    return r
+end
 local function collectGroupWitnesses()
 	local witnesses = {}
 	if not (build and build.skillsTab and build.skillsTab.socketGroupList) then
@@ -1867,8 +1928,13 @@ local function collectGroupWitnesses()
 		return calcFunc
 	end
 
+	-- The full-break config overrides current Armour to zero. Retain the enemy's
+	-- original Config value so rotation pricing is stable on the second pass.
+	local enemy = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
+	local baseArmour = enemy and enemy.modDB and enemy.modDB:Sum("BASE", { source = "Config" }, "Armour") or 0
 	for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
-		if grp and grp.enabled ~= false and (gIdx == savedMainGrp or grp.source == nil) and grp.gemList and grp.gemList[1] then
+		if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1]
+			and (gIdx == savedMainGrp or not grp.source or grp._engineGrant or #grp.gemList > 1) then
 			local g1 = grp.gemList[1]
 			local gd = g1.gemData
 			local ge = gd and gd.grantedEffect
@@ -1931,9 +1997,18 @@ local function collectGroupWitnesses()
 			end
 
 			local gOut = nil
+			local maxStages = 0
+			if st1[SkillType.Channel] and ge and ge.name then
+				for _, skill in ipairs(build.calcsTab.mainEnv.player.activeSkillList) do
+					if skill.socketGroup == grp and skill.activeEffect.grantedEffect == ge and skill.skillModList then
+						maxStages = skill.skillModList:Sum("BASE", skill.skillCfg, "Multiplier:" .. ge.name:gsub("%s+", "") .. "MaxStages")
+						break
+					end
+				end
+			end
 			if gIdx == savedMainGrp then
 				gOut = build.calcsTab and build.calcsTab.mainOutput
-			elseif (not isCurse) and (not isMark) and ((not isReservation) or isMinion or isMeta) then
+			elseif ((not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
 				local cf = ensureCalcFunc()
 				if cf then
 					local okG, oTry = pcall(function()
@@ -1945,6 +2020,63 @@ local function collectGroupWitnesses()
 				end
 			end
 
+			-- The placement and its autonomous slam are distinct skills.
+			-- Keep the placement's cost and duration, and sample the slam
+			-- only for its own attack rate. Do not change the selected skill.
+			local totemAttackSpeed = 0
+			if gOut and safeNum(gOut.TotemDuration) > 0 and st2[SkillType.Slam] and st2[SkillType.UsedByTotem] then
+				local cf = ensureCalcFunc()
+				if cf then
+					local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
+					grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
+					local ok, slam = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
+					if ok and slam and safeNum(slam.TotemDuration) == 0 then
+						totemAttackSpeed = safeNum(slam.Speed)
+					end
+				end
+			end
+			local detonationDamage, impactDps = 0, 0
+			local now, future = recover(gOut), nil
+			local alternateSet
+			if gOut and st1[SkillType.Attack] and gwGe == ge and ge.statSets then
+				if safeNum(gOut.DetonationLimit) > 0 and safeNum(gOut.DetonationTime) > 0
+					and st1[SkillType.DetonatesAfterTime] and #ge.statSets == 2 then
+					-- The impact and the ensuing patch are separate hits of one use.
+					alternateSet = gwSsIdx == 2 and 1 or 2
+				elseif st1[SkillType.Slam] and gwSsIdx == 1 and safeNum(gOut.AverageDamage) == 0
+					and ge.statSets[2] and isValueInArray(gwSs.stats, "base_deal_no_damage") then
+					-- A non-damaging multi-part wrapper still has a first impact.
+					-- Do not assume a later, displaced slam also connects.
+					for _, stat in ipairs(gwSs.constantStats or {}) do
+						if stat[1] == "dps_display_statset_index" and stat[2] == 1 then
+							alternateSet = 2
+						end
+					end
+				end
+			end
+			if alternateSet then
+				local cf = ensureCalcFunc()
+				if cf then
+					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+					local alt = { [ge.id] = alternateSet }
+					g1.statSet, g1.statSetCalcs = alt, alt
+					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+					if ok and other and safeNum(gOut.DetonationLimit) == 0 then
+						now = recover(other)
+						impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
+					elseif ok and other and safeNum(other.DetonationTime) == gOut.DetonationTime then
+						local impact = gwSsIdx == 2 and other or gOut
+						local delayed = gwSsIdx == 2 and gOut or other
+						local hit, dot, combined = resolveChannelAdjustedDps(impact)
+						impactDps = math.max(combined, hit + dot)
+						-- Only add the hit, never a second copy of sustained ailments.
+						now, future = recover(impact), recover(delayed)
+						detonationDamage = safeNum(delayed.AverageDamage)
+					end
+				end
+			end
 			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
@@ -1990,14 +2122,121 @@ local function collectGroupWitnesses()
 				end
 			end
 
+			-- A meta throw can socket several different traps. Evaluate each
+			-- payload in its own support context. Exclude its zero-damage throw.
+			local nestedHazards = {}
+			if isMeta and st1[SkillType.ThrowsTrap] then
+				local env = build.calcsTab.mainEnv
+				for _, skill in ipairs(env.player.activeSkillList) do
+					if skill.socketGroup == grp and skill.skillTypes[SkillType.TriggeredByTrap] then
+						local ok, child = pcall(build.calcsTab.calcs.buildActiveSkill, env, "MAIN", skill)
+						local out = ok and child and child.player.output
+						if out and safeNum(out.AverageDamage) > 0 then
+							table.insert(nestedHazards, {
+								index = gIdx, gemName = skill.activeEffect.grantedEffect.name,
+								weaponSet = tonumber(grp.usingSkillSet) or 0,
+								averageDamage = safeNum(out.AverageDamage), speed = safeNum(out.Speed),
+								cooldown = safeNum(out.Cooldown), hitChance = safeNum(out.HitChance),
+								manaCost = safeNum(out.ManaCost), lifeCost = safeNum(out.LifeCost),
+								hazardRearmChance = safeNum(out.HazardRearmChance),
+								hazardRearmTime = safeNum(out.HazardDuration or out.HazardRearmTime),
+								storedImpaleDamage = safeNum(out.ImpaleSourceDamage),
+								impaleSourceWeight = safeNum(out.ImpaleSourceWeight),
+								impaleApplicationsPerHit = safeNum(out.ImpaleApplicationsPerHit),
+								impaleExtractionsPerHit = safeNum(out.ImpaleExtractionsPerHit),
+								spectralHitMultiplier = safeNum(out.SpectralImpaleHitMultiplier),
+								spectralAreaMultiplier = safeNum(out.SpectralImpaleAreaMultiplier),
+							})
+						end
+					end
+				end
+			end
 			table.insert(witnesses, {
+				nestedHazards = nestedHazards,
 				index = gIdx,
 				label = tostring(grp.label or ""),
 				gemName = tostring((gd and gd.name) or g1.nameSpec or ""),
 				gemId = tostring(g1.gemId or (gd and gd.id) or ""),
 				gems = gemNames,
+				includedInFullDPS = grp.includeInFullDPS == true,
+				weaponSet = tonumber(grp.usingSkillSet) or 0,
+				cooldown = safeNum(gOut and (gOut.EffectiveCooldown or gOut.Cooldown)),
+				decayOnHit = safeNum(gOut and gOut.DecayOnHit),
+				appliesParriedOnHit = gOut and gOut.AppliesParriedOnHit or false,
+				blazingCriticalDuration = safeNum(gOut and gOut.BlazingCriticalDuration),
+				frenzyOnParriedConsumption = safeNum(gOut and gOut.FrenzyOnParriedConsumption),
+				preservesParriedOnHit = gOut and gOut.PreservesParriedOnHit or false,
+				countsAsConsumingParried = gOut and gOut.CountsAsConsumingParried or false,
+				bloodLossConsumed = safeNum(gOut and gOut.BloodLossConsumed) / 100,
+				bloodLossConsumeLeech = safeNum(gOut and gOut.ConsumedBloodLossLifeLeech) / 100,
+				bloodLossInstantLeech = safeNum(gOut and gOut.ConsumedBloodLossInstantLifeLeech) / 100,
+				bloodLossLeechDuration = safeNum(gOut and gOut.LifeLeechDuration),
+				bloodLossAsLifeLoss = safeNum(gOut and gOut.BloodLossAsLifeLoss) / 100,
+				bloodLossRateLimit = safeNum(gOut and gOut.BloodLossRateLimit) / 100,
+				vortexCopies = safeNum(gOut and gOut.VortexCopies),
+				vortexMaxHits = safeNum(gOut and gOut.VortexMaxHits),
+				vortexLimit = safeNum(gOut and gOut.VortexLimit),
+				vortexCooldown = safeNum(gOut and gOut.VortexCooldown),
+				vortexCopyDamageMultiplier = safeNum(gOut and gOut.VortexCopyDamageMultiplier),
+				hitChance = safeNum(gOut and gOut.HitChance),
+				duration = safeNum(gOut and gOut.Duration),
+				impalesPerHit = safeNum(gOut and gOut.ImpalesPerHit),
+				triggerRate = safeNum(gOut and gOut.SkillTriggerRate),
+				actionRate = safeNum(gOut and (gOut.CastRate or gOut.TrapThrowingSpeed or (gOut.MainHand and gOut.MainHand.CastRate))),
+				maxStages = safeNum(maxStages),
+				channelTime = safeNum(gOut and gOut.ChannelTime),
+				detonationTime = safeNum(gOut and gOut.DetonationTime),
+				detonationLimit = safeNum(gOut and gOut.DetonationLimit),
+				detonationDamage = detonationDamage, recovery = now, future = future,
+				impactDPS = impactDps,
+				rageOnHit = safeNum(gOut and gOut.RageOnHit),
+				gainMaximumRageOnHitChance = safeNum(gOut and gOut.GainMaximumRageOnHitChance),
+				rageOnIgnite = safeNum(gOut and gOut.RageOnIgnite),
+				rageOnKill = safeNum(gOut and gOut.RageOnKill),
+				rageCost = safeNum(gOut and (gOut.RageforgedCost or gOut.RageCost)),
+				rageSkipChance = safeNum(gOut and gOut.RageSkipChance),
+				bladeHits = safeNum(gOut and (gOut.BladeHits)),
+				bladeHitRate = safeNum(gOut and (gOut.BladeHitRate)),
+				impaleApplicationsPerHit = safeNum(gOut and (gOut.ImpaleApplicationsPerHit)),
+				areaRadius = safeNum(gOut and (gOut.AreaOfEffectRadius)),
+				bladeLimit = safeNum(gOut and (gOut.BladeLimit)),
+				bladeDamagePerAdditionalImpale = safeNum(gOut and (gOut.BladeDamagePerAdditionalImpale)),
+				bladeDurabilityCostNormal = safeNum(gOut and (gOut.BladeDurabilityCostNormal)),
+				impaleLimit = safeNum(gOut and (gOut.ImpaleLimit)),
+				impaleExtractionsPerHit = safeNum(gOut and (gOut.ImpaleExtractionsPerHit)),
+				hazardRearmChance = safeNum(gOut and (gOut.HazardRearmChance)),
+				hazardRearmTime = safeNum(gOut and (gOut.HazardDuration or gOut.HazardRearmTime)),
+				impaleDamage = safeNum(gOut and (gOut.ImpaleDPS)),
+				storedImpaleDamage = safeNum(gOut and (gOut.ImpaleSourceDamage)),
+				impaleSourceWeight = safeNum(gOut and (gOut.ImpaleSourceWeight)),
+				spectralHit = safeNum(gOut and (gOut.AscSpectralHit)),
+				spectralArea = safeNum(gOut and (gOut.AscSpectralArea)),
+				triggerDamage = safeNum(gOut and (gOut.TriggerDPS)),
+				trapBatch = safeNum(gOut and (gOut.TrapBatchSize)),
+				igniteDps = safeNum(gOut and (gOut.IgniteDPS)),
+				igniteDuration = safeNum(gOut and (gOut.IgniteDuration)),
+				poisonDps = safeNum(gOut and gOut.PoisonDPS),
+				poisonDuration = safeNum(gOut and gOut.PoisonDuration),
+				poisonStacksMax = safeNum(gOut and gOut.PoisonStacksMax),
+				impaleChance = safeNum(gOut and (gOut.ImpaleChance or (gOut.MainHand and gOut.MainHand.ImpaleChance))),
+				spectralHitMultiplier = safeNum(gOut and (gOut.SpectralImpaleHitMultiplier)),
+				spectralAreaMultiplier = safeNum(gOut and (gOut.SpectralImpaleAreaMultiplier)),
 				ownDPS = ownDps,
 				averageDamage = avgDmg,
+				armourBreakPerHit = gOut and safeNum(gOut.ArmourBreakPerHit) or 0,
+				enemyBaseArmour = baseArmour,
+				totemPlacementTime = safeNum(gOut and gOut.TotemPlacementTime),
+				totemAttackSpeed = totemAttackSpeed,
+				totemDuration = safeNum(gOut and gOut.TotemDuration),
+				warcryCastTime = safeNum(gOut and gOut.WarcryCastTime),
+				armourBreakMin = safeNum(gOut and gOut.ArmourBreakMin),
+				armourBreakMax = safeNum(gOut and gOut.ArmourBreakMax),
+				armourBreakCritMin = safeNum(gOut and gOut.ArmourBreakCritMin),
+				armourBreakCritMax = safeNum(gOut and gOut.ArmourBreakCritMax),
+				armourBreakDuration = safeNum(gOut and gOut.ArmourBreakDuration),
+				consumesArmourBreak = (gOut and gOut.ConsumesArmourBreak) == true,
+				refreshesArmourBreak = (gOut and gOut.RefreshesArmourBreak) == true,
+				breaksBelowZero = (gOut and gOut.BreaksBelowZero) == true,
 				freezeBuildupAvg = fbAvg,
 				freezeBuildupPerUse = fbUse,
 				electrocuteBuildupAvg = ebAvg,
@@ -2042,7 +2281,7 @@ local function collectGroupWitnesses()
 end
 
 local function syncAllocatedTreeJewels()
-	if (not _currentJewelTemplate or #_currentJewelTemplate == 0) and (not _currentUniqueJewel or #_currentUniqueJewel == 0) then
+	if not next(_socketJewels) and (not _currentJewelTemplate or #_currentJewelTemplate == 0) and (not _currentUniqueJewel or #_currentUniqueJewel == 0) then
 		return
 	end
 	if not build.itemsTab or not build.itemsTab.sockets or not build.spec or not build.spec.allocNodes then
@@ -2084,7 +2323,16 @@ local function syncAllocatedTreeJewels()
 	local usedUnique = false
 	local rareIdx = 0
 	for _, nodeId in ipairs(allocSockets) do
-		if _autoUniqueJewelId and not usedUnique and nodeId == uniqueTargetNodeId then
+		local raw = _socketJewels[tostring(nodeId)]
+		if raw then
+			if not _socketJewelIds[nodeId] then
+				local jewel = new("Item"):Item(raw)
+				assert(jewel and jewel.baseName and jewel.type == "Jewel", "Invalid socket jewel")
+				build.itemsTab:AddItem(jewel, true)
+				_socketJewelIds[nodeId] = jewel.id
+			end
+			assignedByNode[nodeId] = _socketJewelIds[nodeId]
+		elseif _autoUniqueJewelId and not usedUnique and nodeId == uniqueTargetNodeId then
 			assignedByNode[nodeId] = _autoUniqueJewelId
 			usedUnique = true
 		elseif _currentJewelTemplate and #_currentJewelTemplate > 0 then
@@ -2245,16 +2493,38 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 				end
 			end
 			if #activeEffects > 0 then
+				-- Resolve types separately for each active effect before filtering.
+				-- A support may supply the type another support requires, in either order.
+				local candidates = {}
+				for _, ae in ipairs(activeEffects) do
+					local st = {}
+					for k, v in pairs(ae.skillTypes or {}) do st[k] = v end
+					for k, v in pairs(ae.minionSkillTypes or {}) do st[k] = v end
+					local ask = { activeEffect = { grantedEffect = ae }, skillTypes = st, skillFlags = {} }
+					local changed
+					repeat
+						changed = false
+						for _, linked in ipairs(gemList) do
+							local effect = linked.gemData.grantedEffect
+							if linked.enabled and effect and effect.support and effect.addSkillTypes
+									and next(effect.addSkillTypes) and calcLib.canGrantedEffectSupportActiveSkill(effect, ask) then
+								for _, tag in pairs(effect.addSkillTypes) do
+									if not st[tag] then
+										st[tag] = true
+										changed = true
+									end
+								end
+							end
+						end
+					until not changed
+					table.insert(candidates, ask)
+				end
 				local filtered = {}
 				for _, geItem in ipairs(gemList) do
 					local gd = geItem.gemData
 					if gd and gd.grantedEffect and gd.grantedEffect.support then
 						local canSup = false
-						for _, ae in ipairs(activeEffects) do
-							local st = {}
-							for k, v in pairs(ae.skillTypes or {}) do st[k] = v end
-							for k, v in pairs(ae.minionSkillTypes or {}) do st[k] = v end
-							local ask = { activeEffect = { grantedEffect = ae }, skillTypes = st, skillFlags = {} }
+						for _, ask in ipairs(candidates) do
 							if calcLib.canGrantedEffectSupportActiveSkill(gd.grantedEffect, ask) then
 								canSup = true
 								break
@@ -2287,6 +2557,23 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 				_oneButton = grp.oneButton == true,
 				gemList = gemList,
 			}
+			-- Match the grant PoB creates during calculation. Otherwise a second,
+			-- unsupported copy can appear when its actual level differs from our seed.
+			if grp.grantDefault and grp.slot then
+				grpObj.source = "Default Attack"
+				grpObj._engineGrant = true
+			elseif grp.grantNode then
+				grpObj.source = "Tree:" .. tostring(grp.grantNode)
+				grpObj._engineGrant = true
+			elseif grp.grantSlot then
+				local slot = build.itemsTab.slots[grp.grantSlot]
+				local item = slot and build.itemsTab.items[slot.selItemId]
+				if item then
+					grpObj.slot = grp.grantSlot
+					grpObj.source = item.modSource
+					grpObj._engineGrant = true
+				end
+			end
 			if grp.skillPart then
 				grpObj.skillPart = tonumber(grp.skillPart)
 				grpObj.skillPartCalcs = tonumber(grp.skillPart)
@@ -2738,7 +3025,7 @@ local function isSpecNodeUnlocked(specObj, node)
 	return true
 end
 
-local function applyBuildSpec(spec)
+local function newBuildWithDefaults()
 	newBuild()
 	if not _pristineDefaultConfig and build and build.configTab and build.configTab.input then
 		_pristineDefaultConfig = {}
@@ -2746,7 +3033,12 @@ local function applyBuildSpec(spec)
 			_pristineDefaultConfig[k] = v
 		end
 	end
+end
+
+local function applyBuildSpec(spec)
+	newBuildWithDefaults()
 	_currentJewelTemplate = spec.jewelTemplate
+	_socketJewels, _socketJewelIds = spec.socketJewels or {}, {}
 	_currentUniqueJewel = spec.uniqueJewel
 	_currentUniqueJewelSocket = tonumber(spec.uniqueJewelSocketNodeId)
 	_autoJewelPool = {}
@@ -2777,6 +3069,22 @@ local function applyBuildSpec(spec)
 			end
 		end
 	end
+	-- Imported jewels may unlock a different class start or disconnected
+	-- passives. Socket them before the initial connectivity and gear checks.
+	local socketed = {}
+	for _, itemSpec in ipairs(spec.items or {}) do
+		local nodeId = tonumber((itemSpec.slot or ""):match("^Jewel (%d+)$"))
+		local socket = nodeId and build.itemsTab.sockets[nodeId]
+		if socket and itemSpec.raw then
+			local ok, jewel = pcall(function() return new("Item"):Item(itemSpec.raw) end)
+			if ok and jewel and jewel.baseName and jewel.jewelData then
+				build.itemsTab:AddItem(jewel, true)
+				socket:SetSelItemId(jewel.id)
+				build.spec.jewels[nodeId] = jewel.id
+				socketed[itemSpec] = true
+			end
+		end
+	end
 	-- Optional attribute node choices: { ["12345"] = 1|2|3 } must be built into hashOverrides BEFORE ImportFromNodeList!
 	ensureReplacementAscStartNode(classId, ascendId, nodeList)
 	nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
@@ -2803,7 +3111,7 @@ local function applyBuildSpec(spec)
 	-- 4. Items
 	if spec.items then
 		for _, itemSpec in ipairs(spec.items) do
-			if itemSpec.raw and #itemSpec.raw > 0 then
+			if not socketed[itemSpec] and itemSpec.raw and #itemSpec.raw > 0 then
 				local okItem, item = pcall(function() return new("Item"):Item(itemSpec.raw) end)
 				if okItem and item and item.baseName then
 					local slotName = itemSpec.slot
@@ -2860,6 +3168,7 @@ local function applyBuildSpec(spec)
 			syncAllocatedTreeJewels()
 		end
 	if build.itemsTab and build.itemsTab.activeItemSet then
+		build.itemsTab.activeItemSet.weaponSet = tonumber(spec.activeWeaponSet) or 1
 		build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(spec.activeWeaponSet) == 2)
 	end
 
@@ -2898,6 +3207,22 @@ function ENGINE_EVAL_SPEC(jsonSpec)
 		return dkjson.encode({ ok = false, error = "Spec eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(spec.includeExports == true, spec.exportMeta)
+	-- PopulateSlots can silently unequip an illegal weapon before the XML
+	-- snapshot. Compare to the requested active pair while we still have it.
+	if result.stats and result.stats.disabledItemSlots then
+		local disabled = result.stats.disabledItemSlots
+		local active = result.activeWeaponSet or 1
+		for _, request in ipairs(spec.items or {}) do
+			local name = request.slot
+			if request.raw and request.raw ~= "" and (name == weaponSetSlotName("Weapon 1", active) or name == weaponSetSlotName("Weapon 2", active)) then
+				local slot = build.itemsTab.slots[name]
+				if not slot or not build.itemsTab.items[slot.selItemId] then
+					table.insert(disabled, name)
+				end
+			end
+		end
+		table.sort(disabled)
+	end
 	if spec.includeGroupWitness == true then
 		result.groupWitnesses = collectGroupWitnesses()
 	end
@@ -2912,6 +3237,10 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 	if not patch then
 		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
 	end
+	-- This is a transient comparison. If a node unlocks an equipment slot,
+	-- testing its removal must not delete the item from all later trials.
+	local previous = build.itemsTab.previewTree
+	build.itemsTab.previewTree = true
 	local ok, runErr = pcall(function()
 		local classId = tonumber(patch.classId) or build.spec.curClassId
 		local ascendId = tonumber(patch.ascendancyId) or build.spec.curAscendClassId
@@ -2934,6 +3263,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices, nodeList)
 		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 		if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
+			build.itemsTab.activeItemSet.weaponSet = tonumber(patch.activeWeaponSet) or 1
 			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
 		end
 		syncAllocatedTreeJewels()
@@ -2959,6 +3289,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 		build.buildFlag = true
 		build.calcsTab:BuildOutput()
 	end)
+	build.itemsTab.previewTree = previous
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
 	end
@@ -3137,6 +3468,7 @@ function ENGINE_EVAL_XML(xmlText)
 		ENGINE_INIT()
 	end
 	local ok, err = pcall(function()
+		if not _pristineDefaultConfig then newBuildWithDefaults() end
 		loadBuildFromXML(xmlText, "Imported Build")
 		build.buildFlag = true
 		runCallback("OnFrame")
@@ -3220,6 +3552,7 @@ function ENGINE_INSPECT_XML(xmlText)
 					slot = sname,
 					name = it.name or "",
 					base = it.baseName or "",
+					type = it.type or "",
 					rarity = it.rarity or "",
 					hasRunes = (it.runeModLines and #it.runeModLines > 0) or false,
 					catalyst = it.catalyst or 0,
@@ -3258,9 +3591,14 @@ function ENGINE_INSPECT_XML(xmlText)
 	end
 
 	local keystonesOut = {}
+	local allocatedVariants = {}
 	local jewelSocketsUsed = 0
 	if build.spec and build.spec.allocNodes then
 		for nid, node in pairs(build.spec.allocNodes) do
+			local override = build.spec.hashOverrides and build.spec.hashOverrides[nid]
+			if override and override.variantEffectId then
+				allocatedVariants[tostring(nid)] = override.variantEffectId
+			end
 			if node.type == "Keystone" then
 				table.insert(keystonesOut, node.dn or tostring(nid))
 			elseif node.type == "Socket" then
@@ -3292,6 +3630,7 @@ function ENGINE_INSPECT_XML(xmlText)
 		availableBaseSlots = availSlots,
 		socketGroups = groupsOut,
 		keystones = keystonesOut,
+		allocatedVariants = allocatedVariants,
 		jewelSocketsAllocated = jewelSocketsUsed,
 		configInputs = configOut,
 		droppedSlots = droppedSlots,
@@ -4339,6 +4678,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							canApplyCriticalWeakness = hf("ApplyCriticalWeakness") or hf("Condition:ApplyCriticalWeakness"),
 							canCorrode = hf("Condition:CanCorrode"),
 							canArmourBreak = hf("Condition:CanArmourBreak"),
+							canParry = hf("CanParry"),
 							armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
 							armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),
 							canWither = hf("Condition:CanWither"),

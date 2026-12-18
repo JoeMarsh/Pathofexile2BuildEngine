@@ -27,6 +27,7 @@ from poe2_engine.optimizer import (
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.mark_search import select_mark_herald, sync_stage_loadout
 from poe2_engine.pob_xml import encode_pob_code
+from poe2_engine.rage_pricing import paid_spec, snapshot_stacks
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 from poe2_engine.scoring import score_evaluation
 from poe2_engine.sim import simulate_build_suite
@@ -62,10 +63,25 @@ def recheck_site_conditions(
     cfg = spec["config"]
     if not ev.ok:
         return ev
+
+    def sync_rage(result: EvaluationResult) -> EvaluationResult:
+        # Equipment repairs, pruning and stat-set changes can alter the final
+        # action rate. Keep XML at the same representative snapshot as verification.
+        if not result.ok or cfg.get("enemyIsBoss", "Pinnacle") != "Pinnacle":
+            return result
+        stacks = snapshot_stacks(
+            gem, result.stats, result.group_witnesses, gd, supports=supports,
+            one_button=one_button, weapon_set=result.active_weapon_set,
+        )
+        if cfg.get("multiplierRage", 0) == stacks:
+            return result
+        cfg["multiplierRage"] = stacks
+        return worker.evaluate_spec(spec)
+
     skills = copy.deepcopy(spec["skills"])
     suspended = suspend_mark_buffs(skills)
     if not suspended and not cfg.get("conditionEnemyShocked"):
-        return ev
+        return sync_rage(ev)
     environment = {k: v for k, v in cfg.items() if k in (
         "enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction", "resistancePenalty"
     ) or k.startswith("quest")}
@@ -91,7 +107,17 @@ def recheck_site_conditions(
         cfg.pop("conditionEnemyShocked", None)
         cfg.pop("ShockStacks", None)
     # Restore the configured build in the warm worker for passive-node scoring.
-    return worker.evaluate_spec(spec)
+    return sync_rage(worker.evaluate_spec(spec))
+
+
+def _paid_loadout_dps(
+    worker: PoBWorker, gd: GameData, spec: dict[str, Any], ev: EvaluationResult,
+    gem: GemInfo, supports: list[GemInfo], one_button: bool, selection: dict[str, Any],
+) -> float:
+    """A selected socket setup already weights its intermittent states and Rage."""
+    if selection:
+        return selection["dps"]
+    return paid_spec(worker, gd, gem, supports, spec, ev, one_button=one_button).realized_paid_dps
 
 
 # 9 Unified PoE2 1.0 Lifecycle & Budget Milestones:
@@ -331,91 +357,9 @@ def is_hardcore_viable_stats(
     resistances, substantial Chaos mitigation (CI or >=60% Chaos Res & >=12k Chaos Max Hit at Endgame),
     real raw Life+ES pool (no pure-evasion paper pools), and strict un-deflected Max-Hit & EHP floors.
     """
-    fb = fallback_stats or {}
+    from .hc_requirements import assess
 
-    def _num(key: str, default: float = 0.0) -> float:
-        val = stats_map.get(key)
-        if val is None:
-            val = fb.get(key)
-        try:
-            return float(val) if val is not None else default
-        except (TypeError, ValueError):
-            return default
-
-    dps = _num("dps", _num("pobDps", 0.0))
-    ehp = _num("ehp", _num("pobEhp", 0.0))
-    phys_mh = _num("physMaxHit", 0.0)
-    ele_mh = _num("eleMaxHit", 0.0)
-    chaos_mh = _num("chaosMaxHit", 0.0)
-    boss_kill = _num("bossKillPct", 0.0)
-    map_surv = _num("mapSurvivalPct", 0.0)
-    one_shots = int(round(_num("oneShotDeaths", 0.0)))
-
-    if one_shots > 0 or map_surv < 100.0 or boss_kill < 100.0:
-        return False
-
-    if stage == "starter":
-        if stats_map.get("viable") is False:
-            return False
-        return bool(
-            ehp >= 18_000.0
-            and phys_mh >= 4_200.0
-            and ele_mh >= 13_000.0
-            and dps >= 25_000.0
-        )
-
-    if stage == "mid_game":
-        if stats_map.get("viable") is False:
-            return False
-        return bool(
-            ehp >= 28_000.0
-            and phys_mh >= 5_800.0
-            and ele_mh >= 18_000.0
-            and dps >= 70_000.0
-        )
-
-    # Default: Endgame BiS Hardcore validation
-    life = _num("life", 0.0)
-    es = _num("es", 0.0)
-    fire_res = _num("fireRes", 75.0)
-    cold_res = _num("coldRes", 75.0)
-    light_res = _num("lightningRes", 75.0)
-    chaos_res = _num("chaosRes", 0.0)
-    life_regen = _num("lifeRegen", 0.0)
-
-    if min(fire_res, cold_res, light_res) < 75.0:
-        return False
-    if life > 1.5 and life_regen < -1.0:
-        return False
-
-    is_ci = (0.0 < life <= 1.5 and es >= 2_500.0) or chaos_mh >= 1e7
-    pool = es if is_ci else (life + es)
-    min_pool = 4_200.0 if is_ci else 3_500.0
-    if pool > 0.0 and pool < min_pool:
-        return False
-    if not is_ci and (chaos_res < 60.0 or (chaos_mh > 0.0 and chaos_mh < 12_000.0)):
-        return False
-
-    # v3.0: if deterministic HC stress or per-scenario HC check was recorded and failed, reject immediately
-    if stats_map.get("hcStressPassed") is False:
-        return False
-    if stats_map.get("allHcScenariosPassed") is False:
-        return False
-    if stats_map.get("hcCertified") is True:
-        return True
-    # When deterministic HC stress explicitly passed, honor pure-Life Armour+Block Ele MH (>=17.5k) and
-    # raw-pool Max-Hit tanks (>=30k EHP when unmitigated Phys/Ele Max Hit >=10k/30k) alongside >=6.25k Phys MH.
-    hc_stress_ok = stats_map.get("hcStressPassed") is True
-    min_phys_hc = 6_250.0 if hc_stress_ok else 7_500.0
-    min_ele_hc = 17_500.0 if hc_stress_ok else 24_000.0
-    ehp_ok = ehp >= 40_000.0 or (hc_stress_ok and ehp >= 30_000.0 and phys_mh >= 10_000.0 and ele_mh >= 30_000.0)
-
-    return bool(
-        ehp_ok
-        and phys_mh >= min_phys_hc
-        and ele_mh >= min_ele_hc
-        and dps >= 100_000.0
-    )
+    return assess(stats_map, stage=stage, fallback_stats=fallback_stats)[0]
 
 
 def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
@@ -776,10 +720,10 @@ def evaluate_playstyle_variants(
         if not (ev_fin.ok and ev_fin.pob_xml):
             return bal_variant
         ev_fin, search = select_mark_herald(worker, gd, c_spec, ev_fin, gem, sup_objs, s1b)
-        paid_v = evaluate_paid_boss_cycle(gem, sup_objs, ev_fin.stats, ev_fin.group_witnesses, game_data=gd, one_button=s1b)
-        if search:
-            paid_v.realized_paid_dps = search["dps"]
-        ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v.realized_paid_dps)
+        if not (ev_fin.ok and ev_fin.pob_xml):
+            return bal_variant
+        paid_v = _paid_loadout_dps(worker, gd, c_spec, ev_fin, gem, sup_objs, s1b, search)
+        ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v)
         sim_v = simulate_build_suite(
             ev_fin_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
         )
@@ -788,7 +732,7 @@ def evaluate_playstyle_variants(
         )
         return _pack_variant(
             ev_fin,
-            paid_v.realized_paid_dps,
+            paid_v,
             sim_v,
             sc_v.overall,
             encode_pob_code(ev_fin.pob_xml),
@@ -867,6 +811,19 @@ def evaluate_playstyle_variants(
         "hardcore": best_hc,
         "hc_viable": hc_viable,
     }
+
+
+def _campaign_paid_dps(ev, gem, supports, gd, one_button):
+    """Compare usable attacks after resource and setup costs at the current stage."""
+    if not ev.ok:
+        return 0.0
+    st = ev.stats
+    if (st.str_val < st.req_str or st.dex_val < st.req_dex or st.int_val < st.req_int
+            or st.spirit_unreserved < -1e-4):
+        return 0.0
+    return evaluate_paid_boss_cycle(
+        gem, supports, st, ev.group_witnesses, game_data=gd, one_button=one_button,
+    ).realized_paid_dps
 
 
 def evaluate_lifecycle_stages_in_pob(
@@ -984,7 +941,7 @@ def evaluate_lifecycle_stages_in_pob(
         # on the build's actual Act 1 passive prefix & gear and propagate the strongest carry across pre-unlock stages!
         if idx == 0 and active_gem.name != target_gem.name and len(raw_carry_cands) >= 2:
             best_c_gem = active_gem
-            best_c_dps = -1.0
+            best_c_dps = 0.0
             cp0 = UNIFIED_LIFECYCLE_CHECKPOINTS[0]
             for c_nm in raw_carry_cands[:3]:
                 c_obj = gd.gems_by_name.get(c_nm)
@@ -999,6 +956,7 @@ def evaluate_lifecycle_stages_in_pob(
                     cls, asc, lvl, c_obj, c_sups, [], c_gear, stg_nodes, entry.attribute_choices,
                     cp0.gem_level, 0, campaign_config_for_level(lvl), include_exports=False, game_data=gd, one_button=s1b,
                 )
+                c_spec["includeGroupWitness"] = True
                 c_ev = worker.evaluate_spec(c_spec)
                 if c_ev.ok:
                     if (
@@ -1011,7 +969,7 @@ def evaluate_lifecycle_stages_in_pob(
                         c_mc = _solve_exact_minion_count(worker, c_spec)
                         set_main_skill_count(c_spec, c_mc, game_data=gd)
                         c_ev = worker.evaluate_spec(c_spec)
-                c_dps = float(c_ev.stats.effective_dps if c_ev.ok else 0.0)
+                c_dps = _campaign_paid_dps(c_ev, c_obj, c_sups, gd, s1b)
                 if c_dps > best_c_dps:
                     best_c_dps = c_dps
                     best_c_gem = c_obj
@@ -1168,7 +1126,7 @@ def evaluate_lifecycle_stages_in_pob(
                 or ev_stg.stats.dex_val < ev_stg.stats.req_dex
                 or ev_stg.stats.int_val < ev_stg.stats.req_int
             ):
-                if is_budget_checkpoint:
+                if is_budget_checkpoint or idx < 6:
                     stg_asc_n = [n for n in stg_nodes if gd.nodes.get(int(n), {}).get("ascendancyName")]
                     stg_main_n = [n for n in stg_nodes if n not in set(stg_asc_n)]
                     rep_attr_s, rep_ev_s = repair_attribute_choices(
@@ -1177,9 +1135,9 @@ def evaluate_lifecycle_stages_in_pob(
                     )
                     if rep_ev_s.ok:
                         spec_stg["attributeChoices"] = rep_attr_s
-                        ev_stg = rep_ev_s
+                        ev_stg = worker.evaluate_spec(spec_stg)
                         spec_stg, ev_stg, _ = repair_rare_item_attributes(
-                            worker, gd, spec_stg, ev_stg, rare_tier=("ssf" if is_starter_stage else "mid"), target_ele_res=75.0
+                            worker, gd, spec_stg, ev_stg, rare_tier=g_tier, target_ele_res=75.0
                         )
                 spec_stg, ev_stg, _ = fit_off_attribute_gem_levels(worker, gd, spec_stg, ev_stg)
                 spec_stg["includeGroupWitness"] = True
@@ -1212,14 +1170,17 @@ def evaluate_lifecycle_stages_in_pob(
                 ascendancy_name=asc.name, defense_profile_override="es_hybrid",
                 offense_profile_override=entry.offense_profile or None, excluded_notables=alloc_notables,
             )
-            spec_stg["nodes"] = stg_nodes_noci
-            spec_stg["items"] = gear_noci.items
-            ev_noci = worker.evaluate_spec(spec_stg)
+            # A rejected fallback must not replace the gear sampled by later Rage probes.
+            spec_noci = dict(spec_stg, nodes=stg_nodes_noci, items=gear_noci.items)
+            ev_noci = worker.evaluate_spec(spec_noci)
             if ev_noci.ok and ev_noci.stats.total_ehp > ev_stg.stats.total_ehp:
-                ev_stg = ev_noci
+                spec_stg, ev_stg, stg_nodes = spec_noci, ev_noci, stg_nodes_noci
                 stg["nodes"] = stg_nodes_noci
                 stg["keystones"] = [k for k in (stg.get("keystones") or []) if k.lower() != "chaos inoculation"]
                 stg["ciDeferredNote"] = "Run Life + Energy Shield at Starter/SSF; spec Chaos Inoculation once ES ≥ 4,000 in Mid-Game."
+            else:
+                # Fast socket trials operate on the worker's currently loaded gear.
+                ev_stg = worker.evaluate_spec(spec_stg)
 
         if ev_stg.ok:
             if "minion" in set(active_gem.tags) and active_gem.spirit_cost > 0:
@@ -1261,8 +1222,11 @@ def evaluate_lifecycle_stages_in_pob(
                     cls, asc, lvl, carry_g, carry_sups, sp_objs, gear_stg, stg_nodes, entry.attribute_choices,
                     gem_lvl_stg, gem_qual_stg, campaign_config_for_level(lvl), include_exports=False, game_data=gd, one_button=s1b,
                 )
+                carry_spec["includeGroupWitness"] = True
                 ev_carry = worker.evaluate_spec(carry_spec)
-                if ev_carry.ok and ev_carry.stats.effective_dps > 50.0 and ev_stg.stats.effective_dps < ev_carry.stats.effective_dps * 0.55:
+                carry_dps = _campaign_paid_dps(ev_carry, carry_g, carry_sups, gd, s1b)
+                target_dps = _campaign_paid_dps(ev_stg, active_gem, sup_objs, gd, s1b)
+                if carry_dps > 50.0 and target_dps < carry_dps * 0.55:
                     # Target skill is premature without later gear/ascendancy -> keep carry skill through this stage!
                     ev_stg = ev_carry
                     spec_stg = carry_spec
@@ -1277,12 +1241,14 @@ def evaluate_lifecycle_stages_in_pob(
                         stg["skillGroups"][0]["supports"] = [s.name for s in carry_sups]
                     stg["playTip"] = (
                         f"Stay on {carry_g.name} through Lv {lvl} — {target_gem.name} unlocks on paper, "
-                        f"but {carry_g.name} deals ~{ev_carry.stats.effective_dps / max(1.0, ev_stg.stats.effective_dps):.1f}× higher damage until later gear/synergies come online."
+                        f"but {carry_g.name} deals ~{carry_dps / max(1.0, target_dps):.1f}× as much sustained damage at this stage."
                     )
                 else:
                     delayed_carry_gem = None
 
         dps_s = round(float(ev_stg.stats.effective_dps if ev_stg.ok else 100.0), 0)
+        if is_budget_checkpoint and ev_stg.ok:
+            dps_s = round(_paid_loadout_dps(worker, gd, spec_stg, ev_stg, active_gem, sup_objs, s1b, stage_search), 0)
         if not is_budget_checkpoint and idx < 6 and ev_stg.ok:
             act_res = evaluate_act_stage_on_existing_spec(
                 worker,
@@ -1294,6 +1260,22 @@ def evaluate_lifecycle_stages_in_pob(
                 s1b,
                 act=idx + 1,
             )
+            # A carry can inherit a setup whose attack time outweighs its benefit.
+            # Re-witness the solo alternative on the same gear and boss forms.
+            partners = {g["name"] for g in stg.get("skillGroups", []) if g.get("role") == "combo"}
+            if act_res and partners and active_gem.name != target_gem.name and not s1b:
+                solo = copy.deepcopy(spec_stg)
+                solo["skills"] = solo["skills"][:1] + [
+                    group for group in solo["skills"][1:]
+                    if not group.get("gems") or group["gems"][0].get("name") not in partners
+                ]
+                solo_res = evaluate_act_stage_on_existing_spec(
+                    worker, gd, solo, active_gem, sup_objs, gear_stg.offense_profile, s1b, act=idx + 1,
+                )
+                if solo_res and solo_res[0] > act_res[0]:
+                    act_res = solo_res
+                    stg["skillGroups"] = [g for g in stg["skillGroups"] if g.get("role") != "combo"]
+                    stg["playTip"] = f"Use {active_gem.name} on its own for sustained boss damage once unlocked."
             if act_res is not None:
                 act_dps, act_ev, act_bc = act_res
                 dps_s = round(float(act_dps), 0)
@@ -1342,10 +1324,6 @@ def evaluate_lifecycle_stages_in_pob(
             stg["divines"] = 0.0
             stg["benchmarkLabel"] = "T10 Mid Waystone & Boss (0 Uniques)"
             if ev_stg.ok:
-                paid_s5 = evaluate_paid_boss_cycle(active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b)
-                if paid_s5.realized_paid_dps > 0:
-                    dps_s = stage_search.get("dps", round(paid_s5.realized_paid_dps, 0))
-                    stg["pobDps"] = dps_s
                 ev_s5_paid = _ev_with_paid_dps(ev_stg, dps_s)
                 sim_s5 = simulate_build_suite(ev_s5_paid, main_gem=active_gem, boss_runs=6, map_runs=4, playstyle="balanced", tier_name="starter")
                 sc_s5 = score_evaluation(ev_s5_paid, BUDGET_TIERS["ssf"], active_gem, estimated_divines=0.0, playstyle="balanced")
@@ -1415,10 +1393,6 @@ def evaluate_lifecycle_stages_in_pob(
             stg["divines"] = round(max(3.0, applied_uniques_div + 4.0), 1)
             stg["benchmarkLabel"] = "T15 Waystone & Boss (≤25 Div · + Lv 79 Xesht Check)"
             if ev_stg.ok:
-                paid_s6 = evaluate_paid_boss_cycle(active_gem, sup_objs, ev_stg.stats, ev_stg.group_witnesses, game_data=gd, one_button=s1b)
-                if paid_s6.realized_paid_dps > 0:
-                    dps_s = stage_search.get("dps", round(paid_s6.realized_paid_dps, 0))
-                    stg["pobDps"] = dps_s
                 x79_chk = evaluate_xesht_stage_check(worker, spec_stg, dps_s, scenario_level=79)
                 if x79_chk is not None:
                     stg["bossCheck"] = x79_chk
@@ -1791,4 +1765,3 @@ def annotate_early_trade_unique_swaps(
             for c in unlocked_here:
                 announced.add(c["name"])
     return stages
-

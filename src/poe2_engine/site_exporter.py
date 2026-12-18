@@ -732,7 +732,7 @@ def _reconstruct_spec_and_gear(
     base_gear = synthesize_gear_plan(
         gd,
         gem,
-        tier_name=tier_cfg.rare_tier,
+        tier_name=getattr(entry, "rare_tier", "") or tier_cfg.rare_tier,
         char_level=tier_cfg.character_level,
         economy=econ,
         max_divines=tier_cfg.max_divines,
@@ -743,7 +743,7 @@ def _reconstruct_spec_and_gear(
         empty_offhand=bool(getattr(entry, "empty_offhand", False)),
         giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)),
         dual_wield=bool(getattr(entry, "dual_wield", False)),
-        weapon_type_override=wtype_override,
+        weapon_type_override=wtype_override or getattr(entry, 'weapon_family', '') or None,
         stat_axis=stat_axis,
     )
     gear = _apply_saved_uniques(
@@ -870,9 +870,7 @@ def _reconstruct_spec_and_gear(
                 used_sp_clean += c_cost
         sp_gems = cleaned_sp
 
-    was_partner_pruned = (not entry.combo_partner) and (
-        getattr(entry, "partner_lift_pct", None) is not None
-    )
+    was_partner_pruned = entry.partner_was_pruned
     combo_pair = (
         None
         if was_partner_pruned
@@ -961,10 +959,17 @@ def _reconstruct_spec_and_gear(
         clear_skill="" if is_1b else str(entry.clear_skill or ""),
     )
     restore_sockets(spec, entry.mark_herald_groups, is_1b)
+    from .charge_discovery import equip_charge_setup
+    if equip_charge_setup(gd, spec, getattr(entry, "charge_setup", None)):
+        gear.items = spec["items"]
     s_sock = getattr(entry, "spatial_jewel_socket", None)
+    if getattr(entry, "socket_jewels", None):
+        spec["socketJewels"] = dict(entry.socket_jewels)
     if s_jewel and s_sock is not None:
         spec["uniqueJewelSocketNodeId"] = int(s_sock)
     gear_slots = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in gear.items]
+    for node, raw in spec.get("socketJewels", {}).items():
+        gear_slots.append(_parse_item_summary(raw, f"Jewel {node}"))
     if gear.unique_jewel_raw:
         gear_slots.append(_parse_item_summary(gear.unique_jewel_raw, "Unique Jewel"))
     elif gear.jewel_raw:
@@ -1098,8 +1103,10 @@ def _format_skill_groups(
 
 def _weapon_matches_gem(wt: str, gem_wtypes: list[str] | tuple[str, ...]) -> bool:
     """Check weapon compatibility accounting for PoB2 naming Quarterstaves 'Staff' in gem.weapon_types."""
-    if not gem_wtypes or not wt or wt in ("TrapTool", "Trap"):
+    if not gem_wtypes or not wt:
         return True
+    if wt in ("TrapTool", "Trap"):
+        return bool({"TrapTool", "Trap"}.intersection(gem_wtypes))
     if wt in gem_wtypes:
         return True
     if wt == "Quarterstaff" and "Staff" in gem_wtypes:
@@ -2897,7 +2904,7 @@ def _enrich_single_build_entry(
     gem = gd.find_gem(e.main_skill)
     sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
-    was_partner_pruned = (not e.combo_partner) and (getattr(e, "partner_lift_pct", None) is not None)
+    was_partner_pruned = e.partner_was_pruned
     combo_pair = (
         None
         if was_partner_pruned
@@ -2982,7 +2989,6 @@ def _enrich_single_build_entry(
         gear.items = list(spec.get("items") or gear.items)
         spec, ev1, _ = fit_off_attribute_gem_levels(worker, gd, spec, ev1)
 
-    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
     from poe2_engine.verifier import witness_earned_config
 
     if ev1.ok and ev1.stats.spirit_unreserved < -1e-4:
@@ -3067,9 +3073,8 @@ def _enrich_single_build_entry(
     if not (ev.ok and ev.pob_xml):
         return None
     st = ev.stats
-    paid_site = evaluate_paid_boss_cycle(
-        gem, sup_gems, st, ev.group_witnesses, game_data=gd, one_button=s1b
-    )
+    from .rage_pricing import paid_spec
+    paid_site = paid_spec(worker, gd, gem, sup_gems, spec, ev, one_button=s1b)
     if mark_search:
         paid_site.duty_cycle_mult *= mark_search["dps"] / max(1.0, paid_site.realized_paid_dps)
         paid_site.realized_paid_dps = mark_search["dps"]
@@ -3192,7 +3197,7 @@ def _enrich_single_build_entry(
                 base_rare_gear = synthesize_gear_plan(
                     gd,
                     gem,
-                    tier_name=tier_cfg.rare_tier,
+                    tier_name=getattr(e, "rare_tier", "") or tier_cfg.rare_tier,
                     char_level=tier_cfg.character_level,
                     economy=econ,
                     max_divines=tier_cfg.max_divines,
@@ -3202,6 +3207,7 @@ def _enrich_single_build_entry(
                     empty_offhand=bool(getattr(e, "empty_offhand", False)),
                     giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
                     dual_wield=bool(getattr(e, "dual_wield", False)),
+                    weapon_type_override=getattr(e, "weapon_family", "") or None,
                     stat_axis=str(getattr(e, "stat_axis", "") or "").strip().lower(),
                 )
                 rare_by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in (base_rare_gear.items or ())}
@@ -3260,9 +3266,7 @@ def _enrich_single_build_entry(
                     ev_ab = worker.evaluate_spec(ab_spec)
                     ev_ab = recheck_site_conditions(worker, gd, ab_spec, ev_ab, gem, ab_sup_objs, s1b)
                     if ev_ab.ok:
-                        paid_ab = evaluate_paid_boss_cycle(
-                            gem, ab_sup_objs, ev_ab.stats, ev_ab.group_witnesses, game_data=gd, one_button=s1b
-                        )
+                        paid_ab = paid_spec(worker, gd, gem, ab_sup_objs, ab_spec, ev_ab, one_button=s1b)
                         base_ab_dps = max(1.0, float(paid_ab.realized_paid_dps))
                         base_ab_ehp = max(1.0, float(ev_ab.stats.total_ehp))
                         combo_ablation = {
@@ -3412,7 +3416,9 @@ def _enrich_site_build_worker_task(
         worker = _get_process_worker()
         res = _enrich_single_build_entry(worker, gd, econ, sig, e, stier, s1b, alt_entries=alts)
         return bid, res
-    except Exception:
+    except Exception as exc:
+        import warnings
+        warnings.warn(f"PoB guide evaluation failed for {bid}: {exc}", RuntimeWarning)
         return bid, None
 
 
@@ -3726,20 +3732,9 @@ def export_static_site(
     eval_cache_path = cache_dir / "site_eval_cache.json"
     eval_cache: dict[str, Any] = _safe_read_json(eval_cache_path) if eval_cache_path.exists() else {}
 
-    bridge_lua_path = PROJECT_ROOT / "lua" / "engine_bridge.lua"
-    pob_git_head = ""
-    git_head_p = POB_SRC.parent / ".git" / "HEAD"
-    if git_head_p.exists():
-        try:
-            pob_git_head = git_head_p.read_text(encoding="utf-8").strip()[:16]
-        except Exception:
-            pob_git_head = ""
-    runtime_pin_ck = zlib.adler32(
-        (
-            f"{gd.tree_version}|{pob_git_head}|"
-            + (str(bridge_lua_path.stat().st_size) if bridge_lua_path.exists() else "0")
-        ).encode("utf-8", errors="replace")
-    )
+    from poe2_engine.loadout_catalog import search_revision
+
+    runtime_pin_ck = search_revision(cache_dir, econ, guide=True)
 
     expected_sigs: dict[str, str] = {}
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
@@ -3770,6 +3765,7 @@ def export_static_site(
                 + ",".join(sorted(str(s) for s in (e.spirit_gems or ())))
                 + "|"
                 + str("" if s1b else (e.clear_skill or ""))
+                + f"|{e.combo_partner}|{e.partner_was_pruned}"
                 + "|"
                 + ",".join(
                     str(p)
@@ -3800,7 +3796,7 @@ def export_static_site(
             ).encode("utf-8", errors="replace")
         )
         sig = (
-            f"v20|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+            f"v21|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
             f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
             f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
             f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
@@ -4161,9 +4157,7 @@ def export_static_site(
                 for sgsn in sgrp.get("supports", []):
                     referenced_gems.add(str(sgsn))
 
-        was_cp_pruned = (not e.combo_partner) and (
-            getattr(e, "partner_lift_pct", None) is not None
-        )
+        was_cp_pruned = e.partner_was_pruned
         live_pair = None if was_cp_pruned else synergy_graph.resolve_combo_partner(target_gem, one_button=s1b)
         live_cp = e.combo_partner or (live_pair.partner_skill if live_pair else "")
         raw_cm = e.combo_mechanic or (live_pair.mechanic if live_pair else "")
@@ -4791,7 +4785,9 @@ def export_static_site(
     )
     # Normalize cross-catalog 7-stage Power Curves (Lv 14 -> Lv 95 BiS) and write per-build export JSONs
     normalize_catalog_power_curves(builds_out, exports_by_bid)
+    from .hc_requirements import explain_hc
     for bid, export_payload in exports_by_bid.items():
+        builds_out[bid]["hcChecks"] = explain_hc(builds_out[bid], export_payload)
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
         _write_text_resilient(exports_dir / exp_name, json.dumps(export_payload, separators=(",", ":")))

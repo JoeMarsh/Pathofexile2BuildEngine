@@ -121,8 +121,13 @@ def test_spirit_gem_strict_compatibility_and_crossbow_scaling() -> None:
     # Crossbow default defense profile should be life_evasion, and Galvanic Shards / Permafrost Bolts scaled accurately
     gp_pb = synthesize_gear_plan(gd, gd.find_gem("Permafrost Bolts"), "endgame", 95, ascendancy_name="Witchhunter")
     assert gp_pb.defense_profile == "life_evasion"
-    assert _default_stat_set_for_gem(gd.find_gem("Galvanic Shards")) == 2
-    assert _default_stat_set_for_gem(gd.find_gem("Stormblast Bolts")) == 2
+    shards = gd.find_gem("Galvanic Shards")
+    assert shards.name == "Shockburst Shards"
+    assert _default_stat_set_for_gem(shards) == 1
+    assert _default_stat_set_for_gem(shards, has_shock_enabler=True) == 2
+    bolts = gd.find_gem("Stormblast Bolts")
+    assert _default_stat_set_for_gem(bolts) == 1
+    assert _default_stat_set_for_gem(bolts, has_detonator=True) == 2
     assert _compute_main_skill_count(gd.find_gem("Permafrost Bolts"), [], tree_version="0_5") == 5
     assert _compute_main_skill_count(gd.find_gem("Galvanic Shards"), [], tree_version="0_5") == 2
 
@@ -610,20 +615,24 @@ def test_poe2_055_meta_mechanics_calibration() -> None:
     gp_hp = synthesize_gear_plan(gd, wa, "endgame", 95, ascendancy_name="Martial Artist", force_hollow_palm=True)
     assert gp_hp.weapon_type == "Unarmed"
 
-    # 2. Oracle Spell Totem: Grim Pillars payload, es_hybrid defense, Lingering Illusion charge gen, AoE coverage
+    # 2. A generic Spell Totem has no Runic Ward budget for Grim Pillars.
+    from poe2_engine.data_extractor import requires_runic_ward_pool
     st_gem = gd.find_gem("Spell Totem")
     payload = _meta_totem_payload_gem(gd, st_gem)
-    assert payload is not None and payload.name == "Grim Pillars"
+    assert requires_runic_ward_pool(gd.find_gem("Grim Pillars"))
+    assert payload is not None and payload.name == "Comet"
+    assert not requires_runic_ward_pool(payload)
     gp_st = synthesize_gear_plan(gd, st_gem, "endgame", 95, ascendancy_name="Oracle")
     assert gp_st.defense_profile == "es_hybrid"
     sp_st = [g.name for g in _pick_spirit_gems(gd, st_gem, 190, "es_hybrid", "balanced", "Wand")]
     assert "Lingering Illusion" in sp_st
     assert _skill_coverage_factor(st_gem) >= 4.5
 
-    # 3. Deadeye Snipe + Ice Shot freeze synergy & Icy Blast statSet=3
+    # 3. Snipe needs a freeze producer before Icy Blast can be selected.
     snipe = gd.find_gem("Snipe")
     cp_snipe = sg.resolve_combo_partner(snipe, one_button=False)
-    assert cp_snipe is not None and cp_snipe.partner_skill == "Ice Shot"
+    assert cp_snipe is not None and cp_snipe.mechanic == "freeze"
+    assert "Freeze" in gd.find_gem(cp_snipe.partner_skill).description
     assert cp_snipe.earned_config.get("conditionEnemyFrozen") is True
     assert _default_stat_set_for_gem(snipe, has_freeze_enabler=True) == 3
     assert _default_stat_set_for_gem(snipe, has_freeze_enabler=False) == 2

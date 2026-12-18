@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,11 +24,12 @@ POE2_NINJA_BASE = "https://poe.ninja/poe2/api/economy/stash/current/item/overvie
 POE2_NINJA_EXCHANGE = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 
 UNIQUE_CATEGORIES = [
-    "UniqueWeapon",
-    "UniqueArmour",
-    "UniqueAccessory",
-    "UniqueJewel",
-    "UniqueFlask",
+    "UniqueWeapons",
+    "UniqueArmours",
+    "UniqueAccessories",
+    "UniqueJewels",
+    "UniqueFlasks",
+    "UniqueCharms",
 ]
 
 # Realistic PoE2 chase/meta unique floor prices (in Divines) used when offline or when a league snapshot
@@ -198,15 +200,21 @@ class EconomySnapshot:
     divine_in_exalts: float = 100.0
     unique_prices_divine: dict[str, float] = field(default_factory=dict)
     source: str = "fallback"
+    jewel_offers: list[dict[str, Any]] = field(default_factory=list)
+    pooled_uniques: set[str] = field(default_factory=set)
 
     def price_of_unique(self, name: str, default_divines: float = 3.0) -> float:
         """Return live poe.ninja Divine price, known floor price, or conservative 3.0 Div fallback for unpriced/new uniques."""
-        if name in self.unique_prices_divine:
-            return self.unique_prices_divine[name]
         low = name.lower()
+        # An overview with optional modifiers pools different outcomes. Keep
+        # the market value in the snapshot, but budget for a usable variant.
+        base_name = low.partition("|")[0]
+        floor = CHASE_UNIQUE_FLOOR_DIVINES.get(base_name, 0.) if base_name in self.pooled_uniques else 0.
+        if name in self.unique_prices_divine:
+            return max(floor, self.unique_prices_divine[name])
         for k, v in self.unique_prices_divine.items():
             if k.lower() == low:
-                return v
+                return max(floor, v)
         if low in CHASE_UNIQUE_FLOOR_DIVINES:
             return CHASE_UNIQUE_FLOOR_DIVINES[low]
         return default_divines
@@ -228,6 +236,8 @@ class EconomySnapshot:
             "divine_in_exalts": self.divine_in_exalts,
             "unique_prices_divine": self.unique_prices_divine,
             "source": self.source,
+            "jewel_offers": self.jewel_offers,
+            "pooled_uniques": sorted(self.pooled_uniques),
         }
 
     @classmethod
@@ -238,6 +248,8 @@ class EconomySnapshot:
             divine_in_exalts=float(d.get("divine_in_exalts", 100.0)),
             unique_prices_divine={k: float(v) for k, v in d.get("unique_prices_divine", {}).items()},
             source=str(d.get("source", "cache")),
+            jewel_offers=[dict(raw=str(r["raw"]), divines=float(r["divines"])) for r in d.get("jewel_offers", [])],
+            pooled_uniques={str(name).lower() for name in d.get("pooled_uniques", [])},
         )
 
 
@@ -246,59 +258,118 @@ def _cache_path(league: str, cache_dir: Path = CACHE_DIR) -> Path:
     return cache_dir / f"economy_{safe}.json"
 
 
+def _positive(value: Any) -> float | None:
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if math.isfinite(n) and n > 0 and not isinstance(value, bool) else None
+
+
+def _market_snapshot(league: str, feeds: dict, previous: EconomySnapshot | None = None) -> EconomySnapshot:
+    """Parse public PoE 2 overviews (https://poe.ninja/docs/api).
+
+    Each category has its own reference rates. Exchange lines need an id join
+    with items. Stash lines have a base and may aggregate many possible rolls.
+    """
+    if previous and previous.league != league:
+        previous = None
+    prices = dict(previous.unique_prices_divine) if previous else {}
+    pooled = set(previous.pooled_uniques) if previous else set()
+    rate = None
+    received = set()
+    for category in ("Currency", "LineageSupportGems", *UNIQUE_CATEGORIES):
+        payload = feeds.get(category)
+        if not isinstance(payload, dict) or not isinstance(payload.get("lines"), list):
+            continue
+        core = payload.get("core") or {}
+        if not isinstance(core, dict) or (core.get("rates") and not isinstance(core["rates"], dict)):
+            continue
+        primary = core.get("primary", "divine")
+        if not isinstance(primary, str):
+            continue
+        units = dict(core.get("rates") or {})
+        units[primary] = 1.
+        divine = _positive(units.get("divine"))
+        exalt = _positive(units.get("exalted"))
+        if not rate and divine and exalt:
+            rate = round(exalt / divine, 1)
+        if category == "Currency" and rate:
+            received.add(category)
+        items = payload.get("items") or []
+        names = {i["id"]: i.get("name") for i in items
+                 if isinstance(i, dict) and isinstance(i.get("id"), str)} if isinstance(items, list) else {}
+        for row in payload["lines"]:
+            if not isinstance(row, dict):
+                continue
+            value = _positive(row.get("primaryValue"))
+            if category == "Currency":
+                if not rate and row.get("id") == "exalted" and value and divine:
+                    rate = round(1 / (value * divine), 1)
+                    received.add(category)
+                continue
+            if category == "LineageSupportGems":
+                name = names.get(str(row.get("id")))
+            else:
+                name = row.get("name")
+            if not isinstance(name, str) or not name.strip() or row.get("variant"):
+                continue
+            if "listingCount" in row and not _positive(row["listingCount"]):
+                continue
+            price = value * divine if value and divine else _positive(row.get("divineValue"))
+            if not price and rate and (ex := _positive(row.get("exaltedValue"))):
+                price = ex / rate
+            if not price or not math.isfinite(price):
+                continue
+            base = row.get("baseType")
+            if base:
+                prices[f"{name}|{base}"] = price
+            # Preserve upgraded quotes under their exact bases. They must
+            # never replace the ordinary item just because of response order.
+            if not str(base).startswith(("Runemastered ", "Runeforged ")):
+                prices[name] = price
+            modifiers = row.get("explicitModifiers")
+            if isinstance(modifiers, list) and any(isinstance(m, dict) and m.get("optional") for m in modifiers):
+                pooled.add(name.lower())
+            received.add(category)
+    if not received and previous:
+        return previous
+    source = "offline_fallback"
+    if received:
+        source = "poe.ninja" if len(received) == len(UNIQUE_CATEGORIES) + 2 else "poe.ninja (partial)"
+    return EconomySnapshot(
+        league=league, fetched_at=time.time(), source=source,
+        divine_in_exalts=rate or (previous.divine_in_exalts if previous else 100.),
+        unique_prices_divine=prices, pooled_uniques=pooled,
+        jewel_offers=list(previous.jewel_offers) if previous else [],
+    )
+
+
 def fetch_economy_snapshot(
     league: str = "Standard",
     cache_dir: Path = CACHE_DIR,
     timeout: float = 10.0,
 ) -> EconomySnapshot:
-    """Fetch public poe.ninja PoE2 economy pricing, falling back cleanly if unreachable."""
+    """Fetch independent categories, retaining cached prices on partial outages."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    prices: dict[str, float] = {}
-    divine_in_exalts = 100.0
-    fetched_any = False
-
+    previous = None
+    if _cache_path(league, cache_dir).exists():
+        previous = load_economy_snapshot(league=league, cache_dir=cache_dir, allow_network=False)
+    feeds = {}
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    try:
+    if httpx is not None:
         with httpx.Client(headers=headers, timeout=timeout, follow_redirects=True) as client:
-            # 1. Currency exchange rate (poe.ninja primaryValue is in Divines; exalted line gives Exalts/Divine)
-            r_cur = client.get(POE2_NINJA_EXCHANGE, params={"league": league, "type": "Currency"})
-            if r_cur.status_code == 200:
-                data = r_cur.json()
-                for line in data.get("lines", []):
-                    ident = str(line.get("id", "")).lower()
-                    if ident == "exalted" and line.get("primaryValue"):
-                        pv = float(line["primaryValue"])
-                        if pv > 0:
-                            divine_in_exalts = round(1.0 / pv, 1)
-                            fetched_any = True
-
-            # 2. Unique item prices
-            for cat in UNIQUE_CATEGORIES:
-                r = client.get(POE2_NINJA_BASE, params={"league": league, "type": cat})
-                if r.status_code != 200:
+            for category in ("Currency", "LineageSupportGems", *UNIQUE_CATEGORIES):
+                url = POE2_NINJA_BASE if category in UNIQUE_CATEGORIES else POE2_NINJA_EXCHANGE
+                try:
+                    response = client.get(url, params={"league": league, "type": category})
+                    if response.status_code == 429:
+                        break
+                    if response.status_code == 200:
+                        feeds[category] = response.json()
+                except (httpx.HTTPError, ValueError, OSError):
                     continue
-                payload = r.json()
-                for line in payload.get("lines", []):
-                    name = line.get("name")
-                    div_val = line.get("divineValue")
-                    ex_val = line.get("exaltedValue") or line.get("chaosValue")
-                    if name:
-                        if div_val is not None:
-                            prices[name] = float(div_val)
-                            fetched_any = True
-                        elif ex_val is not None:
-                            prices[name] = float(ex_val) / divine_in_exalts
-                            fetched_any = True
-    except Exception:
-        pass
-
-    snap = EconomySnapshot(
-        league=league,
-        fetched_at=time.time(),
-        divine_in_exalts=divine_in_exalts,
-        unique_prices_divine=prices,
-        source="poe.ninja" if fetched_any else "offline_fallback",
-    )
+    snap = _market_snapshot(league, feeds, previous)
     _cache_path(league, cache_dir).write_text(json.dumps(snap.to_dict(), indent=2), encoding="utf-8")
     return snap
 
@@ -314,10 +385,18 @@ def load_economy_snapshot(
     if p.exists():
         try:
             snap = EconomySnapshot.from_dict(json.loads(p.read_text(encoding="utf-8")))
-            if not allow_network or (time.time() - snap.fetched_at) < max_age_seconds:
+            if snap.league == league and (not allow_network or (time.time() - snap.fetched_at) < max_age_seconds):
                 return snap
         except Exception:
             pass
     if allow_network:
         return fetch_economy_snapshot(league=league, cache_dir=cache_dir)
     return EconomySnapshot(league=league, fetched_at=time.time(), source="offline_fallback")
+
+
+def equipped_lineage_cost(gd, spec, economy):
+    """Charge for equipped support gems after all replacements, including auxiliary skills."""
+    return sum(price_of_lineage_support(gem.name, economy)
+               for group in spec.get("skills", ()) if group.get("enabled", True)
+               for item in group.get("gems", ()) if item.get("enabled", True)
+               if (gem := gd.support_gems_by_name.get(item.get("name"))) and gem.is_lineage)

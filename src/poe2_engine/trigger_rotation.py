@@ -1,0 +1,143 @@
+"""Translate witnessed per-event outputs to resource-limited simulator inputs.
+
+Keep PoB's original totals intact. The optional evaluator changes only a
+trigger input or the active part of its source on a disposable copy.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from math import isfinite
+
+from .granted_synergies import _role
+
+
+def _rate(w):
+    return min(w.speed, 1 / w.cooldown) if w.cooldown > 0 else w.speed
+
+
+def _with_costs(st, dps, actions):
+    """Charge the setup's per-use costs at its actual frequency, once."""
+    if not isfinite(dps) or dps <= st.effective_dps:
+        return st
+    # A triggered cost is not a channel. Convert the paid rotation to a
+    # per-use cost, avoiding the channel duty factor for a zero-cost main.
+    def cost(resource):
+        each = resource + "_cost"
+        per_sec = resource + "_per_second_cost"
+        base = max(getattr(st, each) * st.speed, getattr(st, per_sec))
+        extra = sum(getattr(w, each) * r for w, r in actions)
+        return (base + extra) / st.speed
+
+    return replace(st, effective_dps=dps, mana_cost=cost("mana"), life_cost=cost("life"),
+                   mana_per_second_cost=0, life_per_second_cost=0)
+
+
+def _compatible(ev, name):
+    return [w for w in ev.group_witnesses if w.gem_name == name
+            and w.weapon_set in (0, ev.active_weapon_set)]
+
+
+def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payoff_probes=()):
+    """Return adjusted stats and a diagnostic on a single, witnessed main skill."""
+    st = ev.stats
+    if not ev.ok or st.spirit_unreserved < 0 or st.effective_dps <= 0 or st.speed <= 0:
+        return st, ""
+    sources = _compatible(ev, gem.name)
+    if len(sources) != 1:
+        return st, ""
+    main = sources[0]
+    if _rate(main) <= 0 or not isfinite(_rate(main)):
+        return st, ""
+    for grant in ev.group_witnesses:
+        if grant.included_in_full_dps or grant.weapon_set not in (0, ev.active_weapon_set):
+            continue
+        skill = gd.gems_by_name.get(grant.gem_name)
+        if not skill:
+            continue
+        role = _role(gem, skill)
+        if role == "hazard trigger":
+            from .hazard_rotation import paid_hazards
+            return paid_hazards(gd, main, grant, ev, evaluate, one_button, pack=pack)
+        if one_button:
+            continue
+        if role == "decay" and main.decay_on_hit > 0 and main.hit_chance > 0:
+            from .blade_rotation import decay_rotation
+            return decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes)
+        if role == "projectile copy" and pack:
+            updated = copied_pack_stats(st, grant)
+            if updated is not st:
+                return updated, f"{grant.gem_name} pack copies"
+    if pack and main.hazard_rearm_time > 0:
+        from .hazard_rotation import pack_hazard_stats
+        return pack_hazard_stats(st, main), ""
+    return st, ""
+
+
+def copied_pack_stats(st, w):
+    """Price a sustained, non-recursive copy cycle on two distinct pack targets."""
+    if (w.included_in_full_dps or w.vortex_copies < 2 or not isfinite(w.vortex_cooldown)
+            or any(not isfinite(x) or x <= 0 for x in (
+                w.vortex_limit, w.vortex_max_hits, w.vortex_copy_damage_multiplier,
+                w.duration, w.action_rate, _rate(w), st.speed,
+            ))):
+        return st
+    # The intercepted shot is replaced. No extra boss hits or recursive copies.
+    setups = min(_rate(w), 1 / w.duration)
+    uptime = max(0, 1 - setups / w.action_rate)
+    # A long setup cooldown leaves gaps. Shots arriving outside the
+    # vortex lifetime cannot use any of its remaining copy charges.
+    overlap = min(uptime, setups * w.duration)
+    intercepted = min(st.speed * overlap, setups * w.vortex_max_hits,
+                      overlap / w.vortex_cooldown if w.vortex_cooldown > 0 else st.speed)
+    factor = uptime + intercepted / st.speed * (2 * w.vortex_copy_damage_multiplier - 1)
+    return _with_costs(st, st.effective_dps * factor, [(w, setups)])
+
+
+def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=False):
+    from copy import deepcopy
+    from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
+
+    if not (pack and "trap" in gem.tags and "hazard" in gem.tags) and not any(
+        g.get("grantNode") or g.get("grantSlot") for g in spec["skills"]
+    ):
+        return ev, ""
+    if not ev.group_witnesses or pack:
+        observed = worker.evaluate_spec(dict(spec, includeGroupWitness=True))
+        if not observed.ok or observed.stats.spirit_unreserved < 0:
+            return ev, ""
+        ev = observed
+
+    parts = gas_parts(gd, gem)
+    if parts and not spec.get("config", {}).get("ascDetonatedByDetonator") and any(
+        w.is_reservation and w.weapon_set == ev.active_weapon_set
+        and has_ignited_trail(gd, gd.gems_by_name.get(w.gem_name)) for w in ev.group_witnesses
+    ):
+        probe = deepcopy(spec)
+        probe.update(includeGroupWitness=True, includeExports=False)
+        main = probe["skills"][int(probe.get("mainSocketGroup", 1)) - 1]["gems"][0]
+        # A manual detonation already selects the blast and pays separately.
+        if main.get("name") == gem.name and main.get("statSet") != parts[1]:
+            main["statSet"] = parts[0]
+            cloud = worker.evaluate_spec(probe)
+            main["statSet"] = parts[1]
+            blast = worker.evaluate_spec(probe)
+            paid, note = paid_ground_stats(gd, gem, ev, cloud, blast, pack=pack and not one_button)
+            if note:
+                return replace(ev, stats=paid), note
+
+    def evaluate(extra, active, *, weapon=None, payoff=None):
+        probe = deepcopy(spec)
+        probe.update(includeGroupWitness=True, includeExports=False)
+        if weapon:
+            probe.update(activeWeaponSet=weapon, mainSocketGroup=payoff)
+        probe["config"] = {**probe.get("config", {}), **extra}
+        if active:
+            for g in probe["skills"]:
+                if g.get("gems") and g["gems"][0]["name"] == active:
+                    g["mainActiveSkill"] = 2
+        return worker.evaluate_spec(probe)
+
+    from .blade_rotation import alternate_payoffs
+    stats, notes = triggered_stats(gd, gem, ev, evaluate, one_button=one_button, pack=pack,
+                                   payoff_probes=alternate_payoffs(gd, gem, ev, spec, evaluate))
+    return replace(ev, stats=stats), notes

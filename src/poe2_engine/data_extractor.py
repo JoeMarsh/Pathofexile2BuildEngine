@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,16 @@ _UNMODELED_DEAD_CHANNEL_SUPPORTS: frozenset[str] = frozenset({
 })
 
 
+def allocated_stats(node, node_id, choices):
+    """A variant parent lists every option for display. Only one grants stats."""
+    options = node.get("variantOptions")
+    if not options:
+        return node.get("stats") or ()
+    choices = choices or {}
+    value = choices.get(str(node_id), choices.get(int(node_id)))
+    return next((o.get("stats") or () for o in options if str(o["effectId"]) == str(value)), ())
+
+
 def requires_runic_ward_pool(gem: "GemInfo | None") -> bool:
     """Return True if an active or support gem spends, drains, or adds a Runic Ward cost in PoE2 1.0."""
     if gem is None:
@@ -94,6 +105,30 @@ def requires_mana_fuel_spending(gem: "GemInfo | None") -> bool:
         return False
     dlow = (gem.description or "").lower()
     return "gain fuel by spending mana" in dlow or "cannot gain fuel while using this skill" in dlow
+
+
+_SUPPORT_EXCLUSION_TERMS = (
+    "unable to deal or take damage",
+    "cannot deal damage",
+    "not on low life",
+    "cannot be used",
+    "glory requirement",
+    "flask charge",
+    "during the effect of your life flask",
+    "gain a cooldown",
+    "gain a long cooldown",
+    "gain a moderate cooldown",
+    "gaining a cooldown",
+    "adding a cooldown",
+    "cost runic ward",
+    "cannot reload normally",
+    "remove all rage",
+    "corrupted blood on you",
+    "sacrifice a portion of your life",
+    "lose life, mana, and energy shield",
+    "lose life based on your rage",
+    "explode when reduced to low life",
+)
 
 
 def is_unmodeled_dead_support(gem: "GemInfo | None") -> bool:
@@ -943,6 +978,14 @@ class GameData:
                 return asc
         raise KeyError(f"Unknown ascendancy '{name}' for class '{cls.name}'")
 
+    @cached_property
+    def gems_by_id(self) -> dict[str, GemInfo]:
+        # Exported game IDs and Preview's internal IDs need not be the same.
+        gems = [*self.active_gems, *self.support_gems, *self.spirit_gems]
+        result = {g.game_id: g for g in gems if g.game_id}
+        result.update({g.id: g for g in gems if g.id})
+        return result
+
     def find_gem(self, name: str) -> GemInfo:
         if name in self.gems_by_name:
             return self.gems_by_name[name]
@@ -968,6 +1011,8 @@ class GameData:
         offense_profile: str = "",
         allow_lineage: bool = True,
         allow_runic_ward: bool = False,
+        exclusion_log: dict[str, str] | None = None,
+        price_rage_life: bool = False,
     ) -> list[GemInfo]:
         """Rank likely compatible support gems for an active skill by PoE2 0_5 tag, profile & multiplier synergy.
 
@@ -1174,34 +1219,15 @@ class GameData:
             # Never socket zero-damage meat-shield supports (e.g. Brutus' Brain: "unable to deal or take Damage")
             # or unmodeled flask-charge / cooldown-adding / Glory-locking / Low-Life-only / self-harm traps on main DPS skills
             sup_desc_low = (sup.description or "").lower()
-            if (
-                sup_desc_low.startswith("dnt")
-                or any(
-                    bad_desc in sup_desc_low
-                    for bad_desc in (
-                        "unable to deal or take damage",
-                        "cannot deal damage",
-                        "not on low life",
-                        "cannot be used",
-                        "glory requirement",
-                        "flask charge",
-                        "during the effect of your life flask",
-                        "gain a cooldown",
-                        "gain a long cooldown",
-                        "gain a moderate cooldown",
-                        "gaining a cooldown",
-                        "adding a cooldown",
-                        "cost runic ward",
-                        "cannot reload normally",
-                        "remove all rage",
-                        "corrupted blood on you",
-                        "sacrifice a portion of your life",
-                        "lose life, mana, and energy shield",
-                        "lose life based on your rage",
-                        "explode when reduced to low life",
-                    )
-                )
-            ):
+            exclusion = "dnt" if sup_desc_low.startswith("dnt") else next(
+                (term for term in _SUPPORT_EXCLUSION_TERMS if term in sup_desc_low), None
+            )
+            if exclusion == "lose life based on your rage" and price_rage_life:
+                # The paid challenger checks the native cost, source and speed.
+                exclusion = None
+            if exclusion:
+                if exclusion_log is not None:
+                    exclusion_log[sup.name] = exclusion
                 continue
             # Note: Rageforged I/II is natively gated in PoB2 on MultiplierThreshold(Rage >= 10),
             # which infer_earned_config only awards when the build has a real Rage generator (e.g. Eternal Rage).
@@ -1521,6 +1547,10 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
 
     def _to_gem(raw: dict[str, Any]) -> GemInfo:
         tags_list = list(raw.get("tags", []))
+        weapon_types = list(raw.get("weaponTypes", []))
+        # Older bridge snapshots added Dagger to the Preview trap weapon list.
+        if "trap" in tags_list and set(weapon_types) == {"Dagger", "Trap", "TrapTool"}:
+            weapon_types.remove("Dagger")
         raw_families = raw.get("gemFamily") or []
         gem_families = tuple(str(f) for f in raw_families if f)
         is_lineage = bool(raw.get("isLineage", False)) or ("lineage" in tags_list)
@@ -1547,7 +1577,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
             req_int=int(raw.get("reqInt", 0)),
             natural_max_level=int(raw.get("naturalMaxLevel", 20)),
             tags=tags_list,
-            weapon_types=list(raw.get("weaponTypes", [])),
+            weapon_types=weapon_types,
             cast_time=float(raw.get("castTime", 0.0)),
             is_support=bool(raw.get("isSupport", False)),
             is_spirit=bool(raw.get("isSpirit", False)),
@@ -1630,6 +1660,19 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
 
     uniques = uniques_raw.get("uniques", [])
     uniques_by_name = {u["name"]: u for u in uniques if u.get("name")}
+    # Preview's generated boot catalogue can still predate the 1.0 rework.
+    # Update only that catalogue entry, never items on an imported character.
+    # https://poe2db.tw/us/Birth_of_Fury ; level 16 observed on equipped HC boots.
+    boots = uniques_by_name.get("Birth of Fury")
+    if (boots and "Flamewalker" in active_gems_by_name
+            and "Drop Ignited Ground while moving" in boots["raw"]
+            and "Flamewalker" not in boots["raw"]):
+        boots["raw"] = (
+            "Birth of Fury\nStone Greaves\nImplicits: 1\nGrants Skill: Level 16 Flamewalker\n"
+            "20% increased Movement Speed\n+(40-60) to Armour\n+(40-60) to maximum Life\n"
+            "+(20-30)% to Fire Resistance\n+25% of Armour also applies to Fire Damage\n"
+            "Flammability cannot be inflicted on you\n"
+        )
 
     beasts_list: list[CapturedMinionInfo] = []
     spectres_list: list[CapturedMinionInfo] = []

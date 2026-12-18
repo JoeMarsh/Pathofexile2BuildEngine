@@ -1,4 +1,5 @@
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -6,7 +7,7 @@ from poe2_engine.config import CACHE_DIR
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.economy import load_economy_snapshot
 from poe2_engine.mark_search import (
-    ICE, SNIPER, THUNDER, _legal, _mapping_trigger, _options, restore_sockets,
+    ICE, SNIPER, THUNDER, _legal, _mapping_trigger, _options, measure_socket_setup, restore_sockets,
     saved_sockets, select_mark_herald, sniper_states,
 )
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
@@ -47,6 +48,59 @@ def test_crit_consumes_mark_before_ground_and_refresh_requires_another_crit():
     assert .7 < sum(v for (_, s), v in states.items() if s) < .85
     assert sum(states.values()) == pytest.approx(1)
     assert not any(s and v for (_, s), v in sniper_states(100, .1, True).items())
+
+
+@pytest.mark.parametrize("mapping, uses", [(False, 60), (True, 30)])
+def test_socket_trials_price_rage_in_each_mark_state(gd, monkeypatch, mapping, uses):
+    from poe2_engine import mark_search, rage_pricing
+    from poe2_engine.rotation_optimizer import PaidBossRotationMetrics
+
+    def cycle(gem, supports, st, groups, game_data, **kwargs):
+        return PaidBossRotationMetrics(realized_paid_dps=st.effective_dps)
+
+    monkeypatch.setattr(mark_search, "evaluate_paid_boss_cycle", cycle)
+    monkeypatch.setattr(rage_pricing, "evaluate_paid_boss_cycle", cycle)
+    gem = gd.find_gem("Earthquake")
+    spec = dict(skills=[group(gem.name), group(SNIPER)],
+                config=dict(multiplierRage=30, enemyIsBoss="None" if mapping else "Pinnacle"))
+    calls = []
+
+    def probe(skills, *, config, include_group_witness):
+        marked = skills[1]["gems"][0].get("enableGlobal1", True)
+        n = config.get("multiplierRage", 0)
+        calls.append((marked, n))
+        assert include_group_witness and config["enemyIsBoss"] == ("None" if mapping else "Pinnacle")
+        base = (100 + n) * (2 if n >= 10 else 1)
+        ev = attack()
+        ev.main_skill_name = gem.name
+        ev.stats = BuildStats.from_dict(dict(speed=1, hitChance=100, critChance=100, currentRage=n,
+                                             effectiveDPS=base * (2 if marked else 1), rageOnHit=5, rageCost=10))
+        ev.group_witnesses = [GroupWitness(1, "", gem.name, speed=1, hit_chance=100),
+                              GroupWitness(2, "", SNIPER, is_mark=True, gems=[SNIPER])]
+        return ev
+
+    worker = SimpleNamespace(evaluate_skills_fast=probe)
+    on, dps, _, neutral = measure_socket_setup(worker, gd, spec, gem, [], False, gem.name, SNIPER,
+                                              mapping=mapping)
+    # 0, 5, 10, 5, 10 ... with one of every six hits marked.
+    expected = (100 + uses / 2 * 105 + (uses / 2 - 1) * 220) / uses
+    assert dps == pytest.approx(expected * 7 / 6)
+    assert (False, 10) in calls and (True, 10) in calls
+    assert neutral.stats.current_rage == 0
+    assert on.stats.current_rage == spec["config"]["multiplierRage"] == 7
+    assert spec["skills"][1]["gems"][0]["enableGlobal1"]
+
+
+def test_socket_trials_reject_stale_xml_rage(gd):
+    gem = gd.find_gem("Earthquake")
+    spec = dict(skills=[group(gem.name)], config={"multiplierRage": 30})
+    ev = attack()
+    ev.main_skill_name = gem.name
+    ev.group_witnesses = []
+    ev.stats = BuildStats.from_dict(dict(speed=1, hitChance=100, currentRage=30,
+                                         effectiveDPS=260, rageOnKill=10, rageCost=10))
+    worker = SimpleNamespace(evaluate_skills_fast=lambda *args, **kwargs: ev)
+    assert measure_socket_setup(worker, gd, spec, gem, [], False, gem.name) is None
 
 
 def test_mapping_trigger_requires_an_independent_starter():
@@ -145,6 +199,11 @@ def test_snipe_search_rebuilds_legal_weighted_winner(gd):
         assert choice["dps"] > trials["Freezing Mark", ICE]["dps"]
         assert choice["dps"] == trials[SNIPER, ICE]["dps"] < checked.stats.effective_dps
         assert choice["mapping"] and not trials["Freezing Mark", THUNDER]["mapping"]
-        assert 70 <= choice["groundPct"] < 100 and spec["config"]["conditionEnemyShocked"]
+        # This archive's channel costs 197.68 mana/s against a 964 pool and
+        # 52.1/s recovery. Its previously unpaid 75.6% ground cannot persist.
+        assert checked.stats.mana_cost == 0 < checked.stats.mana_per_second_cost
+        assert choice["groundPct"] == pytest.approx(26.0, abs=.1)
+        assert not spec["config"].get("conditionEnemyShocked")
+        assert checked.stats.current_rage == spec["config"]["multiplierRage"] < checked.stats.maximum_rage
     finally:
         worker.close()

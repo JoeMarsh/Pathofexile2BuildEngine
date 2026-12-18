@@ -1,0 +1,93 @@
+"""Pay for movement through a flammable gas cloud with an active fire trail."""
+from __future__ import annotations
+
+from dataclasses import replace
+from math import isfinite
+
+from .data_extractor import GameData, GemInfo, load_game_constants
+from .pob_runtime import BuildStats, EvaluationResult
+
+
+def gas_stat_sets(gem: GemInfo) -> tuple[int, int] | None:
+    """Use Preview's native stat classifications, with support for older caches."""
+    parts = {s["gasPart"]: s["index"] for s in gem.stat_sets if s.get("gasPart")}
+    if not parts:
+        parts = {s["label"].lower(): s["index"] for s in gem.stat_sets if s.get("label")}
+    cloud = parts.get("cloud") or parts.get("gas cloud")
+    blast = parts.get("explosion") or parts.get("gas explosion")
+    return (cloud, blast) if cloud and blast else None
+
+
+def gas_parts(gd: GameData, gem: GemInfo) -> tuple[int, int] | None:
+    """Resolve the cloud and explosion separately from the attack or throw."""
+    return gas_stat_sets(gem) if gd.gem_has_skill_type(gem, "CreatesGasCloud") else None
+
+
+def has_ignited_trail(gd: GameData, skill: GemInfo | None) -> bool:
+    """Persistent ground created while moving is distinct from an Ignite or Fire hit."""
+    if not skill or not all(gd.gem_has_skill_type(skill, tag) for tag in (
+        "Persistent", "CreatesGroundEffect", "Fire",
+    )):
+        return False
+    desc = (skill.description or "").lower()
+    return "ignited ground" in desc and any(s in desc for s in ("every step", "while moving", "trail"))
+
+
+def has_direct_cloud(gd: GameData, gem: GemInfo) -> bool:
+    """Avoid assuming a poisoned target, trap trigger, flask charge or corpse."""
+    return bool(gas_parts(gd, gem) and "projectile" in gem.tags and gem.tier > 0
+                and "poisoned" not in gem.description.lower())
+
+
+def paid_ground_stats(
+    gd: GameData, gem: GemInfo, base_ev: EvaluationResult, cloud_ev: EvaluationResult,
+    blast_ev: EvaluationResult, *, pack: bool = False,
+) -> tuple[BuildStats, str]:
+    """Model an aimed, moving rotation. Other playstyles retain the base evaluation.
+
+    For each shot place the cloud ahead, then travel one initial radius to
+    overlap its edge. No simultaneous moving attacks, free repeats on residual
+    terrain, self-detonation, or 20% bonus for a Detonator-tagged skill.
+    """
+    from .trigger_rotation import copied_pack_stats
+
+    st = base_ev.stats
+    if not has_direct_cloud(gd, gem) or any(
+        not e.ok or e.main_skill_name != gem.name or e.stats.spirit_unreserved < 0
+        or e.active_weapon_set != base_ev.active_weapon_set for e in (base_ev, cloud_ev, blast_ev)
+    ):
+        return st, ""
+    trail = next((w for w in base_ev.group_witnesses
+                  if w.is_reservation and w.weapon_set == base_ev.active_weapon_set
+                  and has_ignited_trail(gd, gd.gems_by_name.get(w.gem_name))), None)
+    clouds = [w for w in cloud_ev.group_witnesses
+              if w.gem_name == gem.name and w.weapon_set == base_ev.active_weapon_set]
+    if not trail or len(clouds) != 1:
+        return st, ""
+    cloud = clouds[0]
+    blast = blast_ev.stats
+    speed = st.move_speed_mod * load_game_constants()["baseMoveSpeed"]
+    if any(not isfinite(x) or x <= 0 for x in (
+        speed, cloud.area_radius, cloud.duration, blast.speed, blast.effective_dps,
+    )):
+        return st, ""
+    travel = (cloud.area_radius / 10) / speed
+    if travel >= cloud.duration:
+        return st, ""
+    # Speed can already be cooldown-limited. Never use a faster attack than
+    # the PoB output. The explosion is the replacement damage event.
+    rate = 1 / (1 / blast.speed + travel)
+    uptime = rate / blast.speed
+    paid = replace(blast, speed=rate, effective_dps=blast.effective_dps * uptime,
+                   mana_per_second_cost=blast.mana_per_second_cost * uptime,
+                   life_per_second_cost=blast.life_per_second_cost * uptime)
+    note = f"{trail.gem_name} contact after {travel:.2f}s, {rate:.3f} explosions/s"
+    if pack:
+        for copier in blast_ev.group_witnesses:
+            if copier.vortex_copies and copier.weapon_set == base_ev.active_weapon_set:
+                updated = copied_pack_stats(paid, copier)
+                if updated is not paid:
+                    note += f", {copier.gem_name} pack copies"
+                paid = updated
+                break
+    return (paid, note) if paid.effective_dps > st.effective_dps else (st, "")

@@ -97,7 +97,24 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         sup_names = {s.name for s in sups}
         assert "Zerphi's Infamy" not in sup_names
         assert "Ferocity" not in sup_names
-        assert bool(sup_names & {"Elemental Focus", "Elemental Armament II", "Rakiata's Flow", "Tul's Stillness"})
+        # Judge the cold payoff against the actual competing links on this
+        # weapon. Higher reload throughput can outweigh an elemental multiplier.
+        def native_payoff(links):
+            trial = _build_spec_dict(
+                cls, asc, tier.character_level, fg, links, sp_gems, gear, [cls.start_node_id], {},
+                tier.gem_level, tier.gem_quality, cfg, utility_groups=u_groups, game_data=gd,
+            )
+            ev = w.evaluate_spec(trial)
+            assert ev.ok and ev.stats.cold_dps > 0
+            return ev.stats.effective_dps
+
+        selected = native_payoff(sups)
+        assert len(sup_names) == tier.support_slots
+        for challenger in ("Elemental Focus", "Elemental Armament II", "Rakiata's Flow", "Tul's Stillness"):
+            if challenger not in sup_names:
+                best = max(native_payoff(sups[:i] + [gd.find_gem(challenger)] + sups[i+1:])
+                           for i in range(len(sups)))
+                assert selected >= best, challenger
 
         # Non-Lineage League Start tier also discovers Elemental Focus / Elemental Armament II cleanly
         ls_tier = BUDGET_TIERS["league_start"]
@@ -121,7 +138,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         )
         assert ("Cold Exposure" in p_sups) or ("Breachlord's Rift" in p_sups)
 
-        # 5. Batch unique scoring discovers The Pandemonius as a massive Cold Penetration multiplier against 50% Boss Cold Res
+        # 5. Isolate penetration from losing the rare amulet's damage rolls.
         pand = next((u for u in gd.uniques if u.get("name") == "The Pandemonius"), None)
         assert pand is not None
         no_curse_u = [g for g in u_groups if g.get("gems") and g["gems"][0].get("name") == "Permafrost Bolts"]
@@ -131,13 +148,16 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             tier.gem_level, tier.gem_quality, no_curse_cfg, utility_groups=no_curse_u, game_data=gd,
         ))
         rare_am_raw = next((str(it["raw"]) for it in gear.items if it.get("slot") == "Amulet"), "")
-        u_batch = w.score_items([{
-            "id": "pand",
-            "slot": "Amulet",
-            "raw": format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet") + "\n+60 to all Attributes",
-        }])
+        raw = format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet")
+        raw += "\n+60 to all Attributes"
+        control = "\n".join(line for line in raw.splitlines() if "Damage Penetrates" not in line)
+        assert control != raw
+        u_batch = w.score_items([
+            {"id": "pand", "slot": "Amulet", "raw": raw},
+            {"id": "control", "slot": "Amulet", "raw": control},
+        ])
         assert u_batch.get("ok") is True
-        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["baseline"]["dps"]) * 1.15
+        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["scores"]["control"]["dps"]) * 1.15
 
         # 6. Act 1 (Stage 1 Lv 14) leveling roadmap selects Herald of Ice (3-Link) & Permafrost Bolts (3-Link) & down-tiers II->I
         dummy_entry = ArchiveEntry.from_dict({
@@ -1701,14 +1721,22 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     st_ev = BuildStats.from_dict({"allocatedAscNotables": ["Weapon Mastery: Ruin"]})
     cfg_ev = infer_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], engage_grps, eval_stats=st_ev)
     wcfg_ev, _ = witness_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], engage_grps, st_ev, game_data=gd)
-    assert cfg_ev.get("parryActive") and cfg_ev.get("useFrenzyCharges")
-    assert wcfg_ev.get("parryActive") and wcfg_ev.get("useFrenzyCharges")
+    for cfg in (cfg_ev, wcfg_ev):
+        assert not cfg.get("parryActive") and not cfg.get("useFrenzyCharges")
+    st_parry = BuildStats.from_dict({"canParry": True})
+    for groups, expected in ((engage_grps, True), ([], False), ([dict(engage_grps[0], enabled=False)], False)):
+        for cfg in (
+            infer_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], groups, eval_stats=st_parry),
+            witness_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], groups, st_parry, game_data=gd)[0],
+        ):
+            assert bool(cfg.get("useFrenzyCharges")) == expected
+            assert not cfg.get("parryActive")  # Engage has consumed the debuff
 
     # 4. Smith of Kitava preserves Normal Body Armour; Spirit Walker can test 2H Mace (Marohi Erqi) on Sceptre baseline
     assert _slot_compatible("body", "One Hand Mace", ascendancy_name="Smith of Kitava") is None
     assert _slot_compatible("mace", "Sceptre", base="Giant Maul", ascendancy_name="Spirit Walker") == "Weapon 1"
 
-    # 5. Shield Wall shatter config + AoE multi-segment barricade overlap + Incendiary Shot fragments + PoB2 2.4x live check
+    # 5. Shield Wall shatter config + one hit per enemy per wall + Incendiary Shot fragments + PoB2 2.4x live check
     from poe2_engine.pob_runtime import PoBWorker
     from poe2_engine.rotation_optimizer import barricade_overlap_factor
 
@@ -1725,7 +1753,7 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     ov_conc = barricade_overlap_factor(sw_gem, area_of_effect_mod=0.60, shattered=True)
     ov_base = barricade_overlap_factor(sw_gem, area_of_effect_mod=1.00, shattered=True)
     ov_mag = barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=True)
-    assert ov_mag > ov_base > ov_conc >= 2.0
+    assert ov_mag == ov_base == ov_conc == 1.0
     assert barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=False) == 1.0
     assert barricade_overlap_factor(sw_gem, area_of_effect_mod=2.00, shattered=True, skill_flags={"barricade_overlap_applied": True}) == 1.0
 
@@ -1825,19 +1853,20 @@ def test_eviscerate_dual_wield_and_variations() -> None:
     assert any(c.name == "Blood Price" for c in cands)
     assert all(c.slot != "Weapon 2" for c in cands)
 
-    # 3. Eviscerate utility toolkit (Engage + Sandblast w/ Eroding Sands & Uruk's Smelting + Infernal Cry) & earned config parity
+    # 3. Eviscerate utility toolkit (Engage + Sandblast w/ Eroding Sands + Infernal Cry) & earned config parity
     cp = get_synergy_graph(gd).resolve_combo_partner(evis, one_button=False)
-    assert cp is not None and cp.partner_skill == "Engage" and "Charge Profusion II" in cp.partner_supports
+    assert cp is not None and cp.partner_skill == "Engage" and not cp.partner_supports
     util = _pick_utility_skill_groups(gd, evis, gear=gear_dw2h, combo_pair=cp, spirit_gems=[], one_button=False, ascendancy_name="Master at Arms")
     all_util_gems = {g["name"] for grp in util for g in grp.get("gems", [])}
-    assert {"Engage", "Sandblast", "Eroding Sands", "Uruk's Smelting", "Infernal Cry"} <= all_util_gems
+    assert {"Engage", "Sandblast", "Eroding Sands", "Infernal Cry"} <= all_util_gems
+    assert "Uruk's Smelting" not in all_util_gems
 
-    st_mock = BuildStats.from_dict({"canArmourBreak": True, "manaCost": 100.0, "speed": 12.0, "averageBurstHits": 12.0})
+    st_mock = BuildStats.from_dict({"canArmourBreak": True, "canParry": True, "manaCost": 100.0, "speed": 12.0, "averageBurstHits": 12.0})
     assert abs(st_mock.effective_mana_drain_per_sec() - 100.0) < 1e-6
     cfg_inf = infer_earned_config(HONEST_BOSS_CONFIG, evis, [], util, eval_stats=st_mock, gear=gear_dw2h)
     cfg_wit, _ = witness_earned_config(HONEST_BOSS_CONFIG, evis, [], util, st_mock, game_data=gd)
     assert cfg_inf.get("useFrenzyCharges") is True and cfg_wit.get("useFrenzyCharges") is True
-    assert cfg_inf.get("multiplierUruksSmeltingStacks") == 4 and cfg_wit.get("multiplierUruksSmeltingStacks") == 4
+    assert not cfg_inf.get("multiplierUruksSmeltingStacks") and not cfg_wit.get("multiplierUruksSmeltingStacks")
 
     # 4. Live PoB2 check: Eviscerate scales dramatically with Frenzy Charges & reports averageBurstHits > 1
     cls_d = gd.classes_by_name["Duelist"]
@@ -2188,10 +2217,12 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
 
     # Cooldown-gated Warcry (0.12/s) vs zero-cooldown Slam (0.75/s) shatter cadence physics
     gw_main = GroupWitness(index=1, label="Main", gem_name="Shield Wall", own_dps=300_000.0, speed=1.5)
-    gw_cry_cd = GroupWitness(index=2, label="Combo (Fortifying Cry [warcry_shatter])", gem_name="Fortifying Cry", own_dps=0.0, speed=0.12)
+    gw_cry_cd = GroupWitness(index=2, label="Combo (Fortifying Cry [warcry_shatter])", gem_name="Fortifying Cry", own_dps=0.0, speed=0.12,
+                             cooldown=8, warcry_cast_time=0.6)
     gw_sunder = GroupWitness(index=2, label="Co-DPS (Sunder [wall_shatter])", gem_name="Sunder", own_dps=135_000.0, speed=0.75)
     pm_cry = evaluate_paid_boss_cycle(sw, ["Rageforged II"], st_sw_s, [gw_main, gw_cry_cd], game_data=gd)
     pm_sunder = evaluate_paid_boss_cycle(sw, ["Rageforged II"], st_sw_s, [gw_main, gw_sunder], game_data=gd)
+    assert pm_cry.shatter_cycle_seconds == 8 and pm_cry.shatter_group_index == 2
     assert pm_sunder.realized_paid_dps > pm_cry.realized_paid_dps * 1.4, (
         f"Expected zero-cooldown Sunder ({pm_sunder.realized_paid_dps:.0f}) to beat 8s-cooldown Warcry ({pm_cry.realized_paid_dps:.0f})"
     )

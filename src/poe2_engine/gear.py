@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -31,12 +32,24 @@ class GearPlan:
     dual_wield: bool = False
     stat_axis: str = ""
     skill_minion_id: str = ""
+    rare_tier: str = ""
 
 
 DUAL_WIELD_1H_TYPES: tuple[str, ...] = (
     "One Hand Sword", "One Hand Axe", "One Hand Mace", "Dagger", "Claw", "Flail",
 )
 GIANTS_BLOOD_2H_TYPES: tuple[str, ...] = ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")
+
+
+def giants_blood_weapon_types(gem: GemInfo, game_data: GameData, level: int) -> tuple[str, ...]:
+    """Two-handed candidates with a legal base for this skill and level."""
+    return tuple(
+        kind for kind in gem.weapon_types
+        if kind in GIANTS_BLOOD_2H_TYPES and any(
+            int(base.get("reqLevel", 1)) <= level and not _is_excluded_special_base(base)
+            for base in game_data.bases_by_type.get(kind, ())
+        )
+    )
 
 
 def requires_giants_blood_keystone(
@@ -2015,38 +2028,67 @@ def _flatten_affixes(
     return out
 
 
+_LARGE_WEAPONS = {"Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman",
+                  "Crossbow", "TrapTool", "Trap"}
+
+
+@lru_cache(maxsize=1)
+def _local_damage_tiers():
+    """Read paired local rolls from this installation. Keep fixed endpoints such as 1 lightning."""
+    path = POB_SRC / "Data" / "ModItem.lua"
+    if not path.is_file():
+        return {}
+    pattern = re.compile(
+        r'\["LocalAdded(Physical|Cold|Fire|Lightning)Damage(TwoHand)?\d+_*"\].*?'
+        r'"Adds (\d+|\(\d+-\d+\)) to (\d+|\(\d+-\d+\)) \1 Damage"'
+    )
+    tiers = {}
+    for element, size, low, high in pattern.findall(path.read_text(encoding="utf8")):
+        bounds = []
+        for value in (low, high):
+            ends = value.strip("()").split("-")
+            bounds.extend((int(ends[0]), int(ends[-1])))
+        tiers.setdefault((element, bool(size)), []).append(tuple(bounds))
+    return tiers
+
+
+def _legal_range(element, large, target):
+    """Project both endpoints onto one attainable affix, never two different tiers."""
+    lo, hi = target
+    choices = [(max(a, min(b, lo)), max(c, min(d, hi)))
+               for a, b, c, d in _local_damage_tiers().get((element, large), ())]
+    return min(choices, key=lambda pair: ((pair[0]-lo)**2 + (pair[1]-hi)**2, pair), default=target)
+
+
 def _weapon_flat_phys_range(weapon_type: str, t: dict[str, Any]) -> tuple[int, int]:
-    """Legal ModItem.lua flat Physical Damage roll for 1H/Bow/Spear vs 2H Melee/Crossbow weapons."""
-    if weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool", "Trap"):
+    large = weapon_type in _LARGE_WEAPONS
+    if large:
         sc = float(t.get("scale", 0.78))
-        return (_clamp_int(48 * sc, 5, 55), _clamp_int(84 * sc, 9, 94))
-    lo, hi = t["flat_phys"]
-    return (_clamp_int(lo, 4, 39), _clamp_int(hi, 8, 66))
+        target = (_clamp_int(48 * sc, 5, 51), _clamp_int(84 * sc, 9, 86))
+    else:
+        lo, hi = t["flat_phys"]
+        target = (_clamp_int(lo, 4, 39), _clamp_int(hi, 8, 66))
+    return _legal_range("Physical", large, target)
+
+
+# Targets are also used for installations without ModItem.lua. Each pair is
+# attainable within a single tier in the 1.0 tables.
+_LOCAL_TARGETS = {
+    ("Lightning", False): [(1, 25), (2, 46), (4, 82), (6, 125), (7, 158), (9, 210)],
+    ("Lightning", True): [(2, 38), (3, 70), (6, 128), (9, 192), (11, 245), (15, 325)],
+    ("Cold", False): [(7, 13), (20, 32), (38, 58), (50, 76), (62, 95), (76, 116)],
+    ("Cold", True): [(11, 19), (32, 49), (53, 81), (74, 111), (96, 146), (108, 165)],
+    ("Fire", False): [(9, 15), (25, 39), (44, 71), (59, 96), (78, 118), (94, 144)],
+    ("Fire", True): [(14, 22), (38, 60), (72, 110), (96, 148), (118, 182), (134, 206)],
+}
 
 
 def _weapon_flat_ele_range(element: str, weapon_type: str, t: dict[str, Any]) -> tuple[int, int]:
-    """Legal ModItem.lua local flat Elemental Damage roll (exact tier-matched for 1H/Bow vs 2H/Crossbow)."""
     sc = float(t.get("scale", 0.78))
-    is_2h_ele = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman", "Crossbow", "TrapTool", "Trap")
-    if element == "Lightning":
-        # Exact ModItem.lua LocalAddedLightningDamage tiers (1H/Bow vs 2H)
-        tiers_1h = [(1, 25), (2, 46), (4, 82), (6, 125), (7, 158), (9, 210)]
-        tiers_2h = [(2, 38), (3, 72), (6, 128), (9, 192), (11, 245), (15, 325)]
-        tbl = tiers_2h if is_2h_ele else tiers_1h
-        idx = 0 if sc <= 0.40 else (1 if sc <= 0.56 else (2 if sc <= 0.70 else (3 if sc <= 0.82 else (4 if sc <= 0.92 else 5))))
-        return tbl[idx]
-    if element == "Cold":
-        tiers_1h = [(7, 13), (20, 32), (38, 58), (50, 76), (62, 95), (76, 116)]
-        tiers_2h = [(11, 19), (32, 49), (54, 82), (76, 114), (96, 146), (118, 178)]
-        tbl = tiers_2h if is_2h_ele else tiers_1h
-        idx = 0 if sc <= 0.40 else (1 if sc <= 0.56 else (2 if sc <= 0.70 else (3 if sc <= 0.82 else (4 if sc <= 0.92 else 5))))
-        return tbl[idx]
-    # Fire
-    tiers_1h = [(9, 15), (25, 39), (46, 72), (62, 96), (78, 118), (94, 144)]
-    tiers_2h = [(14, 22), (38, 60), (72, 110), (96, 148), (118, 182), (144, 220)]
-    tbl = tiers_2h if is_2h_ele else tiers_1h
-    idx = 0 if sc <= 0.40 else (1 if sc <= 0.56 else (2 if sc <= 0.70 else (3 if sc <= 0.82 else (4 if sc <= 0.92 else 5))))
-    return tbl[idx]
+    large = weapon_type in _LARGE_WEAPONS
+    key = element if element in ("Cold", "Lightning") else "Fire"
+    idx = sum(sc > threshold for threshold in (.40, .56, .70, .82, .92))
+    return _legal_range(key, large, _LOCAL_TARGETS[key, large][idx])
 
 
 def _attack_flat_ele_range(element: str, t: dict[str, Any]) -> tuple[int, int]:
@@ -2744,7 +2786,7 @@ def synthesize_gear_plan(
             else (["Greater Iron Rune"] if rune_tier in ("greater", "soul_core") else (["Iron Rune"] if rune_tier == "basic" else []))
         )
         w2_raw = _make_raw_item("Engine Shield", s_base, _flatten_affixes(s_pre, s_suf), quality=q, runes=s_runes, implicits=s_imps)
-    elif eff_gb_shield:
+    elif eff_gb_shield and not game_data.gem_has_skill_type(main_gem, "SkillConsumesFrenzyChargesOnUse"):
         # Giant's Blood 2H Melee + High-Block Tower Shield (strict 3P/3S: Life + % Block + % Armour / 3x Ele Res)
         s_base = _pick_best_base(
             game_data, "Shield", max_lvl, prefer_defense="armour",
@@ -2989,9 +3031,19 @@ def synthesize_gear_plan(
         else:
             f_runes = []
         w2_raw = _make_raw_item("Engine Focus", f_base, _flatten_affixes(f_pre, f_suf), quality=q, runes=f_runes, implicits=f_imps)
-    elif weapon_type not in TWO_HAND_WEAPON_TYPES:
+    elif weapon_type not in TWO_HAND_WEAPON_TYPES or eff_gb_shield:
         # Shield: strict 3P/3S, defense mods strictly match the chosen Shield base's real armour/evasion/ES tags!
-        s_base = _pick_best_base(game_data, "Shield", max_lvl, prefer_defense=arm_pref)
+        # A tower shield disables Parry even when the sword grants the skill.
+        parry_bases = None
+        if game_data.gem_has_skill_type(main_gem, "SkillConsumesFrenzyChargesOnUse"):
+            parry_bases = tuple(
+                b["name"] for b in sorted(
+                    game_data.bases_by_type.get("Shield", []),
+                    key=lambda base: int(base.get("reqLevel", 1)), reverse=True,
+                )
+                if "Grants Skill: Parry" in (b.get("implicit") or "")
+            )
+        s_base = _pick_best_base(game_data, "Shield", max_lvl, prefer_defense=arm_pref, prefer_names=parry_bases)
         s_imps = _resolve_base_implicits(game_data, s_base, tier_name, base_type="Shield")
         s_kind = _base_defense_kind(game_data, s_base, "Shield")
         if is_ci_profile:
@@ -3669,6 +3721,12 @@ def synthesize_gear_plan(
                 if (def_profile == "life_armour" or int(t["chaos_res"]) == 0)
                 else f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance",
             ]
+    # An unused endgame belt prefix can mitigate repeated physical hits even
+    # on builds without armour bases. ModItem IncreasedPhysicalDamageReductionRating10.
+    if tier_name == "endgame" and char_level >= 80 and len(belt_pre) < 3 and not any(
+        "to Armour" in mod for mod in belt_pre
+    ):
+        belt_pre.append("+320 to Armour")
     items.append({
         "slot": "Belt",
         "raw": _make_raw_item("Engine Belt", belt_base, _flatten_affixes(belt_pre, belt_suf), quality=0, implicits=belt_imps),
@@ -3890,6 +3948,16 @@ def synthesize_gear_plan(
         # Ring 2 Catalyst strictly matches actual mod tags on Ring 2
         r2_cat = ("Neural" if (is_spell or is_minion or is_ci_profile) else ("Reaver" if off_profile == "elemental_hit" else "Flesh")) if cat_q > 0 else None
 
+    def fill_ring_defence(prefixes: list[str | tuple[str, ...]]) -> None:
+        # IncreasedEvasionRating9 is a ring prefix. Some spell, minion and
+        # single-element attack setups leave this slot empty on both rings.
+        if tier_name == "endgame" and char_level >= 70 and len(prefixes) < 3 and not any(
+            "to Evasion Rating" in mod for mod in prefixes
+        ):
+            prefixes.append("+215 to Evasion Rating")
+
+    fill_ring_defence(r1_pre)
+    fill_ring_defence(r2_pre)
     items.append({
         "slot": "Ring 1",
         "raw": _make_raw_item("Engine Ring I", ring_base, _flatten_affixes(r1_pre, r1_suf), quality=0, implicits=ring_imps, catalyst=r1_cat, catalyst_quality=cat_q),
@@ -3952,6 +4020,7 @@ def synthesize_gear_plan(
                 f"+{min(cap_all_attr_ring, int(t['all_attr_ring']))} to all Attributes",
             ]
         r3_cat = ("Neural" if sa == "mana_stack" else "Adaptive") if cat_q > 0 else None
+        fill_ring_defence(r3_pre)
         items.append({
             "slot": "Ring 3",
             "raw": _make_raw_item("Engine Ring III", ring_base, _flatten_affixes(r3_pre, r3_suf), quality=0, implicits=ring_imps, catalyst=r3_cat, catalyst_quality=cat_q),
@@ -4070,12 +4139,28 @@ def synthesize_gear_plan(
         def_profile=def_profile,
         character_runes=character_runes,
     )
-    if max_divines is not None:
-        est_div = min(est_div, max_divines)
+    # Zero is the existing self-found/campaign sentinel. For a trade cap
+    # rebuild actual items at the next affordable tier. Never discount the
+    # same items just because the caller supplied a lower ceiling.
+    if max_divines == 0:
+        est_div = 0.
+    elif max_divines is not None and est_div > max_divines:
+        lower = {"endgame": "mid", "mid": "starter", "starter": "super_budget"}.get(tier_name)
+        if lower:
+            return synthesize_gear_plan(
+                game_data, main_gem, tier_name=lower, char_level=char_level,
+                economy=economy, max_divines=max_divines, ascendancy_name=ascendancy_name,
+                defense_profile_override=def_profile, offense_profile_override=off_profile,
+                force_hollow_palm=force_hollow_palm, excluded_notables=excluded_notables,
+                empty_offhand=empty_offhand, giants_blood_shield=giants_blood_shield,
+                dual_wield=dual_wield, weapon_type_override=weapon_type_override,
+                stat_axis=stat_axis,
+            )
 
     return GearPlan(
         items=items,
         estimated_divines=est_div,
+        rare_tier=tier_name,
         weapon_type=weapon_type,
         defense_profile=def_profile,
         offense_profile=off_profile,

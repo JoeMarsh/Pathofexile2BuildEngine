@@ -1,0 +1,119 @@
+"""Sustained hazard actions, activation events, and Impale supply per target."""
+from __future__ import annotations
+
+from dataclasses import replace
+from math import floor
+
+from .pob_runtime import GroupWitness
+
+
+def _rate(w: GroupWitness) -> float:
+    # Preview Speed already includes the batch. CastRate is the action rate.
+    # Each trap still consumes a use, including a partial final batch.
+    rate = w.speed
+    if w.action_rate > 0 and w.trap_batch > 0:
+        rate = min(rate, w.action_rate * w.trap_batch)
+    return min(rate, 1 / w.cooldown) if w.cooldown > 0 else rate
+
+
+def _events(w, throws, pack):
+    # Use the same one-second pack contact window as moving attacks. When
+    # PoB has no interval, keep its activation estimate. Sustained encounters
+    # keep the steady-state rate since successive throws can overlap.
+    repeats = w.hazard_rearm_chance / 100
+    if pack and w.hazard_rearm_time > 0:
+        repeats = min(repeats, floor(1.0 / w.hazard_rearm_time))
+    return throws * (1 + repeats)
+
+
+def pack_hazard_stats(st, main):
+    """Remove only late primary hit damage, preserving DoTs and other groups."""
+    lost = _events(main, 1, False) - _events(main, 1, True)
+    if lost <= 0:
+        return st
+    excess = min(st.total_dps, main.average_damage * _rate(main) * lost)
+    return replace(st, effective_dps=max(0, st.effective_dps - excess))
+
+
+def hazard_actions(gd, main, witnesses, one_button):
+    """Fit other direct payloads into cooldown gaps, preserving each cooldown."""
+    if one_button or main.action_rate <= 0:
+        return []
+    spare = max(0, 1 - _rate(main) / (main.action_rate * max(1, main.trap_batch)))
+    actions = []
+    used = {main.gem_name}
+    for other in witnesses:
+        if spare <= 0:
+            break
+        if (other.weapon_set != main.weapon_set or other.included_in_full_dps
+                or other.gem_name in used or other.action_rate <= 0):
+            continue
+        skill = gd.gems_by_name.get(other.gem_name)
+        if not skill or "hazard" not in skill.tags or "trap" not in skill.tags:
+            continue
+        # A wrapper throws each ready child in one action. It cannot itself
+        # hit, yield Impales or fire another trigger.
+        payloads = other.nested_hazards if other.is_meta else [other]
+        costs = []
+        for payload in payloads:
+            if (payload.gem_name in used or payload.average_damage <= 0 or payload.cooldown <= 0
+                    and not payload.impale_applications_per_hit):
+                continue
+            batch = 1 if other.is_meta else max(1, payload.trap_batch)
+            uses = min(_rate(payload), spare * other.action_rate * batch)
+            if uses <= 0:
+                continue
+            actions.append((payload, uses))
+            used.add(payload.gem_name)
+            costs.append(uses / batch / other.action_rate)
+        spare -= max(costs, default=0)
+    return actions
+
+
+def spectral_damage(events):
+    """Limit extraction by both landed attack capacity and available stacks.
+
+    A producer's source weight already includes accuracy and Impale chance.
+    Mix stored damage by actual stack production. Each extraction adds the
+    chaos hit and its one explosion against the original target.
+    """
+    stacks = stored = demand = capacity = 0.0
+    for w, frequency in events:
+        if w.impale_applications_per_hit > 0:
+            count = w.impale_applications_per_hit * frequency
+            stacks += w.impale_source_weight * count
+            stored += w.stored_impale_damage * count
+        # One skill can apply on crit and extract on its noncritical hits.
+        # Preview weights capacity by eligible outcomes before accuracy.
+        if w.spectral_hit_multiplier and not w.impale_chance and w.average_damage > 0:
+            consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit
+            demand += consumes
+            capacity += consumes * (w.spectral_hit_multiplier + w.spectral_area_multiplier)
+    if stacks <= 0 or demand <= 0:
+        return 0.0, 0.0
+    consumed = min(stacks, demand)
+    return stored / stacks * consumed * capacity / demand, consumed
+
+
+def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
+    from .trigger_rotation import _compatible, _with_costs
+
+    actions = hazard_actions(gd, main, ev.group_witnesses, one_button)
+    st = pack_hazard_stats(ev.stats, main) if pack else ev.stats
+    events = [(main, _events(main, _rate(main), pack))]
+    events.extend((w, _events(w, n, pack)) for w, n in actions)
+    rate = sum(n for _, n in events)
+    observed = evaluate({"hazardTriggersPerSecond": rate}, None)
+    darts = _compatible(observed, grant.gem_name)
+    if not observed.ok or len(darts) != 1 or not 0 < darts[0].trigger_rate <= rate + 1e-6:
+        return st, ""
+    dart = darts[0]
+    if dart.included_in_full_dps or dart.own_dps <= 0:
+        return st, ""
+    dps = st.effective_dps + dart.own_dps + sum(w.average_damage * n for w, n in events[1:])
+    note = [f"{grant.gem_name} {dart.trigger_rate:.3f}/s"]
+    note.extend(f"{w.gem_name} {n:.3f}/s" for w, n in actions)
+    spectral, count = spectral_damage(events + [(dart, dart.trigger_rate)])
+    if spectral:
+        note.append(f"{count:.2f} spectral extractions/s (+{spectral:.0f} DPS)")
+    return _with_costs(st, dps + spectral, actions + [(dart, dart.trigger_rate)]), ", ".join(note)

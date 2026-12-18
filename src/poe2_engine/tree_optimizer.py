@@ -1200,18 +1200,14 @@ def optimize_ascendancy_nodes_live(
             # Master at Arms: credit Weapon Mastery: Ruin (Melee Splash), Conviction (Lucky Phys), Determination, Pinpoint, Manifold Master, Traditions of Combat!
             if asc_low == "master at arms" and not is_minion:
                 need_gb_asc = bool(giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")))
-                if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_name_low == "eviscerate"):
+                if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags):
                     bonus += 9.5
                 elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
                     bonus += 8.5 if offense_profile == "bleed" else 8.0
-                elif "weapon mastery: determination" in nlow and main_name_low == "eviscerate":
-                    bonus += 6.5
-                elif "weapon mastery: pinpoint" in nlow and main_name_low == "eviscerate":
-                    bonus += 5.5
                 elif "manifold master" in nlow and "attack" in main_tags:
                     bonus += 9.0 if need_gb_asc else 5.5
                 elif "traditions of combat" in nlow and "attack" in main_tags:
-                    bonus += 8.0 if (need_gb_asc or main_name_low == "eviscerate" or offense_profile == "bleed") else 4.0
+                    bonus += 8.0 if (need_gb_asc or offense_profile == "bleed") else 4.0
                 elif "vaal artefacts" in nlow and "attack" in main_tags:
                     bonus += 10.0 if (need_gb_asc or offense_profile == "bleed") else 5.5
                 elif "karui artefacts" in nlow and "attack" in main_tags and defense_profile in ("life_armour", "life_evasion"):
@@ -1539,18 +1535,14 @@ def optimize_ascendancy_nodes_live(
                         adj_v += 6.0
                 elif asc_low_cmp == "master at arms" and not is_minion:
                     need_gb_cmp = bool(giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")))
-                    if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags or main_low_cmp == "eviscerate"):
+                    if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags):
                         adj_v += 9.5
                     elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
                         adj_v += 8.5 if offense_profile == "bleed" else 8.0
-                    elif "weapon mastery: determination" in nlow and main_low_cmp == "eviscerate":
-                        adj_v += 6.5
-                    elif "weapon mastery: pinpoint" in nlow and main_low_cmp == "eviscerate":
-                        adj_v += 5.5
                     elif "manifold master" in nlow and "attack" in main_tags:
                         adj_v += 9.0 if need_gb_cmp else 5.5
                     elif "traditions of combat" in nlow and "attack" in main_tags:
-                        adj_v += 8.0 if (need_gb_cmp or main_low_cmp == "eviscerate" or offense_profile == "bleed") else 4.0
+                        adj_v += 8.0 if (need_gb_cmp or offense_profile == "bleed") else 4.0
                     elif "vaal artefacts" in nlow and "attack" in main_tags:
                         adj_v += 10.0 if (need_gb_cmp or offense_profile == "bleed") else 5.5
                     elif "karui artefacts" in nlow and "attack" in main_tags and defense_profile in ("life_armour", "life_evasion"):
@@ -2011,7 +2003,9 @@ def repair_attribute_choices(
     ]
     stack_target = _stat_axis_attr_idx(stat_axis)
     default_idx = _preferred_attr_idx(main_gem, stat_axis)
-    cur: dict[str, int] = dict(current_choices or {})
+    # Exported trees may have integer keys. Normalize before reading or reassigning
+    # nodes so a single travel node cannot be serialized with competing choices.
+    cur = {str(k): int(v) for k, v in (current_choices or {}).items()}
     for nid in main_nodes:
         if game_data.nodes.get(nid, {}).get("isAttribute"):
             val = int(cur.get(str(nid), default_idx))
@@ -2634,6 +2628,8 @@ def optimize_passive_tree(
     extra_ws_nodes: list[int] | None = None,
     extra_ws_map: dict[int, int] | None = None,
     accept_fn: Callable[[EvaluationResult, float], bool] | None = None,
+    required_asc_node_id: int | None = None,
+    audit: list | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2677,6 +2673,9 @@ def optimize_passive_tree(
             ),
             26282,
         )
+    if (req_asc_nid is None and required_asc_node_id is not None
+            and required_asc_node_id in game_data.ascendancy_graphs.get(asc.name, ())):
+        req_asc_nid = required_asc_node_id
     if seed_asc_nodes:
         asc_nodes = list(seed_asc_nodes)
     else:
@@ -2810,6 +2809,9 @@ def optimize_passive_tree(
             adj -= 250.0 + short_frac * 200.0
         if accept_fn is not None and ev.ok and not accept_fn(ev, sc.overall):
             adj -= 250.0
+        if audit is not None:
+            audit.append(dict(nodes=all_eval_nodes,choices=dict(a_choices or {}),ok=ev.ok,
+                              score=sc.overall,objective=adj))
         return ev, sc, adj
 
     best_main = list(init_main)
@@ -2885,6 +2887,13 @@ def optimize_passive_tree(
             keywords=keywords,
         )
         g = game_data.main_graph_for(asc.name, asc_nodes, extra_nodes=seed_nodes or ())
+
+    # The endgame trainer supplies the ordinary level + quest allowance.
+    # Additional points are earned only after settling on the live ascendancy.
+    # Preserve smaller explicit budgets, imports and campaign milestone limits.
+    if (not campaign_mode and not preserve_seed_start and not extra_ws_nodes
+            and max_passives == tier.character_level - 1 + game_data.constants.get("campaignQuestPassives", 24)):
+        max_passives += ascendancy_point_bonuses(game_data, asc_nodes, best_attr)[0]
 
     # Dynamic live mana-deficit & attribute-deficit boost: if the build is burning more mana/sec than
     # it recovers OR still has unmet STR/DEX/INT requirements after initial travel-node repair, inject
@@ -3069,8 +3078,12 @@ def optimize_passive_tree(
         ev, sc, obj = _eval_nodes(cand_main, asc_nodes, cand_attr)
 
         delta = obj - cur_obj
+        if audit is not None:
+            audit[-1].update(step=step,delta=delta,previous_best=best_obj,accepted=False)
         step_improved = False
         if delta > 0 or rng.random() < math.exp(delta / temp):
+            if audit is not None:
+                audit[-1]["accepted"]=True
             cur_set = {root} | set(cand_main)
             cur_obj = obj
             if obj > best_obj:
@@ -3183,6 +3196,7 @@ def _eligible_keystones(
     giants_blood_shield: bool = False,
     dual_wield: bool = False,
     has_shield: bool = False,
+    glancing_uses_deflect: bool = False,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
@@ -3196,6 +3210,9 @@ def _eligible_keystones(
         and not non_shield_wt
         and (has_shield or giants_blood_shield or "shield" in tags or st.block_chance >= 15.0)
     )
+    if glancing_uses_deflect:
+        # Current Glancing Blows trades evasion for lucky deflection, regardless of block.
+        can_glancing_blows = st.deflect_chance > 0
 
     allowed: set[str] = set()
     if defense_profile == "ci_es":
@@ -3272,6 +3289,8 @@ def _eligible_keystones(
             allowed.add("Blood Magic")
     if offense_profile == "bleed":
         allowed.add("Crimson Assault")
+    if glancing_uses_deflect and can_glancing_blows:
+        allowed.add("Glancing Blows")
     allowed.add("Whispers of Doom")
     return allowed
 
@@ -3306,6 +3325,10 @@ def _explore_beneficial_keystones(
         offense_profile=offense_profile, weapon_type=weapon_type,
         empty_offhand=empty_offhand, giants_blood_shield=giants_blood_shield,
         has_shield=has_shield,
+        glancing_uses_deflect=any(
+            "chance to deflect is lucky" in line.lower()
+            for line in game_data.nodes.get(19288, {}).get("stats", ())
+        ),
     )
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
@@ -3419,6 +3442,15 @@ def _explore_beneficial_keystones(
             stat_axis=stat_axis,
         )
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
+        if not ev.ok:
+            continue
+        # A profitable route can hide a harmful last point. Test the same
+        # connecting passives without the optional defensive keystone.
+        if ks_nm_cand in {"Eldritch Battery", "Chaos Inoculation", "Glancing Blows"}:
+            without = [n for n in cand_main if n != ks_id]
+            alt, _, alt_obj = eval_fn(without, asc_nodes, cand_attr)
+            if alt.ok and (obj <= alt_obj or ev.stats.total_ehp < alt.stats.total_ehp * 0.85):
+                continue
         # When testing Whispers of Doom (47759) on a non-Spirit-minion build with >=60 spare unreserved Spirit,
         # preview the Blasphemy + Temporal Chains dual-curse EHP & QoL automation gain that materializes post-tree!
         if (
@@ -3432,7 +3464,7 @@ def _explore_beneficial_keystones(
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
         # (and never let Iron Reflexes / Mind Over Matter gut total EHP!)
         ehp_ok_ks = (
-            ks_nm_cand not in ("Iron Reflexes", "Mind Over Matter")
+            ks_nm_cand not in ("Iron Reflexes", "Mind Over Matter", "Eldritch Battery", "Chaos Inoculation", "Glancing Blows")
             or ev.stats.total_ehp >= best_eval.stats.total_ehp * 0.85
         )
         if ev.ok and ehp_ok_ks and ev.stats.effective_dps >= best_eval.stats.effective_dps * 0.85 and obj > best_obj + 0.5:
@@ -3565,6 +3597,35 @@ def is_trunk_protected_node(node: dict[str, Any] | None, *, allow_attribute_brid
         ):
             return True
     return False
+
+
+def ascendancy_point_bonuses(game_data, allocated, choices=None):
+    """Return granted ordinary points and conversions to weapon-set points separately.
+
+    Multiple-choice variants expose all alternatives in the parent text. Read only
+    the selected effect, or use a conservative minimum if no effect was specified.
+    """
+    ordinary = converted = 0
+    for nid in set(map(int, allocated)):
+        node = game_data.nodes.get(nid, {})
+        if not node.get("ascendancyName"):
+            continue
+        options = node.get("variantOptions") or [node]
+        selected = (choices or {}).get(str(nid), (choices or {}).get(nid))
+        if selected is not None:
+            options = [v for v in options if v.get("effectId") == selected] or options
+        amounts = []
+        for option in options:
+            extra = sets = 0
+            for line in option.get("stats", ()):
+                if match := re.fullmatch(r"Grants (\d+) Passive Skill Points?", line, re.I):
+                    extra += int(match[1])
+                if match := re.fullmatch(r"(\d+) Passive Skill Points? become Weapon Set Skill Points?", line, re.I):
+                    sets += int(match[1])
+            amounts.append((extra, sets))
+        ordinary += min(a for a, _ in amounts)
+        converted += min(b for _, b in amounts)
+    return ordinary, converted
 
 
 def max_weapon_set_points_for_level(
@@ -4283,7 +4344,10 @@ def sanitize_ci_es_bypass_nodes(
                         occ_w2.remove(wn2)
                         trimmed_attr_tip = True
 
-        # Balance |WS1| == |WS2| by trimming excess leaves from whichever side is larger
+        # The archive budgets shared points plus the larger active branch.
+        # A shorter second set can leave points unused. Promoting the surplus
+        # primary nodes to shared would silently grant them on every swap.
+        intact = w1_set == set(w1_list) and w2_set == set(w2_list)
         while len(w2_set) > len(w1_set):
             occ_w2 = core_ws | w2_set
             leaves_w2 = [n for n in w2_list if n in w2_set and (n not in g_ws or sum(1 for nb in g_ws.neighbors(n) if nb in occ_w2) <= 1)]
@@ -4291,7 +4355,7 @@ def sanitize_ci_es_bypass_nodes(
                 w2_set.clear()
                 break
             w2_set.remove(leaves_w2[-1])
-        while len(w1_set) > len(w2_set):
+        while not intact and len(w1_set) > len(w2_set):
             # Un-peel interior-most or last WS1 node back into trunk (core_ws + any WS1 node connected to core_ws stays connected!)
             unpeel_cands = [n for n in w1_list if n in w1_set and n in g_ws and any(nb in core_ws for nb in g_ws.neighbors(n))]
             pick_unpeel = unpeel_cands[0] if unpeel_cands else next(iter(w1_set))

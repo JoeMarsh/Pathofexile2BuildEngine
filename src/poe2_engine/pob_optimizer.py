@@ -34,6 +34,7 @@ from poe2_engine.optimizer import (
 )
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
+from poe2_engine.rage_pricing import ContactPrice, RageCurve, has_rage
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
 from poe2_engine.sim import simulate_build_suite
@@ -60,6 +61,32 @@ from poe2_engine.tree_optimizer import (
 )
 from poe2_engine.uniques import format_unique_for_pob, rank_candidate_uniques
 from poe2_engine.uniques import rebalance_spec_for_uniques
+
+
+_WEAPON_SET_SUFFIX = {1: "", 2: " Swap", 3: " Set 3"}
+
+
+def _main_weapon_set(items: ET.Element | None, group: ET.Element | None) -> int:
+    """Follow PoB's GetSocketGroupWeaponSet, including source-locked attacks."""
+    active = 1
+    if items is not None:
+        sets = items.findall("ItemSet")
+        selected = next((s for s in sets if s.get("id") == items.get("activeItemSet", "1")),
+                        sets[0] if sets else items)
+        raw = selected.get("weaponSet")
+        if raw in ("1", "2", "3"):
+            active = int(raw)
+        elif selected.get("useSecondWeaponSet", "").lower() == "true":
+            active = 2
+    if group is None:
+        return active
+    source = group.get("source", "")
+    if source == "Default Attack" or source.startswith("Item:"):
+        for idx, suffix in _WEAPON_SET_SUFFIX.items():
+            if group.get("slot") in ("Weapon 1" + suffix, "Weapon 2" + suffix):
+                return idx
+    allowed = [i for i in _WEAPON_SET_SUFFIX if group.get(f"set{i}", "true").lower() != "false"]
+    return active if not allowed or active in allowed else allowed[0]
 
 
 def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
@@ -148,36 +175,8 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         else:
             skill_groups = skills_el.findall("Skill")
 
-    # Detect which Weapon Set (1, 2, or 3) is active for the main skill group / ItemSet.
-    # If the main skill is explicitly locked to Weapon Set 1 (set1=true, set2=false), do NOT let
-    # ItemSet[@weaponSet="2"] (e.g. holding a warcry swap weapon on export) override it!
-    active_weapon_set = 1
-    skill_ws_locked = False
-    if 1 <= main_group_idx <= len(skill_groups):
-        mg = skill_groups[main_group_idx - 1]
-        s1 = str(mg.attrib.get("set1", "true")).lower() != "false"
-        s2 = str(mg.attrib.get("set2", "true")).lower() != "false"
-        s3 = str(mg.attrib.get("set3", "true")).lower() != "false"
-        if not s1 and s2:
-            active_weapon_set = 2
-            skill_ws_locked = True
-        elif not s1 and not s2 and s3:
-            active_weapon_set = 3
-            skill_ws_locked = True
-        elif s1 and not s2:
-            active_weapon_set = 1
-            skill_ws_locked = True
-    items_el_ws = root.find("Items")
-    if items_el_ws is not None and not skill_ws_locked and active_weapon_set == 1:
-        active_iset_ws = items_el_ws.attrib.get("activeItemSet", "1")
-        isets_ws = items_el_ws.findall("ItemSet")
-        chosen_iset_ws = next((s for s in isets_ws if s.attrib.get("id") == active_iset_ws), isets_ws[0] if isets_ws else None)
-        if chosen_iset_ws is not None:
-            ws_attr = str(chosen_iset_ws.attrib.get("weaponSet", "")).strip()
-            if ws_attr == "2" or str(chosen_iset_ws.attrib.get("useSecondWeaponSet", "false")).lower() == "true":
-                active_weapon_set = 2
-            elif ws_attr == "3":
-                active_weapon_set = 3
+    main_group = skill_groups[main_group_idx - 1] if 1 <= main_group_idx <= len(skill_groups) else None
+    active_weapon_set = _main_weapon_set(root.find("Items"), main_group)
     ws_sets_by_idx = {1: ws1_nodes, 2: ws2_nodes, 3: ws3_nodes}
     inactive_ws_nodes: set[int] = set()
     inactive_ws_map: dict[int, int] = {}
@@ -242,6 +241,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         slot_els = chosen_iset.findall("Slot") if chosen_iset is not None else items_el.findall("Slot")
         combat_slots = {
             "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap",
+            "Weapon 1 Set 3", "Weapon 2 Set 3",
             "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt",
         }
         for sl in slot_els:
@@ -401,8 +401,8 @@ def _infer_defense_profile(ev: EvaluationResult, keystones: list[str]) -> str:
 
 def _infer_weapon_type(insp_raw: dict[str, Any], main_gem: GemInfo | None, active_weapon_set: int = 1) -> str:
     insp = insp_raw.get("inspection") or {}
-    preferred_slot = "Weapon 1 Swap" if active_weapon_set == 2 else "Weapon 1"
-    for target_slot in (preferred_slot, "Weapon 1", "Weapon 1 Swap"):
+    preferred_slot = "Weapon 1" + _WEAPON_SET_SUFFIX.get(active_weapon_set, "")
+    for target_slot in (preferred_slot, "Weapon 1", "Weapon 1 Swap", "Weapon 1 Set 3"):
         for sl in insp.get("equippedSlots") or []:
             if str(sl.get("slot", "")) == target_slot:
                 wtype = str(sl.get("type", "") or sl.get("baseName", "") or "").strip()
@@ -1086,6 +1086,90 @@ def _normalize_witnesses_for_main(raw_gws: list[dict[str, Any]], main_group_idx:
     return out
 
 
+def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None):
+    """Reopen the concrete build and price its own active rotation, including Rage.
+
+    Preserve unrelated config settings. The share code stores representative
+    Rage, while damage integrates pre-use states across the paid rotation.
+    """
+    def inspect(text, raw=None):
+        raw = worker.inspect_xml(text) if raw is None else raw
+        ev = EvaluationResult.from_raw(raw)
+        if not ev.ok:
+            raise ValueError(ev.error or "Could not inspect PoB XML")
+        groups = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main_index)
+        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set)]
+        return ev
+
+    base = inspect(xml_text, inspection)
+    payment = None
+    if base.stats.wall_limit:
+        from .rotation_payments import REPLAY_CONDITIONS, replay_samples
+
+        paid = evaluate_paid_boss_cycle(gem, supports, base.stats, base.group_witnesses, game_data=gd)
+        if paid.shatter_group_index:
+            # Keep the actual gear, active weapon set and socket groups. A
+            # permanent checkbox cannot stand in for time spent fully broken.
+            xml_text = _upsert_xml_config_inputs(xml_text, {k: False for k in REPLAY_CONDITIONS})
+
+            def sample(n, broken):
+                return inspect(_upsert_xml_config_inputs(xml_text, {
+                    "multiplierRage": n, "conditionEnemyArmourBroken": broken,
+                }))
+
+            base = sample(0, False)
+            payment = replay_samples(gd, gem, supports, base, sample)
+            if not payment or not payment["cycles"] or payment["stalled_fraction"]:
+                raise ValueError("No sustainable placement and detonation sequence")
+
+    if not payment and not has_rage(base.stats, base.group_witnesses):
+        paid = evaluate_paid_boss_cycle(gem, supports, base.stats, base.group_witnesses, game_data=gd)
+        return xml_text, base, paid.realized_paid_dps, paid.duty_cycle_mult, None
+
+    def at_stacks(stacks):
+        return _upsert_xml_config_inputs(xml_text, {"multiplierRage": stacks})
+
+    def probe(stacks):
+        return inspect(at_stacks(stacks))
+
+    # Do not let an imported maximum set the attack speed, mana throttle
+    # or partner selection that anchors the schedule.
+    minimum = int(base.stats.minimum_rage)
+    curve = RageCurve(gd, gem, supports, base, probe)
+    if not payment and int(base.stats.current_rage) != minimum:
+        neutral, _ = curve.point(minimum)
+        curve = RageCurve(gd, gem, supports, neutral, probe)
+    if payment:
+        stacks = int(payment["mean_rage"] + 1e-8)
+    else:
+        result = curve.price()
+        stacks = int(result.trace.mean + 1e-8) if result else minimum
+    ev, paid = curve.point(stacks)
+    if payment:
+        if not paid.shatter_group_index or paid.realized_paid_dps <= 0:
+            raise ValueError("Missing linked action at representative Rage")
+        result = ContactPrice(payment["dps"] / paid.realized_paid_dps, payment["dps"],
+                              payment, paid.shatter_group_index)
+    adjusted = at_stacks(stacks)
+    # Native inspections change the active build. Restore it for the next
+    # fast support/tree pass, even when the representative was cached.
+    restored = worker.evaluate_xml(adjusted)
+    if (not restored.ok or restored.main_skill_name != base.main_skill_name
+            or restored.active_weapon_set != base.active_weapon_set or int(restored.stats.current_rage) != stacks):
+        raise ValueError("Could not verify the representative Rage configuration")
+    dps = result.dps if result else paid.realized_paid_dps
+    duty = paid.duty_cycle_mult * dps / paid.realized_paid_dps if paid.realized_paid_dps else 1.0
+    summary = result.summary() if result else {"mean": minimum, "dps": dps}
+    # The internal rotation always uses index 1. Report the XML's actual
+    # socket groups so each spender is identified correctly on an import.
+    if main_index != 1 and result:
+        original = {"1": str(main_index), str(main_index): "1"}
+        summary["bonus_by_group"] = {
+            original.get(index, index): uptime for index, uptime in summary["bonus_by_group"].items()
+        }
+    return adjusted, ev, dps, duty, summary
+
+
 def _set_main_gem_stat_set_index(xml_text: str, main_group_idx: int, stat_set_idx: int) -> str:
     """Return a copy of `xml_text` with the main socket group's active gem statSetIndex updated."""
     try:
@@ -1696,11 +1780,6 @@ def optimize_pob_xml(
             orig_parsed["skill_groups"], orig_parsed["main_group_idx"], main_gem.name, gd
         )
         orig_supports = [str(g.attrib.get("nameSpec", "")).strip() for g in orig_sup_els if g.attrib.get("nameSpec")]
-        norm_witnesses = _normalize_witnesses_for_main(
-            insp_orig.get("groupWitnesses") or [],
-            g_idx + 1 if g_idx >= 0 else int(orig_parsed.get("main_group_idx", 1) or 1),
-        )
-        ev_orig_raw = ev_orig
 
         def _sup_objs_from_names(s_names: list[str]) -> list[GemInfo]:
             out_s: list[GemInfo] = []
@@ -1709,6 +1788,17 @@ def optimize_pob_xml(
                 if so is not None and so.is_support:
                     out_s.append(so)
             return out_s
+
+        def _paid_view(ev_in, dps, duty, summary=None):
+            ev_w = _ev_with_paid_dps(ev_in, dps)
+            if summary and summary.get("payment"):
+                from .rotation_payments import _encounter_stats
+                ev_w.stats = _encounter_stats(ev_w.stats, summary["payment"])
+            if dps <= 0:
+                ev_w.stats.effective_dps = 0.0
+            setattr(ev_w, "_is_paid_wrapped", True)
+            setattr(ev_w, "_paid_duty_mult", duty)
+            return ev_w
 
         def _wrap_paid_ev(
             ev_in: EvaluationResult,
@@ -1725,13 +1815,7 @@ def optimize_pob_xml(
                 main_gem, s_objs, ev_in.stats, eff_wits, game_data=gd, one_button=False
             )
             duty_m = float(paid_m.duty_cycle_mult or 1.0)
-            if paid_m.realized_paid_dps > 0.0:
-                ev_w = _ev_with_paid_dps(ev_in, paid_m.realized_paid_dps)
-            else:
-                ev_w = ev_in
-            setattr(ev_w, "_is_paid_wrapped", True)
-            setattr(ev_w, "_paid_duty_mult", duty_m)
-            return ev_w, duty_m
+            return _paid_view(ev_in, paid_m.realized_paid_dps, duty_m), duty_m
 
         active_sup_names_ref: list[list[str]] = [list(orig_supports)]
         est_div = float(tier.max_divines or 0.0) * 0.5
@@ -1746,7 +1830,27 @@ def optimize_pob_xml(
             return ev_p, sc_v
 
         _emit(f"Benchmarking original {asc.name} — {main_gem.name}...")
-        ev_orig, base_duty_mult = _wrap_paid_ev(ev_orig_raw, orig_supports)
+        imported_xml = orig_xml
+        try:
+            orig_xml, ev_orig_raw, original_dps, base_duty_mult, original_rage = _price_xml_rotation(
+                w, gd, main_gem, _sup_objs_from_names(orig_supports), orig_xml,
+                g_idx + 1 if g_idx >= 0 else orig_parsed["main_group_idx"], insp_orig,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": f"Original PoB rotation could not be verified: {exc}"}
+        norm_witnesses = ev_orig_raw.group_witnesses
+        ev_orig = _paid_view(ev_orig_raw, original_dps, base_duty_mult, original_rage)
+        if original_rage and original_rage.get("payment"):
+            p = original_rage["payment"]
+            auto_filled_notes.append(
+                f"Your imported rotation spent {p['waiting']:.1f}s waiting for mana or life in a "
+                f"{p['seconds']}s boss simulation. Damage includes Armour Break timing and one hit per shattered wall."
+            )
+        if original_rage:
+            auto_filled_notes.append(
+                f"Boss DPS uses simulated Rage from a cold start ({original_rage['mean']:.1f} average). "
+                "The optimized PoB stores a representative whole number."
+            )
         sim_orig = simulate_build_suite(
             ev_orig, main_gem=main_gem, boss_runs=24, map_runs=24, playstyle=eff_ps, tier_name=eff_budget
         ).to_dict()
@@ -1754,7 +1858,7 @@ def optimize_pob_xml(
 
         orig_snap = _serialize_build_snapshot(
             label="Your Tree + Auto-Filled Gear" if hydrated_baseline else "Original Build",
-            xml_text=orig_xml,
+            xml_text=imported_xml,
             ev=ev_orig,
             sim_dict=sim_orig,
             score_overall=score_orig,
@@ -1762,6 +1866,8 @@ def optimize_pob_xml(
             insp_lists=orig_lists,
             supports=orig_supports,
         )
+        if original_rage:
+            orig_snap["rage"] = original_rage
         if step_cb is not None:
             step_cb({
                 "phase": "baseline",
@@ -2263,6 +2369,7 @@ def optimize_pob_xml(
                 return cur_xml, cur_ev, cur_score, norm_witnesses
 
             def _run_support_pass(cur_xml: str, cur_ev: EvaluationResult, cur_score: float, round_label: str) -> tuple[str, EvaluationResult, float]:
+                nonlocal norm_witnesses
                 p_cur = _parse_xml_tree_and_skills(cur_xml, gd)
                 g_i, _, _, sup_els = _find_main_skill_group(
                     p_cur["skill_groups"], p_cur["main_group_idx"], main_gem.name, gd
@@ -2401,14 +2508,22 @@ def optimize_pob_xml(
                     {"keepOriginalIndex": gi_idx + 1} for gi_idx in range(len(main_grp_gems))
                 ]
                 cur_sup_names = [str(main_grp_gems[idx]["name"]) for idx in sup_gem_indices]
+                # The fast pass uses one snapshot. Compare its baseline to the
+                # same snapshot, never to the integrated Rage result.
+                reference, reference_score = cur_ev, cur_score
+                if has_rage(cur_ev.stats, norm_witnesses):
+                    ref_raw = w.evaluate_xml(cur_xml)
+                    if not ref_raw.ok:
+                        return cur_xml, cur_ev, cur_score
+                    reference, reference_score = _score_opt(ref_raw, cur_sup_names)
                 base_fast_raw = w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                 base_fast_ev, fast_base_score = _score_opt(base_fast_raw, cur_sup_names) if base_fast_raw.ok else (base_fast_raw, -1e9)
-                ref_dps = float(cur_ev.stats.effective_dps or 0.0)
+                ref_dps = float(reference.stats.effective_dps or 0.0)
                 fast_dps = float(base_fast_ev.stats.effective_dps or 0.0) if base_fast_ev.ok else 0.0
                 fast_parity_ok = bool(
                     base_fast_ev.ok
                     and (ref_dps <= 1.0 or abs(fast_dps - ref_dps) <= max(200.0, ref_dps * 0.04))
-                    and abs(fast_base_score - cur_score) <= 3.0
+                    and abs(fast_base_score - reference_score) <= 3.0
                 )
                 if not fast_parity_ok:
                     w.evaluate_xml(cur_xml)
@@ -2559,14 +2674,21 @@ def optimize_pob_xml(
                     cand_working = cur_xml
                     for pos_i, new_gem in changed_slots.items():
                         cand_working = _replace_support_in_xml(cand_working, g_i, pos_i, new_gem, main_gem.name, gd)
-                    ev_ver_raw = w.evaluate_xml(cand_working)
-                    if ev_ver_raw.ok:
-                        ev_ver_sup, sc_ver_sup = _score_opt(ev_ver_raw, list(cur_sup_names))
+                    try:
+                        cand_working, ev_ver_raw, dps, duty, summary = _price_xml_rotation(
+                            w, gd, main_gem, _sup_objs_from_names(cur_sup_names), cand_working, g_i + 1,
+                        )
+                    except ValueError:
+                        w.evaluate_xml(cur_xml)
+                        return cur_xml, cur_ev, cur_score
+                    if ev_ver_raw.main_skill_name == cur_ev.main_skill_name:
+                        ev_ver_sup, sc_ver_sup = _score_opt(_paid_view(ev_ver_raw, dps, duty, summary))
                         if sc_ver_sup > cur_score + 0.15 and (
                             ev_ver_sup.stats.effective_dps >= cur_ev.stats.effective_dps * 0.985
                             or ev_ver_sup.stats.total_ehp >= cur_ev.stats.total_ehp * 1.05
                         ):
                             active_sup_names_ref[0] = list(cur_sup_names)
+                            norm_witnesses = ev_ver_raw.group_witnesses
                             return cand_working, ev_ver_sup, sc_ver_sup
                 w.evaluate_xml(cur_xml)
                 return cur_xml, cur_ev, cur_score
@@ -3210,43 +3332,40 @@ def optimize_pob_xml(
 
         # Final apples-to-apples evaluation of Optimized XML + strict no-regression guarantee
         _emit("Running final Boss & T15 Map benchmark on optimized build...")
-        opt_parsed_pre = _parse_xml_tree_and_skills(opt_xml, gd)
-        _, _, _, opt_sup_els_pre = _find_main_skill_group(
-            opt_parsed_pre["skill_groups"], opt_parsed_pre["main_group_idx"], main_gem.name, gd
-        )
-        opt_sups_pre = [str(g.attrib.get("nameSpec", "")).strip() for g in opt_sup_els_pre if g.attrib.get("nameSpec")]
-        ev_opt_raw = w.evaluate_xml(opt_xml)
-        ev_opt, score_opt = _score_opt(ev_opt_raw, opt_sups_pre) if ev_opt_raw.ok else (ev_opt_raw, -1e9)
-        if opt_xml != orig_xml and not _is_acceptable_upgrade(ev_opt, score_opt):
-            # Cascade fallbacks: pre_anoint_xml -> working_xml (Round-1 supports) -> orig_xml
-            fallback_ok = False
-            fallback_cands = []
-            if eff_mode == "keep_gear":
-                if locals().get("pre_anoint_xml") and pre_anoint_xml not in (opt_xml, orig_xml):
-                    fallback_cands.append(pre_anoint_xml)
-                if working_xml not in (opt_xml, orig_xml) and working_xml not in fallback_cands:
-                    fallback_cands.append(working_xml)
-            for fb_xml in fallback_cands:
-                fb_parsed = _parse_xml_tree_and_skills(fb_xml, gd)
-                _, _, _, fb_sup_els = _find_main_skill_group(
-                    fb_parsed["skill_groups"], fb_parsed["main_group_idx"], main_gem.name, gd
+        # Search estimates can use fast partial probes. Accept upgrades only
+        # after evaluating each final or fallback XML with its own witnesses.
+        candidates = [opt_xml]
+        if eff_mode == "keep_gear" and opt_xml != orig_xml:
+            candidates.extend((locals().get("pre_anoint_xml"), working_xml))
+        for candidate in dict.fromkeys(candidates):
+            if not candidate or candidate == orig_xml:
+                continue
+            parsed = _parse_xml_tree_and_skills(candidate, gd)
+            group, _, _, links = _find_main_skill_group(
+                parsed["skill_groups"], parsed["main_group_idx"], main_gem.name, gd
+            )
+            names = [g.attrib["nameSpec"].strip() for g in links if g.attrib.get("nameSpec")]
+            try:
+                confirmed, raw, dps, duty, rage = _price_xml_rotation(
+                    w, gd, main_gem, _sup_objs_from_names(names), candidate,
+                    group + 1 if group >= 0 else parsed["main_group_idx"],
                 )
-                fb_sups = [str(g.attrib.get("nameSpec", "")).strip() for g in fb_sup_els if g.attrib.get("nameSpec")]
-                ev_fb_raw = w.evaluate_xml(fb_xml)
-                if ev_fb_raw.ok:
-                    ev_fb, sc_fb = _score_opt(ev_fb_raw, fb_sups)
-                    if _is_acceptable_upgrade(ev_fb, sc_fb):
-                        opt_xml = fb_xml
-                        ev_opt = ev_fb
-                        score_opt = sc_fb
-                        opt_build_json = ""
-                        fallback_ok = True
-                        break
-            if not fallback_ok:
-                opt_xml = orig_xml
-                ev_opt = ev_orig
-                score_opt = score_orig
+            except ValueError as exc:
+                auto_filled_notes.append(f"Skipped an unverified upgrade ({exc}).")
+                continue
+            if eff_mode == "keep_gear" and raw.main_skill_name != ev_orig.main_skill_name:
+                continue
+            verified = _paid_view(raw, dps, duty, rage)
+            score = score_evaluation(verified, tier, main_gem, est_div, playstyle=eff_ps).overall
+            if not _is_acceptable_upgrade(verified, score):
+                continue
+            if confirmed != opt_xml:
                 opt_build_json = ""
+            opt_xml, ev_opt, score_opt, opt_rage = confirmed, verified, score, rage
+            break
+        else:
+            opt_xml, ev_opt, score_opt, opt_rage = orig_xml, ev_orig, score_orig, original_rage
+            opt_build_json = ""
         insp_opt = w.inspect_xml(opt_xml)
         opt_parsed = _parse_xml_tree_and_skills(opt_xml, gd)
         opt_lists = _extract_inspection_lists(insp_opt, gd)
@@ -3287,6 +3406,9 @@ def optimize_pob_xml(
             supports=opt_supports,
             has_build_json=bool(opt_build_json),
         )
+
+        if opt_rage:
+            opt_snap["rage"] = opt_rage
 
         # Optional: rebuild a zero-respec Act 1 -> 95 leveling roadmap anchored directly to the optimized tree
         if build_leveling and not (cancel_fn and cancel_fn()):

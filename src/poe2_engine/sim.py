@@ -12,15 +12,17 @@ from __future__ import annotations
 
 import math
 import random
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import wraps
 from typing import Any
 
 from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine.scoring import honest_meta_dps_multiplier, normalize_playstyle, realized_cycle_dps_multiplier
 
-SIM_VERSION = "v3.0"
-ENCOUNTER_RULES_VERSION = "v3.0"
+SIM_VERSION = "v3.4"
+ENCOUNTER_RULES_VERSION = "v3.4"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -30,9 +32,51 @@ EXECUTION_PROFILES: dict[str, float] = {
 }
 
 
+_active_constants: ContextVar[dict[str, Any] | None] = ContextVar("sim_constants", default=None)
+
+
+def _recover_life(stats, life, maximum, net_gain, leech=0.):
+    """Combined encounter step. Only the leech component can cross full life.
+
+    Ordinary recovery never erases life already banked. For coarse intervals
+    charge the full-life penalty on the surplus only. Discrete rotation hits
+    have their own rate snapshot and transfer a priced budget.
+    """
+    target = life + net_gain
+    if target <= maximum:
+        return target
+    ordinary = min(max(maximum, life), target)
+    if leech <= 0 or not stats.life_leech_overflow:
+        return ordinary
+    if stats.paid_overflow_fraction is not None:
+        extra = min(leech * stats.paid_overflow_fraction, target - ordinary)
+        return min(1.5 * maximum, ordinary + extra)
+    extra = min(leech, target - ordinary)
+    return min(1.5 * maximum, ordinary + extra * stats.life_leech_full_factor)
+
+
+def _constants():
+    current = _active_constants.get()
+    return load_game_constants() if current is None else current
+
+
+def _snapshot_constants(func):
+    """Keep a consistent game revision through nested fights, rechecking the file between simulations."""
+    @wraps(func)
+    def run(*args, **kwargs):
+        if _active_constants.get() is not None:
+            return func(*args, **kwargs)
+        token = _active_constants.set(load_game_constants())
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _active_constants.reset(token)
+    return run
+
+
 def _monster_accuracy(level: int, fallback: float) -> float:
     """Resolve monster accuracy for `level` from live-extracted `constants.json`."""
-    acc_map = load_game_constants().get("monsterAccuracyByLevel") or {}
+    acc_map = _constants().get("monsterAccuracyByLevel") or {}
     val = acc_map.get(str(level))
     return float(val) if val is not None else fallback
 
@@ -495,6 +539,7 @@ class BossSimReport:
     deathless_rate: float = 0.0
     kills_per_hour: float = 0.0
     per_encounter: dict[str, dict[str, Any]] = field(default_factory=dict)
+    elapsed_combat_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.kill_ttk_seconds <= 0.0:
@@ -531,6 +576,8 @@ class MapSimReport:
     xp_efficiency_factor: float = 1.0
     per_scenario: dict[str, dict[str, Any]] = field(default_factory=dict)
     all_hc_scenarios_passed: bool = True
+    first_failure_counts: dict[str, int] = field(default_factory=dict)
+    elapsed_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.deathless_rate == 0.0 and self.survival_rate > 0.0:
@@ -580,6 +627,8 @@ class SimSuiteReport:
                 "coverage_factor": self.t15_map.coverage_factor,
                 "map_score": self.t15_map.map_score,
                 "all_hc_scenarios_passed": self.t15_map.all_hc_scenarios_passed,
+                "first_failure_counts": self.t15_map.first_failure_counts,
+                "mana_starved_contacts": self.t15_map.mana_starved_contacts,
                 "per_scenario": self.t15_map.per_scenario,
             },
             "combined_sim_score": self.combined_sim_score,
@@ -599,6 +648,23 @@ class SimSuiteReport:
         return out
 
 
+def _additional_deflect_chance(stats: BuildStats) -> float:
+    """Only roll Deflection that PoB has not applied to MaximumHitTaken.
+
+    CalcDefence already includes guaranteed Deflection in
+    AfterReductionTakenHitMulti for every damage type. Lucky rolls can
+    exceed the ordinary rating cap, so use the final PoB chance directly.
+    """
+    return max(0.0, stats.deflect_chance / 100.0) if stats.deflect_chance < 100 else 0.0
+
+
+def _life_payment(stats: BuildStats) -> tuple[float, float]:
+    """First use and sustained drain. A burst pays once, not per strike."""
+    clip = max(1.0, stats.bolt_count) if stats.reload_time > 0 else 1.0
+    first = max(0.0, stats.life_cost) + (max(0.0, stats.mana_cost) if stats.blood_magic else 0.0)
+    return first, stats.effective_life_drain_per_sec(max(0.2, stats.speed), clip)
+
+
 def _mitigated_damage(
     raw_dmg: float,
     max_hit_taken: float,
@@ -608,7 +674,6 @@ def _mitigated_damage(
     is_ele: bool = False,
     armour_applies_to_ele_pct: float = 0.0,
     ele_res: float = 75.0,
-    constants: dict[str, Any] | None = None,
 ) -> float:
     """Convert raw incoming hit to effective pool damage using PoB2's Max Hit Taken and PoE2's exact concave Armour curve.
 
@@ -620,7 +685,7 @@ def _mitigated_damage(
         return 0.0
     if max_hit_taken <= 1.0:
         return pool * 2.0
-    gc = constants if constants is not None else load_game_constants()
+    gc = _constants()
     armour_ratio = max(1.0, float(gc.get("armourRatio", 10.0)))
     max_pdr = min(1.0, max(0.0, float(gc.get("maxPlayerPDR", 90.0)) / 100.0))
     if is_phys and armour > 0.0:
@@ -645,7 +710,7 @@ def _evasion_avoid_prob(
     pob_evade_chance: float = 0.0,
 ) -> float:
     """Compute PoE2 evasion chance using live `evadeChanceCap` and `monsterAccuracyByLevel`."""
-    gc = load_game_constants()
+    gc = _constants()
     evade_cap = min(1.0, max(0.0, float(gc.get("evadeChanceCap", 95.0)) / 100.0))
     if pob_evade_chance > 0.0:
         return min(evade_cap, max(0.0, pob_evade_chance / 100.0))
@@ -660,13 +725,12 @@ def _level_aware_evasion_avoid_prob(
     effective_level: int,
     accuracy_base: float | None = None,
     pob_evade_enemy_level: int | None = None,
-    constants: dict[str, Any] | None = None,
 ) -> float:
     """Compute PoB2-exact evasion chance against `effective_level` without letting a cached Lv 79/82 evade % mask it."""
     ks_low = {str(k).lower() for k in (getattr(stats, "allocated_keystones", None) or ())}
     if "unwavering stance" in ks_low:
         return 0.0
-    gc = constants if constants is not None else load_game_constants()
+    gc = _constants()
     evade_cap = min(1.0, max(0.0, float(gc.get("evadeChanceCap", 95.0)) / 100.0))
     if pob_evade_enemy_level is not None and int(pob_evade_enemy_level) == int(effective_level) and stats.evade_chance > 0.0:
         return min(evade_cap, max(0.0, float(stats.evade_chance) / 100.0))
@@ -693,7 +757,7 @@ def _effective_block_probs(stats: BuildStats) -> tuple[float, float, float]:
     Default Block cap is `baseBlockCap` (50% in PoE2 0.5); only builds exceeding it
     (e.g. Turtle Charm / unique) can reach up to 75%, with Turtle Charm applying 20% damage taken on block.
     """
-    gc = load_game_constants()
+    gc = _constants()
     base_block_cap_pct = float(gc.get("baseBlockCap", 50.0))
     base_block_cap = min(1.0, max(0.0, base_block_cap_pct / 100.0))
     overcap_max = max(base_block_cap, 0.75)
@@ -711,6 +775,18 @@ def _effective_block_probs(stats: BuildStats) -> tuple[float, float, float]:
     return atk_p, spell_p, dmg_taken_on_block
 
 
+def _chaos_hit_pool(stats: BuildStats, pool: float) -> float:
+    """PoB ChaosMaximumHitTaken already prices ES at its reduced chaos capacity.
+
+    Undo that scale when deriving post-resistance damage. The actual extra ES
+    loss still happens in _apply_hit_damage, including spillover to life.
+    """
+    if stats.chaos_max_hit <= 1 or getattr(stats, "chaos_not_double_es_damage", False):
+        return pool
+    mult = max(1.0, float(_constants().get("chaosEsDamageMult", 2.0)))
+    return pool - max(0.0, stats.energy_shield) * (1.0 - 1.0 / mult)
+
+
 def _apply_hit_damage(
     dmg_val: float,
     cur_es: float,
@@ -720,6 +796,7 @@ def _apply_hit_damage(
     is_chaos: bool = False,
     chaos_immune: bool = False,
     eternal_life: bool = False,
+    chaos_not_double_es_damage: bool = False,
 ) -> tuple[float, float, float, float]:
     """Apply post-mitigation hit damage to ES -> Mana (MoM) -> Life.
 
@@ -729,8 +806,8 @@ def _apply_hit_damage(
     if dmg_val <= 0.0 or (is_chaos and chaos_immune):
         return cur_es, cur_mana, cur_life, 0.0
     if cur_es > 0.0:
-        if is_chaos:
-            chaos_es_mult = max(1.0, float(load_game_constants().get("chaosEsDamageMult", 2.0)))
+        if is_chaos and not chaos_not_double_es_damage:
+            chaos_es_mult = max(1.0, float(_constants().get("chaosEsDamageMult", 2.0)))
             es_loss = min(cur_es, dmg_val * chaos_es_mult)
             cur_es -= es_loss
             rem = max(0.0, dmg_val - es_loss / chaos_es_mult)
@@ -863,8 +940,13 @@ def _build_telegraph_dodge_profile(
         or ("totem" in mg_tags)
         or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags)
     )
+    # PoB exposes this speed only for skills usable while moving. A sustained
+    # mobile attack still pays melee exposure and an ordinary dodge interruption.
+    mobile_channel = {"channelling", "sustained"} <= mg_tags and stats.moving_skill_speed > 0
+    if mobile_channel:
+        ms_mod = stats.moving_skill_speed
     is_stationary_channel = (
-        ("channelling" in mg_tags and "travel" not in mg_tags)
+        ("channelling" in mg_tags and "travel" not in mg_tags and not mobile_channel)
         or "lengthy charging" in desc_low
         or mlow in ("flameblast", "plasma blast", "snipe")
     )
@@ -898,6 +980,7 @@ def _build_telegraph_dodge_profile(
     return dodge_p, dodge_pause_s
 
 
+@_snapshot_constants
 def simulate_boss_encounter(
     stats: BuildStats,
     profile: BossProfile | str = "pinnacle_boss",
@@ -928,8 +1011,7 @@ def simulate_boss_encounter(
     dmg_m = max(0.25, float(damage_mult))
     mspd_m = max(0.50, float(monster_speed_mult))
 
-    gc = load_game_constants()
-    deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
+    gc = _constants()
     base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
     max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
     base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
@@ -942,9 +1024,11 @@ def simulate_boss_encounter(
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     max_mana = unreserved_mana
     pool = max_life + max_es + (max_mana * mom_frac)
+    chaos_pool = _chaos_hit_pool(stats, pool)
+    normal_chaos_es = getattr(stats, "chaos_not_double_es_damage", False)
     evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=boss_acc, pob_evade_chance=stats.evade_chance)
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
-    deflect_p = min(deflect_cap, max(0.0, stats.deflect_chance / 100.0))
+    deflect_p = _additional_deflect_chance(stats)
     deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
     deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
@@ -1022,7 +1106,7 @@ def simulate_boss_encounter(
         kite_avoid_p = min(0.58, 0.38 + ms_bonus)
 
     # Hoist static skill overlap / cadence / mobility uptime outside the tick loop
-    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov_boss, shotgun_overlap_factor as _sg_ov_boss
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_boss
 
     sg_boss = _sg_ov_boss(
         stats.projectile_count,
@@ -1031,12 +1115,6 @@ def simulate_boss_encounter(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pinnacle",
         main_gem=main_gem,
-    ) * _bar_ov_boss(
-        main_gem,
-        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
-        shattered=(float(combo_rotation_mult) < 0.999) or bool(getattr(stats, "skill_flags", None) and stats.skill_flags.get("shield_wall_slammed")),
-        target="pinnacle",
-        skill_flags=getattr(stats, "skill_flags", None),
     )
     sk_up_boss = _skill_boss_uptime_factor(main_gem, stats.speed)
     if (
@@ -1050,6 +1128,10 @@ def simulate_boss_encounter(
     ):
         sk_up_boss = 1.0
     cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
+    if stats.skill_flags.get("paid_contact_cycle"):
+        # A replay priced every launch and eligible hit. Keep encounter
+        # movement and boss invulnerability, but don't apply overlap twice.
+        sg_boss = cadence = 1.0
     mob_up = boss.mobility_uptime_melee if is_melee_boss else boss.mobility_uptime_ranged
     if is_passive_dmg:
         mob_up = max(mob_up, 0.96)
@@ -1080,6 +1162,7 @@ def simulate_boss_encounter(
     attrition_deaths = 0
     total_kill_ttk = 0.0
     total_elapsed_all = 0.0
+    elapsed_combat = 0.0
     total_realized_dps = 0.0
     total_mana_uptime = 0.0
     total_dmg_progress = 0.0
@@ -1091,7 +1174,9 @@ def simulate_boss_encounter(
 
     mg_desc_low = (main_gem.description or "").lower() if main_gem is not None else ""
     has_electrocute = ("electrocute" in buffs_low) or ("electrocute" in mg_desc_low)
-    has_freeze = (stats.freeze_chance >= 15.0) or ("cold" in mg_tags)
+    has_freeze = not stats.cannot_freeze and (
+        stats.freeze_chance >= 15.0 or ("cold" in mg_tags and not stats.cold_cannot_freeze)
+    )
     has_heavy_stun = "slam" in mg_tags
     if has_electrocute:
         cc_duration_s = 5.0
@@ -1110,7 +1195,7 @@ def simulate_boss_encounter(
         completed_runs += 1
         boss_hp = boss.hp
         if initial_state is not None:
-            life = min(max_life, max(1.0, float(initial_state.get("life", max_life))))
+            life = min(max_life * (1.5 if stats.life_leech_overflow else 1.), max(1.0, float(initial_state.get("life", max_life))))
             es = min(max_es, max(0.0, float(initial_state.get("es", max_es))))
             mana = min(max_mana, max(0.0, float(initial_state.get("mana", max_mana))))
             life_flask_charges = 0.0 if stats.no_life_flask_recovery else max(0.0, float(initial_state.get("life_flask_charges", 70.0)))
@@ -1134,10 +1219,12 @@ def simulate_boss_encounter(
         delayed_hits: list[tuple[float, float]] = []
         stagger_dots: list[tuple[float, float]] = []
 
-        ghost_shroud_timer = 0.0
-        ghost_regen_timer = 0.0
-        conv_uninterruptible = 0.0
-        ton_timer = 0.0
+        carry = initial_state or {}
+        ghost_shroud_timer = float(carry.get("ghost_shroud_timer", 0.0))
+        ghost_regen_timer = float(carry.get("ghost_regen_timer", 0.0))
+        conv_uninterruptible = float(carry.get("conv_uninterruptible", 0.0))
+        conv_cast = 0.0
+        ton_timer = float(carry.get("ton_timer", 0.0))
         mana_remnant_cd = 0.0
         dodge_pause_timer = 0.0
 
@@ -1170,6 +1257,7 @@ def simulate_boss_encounter(
             nonlocal portals_left, t, life, es, mana, infernal_flame, infernal_idle_timer
             nonlocal life_flask_charges, mana_flask_charges, life_flask_timer, mana_flask_timer
             nonlocal es_recharge_delay, ghost_regen_timer, dodge_pause_timer, dead
+            nonlocal conv_cast, conv_uninterruptible
             if portals_left > 0:
                 portals_left -= 1
                 t += 10.0  # Portal re-entry time penalty
@@ -1184,6 +1272,7 @@ def simulate_boss_encounter(
                 mana_flask_timer = 0.0
                 es_recharge_delay = 0.0
                 ghost_regen_timer = 0.0
+                conv_cast = conv_uninterruptible = 0.0
                 dodge_pause_timer = 0.0
                 delayed_hits.clear()
                 stagger_dots.clear()
@@ -1209,7 +1298,7 @@ def simulate_boss_encounter(
                 ton_timer += dt
                 if ton_timer >= 8.1:
                     ton_timer -= 8.1
-                    life = min(max_life, life + 628.0 * rec_m)
+                    life = min(max(max_life, life), life + 628.0 * rec_m)
 
             if has_alchemist_boon:
                 charge_gain = (14.0 / 60.0) * dt
@@ -1219,7 +1308,7 @@ def simulate_boss_encounter(
 
             if life_flask_timer > 0.0 and not stats.no_life_flask_recovery:
                 step = min(dt, life_flask_timer)
-                life = min(max_life, life + (life_flask_total / 3.0) * step)
+                life = min(max(max_life, life), life + (life_flask_total / 3.0) * step)
                 life_flask_timer = max(0.0, life_flask_timer - dt)
             if mana_flask_timer > 0.0 and not blood_magic and not has_infernal_flame:
                 step = min(dt, mana_flask_timer)
@@ -1236,6 +1325,12 @@ def simulate_boss_encounter(
                     attrition_deaths += 1
                     _portal_reset()
                     continue
+
+            if (has_convalescence and conv_cd <= 0.0 and conv_cast <= 0.0
+                    and conv_uninterruptible <= 0.0 and dodge_pause_timer <= 0
+                    and es < max_es * 0.45 and es_recharge_ps > 0 and mana >= 20):
+                mana -= 20
+                conv_cast = 0.5
 
             # Phase transition invulnerability window (2.5s) — boss active_t is PAUSED!
             if phase_stall > 0.0:
@@ -1258,6 +1353,8 @@ def simulate_boss_encounter(
                 if dodge_pause_timer > 0.0:
                     dodge_pause_timer = max(0.0, dodge_pause_timer - dt)
                     dodge_dps_scale = 0.90 if is_passive_dmg else 0.0
+                if conv_cast > 0:
+                    dodge_dps_scale = 0.0
 
                 mana_gain = (
                     max(0.0, stats.mana_regen)
@@ -1275,7 +1372,7 @@ def simulate_boss_encounter(
                 if has_life_remnants and not chaos_immune and stats.crit_chance >= 5.0 and dodge_dps_scale > 0.0:
                     crit_p_rem = min(1.0, max(0.0, stats.crit_chance) / 100.0)
                     rem_rate = min(0.55, crit_p_rem * max(0.5, stats.speed) * 0.45)
-                    life = min(max_life * 1.35, life + max_life * 0.18 * rec_m * rem_rate * dt)
+                    life = min(max(max_life * 1.35, life), life + max_life * 0.18 * rec_m * rem_rate * dt)
 
                 if (
                     not blood_magic
@@ -1328,7 +1425,9 @@ def simulate_boss_encounter(
                             infernal_idle_timer += dt
                             if infernal_idle_timer >= 2.0 and infernal_flame > 0.0:
                                 infernal_flame = max(0.0, infernal_flame - max_infernal_flame * 0.25 * dt)
-                    life = min(max_life, life + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * rec_m * dt * uptime)
+                    life = _recover_life(stats, life, max_life,
+                            (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * rec_m * dt * uptime,
+                            stats.life_leech_rate * rec_m * dt * uptime)
                     if max_es > 0 and stats.es_leech_rate > 0:
                         es = min(es_cap, es + stats.es_leech_rate * rec_m * dt * uptime)
                 else:
@@ -1337,7 +1436,9 @@ def simulate_boss_encounter(
                     dmg = delivered_dps_base * dt * 0.65 * ratio * dodge_dps_scale
                     boss_hp -= dmg
                     damage_dealt += dmg
-                    life = min(max_life, life + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * rec_m * dt * 0.65 * ratio)
+                    life = _recover_life(stats, life, max_life,
+                            (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * rec_m * dt * 0.65 * ratio,
+                            stats.life_leech_rate * rec_m * dt * 0.65 * ratio)
 
                 # Advance boss CC buildup
                 if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0 and dodge_dps_scale > 0.0:
@@ -1359,9 +1460,9 @@ def simulate_boss_encounter(
 
             # Passive recovery
             if not stats.no_life_flask_recovery:
-                life = min(max_life, life + max(0.0, stats.life_regen) * rec_m * dt)
+                life = min(max(max_life, life), life + max(0.0, stats.life_regen) * rec_m * dt)
             if life_recharge_ps > 0.0 and es_recharge_delay <= 0.0:
-                life = min(max_life, life + life_recharge_ps * dt)
+                life = min(max(max_life, life), life + life_recharge_ps * dt)
             if max_es > 0:
                 if stats.es_regen > 0:
                     es = min(es_cap, es + stats.es_regen * rec_m * dt)
@@ -1369,14 +1470,18 @@ def simulate_boss_encounter(
                     step = min(dt, ghost_regen_timer)
                     es = min(es_cap, es + (stats.evasion * 0.02) * rec_m * step)
                     ghost_regen_timer = max(0.0, ghost_regen_timer - dt)
-                if has_convalescence and conv_cd <= 0.0 and conv_uninterruptible <= 0.0 and es < max_es * 0.45:
-                    conv_cd = 30.0
-                    conv_uninterruptible = 3.95
-                    es_recharge_delay = 0.0
                 if es_recharge_delay > 0 and conv_uninterruptible <= 0:
                     es_recharge_delay -= dt
                 elif es_recharge_ps > 0.0:
                     es = min(max_es, es + es_recharge_ps * dt)
+                if conv_cast > 0:
+                    conv_cast = max(0.0, conv_cast - dt)
+                    if conv_cast <= 0:
+                        conv_cd = 30.0
+                        conv_uninterruptible = 3.95
+                        es_recharge_delay = 0.0
+                if es >= max_es:
+                    conv_uninterruptible = 0.0
             elif es_recharge_delay > 0:
                 es_recharge_delay -= dt
 
@@ -1454,13 +1559,14 @@ def simulate_boss_encounter(
                                 armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                             )
                         else:
-                            hit_dmg = _mitigated_damage(raw_hit, chaos_mh, pool)
+                            hit_dmg = _mitigated_damage(raw_hit, chaos_mh, chaos_pool)
                         if hit_dmg > 0.0:
                             if conv_uninterruptible <= 0:
                                 es_recharge_delay = es_delay_cfg
                             es, mana, life, life_loss = _apply_hit_damage(
                                 hit_dmg, es, mana, life, mom_frac=mom_frac,
-                                is_chaos=is_chaos_hit, chaos_immune=chaos_immune, eternal_life=eternal_life,
+                                is_chaos=is_chaos_hit, chaos_immune=chaos_immune,
+                                chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
                             )
                             if life > 0 and stagger_echo_ratio > 0.0:
                                 if stagger_is_dot and life_loss > 0.0:
@@ -1507,13 +1613,14 @@ def simulate_boss_encounter(
                             armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                         )
                     else:
-                        slam_dmg = _mitigated_damage(raw_slam, chaos_mh, pool)
+                        slam_dmg = _mitigated_damage(raw_slam, chaos_mh, chaos_pool)
                     if slam_dmg > 0.0:
                         if conv_uninterruptible <= 0:
                             es_recharge_delay = es_delay_cfg
                         es, mana, life, slam_life_loss = _apply_hit_damage(
                             slam_dmg, es, mana, life, mom_frac=mom_frac,
-                            is_chaos=is_chaos_slam, chaos_immune=chaos_immune, eternal_life=eternal_life,
+                            is_chaos=is_chaos_slam, chaos_immune=chaos_immune,
+                            chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
                         )
                         if life > 0 and stagger_echo_ratio > 0.0:
                             if stagger_is_dot and slam_life_loss > 0.0:
@@ -1542,6 +1649,7 @@ def simulate_boss_encounter(
         else:
             total_elapsed_all += max(t, 25.0) + 15.0  # failed attempt time + reset cost
 
+        elapsed_combat += t
         total_realized_dps += damage_dealt / max(dt, t)
         total_mana_uptime += mana_ok_ticks / max(1, active_ticks)
         total_dmg_progress += min(1.0, damage_dealt / max(1.0, boss.hp))
@@ -1573,6 +1681,7 @@ def simulate_boss_encounter(
 
     return BossSimReport(
         encounter_name=boss.name,
+        elapsed_combat_seconds=elapsed_combat,
         runs=completed_runs,
         kill_rate=round(kill_rate, 3),
         survival_rate=round(deathless_rate, 3),
@@ -1589,6 +1698,7 @@ def simulate_boss_encounter(
     )
 
 
+@_snapshot_constants
 def simulate_pinnacle_suite(
     stats: BuildStats,
     runs: int = 12,
@@ -1681,6 +1791,7 @@ def simulate_pinnacle_suite(
     )
 
 
+@_snapshot_constants
 def run_deterministic_hc_stress_test(
     stats: BuildStats,
     main_gem: GemInfo | None = None,
@@ -1714,6 +1825,8 @@ def run_deterministic_hc_stress_test(
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     max_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     pool = max_life + max_es + (max_mana * mom_frac)
+    chaos_pool = _chaos_hit_pool(stats, pool)
+    normal_chaos_es = getattr(stats, "chaos_not_double_es_damage", False)
     phys_mh = max(1.0, float(stats.phys_max_hit))
     ele_mh = max(1.0, float(stats.min_ele_max_hit))
     chaos_mh = float(stats.chaos_max_hit) if float(stats.chaos_max_hit or 0.0) > 1.0 else min(phys_mh, ele_mh)
@@ -1730,7 +1843,8 @@ def run_deterministic_hc_stress_test(
 
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     enfeeble_m = 0.89 if ("enfeeble" in buffs_low and not getattr(stats, "cannot_apply_curses", False)) else 1.0
-    has_conv = "convalescence" in buffs_low
+    has_conv = "convalescence" in buffs_low and max_mana >= 20
+    life_upfront, life_spend_ps = _life_payment(stats)
 
     # Honest 2.1s recovery budget after eating a heavy hit (passive regen + active leech + flask tick + Convalescence if present)
     life_flask_2s = 0.0 if stats.no_life_flask_recovery else (1104.0 * (0.5 if eternal_youth else 1.0) * (2.1 / 3.0))
@@ -1740,11 +1854,8 @@ def run_deterministic_hc_stress_test(
         + life_flask_2s
     )
     es_rech_rate = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
-    es_rec_2s = (
-        max(0.0, stats.es_regen) * 2.1
-        + max(0.0, stats.es_leech_rate) * 1.4
-        + (es_rech_rate * 2.1 if has_conv else (es_rech_rate * max(0.0, 2.1 - float(stats.es_recharge_delay or 4.0))))
-    )
+    es_rec_2s = max(0.0, stats.es_regen) * 2.1 + max(0.0, stats.es_leech_rate) * 1.4
+    natural_recharge_s = max(0.0, 2.1 - float(stats.es_recharge_delay or 4.0))
 
     failed: list[str] = []
     worst_rem_pct = 100.0
@@ -1767,10 +1878,11 @@ def run_deterministic_hc_stress_test(
             dmg1 = _mitigated_damage(heavy_raw, ele_mh, pool, armour=stats.armour, is_ele=True, armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res)
             dmg2 = _mitigated_damage(followup_raw, ele_mh, pool, armour=stats.armour, is_ele=True, armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res)
         else:
-            dmg1 = _mitigated_damage(heavy_raw, chaos_mh, pool)
-            dmg2 = _mitigated_damage(followup_raw, chaos_mh, pool)
+            dmg1 = _mitigated_damage(heavy_raw, chaos_mh, chaos_pool)
+            dmg2 = _mitigated_damage(followup_raw, chaos_mh, chaos_pool)
         cur_e, cur_m, cur_l, _ = _apply_hit_damage(
-            dmg1, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune, eternal_life=eternal_life
+            dmg1, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune,
+            chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
         )
         rem_after_1 = ((cur_l + cur_e + cur_m * mom_frac) / max(1.0, pool)) * 100.0 if cur_l > 0.0 else -10.0
         survived_1 = cur_l > 0.0
@@ -1781,15 +1893,20 @@ def run_deterministic_hc_stress_test(
             continue
         # 2.1s recovery window + stagger echo + follow-up normal boss swing
         if not chaos_immune:
-            cur_l = min(max_life, cur_l + life_rec_2s)
+            cur_l = min(max_life, max(1.0, cur_l + life_rec_2s - max(life_upfront, life_spend_ps * 1.4)))
         if max_es > 0.0:
-            cur_e = min(max_es, cur_e + es_rec_2s)
+            recharge_s = natural_recharge_s
+            if has_conv and cur_m >= 20 and cur_e < max_es * 0.45 and recharge_s < 1.6:
+                cur_m -= 20
+                recharge_s = 1.6  # Half a second of the window is spent casting.
+            cur_e = min(max_es, cur_e + es_rec_2s + es_rech_rate * recharge_s)
         if stagger_echo_ratio > 0.0:
             cur_e, cur_m, cur_l, _ = _apply_hit_damage(
                 dmg1 * stagger_echo_ratio, cur_e, cur_m, cur_l, mom_frac=mom_frac, eternal_life=eternal_life
             )
         cur_e, cur_m, cur_l, _ = _apply_hit_damage(
-            dmg2, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune, eternal_life=eternal_life
+            dmg2, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune,
+            chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
         )
         rem_after_2 = ((cur_l + cur_e + cur_m * mom_frac) / max(1.0, pool)) * 100.0 if cur_l > 0.0 else -10.0
         worst_rem_pct = min(worst_rem_pct, rem_after_1, rem_after_2)
@@ -1826,11 +1943,11 @@ def run_deterministic_hc_stress_test(
     has_ton = "time of need" in buffs_low
     has_gd = "ghost dance" in buffs_low
     es_delay_val = float(stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0)
-    es_rech_credit = (
-        es_rech_rate * 0.35
-        if has_conv
-        else (es_rech_rate * max(0.08, 0.28 - max(0.0, es_delay_val - 2.0) * 0.06) if es_delay_val <= 4.5 else 0.0)
-    )
+    # Cooldown starts after protection ends. Do not assume 35% protected
+    # uptime when at most 3.95 seconds of each 34.45s cycle are protected.
+    natural = max(0.08, 0.28 - max(0.0, es_delay_val - 2.0) * 0.06) if es_delay_val <= 4.5 else 0.0
+    protected = 3.95 / (30 + 0.5 + 3.95) if has_conv else 0.0
+    es_rech_credit = es_rech_rate * (protected + (1 - protected) * natural)
     ton_ps = (628.0 / 8.1) if (has_ton and not stats.no_life_flask_recovery and not chaos_immune) else 0.0
     gd_ps = (float(stats.evasion or 0.0) * 0.012) if (has_gd and max_es > 0.0) else 0.0
     # Honest sustained Life Flask emergency buffer (only when Life Flask is usable & not CI)
@@ -1844,7 +1961,8 @@ def run_deterministic_hc_stress_test(
         + es_rech_credit
         + ton_ps
         + gd_ps
-    ) * 0.62
+    ) * 0.62 - life_spend_ps
+    details["life_spend_ps"] = round(life_spend_ps, 1)
     details["reduced_recovery_ps"] = round(rec_under_red, 1)
     # Require real sustained recovery (>= 95/s non-flask or >= 150/s incl. flask emergency sustain)
     if rec_under_red < 95.0 and (rec_under_red + flask_sustain_ps * 0.62) < 150.0:
@@ -1914,6 +2032,24 @@ class RouteTotals:
         return self.cleared_hp / self.combat if self.combat else 0.0
 
 
+@dataclass(frozen=True)
+class RoutePayment:
+    """Cost of a complete use and any additional drain during a held action."""
+    uses_per_second: float
+    mana: float
+    life: float
+    mana_drain: float = 0.0
+    life_drain: float = 0.0
+
+    def cost(self, seconds: float) -> tuple[float, float]:
+        # A short contact still starts an action. Only a held skill can
+        # release early and pay a fraction of its full channel drain.
+        uses = max(1.0, self.uses_per_second * seconds)
+        return (self.mana * uses + self.mana_drain * seconds,
+                self.life * uses + self.life_drain * seconds)
+
+
+@_snapshot_constants
 def _simulate_interleaved_waystone_route(
     stats: BuildStats,
     route: dict[str, Any],
@@ -1932,7 +2068,8 @@ def _simulate_interleaved_waystone_route(
     overlap: float = 0.0,
     rotation_accounted: bool = False,
     totals: RouteTotals | None = None,
-    constants: dict[str, Any] | None = None,
+    pack_payment: RoutePayment | None = None,
+    boss_payment: RoutePayment | None = None,
 ) -> MapSimReport:
     """Opt-in interleaved Waystone route simulator (`MAPPING.md` line 89).
 
@@ -1985,9 +2122,8 @@ def _simulate_interleaved_waystone_route(
         for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
     )
 
-    gc = constants if constants is not None else load_game_constants()
+    gc = _constants()
     base_move_speed = max(1.0, float(gc.get("baseMoveSpeed", 3.7)))
-    deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
     base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
     max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
     base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
@@ -2000,10 +2136,10 @@ def _simulate_interleaved_waystone_route(
         move_mps *= 1.22
 
     evade_p = _level_aware_evasion_avoid_prob(
-        stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level, constants=gc
+        stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level
     )
     evade_p_boss = _level_aware_evasion_avoid_prob(
-        b_stats, eff_level, accuracy_base=acc_base, constants=gc,
+        b_stats, eff_level, accuracy_base=acc_base,
         pob_evade_enemy_level=None if rotation_accounted else pob_evade_enemy_level,
     )
 
@@ -2012,10 +2148,12 @@ def _simulate_interleaved_waystone_route(
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     max_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     pool = max_life + max_es + (max_mana * mom_frac)
+    chaos_pool = _chaos_hit_pool(stats, pool)
+    normal_chaos_es = getattr(stats, "chaos_not_double_es_damage", False)
 
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
     avg_block_p = 0.5 * (block_p + spell_block_p)
-    deflect_p = min(deflect_cap, max(0.0, stats.deflect_chance / 100.0))
+    deflect_p = _additional_deflect_chance(stats)
     deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
     deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
@@ -2045,7 +2183,7 @@ def _simulate_interleaved_waystone_route(
     ele_mh = max(1.0, stats.min_ele_max_hit)
     chaos_mh = float(stats.chaos_max_hit) if float(stats.chaos_max_hit or 0.0) > 1.0 else min(phys_mh, ele_mh)
 
-    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov, shotgun_overlap_factor as _sg_ov
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov
 
     sg_pack = _sg_ov(
         stats.projectile_count,
@@ -2054,12 +2192,6 @@ def _simulate_interleaved_waystone_route(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
-    ) * _bar_ov(
-        pack_gem,
-        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
-        shattered=(float(combo_rotation_mult) < 0.999),
-        target="pack",
-        skill_flags=getattr(stats, "skill_flags", None),
     )
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_boss_uptime_factor(pack_gem, stats.speed)
@@ -2088,7 +2220,7 @@ def _simulate_interleaved_waystone_route(
     meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats)
     boss_cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
     delivered_boss_dps = max(1.0, b_stats.effective_dps * sg_boss * meta_dps_boss * boss_cadence * boss_res_mult)
-    if rotation_accounted:
+    if rotation_accounted or stats.skill_flags.get("paid_contact_cycle"):
         # Candidate probes already paid for setup and single-target projectile overlap.
         # Mana is simulated on the route and only pack hits receive area coverage.
         delivered_pack_dps = max(1.0, stats.effective_dps * pack_curse_factor * pack_res_mult * meta_dps_pack)
@@ -2104,10 +2236,6 @@ def _simulate_interleaved_waystone_route(
     if rotation_accounted and pack_gem and not set(pack_gem.tags) & {"minion", "totem", "trigger", "meta"}:
         if stats.speed > 0:
             use_time = 1.0 / stats.speed
-        if pack_gem.name.lower() in ("snipe", "flameblast", "plasma blast"):
-            use_time = max(use_time, 1.45)
-        if pack_gem.name.lower() == "hexblast":
-            use_time = max(use_time, 3.2)
     xbow_clip = (
         max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
         if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
@@ -2181,7 +2309,7 @@ def _simulate_interleaved_waystone_route(
                         ghost_shroud_timer -= 10.1
                         ghost_shrouds = min(3, ghost_shrouds + 1)
                 if not chaos_immune and not stats.no_life_flask_recovery:
-                    life = min(max_life, life + max(0.0, stats.life_regen) * player_rec_mult * walk_s)
+                    life = min(max(max_life, life), life + max(0.0, stats.life_regen) * player_rec_mult * walk_s)
                 if max_es > 0.0 and stats.es_regen > 0.0:
                     es = min(max_es, es + max(0.0, stats.es_regen) * player_rec_mult * walk_s)
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
@@ -2192,7 +2320,7 @@ def _simulate_interleaved_waystone_route(
                     if max_es > 0.0 and es_recharge_ps > 0.0:
                         es = min(max_es, es + es_recharge_ps * rech_win)
                     if not chaos_immune and life_recharge_ps > 0.0:
-                        life = min(max_life, life + life_recharge_ps * rech_win)
+                        life = min(max(max_life, life), life + life_recharge_ps * rech_win)
 
             if st_kind == "return" or not groups:
                 run_travel_s += walk_s
@@ -2210,6 +2338,8 @@ def _simulate_interleaved_waystone_route(
                 b_atk_max = max((float(g["attack_test_max"]) for g in groups), default=750.0)
                 dt = 0.25
                 b_elapsed = 0.0
+                paid_seconds = 0.0
+                paid_mana = paid_life = 0.0
                 b_timeout = 90.0
                 b_hit_interval = max(0.75, 1.35 / monster_speed_mult)
                 b_slam_interval = max(3.5, 6.0 / monster_speed_mult)
@@ -2221,8 +2351,12 @@ def _simulate_interleaved_waystone_route(
                     b_elapsed += dt
                     clock_s += dt
                     run_boss_s += dt
-                    casts_dt = max(0.2, b_stats.speed) * dt
-                    cost_dt = 0.0 if (blood_magic or has_infernal_flame) else b_stats.effective_mana_drain_per_sec(max(0.2, b_stats.speed), xbow_clip_boss) * dt
+                    if boss_payment:
+                        # Pay the opening action once, then only incremental costs.
+                        mana_due, _ = boss_payment.cost(paid_seconds + dt)
+                        cost_dt = max(0.0, mana_due - paid_mana)
+                    else:
+                        cost_dt = 0.0 if (blood_magic or has_infernal_flame) else b_stats.effective_mana_drain_per_sec(max(0.2, b_stats.speed), xbow_clip_boss) * dt
                     if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                         mana = min(
                             max_mana,
@@ -2232,6 +2366,8 @@ def _simulate_interleaved_waystone_route(
                             mana_flask_charges -= 10.0
                             mana = min(max_mana, mana + (mana_flask_total / 3.0) * min(3.0, dt * 4.0))
 
+                    if boss_payment:
+                        paid_mana += min(cost_dt, mana)
                     if cost_dt <= 0.1 or mana >= cost_dt:
                         if cost_dt > 0.0:
                             mana = max(0.0, mana - cost_dt)
@@ -2244,13 +2380,17 @@ def _simulate_interleaved_waystone_route(
                         dmg_tick = delivered_boss_dps * dt * 0.60 * act_ratio
 
                     boss_hp -= dmg_tick
+                    if boss_payment:
+                        paid_seconds += dt * act_ratio
+                        _, life_due = boss_payment.cost(paid_seconds)
+                        life = max(1.0, life - (life_due - paid_life))
+                        paid_life = life_due
                     if not chaos_immune:
                         if not stats.no_life_flask_recovery:
-                            life = min(max_life, life + max(0.0, b_stats.life_regen) * player_rec_mult * dt)
-                        life = min(
-                            max_life,
-                            life + (max(0.0, b_stats.life_leech_rate) + max(0.0, b_stats.life_on_hit_rate)) * player_rec_mult * dt * act_ratio,
-                        )
+                            life = min(max(max_life, life), life + max(0.0, b_stats.life_regen) * player_rec_mult * dt)
+                        life = _recover_life(b_stats, life, max_life,
+                            (max(0.0, b_stats.life_leech_rate) + max(0.0, b_stats.life_on_hit_rate)) * player_rec_mult * dt * act_ratio,
+                            b_stats.life_leech_rate * player_rec_mult * dt * act_ratio)
                     if max_es > 0.0:
                         if b_stats.es_regen > 0.0:
                             es = min(max_es, es + max(0.0, b_stats.es_regen) * player_rec_mult * dt)
@@ -2263,7 +2403,7 @@ def _simulate_interleaved_waystone_route(
 
                     if not stats.no_life_flask_recovery and not chaos_immune and life < max_life * 0.60 and life_flask_charges >= 10.0:
                         life_flask_charges -= 10.0
-                        life = min(max_life, life + life_flask_total * 0.45)
+                        life = min(max(max_life, life), life + life_flask_total * 0.45)
 
                     # Boss normal attack probe from extracted actor damage range
                     if boss_hp > 0.0 and b_elapsed >= next_b_hit:
@@ -2277,10 +2417,10 @@ def _simulate_interleaved_waystone_route(
                                 if deflect_p > 0.0 and rng.random() < deflect_p:
                                     raw_b *= deflect_mult
                                 hit_b = (
-                                    _mitigated_damage(raw_b, phys_mh, pool, armour=b_stats.armour, is_phys=True, constants=gc)
+                                    _mitigated_damage(raw_b, phys_mh, pool, armour=b_stats.armour, is_phys=True)
                                     if is_phys_b
                                     else _mitigated_damage(
-                                        raw_b * 1.35, ele_mh, pool, armour=b_stats.armour, is_ele=True, constants=gc,
+                                        raw_b * 1.35, ele_mh, pool, armour=b_stats.armour, is_ele=True,
                                         armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                                     )
                                 )
@@ -2298,7 +2438,7 @@ def _simulate_interleaved_waystone_route(
                             raw_s = b_atk_max * 4.2 * shock_mult
                             if deflect_p > 0.0 and rng.random() < deflect_p:
                                 raw_s *= deflect_mult
-                            slam_b = _mitigated_damage(raw_s, phys_mh, pool, armour=b_stats.armour, is_phys=True, constants=gc)
+                            slam_b = _mitigated_damage(raw_s, phys_mh, pool, armour=b_stats.armour, is_phys=True)
                             if slam_b > 0.0:
                                 es_recharge_delay = es_delay_cfg
                                 es, mana, life, _ = _apply_hit_damage(
@@ -2326,7 +2466,7 @@ def _simulate_interleaved_waystone_route(
                     boss_killed = True
                     boss_defeat_at = clock_s
                     if not chaos_immune and not stats.no_life_flask_recovery:
-                        life = min(max_life, life + max(0.0, b_stats.life_on_kill) * player_rec_mult)
+                        life = min(max(max_life, life), life + max(0.0, b_stats.life_on_kill) * player_rec_mult)
                         life_flask_charges = min(70.0, life_flask_charges + 10.0)
                     if max_es > 0.0:
                         es = min(max_es, es + max(0.0, b_stats.es_on_kill) * player_rec_mult)
@@ -2350,18 +2490,20 @@ def _simulate_interleaved_waystone_route(
                 est_dur = max(floor_step, (work / delivered_pack_dps) * rng.uniform(0.90, 1.10))
 
                 # Action cost & mana starvation check BEFORE completing kills
-                casts_step = max(1.0, max(0.2, stats.speed) * est_dur)
-                per_use_need = (max(0.0, stats.mana_cost) / xbow_clip) * casts_step
-                chan_need = stats.effective_mana_drain_per_sec(max(0.2, stats.speed), xbow_clip) * est_dur
-                mana_need = 0.0 if (blood_magic or has_infernal_flame) else max(per_use_need, chan_need)
+                if pack_payment:
+                    mana_need, life_need = pack_payment.cost(est_dur)
+                    life = max(1.0, life - min(life_need, pack_payment.life))
+                else:
+                    casts_step = max(1.0, max(0.2, stats.speed) * est_dur)
+                    per_use_need = (max(0.0, stats.mana_cost) / xbow_clip) * casts_step
+                    chan_need = stats.effective_mana_drain_per_sec(max(0.2, stats.speed), xbow_clip) * est_dur
+                    mana_need = 0.0 if (blood_magic or has_infernal_flame) else max(per_use_need, chan_need)
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
-                    mana_avail = min(
-                        max_mana,
-                        mana + (max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)) * est_dur,
-                    )
+                    mana_avail = mana + (max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate)
+                                         + max(0.0, stats.mana_on_hit_rate)) * est_dur
                     if mana_need > mana_avail and mana_flask_charges >= 10.0:
                         mana_flask_charges -= 10.0
-                        mana_avail = min(max_mana, mana_avail + mana_flask_total * min(1.0, (est_dur + 0.5) / 3.0))
+                        mana_avail += mana_flask_total * min(1.0, (est_dur + 0.5) / 3.0)
                     if mana_need > mana_avail + 1e-6:
                         total_mana_starved += 1
                         throttle = max(0.30, mana_avail / max(1e-6, mana_need))
@@ -2369,7 +2511,7 @@ def _simulate_interleaved_waystone_route(
                         mana = 0.0
                     else:
                         duration = est_dur
-                        mana = max(0.0, mana_avail - mana_need)
+                        mana = min(max_mana, max(0.0, mana_avail - mana_need))
                 else:
                     duration = est_dur
 
@@ -2388,15 +2530,16 @@ def _simulate_interleaved_waystone_route(
                         raw_contact *= (1.0 - deflect_p) + deflect_p * deflect_mult
                     is_chaos_c = rng.random() < 0.12
                     mit_c = (
-                        (0.0 if chaos_immune else _mitigated_damage(raw_contact, chaos_mh, pool, constants=gc))
+                        (0.0 if chaos_immune else _mitigated_damage(raw_contact, chaos_mh, chaos_pool))
                         if is_chaos_c
-                        else _mitigated_damage(raw_contact, min(phys_mh, ele_mh), pool, armour=stats.armour, is_phys=True, constants=gc)
+                        else _mitigated_damage(raw_contact, min(phys_mh, ele_mh), pool, armour=stats.armour, is_phys=True)
                     )
                     if mit_c > 0.0:
                         es_recharge_delay = es_delay_cfg
                         es, mana, life, _ = _apply_hit_damage(
                             mit_c, es, mana, life, mom_frac=mom_frac,
-                            is_chaos=is_chaos_c, chaos_immune=chaos_immune, eternal_life=eternal_life,
+                            is_chaos=is_chaos_c, chaos_immune=chaos_immune,
+                            chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
                         )
                         if life > 0.0 and has_ghost_dance and ghost_shrouds > 0 and max_es > 0.0:
                             ghost_shrouds -= 1
@@ -2418,10 +2561,10 @@ def _simulate_interleaved_waystone_route(
                                 if deflect_p > 0.0 and rng.random() < deflect_p:
                                     raw_r *= deflect_mult
                                 mit_r = (
-                                    _mitigated_damage(raw_r, phys_mh, pool, armour=stats.armour, is_phys=True, constants=gc)
+                                    _mitigated_damage(raw_r, phys_mh, pool, armour=stats.armour, is_phys=True)
                                     if is_phys_r
                                     else _mitigated_damage(
-                                        raw_r * 1.25, ele_mh, pool, armour=stats.armour, is_ele=True, constants=gc,
+                                        raw_r * 1.25, ele_mh, pool, armour=stats.armour, is_ele=True,
                                         armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
                                     )
                                 )
@@ -2457,7 +2600,9 @@ def _simulate_interleaved_waystone_route(
                         + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * duration
                         + (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_on_kill) * enemy_count)
                     ) * player_rec_mult
-                    life = min(max_life, life + life_gain)
+                    if pack_payment:
+                        life_gain = max(1.0 - life, life_gain - max(0.0, life_need - pack_payment.life))
+                    life = _recover_life(stats, life, max_life, life_gain, stats.life_leech_rate * duration * player_rec_mult)
                     if not stats.no_life_flask_recovery:
                         charge_gain = sum(
                             int(g["count"]) * (5.0 if g["rarity"] == "rare" else 2.0 if g["rarity"] == "magic" else 0.8)
@@ -2466,7 +2611,7 @@ def _simulate_interleaved_waystone_route(
                         life_flask_charges = min(70.0, life_flask_charges + charge_gain)
                         if life < max_life * 0.65 and life_flask_charges >= 10.0:
                             life_flask_charges -= 10.0
-                            life = min(max_life, life + life_flask_total * min(1.0, (duration + 1.5) / 3.0))
+                            life = min(max(max_life, life), life + life_flask_total * min(1.0, (duration + 1.5) / 3.0))
                 if max_es > 0.0:
                     es_gain = (
                         max(0.0, stats.es_regen) * duration
@@ -2587,7 +2732,8 @@ def _compute_exposure_profile(
     mlow = pack_gem.name.lower() if pack_gem is not None else ""
     desc_low = (pack_gem.description or "").lower() if pack_gem is not None else ""
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
-    spd = max(0.35, float(stats.speed or 1.2))
+    action_speed = getattr(stats, "minion_speed", 0.0) if "minion" in tags else 0.0
+    spd = max(0.35, float(action_speed or stats.speed or 1.2))
 
     # 1. Time to first damage (separates instant/fast attacks from charge-up or delayed detonators)
     windup = min(1.10, 0.45 / spd)
@@ -2620,7 +2766,9 @@ def _compute_exposure_profile(
 
     cc_pack_layers: list[float] = []
     cc_rare_layers: list[float] = []
-    if stats.freeze_chance >= 15.0 or (cold_share >= 0.35 and "cold" in tags):
+    if not stats.cannot_freeze and (
+        stats.freeze_chance >= 15.0 or (cold_share >= 0.35 and "cold" in tags and not stats.cold_cannot_freeze)
+    ):
         f_p = min(0.78, 0.56 + min(0.22, float(stats.freeze_chance or 20.0) / 220.0))
         f_r = min(0.45, 0.28 + min(0.17, float(stats.freeze_chance or 20.0) / 300.0))
         cc_pack_layers.append(f_p)
@@ -2671,6 +2819,7 @@ def _lv95_xp_efficiency(deathless_rate: float) -> float:
     return round(max(0.0, 1.0 - death_prob * 18.0), 3)
 
 
+@_snapshot_constants
 def simulate_map_run(
     stats: BuildStats,
     main_gem: GemInfo | None = None,
@@ -2682,6 +2831,7 @@ def simulate_map_run(
     clear_gem: GemInfo | None = None,
     playstyle: str = "softcore",
     *,
+    rare_stats: BuildStats | None = None,
     interleaved: bool = False,
     interleaved_route: dict[str, Any] | str | None = None,
     stop_at_objective: bool = True,
@@ -2740,23 +2890,25 @@ def simulate_map_run(
         for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
     )
 
-    gc = load_game_constants()
+    gc = _constants()
     base_move_speed = max(1.0, float(gc.get("baseMoveSpeed", 3.7)))
-    deflect_cap = min(1.0, max(0.0, float(gc.get("deflectChanceCap", 95.0)) / 100.0))
     base_deflect_eff = float(gc.get("baseDeflectEffect", 40.0))
     max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
     base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
     map_acc = _monster_accuracy(mp.boss_profile.enemy_level, mp.boss_profile.enemy_accuracy)
 
     # Extra monster elemental resistance scaling (e.g. Tanky Rares / Dangerous Mods scenarios)
-    ele_res_dps_mult = 1.0
-    if sc_extra_res > 0.0:
-        tot_d = max(1e-6, stats.physical_dps + stats.fire_dps + stats.cold_dps + stats.lightning_dps + stats.chaos_dps)
-        e_share = (stats.fire_dps + stats.cold_dps + stats.lightning_dps) / tot_d if tot_d > 1.0 else 0.0
-        if e_share > 0.0:
-            base_m = 0.70
-            juiced_m = max(0.25, 1.0 - min(75.0, 30.0 + sc_extra_res) / 100.0)
-            ele_res_dps_mult = max(0.25, (1.0 - e_share) + e_share * (juiced_m / base_m))
+    def _resistance_multiplier(st: BuildStats) -> float:
+        if sc_extra_res <= 0.0:
+            return 1.0
+        ele = st.fire_dps + st.cold_dps + st.lightning_dps
+        total = st.physical_dps + ele + st.chaos_dps
+        if total <= 1.0:
+            return 1.0
+        juiced_m = max(0.25, 1.0 - (30.0 + sc_extra_res) / 100.0)
+        return max(0.25, 1.0 - ele / total * (1.0 - juiced_m / 0.70))
+
+    ele_res_dps_mult = _resistance_multiplier(stats)
 
     coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
     # PoE2 base player movement speed from live `constants.json` (3.7 m/s in 0.5)
@@ -2794,10 +2946,12 @@ def simulate_map_run(
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
     max_mana = unreserved_mana
     pool = max_life + max_es + (max_mana * mom_frac)
+    chaos_pool = _chaos_hit_pool(stats, pool)
+    normal_chaos_es = getattr(stats, "chaos_not_double_es_damage", False)
     evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=map_acc, pob_evade_chance=stats.evade_chance)
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
     avg_block_p = 0.5 * (block_p + spell_block_p)
-    deflect_p = min(deflect_cap, max(0.0, stats.deflect_chance / 100.0))
+    deflect_p = _additional_deflect_chance(stats)
     deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
     deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
@@ -2831,7 +2985,7 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    from poe2_engine.rotation_optimizer import barricade_overlap_factor as _bar_ov_pack, shotgun_overlap_factor as _sg_ov_pack
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_pack
 
     sg_pack = _sg_ov_pack(
         stats.projectile_count,
@@ -2840,12 +2994,6 @@ def simulate_map_run(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
-    ) * _bar_ov_pack(
-        pack_gem,
-        area_of_effect_mod=float(getattr(stats, "area_of_effect_mod", 1.0) or 1.0),
-        shattered=(float(combo_rotation_mult) < 0.999),
-        target="pack",
-        skill_flags=getattr(stats, "skill_flags", None),
     )
     # Normal map mobs freeze ~50x faster than Pinnacle bosses; floor 2-button pack cadence at 0.45 when no clear_gem
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
@@ -2853,6 +3001,8 @@ def simulate_map_run(
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
     eff_dps = max(1.0, stats.effective_dps * sg_pack * meta_dps_mult * sk_up_pack * pack_rot)
+    if stats.skill_flags.get("paid_contact_cycle"):
+        eff_dps = max(1.0, stats.effective_dps * meta_dps_mult)
     # Honest white-pack curse uptime vs Blasphemy / Hand of Chayula automation:
     # PoB2 includes self-cast offensive curses in `stats.effective_dps` at 100% instant uptime,
     # whereas players do NOT stop to self-cast a 1.5s-delay curse on 55 white packs (only Rares & Bosses).
@@ -2913,7 +3063,6 @@ def simulate_map_run(
     first_hit_s = exp_prof["first_hit_s"]
     init_cov_frac = exp_prof["init_cov_frac"]
     cc_pack_frac = exp_prof["cc_pack_frac"]
-    cc_rare_frac = exp_prof["cc_rare_frac"]
     eff_range_buf = exp_prof["range_buffer_s"] * sc_range_comp
 
     # Scale map DPS by scenario extra ele res
@@ -2927,10 +3076,42 @@ def simulate_map_run(
         else 1.0
     )
     mana_drain_ps_map = 0.0 if (blood_magic or has_infernal_flame) else stats.effective_mana_drain_per_sec(max(0.2, stats.speed), xbow_clip_map)
+    # A pack calculation of the same skill can contain extra targets, a
+    # different damage part or cheaper setup. It is not a second attack
+    # available on a lone rare. Only compare an independently equipped
+    # clear skill, priced for one target rather than a whole pack.
+    fallback = eff_dps
+    if rare_stats and (main_gem is None or (clear_gem and clear_gem.name != main_gem.name)):
+        from .rotation_optimizer import rare_rotation_stats
+        single = rare_rotation_stats(stats, pack_gem, pack_rot)
+        fallback = max(1.0, single.effective_dps * _resistance_multiplier(single))
+        if rare_stats.effective_dps * _resistance_multiplier(rare_stats) <= fallback:
+            rare_stats = None
+    rare_source = rare_stats or stats
+    rare_dps = max(1.0, rare_stats.effective_dps * _resistance_multiplier(rare_stats)) if rare_stats else fallback
+    rare_drain = 0.0 if (rare_source.blood_magic or rare_source.has_infernal_flame) else rare_source.effective_mana_drain_per_sec(
+        max(0.2, rare_source.speed), max(1.0, rare_source.bolt_count) if rare_source.reload_time > 0 else 1.0
+    )
+    rare_income = sum(max(0.0, v) for v in (
+        rare_source.mana_regen, rare_source.mana_leech_rate, rare_source.mana_on_hit_rate,
+    ))
+    rare_gem = main_gem if rare_stats else pack_gem
+    rare_exposure = _compute_exposure_profile(rare_source, rare_gem, coverage) if rare_stats else exp_prof
+    rare_range_buffer = rare_exposure["range_buffer_s"] * sc_range_comp
+    rare_first_hit = rare_exposure["first_hit_s"]
+    cc_rare_frac = rare_exposure["cc_rare_frac"]
+    # Model repositioning only on the rare's follow-up heavy telegraphs.
+    # No roll against the opener, fast swings, or ground damage.
+    rare_dodge, rare_pause = _build_telegraph_dodge_profile(
+        rare_source, rare_gem, boss_curse_up=map_curse_up, has_temp_chains="temporal chains" in buffs_low,
+    )
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
+    pack_upfront, pack_life_drain = _life_payment(stats)
+    rare_upfront, rare_life_drain = _life_payment(rare_source)
     completed_runs = 0
     total_mana_starved = 0
     total_raw_elapsed = 0.0
+    first_failures = dict.fromkeys(("pack", "ground", "rare", "boss_death", "boss_timeout"), 0)
 
     def _apply_discrete_hit(
         raw_base: float,
@@ -2945,6 +3126,7 @@ def simulate_map_run(
         shock_mult: float,
         can_evade: bool = True,
     ) -> tuple[float, float, float, int, float]:
+        nonlocal ghost_regen_timer
         if can_evade and rng.random() < evade_p:
             return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
         blk_p = block_p if is_phys else spell_block_p
@@ -2965,17 +3147,20 @@ def simulate_map_run(
                 armour_applies_to_ele_pct=armour_ele_pct, ele_res=min_ele_res,
             )
         else:
-            mit_h = _mitigated_damage(raw_h, chaos_mh, pool)
+            mit_h = _mitigated_damage(raw_h, chaos_mh, chaos_pool)
         if mit_h <= 0.0:
             return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
         cur_es_delay = es_delay_cfg
         cur_es, cur_mana, cur_life, _ = _apply_hit_damage(
             mit_h, cur_es, cur_mana, cur_life, mom_frac=mom_frac,
-            is_chaos=is_chaos, chaos_immune=chaos_immune, eternal_life=eternal_life,
+            is_chaos=is_chaos, chaos_immune=chaos_immune,
+            chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
         )
         if cur_life > 0.0 and has_ghost_dance and cur_shrouds > 0 and max_es > 0.0:
             cur_shrouds -= 1
-            cur_es = min(es_cap, cur_es + (stats.evasion * 0.02) * sc_rec * 2.0)
+            # Ghost Dance is timed regeneration while a shroud was lost
+            # Recently. Further hits refresh the same four-second window.
+            ghost_regen_timer = 4.0
         return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
 
     for run_idx in range(runs):
@@ -2986,6 +3171,8 @@ def simulate_map_run(
         ghost_shrouds = 3 if has_ghost_dance else 0
         ghost_shroud_timer = 0.0
         conv_cd_map = 0.0
+        conv_active = 0.0
+        ghost_regen_timer = 0.0
         es_recharge_delay = 0.0
         ton_timer_map = 0.0
         life_flask_charges = 0.0 if stats.no_life_flask_recovery else 70.0
@@ -2996,10 +3183,12 @@ def simulate_map_run(
         map_portals_left = 1 if ps == "softcore" else 0
         portal_penalty_t = 0.0
 
-        def _handle_map_death() -> bool:
+        def _handle_map_death(cause: str) -> bool:
             """Return True if run continues via portal retry, False if run is dead."""
             nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana
             nonlocal life_flask_charges, mana_flask_charges, es_recharge_delay, dead
+            if not had_death:
+                first_failures[cause] += 1
             had_death = True
             if map_portals_left > 0:
                 map_portals_left -= 1
@@ -3016,38 +3205,47 @@ def simulate_map_run(
 
         # 1. Travel time across all packs
         step_travel = eff_pack_dist / move_mps
-        travel_t = eff_num_packs * step_travel
+        travel_t = 0.0
 
         # 2. Pack clearing (exposure-based discrete hits + imperfect hazards; death check BEFORE recovery!)
         pack_t = 0.0
         effective_pack_dps = eff_dps * pack_curse_factor * min(mp.mobs_per_pack, coverage)
         for _ in range(eff_num_packs):
+            travel_t += step_travel
             pack_hp = mp.mob_hp * mp.mobs_per_pack * rng.uniform(0.85, 1.15)
-            est_clear = max(pack_min_clear_s, pack_hp / effective_pack_dps)
+            if p_name_low == "ravenous swarm":
+                from poe2_engine.rotation_optimizer import swarm_pack_seconds
+
+                clear_s = swarm_pack_seconds(
+                    stats, pack_t, pack_hp, eff_dps * pack_curse_factor, coverage, mp.mobs_per_pack,
+                )
+            else:
+                clear_s = pack_hp / effective_pack_dps
+            est_clear = max(pack_min_clear_s, clear_s)
 
             # Mana sustain check BEFORE completing pack kills (mana-starved builds slow down & stay exposed!)
             t_clear = est_clear
-            if max_mana > 0.0 and mana_drain_ps_map > 0.1:
+            if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                 mana_need = mana_drain_ps_map * est_clear
-                mana_avail = min(
-                    max_mana,
-                    mana
-                    + (max(0.0, stats.mana_regen) * (est_clear + step_travel * 0.5))
-                    + (max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)) * est_clear,
-                )
+                # Cap stored mana, not the cumulative recovery spent while attacking.
+                mana_avail = mana + (max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate)
+                                     + max(0.0, stats.mana_on_hit_rate)) * est_clear
                 if mana_need > mana_avail and mana_flask_charges >= 10.0:
                     mana_flask_charges -= 10.0
-                    mana_avail = min(max_mana, mana_avail + mana_flask_total * min(1.0, (est_clear + step_travel) / 3.0))
+                    mana_avail += mana_flask_total * min(1.0, (est_clear + step_travel) / 3.0)
                 if mana_need > mana_avail + 1e-6:
                     total_mana_starved += 1
                     throttle = max(0.28, mana_avail / max(1e-6, mana_need))
                     t_clear = est_clear / throttle
                     mana = 0.0
                 else:
-                    mana = max(0.0, mana_avail - mana_need)
-                mana_flask_charges = min(70.0, mana_flask_charges + mp.mobs_per_pack * 0.85)
-                mana = min(max_mana, mana + max(0.0, stats.mana_on_kill) * mp.mobs_per_pack)
+                    mana = min(max_mana, max(0.0, mana_avail - mana_need))
 
+            # Pay the opening cast before any leech or on-kill recovery.
+            # A life cost alone cannot kill. Price further uses over the
+            # active portion, excluding movement and mana downtime.
+            life = max(1.0, life - pack_upfront)
+            extra_spend = max(0.0, pack_life_drain * est_clear - pack_upfront)
             pack_t += t_clear
             shock_m = 1.20 if (sc_shock_p > 0.0 and rng.random() < sc_shock_p) else 1.0
 
@@ -3079,7 +3277,7 @@ def simulate_map_run(
                     raw_h, is_p, is_e, is_c, es, mana, life, ghost_shrouds, es_recharge_delay, shock_m
                 )
                 if life <= 0.0:
-                    if not _handle_map_death():
+                    if not _handle_map_death("pack"):
                         break
             if dead:
                 break
@@ -3093,13 +3291,17 @@ def simulate_map_run(
                         g_raw, es, mana, life, mom_frac=mom_frac, chaos_immune=chaos_immune, eternal_life=eternal_life
                     )
                     if life <= 0.0:
-                        if not _handle_map_death():
+                        if not _handle_map_death("ground"):
                             break
             if dead:
                 break
 
             # ONLY AFTER SURVIVING CONTACT: honest active + between-pack travel recovery!
             dt_step = t_clear + step_travel
+            if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
+                mana_flask_charges = min(70.0, mana_flask_charges + mp.mobs_per_pack * 0.85)
+                mana_gain = max(0.0, stats.mana_regen) * step_travel + max(0.0, stats.mana_on_kill) * mp.mobs_per_pack
+                mana = min(max_mana, mana + mana_gain)
             if has_ghost_dance:
                 ghost_shroud_timer += dt_step
                 while ghost_shroud_timer >= 10.1:
@@ -3109,7 +3311,7 @@ def simulate_map_run(
                 ton_timer_map += dt_step
                 while ton_timer_map >= 8.1:
                     ton_timer_map -= 8.1
-                    life = min(max_life, life + 628.0 * sc_rec)
+                    life = min(max(max_life, life), life + 628.0 * sc_rec)
             if conv_cd_map > 0.0:
                 conv_cd_map = max(0.0, conv_cd_map - dt_step)
 
@@ -3120,34 +3322,33 @@ def simulate_map_run(
             if not chaos_immune:
                 life_gain = (
                     passive_life_regen * (t_clear + step_travel * 0.65)
-                    + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * t_clear
+                    + (max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)) * est_clear
                     + (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_on_kill) * mp.mobs_per_pack)
                     + life_recharge_map_ps * rech_win_step
                 ) * sc_rec
-                life = min(max_life, life + life_gain)
+                life = max(1., _recover_life(stats, life, max_life, life_gain - extra_spend,
+                                                stats.life_leech_rate * est_clear * sc_rec))
                 if not stats.no_life_flask_recovery:
                     life_flask_charges = min(70.0, life_flask_charges + mp.mobs_per_pack * 0.85)
                     if life < max_life * 0.65 and life_flask_charges >= 10.0:
                         life_flask_charges -= 10.0
-                        life = min(max_life, life + life_flask_total * sc_rec * min(1.0, dt_step / 3.0))
+                        life = min(max(max_life, life), life + life_flask_total * sc_rec * min(1.0, dt_step / 3.0))
                 if life < max_life * 0.40 and life_recharge_map_ps > 0.0:
                     stall_l = max(0.0, es_recharge_delay) + 1.0
                     travel_t += stall_l
                     es_recharge_delay = 0.0
-                    life = min(max_life, life + life_recharge_map_ps * sc_rec * 1.0)
+                    life = min(max(max_life, life), life + life_recharge_map_ps * sc_rec * 1.0)
             if max_es > 0.0:
                 es_gain = (
-                    max(0.0, stats.es_regen) * dt_step
-                    + max(0.0, stats.es_leech_rate) * t_clear
+                    stats.evasion * 0.02 * min(dt_step, ghost_regen_timer)
+                    + max(0.0, stats.es_regen) * dt_step
+                    + max(0.0, stats.es_leech_rate) * est_clear
                     + max(0.0, stats.es_on_kill) * mp.mobs_per_pack
                     + es_recharge_map_ps * rech_win_step
                 ) * sc_rec
                 es = min(es_cap, es + es_gain)
-                if es < max_es * 0.45 and has_convalescence and conv_cd_map <= 0.0 and es_recharge_map_ps > 0.0:
-                    conv_cd_map = 30.0
-                    es_recharge_delay = 0.0
-                    es = min(es_cap, es + es_recharge_map_ps * sc_rec * min(3.95, dt_step + 1.25))
-                elif es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                ghost_regen_timer = max(0.0, ghost_regen_timer - dt_step)
+                if es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
                     # Honest kite/pause to recharge ES to safe threshold (pays full delay + 2.2s travel time!)
                     stall_es = max(0.0, es_recharge_delay) + 2.2
                     travel_t += stall_es
@@ -3158,35 +3359,85 @@ def simulate_map_run(
         if not dead:
             for _ in range(mp.num_rares):
                 r_hp = mp.rare_hp * sc_rare_hp * rng.uniform(0.85, 1.25)
-                est_rare = max(0.35, r_hp / eff_dps)
+                est_rare = max(0.35, r_hp / rare_dps)
                 t_rare = est_rare
-                if max_mana > 0.0 and mana_drain_ps_map > 0.1:
-                    r_mana_need = mana_drain_ps_map * est_rare
-                    r_mana_avail = min(
-                        max_mana,
-                        mana + (max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)) * est_rare,
-                    )
-                    if r_mana_need > r_mana_avail and mana_flask_charges >= 10.0:
+                mana_flask_used = 0.0
+                if max_mana > 0.0 and rare_drain > 0.1:
+                    need = rare_drain * est_rare
+                    available = mana + rare_income * est_rare
+                    if need > available and mana_flask_charges >= 10.0:
                         mana_flask_charges -= 10.0
-                        r_mana_avail = min(max_mana, r_mana_avail + mana_flask_total * min(1.0, (est_rare + 1.0) / 3.0))
-                    if r_mana_need > r_mana_avail + 1e-6:
+                        mana_flask_used = mana_flask_total * min(1.0, est_rare / 3.0)
+                        available += mana_flask_used
+                    if need > available + 1e-6:
                         total_mana_starved += 1
-                        t_rare = est_rare / max(0.28, r_mana_avail / max(1e-6, r_mana_need))
-                        mana = 0.0
-                    else:
-                        mana = max(0.0, r_mana_avail - r_mana_need)
-                    mana_flask_charges = min(70.0, mana_flask_charges + 5.0)
+                        t_rare = est_rare / max(0.28, available / need)
 
-                pack_t += t_rare
+                # Long fights can span several recharge delays. Apply recovery only
+                # for elapsed time between swings, never after a lethal hit.
+                net_mana = (rare_income - rare_drain) * est_rare / t_rare + mana_flask_used / t_rare
+                life = max(1.0, life - rare_upfront)
+                extra_life_ps = max(0.0, rare_life_drain * est_rare - rare_upfront) / t_rare
+                attack_fraction = est_rare / t_rare
+                pause_until = 0.0
+                flask_left = 0.0
+                elapsed = 0.0
+
+                def _advance_rare(until: float) -> None:
+                    nonlocal life, es, mana, elapsed, es_recharge_delay, conv_cd_map
+                    nonlocal ghost_shrouds, ghost_shroud_timer, ton_timer_map
+                    nonlocal life_flask_charges, flask_left, ghost_regen_timer, conv_active
+                    dt = until - elapsed
+                    resting = min(dt, max(0.0, pause_until - elapsed))
+                    attacking = dt - resting
+                    elapsed = until
+                    recharge_s = max(0.0, dt - es_recharge_delay)
+                    es_recharge_delay = max(0.0, es_recharge_delay - dt)
+                    conv_cd_map = max(0.0, conv_cd_map - max(0.0, dt - conv_active))
+                    conv_active = max(0.0, conv_active - dt)
+                    if has_ghost_dance:
+                        ghost_shroud_timer += dt
+                        while ghost_shroud_timer >= 10.1:
+                            ghost_shroud_timer -= 10.1
+                            ghost_shrouds = min(3, ghost_shrouds + 1)
+                    if not chaos_immune:
+                        life_gain = (max(0.0, rare_source.life_leech_rate) + max(0.0, rare_source.life_on_hit_rate)) * attacking * attack_fraction
+                        life_gain += life_recharge_map_ps * recharge_s
+                        if not stats.no_life_flask_recovery:
+                            life_gain += max(0.0, stats.life_regen) * dt
+                            if has_time_of_need:
+                                ton_timer_map += dt
+                                while ton_timer_map >= 8.1:
+                                    ton_timer_map -= 8.1
+                                    life_gain += 628.0
+                            if life < max_life * 0.65 and life_flask_charges >= 10.0 and flask_left <= 0.0:
+                                life_flask_charges -= 10.0
+                                flask_left = 3.0
+                            life_gain += life_flask_total * min(dt, flask_left) / 3.0
+                            flask_left = max(0.0, flask_left - dt)
+                        life = max(1., _recover_life(rare_source, life, max_life, life_gain * sc_rec - extra_life_ps * attacking,
+                                                     rare_source.life_leech_rate * attacking * attack_fraction * sc_rec))
+                    if max_es > 0.0:
+                        es_gain = max(0.0, stats.es_regen) * dt + max(0.0, rare_source.es_leech_rate) * attacking * attack_fraction
+                        es_gain += stats.evasion * 0.02 * min(dt, ghost_regen_timer)
+                        ghost_regen_timer = max(0.0, ghost_regen_timer - dt)
+                        es = min(es_cap, es + (es_gain + es_recharge_map_ps * recharge_s) * sc_rec)
+                        if es >= es_cap:
+                            conv_active = 0.0
+                    if max_mana > 0.0:
+                        mana = min(max_mana, max(0.0, mana + net_mana * attacking
+                                                 + max(0.0, rare_source.mana_regen) * resting))
+
                 shock_r = 1.20 if (sc_shock_p > 0.0 and rng.random() < sc_shock_p) else 1.0
                 # Randomized first-attack timing (fast attacks possible even vs high-DPS builds!)
                 cc_rare_eff = 0.0 if rng.random() < 0.22 else cc_rare_frac
-                first_atk_t = (rng.uniform(0.24, 1.28) + eff_range_buf * 0.55) / sc_mspd
+                first_atk_t = (rng.uniform(0.24, 1.28) + rare_range_buffer * 0.55) / sc_mspd
                 atk_t = first_atk_t
                 swing_idx = 0
                 while atk_t < t_rare and not dead:
+                    _advance_rare(atk_t)
                     # CC can suppress a rare swing after first hit lands
-                    if atk_t > first_hit_s and cc_rare_eff > 0.0 and rng.random() < cc_rare_eff:
+                    if atk_t > rare_first_hit and cc_rare_eff > 0.0 and rng.random() < cc_rare_eff:
                         atk_t += rng.uniform(1.20, 1.75) / sc_mspd
                         swing_idx += 1
                         continue
@@ -3196,67 +3447,77 @@ def simulate_map_run(
                     is_c = rroll >= 0.85
                     # Heavy burst roll (28% on first fast swing, 50% on prolonged fights)
                     is_heavy = rng.random() < (0.28 if swing_idx == 0 else 0.50)
+                    if (swing_idx > 0 and is_heavy and rare_dodge > 0 and atk_t >= pause_until
+                            and rng.random() < rare_dodge):
+                        # Dodging costs time. The rare keeps attacking during
+                        # that interval, and the player cannot leech through it.
+                        pause_until = atk_t + rare_pause
+                        t_rare += rare_pause
+                        atk_t += rng.uniform(1.15, 1.75) / sc_mspd
+                        swing_idx += 1
+                        continue
                     hit_scale = (1.0 if is_heavy else 0.55) * (1.20 if is_e else (0.68 if is_c else 1.0))
                     raw_r = mp.rare_burst_hit * hit_scale * rare_inc_dmg_mult * sc_mdmg * rng.uniform(0.82, 1.18)
                     es, mana, life, ghost_shrouds, es_recharge_delay = _apply_discrete_hit(
                         raw_r, is_p, is_e, is_c, es, mana, life, ghost_shrouds, es_recharge_delay, shock_r
                     )
                     if life <= 0.0:
-                        if not _handle_map_death():
+                        if not _handle_map_death("rare"):
                             break
+                    elif conv_active > 0.0:
+                        es_recharge_delay = 0.0
+                    elif (has_convalescence and conv_cd_map <= 0 and es < max_es * 0.45
+                          and es_recharge_map_ps > 0 and mana >= 20 and atk_t >= pause_until):
+                        # Base Convalescence costs 20 mana, takes 0.5s, and
+                        # protects recharge until full or its duration ends.
+                        mana -= 20
+                        pause_until = atk_t + 0.5
+                        t_rare += 0.5
+                        _advance_rare(pause_until)
+                        conv_cd_map, conv_active = 30.0, 3.95
+                        es_recharge_delay = 0.0
                     atk_t += rng.uniform(1.15, 1.75) / sc_mspd
                     swing_idx += 1
                 if dead:
+                    pack_t += elapsed
                     break
-
-                # Honest post-rare recovery (only if alive!)
-                dt_rare = t_rare + step_travel
+                _advance_rare(t_rare)
+                pack_t += t_rare
+                travel_t += step_travel
+                rech_win_r = max(0.0, step_travel - es_recharge_delay)
+                es_recharge_delay = max(0.0, es_recharge_delay - step_travel)
+                conv_cd_map = max(0.0, conv_cd_map - max(0.0, step_travel - conv_active))
+                conv_active = max(0.0, conv_active - step_travel)
                 if has_ghost_dance:
-                    ghost_shroud_timer += dt_rare
+                    ghost_shroud_timer += step_travel
                     while ghost_shroud_timer >= 10.1:
                         ghost_shroud_timer -= 10.1
                         ghost_shrouds = min(3, ghost_shrouds + 1)
-                if conv_cd_map > 0.0:
-                    conv_cd_map = max(0.0, conv_cd_map - dt_rare)
-                rech_win_r = max(0.0, step_travel - es_recharge_delay)
-                es_recharge_delay = max(0.0, es_recharge_delay - step_travel)
-                passive_life_regen = 0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_regen)
                 if not chaos_immune:
-                    rare_life_gain = (
-                        passive_life_regen * dt_rare
-                        + max(0.0, stats.life_leech_rate) * min(t_rare, 2.0)
-                        + (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_on_kill))
-                        + life_recharge_map_ps * rech_win_r
-                    ) * sc_rec
-                    life = min(max_life, life + rare_life_gain)
+                    life_gain = life_recharge_map_ps * rech_win_r
                     if not stats.no_life_flask_recovery:
+                        life_gain += max(0.0, stats.life_regen) * step_travel + max(0.0, rare_source.life_on_kill)
                         life_flask_charges = min(70.0, life_flask_charges + 5.0)
-                        if life < max_life * 0.65 and life_flask_charges >= 10.0:
+                        if life < max_life * 0.65 and life_flask_charges >= 10.0 and flask_left <= 0.0:
                             life_flask_charges -= 10.0
-                            life = min(max_life, life + life_flask_total * sc_rec)
+                            flask_left = 3.0
+                        life_gain += life_flask_total * min(step_travel, flask_left) / 3.0
+                    life = min(max(max_life, life), life + life_gain * sc_rec)
                 if max_es > 0.0:
-                    rare_es_gain = (
-                        max(0.0, stats.es_regen) * dt_rare
-                        + max(0.0, stats.es_leech_rate) * min(t_rare, 2.0)
-                        + max(0.0, stats.es_on_kill)
-                        + es_recharge_map_ps * rech_win_r
-                    ) * sc_rec
-                    es = min(es_cap, es + rare_es_gain)
-                    if es < max_es * 0.45 and has_convalescence and conv_cd_map <= 0.0 and es_recharge_map_ps > 0.0:
-                        conv_cd_map = 30.0
-                        es_recharge_delay = 0.0
-                        es = min(es_cap, es + es_recharge_map_ps * sc_rec * min(3.95, dt_rare + 1.25))
-                    elif es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                    es_gain = max(0.0, stats.es_regen) * step_travel + max(0.0, rare_source.es_on_kill)
+                    es_gain += stats.evasion * 0.02 * min(step_travel, ghost_regen_timer)
+                    ghost_regen_timer = max(0.0, ghost_regen_timer - step_travel)
+                    es = min(es_cap, es + (es_gain + es_recharge_map_ps * rech_win_r) * sc_rec)
+                    if es >= es_cap:
+                        conv_active = 0.0
+                    if es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
                         stall_rare_es = max(0.0, es_recharge_delay) + 2.2
                         travel_t += stall_rare_es
                         es_recharge_delay = 0.0
                         es = min(es_cap, es + es_recharge_map_ps * sc_rec * 2.2)
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
-                    mana_gain = (
-                        max(0.0, stats.mana_regen) * dt_rare
-                        + max(0.0, stats.mana_leech_rate) * min(t_rare, 2.0)
-                        + max(0.0, stats.mana_on_kill)
-                    )
+                    mana_flask_charges = min(70.0, mana_flask_charges + 5.0)
+                    mana_gain = max(0.0, stats.mana_regen) * step_travel + max(0.0, rare_source.mana_on_kill)
                     mana = min(max_mana, mana + mana_gain)
 
         # 4. Map Boss encounter with CONTINUOUS carried-over resources & remaining unified portal budget!
@@ -3271,6 +3532,10 @@ def simulate_map_run(
                 "es_recharge_delay": es_recharge_delay,
                 "ghost_shrouds": float(ghost_shrouds),
                 "conv_cd": conv_cd_map,
+                "ghost_shroud_timer": ghost_shroud_timer,
+                "ghost_regen_timer": ghost_regen_timer,
+                "conv_uninterruptible": conv_active,
+                "ton_timer": ton_timer_map,
             }
             b_rep = simulate_boss_encounter(
                 boss_stats or stats, mp.boss_profile, runs=1, seed=seed + run_idx * 31,
@@ -3282,7 +3547,12 @@ def simulate_map_run(
                 damage_mult=sc_mdmg,
                 monster_speed_mult=sc_mspd,
             )
-            boss_t = b_rep.kill_ttk_seconds
+            boss_t = b_rep.elapsed_combat_seconds
+            if not had_death:
+                if b_rep.deathless_rate < 1.0:
+                    first_failures["boss_death"] += 1
+                elif not b_rep.kill_rate:
+                    first_failures["boss_timeout"] += 1
             if b_rep.deathless_rate < 1.0:
                 had_death = True
             if b_rep.kill_rate > 0.0:
@@ -3340,9 +3610,12 @@ def simulate_map_run(
         deathless_rate=round(deathless_rate, 3),
         xp_efficiency_factor=xp_eff,
         all_hc_scenarios_passed=(deathless_rate >= 1.0),
+        first_failure_counts=first_failures,
+        elapsed_seconds=total_raw_elapsed,
     )
 
 
+@_snapshot_constants
 def simulate_map_suite(
     stats: BuildStats,
     main_gem: GemInfo | None = None,
@@ -3354,6 +3627,7 @@ def simulate_map_suite(
     clear_gem: GemInfo | None = None,
     playstyle: str = "softcore",
     *,
+    rare_stats: BuildStats | None = None,
     stop_on_death: bool = False,
 ) -> MapSimReport:
     """Simulate across the weighted 7-scenario Juiced T15 distribution (tracking per-scenario HC gates)."""
@@ -3387,6 +3661,7 @@ def simulate_map_suite(
     for s_idx, (sc, sc_runs) in enumerate(alloc):
         rep = simulate_map_run(
             stats,
+            rare_stats=rare_stats,
             main_gem=main_gem,
             profile=profile,
             runs=sc_runs,
@@ -3411,6 +3686,8 @@ def simulate_map_suite(
             "map_score": rep.map_score,
             "dangerous_for_hc": sc.dangerous_for_hc,
             "hc_passed": rep.deathless_rate >= 1.0,
+            "first_failure_counts": rep.first_failure_counts,
+            "mana_starved_contacts": rep.mana_starved_contacts,
         }
         if stop_on_death and rep.deathless_rate < 1.0:
             break
@@ -3421,7 +3698,9 @@ def simulate_map_suite(
     w_deathless = sum(r.deathless_rate * sc.weight for sc, r in reps) / w_sum
     w_clear = sum(r.avg_clear_seconds * sc.weight for sc, r in reps) / w_sum
     w_mph = sum(r.maps_per_hour * sc.weight for sc, r in reps) / w_sum
-    w_raw_mph = sum((r.completed_maps_per_elapsed_hour or r.maps_per_hour) * sc.weight for sc, r in reps) / w_sum
+    # Weight completions and elapsed seconds separately. A failed map still costs time.
+    avg_elapsed = sum(r.elapsed_seconds / max(1, r.runs) * sc.weight for sc, r in reps) / w_sum
+    w_raw_mph = 3600.0 * w_comp / avg_elapsed if avg_elapsed else 0.0
     w_pack = sum(r.pack_clear_seconds * sc.weight for sc, r in reps) / w_sum
     w_travel = sum(r.travel_seconds * sc.weight for sc, r in reps) / w_sum
     w_boss = sum(r.boss_seconds * sc.weight for sc, r in reps) / w_sum
@@ -3451,11 +3730,16 @@ def simulate_map_suite(
         coverage_factor=round(w_cov, 2),
         map_score=map_score,
         completed_maps_per_elapsed_hour=round(w_raw_mph, 2),
+        elapsed_seconds=sum(r.elapsed_seconds for _, r in reps),
         mana_starved_contacts=tot_mana_starved,
         deathless_rate=round(w_deathless, 3),
         xp_efficiency_factor=xp_eff,
         per_scenario=per_scen,
         all_hc_scenarios_passed=all_hc_ok,
+        first_failure_counts={
+            cause: sum(r.first_failure_counts.get(cause, 0) for _, r in reps)
+            for cause in reps[0][1].first_failure_counts
+        } if reps else {},
     )
 
 
@@ -3471,6 +3755,7 @@ TIER_SIM_BENCHMARKS: dict[str, tuple[str, str]] = {
 }
 
 
+@_snapshot_constants
 def simulate_build_suite(
     evaluation: EvaluationResult,
     main_gem: GemInfo | None = None,
@@ -3483,6 +3768,7 @@ def simulate_build_suite(
     playstyle: str = "softcore",
     tier_name: str = "endgame",
     *,
+    rare_stats: BuildStats | None = None,
     interleaved_maps: bool = False,
     interleaved_route: dict[str, Any] | str | None = None,
     pob_evade_enemy_level: int | None = None,
@@ -3498,6 +3784,9 @@ def simulate_build_suite(
     is_blood_mage = (getattr(evaluation, "ascendancy_name", "") or "").strip().lower() == "blood mage"
     use_multi_suite = (tkey in ("endgame", "endgame_ssf")) and (not interleaved_maps) and (interleaved_route is None)
 
+    if rare_stats is None and map_evaluation is not None and map_evaluation.ok:
+        from poe2_engine.rotation_optimizer import rare_rotation_stats
+        rare_stats = rare_rotation_stats(boss_s, main_gem, combo_rotation_mult)
     if use_multi_suite:
         pinnacle = simulate_pinnacle_suite(
             boss_s, runs=boss_runs, seed=seed, main_gem=main_gem,
@@ -3508,6 +3797,7 @@ def simulate_build_suite(
         )
         t15_map = simulate_map_suite(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
+            rare_stats=rare_stats,
             seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
             clear_gem=clear_gem, playstyle=ps,
             stop_on_death=stop_on_death,
@@ -3522,6 +3812,7 @@ def simulate_build_suite(
         )
         t15_map = simulate_map_run(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
+            rare_stats=rare_stats,
             seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
             clear_gem=clear_gem, playstyle=ps,
             interleaved=interleaved_maps,
@@ -3603,9 +3894,9 @@ def simulate_build_suite(
 
     notes: list[str] = []
     if pinnacle.one_shot_deaths > 0:
-        notes.append(f"Telegraphed slam deaths ({pinnacle.one_shot_deaths}/{pinnacle.runs} runs)")
+        notes.append(f"Telegraphed slam deaths ({pinnacle.one_shot_deaths} over {pinnacle.runs} runs)")
     if pinnacle.attrition_deaths > 0:
-        notes.append(f"Boss attrition deaths ({pinnacle.attrition_deaths}/{pinnacle.runs} runs)")
+        notes.append(f"Boss attrition deaths ({pinnacle.attrition_deaths} over {pinnacle.runs} runs)")
     if pinnacle.mana_uptime < 0.90:
         notes.append(f"Mana sustain bottleneck ({pinnacle.mana_uptime * 100:.0f}% uptime)")
     if t15_map.deathless_rate < 0.95:

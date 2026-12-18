@@ -14,10 +14,13 @@ from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import is_unmodeled_dead_support, requires_runic_ward_pool, support_family_keys
 from poe2_engine.economy import is_lineage_allowed_for_tier
 from poe2_engine.mark_search import ICE, THUNDER, SNIPER, _mapping_trigger, _names, measure_socket_setup
+from poe2_engine.melee_cadence import channel_contact
 from poe2_engine.optimizer import _INFUSION_GENERATOR_SKILLS, _spirit_buff_compatible
 from poe2_engine.pob_optimizer import _extract_equipped_items_summary, _replace_xml_slot_item, _xml_skills_to_payload
 from poe2_engine.pob_runtime import EvaluationResult
 from poe2_engine.pob_xml import decode_pob_code, encode_pob_code
+from poe2_engine.rage_pricing import has_rage
+from poe2_engine.rotation_optimizer import channel_cost, release_period
 from poe2_engine.route_search import rank_map_trials
 from poe2_engine.sim import _skill_coverage_factor
 from poe2_engine.synergy import get_synergy_graph
@@ -151,7 +154,8 @@ def _support_edits(worker, gd, econ, ctx, groups, topics):
         if prior:
             opened[i]["gems"].pop(pos)
         scores = {}
-        if worker.evaluate_skills_fast(opened, config=HONEST_BOSS_CONFIG).ok:
+        screen = worker.evaluate_skills_fast(opened, config=HONEST_BOSS_CONFIG)
+        if screen.ok:
             batch = worker.score_supports(candidate_ids=[gd.gems_by_name[n].id for n in pool])
             rows = batch.get("scores") or {}
             scores = {s.get("name"): float(s.get("dps") or 0) for s in rows.values()} if isinstance(rows, dict) else {}
@@ -160,8 +164,14 @@ def _support_edits(worker, gd, econ, ctx, groups, topics):
                  and not re.search("less area|cannot (chain|fork|pierce)", gd.gems_by_name[e.name].description, re.I)]
         clear.sort(key=lambda e: not bool(re.search(
             r"chain|fork|pierc|splash|magnified area|scattershot|multishot", e.name, re.I)))
+        # A zero-stack screen cannot measure a conditional damage bonus.
+        # Keep one such link for the paid pass when the skill can earn Rage.
+        spenders = []
+        if screen.ok and has_rage(screen.stats):
+            spenders = [e for e in damage if gd.gem_has_skill_type(gd.gems_by_name[e.name], "ConsumesRage")
+                        and "warcry" not in gd.gems_by_name[e.name].tags]
         edits.extend(list(dict.fromkeys(damage[:ctx.depth + 1] + clear[:ctx.depth + 1]
-                                       + sorted(pool.values(), key=relevance)[:ctx.depth])))
+                                       + sorted(pool.values(), key=relevance)[:ctx.depth] + spenders[:1])))
     main = [e for e in edits if not e.group]
     utility = sorted((e for e in edits if e.group), key=lambda e: (-len(e.topics), e.group))
     return main + utility[:ctx.depth]
@@ -405,6 +415,46 @@ def _evidence(neutral, cfg, paid, ground):
     return signals
 
 
+def _cycle_costs(gem, on, paid, mapping):
+    """Expose the paid action cadence before route-specific resource downtime."""
+    st = on.stats
+    witnesses = {w.index: w for w in on.group_witnesses}
+    main = witnesses.get(1)
+    duty = 1 - paid.utility_overhead_frac
+    partner = witnesses.get(paid.shatter_group_index)
+    if partner:
+        speed = max(.25, (main and main.speed) or st.speed or 1)
+        period = paid.shatter_cycle_seconds or (1 / speed + 1 / max(.08, partner.speed or .75))
+        placements = 1.
+        if partner.totem_duration:
+            from .shatter_timing import shatter_period
+            pair = shatter_period(1 / speed, (main and main.duration) or math.inf, partner, "totem")
+            if pair:
+                period, placements = pair
+        return dict(cycleMana=st.mana_cost + placements * partner.mana_cost,
+                    cycleLife=st.life_cost + placements * partner.life_cost, cycleRate=duty / period)
+    primer = witnesses.get(paid.primer_group_index)
+    if primer and paid.is_consume_payoff and paid.setup_uses:
+        period = max(.2, paid.setup_seconds + paid.switch_seconds + paid.payoff_seconds)
+        return dict(cycleMana=paid.cycle_mana, cycleLife=paid.cycle_life, cycleRate=duty / period)
+    if "channelling" not in gem.tags or st.speed <= 0:
+        return {}
+    sustained = "sustained" in gem.tags
+    if sustained:
+        period = max(1 / st.speed, channel_contact(st, pack=mapping))
+    else:
+        period = release_period(gem, main, st.speed)
+        if not period:
+            return {}
+
+    billing = dict(cycleMana=channel_cost(st.mana_cost, st.mana_per_second_cost, st.speed, period),
+                   cycleLife=channel_cost(st.life_cost, st.life_per_second_cost, st.speed, period),
+                   cycleRate=duty / period)
+    if sustained:
+        billing["holdSeconds"] = period
+    return billing
+
+
 def _trial(worker, gd, ctx, base, groups, edits, mapping):
     from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 
@@ -419,7 +469,7 @@ def _trial(worker, gd, ctx, base, groups, edits, mapping):
     spec = {"skills": skills, "config": dict(MAP if mapping else HONEST_BOSS_CONFIG),
             "one_button": ctx.one_button}
     measured = measure_socket_setup(worker, gd, spec, gem, supports, ctx.one_button, base.main_skill_name,
-                                    mark, offense_profile=ctx.offense)
+                                    mark, offense_profile=ctx.offense, mapping=mapping)
     if not measured:
         return None
     on, dps, ground, neutral = measured
@@ -453,6 +503,7 @@ def _trial(worker, gd, ctx, base, groups, edits, mapping):
             if count and count > (1 if field == "projectile_count" else 0):
                 signals.append(f"{count:g} {label}" if count < 100 else f"unlimited {label}")
     return {"value": dps, "coverage": coverage, "dps": dps, "spec": spec, "stats": on.stats,
+            **_cycle_costs(gem, on, paid, mapping),
             "manaFactor": paid.mana_throttle_mult, "overlap": paid.shotgun_overlap,
             "packBuffs": buffs, "overhead": paid.utility_overhead_frac,
             "raw": on.stats.effective_dps, "ehp": on.stats.total_ehp,
@@ -489,6 +540,7 @@ def _export(worker, gd, xml, base, result, edits):
         return None
     check = _inspect(worker, final.pob_xml, item)
     if (not check or not _same_tree(base, check) or check.stats.disabled_item_slots
+            or check.stats.current_rage != result["stats"].current_rage
             or not math.isclose(check.stats.effective_dps, result["raw"], rel_tol=1e-4)
             or not math.isclose(check.stats.total_ehp, result["ehp"], rel_tol=1e-4)):
         return None
@@ -702,4 +754,3 @@ def search_loadouts(worker, gd, econ, ctx: Context, code: str, expected_dps: flo
         "skill": len(skills), "support": len(supports), "unique": len(items),
     }, **{mode: _result(worker, gd, xml, base, groups, scores)
           for mode, scores in trials.items()}}
-

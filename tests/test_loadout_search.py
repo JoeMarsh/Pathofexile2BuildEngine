@@ -12,12 +12,13 @@ from poe2_engine.economy import load_economy_snapshot
 from poe2_engine import loadout_catalog
 from poe2_engine.loadout_catalog import _cached, _checksum, _valid, cache_key
 from poe2_engine.loadout_search import (
-    Context, Edit, UNMODELED, _active_edits, _links_ok, _pairs, _ranked, _read_groups,
+    Context, Edit, UNMODELED, _active_edits, _cycle_costs, _links_ok, _pairs, _ranked, _read_groups,
     _requires_setup, _unique_edits, apply_edits, pack_buffs, safe_change, search_loadouts,
 )
 from poe2_engine.mark_search import SNIPER, THUNDER
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 from poe2_engine.pob_xml import decode_pob_code
+from poe2_engine.rotation_optimizer import PaidBossRotationMetrics, evaluate_paid_boss_cycle
 
 
 @pytest.fixture(scope="module")
@@ -26,6 +27,48 @@ def gd():
 
 
 ctx = Context("Snipe", 1, "Bow", "hit_crit", "life_evasion", 25, False)
+
+
+def test_route_cycle_costs_pay_both_actions_once_before_mana_throttle(gd):
+    st = BuildStats.from_dict(dict(speed=2, manaCost=11, lifeCost=2))
+    main = GroupWitness(1, "", "Shield Wall", speed=2)
+    partner = GroupWitness(2, "", "Earthquake", speed=1, mana_cost=13, life_cost=1)
+    on = SimpleNamespace(stats=st, group_witnesses=[main, partner])
+    paid = PaidBossRotationMetrics(shatter_group_index=2, mana_throttle_mult=.5, utility_overhead_frac=.25)
+    assert _cycle_costs(gd.find_gem(main.gem_name), on, paid, True) == dict(
+        cycleRate=.5, cycleMana=24, cycleLife=3)
+
+
+def test_freeze_cycle_charges_release_drain_and_excludes_primer_from_utility(gd):
+    gem = gd.find_gem("Snipe")
+    st = BuildStats.from_dict(dict(speed=2, consumesFreeze=True, manaPerSecondCost=12, mana=600,
+                                   lifePerSecondCost=2, averageDamage=100, effectiveDPS=50))
+    main = GroupWitness(1, "", gem.name, speed=2, channel_time=2, consumes_freeze=True)
+    primer = GroupWitness(2, "", "Escape Shot", speed=1, mana_cost=13, life_cost=1,
+                          mana_per_second_cost=13, average_damage=50, freeze_buildup_avg=60)
+    on = SimpleNamespace(stats=st, group_witnesses=[main, primer])
+    paid = evaluate_paid_boss_cycle(gem, [], st, on.group_witnesses, gd)
+    assert paid.setup_uses == 2 and paid.payoff_seconds == 2
+    assert paid.utility_overhead_frac == 0
+    # Two 13-mana primers, one 2s release, plus the 0.36s swap.
+    assert paid.mana_throttle_mult == pytest.approx((600 / 60) * 4.36 / 50)
+    assert _cycle_costs(gem, on, paid, False) == pytest.approx(dict(cycleRate=1 / 4.36, cycleMana=50, cycleLife=6))
+
+
+def test_route_channels_charge_startup_and_drain_once(gd):
+    st = BuildStats.from_dict(dict(speed=4, manaCost=2, lifeCost=1, manaPerSecondCost=12, mana=100))
+    main = GroupWitness(1, "", "Cyclone", speed=4)
+    on = SimpleNamespace(stats=st, group_witnesses=[main])
+    paid = PaidBossRotationMetrics()
+    assert _cycle_costs(gd.find_gem(main.gem_name), on, paid, True) == dict(
+        cycleRate=1, cycleMana=14, cycleLife=1, holdSeconds=1)
+    assert _cycle_costs(gd.find_gem(main.gem_name), on, paid, False) == dict(
+        cycleRate=.25, cycleMana=50, cycleLife=1, holdSeconds=4)
+    on.group_witnesses = [replace(main, gem_name="Flameblast", max_stages=8)]
+    st.life_per_second_cost = st.life_cost * st.speed  # PoB display of an upfront cost
+    assert _cycle_costs(gd.find_gem("Flameblast"), on, paid, True) == dict(
+        cycleRate=.5, cycleMana=26, cycleLife=1)
+    assert _cycle_costs(gd.find_gem("Perforate"), on, paid, True) == {}
 
 
 def test_non_greedy_interactions_and_role_specific_winners():
@@ -222,4 +265,3 @@ def test_offline_export_requires_both_playstyles_and_keeps_codes_out_of_index(tm
     path.write_text("{")
     with pytest.raises(RuntimeError, match="missing 1"):
         loadout_catalog.enrich_loadouts(*args)
-

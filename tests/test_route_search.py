@@ -123,3 +123,67 @@ def test_without_optional_benchmark_pack(monkeypatch):
         assert result["mappingDps"] > 0 and result["attempts"] == 6
     finally:
         route_search.routes.cache_clear()
+
+
+def test_paired_route_refreshes_one_constants_snapshot_per_setup(monkeypatch):
+    from poe2_engine import sim
+
+    reads = []
+    def constants():
+        reads.append(1)
+        return {"chaosEsDamageMult": 2.0}
+
+    monkeypatch.setattr(sim, "load_game_constants", constants)
+    monkeypatch.setattr(route_search, "routes", lambda: (route(), route()))
+    for expected in (1, 2):
+        trial = probe()
+        trial["stats"].energy_shield = 2_000
+        route_search.run_routes(None, trial, trial, False)
+        assert len(reads) == expected
+
+
+def test_route_payment_prices_pairs_bursts_and_held_channels_once():
+    trial = probe(speed=6)
+    st = trial["stats"]
+    st.mana_cost = 30
+    st.life_cost = 6
+    st.average_burst_hits = 3
+    trial["overhead"] = .25
+    burst = route_search._route_payment(trial)
+    assert burst.cost(.1) == (30, 6)
+    assert burst.cost(2) == (90, 18)
+    # One paid setup + payoff per two seconds. Neither utility nor the
+    # original burst size should divide this witnessed rate a second time.
+    trial.update(cycleRate=.5, cycleMana=50, cycleLife=10)
+    assert route_search._route_stats(trial, pack=True).speed == .5
+    pair = route_search._route_payment(trial)
+    assert pair.cost(.1) == (50, 10)
+    assert pair.cost(4) == (100, 20)
+    # One-second hold. Pay startup + drain for actual contact only.
+    st.mana_per_second_cost = 20
+    st.life_per_second_cost = 4
+    trial.update(holdSeconds=1, cycleRate=.75)
+    assert route_search._route_stats(trial, pack=True).speed == 4.5
+    channel = route_search._route_payment(trial)
+    assert channel.cost(.4) == (36, 7.2)
+    assert channel.cost(4) == (150, 30)
+    st.blood_magic = True
+    assert route_search._route_payment(trial).cost(4) == (0, 180)
+
+
+def test_route_charges_actual_life_before_damage_and_mana_only_on_contact(monkeypatch):
+    layout = route()
+    enemy = layout["steps"][0]["enemies"][0]
+    enemy.update(attack_test_min=100, attack_test_max=100)
+    monkeypatch.setattr(route_search, "routes", lambda: (layout,))
+    normal = route_search.run_routes(None, probe(), probe(), True)
+    expensive = dict(probe(), cycleRate=1, cycleLife=3999, cycleMana=0)
+    fragile = route_search.run_routes(None, expensive, probe(), True)
+    assert normal["deathless"] == normal["attempts"]
+    assert fragile["completed"] == fragile["clearedHp"] == 0
+    # No extra danger from spending life when there is no incoming damage.
+    enemy.update(attack_test_min=0, attack_test_max=0)
+    assert route_search.run_routes(None, expensive, probe(), True)["completed"] == normal["attempts"]
+    thirsty = dict(probe(), cycleRate=1, cycleLife=0, cycleMana=2_000)
+    delayed = route_search.run_routes(None, thirsty, probe(), True)
+    assert delayed["combat"] > normal["combat"]

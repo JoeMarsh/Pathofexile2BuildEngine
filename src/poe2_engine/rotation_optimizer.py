@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
+from poe2_engine.melee_discovery import armour_opener, witnessed_stance
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 
 MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC = 2.20
@@ -63,26 +64,25 @@ def barricade_overlap_factor(
     target: str = "pinnacle",
     skill_flags: dict[str, Any] | None = None,
 ) -> float:
-    """Data-driven multi-segment detonation overlap for Shield Wall barricades (`is_shield_barricade_segment`).
+    """Hits per enemy for a player-shattered wall, independent of coverage.
 
-    PoB2 computes `ShieldWallPlayer` for 1 single barricade segment (`count = 1`), whereas shattering a
-    7.0m wall arc on a boss detonates multiple overlapping segments whose explosion radius scales with
-    `active_skill_base_secondary_area_of_effect_radius` (`1.4m * sqrt(area_of_effect_mod)`).
-    Returns 1.0 when unshattered or when overlap was already folded into paid DPS.
+    GGG 0.3.0, https://www.pathofexile.com/forum/view-thread/3826682
+    The entire wall shatters together. Length, radius and fissure count
+    affect where the area reaches, not how many times it hits one enemy.
+    Keep the public call shape for archived scorers.
     """
-    if not shattered or main_gem is None:
-        return 1.0
-    if isinstance(skill_flags, dict) and skill_flags.get("barricade_overlap_applied"):
-        return 1.0
-    if main_gem.name.strip().lower() != "shield wall":
-        return 1.0
-    aoe_mod = max(0.35, float(area_of_effect_mod or 1.0))
-    radius_m = 1.4 * math.sqrt(aoe_mod)
-    # 7.0m arc (~1.05m segment spacing + boss hitbox): larger AoE overlaps more segments cleanly!
-    raw_hits = 1.0 + 2.0 * max(0.0, (radius_m - 0.55) / 1.05)
-    if target == "pack":
-        return round(max(1.5, min(4.0, raw_hits * 0.90)), 3)
-    return round(max(2.0, min(4.5, raw_hits)), 3)
+    return 1.0
+
+
+def _is_barricade(gem, stats, gd):
+    if getattr(stats, "wall_limit", 0) > 0:
+        return True
+    if gem is None:
+        return False
+    if gd and hasattr(gd, "gem_has_skill_type") and gd.gem_has_skill_type(gem, "Wall"):
+        return "explode when shattered" in (gem.description or "").lower()
+    # Older saved probes predate the native wall limit.
+    return gem.name.strip().lower() == "shield wall"
 
 
 def mana_sustainability_factor(
@@ -95,11 +95,14 @@ def mana_sustainability_factor(
 ) -> tuple[float, float]:
     """Return `(mana_throttle_mult, mana_spend_per_sec)` over a sustained `horizon_sec` encounter."""
     cost = max(0.0, float(mana_cost or 0.0))
-    if stats.blood_magic or cost <= 0.1:
+    if stats.blood_magic:
         return 1.0, 0.0
-    clip = max(1.0, float(bolt_count or 1.0)) if is_crossbow else 1.0
-    spend_per_use = cost / clip
-    spend_rate = spend_per_use * max(0.0, float(uses_per_sec or 0.0))
+    clip = float(bolt_count or 1.0) if is_crossbow else 1.0
+    if cost == stats.mana_cost and uses_per_sec > 0:
+        spend_rate = stats.effective_mana_drain_per_sec(uses_per_sec, clip)
+    else:
+        # A caller may supply an independent per-use cost for an alternate rotation.
+        spend_rate = cost * max(0.0, float(uses_per_sec or 0.0)) / stats.hits_per_use(clip)
     if spend_rate <= 1e-6:
         return 1.0, 0.0
     if stats.has_infernal_flame:
@@ -154,6 +157,83 @@ class PaidBossRotationMetrics:
     realized_paid_dps: float = 0.0
     burst_payoff_hit: float = 0.0
     duty_cycle_mult: float = 1.0
+    shatter_group_index: int = 0
+    shatter_cycle_seconds: float = 0.0
+    shatter_overlap: float = 1.0
+    shatter_delayed_hit: float = 0.0
+    shatter_delayed_dps: float = 0.0
+    shatter_delayed_fraction: float = 0.0
+    cycle_mana: float = 0.0
+    cycle_life: float = 0.0
+    charge_cycle: object | None = None
+
+
+def release_period(gem: GemInfo | None, witness: GroupWitness | None, speed: float) -> float:
+    """Seconds per charged release. PoB's Speed can be the rate of stages."""
+    if not witness or speed <= 0 or not (witness.channel_time or witness.max_stages):
+        return 0.0
+    if gem and ("channelling" not in gem.tags or "sustained" in gem.tags):
+        return 0.0
+    return max(witness.channel_time, max(1, witness.max_stages) / speed)
+
+
+def channel_cost(upfront: float, drain: float, speed: float, period: float) -> float:
+    """PoB synthesizes a per-second display from an upfront-only cost."""
+    if upfront and math.isclose(drain, upfront * speed, rel_tol=1e-5):
+        return upfront
+    return upfront + drain * period
+
+
+def _freeze_action(st: BuildStats | GroupWitness, gem: GemInfo | None, witness: GroupWitness | None,
+                   reload_time: float) -> tuple[float, float, float]:
+    """Time, mana and life per primer hit or payoff, including any held drain."""
+    reload = reload_time > 0 and st.firing_rate > 0
+    clip = max(1, st.bolt_count) if reload else 1
+    charge = release_period(gem, witness, st.speed)
+    period = charge or 1 / max(.25, st.firing_rate if reload else st.speed)
+    elapsed = period + (reload_time / clip if reload else 0)
+    held = charge or (period if gem and "channelling" in gem.tags else 0)
+
+    def cost(upfront, drain):
+        extra = channel_cost(upfront, drain, st.speed, held) - upfront
+        return upfront / clip + extra
+
+    return elapsed, cost(st.mana_cost, st.mana_per_second_cost), cost(st.life_cost, st.life_per_second_cost)
+
+
+def melee_setup_costs(
+    stats: BuildStats, main_gem: GemInfo, opener: GroupWitness, uses: int, *, fully_broken: bool,
+) -> tuple[float, BuildStats]:
+    """Return payoff uptime and amortized per-attack costs for the simulator."""
+    if stats.speed <= 0 or opener.speed <= 0:
+        return 0.0, stats
+    setup_dt = uses / opener.speed
+    # Re-enter Ready before each replacement strike, or once per Recently
+    # window for channels. Budget one opener per native break window, so
+    # a phase or missed refresh does not imply free permanent uptime.
+    if fully_broken:
+        payoff_dt = math.floor(opener.armour_break_duration * stats.speed) / stats.speed
+    elif "channelling" in main_gem.tags:
+        payoff_dt = 4.0
+    else:
+        payoff_dt = stats.hits_per_use() / stats.speed
+    cycle_dt = payoff_dt + setup_dt
+
+    def per_attack(resource: str) -> float:
+        per_use = resource + "_cost"
+        per_second = resource + "_per_second_cost"
+        cost = max(getattr(opener, per_use) * uses, getattr(opener, per_second) * setup_dt)
+        uses_per_sec = stats.speed / stats.hits_per_use()
+        rate = getattr(stats, per_second)
+        if getattr(stats, per_use) > 0:
+            rate /= stats.hits_per_use()
+        cost += max(getattr(stats, per_use) * uses_per_sec, rate) * payoff_dt
+        return cost / (cycle_dt * uses_per_sec)
+
+    return payoff_dt / cycle_dt, replace(
+        stats, mana_cost=per_attack("mana"), life_cost=per_attack("life"),
+        mana_per_second_cost=0, life_per_second_cost=0,
+    )
 
 
 def evaluate_paid_boss_cycle(
@@ -192,17 +272,25 @@ def evaluate_paid_boss_cycle(
         target="pinnacle",
     )
     def _gw_shatter_kind(gw: GroupWitness) -> str:
-        """Return 'attack' (zero-cooldown Slam/Shield Charge), 'warcry' (Warcry detonator), or ''."""
-        if gw.index == 1:
+        """Only witnessed manual actions or an independently timed proxy."""
+        if gw.index == 1 or gw.is_meta or gw.is_reservation or gw.is_minion or gw.trigger_rate:
             return ""
         gn_l = str(gw.gem_name or "").strip().lower()
         lbl_l = str(gw.label or "").strip().lower()
+        if lbl_l.startswith(("travel (", "clear (", "set-2 clear")):
+            return ""
         if game_data is not None:
             g_obj = game_data.gems_by_name.get(gw.gem_name)
             if g_obj is not None:
                 gt_l = {t.lower() for t in (g_obj.tags or ())}
                 if "warcry" in gt_l:
-                    return "warcry"
+                    # A Trigger tag can describe a *secondary* wave. Require
+                    # a measured activation of the cry, never the wave's rate.
+                    return "warcry" if gw.warcry_cast_time and gw.cooldown else ""
+                if "totem" in gt_l:
+                    if "slam" not in gt_l or gt_l & {"conditional", "meta"} or gw.rage_cost:
+                        return ""
+                    return "totem" if gw.totem_duration and gw.totem_attack_speed and gw.totem_placement_time else ""
                 if "slam" in gt_l or gn_l == "shield charge":
                     return "attack"
         if gn_l.endswith(" cry") or "warcry" in lbl_l:
@@ -216,56 +304,13 @@ def evaluate_paid_boss_cycle(
         if not one_button
         else []
     )
-    has_shatter_partner = bool(shatter_gws)
-    barricade_ov = barricade_overlap_factor(
-        main_gem,
-        area_of_effect_mod=stats.area_of_effect_mod,
-        shattered=(not one_button and (has_shatter_partner or not group_witnesses)),
-        target="pinnacle",
-        skill_flags=stats.skill_flags,
-    )
-    # Exact 1:1 alternating Wall-Shatter physics (zero hardcoded skill names!):
-    # In PoE2, shattering a Wall requires casting the Wall (1/spd_m) + casting the Detonator (1/spd_det).
-    # NEVER multiply the partner Slam's own DPS by Shield Wall's barricade_ov, and ALWAYS pay the real
-    # alternating cast/cooldown cycle time (so 8s-cooldown Warcries can't fake 1.8/s shatters, and Co-DPS
-    # Slams can't fake 200% simultaneous uptime + 3x fake barricade overlap!).
+    shatter_pair = bool(shatter_gws) and _is_barricade(main_gem, stats, game_data)
+    # A direct slam alternates with placement. A deployed totem has an
+    # independent attack clock. Warcry activation and cooldown are distinct.
     shatter_alt_base_dps: float | None = None
-    if barricade_ov > 1.0 and shatter_gws:
-        main_gw_s = next((gw for gw in (group_witnesses or ()) if gw.index == 1), None)
-        main_own_dps_s = (
-            float(main_gw_s.own_dps)
-            if (main_gw_s is not None and float(main_gw_s.own_dps or 0.0) > 0.0)
-            else float(stats.combined_dps or stats.total_dps or stats.effective_dps or 0.0)
-        )
-        main_spd_s = max(
-            0.25,
-            float(main_gw_s.speed if (main_gw_s is not None and float(main_gw_s.speed or 0.0) > 0.0) else (stats.speed or 1.0)),
-        )
-        sup_names_low_r = {
-            (s.name if hasattr(s, "name") else str(s)).strip().lower()
-            for s in (main_supports or ())
-        }
-        has_rageforged_m = any("rageforged" in sn for sn in sup_names_low_r)
-        best_alt = 0.0
-        for det_gw, det_kind in shatter_gws:
-            det_spd = max(0.08, float(det_gw.speed or 0.75))
-            det_own_dps = float(det_gw.own_dps or 0.0) if det_kind == "attack" else 0.0
-            rage_mult = 0.90 if (det_kind == "warcry" and has_rageforged_m) else 1.0
-            t_cycle = (1.0 / main_spd_s) + (1.0 / det_spd)
-            wall_shatter_hit = (main_own_dps_s / main_spd_s) * barricade_ov * rage_mult
-            det_hit = (det_own_dps / det_spd) if det_own_dps > 0.0 else 0.0
-            alt_dps_cand = (wall_shatter_hit + det_hit) / t_cycle
-            # If a Warcry has a long cooldown (>2s), the player can still cast unshattered walls between cooldowns
-            if det_kind == "warcry" and (1.0 / det_spd) > 2.0:
-                filler_time = max(0.0, (1.0 / det_spd) - (1.0 / main_spd_s))
-                unshattered_dps = (main_own_dps_s / 2.4) * (filler_time / t_cycle)
-                alt_dps_cand += unshattered_dps
-            if alt_dps_cand > best_alt:
-                best_alt = alt_dps_cand
-        if best_alt > 0.0:
-            shatter_alt_base_dps = best_alt
-    else:
-        overlap_main *= barricade_ov
+    shatter_group_index = 0
+    shatter_cycle_seconds = 0.
+    delayed_hit = delayed_rate = delayed_fraction = 0.0
 
     # Count manual utility actions by real PoE2 cast & activation latency:
     # - Blasphemy (is_reservation): 0.000 manual overhead (0-button aura, bypasses activation delay).
@@ -276,15 +321,25 @@ def evaluate_paid_boss_cycle(
     n_manual_curses = 0
     n_manual_marks = 0
     n_meta_wrappers = 0
-    n_other_manual_utils = 0
+    other_manual_utils = set()
+    # A setup paid explicitly below must not also pay generic utility/Combo overhead.
+    stance = None if one_button else witnessed_stance(game_data, main_gem, group_witnesses or [])
+    fracture = None if one_button else armour_opener(main_gem, group_witnesses or [])
+    opener, opener_uses = fracture or (stance, 1)
     for gw in group_witnesses or ():
-        if gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
+        if gw is opener or gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
+            continue
+        # A paid shatter already takes its entire action. Unselected
+        # alternatives do not get a share of the rotation.
+        if shatter_pair and any(gw is partner for partner, _ in shatter_gws):
             continue
         if one_button:
             continue
         gw_low = str(gw.gem_name or "").strip().lower()
         lbl_low = str(gw.label or "").strip().lower()
-        if lbl_low.startswith(("clear", "set-2 clear")):
+        # Triggers are automatic. Paid setup and projectile-copy actions
+        # already contribute their own cast time to the rotation.
+        if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (")):
             continue
         if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
             if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit"):
@@ -295,13 +350,13 @@ def evaluate_paid_boss_cycle(
         elif gw.is_mark:
             n_manual_marks += 1
         elif not lbl_low.startswith("combo ("):
-            n_other_manual_utils += 1
+            other_manual_utils.add(gw.index)
     curse_per_btn = 0.095 if n_manual_curses >= 2 else 0.068
     raw_util_overhead = (
         n_manual_curses * curse_per_btn
         + n_manual_marks * 0.050
         + n_meta_wrappers * 0.030
-        + n_other_manual_utils * 0.048
+        + len(other_manual_utils) * 0.048
     )
     util_overhead = min(0.28, raw_util_overhead)
 
@@ -329,6 +384,11 @@ def evaluate_paid_boss_cycle(
         )
         b_use = (gw.freeze_buildup_avg * gw_overlap) if gw.freeze_buildup_avg > 0 else gw.freeze_buildup_per_use
         spd = max(0.25, gw.speed) if gw.speed > 0 else 0.0
+        if gw.channel_time or gw.max_stages:
+            gem = game_data.gems_by_name.get(gw.gem_name) if game_data else None
+            period = release_period(gem, gw, gw.speed)
+            if period:
+                spd = 1 / period
         rate = b_use * spd
         if rate > best_rate:
             best_rate = rate
@@ -351,17 +411,49 @@ def evaluate_paid_boss_cycle(
         stats,
     )
 
+    from .charge_cycle import cycle as charge_cycle, independent_source, needs_frenzy
+    if not one_button and stats.removable_frenzy and needs_frenzy(game_data, main_gem):
+        source = independent_source(group_witnesses)
+        if source:
+            main = next((g for g in group_witnesses if g.index == 1 and g.gem_name == main_gem.name), None)
+            plan = charge_cycle(stats, source, WEAPON_OR_SKILL_SWAP_SECONDS, util_overhead, main)
+            if stats.blood_loss_hit_dps > 0 and plan.life > 0:
+                for consumer in group_witnesses:
+                    if (consumer.index in (1, source.index) or consumer.weapon_set not in (0, 1)
+                            or consumer.trigger_rate or consumer.is_meta or consumer.is_minion
+                            or min(consumer.blood_loss_consumed, consumer.blood_loss_consume_leech or 0.,
+                                   consumer.action_rate, consumer.speed, consumer.hit_chance) <= 0):
+                        continue
+                    option = charge_cycle(stats, source, WEAPON_OR_SKILL_SWAP_SECONDS,
+                                          util_overhead, main, consumer)
+                    if option.uptime > plan.uptime:
+                        plan = option
+            return PaidBossRotationMetrics(
+                charge_cycle=plan, setup_uses=plan.uses, setup_seconds=plan.setup,
+                switch_seconds=plan.swap, payoff_seconds=plan.attack, cycle_mana=plan.mana,
+                cycle_life=plan.life, utility_overhead_frac=util_overhead,
+                realized_paid_dps=stats.effective_dps * plan.uptime, duty_cycle_mult=plan.uptime,
+            )
     if not is_consume_payoff:
         from poe2_engine.data_extractor import requires_mana_fuel_spending
 
         # Non-consuming skill: check if a separate manual Combo partner requires periodic refresh casts
         partner_mult = 1.0
+        if opener and stats.speed > 0:
+            partner_mult, costed = melee_setup_costs(
+                stats, main_gem, opener, opener_uses, fully_broken=bool(fracture),
+            )
+            eta_mana_solo, _ = mana_sustainability_factor(
+                costed.mana_cost, stats.speed, 1, False, costed,
+            )
         if not one_button:
             for gw in group_witnesses or ():
+                if gw is opener:
+                    continue
                 if gw.index != 1 and gw.label.lower().startswith("combo (") and not gw.is_minion and not gw.is_meta:
                     p_dt = (1.0 / max(0.35, gw.speed)) + (CROSSBOW_AMMO_SWITCH_SECONDS * 2.0 if is_xbow_main else 0.0)
                     # Periodic 4.0s debuff/infusion/rod refresh overhead
-                    partner_mult = min(1.0, 4.0 / (4.0 + p_dt))
+                    partner_mult *= min(1.0, 4.0 / (4.0 + p_dt))
                     break
 
         # PoE2 1.0 Mana-to-Fuel refill duty cycle (e.g. Incinerate: 7 Fuel per Mana spent on *other* skills,
@@ -470,8 +562,40 @@ def evaluate_paid_boss_cycle(
                     weave_extra = (2.4 / (2.4 + inf_weave_dt * 0.45)) if inf_weave_dt > 0.0 else 1.0
                     infusion_mult = (f_inf + (1.0 - f_inf) * uninf_ratio) * weave_extra
 
+        if shatter_pair:
+            wall = next((w for w in group_witnesses if w.index == 1), None)
+            wall_speed = max(0.25, (wall and wall.speed) or stats.speed or 1.0)
+            wall_dps = (wall and wall.own_dps) or stats.combined_dps or stats.total_dps or stats.effective_dps
+            wall_hit = wall_dps / wall_speed
+            best_paid = 0.0
+            from .shatter_timing import shatter_period
+
+            for partner, kind in shatter_gws:
+                speed = max(0.08, partner.speed or 0.75)
+                pair = shatter_period(1 / wall_speed, (wall and wall.duration) or math.inf, partner, kind)
+                if not pair:
+                    continue
+                cycle, placements = pair
+                cost = stats.mana_cost + partner.mana_cost * placements
+                eta, _ = mana_sustainability_factor(cost, 1 / cycle, 1, False, stats)
+                hit = (partner.impact_dps or partner.own_dps) / speed if kind == "attack" else 0
+                extra = fraction = 0.0
+                if partner.detonation_time > 0 and partner.detonation_limit >= 1:
+                    # The time between impacts determines available ground slots.
+                    period = math.ceil(partner.detonation_time * eta * (1 - util_overhead) / cycle - 1e-8)
+                    fraction = min(1.0, int(partner.detonation_limit) / max(1, period))
+                    extra = partner.detonation_damage
+                base = (wall_hit + hit + extra * fraction) / cycle
+                if base * eta > best_paid:
+                    best_paid = base * eta
+                    shatter_alt_base_dps = base
+                    shatter_group_index = partner.index
+                    shatter_cycle_seconds = cycle
+                    eta_mana_solo = eta
+                    delayed_hit, delayed_rate, delayed_fraction = extra, extra / cycle, fraction
+
         if shatter_alt_base_dps is not None:
-            # Exact 1:1 alternating wall+detonator cycle already pays partner cast time & excludes partner from barricade_ov!
+            # The cycle already pays for the detonation action.
             base_pre_throttle = shatter_alt_base_dps * overlap_main
             eff_partner_mult = 1.0
         else:
@@ -487,11 +611,17 @@ def evaluate_paid_boss_cycle(
             * totem_charge_mult
             * infusion_mult
         )
-        base_unthrottled = max(1.0, stats.effective_dps * max(overlap_main, barricade_ov))
+        delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
+        base_unthrottled = max(1.0, stats.effective_dps * max(overlap_main, 1.0))
         mult = min(1.0, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
             is_consume_payoff=False,
+            shatter_group_index=shatter_group_index,
+            shatter_cycle_seconds=shatter_cycle_seconds,
+            shatter_delayed_hit=delayed_hit,
+            shatter_delayed_dps=delayed_dps,
+            shatter_delayed_fraction=delayed_fraction,
             primer_group_index=best_gw.index if best_gw else (1 if can_freeze else 0),
             primer_skill_name=best_gw.gem_name if best_gw else (main_gem.name if can_freeze else ""),
             primer_dps=best_gw.own_dps if best_gw else 0.0,
@@ -607,13 +737,12 @@ def evaluate_paid_boss_cycle(
     b_use = max(0.1, best_b_use)
     k_uses = max(1, math.ceil(100.0 / b_use))
 
-    if best_gw.reload_time > 0.0 and best_gw.firing_rate > 0.0:
-        p_clip = max(1.0, best_gw.bolt_count)
-        dt_p = (1.0 / max(0.25, best_gw.firing_rate)) + (best_gw.reload_time / p_clip)
-        m_p_use = best_gw.mana_cost / p_clip
-    else:
-        dt_p = 1.0 / max(0.25, best_gw.speed)
-        m_p_use = best_gw.mana_cost
+    # The chosen primer pays its own action time below. Other manual
+    # utility still occupies the same fraction of the encounter.
+    if best_gw.index in other_manual_utils:
+        util_overhead = min(.28, max(0.0, raw_util_overhead - .048))
+    primer = game_data.gems_by_name.get(best_gw.gem_name) if game_data else None
+    dt_p, m_p_use, l_p_use = _freeze_action(best_gw, primer, best_gw, best_gw.reload_time)
 
     t_setup = k_uses * dt_p
     is_same_weapon_xbow = is_xbow_main and (best_gw.reload_time > 0.0 or best_gw.bolt_count >= 1.0)
@@ -624,14 +753,8 @@ def evaluate_paid_boss_cycle(
     )
 
     m_reload = stats.effective_reload_time if stats.effective_reload_time > 0 else stats.reload_time
-    if m_reload > 0.0 and stats.firing_rate > 0.0:
-        m_clip = max(1.0, stats.bolt_count)
-        dt_m = (1.0 / max(0.25, stats.firing_rate)) + (m_reload / m_clip)
-        m_m_use = stats.mana_cost / m_clip
-    else:
-        dt_m = 1.0 / max(0.25, stats.speed)
-        m_m_use = stats.mana_cost
-    t_payoff = dt_m
+    main = next((w for w in group_witnesses if w.index == 1 and w.gem_name == main_gem.name), None)
+    t_payoff, m_m_use, l_m_use = _freeze_action(stats, main_gem, main, m_reload)
 
     raw_cycle_s = max(0.20, t_setup + t_switch + t_payoff)
     cycle_mana = (k_uses * m_p_use) + m_m_use
@@ -698,6 +821,8 @@ def evaluate_paid_boss_cycle(
         setup_seconds=round(t_setup, 3),
         switch_seconds=round(t_switch, 3),
         payoff_seconds=round(t_payoff, 3),
+        cycle_mana=cycle_mana,
+        cycle_life=k_uses * l_p_use + l_m_use,
         mana_throttle_mult=round(eta_mana, 4),
         utility_overhead_frac=round(util_overhead, 4),
         shotgun_overlap=round(overlap_main, 3),
@@ -705,6 +830,54 @@ def evaluate_paid_boss_cycle(
         burst_payoff_hit=round(payoff_hit, 1),
         duty_cycle_mult=round(duty_mult, 4),
     )
+
+
+def rare_rotation_stats(
+    stats: BuildStats, main_gem: GemInfo | None, combo_rotation_mult: float,
+    witnessed_dps: float = 0.0,
+) -> BuildStats:
+    """Use the verified single-target rotation for rares, preserving its resource costs."""
+    from poe2_engine.scoring import honest_meta_dps_multiplier, realized_cycle_dps_multiplier
+
+    if witnessed_dps > 0:
+        # Already incorporates setup time, overlap and the witnessed payoff.
+        dps = witnessed_dps
+    else:
+        overlap = shotgun_overlap_factor(
+            stats.projectile_count, stats.can_shotgun or bool(stats.skill_flags.get("merging")),
+            stats.projectiles_not_fired, stats.spread_std_dev, main_gem=main_gem,
+        )
+        dps = stats.effective_dps * overlap * max(0.0, min(1.0, combo_rotation_mult))
+    dps *= honest_meta_dps_multiplier(main_gem, stats)
+    dps *= realized_cycle_dps_multiplier(main_gem, stats.speed)
+    return replace(stats, effective_dps=dps)
+
+
+def swarm_pack_seconds(
+    stats: BuildStats, elapsed_contact: float, pack_hp: float, single_dps: float,
+    coverage: float, enemies: int,
+) -> float:
+    """Integrate persistent spawns over enemy contact time without stacking on one target."""
+    limit = getattr(stats, "active_minion_limit", 0)
+    interval = getattr(stats, "skill_cooldown", 0.0)
+    hit_dps = getattr(stats, "minion_hit_dps", 0.0)
+    targets = min(coverage, enemies)
+    if limit <= 1 or interval <= 0 or hit_dps <= 0 or stats.full_dps >= 2 * hit_dps:
+        return pack_hp / max(1.0, single_dps * targets)
+    # The first swarm already gets area coverage. Give each extra swarm one
+    # additional distinct enemy and keep poison at its original contribution.
+    hit_share = min(1.0, hit_dps / max(1.0, stats.effective_dps))
+    active = min(limit, int(elapsed_contact / interval))
+    elapsed = 0.0
+    while True:
+        additional = min(max(0, active - 1), enemies - targets)
+        rate = single_dps * (targets + additional * hit_share) if active else 0.0
+        until_spawn = (active + 1) * interval - elapsed_contact - elapsed
+        if active == limit or rate * until_spawn >= pack_hp:
+            return elapsed + pack_hp / max(1.0, rate)
+        pack_hp -= rate * until_spawn
+        elapsed += until_spawn
+        active += 1
 
 
 def score_pack_clear_capability(
@@ -748,6 +921,31 @@ def score_pack_clear_capability(
     return st.effective_dps * pack_overlap * eta_m * cov
 
 
+def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo,
+                    *, duration: float = float("inf")) -> BuildStats | None:
+    """Alternate one cloud with one release, without crediting the detonator's hit."""
+    from poe2_engine.scoring import realized_cycle_dps_multiplier
+
+    if stats.speed <= 0 or witness.speed <= 0 or witness.gem_name != detonator.name:
+        return None
+    # A staged Detonator releases its explosion at maximum stages. PoB's
+    # default ChannelTime is for the selected stage, usually the first.
+    if witness.max_stages and "channelling" in detonator.tags:
+        charge = max(witness.channel_time, witness.max_stages / witness.speed)
+    else:
+        charge = 1 / (witness.speed * realized_cycle_dps_multiplier(detonator, witness.speed))
+    if not charge < duration:
+        return None
+    rate = 1 / (1 / stats.speed + charge)
+    return replace(
+        stats, effective_dps=stats.effective_dps * rate / stats.speed, speed=rate,
+        mana_cost=stats.mana_cost + witness.mana_cost + charge * witness.mana_per_second_cost,
+        life_cost=stats.life_cost + witness.life_cost + charge * witness.life_per_second_cost,
+        mana_per_second_cost=stats.mana_per_second_cost * rate / stats.speed,
+        life_per_second_cost=stats.life_per_second_cost * rate / stats.speed,
+    )
+
+
 def optimize_clear_rotation(
     worker: PoBWorker,
     game_data: GameData,
@@ -763,11 +961,12 @@ def optimize_clear_rotation(
     one_button: bool = False,
     enable_weapon_sets: bool = True,
     kept_partner_gem: GemInfo | None = None,
+    verified_spec: dict[str, Any] | None = None,
 ) -> tuple[GemInfo | None, EvaluationResult | None]:
     """Independently select the highest-throughput pack-clear skill & PoB2-scored supports for Mapping (Set 2)."""
     from poe2_engine.optimizer import _build_spec_dict
     from poe2_engine.trainer import sync_main_skill_stat_set
-    from poe2_engine.synergy import candidate_clear_skills
+    from poe2_engine.synergy import candidate_clear_skills, is_one_button_skill, is_slow_boss_nuke
 
     if one_button or "minion" in {t.lower() for t in main_gem.tags}:
         return None, tree_sol.ws2_evaluation
@@ -775,7 +974,7 @@ def optimize_clear_rotation(
     pack_cfg = {
         k: v
         for k, v in (earned_cfg or HONEST_BOSS_CONFIG).items()
-        if k not in ("enemyIsBoss", "conditionEnemyFrozen")
+        if k not in ("enemyIsBoss", "conditionEnemyFrozen", "ascDetonatedByDetonator")
     }
     pack_cfg["enemyIsBoss"] = "None"
     pack_cfg["enemyLevel"] = min(82, max(1, tier.character_level))
@@ -793,20 +992,97 @@ def optimize_clear_rotation(
         utility_groups=[], game_data=game_data, main_count=1, one_button=True,
     )
     sync_main_skill_stat_set(main_pack_spec, main_gem, gear.offense_profile, game_data=game_data)
-    ev_main_pack = worker.evaluate_spec(main_pack_spec)
+    main_reference = ev_main_pack = worker.evaluate_spec(main_pack_spec)
+    from poe2_engine.trigger_rotation import apply_granted_rotation
+    if verified_spec and (
+        ("hazard" in main_gem.tags and "trap" in main_gem.tags)
+        or any(g.get("grantNode") or g.get("grantSlot") for g in verified_spec["skills"])
+    ):
+        # Restore verified setups omitted by the one-button pack baseline.
+        for group in verified_spec["skills"][1:]:
+            if (group.get("grantSlot") or group.get("label", "").startswith("Setup (")) and group not in main_pack_spec["skills"]:
+                main_pack_spec["skills"].append(copy.deepcopy(group))
+        ev_main_pack, _ = apply_granted_rotation(
+            worker, game_data, main_gem, main_pack_spec, ev_main_pack, pack=True,
+        )
+    if "melee" in main_gem.tags and ev_main_pack.ok:
+        from .melee_cadence import spec_attack
+        ev_main_pack, _ = spec_attack(worker, main_pack_spec, ev_main_pack, main_gem, main_supports, pack=True)
+
+    def price_clear(gem, spec, ev, reference):
+        from .rage_pricing import has_rage, price_spec
+        if not ev.ok or not has_rage(ev.stats):
+            return ev
+        # Price the native hit before timed finishers or movement are
+        # composed, then scale that same sequence only once.
+        price = price_spec(worker, game_data, gem, (), spec, reference, one_button=True, pack=True)
+        if not price:
+            return ev
+        return replace(ev, stats=replace(ev.stats, effective_dps=ev.stats.effective_dps * price.factor))
+
+    ev_main_pack = price_clear(main_gem, main_pack_spec, ev_main_pack, main_reference)
     best_score = score_pack_clear_capability(main_gem, ev_main_pack, game_data)
     best_gem: GemInfo | None = None
     best_eval: EvaluationResult | None = ev_main_pack if ev_main_pack.ok else tree_sol.ws2_evaluation
 
+    # A solo cloud and a detonated cloud use different PoB stat sets. Compare
+    # both on the same pack tree, retaining only an equipped, verified trigger.
+    from poe2_engine.gas_rotation import gas_parts
+    parts = gas_parts(game_data, main_gem)
+    if (verified_spec and parts and gear.offense_profile != "poison"
+            and kept_partner_gem and "detonator" in kept_partner_gem.tags):
+        for group in verified_spec["skills"][1:]:
+            if group.get("enabled") is False or not any(
+                g.get("name") == kept_partner_gem.name and g.get("enabled") is not False
+                for g in group.get("gems", ())
+            ):
+                continue
+            pair = copy.deepcopy(main_pack_spec)
+            pair["skills"][0] = copy.deepcopy(verified_spec["skills"][0])
+            pair["skills"].append(copy.deepcopy(group))
+            pair.update(one_button=False, includeGroupWitness=True)
+            sync_main_skill_stat_set(pair, main_gem, gear.offense_profile, game_data)
+            if pair["skills"][0]["gems"][0].get("statSet") != parts[1]:
+                continue
+            if (earned_cfg or {}).get("ascDetonatedByDetonator"):
+                pair["config"]["ascDetonatedByDetonator"] = True
+            paired = worker.evaluate_spec(pair)
+            trigger = next((w for w in paired.group_witnesses if w.gem_name == kept_partner_gem.name
+                            and w.weapon_set in (0, paired.active_weapon_set) and w.average_damage > 0), None)
+            if paired.ok and trigger and paired.stats.spirit_unreserved >= 0:
+                pair["skills"][0]["gems"][0]["statSet"] = parts[0]
+                cloud = worker.evaluate_spec(pair)
+                duration = next((w.duration for w in cloud.group_witnesses
+                                 if w.gem_name == main_gem.name and w.weapon_set == paired.active_weapon_set), 0)
+                paid = paid_detonation(paired.stats, trigger, kept_partner_gem, duration=duration)
+                if paid:
+                    paired = replace(paired, stats=paid)
+                    from poe2_engine.trigger_rotation import copied_pack_stats
+                    for copier in paired.group_witnesses:
+                        if copier.vortex_copies and copier.weapon_set == paired.active_weapon_set:
+                            paired = replace(paired, stats=copied_pack_stats(paired.stats, copier))
+                            break
+                    score = score_pack_clear_capability(main_gem, paired, game_data)
+                    if score > best_score:
+                        # Explicit clear gem signals the cycle time is already paid.
+                        best_score, best_gem, best_eval = score, main_gem, paired
+            break
+
     candidates: list[GemInfo] = []
-    if kept_partner_gem is not None and kept_partner_gem.name != main_gem.name:
+    # A retained boss payoff (e.g. Snipe for Ice Shot) must pass the same
+    # pack-clear timing constraints as independently discovered candidates.
+    if (
+        kept_partner_gem is not None and kept_partner_gem.name != main_gem.name
+        and not is_slow_boss_nuke(kept_partner_gem) and kept_partner_gem.cooldown <= 1.5
+        and is_one_button_skill(kept_partner_gem)[0]
+    ):
         candidates.append(kept_partner_gem)
     for cg in candidate_clear_skills(main_gem, game_data, limit=3):
         if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
             candidates.append(cg)
 
     if not candidates or not enable_weapon_sets:
-        return None, best_eval
+        return best_gem, best_eval
 
     max_sups = min(4, tier.support_slots)
     allow_lin = (not tier.is_ssf) and (tier.max_divines >= 10.0)
@@ -871,7 +1147,13 @@ def optimize_clear_rotation(
                     )
         except Exception:
             pass
-        ev_cand = worker.evaluate_spec(cand_spec)
+        candidate_reference = ev_cand = worker.evaluate_spec(cand_spec)
+        if ev_cand.ok and "melee" in cand.tags:
+            from .melee_cadence import spec_attack
+            linked = [game_data.support_gems_by_name[g["name"]] for g in cand_spec["skills"][0]["gems"][1:]
+                      if g.get("enabled", True) and g["name"] in game_data.support_gems_by_name]
+            ev_cand, _ = spec_attack(worker, cand_spec, ev_cand, cand, linked, pack=True)
+        ev_cand = price_clear(cand, cand_spec, ev_cand, candidate_reference)
         if not ev_cand.ok or ev_cand.stats.effective_dps <= 1000.0:
             continue
         # Require dedicated clear skill to beat main-skill pack clear by >= 18% to justify the extra gem group
@@ -987,4 +1269,3 @@ def rescore_main_supports_for_witnessed_state(
         if fallback_s.is_lineage:
             used_lin = True
     return picked
-

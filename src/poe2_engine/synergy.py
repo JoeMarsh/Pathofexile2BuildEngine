@@ -395,6 +395,11 @@ class ProducerConsumerGraph:
         ):
             consumes.add("ignite")
 
+        if self.game_data.gem_has_skill_type(gem, "EntersReadiedStance"):
+            produces.add("ready_stance")
+        if self.game_data.gem_has_skill_type(gem, "ReadiedSkill") and "melee" in gem.tags:
+            consumes.add("ready_stance")
+
         # Armour Break (covers 'Break Armour', 'weakening their Armour', Armour Piercing Rounds, Ferocious Roar, Resonating Shield)
         if ("break" in desc_low and "armour" in desc_low) or "weakening their armour" in desc_low or name_low in (
             "armour piercing rounds", "armour breaker", "ferocious roar", "resonating shield",
@@ -517,6 +522,8 @@ class ProducerConsumerGraph:
         one_button: bool = False,
         preferred_partner: str | None = None,
         weapon_type: str | None = None,
+        dual_wield: bool = False,
+        bleed: bool = False,
     ) -> ComboPair | None:
         """Find the highest-value, weapon-compatible Producer or Co-DPS Payoff partner for `main_gem`.
 
@@ -533,6 +540,7 @@ class ProducerConsumerGraph:
 
         # Priority order of mechanical synergies (most impactful / mandatory first)
         priority_mechs = (
+            "ready_stance",
             "whirlwind",
             "ball_lightning",
             "corpse",
@@ -571,19 +579,28 @@ class ProducerConsumerGraph:
                     earned_config={"multiplierWitheredStackCount": 8},
                 )
 
-        # Duelist Eviscerate -> Engage (Greentusk / Parry Frenzy Charge & Explosion enabler)
-        if main_gem.name.lower() == "eviscerate":
-            eng = self.game_data.gems_by_name.get("Engage")
-            if eng and self._weapons_compatible(main_gem, eng):
+        # A mandatory spender needs a separate producer. Shortlist compatible
+        # consumers of Parried with a possible item source, then let the
+        # verifier check the actual loadout. This grants no extra hits.
+        if self.game_data.gem_has_skill_type(main_gem, "RequiresCharges"):
+            from .charge_discovery import charge_producers, hand_candidates
+
+            for name in charge_producers(self.game_data, main_gem):
+                producer = self.game_data.active_gems_by_name[name]
+                if not self._weapons_compatible(main_gem, producer):
+                    continue
+                if weapon_type and weapon_type not in producer.weapon_types:
+                    continue
+                if not any(hand_candidates(self.game_data, producer)):
+                    continue
                 return ComboPair(
                     main_skill=main_gem.name,
-                    partner_skill=eng.name,
+                    partner_skill=name,
                     mechanic="frenzy_charge",
                     role="producer",
                     include_partner_in_full_dps=False,
                     rotation_dps_mult=0.88,
                     earned_config={"useFrenzyCharges": True},
-                    partner_supports=("Rapid Attacks II", "Charge Profusion II", "Ancestral Call II", "Ancestral Advantage"),
                 )
 
         # Druid Werewolf Cross Slash -> Lunar Assault (Cold Freeze + Shred Ice Fragments enabler)
@@ -709,6 +726,10 @@ class ProducerConsumerGraph:
                 and self._weapons_compatible(main_gem, g)
                 and (g.tier > 0 or g.name in ("Whirling Slash", "Unearth", "Ball Lightning"))
             ]
+            if mech == "armour_break":
+                # Reservation buffs belong in the spirit budget. In particular,
+                # gaining stacks *when* armour breaks is not a setup attack.
+                candidates = [g for g in candidates if "persistent" not in g.tags]
             if weapon_type:
                 wt_l = weapon_type.strip().lower()
                 candidates = [
@@ -726,6 +747,25 @@ class ProducerConsumerGraph:
                     continue
             if not candidates:
                 continue
+
+            if mech == "ready_stance":
+                gd = self.game_data
+                if not dual_wield and not preferred_partner:
+                    candidates = [g for g in candidates if not gd.gem_has_skill_type(g, "DualWieldOnly")]
+                if not candidates:
+                    continue
+
+                def rank_stance(g):
+                    blood = gd.gem_has_skill_type(g, "SkillConsumesParried")
+                    sand = gd.gem_has_skill_type(g, "CreatesSandDisk")
+                    return (blood and sand, blood if bleed else sand, g.tier)
+
+                opener = max(candidates, key=rank_stance)
+                return ComboPair(
+                    main_skill=main_gem.name, partner_skill=opener.name, mechanic=mech,
+                    role="producer", include_partner_in_full_dps=False, rotation_dps_mult=1.0,
+                    partner_supports=("Rapid Attacks II", "Defensive Stance", "Cleaving Stance"),
+                )
 
             # Prefer PoB2-measured ailment buildup / merging shotgun multipliers / same-weapon / ground-orb enablers
             from poe2_engine.skill_profiles import get_skill_profile as _get_prof
@@ -879,11 +919,14 @@ class ProducerConsumerGraph:
         one_button: bool = False,
         limit: int = 3,
         weapon_type: str | None = None,
+        dual_wield: bool = False,
+        bleed: bool = False,
     ) -> list[ComboPair]:
         """Return up to `limit` distinct PoB2-derived Producer -> Consumer candidate pairs for paid-rotation competition."""
         if one_button:
             return []
-        primary = self.resolve_combo_partner(main_gem, one_button=False, weapon_type=weapon_type)
+        primary = self.resolve_combo_partner(main_gem, one_button=False, weapon_type=weapon_type,
+                                             dual_wield=dual_wield, bleed=bleed)
         if primary is None:
             return []
         out: list[ComboPair] = [primary]
@@ -915,6 +958,8 @@ class ProducerConsumerGraph:
                 if g.name == main_gem.name or g.name.lower() in seen_p:
                     continue
                 if not self._weapons_compatible(main_gem, g) or g.tier <= 0:
+                    continue
+                if not dual_wield and self.game_data.gem_has_skill_type(g, "DualWieldOnly"):
                     continue
                 if weapon_type and g.weapon_types:
                     wt_l = weapon_type.strip().lower()
@@ -1137,7 +1182,7 @@ def candidate_clear_skills(
     for g in game_data.active_gems:
         if g.is_support or g.is_spirit or g.spirit_cost > 0 or g.tier <= 0 or g.name == main_gem.name:
             continue
-        if g.cooldown > 1.5 or is_slow_boss_nuke(g):
+        if g.cooldown > 1.5 or is_slow_boss_nuke(g) or not is_one_button_skill(g)[0]:
             continue
         gt = {t.lower() for t in g.tags}
         if gt & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"}:

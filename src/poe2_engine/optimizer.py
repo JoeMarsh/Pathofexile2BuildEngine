@@ -19,7 +19,7 @@ from poe2_engine.data_extractor import (
     support_family_keys,
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier
-from poe2_engine.gear import GearPlan, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation, select_diverse_top_n
@@ -59,6 +59,19 @@ DEFAULT_SKILL_SEEDS: dict[str, list[str]] = {
     "Druid": ["Tornado", "Volcano", "Entangle", "Maul", "Shred"],
 }
 
+# Cross-class and equipment-specific starters that a short class-only screen misses.
+ASCENDANCY_SKILL_SEEDS = {
+    "Master at Arms": ("Eviscerate", "Bloodied Blade", "Cyclone", "Perforate"),
+    "Infiltrator": ("Gas Arrow", "Shrapnel Trap"),
+    "Gemling Legionnaire": ("Incendiary Shot",),
+    "Infernalist": ("Ravenous Swarm",),
+    "Acolyte of Chayula": ("Ice Shot", "Blade Vortex", "Ethereal Knives", "Blade of Night"),
+    "Assassin": ("Blade of Night", "Viper Strike"),
+    "Lich": ("Essence Drain",),
+    "Tactician": ("Glacial Lance",),
+    "Chronomancer": ("Ice Nova",),
+}
+
 META_TRIGGER_SKILLS = {"cast on critical", "cast on elemental ailment"}
 EXCLUDED_MAIN_SKILL_TAGS = {"curse", "mark", "buff", "aura", "banner", "warcry", "guard", "herald", "conditional"}
 _NON_MAIN_SKILL_NAMES = {
@@ -71,7 +84,7 @@ _NON_MAIN_SKILL_NAMES = {
 }
 _ALLOWED_CONDITIONAL_OR_META_CARRIERS = {
     "skeletal brute", "ancestral warrior totem", "spell totem", "pounce", "mortar cannon",
-    "fortifying cry", "seismic cry", "eviscerate",
+    "fortifying cry", "seismic cry", "eviscerate", "ravenous swarm",
 }
 _NON_MAIN_DESC_PHRASES = (
     "mark a corpse with a profane rune",
@@ -123,6 +136,8 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False, allow_runic_ward: 
     # Block PoE2 1.0 TrapTool skills unless PoB2 has wired Trap/TrapTool weaponTypes on them
     if "trap" in {t.lower() for t in tags} and not ({"TrapTool", "Trap"} & set(gem.weapon_types or ())):
         return False
+    if low == "shrapnel trap":
+        return gem.from_item and bool({"TrapTool", "Trap"}.intersection(gem.weapon_types))
     # Exempt permanent Minions from 'warcry' tag exclusion (e.g. Skeletal Brute!)
     eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set())
     if tags & eff_excl:
@@ -397,7 +412,6 @@ _SECONDARY_CHILL_ENABLERS: frozenset[str] = frozenset({
     "eye of winter",
     "ice shot",
     "permafrost bolts",
-    "freezing mark",
     "glacial bolt",
     "ice nova",
     "frostbolt",
@@ -407,7 +421,11 @@ _SECONDARY_CHILL_ENABLERS: frozenset[str] = frozenset({
     "escape shot",
     "ice-tipped arrows",
 })
-_SECONDARY_FREEZE_ENABLERS: frozenset[str] = _SECONDARY_CHILL_ENABLERS
+# Vulnerability to freeze (Freezing Mark) cannot supply buildup by itself.
+_SECONDARY_FREEZE_ENABLERS = frozenset({
+    "permafrost bolts", "glacial bolt", "frost bomb", "freezing trap",
+    "ice nova", "glacial cascade", "ice shot", "frostbolt", "freezing shards",
+})
 _SECONDARY_IGNITE_ENABLERS: frozenset[str] = frozenset({
     "flame wall",
     "oil grenade",
@@ -1077,7 +1095,10 @@ def _pick_utility_skill_groups(
     resolved_combo = (
         combo_pair
         if combo_pair is not None
-        else (get_synergy_graph(game_data).resolve_combo_partner(main_gem, one_button=False) if allow_auto_combo else None)
+        else (get_synergy_graph(game_data).resolve_combo_partner(
+            main_gem, one_button=False, weapon_type=weapon_type,
+            dual_wield=bool(gear and gear.dual_wield), bleed=off_prof_low == "bleed",
+        ) if allow_auto_combo else None)
     )
     if resolved_combo is not None and resolved_combo.partner_skill.lower() not in added_gem_names:
         weavers_gem = game_data.gems_by_name.get("Weaver's Trap") if ("trap" in tags and gem_level >= 13) else None
@@ -1136,6 +1157,8 @@ def _pick_utility_skill_groups(
                 )
             )
             max_p_sups = max(3, len(partner_supports_override)) if partner_supports_override else 3
+            if resolved_combo.mechanic == "armour_break" and not partner_supports_override and not pref_psups:
+                pref_psups = ("Rapid Attacks II", "Armour Demolisher II")
             p_gems = _attach_supports(resolved_combo.partner_skill, pref_psups, max_sups=max_p_sups, fallback_from_pob=True)
             if p_gems:
                 role_tag = "Co-DPS" if resolved_combo.include_partner_in_full_dps else "Combo"
@@ -1236,28 +1259,24 @@ def _pick_utility_skill_groups(
         if md_gems:
             groups.append({"label": "Buff (Mantra of Destruction)", "enabled": True, "includeInFullDPS": False, "gems": md_gems})
             added_gem_names.add("mantra of destruction")
-    if not one_button and mlow == "eviscerate":
-        if "sandblast" not in added_gem_names:
-            sb_gems = _attach_supports(
-                "Sandblast",
-                ("Eroding Sands", "Uruk's Smelting", "Magnified Area II", "Prolonged Duration II"),
-                max_sups=4,
-            )
-            if sb_gems:
-                groups.append({"label": "Utility (Sandblast Armour Break)", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
-                added_gem_names.add("sandblast")
-        if (
-            "infernal cry" not in added_gem_names
-            and (gear is None or getattr(gear, "offense_profile", "") != "bleed")
-        ):
-            ic_gems = _attach_supports(
-                "Infernal Cry",
-                ("Echoing Cry", "Raging Cry", "Exposing Cry", "Tireless"),
-                max_sups=4,
-            )
-            if ic_gems:
-                groups.append({"label": "Warcry (Infernal Cry)", "enabled": True, "includeInFullDPS": False, "gems": ic_gems})
-                added_gem_names.add("infernal cry")
+    # An attack can fund an attached, sustained glory skill without kills.
+    # Discover the payload and its armour-break support from compatible gem data.
+    if not one_button and {"physical", "strike", "attack"} <= tags:
+        for payload in game_data.active_gems_by_name.values():
+            if (payload == main_gem or payload.name.lower() in added_gem_names
+                    or "sustained" not in payload.tags or "duration" not in payload.tags
+                    or not set(payload.weapon_types).intersection(main_gem.weapon_types)
+                    or "build glory by hitting enemies with attacks" not in (payload.description or "").lower()):
+                continue
+            links = [g.name for g in game_data.get_compatible_supports(payload, limit=999, allow_lineage=False)
+                     if "break armour on hit" in (g.description or "").lower()]
+            if links:
+                gems = _attach_supports(payload.name, (*links, "Magnified Area II", "Prolonged Duration II"), max_sups=4)
+                if gems:
+                    groups.append({"label": f"Utility ({payload.name} Armour Break)", "enabled": True,
+                                   "includeInFullDPS": False, "gems": gems})
+                    added_gem_names.add(payload.name.lower())
+                    break
     if mlow == "oil barrage" and "profane ritual" not in added_gem_names:
         has_li_spirit = any(sg.name.lower() == "lingering illusion" for sg in (spirit_gems or ()))
         if not has_li_spirit and "lingering illusion" not in added_gem_names:
@@ -1313,7 +1332,7 @@ def _pick_utility_skill_groups(
         if sb_gems:
             groups.append({"label": f"Boss Payoff ({payoff_nm})", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
             added_gem_names.add(payoff_nm.lower())
-    if mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
+    if allow_auto_combo and mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
         sn_gems = _attach_supports("Snipe", ("Window of Opportunity II", "Ambush", "Execute II"), max_sups=3)
         if sn_gems:
             groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": sn_gems})
@@ -1486,6 +1505,23 @@ def _pick_utility_skill_groups(
                 })
                 added_gem_names.add("boneshatter")
 
+    if not one_button and is_melee_or_slam and allow_auto_combo:
+        from poe2_engine.melee_discovery import melee_partners
+
+        for role, partner, preferred in melee_partners(
+            game_data, main_gem, weapons=wtypes_low,
+            gem_level=gem_level, has_warcry=any(g["label"].startswith("Warcry") for g in groups),
+            opener=game_data.gems_by_name.get(resolved_combo.partner_skill) if resolved_combo else None,
+        ):
+            if partner.name.lower() in added_gem_names:
+                continue
+            if role == "Clear" and len(groups) + len(spirit_gems or ()) >= 8:
+                continue
+            gems = _attach_supports(partner.name, preferred)
+            if gems:
+                groups.append({"label": f"{role} ({partner.name})", "enabled": True,
+                               "includeInFullDPS": False, "gems": gems})
+                added_gem_names.add(partner.name.lower())
     return groups
 
 
@@ -1697,6 +1733,18 @@ def _pick_spirit_gems(
     # 1. Pick 1-2 defensive/sustain Spirit buffs first so boss attrition & mana sustain are covered!
     # Persistent Spirit Minion main skills reserve their own Spirit for minion count, so keep buff Spirit lean!
     is_spirit_minion = "minion" in tags and main_gem.spirit_cost > 0
+    if mlow == "ravenous swarm":
+        # A single reservation spawns untargetable swarms. Spare Spirit cannot
+        # buy another copy, and they cannot fuel Grim Feast on death.
+        used += main_gem.spirit_cost
+        if defense_profile in ("evasion_es", "ci_evasion_es"):
+            _try_add("Ghost Dance")
+            _try_add("Wind Dancer")
+        if "es" in defense_profile and not one_button:
+            _try_add("Convalescence")
+        if not defense_profile.startswith("ci_"):
+            _try_add("Time of Need")
+        return chosen
     if is_spirit_minion:
         _try_add("Grim Feast")
         if max_spirit >= 220:
@@ -1815,8 +1863,8 @@ def _compute_main_skill_count(
     """
     tags = set(main_gem.tags)
     mlow_cnt = main_gem.name.lower()
-    if mlow_cnt == "tamed companion":
-        # PoE2 default companion limit is 1 (and The Natural Order caps Unique Tamed Beasts at 1)
+    if mlow_cnt in ("tamed companion", "ravenous swarm"):
+        # Swarm has a single buff reservation, not one reservation per insect.
         return 1
     if "minion" in tags and main_gem.spirit_cost > 0:
         reserved = sum(max(0, g.spirit_cost) for g in spirit_gems)
@@ -1854,6 +1902,7 @@ def resolve_stat_set_conditions_from_groups(
     cfg = config or {}
     other_gem_names: set[str] = {sg.name.strip().lower() for sg in (spirit_gems or ())}
     has_det = False
+    has_stance = False
     for grp in (other_groups or ()):
         if grp.get("enabled") is False:
             continue
@@ -1872,6 +1921,8 @@ def resolve_stat_set_conditions_from_groups(
                 gobj = game_data.gems_by_name.get(gn)
                 if gobj is not None and not gobj.is_support and "detonator" in set(gobj.tags):
                     has_det = True
+                if game_data.gem_has_skill_type(gobj, "EntersReadiedStance"):
+                    has_stance = True
     has_infusion = (
         ("siphon elements" in other_gem_names)
         or bool(cfg.get("conditionInfusionConsumedRecently"))
@@ -1888,6 +1939,7 @@ def resolve_stat_set_conditions_from_groups(
         "has_bleed": bool(cfg.get("conditionEnemyBleeding")),
         "has_blood_ground": False,
         "has_parried": has_parried,
+        "has_ready_stance": has_stance and bool(cfg.get("conditionUsedSkillFromReadyStanceRecently")),
         "has_poison_enabler": bool(cfg.get("conditionEnemyPoisoned")),
         "has_detonator": has_det,
         "has_infusion": has_infusion,
@@ -1909,6 +1961,7 @@ def _default_stat_set_for_gem(
     has_blood_ground: bool = False,
     has_parried: bool = False,
     has_poison_enabler: bool = False,
+    has_ready_stance: bool = False,
 ) -> int | None:
     """Pick the primary damaging statSet index for PoE2 multi-statSet skills strictly from earned combat conditions."""
     ss = gem.stat_sets or []
@@ -1916,6 +1969,14 @@ def _default_stat_set_for_gem(
         return None
     low = gem.name.lower()
     labels = [(int(x.get("index", i + 1)), str(x.get("label", "")).lower()) for i, x in enumerate(ss)]
+    if has_ready_stance and "from ready stance" in (gem.description or "").lower():
+        # A readied attack may replace the normal sequence. Blood/Sand secondary
+        # effects still require their own resource and are never the primary hit.
+        for idx, label in labels:
+            if label.startswith("readied ") or (
+                "final strike" in gem.description.lower() and label in {"drill", "final strike"}
+            ):
+                return idx
     if low == "falling thunder":
         for idx, lbl in labels:
             if "projectile" in lbl:
@@ -1935,17 +1996,17 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "damage over time" in lbl or "vines" in lbl or "dot" in lbl:
                 return idx
-    if low == "poison trap":
-        want = "explosion" if (has_detonator and offense_profile != "poison") else "gas cloud"
-        for idx, lbl in labels:
-            if want in lbl:
-                return idx
-        return 1
-    if low in ("gas arrow", "gas grenade", "toxic growth"):
-        want = "explosion" if (has_detonator and offense_profile != "poison") else "cloud"
-        for idx, lbl in labels:
-            if want in lbl:
-                return idx
+    from .gas_rotation import gas_stat_sets
+    # A Detonator alone cannot supply corpses, flask charges or a
+    # prerequisite ailment for a conditional gas payoff.
+    gas = gas_stat_sets(gem) if gem.tier > 0 and "payoff" not in gem.tags else None
+    if gas:
+        return gas[1] if has_detonator and offense_profile != "poison" else gas[0]
+    if low == "toxic growth":
+        if has_detonator and offense_profile != "poison":
+            for idx, lbl in labels:
+                if "explosion" in lbl:
+                    return idx
         return 1
     if low == "cluster trap":
         for idx, lbl in labels:
@@ -2226,7 +2287,11 @@ def infer_earned_config(
     for sg in spirit_gems:
         equipped_names.add(sg.name.lower())
     for grp in (utility_groups or []):
+        if grp.get("enabled") is False:
+            continue
         for g in grp.get("gems", []):
+            if g.get("enabled") is False:
+                continue
             equipped_names.add(str(g.get("name", "")).lower())
     if eval_stats:
         for b in (getattr(eval_stats, "active_buffs", None) or ()):
@@ -2439,12 +2504,6 @@ def infer_earned_config(
     cannot_ignite_all = bool(eval_stats and getattr(eval_stats, "cannot_ignite", False))
     main_has_biting_frost = any("biting frost" in sn for sn in support_names)
 
-    # Genuine multi-hit / high-poise Cold Freeze primers (excludes Herald of Ice on-kill, Eye of Winter 0.02%/s, and Freezing Mark alone!)
-    _secondary_freeze_enablers = frozenset({
-        "permafrost bolts", "glacial bolt", "frost bomb", "freezing trap",
-        "ice nova", "glacial cascade", "ice shot", "frostbolt", "freezing shards",
-    })
-
     if group_witnesses is not None and eval_stats is not None:
         from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock
 
@@ -2474,7 +2533,7 @@ def infer_earned_config(
             and not one_button
             and not cannot_freeze_all
             and not cold_cannot_freeze
-            and _has_unblocked_ailment_enabler(utility_groups, _secondary_freeze_enablers)
+            and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_FREEZE_ENABLERS)
         )
         main_overlap = (
             max(1.0, float(getattr(eval_stats, "projectile_count", 1.0) or 1.0))
@@ -2582,7 +2641,12 @@ def infer_earned_config(
     can_proc_snipers_mark = "sniper's mark" in equipped_names and bool(
         eval_stats and snipers_mark_procs(getattr(eval_stats, "crit_chance", 0.0), hit_speed)
     )
+    # Engage consumes Parried to grant charges. Its follow-up cannot also
+    # count the consumed debuff as a permanent damage multiplier.
     gen_frenzy = can_proc_snipers_mark or can_proc_combat_frenzy
+    if mname == "eviscerate":
+        # Eviscerate needs a charge to start and cannot generate one during use.
+        gen_frenzy = not one_button and "engage" in equipped_names and getattr(eval_stats, "can_parry", False)
     # Profane Ritual requires corpses (unavailable in single-target Pinnacle boss arenas unless Sacrifice is equipped)
     gen_power = (
         "lingering illusion" in equipped_names
@@ -2608,12 +2672,10 @@ def infer_earned_config(
         cfg.pop("usePowerCharges", None)
     if consumes_frenzy_every_use:
         cfg.pop("useFrenzyCharges", None)
-    if (
-        any(k in equipped_names for k in ("eternal rage", "rage iii", "rage ii", "rage i", "raging cry"))
-        or (eval_stats and getattr(eval_stats, "can_gain_rage", False))
-    ):
-        max_rage_val = int(min(60, max(30, round(float(getattr(eval_stats, "maximum_rage", 30.0) or 30.0))))) if eval_stats else 30
-        cfg["multiplierRage"] = max_rage_val
+    from .rage_pricing import snapshot_stacks
+    stacks = snapshot_stacks(main_gem, eval_stats, group_witnesses, one_button=one_button)
+    if stacks:
+        cfg["multiplierRage"] = stacks
 
     # 3b. Capability-driven PoB2 ConfigOptions.lua combat states (Crossbows, Traps, Totems, Companions,
     #     Exposures, Crit Weakness, Corrosion, Curses/Marks/Warcries, Leech, Impale, Flame Wall, Rising Tempest)
@@ -2754,15 +2816,6 @@ def infer_earned_config(
         ):
             cfg["conditionInStealth"] = True
             cfg["conditionAmbushing"] = True
-        if not one_button and mname == "eviscerate" and (
-            "engage" in equipped_names
-            or ("grants skill:" in items_raw_low and "parry" in items_raw_low)
-        ):
-            cfg["parryActive"] = True
-            if has_resonance:
-                cfg["usePowerCharges"] = True
-            else:
-                cfg["useFrenzyCharges"] = True
         if "uruk's smelting" in equipped_names and (
             getattr(eval_stats, "can_armour_break", False)
             or "eroding sands" in equipped_names
@@ -3196,11 +3249,12 @@ def _build_spec_dict(
             if g.get("gems")
         }
         granted_from_alloc: list[str] = []
+        from .data_extractor import allocated_stats
         for nid in nodes:
             meta = game_data.nodes.get(nid)
             if not meta or not meta.get("ascendancyName"):
                 continue
-            for st_ln in (meta.get("stats") or ()):
+            for st_ln in allocated_stats(meta, nid, attribute_choices):
                 m_gs = re.search(r"Grants Skill:\s*(.+)$", str(st_ln), re.I)
                 if m_gs:
                     gname = m_gs.group(1).strip()
@@ -3343,6 +3397,11 @@ def _build_spec_dict(
                     asc_granted_groups.add(id(asc_grp))
                     existing_first_gems.add(glow)
 
+    if game_data is not None:
+        from poe2_engine.granted_synergies import append_granted_groups
+        append_granted_groups(game_data, main_gem, gear, nodes, level, gem_level, gem_quality, one_button, skills,
+                              active_weapon_set=active_weapon_set, attribute_choices=attribute_choices)
+
     # Deduplicate active skill names across ALL socket groups (including Ascendancy-granted skills)
     # so PoE2's zero-duplicate active gem rule is strictly upheld (e.g. no duplicate Blood Boil or Explosive Shot).
     deduped_skills: list[dict[str, Any]] = []
@@ -3375,7 +3434,7 @@ def _build_spec_dict(
     skill_slot_cap = 9 + unset_bonus
 
     def _is_free_asc_group(grp: dict[str, Any]) -> bool:
-        if id(grp) in asc_granted_groups:
+        if id(grp) in asc_granted_groups or grp.get("grantSlot"):
             return True
         lbl = str(grp.get("label", ""))
         return lbl.startswith(("Mirage Deadeye", "Called Shots", "Ascendancy ("))
@@ -3399,7 +3458,7 @@ def _build_spec_dict(
             return 40
         if grp.get("includeInFullDPS"):
             return 0
-        if lbl.startswith("combo (") or lbl.startswith("mirage archer") or lbl.startswith("detonator ("):
+        if lbl.startswith(("combo (", "setup (", "mirage archer", "detonator (")):
             return 5
         if lbl.startswith("set-2 clear"):
             return 10
@@ -3496,12 +3555,14 @@ def _build_spec_dict(
         "ascendancyId": asc.id,
         "nodes": nodes,
         "attributeChoices": attribute_choices,
-        "items": gear.items,
+        "items": cap_charms_to_belt(gear.items),
         "skills": skills,
         "mainSocketGroup": 1,
         "config": spec_cfg,
         "includeExports": include_exports,
         "activeWeaponSet": active_weapon_set,
+        "offenseProfile": gear.offense_profile,
+        "one_button": one_button,
         "exportMeta": {
             "name": export_name,
             "author": "PoE2 Build Engine",
@@ -3566,6 +3627,7 @@ def optimize_support_gems(
     continuity_bonus: float = 0.08,
     one_button: bool = False,
     main_count: int = 1,
+    screen_log: list[dict] | None = None,
 ) -> tuple[list[GemInfo], EvaluationResult]:
     """Greedily pick the best unique support gems verified directly by PoB2 DPS gain.
 
@@ -3604,6 +3666,10 @@ def optimize_support_gems(
         if (_is_meta_trigger(main_gem) and "Comet" in game_data.gems_by_name)
         else ((_meta_totem_payload_gem(game_data, main_gem) or main_gem) if _is_meta_totem(main_gem) else main_gem)
     )
+    screen = None
+    if screen_log is not None:
+        screen = dict(skill=main_gem.name, profile=off_prof, nodes=len(nodes or ()), exclusions={}, damage={})
+        screen_log.append(screen)
     _valid_main_support_names = {
         s.name
         for s in game_data.get_compatible_supports(
@@ -3612,8 +3678,12 @@ def optimize_support_gems(
             limit=999,
             offense_profile=off_prof,
             allow_lineage=allow_lin,
+            exclusion_log=screen["exclusions"] if screen is not None else None,
         )
     }
+
+    if screen is not None:
+        screen["pool"] = sorted(_valid_main_support_names)
 
     def _seed_into(target_list: list[GemInfo], sname: str, *, allow_minion_buff: bool = True) -> None:
         resolved_sname = RENAMED_GEMS_1_0.get(sname, sname) if game_data.tree_version != "0_5" else sname
@@ -3996,7 +4066,7 @@ def optimize_support_gems(
                 for pf_sup in ("Rakiata's Flow", "Elemental Armament II", "Fire Attunement", "Cold Attunement", "Lightning Attunement"):
                     _seed_support(pf_sup)
 
-        # Shield Wall multi-segment shatter support seeding (AoE overlap, Blood Magic / Atalui's Bloodletting, pure phys/hit!)
+        # Shield Wall shatter support seeding (coverage, Blood Magic / Atalui's Bloodletting, pure phys/hit!)
         if mlow == "shield wall":
             for sw_sup in (
                 "Atalui's Bloodletting",
@@ -4303,16 +4373,6 @@ def optimize_support_gems(
         dps = float(s.effective_dps or 0.0)
         if dps <= 0.0:
             return 0.0
-        if main_gem.name.lower() == "shield wall" and not one_button:
-            from poe2_engine.rotation_optimizer import barricade_overlap_factor
-
-            dps *= barricade_overlap_factor(
-                main_gem,
-                area_of_effect_mod=float(getattr(s, "area_of_effect_mod", 1.0) or 1.0),
-                shattered=True,
-                target="pinnacle",
-                skill_flags=getattr(s, "skill_flags", None),
-            )
         if is_minion_main or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return dps
         spd = max(0.25, float(s.speed or 1.0))
@@ -4368,15 +4428,13 @@ def optimize_support_gems(
         or ("painter's servant" in _gear_raw_low)
         or ("original sin" in _gear_raw_low)
     )
-    _has_sustained_rage_for_rf = (
-        ("eternal rage" in _sp_low_for_ef)
-        or ("warcry" in main_tags_eval)
-        or ("slam" in main_tags_eval and float(getattr(best_eval.stats, "speed", 2.0) or 2.0) <= 1.05)
-        or any(
-            any("font of rage" in str(g.get("name", "")).lower() for g in (grp.get("gems") or ()))
-            for grp in (utility_groups or ())
-        )
-    )
+    # Admission only. The final verifier prices each spender at its own
+    # cadence and compares a non-spending link. Slow attacks alone grant nothing.
+    from .rage_pricing import snapshot_stacks
+    supplied = best_eval.ok and snapshot_stacks(
+        main_gem, best_eval.stats, _base_witnesses, game_data, supports=chosen,
+        one_button=one_button, weapon_set=best_eval.active_weapon_set,
+    ) > 0
 
     # Full-catalog PoB2 in-Lua batch screening: probe ONLY legal obtainability-verified supports not already in
     # `candidates` (avoiding 200+ redundant BuildOutput() calls per pass while preserving 100% catalog coverage).
@@ -4436,14 +4494,29 @@ def optimize_support_gems(
     _partner_owns_freeze = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_FREEZE_ENABLERS)
     _partner_owns_ignite = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_IGNITE_ENABLERS)
     _blocks_no_ele_ailments = (
-        ("herald of ice" in _sp_low_for_ef and "cold" in main_tags_eval and not _partner_owns_freeze)
+        main_gem.name.lower() == "freezing trap"
+        or ("herald of ice" in _sp_low_for_ef and "cold" in main_tags_eval and not _partner_owns_freeze)
+        # Elemental Focus on Snipe itself makes the Ice Shot primer even more important.
+        or (main_gem.name.lower() == "ice shot" and not one_button and not _partner_owns_freeze
+            and any(
+                g.get("name") == "Snipe" and g.get("enabled") is not False
+                for grp in utility_groups or () if grp.get("enabled") is not False
+                for g in grp.get("gems") or ()
+            ))
         or ("herald of thunder" in _sp_low_for_ef and "lightning" in main_tags_eval and not _partner_owns_shock)
     )
+
+    # Calculated Traps disables proximity triggering. Gate the final pool
+    # so preferred supports and exhaustive searches obey the same restriction.
+    if any(c.name == "Calculated Traps" for c in candidates) and not resolve_stat_set_conditions_from_groups(
+        cfg, utility_groups, one_button=one_button, game_data=game_data
+    )["has_detonator"]:
+        candidates = [c for c in candidates if c.name != "Calculated Traps"]
 
     candidates = [
         c for c in candidates
         if not (_blocks_brutality and "brutality" in c.name.lower())
-        and not (not _has_sustained_rage_for_rf and "rageforged" in c.name.lower())
+        and not (not supplied and game_data.gem_has_skill_type(c, "ConsumesRage"))
         and not (_blocks_no_ele_ailments and c.name.lower() in _NO_ELE_AILMENT_SUPPORTS)
     ]
 
@@ -4498,6 +4571,9 @@ def optimize_support_gems(
         _b_drain = _bs.effective_mana_drain_per_sec(min(0.45, _b_spd) if _b_ref else _b_spd)
         base_mana_healthy = (_b_mom <= 0.0) and ((_b_drain <= 0.0) or (_b_rec >= _b_drain * 1.05))
     marginal: list[tuple[float, GemInfo]] = []
+    if screen is not None:
+        screen["baseline"] = best_raw_dps
+        screen["shortlist"] = [s.name for s in candidates]
     for sup in damage_candidates:
         sup_cfg = _cfg_for_support_trial([sup])
         test_spec = _build_spec_dict(
@@ -4511,11 +4587,16 @@ def optimize_support_gems(
             last_cfg = cfg_arg
         if ev.ok:
             s_dps = _eval_dps_metric(ev, enforce_mana=False)
+            if screen is not None:
+                screen["damage"][sup.name] = dict(dps=s_dps, passed=s_dps > best_raw_dps * 1.005)
             if s_dps > best_raw_dps * 1.005:
                 gain = s_dps - best_raw_dps
                 if sup.name in pref_set:
                     gain *= 1.0 + continuity_bonus
                 marginal.append((gain, sup))
+
+        elif screen is not None:
+            screen["damage"][sup.name] = dict(error=ev.error or "pob_eval_failed")
 
     marginal.sort(key=lambda x: x[0], reverse=True)
 
@@ -4692,6 +4773,8 @@ def optimize_support_gems(
         if picked_sub is not None:
             chosen, used_names, best_eval, _ = picked_sub
 
+    if screen is not None:
+        screen["selected"] = [s.name for s in chosen]
     return chosen, best_eval
 
 
@@ -4964,6 +5047,7 @@ def optimize_spirit_gems(
     combo_rotation_mult: float = 1.0,
     playstyle: str = "balanced",
     candidate_limit: int = 10,
+    trace: dict | None = None,
 ) -> tuple[list[GemInfo], EvaluationResult, BuildScore, dict[str, Any]]:
     """Live Headless PoB2 Spirit Gem Optimizer: tests archetype-compatible Spirit gems (Mirage Archer,
     Elemental Conflux, Eternal Rage, Magma Barrier, Heralds, Blink, etc.) within actual Spirit budget.
@@ -4997,6 +5081,8 @@ def optimize_spirit_gems(
     )
     # Spirit-reserved minions spend spare Spirit on extra minions; Meta-triggers spend 100 Spirit on Group 1
     if ("minion" in tags and main_gem.spirit_cost > 0) or _is_meta_trigger(main_gem) or not baseline_eval.ok:
+        if trace is not None:
+            trace["skip"]="reserved_minion_or_meta" if baseline_eval.ok else "invalid_baseline"
         return list(clean_cur_spirit), baseline_eval, baseline_score, cfg
 
     from poe2_engine.skill_profiles import get_skill_profile
@@ -5026,7 +5112,7 @@ def optimize_spirit_gems(
         cand_names.extend(["Trinity", "Eternal Rage", "Wind Dancer", "Herald of Thunder", "Berserk", "Charge Regulation"])
     if mlow in ("whirling assault", "tempest flurry", "ice strike", "flicker strike", "eviscerate", "falling thunder", "oil barrage", "shred", "galvanic shards", "shockburst shards"):
         cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Eternal Rage", "Berserk", "Lingering Illusion", "Combat Frenzy", "Savage Fury"])
-    if mlow == "eviscerate":
+    if game_data.gem_has_skill_type(main_gem, "SkillConsumesFrenzyChargesOnUse") and "physical" in tags:
         cand_names.extend(["Scavenged Plating", "Wind Dancer", "Berserk", "Herald of Blood"])
     if "attack" in tags:
         if "cold" in eff_tags:
@@ -5104,6 +5190,8 @@ def optimize_spirit_gems(
             if len(candidates) >= candidate_limit:
                 break
 
+    if trace is not None:
+        trace.update(pool=cand_names, eligible=[g.name for g in candidates], limit=candidate_limit, trials=[])
     if not candidates:
         return list(cur_list), baseline_eval, baseline_score, cfg
 
@@ -5175,6 +5263,11 @@ def optimize_spirit_gems(
     _already_has_rf = any("rageforged" in s.name.lower() for s in supports)
 
     def _try_spirit_set(trial_list: list[GemInfo]) -> tuple[EvaluationResult, BuildScore, dict[str, Any], float, float] | None:
+        attempt = {}
+        if trace is not None:
+            attempt.update(previous=[g.name for g in best_list], candidate=[g.name for g in trial_list],
+                           baseline=best_fit, status="evaluation_failed")
+            trace["trials"].append(attempt)
         # Coupled (Eternal Rage + Rageforged II) valuation: Eternal Rage's primary endgame payoff is unlocking
         # Rageforged II (+35-40% More Damage) on the main link! Test with Rageforged II substituted into the last
         # support slot when evaluating Eternal Rage so Spirit optimization sees the true coupled return.
@@ -5200,6 +5293,8 @@ def optimize_spirit_gems(
         )
         ev = worker.evaluate_skills_fast(t_spec["skills"], t_spec["mainSocketGroup"], t_spec["config"])
         if not ev.ok or ev.stats.spirit_unreserved < 0:
+            if ev.ok:
+                attempt.update(status="insufficient_spirit", free=ev.stats.spirit_unreserved)
             return None
         # Re-infer once if the new Spirit gem unlocked Rage / Wither / Armour Break / Trinity (e.g. Eternal Rage!)
         t_cfg2 = infer_earned_config(
@@ -5226,6 +5321,7 @@ def optimize_spirit_gems(
             pass
         # Never allow Berserk when standing Life Regen goes negative (prevents Eternal Rage + Berserk passive bleed-out)
         if any(g.name.lower() == "berserk" for g in trial_list) and ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
+            attempt.update(status="negative_regen")
             return None
         sc = score_evaluation(
             ev, tier, main_gem, gear.estimated_divines,
@@ -5233,6 +5329,7 @@ def optimize_spirit_gems(
         )
         up = _est_spirit_mana_uptime(ev, trial_list)
         fit = _spirit_mana_fitness(ev, sc, trial_list)
+        attempt.update(status="evaluated",fitness=fit,uptime=up,free=ev.stats.spirit_unreserved)
         return ev, sc, t_cfg, up, fit
 
     # If Archmage is already active without Mana Remnants, test pairing Mana Remnants first!
@@ -5702,6 +5799,15 @@ def enumerate_archetypes(
             for g in gems:
                 pairs.append((cls, asc, g))
                 seen_names.add(g.name)
+            if not (all_skills or tag_filter or skill_filter):
+                for name in ASCENDANCY_SKILL_SEEDS.get(asc.name, ()):
+                    candidate = game_data.gems_by_name.get(name)
+                    if not candidate or name in seen_names or not is_viable_main_skill(candidate):
+                        continue
+                    if one_button and not is_one_button_skill(candidate)[0]:
+                        continue
+                    pairs.append((cls, asc, candidate))
+                    seen_names.add(name)
             # Append ascendancy-granted main skills exclusively to their granting ascendancy
             if include_ascendancy_skills and not skill_filter:
                 for granted_gem, _nid in ascendancy_granted_skills_for(game_data, asc.name):
@@ -5734,10 +5840,9 @@ def run_endgame_optimization(
     progress_cb: Any = None,
 ) -> list[OptimizedBuild]:
     """Run Stage A (Coarse Screening) -> Stage B (Joint Supports + Uniques + Tree + Weapon-Set Split) -> Top-N."""
-    from poe2_engine.lifecycle_curve import _ev_with_paid_dps, recheck_site_conditions
+    from poe2_engine.lifecycle_curve import _ev_with_paid_dps, _paid_loadout_dps, recheck_site_conditions
     from poe2_engine.loadout_search import Context, search_loadouts
     from poe2_engine.mark_search import ICE, THUNDER, saved_sockets, select_mark_herald
-    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["league_start"])
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
@@ -5937,9 +6042,7 @@ def run_endgame_optimization(
             result, selection = select_mark_herald(worker, game_data, finished, result, gem, best_supports, False)
             if not result.ok:
                 continue
-            paid = selection.get("dps") or evaluate_paid_boss_cycle(
-                gem, best_supports, result.stats, result.group_witnesses, game_data=game_data,
-            ).realized_paid_dps
+            paid = _paid_loadout_dps(worker, game_data, finished, result, gem, best_supports, False, selection)
             opt_tree.evaluation = _ev_with_paid_dps(result, paid)
             opt_tree.score = score_evaluation(opt_tree.evaluation, tier, gem, gear.estimated_divines)
             if selection:
