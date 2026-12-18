@@ -2197,6 +2197,124 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     )
 
 
+def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
+    """Verify:
+    1. Scratch Lv 95 PoB2 build (only a main skill gem, 0 passives, 0 gear) crafts a full Lv 95 tree + leveling stages.
+    2. Leveling character (Lv 55 HC Skeletal Sniper Shaman, ~50 passives) stays legal at Lv 55 while projecting
+       post-Lv 55 leveling_stages all the way to Lv 95 Endgame (95+ nodes, 8 asc pts) with zero respec inertia.
+    """
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.pob_optimizer import optimize_pob_xml
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.tree_optimizer import _keywords_for_skill, build_initial_connected_tree
+
+    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+
+    # 1. Scratch Lv 95 PoB2 build: ONLY Lightning Spear gem, 0 passive points, 0 items, no ascendancy nodes
+    cls_h = gd.find_class("Huntress")
+    asc_a = gd.find_ascendancy(cls_h, "Amazon")
+    ls_gem = gd.find_gem("Lightning Spear")
+    w = PoBWorker()
+    try:
+        ev_scratch = w.evaluate_spec({
+            "classId": cls_h.id,
+            "ascendClassId": asc_a.id,
+            "level": 95,
+            "nodes": [cls_h.start_node_id],
+            "skills": [{
+                "label": "Main",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "mainActiveSkill": 1,
+                "gems": [{"id": ls_gem.id, "name": ls_gem.name, "level": 20, "quality": 0}],
+            }],
+            "items": [],
+            "config": {},
+            "includeExports": True,
+        })
+        assert ev_scratch.ok and ev_scratch.pob_xml
+        scratch_xml = ev_scratch.pob_xml
+    finally:
+        w.close()
+
+    res_scratch = optimize_pob_xml(
+        scratch_xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="endgame",
+        optimize_supports=True,
+        optimize_skill_kit=True,
+        optimize_tree=True,
+        unlock_keystones_ascendancy=True,
+        optimize_anoint=True,
+        optimize_gear=True,
+        build_leveling=True,
+        respec_penalty=0.0,
+        use_node_power=True,
+        tree_iterations=14,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_scratch["ok"], res_scratch.get("error")
+    assert res_scratch["optimized"]["passives_used"] >= 95, f"Expected >=95 passives built from scratch, got {res_scratch['optimized']['passives_used']}"
+    assert res_scratch["optimized"]["asc_nodes_used"] == 8, f"Expected 8 asc pts built from scratch, got {res_scratch['optimized']['asc_nodes_used']}"
+    stgs_scratch = res_scratch["optimized"].get("leveling_stages") or []
+    assert len(stgs_scratch) >= 4
+    assert len(stgs_scratch[-1].get("nodes") or []) >= 95
+
+    # 2. Lv 55 HC Skeletal Sniper Shaman (~50 passive points, 2 asc pts) -> projects roadmap past Lv 55 to Lv 95
+    cls_d = gd.find_class("Druid")
+    asc_sh = gd.find_ascendancy(cls_d, "Shaman")
+    ss_gem = gd.find_gem("Skeletal Sniper")
+    kw_ss = _keywords_for_skill(ss_gem, "Sceptre", "es_hybrid")
+    g_d = gd.main_graph_for(asc_sh.name)
+    lv55_nodes = build_initial_connected_tree(gd, cls_d, 50, kw_ss, graph=g_d)
+    gear_lv55 = synthesize_gear_plan(gd, ss_gem, tier_name="starter", char_level=55, economy=econ, max_divines=0.0, ascendancy_name=asc_sh.name)
+    spec_lv55 = _build_spec_dict(
+        cls_d, asc_sh, 55, ss_gem, gd.get_compatible_supports(ss_gem, max_level=55, limit=6)[:3], [], gear_lv55,
+        lv55_nodes, {}, 12, 0, {"enemyLevel": 55},
+        include_exports=True, game_data=gd,
+    )
+    w2 = PoBWorker()
+    try:
+        ev_55 = w2.evaluate_spec(spec_lv55)
+        assert ev_55.ok and ev_55.pob_xml
+        lv55_xml = ev_55.pob_xml
+    finally:
+        w2.close()
+
+    res_55 = optimize_pob_xml(
+        lv55_xml,
+        mode="keep_gear",
+        playstyle="hardcore",
+        budget_name="endgame",
+        optimize_supports=True,
+        optimize_skill_kit=True,
+        optimize_tree=True,
+        unlock_keystones_ascendancy=True,
+        optimize_anoint=True,
+        optimize_gear=True,
+        build_leveling=True,
+        respec_penalty=0.0,
+        use_node_power=True,
+        tree_iterations=14,
+        game_data=gd,
+        economy=econ,
+    )
+    assert res_55["ok"], res_55.get("error")
+    # Imported Lv 55 character stays within Lv 55 legal point budget
+    assert res_55["optimized"]["passives_used"] <= 78
+    # Leveling roadmap projects cleanly past Lv 55 all the way to Lv 95 Endgame
+    stgs_55 = res_55["optimized"].get("leveling_stages") or []
+    assert len(stgs_55) >= 5
+    final_stg_nodes = stgs_55[-1].get("nodes") or []
+    assert len(final_stg_nodes) >= 95, f"Expected projected roadmap >=95 nodes past Lv 55, got {len(final_stg_nodes)}"
+    assert int(stgs_55[-1].get("ascPoints") or 0) == 8
+
+
+
 
 
 

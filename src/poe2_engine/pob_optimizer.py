@@ -1782,7 +1782,14 @@ def optimize_pob_xml(
         best_score = score_orig
         best_ev = ev_orig
 
-        was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills))
+        missing_tree = len(orig_parsed["active_main_nodes"]) < 5
+        was_hydrated = bool(auto_fill_missing and (missing_gear or missing_skills or missing_tree))
+        full_overhaul_mode = bool(
+            optimize_gear
+            or optimize_skill_kit
+            or unlock_keystones_ascendancy
+            or float(respec_penalty) <= 0.0
+        )
         orig_warn_cnt = len(orig_snap.get("warnings") or [])
 
         def _passes_regression_guardrails(cand_ev: EvaluationResult, _cand_score: float = 0.0) -> bool:
@@ -1808,11 +1815,16 @@ def optimize_pob_xml(
             if min(st_c.fire_res, st_c.cold_res, st_c.lightning_res) < 70.0:
                 c_warns += 1
             cured_warning = c_warns < orig_warn_cnt
-            # Protect streamer Movement Speed feel (never strip >5.5% movement speed unless curing a build warning)
+            # Protect Movement Speed feel in conservative Tune mode; relax in Full Overhaul / Max Out Skill
+            # when unlocking meaningful DPS/EHP upgrades.
             o_ms = float(getattr(ev_orig.stats, "move_speed_mod", 1.0) or 1.0)
             c_ms = float(getattr(st_c, "move_speed_mod", 1.0) or 1.0)
-            if not cured_warning and c_ms < o_ms - 0.055:
-                return False
+            if not cured_warning:
+                if full_overhaul_mode:
+                    if c_ms < o_ms - 0.12 and c_dps < o_dps * 1.10 and c_ehp < o_ehp * 1.15:
+                        return False
+                elif c_ms < o_ms - 0.055:
+                    return False
             # Any >3% DPS drop requires either curing a real warning OR a major >=20% EHP upgrade (max 15% DPS trade-off)
             if c_dps < o_dps * 0.97:
                 if c_dps < o_dps * 0.85:
@@ -1822,16 +1834,27 @@ def optimize_pob_xml(
             # Never worsen an existing Spirit overflow warning by >5 Spirit (e.g. dropping reservation efficiency)
             if ev_orig.stats.spirit_unreserved < -0.5 and st_c.spirit_unreserved < ev_orig.stats.spirit_unreserved - 5.0:
                 return False
-            # Hard EHP / Max-Hit floors even when curing a warning (prevents 2-pt attr fix from nuking -20% EHP/MaxHit)
+            # EHP / Max-Hit floors: strict in Hardcore and Tune My Build; in Softcore Full Overhaul allow
+            # trading surplus defense (down to 0.78x) when still comfortably above SC tier survival floors
+            # and delivering >= +8% DPS lift.
             st_o = ev_orig.stats
             o_ele = float(min(st_o.fire_max_hit, st_o.cold_max_hit, st_o.lightning_max_hit) or 0.0)
             c_ele = float(min(st_c.fire_max_hit, st_c.cold_max_hit, st_c.lightning_max_hit) or 0.0)
             o_phy = float(st_o.phys_max_hit or 0.0)
             c_phy = float(st_c.phys_max_hit or 0.0)
-            if o_ehp > 1000.0 and c_ehp < o_ehp * (0.86 if cured_warning else 0.90):
+            sc_surplus_ok = bool(
+                full_overhaul_mode
+                and eff_ps != "hardcore"
+                and c_dps >= o_dps * 1.08
+                and c_phy >= float(tier.target_min_phys_max_hit) * 0.55
+                and c_ele >= float(tier.target_min_ele_max_hit) * 0.55
+            )
+            ehp_rel_floor = 0.78 if sc_surplus_ok else (0.86 if cured_warning else 0.90)
+            mh_rel_floor = 0.78 if sc_surplus_ok else (0.84 if cured_warning else 0.88)
+            if o_ehp > 1000.0 and c_ehp < o_ehp * ehp_rel_floor:
                 return False
-            if (o_ele > 1000.0 and c_ele < o_ele * (0.84 if cured_warning else 0.88)) or (
-                o_phy > 1000.0 and c_phy < o_phy * (0.84 if cured_warning else 0.88)
+            if (o_ele > 1000.0 and c_ele < o_ele * mh_rel_floor) or (
+                o_phy > 1000.0 and c_phy < o_phy * mh_rel_floor
             ):
                 return False
             return True
@@ -2347,7 +2370,7 @@ def optimize_pob_xml(
                         allow_lineage=allow_lin,
                     )
                     if s.name.lower() not in ("hourglass", "atziri's allure")
-                    and not (_is_lineage_sup(s) and s.name.lower() not in existing_sup_low and not was_hydrated)
+                    and not (_is_lineage_sup(s) and s.name.lower() not in existing_sup_low and not (was_hydrated or optimize_gear or optimize_skill_kit))
                     and not (s.name.lower().startswith("concentrated area") and not already_has_conc and not was_hydrated)
                     and not ((is_totem_main or cannot_keep_full_mana) and s.name.lower().startswith("zenith"))
                     and not ((is_ci or low_life_recovery) and _is_ci_banned_support(s))
@@ -2652,11 +2675,13 @@ def optimize_pob_xml(
                     tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
                     is_cur_unique = bool(cur_sl and cur_sl.get("rarity") in ("UNIQUE", "RELIC"))
                     min_sc_gain = 2.0 if is_cur_unique else 0.25
+                    ehp_tol_g = 0.98 if eff_ps == "hardcore" else 0.88
+                    dps_tol_g = 0.975 if eff_ps == "hardcore" else 0.96
                     improved_g = bool(
                         sc_tr > best_score + min_sc_gain
                         and (
-                            (tr_dps >= best_g_dps * 1.02 and tr_ehp >= best_g_ehp * 0.975)
-                            or (tr_ehp >= best_g_ehp * 1.04 and tr_dps >= best_g_dps * 0.975)
+                            (tr_dps >= best_g_dps * 1.02 and tr_ehp >= best_g_ehp * ehp_tol_g)
+                            or (tr_ehp >= best_g_ehp * 1.04 and tr_dps >= best_g_dps * dps_tol_g)
                         )
                     )
                     if improved_g:
@@ -2727,11 +2752,13 @@ def optimize_pob_xml(
                     ev_tr, sc_tr = _score_opt(ev_tr0)
                     tr_dps = float(ev_tr.stats.effective_dps or 0.0)
                     tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    ehp_tol_u = 0.98 if eff_ps == "hardcore" else 0.86
+                    dps_tol_u = 0.97 if eff_ps == "hardcore" else 0.95
                     improved_u = bool(
                         sc_tr > best_score + 0.35
                         and (
-                            (tr_dps >= best_g_dps * 1.03 and tr_ehp >= best_g_ehp * 0.97)
-                            or (tr_ehp >= best_g_ehp * 1.06 and tr_dps >= best_g_dps * 0.97)
+                            (tr_dps >= best_g_dps * 1.03 and tr_ehp >= best_g_ehp * ehp_tol_u)
+                            or (tr_ehp >= best_g_ehp * 1.06 and tr_dps >= best_g_dps * dps_tol_u)
                         )
                     )
                     if improved_u:
@@ -2765,7 +2792,7 @@ def optimize_pob_xml(
             tree_changed = False
             weapon_type = _infer_weapon_type(insp_orig, main_gem, active_weapon_set=int(orig_parsed.get("active_weapon_set", 1)))
             def_prof = _infer_defense_profile(best_ev, orig_parsed["keystones"])
-            if optimize_tree and len(orig_parsed["active_main_nodes"]) >= 5 and not (cancel_fn and cancel_fn()):
+            if optimize_tree and not (cancel_fn and cancel_fn()):
                 if use_node_power:
                     _emit(f"Max Out: Scoring all ~3,500 passive nodes in Headless PoB2…")
                 else:
@@ -2775,16 +2802,29 @@ def optimize_pob_xml(
                     ev_pre_tree, pre_tree_duty = _wrap_paid_ev(ev_pre_tree_raw)
                     pre_tree_score = score_evaluation(ev_pre_tree, tier, main_gem, est_div, playstyle=eff_ps).overall
                     def_prof = _infer_defense_profile(ev_pre_tree_raw, orig_parsed["keystones"])
-                    asc_pts = (
-                        8
-                        if (auto_fill_missing and missing_asc)
-                        else max(2, min(8, _asc_point_cost(gd, orig_parsed["asc_nodes"]) or 8))
-                    )
-                    # Exact legal spent passive point budget (excludes 0-cost class root and inactive WS2 branch;
-                    # preserves point budget for any removed pre-1.0 nodes up to legal level cap!)
+                    char_lvl_t = max(1, min(100, int(ev_pre_tree_raw.character_level or ev_orig.character_level or tier.character_level or 90)))
+                    raw_asc_cost = _asc_point_cost(gd, orig_parsed["asc_nodes"])
+                    lvl_asc_cap = 8 if char_lvl_t >= 75 else (6 if char_lvl_t >= 60 else (4 if char_lvl_t >= 45 else 2))
+                    if (auto_fill_missing and missing_asc) or (missing_tree and raw_asc_cost == 0):
+                        asc_pts = lvl_asc_cap
+                    elif unlock_keystones_ascendancy and char_lvl_t >= 75:
+                        asc_pts = 8
+                    elif raw_asc_cost > 0:
+                        # Round odd spent points up to the next even PoE2 Trial grant (2/4/6/8)
+                        asc_pts = max(2, min(8, ((raw_asc_cost + 1) // 2) * 2))
+                    else:
+                        asc_pts = lvl_asc_cap
+                    # Exact legal spent passive point budget (or full level budget when building a scratch tree!)
                     unknown_cnt = len(orig_parsed.get("unknown_nodes") or ())
-                    legal_lvl_cap = max(10, int(ev_pre_tree_raw.character_level or 90) + 23)
-                    max_passives = min(legal_lvl_cap, max(10, len(orig_parsed["active_main_nodes"]) + unknown_cnt))
+                    legal_lvl_cap = max(10, char_lvl_t + 23)
+                    if missing_tree:
+                        scratch_quest_pts = 22 if char_lvl_t >= 65 else (12 if char_lvl_t >= 40 else 4)
+                        max_passives = min(legal_lvl_cap, max(15, char_lvl_t + scratch_quest_pts))
+                        auto_filled_notes.append(
+                            f"Built Lv {char_lvl_t} passive tree from scratch ({max_passives} pts, {asc_pts} asc)"
+                        )
+                    else:
+                        max_passives = min(legal_lvl_cap, max(10, len(orig_parsed["active_main_nodes"]) + unknown_cnt))
                     if unknown_cnt > 0:
                         auto_filled_notes.append(
                             f"Dropped {unknown_cnt} outdated pre-1.0 passive node(s) removed in PoE2 1.0 (re-allocating on the 1.0 tree)"
@@ -2818,22 +2858,26 @@ def optimize_pob_xml(
                         )
                         if nid in active_main_set
                     ]
-                    was_hydrated_pre = bool(auto_fill_missing and (missing_gear or missing_skills))
+                    was_hydrated_pre = bool(auto_fill_missing and (missing_gear or missing_skills or missing_tree))
                     tree_dps_floor = (
                         0.0
                         if (was_hydrated_pre or ev_orig_raw.stats.effective_dps < 5000.0)
                         else float(ev_orig_raw.stats.effective_dps) * (0.86 if (score_orig < 0.0 or eff_ps == "hardcore") else 0.95)
                     )
                     eff_respec_pen = (
-                        max(0.0, float(respec_penalty))
-                        if (
-                            was_hydrated_pre
-                            or ev_orig.stats.effective_dps < 5000.0
-                            or float(respec_penalty) <= 0.0
-                            or optimize_skill_kit
-                            or unlock_keystones_ascendancy
+                        0.0
+                        if missing_tree
+                        else (
+                            max(0.0, float(respec_penalty))
+                            if (
+                                was_hydrated_pre
+                                or ev_orig.stats.effective_dps < 5000.0
+                                or float(respec_penalty) <= 0.0
+                                or optimize_skill_kit
+                                or unlock_keystones_ascendancy
+                            )
+                            else max(0.08, float(respec_penalty))
                         )
-                        else max(0.08, float(respec_penalty))
                     )
                     inactive_ws_list = list(orig_parsed.get("inactive_ws_nodes") or [])
                     inactive_ws_map = dict(orig_parsed.get("inactive_ws_map") or {})
@@ -2852,14 +2896,18 @@ def optimize_pob_xml(
                         max_passives=max_passives,
                         ascendancy_points=asc_pts,
                         iterations=max(8, min(80, int(tree_iterations))),
-                        seed_nodes=list(orig_parsed["active_main_nodes"]),
+                        seed_nodes=None if missing_tree else list(orig_parsed["active_main_nodes"]),
                         seed_asc_nodes=(
                             None
-                            if ((auto_fill_missing and missing_asc) or unlock_keystones_ascendancy)
+                            if ((auto_fill_missing and missing_asc) or unlock_keystones_ascendancy or missing_tree)
                             else (list(orig_parsed["asc_nodes"]) if orig_parsed["asc_nodes"] else None)
                         ),
-                        seed_attr_choices=dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None,
-                        preserve_seed_start=True,
+                        seed_attr_choices=(
+                            None
+                            if missing_tree
+                            else (dict(orig_parsed["attribute_choices"]) if orig_parsed["attribute_choices"] else None)
+                        ),
+                        preserve_seed_start=not missing_tree,
                         extra_protected_nodes=locked_keep_nodes,
                         min_dps_floor=tree_dps_floor,
                         extra_ws_nodes=inactive_ws_list,
@@ -2994,7 +3042,7 @@ def optimize_pob_xml(
                         ),
                         None,
                     ) if cur_anoint_low else None
-                    was_hyd_an = bool(auto_fill_missing and (missing_gear or missing_skills))
+                    was_hyd_an = bool(auto_fill_missing and (missing_gear or missing_skills or missing_tree))
                     # Preserve intentional mechanical/QoL anoints (Reservation, Cooldown, Move Speed, Extra Curse,
                     # Charge/Energy/Freeze Buildup) unless the player also allocated that exact notable on the tree!
                     preserve_mech_anoint = bool(
@@ -3256,6 +3304,65 @@ def optimize_pob_xml(
                 _, _oa = _extract_amulet_anoint(opt_xml)
                 if _oa:
                     opt_anoint_n = _oa
+
+                # If the imported character is still leveling (e.g. Lv 55 with ~55 passives), project a zero-respec
+                # Lv 95 Endgame tree anchored strictly on the optimized current-level tree so post-level stages
+                # (Act 5 -> Act 6 -> Starter -> Mid -> BiS) show full passive & ascendancy pathing beyond current level!
+                roadmap_main_nodes = list(opt_parsed["active_main_nodes"])
+                roadmap_asc_nodes = list(opt_parsed["asc_nodes"])
+                roadmap_attr_choices = dict(opt_parsed.get("attribute_choices") or {})
+                roadmap_char_lvl = int(ev_opt.character_level or tier.character_level)
+                target_endgame_pts = min(117, max(95, int(tier.character_level or 95) + 22))
+                cur_asc_cost_rm = _asc_point_cost(gd, roadmap_asc_nodes)
+                if (
+                    (len(roadmap_main_nodes) < 95 or cur_asc_cost_rm < 8)
+                    and eff_budget in ("endgame", "endgame_ssf", "mid_game")
+                    and not (cancel_fn and cancel_fn())
+                ):
+                    try:
+                        _emit(f"Projecting zero-respec Lv {roadmap_char_lvl} → Lv 95 roadmap tree ({target_endgame_pts} pts)…")
+                        # Load opt_xml in worker so node-power evaluates against the optimized character
+                        w.evaluate_xml(opt_xml)
+                        proj_sol = optimize_passive_tree(
+                            worker=w,
+                            game_data=gd,
+                            cls=opt_cls,
+                            asc=opt_asc,
+                            main_gem=main_gem,
+                            weapon_type=opt_wt,
+                            defense_profile=opt_def,
+                            tier=tier,
+                            estimated_divines=est_div,
+                            max_passives=target_endgame_pts,
+                            ascendancy_points=8,
+                            iterations=12,
+                            seed_nodes=list(roadmap_main_nodes) if roadmap_main_nodes else None,
+                            seed_asc_nodes=None,
+                            seed_attr_choices=dict(roadmap_attr_choices) if roadmap_attr_choices else None,
+                            preserve_seed_start=False,
+                            extra_protected_nodes=list(roadmap_main_nodes),
+                            min_dps_floor=0.0,
+                            respec_penalty_per_node=0.0,
+                            rng_seed=(int(rng_seed) if rng_seed is not None else 42) + 17,
+                            offense_profile=opt_off,
+                            playstyle=eff_ps,
+                            use_node_power=False,
+                            cancel_fn=cancel_fn,
+                        )
+                        proj_main = [n for n in proj_sol.main_nodes if n != opt_cls.start_node_id][:target_endgame_pts]
+                        if len(proj_main) > len(roadmap_main_nodes):
+                            roadmap_main_nodes = proj_main
+                            if proj_sol.ascendancy_nodes:
+                                roadmap_asc_nodes = list(proj_sol.ascendancy_nodes)
+                            if proj_sol.attribute_choices:
+                                roadmap_attr_choices = dict(proj_sol.attribute_choices)
+                            roadmap_char_lvl = max(roadmap_char_lvl, int(tier.character_level or 95))
+                            auto_filled_notes.append(
+                                f"Projected leveling roadmap past Lv {int(ev_opt.character_level or 55)} → Lv {roadmap_char_lvl} ({len(roadmap_main_nodes)} pts, {_asc_point_cost(gd, roadmap_asc_nodes)} asc)"
+                            )
+                    except Exception:
+                        pass
+
                 opt_entry = ArchiveEntry(
                     archetype_key=f"{opt_cls.name}/{opt_asc.name}/{main_gem.name}",
                     behavior_cell="browser_opt",
@@ -3266,9 +3373,9 @@ def optimize_pob_xml(
                     main_skill=main_gem.name,
                     supports=list(opt_supports),
                     spirit_gems=list(opt_lists["spirit_gems"]),
-                    main_nodes=list(opt_parsed["active_main_nodes"]),
-                    ascendancy_nodes=list(opt_parsed["asc_nodes"]),
-                    attribute_choices=dict(opt_parsed.get("attr_choices") or {}),
+                    main_nodes=roadmap_main_nodes,
+                    ascendancy_nodes=roadmap_asc_nodes,
+                    attribute_choices=roadmap_attr_choices,
                     budget_tier=eff_budget,
                     estimated_divines=0.0,
                     pob_score=float(score_opt),
@@ -3289,7 +3396,7 @@ def optimize_pob_xml(
                     anoint_notable=opt_anoint_n,
                     defense_profile=opt_def,
                     offense_profile=opt_off,
-                    character_level=int(ev_opt.character_level or tier.character_level),
+                    character_level=roadmap_char_lvl,
                     playstyle=eff_ps,
                 )
                 opt_sp_low = {s.lower() for s in opt_lists["spirit_gems"]}

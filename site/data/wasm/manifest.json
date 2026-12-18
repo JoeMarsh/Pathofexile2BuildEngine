@@ -1,14 +1,14 @@
 {
-  "version": "d64cbcf9bddd",
+  "version": "4a645039d085",
   "engineVersion": "2.2.0",
   "treeVersion": "1_0",
   "pobChannel": "preview",
   "pobBranch": "poeengine-1.0",
   "pob2Bundle": "pob2_bundle.json.gz",
-  "pob2Bytes": 4678583,
+  "pob2Bytes": 4669775,
   "pob2FileCount": 1282,
   "pyBundle": "meta_py_bundle.json.gz",
-  "pyBytes": 1420744,
-  "pyFileCount": 64,
+  "pyBytes": 1325525,
+  "pyFileCount": 39,
   "cacheFileCount": 6
 }

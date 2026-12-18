@@ -2998,7 +2998,7 @@ def optimize_passive_tree(
                 extra_ws_map=extra_ws_map,
                 accept_fn=accept_fn,
                 respec_penalty_per_node=respec_penalty_per_node,
-                preserve_seed_mechanics=bool(preserve_seed_start),
+                preserve_seed_mechanics=bool(preserve_seed_start and respec_penalty_per_node > 0.0),
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)
