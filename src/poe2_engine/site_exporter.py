@@ -727,8 +727,13 @@ def _reconstruct_spec_and_gear(
         if str(u.get("slot", "")) == "Weapon 1" and u.get("name"):
             umeta = gd.uniques_by_name.get(str(u["name"]))
             if umeta:
-                wtype_override = _infer_weapon_type_for_unique(umeta)
-                if wtype_override:
+                _cand_wt = _infer_weapon_type_for_unique(umeta)
+                if _cand_wt and not (
+                    _cand_wt == "One Hand Mace"
+                    and "minion" in set(gem.tags)
+                    and (getattr(entry, "weapon_family", "") == "Sceptre" or not getattr(entry, "weapon_family", ""))
+                ):
+                    wtype_override = _cand_wt
                     break
 
     base_gear = synthesize_gear_plan(

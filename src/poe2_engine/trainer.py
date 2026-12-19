@@ -656,9 +656,16 @@ def _apply_saved_uniques(
         u_gem = game_data.find_gem(u_skill) if u_skill else None
         u_elem = _element_for_skill(u_gem, game_data) if u_gem else ""
         u_is_minion = bool(u_gem and "minion" in set(u_gem.tags))
+        is_minion_mace_sceptre_swap = (
+            slot == "Weapon 1"
+            and str(getattr(gear, "weapon_type", "")) == "Sceptre"
+            and u_is_minion
+            and str(meta.get("category", "")).lower() == "mace"
+            and "sceptre" in replaced_rare_raw.lower()
+        )
         pob_raw = format_unique_for_pob(
             str(meta.get("raw", "")),
-            replaced_rare_raw=replaced_rare_raw,
+            replaced_rare_raw="" if is_minion_mace_sceptre_swap else replaced_rare_raw,
             main_gem_name=u_skill,
             slot=slot,
             tier_name=tier_name,
@@ -673,13 +680,7 @@ def _apply_saved_uniques(
         if slot == "Unique Jewel":
             unique_jewel_raw = pob_raw
         else:
-            if (
-                slot == "Weapon 1"
-                and str(getattr(gear, "weapon_type", "")) == "Sceptre"
-                and u_is_minion
-                and str(meta.get("category", "")).lower() == "mace"
-                and "sceptre" in replaced_rare_raw.lower()
-            ):
+            if is_minion_mace_sceptre_swap:
                 # PoB2 requires 1H minion Mace (e.g. Trenchtimbre) in W1 and displaced Sceptre in W2 to preserve Spirit.
                 items = _replace_slot_item(items, "Weapon 2", replaced_rare_raw)
                 items = _replace_slot_item(items, "Weapon 1", pob_raw)

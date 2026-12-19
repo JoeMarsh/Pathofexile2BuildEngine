@@ -18,7 +18,7 @@ def _stats(**kwargs) -> BuildStats:
 
 def test_rebuild_gear_from_entry_preserves_minion_kulemak_and_trenchtimbre_swap():
     gd = load_game_data()
-    sceptre_raw = "Rarity: RARE\nEngine Weapon\nChronal Sceptre\nImplicits: 0\n+50 to Spirit"
+    sceptre_raw = "Rarity: RARE\nEngine Weapon\nChronal Sceptre\nSockets: S\nRune: Xipocado's Soul Core of Dominion\nImplicits: 0\n+50 to Spirit"
     base_gear = GearPlan(
         weapon_type="Sceptre",
         defense_profile="ci_es",
@@ -49,7 +49,9 @@ def test_rebuild_gear_from_entry_preserves_minion_kulemak_and_trenchtimbre_swap(
     rebuilt = _apply_saved_uniques(gd, base_gear, saved, main_skill="Skeletal Arsonist", tier_name="endgame")
     by_slot = {it["slot"]: it["raw"] for it in rebuilt.items}
     assert "Trenchtimbre" in by_slot["Weapon 1"]
+    assert "Rune:" not in by_slot["Weapon 1"]
     assert "Chronal Sceptre" in by_slot["Weapon 2"]
+    assert "Xipocado's Soul Core of Dominion" in by_slot["Weapon 2"]
     # Minion Grip of Kulemak variants (20, 27, 46, 52), NOT player DPS variants (10, 16, ...)
     assert "Selected Variant: 20" in by_slot["Ring 1"]
     assert "Selected Alt Variant: 27" in by_slot["Ring 1"]
