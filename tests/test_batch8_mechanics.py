@@ -161,3 +161,29 @@ def test_e35_trainer_reverify_guard_only_triggers_for_unearned_conditions():
         ([], False),
     ):
         assert (bool(viols) and all(v.startswith("unearned_condition:") for v in viols)) is expected
+
+
+def test_wasm_transpiler_handles_pluto_const_and_calcoffence():
+    """Verify transpile_pob_lua_for_lua54 rewrites Pluto const declarations cleanly without touching strings/comments."""
+    import re
+    from poe2_engine.wasm_packager import transpile_pob_lua_for_lua54
+
+    sample = "\n".join([
+        '\tconst base = skillModList:Sum("BASE", skillCfg, "CorruptedBlood")',
+        '\tconst inc, more = calcLib.mods(skillModList, skillCfg, "CorruptedBlood")',
+        '\tlocal msg = "const foo = 1"',
+        '\t-- const bar = 2',
+        '\tlocal x <const> = 3',
+    ])
+    out = transpile_pob_lua_for_lua54(sample)
+    lines = out.splitlines()
+    assert lines[0] == '\tlocal base = skillModList:Sum("BASE", skillCfg, "CorruptedBlood")'
+    assert lines[1] == '\tlocal inc, more = calcLib.mods(skillModList, skillCfg, "CorruptedBlood")'
+    assert lines[2] == '\tlocal msg = "const foo = 1"'
+    assert lines[3] == '\t-- const bar = 2'
+    assert lines[4] == '\tlocal x <const> = 3'
+
+    calc_offence = (POB_SRC / "Modules" / "CalcOffence.lua").read_text(encoding="utf-8", errors="replace")
+    transpiled = transpile_pob_lua_for_lua54(calc_offence)
+    leftover = re.findall(r"^[ \t]*const[ \t]+[A-Za-z_]", transpiled, re.MULTILINE)
+    assert not leftover, f"Untranspiled const declarations left in CalcOffence.lua: {leftover}"

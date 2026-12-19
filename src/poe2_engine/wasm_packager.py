@@ -36,6 +36,10 @@ _COMPOUND_RE = re.compile(
 )
 
 _LAMBDA_RE = re.compile(r"\|([^|\r\n]*)\|[ \t]*->[ \t]*([^\r\n}]+)")
+_CONST_DECL_RE = re.compile(
+    r"^([ \t]*)const([ \t]+[A-Za-z_][\w]*(?:[ \t]*,[ \t]*[A-Za-z_][\w]*)*[ \t]*=)",
+    re.MULTILINE,
+)
 _BARE_CONTINUE_CHECK = re.compile(r"(?:^|[ \t;]|then[ \t]+)continue(?=[ \t]*(?:--|\bend\b|;|\r|\n|$))", re.MULTILINE)
 _STR_OR_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|--\[\[[\s\S]*?\]\]|--\[\[.*$|--.*$')
 _KEYWORD_TOK_RE = re.compile(r"(?<![.:])\b(for|while|repeat|if|function|do|until|end|continue)\b")
@@ -195,6 +199,10 @@ def transpile_pob_lua_for_lua54(src: str) -> str:
             out,
         )
 
+    # 3b. Pluto/LuaJIT `const x = ...` / `const a, b = ...` declarations -> Lua 5.4 `local ...`
+    if "const " in out or "const\t" in out:
+        out = _CONST_DECL_RE.sub(r"\1local\2", out)
+
     # 4. Bare `continue` keyword -> Lua 5.4 `goto __pob_cont_N`
     if _BARE_CONTINUE_CHECK.search(out):
         lines = out.split("\n")
@@ -335,7 +343,7 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
         py_files[f"poe2_engine/{p.name}"] = p.read_text(encoding="utf-8")
 
     cache_files: dict[str, str] = {}
-    for fname in ("tree.json", "gems.json", "uniques.json", "bases.json", "constants.json"):
+    for fname in ("tree.json", "gems.json", "uniques.json", "bases.json", "constants.json", "beasts_spectres.json"):
         cp = cache_dir / fname
         if cp.is_file():
             cache_files[fname] = cp.read_text(encoding="utf-8")
