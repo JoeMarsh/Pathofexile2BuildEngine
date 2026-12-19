@@ -645,7 +645,7 @@ def witness_earned_config(
     if "quicksand hourglass" in asc_notables:
         cfg["buffQuicksandHourglass"] = True
     if "waking dream" in asc_notables or "into the breach" in equipped_names:
-        cfg["purpleFlameStacks"] = 10 if "lucid dreaming" in asc_notables else 6
+        cfg["purpleFlameStacks"] = 10 if ("lucid dreaming" in asc_notables or "choice of power" in asc_notables) else 6
     if "refracted infusion" in asc_notables and bool(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):
@@ -1131,6 +1131,8 @@ def verify_build_spec(
             warnings.append("charge_setup:" + ((plan.error if plan else "") or "inconsistent_charge_count"))
         else:
             charge_payment = asdict(plan)
+    if st.augment_limit_warnings:
+        _add_violation("duplicate_limited_augment", "deduplicate_limited_runes")
     if st.life_loss_percent_per_five_rage and st.life_cost + st.rage_life_loss_on_use >= st.life:
         _add_violation("unfunded_life_on_use", "replace_life_spending_support")
     if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0):

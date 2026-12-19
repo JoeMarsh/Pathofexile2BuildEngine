@@ -714,7 +714,7 @@ def _infer_weapon_type_for_unique(meta: dict[str, Any]) -> str | None:
     if cat == "mace":
         return (
             "Two Hand Mace"
-            if any(k in base or k in raw_head for k in ("two hand", "maul", "greatmace", "warhammer", "greathammer"))
+            if any(k in base or k in raw_head for k in ("two hand", "two-handed", "maul", "greatmace", "warhammer", "greathammer", "sledge", "great"))
             else "One Hand Mace"
         )
     return None

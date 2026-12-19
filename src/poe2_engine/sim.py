@@ -1947,23 +1947,28 @@ def run_deterministic_hc_stress_test(
     es_delay_val = float(stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0)
     # Cooldown starts after protection ends. Do not assume 35% protected
     # uptime when at most 3.95 seconds of each 34.45s cycle are protected.
-    natural = max(0.08, 0.28 - max(0.0, es_delay_val - 2.0) * 0.06) if es_delay_val <= 4.5 else 0.0
-    protected = 3.95 / (30 + 0.5 + 3.95) if has_conv else 0.0
-    es_rech_credit = es_rech_rate * (protected + (1 - protected) * natural)
     ton_ps = (628.0 / 8.1) if (has_ton and not stats.no_life_flask_recovery and not chaos_immune) else 0.0
     gd_ps = (float(stats.evasion or 0.0) * 0.012) if (has_gd and max_es > 0.0) else 0.0
-    # Honest sustained Life Flask emergency buffer (only when Life Flask is usable & not CI)
-    flask_sustain_ps = 0.0 if (stats.no_life_flask_recovery or chaos_immune or max_life <= 10.0) else (65.0 if eternal_youth else 130.0)
-    rec_under_red = (
+    protected = 3.95 / (30 + 0.5 + 3.95) if has_conv else 0.0
+    active_or_prot_rec = (
         (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_regen))
         + max(0.0, stats.life_leech_rate)
         + max(0.0, stats.life_on_hit_rate)
         + max(0.0, stats.es_regen)
         + max(0.0, stats.es_leech_rate)
-        + es_rech_credit
+        + es_rech_rate * protected
         + ton_ps
         + gd_ps
-    ) * 0.62 - life_spend_ps
+    )
+    natural = (
+        max(0.08, 0.28 - max(0.0, es_delay_val - 2.0) * 0.06)
+        if (es_delay_val <= 2.5 or (es_delay_val <= 4.5 and active_or_prot_rec >= 50.0))
+        else 0.0
+    )
+    es_rech_credit = es_rech_rate * (protected + (1 - protected) * natural)
+    # Honest sustained Life Flask emergency buffer (only when Life Flask is usable & not CI)
+    flask_sustain_ps = 0.0 if (stats.no_life_flask_recovery or chaos_immune or max_life <= 10.0) else (65.0 if eternal_youth else 130.0)
+    rec_under_red = (active_or_prot_rec + es_rech_rate * (1 - protected) * natural) * 0.62 - life_spend_ps
     details["life_spend_ps"] = round(life_spend_ps, 1)
     details["reduced_recovery_ps"] = round(rec_under_red, 1)
     # Require real sustained recovery (>= 95/s non-flask or >= 150/s incl. flask emergency sustain)

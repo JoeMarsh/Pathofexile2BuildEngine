@@ -265,7 +265,8 @@ def displaced(gd, trial, goal, trace):
         before += nodes(change.get("removed",[]))
         after += nodes(change.get("added",[]))
     if trace.get("refunded"):
-        before += nodes([trace["refunded"]])
+        ref = trace["refunded"]
+        before += nodes(ref if isinstance(ref, list) else [ref])
     before.extend(trace.get("evicted",[]))
     return " | ".join(before) or "no direct replacement recorded", " | ".join(after)
 

@@ -2431,6 +2431,8 @@ def synthesize_gear_plan(
     # 1. Weapon 1 (EMPTY hands for Hollow Palm / Pathfinder Concoctions Unarmed!) — strict <=3P / <=3S
     rune_tier = str(t.get("rune_tier", "none"))
     is_proj_weapon = ("projectile" in main_gem.tags) or (weapon_type in ("Bow", "Crossbow"))
+    is_proj_ranged_weapon = weapon_type in ("Bow", "Crossbow", "Spear")
+    is_melee_gem = "melee" in main_gem.tags
     is_ranged_weapon = weapon_type in ("Bow", "Crossbow", "TrapTool", "Trap")
     is_trap_weapon = (weapon_type in ("TrapTool", "Trap")) or ("trap" in set(main_gem.tags))
     is_2h_melee = weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe", "Quarterstaff", "Talisman")
@@ -2662,7 +2664,10 @@ def synthesize_gear_plan(
             melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
             melee_min = min(melee_cap, 2 if is_2h_melee else 1)
             w_suf.append(f"{atk_spd}% increased Attack Speed")
-            w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            if is_melee_gem:
+                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            elif int(t["local_crit_dmg"]) > 0:
+                w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
             if float(t["life_leech_pct"]) > 0 and not is_ci_profile:
                 w_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
         elif off_profile == "elemental_hit":
@@ -2677,14 +2682,16 @@ def synthesize_gear_plan(
 
             atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
             w_suf.append(f"{atk_spd}% increased Attack Speed")
-            if is_proj_weapon:
+            if is_proj_ranged_weapon:
                 proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
                 proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
-            else:
+            elif is_melee_gem:
                 melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            elif int(t["local_crit_dmg"]) > 0 and allow_crit_mods:
+                w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
             if float(t["local_crit"]) > 0:
                 w_suf.append(
                     f"{_clamp_int(64 * sc, 15, 66)}% increased Critical Hit Chance"
@@ -2692,7 +2699,7 @@ def synthesize_gear_plan(
                     else f"+{min(5.0, float(t['local_crit'])):.1f}% to Critical Hit Chance"
                 )
             elif int(t["local_crit_dmg"]) > 0:
-                w_suf.append(f"{min(28, int(t['local_crit_dmg']))}% increased Critical Damage Bonus")
+                w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
         else:
             # Attack Weapon: strict <=3P / <=3S
             lo, hi = _weapon_flat_phys_range(weapon_type, t)
@@ -2716,14 +2723,16 @@ def synthesize_gear_plan(
 
             atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
             w_suf.append(f"{atk_spd}% increased Attack Speed")
-            if is_proj_weapon:
+            if is_proj_ranged_weapon:
                 proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
                 proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
-            else:
+            elif is_melee_gem:
                 melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            elif int(t["local_crit_dmg"]) > 0 and allow_crit_mods:
+                w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
             if float(t["local_crit"]) > 0 and off_profile == "hit_crit" and allow_crit_mods:
                 w_suf.append(
                     f"{_clamp_int(64 * sc, 15, 66)}% increased Critical Hit Chance"
@@ -2773,7 +2782,23 @@ def synthesize_gear_plan(
                 w2_suf[-1] = f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life"
             else:
                 w2_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
-        w2_raw = _make_raw_item("Engine Offhand Weapon", w_base, _flatten_affixes(w_pre, w2_suf), quality=q, runes=w_runes, implicits=w_imps)
+        _limited_runes = {
+            "Saqawal's Rune of the Sky",
+            "Farrul's Rune of the Hunt",
+            "Idol of Thruldana",
+            "Soul Core of Opiloti",
+            "Hedgewitch Assandra's Rune of Wisdom",
+            "Jiquani's Soul Core of Munitions",
+            "Xipocado's Soul Core of Dominion",
+        }
+        _fallback_rune = (
+            "Greater Storm Rune" if (off_profile == "elemental_hit" and element == "Lightning")
+            else ("Greater Glacial Rune" if (off_profile == "elemental_hit" and element == "Cold")
+                  else ("Greater Desert Rune" if (off_profile == "elemental_hit" and element == "Fire")
+                        else ("Greater Iron Rune" if rune_tier in ("greater", "soul_core") else "Iron Rune")))
+        )
+        w2_runes = [(_fallback_rune if r in _limited_runes else r) for r in w_runes]
+        w2_raw = _make_raw_item("Engine Offhand Weapon", w_base, _flatten_affixes(w_pre, w2_suf), quality=q, runes=w2_runes, implicits=w_imps)
     elif is_shield_skill:
         # Triple-Armour Tawhoan Tower Shield (1,700+ Armour @ endgame!): Flat Armour + % Armour + Hybrid % Armour/Stun (strict 3P/3S, ZERO wasted +Life!)
         s_base = pick_base(
@@ -3649,14 +3674,14 @@ def synthesize_gear_plan(
             f"+{amu_high_lvl} to Level of all Spell Skills" if is_spell
             else f"+{min(3, amu_high_lvl)} to Level of all Trap Skills" if is_trap_weapon
             else f"+{amu_high_lvl} to Level of all Projectile Skills" if is_proj_weapon
-            else f"+{amu_high_lvl} to Level of all Melee Skills"
+            else (f"+{amu_high_lvl} to Level of all Melee Skills" if is_melee_gem else f"+{int(t['res'])}% to Fire Resistance")
         )
     elif tier_name in ("ssf", "starter", "super_budget"):
         amu_suf.append(
             "+1 to Level of all Spell Skills" if is_spell
             else "+1 to Level of all Trap Skills" if is_trap_weapon
             else "+1 to Level of all Projectile Skills" if is_proj_weapon
-            else "+1 to Level of all Melee Skills"
+            else ("+1 to Level of all Melee Skills" if is_melee_gem else f"+{int(t['res'])}% to Fire Resistance")
         )
     else:
         amu_suf.append(f"+{int(t['res'])}% to Fire Resistance")

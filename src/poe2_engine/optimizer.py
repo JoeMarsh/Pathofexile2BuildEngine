@@ -2291,7 +2291,7 @@ def infer_earned_config(
 
     # The player's capability flag cannot witness a summoned actor's hits,
     # boss armour threshold, or a consuming link's reapplication cycle.
-    can_credit_break = "minion" not in tags and getattr(eval_stats, "can_armour_break", False)
+    # (Assigned below after support_names and skill_flags are populated.)
     mname = main_gem.name.lower()
     equipped_names: set[str] = {mname}
     for sg in spirit_gems:
@@ -2333,6 +2333,12 @@ def infer_earned_config(
         )
 
     skill_flags = dict(getattr(eval_stats, "skill_flags", None) or {}) if eval_stats is not None else {}
+    can_credit_break = (
+        "minion" not in tags
+        and not skill_flags.get("fakeHit")
+        and "exploit weakness" not in support_names
+        and bool(getattr(eval_stats, "can_armour_break", False))
+    )
 
     # 1. Skill-specific earned stages / combo / minion presence / realistic ranged distance & Close Range
     is_close_or_merging = (
@@ -2782,7 +2788,7 @@ def infer_earned_config(
         if "quicksand hourglass" in asc_notables:
             cfg["buffQuicksandHourglass"] = True
         if "waking dream" in asc_notables or "into the breach" in equipped_names:
-            cfg["purpleFlameStacks"] = 10 if "lucid dreaming" in asc_notables else 6
+            cfg["purpleFlameStacks"] = 10 if ("lucid dreaming" in asc_notables or "choice of power" in asc_notables) else 6
         if "refracted infusion" in asc_notables and bool(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):

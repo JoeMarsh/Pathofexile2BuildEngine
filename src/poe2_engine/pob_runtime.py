@@ -158,6 +158,7 @@ class BuildStats:
     has_infernal_flame: bool = False
     eternal_life: bool = False
     can_aggravate_bleed: bool = False
+    augment_limit_warnings: tuple[str, ...] = ()
     strikes_deal_splash: bool = False
     resonance_keystone: bool = False
     allocated_asc_notables: list[str] = field(default_factory=list)
@@ -416,6 +417,7 @@ class BuildStats:
             poison_chance=float(d.get("poisonChance", 0.0)),
             can_gain_rage=bool(d.get("canGainRage", False)),
             can_armour_break=bool(d.get("canArmourBreak", False)),
+            augment_limit_warnings=tuple(str(x) for x in (d.get("augmentLimitWarnings") or ()) if x),
             can_wither=bool(d.get("canWither", False)),
             additional_ring_slot=bool(d.get("additionalRingSlot", False)),
             socket_runes_on_character=bool(d.get("socketRunesOnCharacter", False)),

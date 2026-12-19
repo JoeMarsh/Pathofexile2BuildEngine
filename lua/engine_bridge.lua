@@ -1626,6 +1626,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			allocatedAscNotables = allocatedAscNotables,
 			allocatedKeystones = allocatedKeystones,
 			disabledItemSlots = disabledItemSlots,
+			augmentLimitWarnings = (mainEnv and mainEnv.itemWarnings and mainEnv.itemWarnings.augmentLimitWarning) or {},
 			hasEquippedWeapon = hasEquippedWeapon,
 			equippedWeapon1Type = tostring(equippedWeapon1Type or ""),
 			equippedWeapon2Type = tostring(equippedWeapon2Type or ""),
