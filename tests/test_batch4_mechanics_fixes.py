@@ -205,3 +205,17 @@ def test_p5_p6_and_e15_e16_live_pob_controls():
             assert ev04.stats.effective_es_drain_per_sec() > 150.0
     finally:
         worker.close()
+
+
+def test_e18b_mark_herald_commit_preserves_weighted_choice_dps():
+    """E18b: select_mark_herald commit must store rounded choice['dps'] so entry.effective_dps
+    matches mark_search.py:386 and verify_recovery_archive.py replay_socket_dps()."""
+    trainer_src = (
+        Path(__file__).resolve().parents[1] / "src/poe2_engine/trainer.py"
+    ).read_text(encoding="utf-8")
+    anchor = 'eff_combo_mult = (ver_rep.freeze_duty_cycle.duty_cycle_mult * choice["dps"]'
+    idx = trainer_src.find(anchor)
+    assert idx != -1
+    block = trainer_src[idx : idx + 260]
+    assert 'ver_rep.witnessed_effective_dps = choice["dps"]' in block
+

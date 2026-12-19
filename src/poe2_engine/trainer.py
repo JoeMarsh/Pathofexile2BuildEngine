@@ -3562,6 +3562,7 @@ def _run_loadout(
                 earned_cfg = final_spec["config"]
                 eff_combo_mult = (ver_rep.freeze_duty_cycle.duty_cycle_mult * choice["dps"]
                                   / max(1.0, ver_rep.witnessed_effective_dps))
+                ver_rep.witnessed_effective_dps = choice["dps"]
     if ev_fin2.ok:
         tree_sol.evaluation = ev_fin2
         tree_sol.score = score_evaluation(
