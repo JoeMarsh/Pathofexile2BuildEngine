@@ -604,7 +604,7 @@ def witness_earned_config(
     if stats.life_leech_rate > 0.0:
         cfg["conditionLeeching"] = True
         cfg["conditionLeechingLife"] = True
-    if stats.mana_leech_rate > 0.0:
+    if stats.mana_leech_rate > 0.0 and stats.mana > 0.0:
         cfg["conditionLeeching"] = True
         cfg["conditionLeechingMana"] = True
     if stats.es_leech_rate > 0.0:
@@ -652,7 +652,7 @@ def witness_earned_config(
     ):
         cfg["conditionInStealth"] = True
         cfg["conditionAmbushing"] = True
-    if "minion" not in tags and "uruk's smelting" in equipped_names and (
+    if "uruk's smelting" in equipped_names and (
         can_credit_break
         or "eroding sands" in equipped_names
         or "armour breaker" in equipped_names
@@ -1125,6 +1125,12 @@ def verify_build_spec(
             charge_payment = asdict(plan)
     if st.life_loss_percent_per_five_rage and st.life_cost + st.rage_life_loss_on_use >= st.life:
         _add_violation("unfunded_life_on_use", "replace_life_spending_support")
+    if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0):
+        _add_violation("eternal_life_cannot_pay_life_cost", "remove_life_cost_with_eternal_life")
+    eff_life_drain = st.effective_life_drain_per_sec()
+    eff_life_rec = max(0.0, st.life_regen) + max(0.0, st.life_leech_rate) + max(0.0, st.life_on_hit_rate)
+    if eff_life_drain > 5.0 and eff_life_rec < 0.5 * eff_life_drain:
+        _add_violation("unfunded_life_cost_drain", "add_life_recovery_or_remove_life_cost")
     from .rage_pricing import price_spec
     rage = price_spec(worker, game_data, main_gem, main_sup_gems, work_spec, ev, one_button=one_button)
     if rage:

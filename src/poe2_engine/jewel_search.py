@@ -123,7 +123,13 @@ def challenge_jewels(worker, gd, spec, gem, tier, economy, remaining, baseline, 
             if (not r.valid or not r.xml_roundtrip_checked or not r.xml_roundtrip_ok or r.dropped_nodes
                     or r.dropped_slots or not r.charge_payment or any(x.startswith("xml_roundtrip_dps_drift") for x in r.warnings)):
                 row["status"] = "failed_verification"
-            elif r.total_ehp < baseline.total_ehp or r.witnessed_effective_dps <= baseline.witnessed_effective_dps:
+            elif r.witnessed_effective_dps <= baseline.witnessed_effective_dps or (
+                r.total_ehp < baseline.total_ehp
+                and not (
+                    r.total_ehp >= 0.97 * baseline.total_ehp
+                    and r.witnessed_effective_dps >= 1.05 * baseline.witnessed_effective_dps
+                )
+            ):
                 row["status"] = "tradeoff"
             else:
                 row["status"] = "outscored"

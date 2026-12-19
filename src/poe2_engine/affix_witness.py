@@ -18,10 +18,10 @@ def _bounds(text):
             for i, (a,b,v) in enumerate(_VALUE.findall(text))}
 
 
-@lru_cache(maxsize=1)
-def item_mods():
+@lru_cache(maxsize=2)
+def _load_mods(filename):
     entries = []
-    for line in (POB_SRC/"Data/ModItem.lua").read_text(encoding="utf8").splitlines():
+    for line in (POB_SRC / "Data" / filename).read_text(encoding="utf8").splitlines():
         m = re.search(r'\["([^"]+)"\] = \{ type = "(Prefix|Suffix)", affix = ".*?", (.*?)statOrder = .*?'
                       r'level = (\d+), group = "([^"]+)", weightKey = \{(.*?)\}, weightVal = \{(.*?)\}', line)
         if not m:
@@ -35,7 +35,17 @@ def item_mods():
     return entries
 
 
-def explain_explicit(lines, tags, *, item_level=100):
+@lru_cache(maxsize=1)
+def item_mods():
+    return _load_mods("ModItem.lua")
+
+
+@lru_cache(maxsize=1)
+def veiled_mods():
+    return _load_mods("ModVeiled.lua")
+
+
+def explain_explicit(lines, tags, *, item_level=100, include_veiled=False):
     """Resolve additive hybrid stats and enforce prefix, suffix, family and tier constraints."""
     target = {}
     for line in lines:
@@ -44,8 +54,9 @@ def explain_explicit(lines, tags, *, item_level=100):
             return None
         target.update({k:a for k,(a,_) in values.items()})
     tags = set(tags) | {"default"}
+    pool = item_mods() + (veiled_mods() if include_veiled else [])
     choices = []
-    for label, kind, lvl, family, gates, amounts in item_mods():
+    for label, kind, lvl, family, gates, amounts in pool:
         if lvl > item_level or next((w for key,w in gates if key in tags), 0) <= 0:
             continue
         if all(k in target and low <= target[k] for k,(low,_) in amounts.items()):
@@ -75,6 +86,26 @@ def explain_explicit(lines, tags, *, item_level=100):
         return None
 
     return search([], {}, set(), Counter())
+
+
+def audit_generated_rare_items(spec, bases, *, include_veiled=True):
+    """Validate explicit affixes on every generated rare equipment slot against ModItem.lua."""
+    records = []
+    for item in spec["items"]:
+        raw = item["raw"].splitlines()
+        if not raw or raw[0] != "Rarity: RARE" or len(raw) < 3:
+            continue
+        base = bases.get(raw[2])
+        if not base:
+            continue
+        start = next((i + 1 + int(line.split(":")[1]) for i, line in enumerate(raw) if line.startswith("Implicits:")), None)
+        if start is None:
+            raise ValueError(f"Expected synthetic rare with explicit implicit count in {item['slot']}")
+        lines = [line.strip() for line in raw[start:] if line.strip()]
+        mods = explain_explicit(lines, base["tags"], include_veiled=include_veiled)
+        records.append(dict(slot=item["slot"], base=base["name"], lines=lines, witness=mods,
+                            required_item_level=max((m["level"] for m in mods or []), default=None)))
+    return records
 
 
 def audit_generated_weapons(spec, bases):

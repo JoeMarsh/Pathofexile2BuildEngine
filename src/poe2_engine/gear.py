@@ -2808,7 +2808,7 @@ def synthesize_gear_plan(
         s_imps = _resolve_base_implicits(game_data, s_base, tier_name, base_type="Shield")
         s_pre = [
             f"+{_clamp_int(178 * sc, 30, 189)} to maximum Life",
-            f"{_clamp_int(78 * sc, 25, 81)}% increased Block chance",
+            f"{_clamp_int(30 * sc, 15, 30)}% increased Block chance",
             f"{_clamp_int(int(t['def_pct']), 15, int(mc.get('armour_def_pct_body', 110)))}% increased Armour",
         ]
         s_suf = [
@@ -2964,7 +2964,7 @@ def synthesize_gear_plan(
                 f"+{_clamp_int(158 * sc, 28, 164)} to maximum Mana" if sa == "mana_stack" else f"+{f_es_v} to maximum Energy Shield",
             ]
             f_crit_v = _clamp_int(cap_focus_spell_crit * 0.95 * sc, min(18, cap_focus_spell_crit), cap_focus_spell_crit)
-            f_cspd_v = _clamp_int(29 * sc, 10, 30)
+            f_cspd_v = _clamp_int(27 * sc, 10, 27)
             if off_profile == "chaos_dot":
                 f_suf = [
                     f"{f_cspd_v}% increased Cast Speed",
@@ -2998,7 +2998,7 @@ def synthesize_gear_plan(
             ]
             f_suf = [
                 f"+{min(cap_focus_spell_lvl, max(1, int(t['gem_lvl']) - 2))} to Level of all Spell Skills",
-                f"{_clamp_int(30 * sc, 10, 32)}% increased Cast Speed",
+                f"{_clamp_int(27 * sc, 10, 27)}% increased Cast Speed",
                 f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate"
                 if is_ci_profile
                 else f"+{int(t['res'])}% to Fire Resistance",
@@ -3011,7 +3011,7 @@ def synthesize_gear_plan(
             ]
             f_suf = [
                 f"+{min(cap_focus_spell_lvl, max(1, int(t['gem_lvl']) - 2))} to Level of all Spell Skills",
-                f"{_clamp_int(30 * sc, 10, 32)}% increased Cast Speed",
+                f"{_clamp_int(27 * sc, 10, 27)}% increased Cast Speed",
                 f"{min(cap_mana_regen, int(t['mana_regen_pct']))}% increased Mana Regeneration Rate",
             ]
         else:
@@ -3030,8 +3030,8 @@ def synthesize_gear_plan(
             )
             if int(t["spell_crit"]) > 0 and off_profile == "hit_crit":
                 if is_fast_ele_spell:
-                    # Archmage / Spark / Lightning casters keep BOTH T1 Cast Speed (<=32%) AND Critical Spell Damage Bonus!
-                    f_suf.append(f"{_clamp_int(31 * sc, 10, 32)}% increased Cast Speed")
+                    # Archmage / Spark / Lightning casters keep BOTH T1 Focus Cast Speed (<=27%) AND Critical Spell Damage Bonus!
+                    f_suf.append(f"{_clamp_int(27 * sc, 10, 27)}% increased Cast Speed")
                 else:
                     f_suf.append(f"{f_crit_v}% increased Critical Hit Chance for Spells")
                 f_suf.append(f"{_clamp_int(33 * sc, 12, 34)}% increased Critical Spell Damage Bonus")
@@ -3079,7 +3079,7 @@ def synthesize_gear_plan(
         if is_ci_profile:
             s_pre = [
                 *_armour_defence_prefixes("shield", s_kind, sc, int(t["def_pct"]), include_flat=True, mod_caps=mc),
-                f"{_clamp_int(78 * sc, 25, 81)}% increased Block chance",
+                f"{_clamp_int(30 * sc, 15, 30)}% increased Block chance",
             ]
         else:
             s_pre = [
@@ -3278,7 +3278,7 @@ def synthesize_gear_plan(
         # Tower Shield provides +3x Ele Res; convert 1 surplus res on Helm/Gloves to +Strength to meet Giant's Blood 3x weapon STR req!
         helm_suf = [
             f"+{int(t['res'])}% to Fire Resistance",
-            f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Strength",
+            f"+{min(cap_single_attr_std, int(t['attr']))} to Strength",
         ]
         if is_minion and tier_name in ("mid", "endgame"):
             helm_suf.append("+2 to Level of all Minion Skills")
@@ -3438,7 +3438,7 @@ def synthesize_gear_plan(
         if eff_gb_shield and def_profile == "life_armour":
             gloves_suf = [
                 f"+{int(t['res'])}% to Lightning Resistance",
-                f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Strength",
+                f"+{min(cap_single_attr_std, int(t['attr']))} to Strength",
             ]
         elif def_profile == "ci_evasion_es":
             # Balances Fire/Cold/Lightning across CI EV/ES (Body+Helm+Boots already carry Lightning!)
@@ -3472,7 +3472,7 @@ def synthesize_gear_plan(
         elif int(t["chaos_res"]) > 0 and not is_ci_profile:
             gloves_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
         elif is_ci_profile:
-            gloves_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Intelligence")
+            gloves_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
         else:
             gloves_suf.append(f"+{min(cap_single_attr_high, int(t['attr']) + (2 if tier_name == 'endgame' else 0))} to Dexterity")
     gloves_runes = (
@@ -3524,7 +3524,7 @@ def synthesize_gear_plan(
         elif sa in ("int_stack", "mana_stack") and boots_kind in ("int", "dex_int", "str_int"):
             boots_suf.append(f"+{sa_attr_std} to Intelligence")
         elif def_profile in ("ci_es", "es_hybrid"):
-            boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+            boots_suf.append(f"{min(19, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
         else:
             boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance" if int(t["chaos_res"]) > 0 else f"{min(23, int(t['life_regen']))} Life Regeneration per second")
     elif is_shield_skill and boots_kind in ("str", "str_dex", "str_int"):
@@ -3553,11 +3553,11 @@ def synthesize_gear_plan(
         if def_profile in ("life_evasion", "evasion_es", "ci_evasion_es") or is_hollow_palm or (is_invoker_grace and def_profile != "ci_es"):
             boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
         elif def_profile == "ci_es":
-            boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+            boots_suf.append(f"{min(19, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
         elif int(t["chaos_res"]) > 0:
             boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
         elif def_profile == "es_hybrid":
-            boots_suf.append(f"{min(27, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
+            boots_suf.append(f"{min(19, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
         else:
             boots_suf.append(f"{min(23, int(t['life_regen']))} Life Regeneration per second")
     boots_runes = (
@@ -3866,7 +3866,7 @@ def synthesize_gear_plan(
                 f"+{int(t['res'])}% to Lightning Resistance",
             ]
         if is_spell:
-            r1_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
+            r1_suf.append(f"{_clamp_int(20 * sc, 9, 20)}% increased Cast Speed")
         elif is_crit_minion and tier_name in ("mid", "endgame"):
             # ModItem.lua MinionCriticalStrikeChanceRing (<=52%): crit scaling for Frost Mage / Storm Mage / Sniper
             r1_suf.append(f"Minions have {_clamp_int(44 * sc, 23, 52)}% increased Critical Hit Chance")
@@ -3971,7 +3971,7 @@ def synthesize_gear_plan(
                 r2_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
             elif is_ci_profile and is_spell:
                 # CI Casters (Spark/Comet/Essence Drain) convert freed Chaos Res suffix on Ring 2 into a 2nd Cast Speed roll!
-                r2_suf.append(f"{_clamp_int(22 * sc, 9, 24)}% increased Cast Speed")
+                r2_suf.append(f"{_clamp_int(20 * sc, 9, 20)}% increased Cast Speed")
             else:
                 r2_suf.append(f"+{min(cap_single_attr_std, int(t['attr']))} to Intelligence")
 

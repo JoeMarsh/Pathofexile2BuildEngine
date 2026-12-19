@@ -4309,12 +4309,22 @@ def sanitize_ci_es_bypass_nodes(
         w2_set = (set(w2_list) - bad_w2) - set(m_list)
         m_sub = g_ws.subgraph({start_node_id} | set(m_list))
 
-        # Lock any trunk bridge anchors that WS2 connects through so WS2 never hangs off a WS1 node!
-        for wn2 in list(w2_set):
-            if wn2 in g_ws:
-                for nb2 in g_ws.neighbors(wn2):
-                    if nb2 in w1_set:
-                        w1_set.remove(nb2)
+        # Promote WS1 bridge nodes ONLY when a WS2 node cannot reach start_node_id via core + WS2 alone.
+        core_ws0 = ({start_node_id} | set(m_list)) - w1_set
+        if start_node_id in core_ws0 and w2_set:
+            sub_direct = g_ws.subgraph(core_ws0 | w2_set)
+            reach_direct = nx.node_connected_component(sub_direct, start_node_id)
+            stranded_w2 = w2_set - reach_direct
+            if stranded_w2:
+                full_sub = g_ws.subgraph({start_node_id} | set(m_list) | w2_set)
+                for wn2 in sorted(stranded_w2):
+                    try:
+                        bridge = nx.shortest_path(full_sub, start_node_id, wn2)
+                        for p_nid in bridge:
+                            if p_nid in w1_set:
+                                w1_set.remove(p_nid)
+                    except (nx.NetworkXNoPath, nx.NodeNotFound):
+                        pass
 
         # Move any ws1 ancestors needed to connect all allocMode=0 core nodes directly to start_node_id
         while start_node_id in m_sub:

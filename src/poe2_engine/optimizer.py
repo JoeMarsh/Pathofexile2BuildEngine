@@ -1735,7 +1735,8 @@ def _pick_spirit_gems(
     is_spirit_minion = "minion" in tags and main_gem.spirit_cost > 0
     if mlow == "ravenous swarm":
         # A single reservation spawns untargetable swarms. Spare Spirit cannot
-        # buy another copy, and they cannot fuel Grim Feast on death.
+        # buy another copy and they cannot fuel Grim Feast on death, but leftover
+        # Spirit should fund compatible co-minions/spirit buffs rather than sit idle.
         used += main_gem.spirit_cost
         if defense_profile in ("evasion_es", "ci_evasion_es"):
             _try_add("Ghost Dance")
@@ -1744,6 +1745,10 @@ def _pick_spirit_gems(
             _try_add("Convalescence")
         if not defense_profile.startswith("ci_"):
             _try_add("Time of Need")
+        if not one_button:
+            for cm_name in ("Raging Spirits", "Skeletal Storm Mage", "Skeletal Arsonist", "Skeletal Cleric"):
+                if cm_name == "Raging Spirits" or max_spirit - used >= 60:
+                    _try_add(cm_name)
         return chosen
     if is_spirit_minion:
         _try_add("Grim Feast")
@@ -2730,7 +2735,7 @@ def infer_earned_config(
         if float(getattr(eval_stats, "life_leech_rate", 0.0) or 0.0) > 0.0:
             cfg["conditionLeeching"] = True
             cfg["conditionLeechingLife"] = True
-        if float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0) > 0.0:
+        if float(getattr(eval_stats, "mana_leech_rate", 0.0) or 0.0) > 0.0 and float(getattr(eval_stats, "mana", 0.0) or 0.0) > 0.0:
             cfg["conditionLeeching"] = True
             cfg["conditionLeechingMana"] = True
         if float(getattr(eval_stats, "es_leech_rate", 0.0) or 0.0) > 0.0:
@@ -2790,7 +2795,7 @@ def infer_earned_config(
         ):
             cfg["conditionInStealth"] = True
             cfg["conditionAmbushing"] = True
-        if "minion" not in tags and "uruk's smelting" in equipped_names and (
+        if "uruk's smelting" in equipped_names and (
             can_credit_break
             or "eroding sands" in equipped_names
             or "armour breaker" in equipped_names

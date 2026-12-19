@@ -1747,22 +1747,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			if reqMultWeapon <= 0 then reqMultWeapon = 1 end
 			local strMelees = modDB:Flag(nil, "StrengthSatisfiesMeleeWeaponsAndSkills")
 
-			-- Scan allocated passive nodes for unparsed "Martial Weapons have X% reduced Attribute Requirements"
+			-- ModParser.lua already parses "Martial Weapons have X% reduced Attribute Requirements"
+			-- into GlobalWeaponAttributeRequirements; do not apply it a second time here.
 			local martialRedPct = 0
-			if build.spec and build.spec.allocNodes then
-				for _, nd in pairs(build.spec.allocNodes) do
-					local am = nd.allocMode or 0
-					if am == 0 or am == activeWs then
-						for _, stLine in ipairs(nd.sd or {}) do
-							local pct = string.match(stLine:lower(), "martial weapons have (%d+)%% reduced attribute requirements")
-							if pct then
-								martialRedPct = martialRedPct + (tonumber(pct) or 0)
-							end
-						end
-					end
-				end
-			end
-			local martialMult = math.max(0, 1 - martialRedPct / 100)
+			local martialMult = 1
 
 			-- Scan equipped items for unparsed 1.0 attribute-requirement mods:
 			--   - Treefingers: "Ignore Strength Requirements of main hand Weapon"
