@@ -985,15 +985,15 @@ def _ensure_non_duplicate_anoint(
     main_gem: GemInfo,
     tier_name: str,
     nodes: list[int],
+    supports: list[GemInfo] | tuple[GemInfo, ...] = (),
 ) -> GearPlan:
-    """Re-anoint the amulet whenever its notable is already allocated on the passive tree."""
+    """Re-anoint the amulet whenever its notable is already allocated on the passive tree or mechanically dead."""
     alloc_names = _alloc_notable_names(game_data, nodes)
-    if not alloc_names:
-        return gear
+    has_brut = any("brutality" in str(getattr(s, "name", "") or "").lower() for s in (supports or ()))
     cur_anoint = (gear.anoint_notable or "").strip().lower()
-    if cur_anoint and cur_anoint in {n.lower() for n in alloc_names}:
+    if cur_anoint and (alloc_names or has_brut):
         return reselect_amulet_anoint(
-            gear, game_data, main_gem, tier_name=tier_name, excluded_notables=alloc_names
+            gear, game_data, main_gem, tier_name=tier_name, excluded_notables=alloc_names, has_brutality=has_brut
         )
     return gear
 
@@ -2207,7 +2207,7 @@ def _run_loadout(
 
     # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!
     prev_anoint = gear.anoint_notable
-    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes, supports=supports)
     if gear.anoint_notable != prev_anoint:
         an_spec = _build_spec_dict(
             cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
@@ -2660,7 +2660,7 @@ def _run_loadout(
             )
             if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
                 tree_sol = polished
-                gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+                gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes, supports=supports)
                 if is_minion_main and gem.spirit_cost > 0:
                     pol_min_spec = _build_spec_dict(
                         cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
@@ -2956,7 +2956,7 @@ def _run_loadout(
 
     # Final Legality & PoB2-Witnessed Verification Pass:
     # non-duplicate anoint, tree/gem/rare attribute repair, Spirit guard, utility pruning, ablation & XML round-trip!
-    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes)
+    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes, supports=supports)
     ws_map_fin = tree_sol.weapon_sets_map or None
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
@@ -2975,6 +2975,21 @@ def _run_loadout(
     final_spec["includeGroupWitness"] = True
     ev_fin = worker.evaluate_spec(final_spec)
     if ev_fin.ok:
+        from poe2_engine.gear import prune_dead_gear_slots
+
+        pruned_fin_items = prune_dead_gear_slots(
+            gear.items,
+            allocated_node_ids=tree_sol.all_nodes,
+            blood_magic=bool(getattr(ev_fin.stats, "blood_magic", False)),
+            chaos_immune=bool(getattr(ev_fin.stats, "chaos_immune", False)),
+            defense_profile=gear.defense_profile,
+        )
+        if len(pruned_fin_items) != len(gear.items):
+            gear.items = pruned_fin_items
+            final_spec["items"] = pruned_fin_items
+            ev_fin_p = worker.evaluate_spec(final_spec)
+            if ev_fin_p.ok:
+                ev_fin = ev_fin_p
         all_non_asc_nodes_f = list(
             dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set1_nodes, *tree_sol.weapon_set2_nodes])
         )

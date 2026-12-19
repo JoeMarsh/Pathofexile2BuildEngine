@@ -1288,7 +1288,7 @@ class GameData:
                 elif name_low == "sione's temper" and is_spell and "projectile" in active_tags:
                     score += 2.5
                 elif name_low == "uul-netol's embrace" and ("physical" in active_tags or is_minion):
-                    score += 3.2
+                    score += 0.5
                 elif name_low in ("esh's radiance", "esh's prowess") and "lightning" in active_tags:
                     score += 3.2
                 elif name_low == "vorana's siege" and ("area" in active_tags or is_area_minion or is_totem):

@@ -1478,7 +1478,12 @@ def _pick_utility_skill_groups(
         has_any_mark = any(" mark" in nm or nm.endswith("mark") for nm in added_gem_names)
         mark_name = _pick_mark_name(main_gem, offense_profile)
         if mark_name and not has_any_mark and mark_name.lower() not in added_gem_names:
-            mk_gems = _attach_supports(mark_name, ("Mark for Death II", "Eternal Mark", "Charged Mark"), max_sups=3)
+            mk_candidates = (
+                ("Mark for Death II", "Eternal Mark", "Charged Mark")
+                if can_break_armour(main_gem, offense_profile=offense_profile)
+                else ("Eternal Mark", "Charged Mark")
+            )
+            mk_gems = _attach_supports(mark_name, mk_candidates, max_sups=3)
             if mk_gems:
                 groups.append({"label": f"Mark ({mark_name})", "enabled": True, "includeInFullDPS": False, "gems": mk_gems})
         # Endurance-charge-consuming Mace skills (e.g. Ancestral Warrior Totem: "Consume 3 Endurance Charges"):
@@ -1555,6 +1560,84 @@ def _stats_can_elemental_ailment(stats: Any) -> bool:
             "lightning_dps",
         )
     )
+
+
+def can_break_armour(
+    main_gem: GemInfo | None,
+    *,
+    eval_stats: Any | None = None,
+    supports: list[GemInfo] | tuple[GemInfo, ...] = (),
+    utility_groups: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    offense_profile: str = "",
+) -> bool:
+    """Return True if the build has a real source of Armour Break (so Mark for Death II is not dead)."""
+    if eval_stats is not None:
+        if (
+            bool(getattr(eval_stats, "can_armour_break", False))
+            or float(getattr(eval_stats, "armour_break_per_hit", 0.0) or 0.0) > 0.0
+            or float(getattr(eval_stats, "minion_armour_break", 0.0) or 0.0) > 0.0
+        ):
+            return True
+    if main_gem is not None:
+        mlow = main_gem.name.strip().lower()
+        mdlow = (main_gem.description or "").lower()
+        if mlow in ("armour breaker", "sunder") or "armour break" in mdlow or "breaks armour" in mdlow or "break armour" in mdlow:
+            return True
+    for s in supports or ():
+        sn = str(getattr(s, "name", "") or "").lower()
+        sd = str(getattr(s, "description", "") or "").lower()
+        if "armour break" in sn or "armour break" in sd or "breaks armour" in sd or "break armour" in sd:
+            return True
+    for grp in utility_groups or ():
+        if not grp.get("enabled", True):
+            continue
+        for g in grp.get("gems") or ():
+            gn = str(g.get("name", "") or "").lower()
+            if "armour break" in gn or "armour breaker" in gn or "eroding sands" in gn or "sunder" in gn:
+                return True
+    return False
+
+
+def _has_rage_source(
+    main_gem: GemInfo | None,
+    eval_stats: Any | None,
+    spirit_gems: list[GemInfo] | tuple[GemInfo, ...] = (),
+    supports: list[GemInfo] | tuple[GemInfo, ...] = (),
+    utility_groups: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> bool:
+    """Return True if the build has a real Rage generation source (so Berserk is not dead drain)."""
+    if any(g.name.strip().lower() == "eternal rage" for g in (spirit_gems or ())):
+        return True
+    if eval_stats is not None:
+        if (
+            float(getattr(eval_stats, "maximum_rage", 0.0) or 0.0) > 0.0
+            and any(
+                float(getattr(eval_stats, k, 0.0) or 0.0) > 0.0
+                for k in (
+                    "rage_on_hit",
+                    "rage_on_ignite",
+                    "rage_regen",
+                    "minimum_rage",
+                    "gain_maximum_rage_on_hit_chance",
+                    "current_rage",
+                )
+            )
+        ):
+            return True
+    if main_gem is not None and "rage" in (main_gem.description or "").lower():
+        return True
+    for s in supports or ():
+        sn = str(getattr(s, "name", "") or "").lower()
+        sd = str(getattr(s, "description", "") or "").lower()
+        if "rage" in sn or "gain" in sd and "rage" in sd:
+            return True
+    for grp in utility_groups or ():
+        if not grp.get("enabled", True):
+            continue
+        for g in grp.get("gems") or ():
+            if "rage" in str(g.get("name", "") or "").lower():
+                return True
+    return False
 
 
 def _spirit_buff_compatible(
@@ -3335,7 +3418,12 @@ def _build_spec_dict(
                         {"id": g_obj.id, "name": g_obj.name, "level": gem_level, "quality": gem_quality},
                         {"id": mk_obj.id, "name": mk_obj.name, "level": gem_level, "quality": gem_quality},
                     ]
-                    for sn in ("Mark for Death II", "Eternal Mark"):
+                    mk_sups = (
+                        ("Mark for Death II", "Eternal Mark")
+                        if can_break_armour(main_gem, supports=supports, utility_groups=skills, offense_profile=gear.offense_profile)
+                        else ("Eternal Mark",)
+                    )
+                    for sn in mk_sups:
                         so = game_data.gems_by_name.get(sn)
                         if so:
                             cs_gems.append({"id": so.id, "name": so.name, "level": 1, "quality": 0})
@@ -5265,10 +5353,17 @@ def optimize_spirit_gems(
         gear.offense_profile != "chaos_dot"
         and _cur_has_ele
     )
+    _has_rage_cur = _has_rage_source(
+        main_gem,
+        baseline_eval.stats if baseline_eval.ok else None,
+        cur_spirit_gems,
+        supports,
+        utility_groups,
+    )
     clean_cur_spirit = [
         sg for sg in cur_spirit_gems
         if not (sg.name.lower() == "ghost dance" and not has_es_for_ghost_dance)
-        and not (sg.name.lower() == "berserk" and has_neg_life_regen)
+        and not (sg.name.lower() == "berserk" and (has_neg_life_regen or not _has_rage_cur))
         and _spirit_weapon_compatible(sg, gear.weapon_type)
         and not (sg.name.lower() == "mana remnants" and not _mr_allowed_for_build)
     ]
@@ -5520,10 +5615,16 @@ def optimize_spirit_gems(
         if eff_sups is not supports:
             # Keep the coupled score for ranking Eternal Rage, while caller's post-Spirit support re-pass locks Rageforged II!
             pass
-        # Never allow Berserk when standing Life Regen goes negative (prevents Eternal Rage + Berserk passive bleed-out)
-        if any(g.name.lower() == "berserk" for g in trial_list) and ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
-            attempt.update(status="negative_regen")
-            return None
+        # Never allow Berserk when standing Life Regen goes negative OR the build has no Rage source / 0 max Rage!
+        if any(g.name.lower() == "berserk" for g in trial_list):
+            if ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
+                attempt.update(status="negative_regen")
+                return None
+            if float(getattr(ev.stats, "maximum_rage", 0.0) or 0.0) <= 0.0 or not _has_rage_source(
+                main_gem, ev.stats, trial_list, eff_sups, utility_groups
+            ):
+                attempt.update(status="no_rage_source")
+                return None
         sc = score_evaluation(
             ev, tier, main_gem, gear.estimated_divines,
             combo_rotation_mult=combo_rotation_mult, playstyle=ps,

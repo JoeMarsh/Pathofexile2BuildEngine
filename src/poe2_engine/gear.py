@@ -1126,6 +1126,33 @@ def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def prune_dead_gear_slots(
+    items: list[dict[str, Any]],
+    *,
+    allocated_node_ids: set[int] | list[int] | tuple[int, ...] = (),
+    blood_magic: bool = False,
+    chaos_immune: bool = False,
+    defense_profile: str = "",
+) -> list[dict[str, Any]]:
+    """Remove strictly inert auxiliary slots (Prospero's Coins without Prospero's Blade, dead CI/BM flasks)."""
+    alloc_set = {int(n) for n in allocated_node_ids} if allocated_node_ids else set()
+    has_prosperos_blade = 1053 in alloc_set
+    is_ci = bool(chaos_immune or defense_profile in ("ci_es", "ci_evasion_es"))
+    out: list[dict[str, Any]] = []
+    for it in items:
+        sl = str(it.get("slot", ""))
+        raw = str(it.get("raw", ""))
+        is_unique = "Rarity: UNIQUE" in raw
+        if sl in ("Prospero's Coin 1", "Prospero's Coin 2") and alloc_set and not has_prosperos_blade:
+            continue
+        if sl == "Flask 1" and is_ci and not is_unique and "Ultimate Life Flask" in raw:
+            continue
+        if sl == "Flask 2" and blood_magic and not is_unique and "Ultimate Mana Flask" in raw:
+            continue
+        out.append(it)
+    return out
+
+
 def _make_raw_item(
     title: str,
     base_name: str,
@@ -1470,6 +1497,7 @@ def _pick_anoint_notable(
     tier_name: str = "endgame",
     excluded_notables: set[str] | None = None,
     stat_axis: str = "",
+    has_brutality: bool = False,
 ) -> str:
     """Dynamically pick the strongest budget-legal Liquid Emotion Amulet Anoint Notable (excluding already allocated notables)."""
     tlow = (tier_name or "endgame").strip().lower()
@@ -1477,15 +1505,24 @@ def _pick_anoint_notable(
     if max_emotion_tier <= 0:
         return ""
 
+    from poe2_engine.skill_profiles import get_skill_profile
+
     excl = {n.strip().lower() for n in (excluded_notables or ()) if n and n.strip()}
     tags = set(main_gem.tags)
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     is_shield_atk = _is_shield_attack_skill(main_gem)
     is_crit_profile = offense_profile in ("hit_crit", "elemental_hit") and not is_shield_atk
     is_dot_profile = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")
+    sk_prof = get_skill_profile(game_data, main_gem)
+    eff_elem_tags = sk_prof.effective_element_tags(main_gem)
+    has_ele_damage = (not has_brutality) and (
+        bool(eff_elem_tags & {"fire", "cold", "lightning"})
+        or offense_profile in ("elemental_hit", "ignite")
+        or is_minion
+    )
     kws: list[tuple[str, float]] = [
         ("more damage", 6.0),
-        ("damage penetrates", 5.5 if not is_dot_profile else 0.0),
+        ("damage penetrates", 5.5 if (not is_dot_profile and has_ele_damage) else 0.0),
     ]
     if is_crit_profile:
         kws.extend([
@@ -1533,10 +1570,6 @@ def _pick_anoint_notable(
         kws.extend([("projectile damage", 5.0), ("additional projectile", 7.0)])
     if "minion" in tags:
         kws.extend([("minions deal", 7.0), ("minion", 5.0)])
-    from poe2_engine.skill_profiles import get_skill_profile
-
-    sk_prof = get_skill_profile(game_data, main_gem)
-    eff_elem_tags = sk_prof.effective_element_tags(main_gem)
     for elem in ("lightning", "cold", "fire", "chaos"):
         if elem in eff_elem_tags:
             kws.append((f"{elem} damage", 5.5))
@@ -1602,6 +1635,10 @@ def _pick_anoint_notable(
         # Avoid conditional dead traps on passive minion builds (e.g. "if you've Hit Recently" on Emboldening Lead)
         if is_minion and ("if you've hit recently" in text or "if you have hit recently" in text):
             continue
+        if not has_ele_damage and "penetrates" in text and "elemental resistance" in text:
+            continue
+        if not is_minion and "command skills" in text:
+            continue
         val = sum(w for kw, w in kws if kw in text)
         if val > best_val:
             best_val = val
@@ -1648,20 +1685,38 @@ def reselect_amulet_anoint(
     main_gem: GemInfo,
     tier_name: str = "endgame",
     excluded_notables: set[str] | None = None,
+    has_brutality: bool = False,
 ) -> GearPlan:
-    """Re-select a budget-legal Amulet anoint if the current anoint duplicates an allocated tree notable or exceeds tier cap."""
+    """Re-select a budget-legal Amulet anoint if the current anoint duplicates an allocated tree notable, exceeds tier cap, or is dead."""
     tlow = (tier_name or "endgame").strip().lower()
     t_key = "starter" if tlow == "league_start" else ("mid" if tlow == "mid_game" else tlow)
     t = TIER_MODS.get(t_key, TIER_MODS["starter"])
     if not t.get("use_anoint"):
         return gear_plan
 
+    from poe2_engine.skill_profiles import get_skill_profile
+
     excl = {n.strip().lower() for n in (excluded_notables or ()) if n and n.strip()}
     recipe_map = _get_anoint_recipes(game_data.tree_version)
     max_tier = TIER_MAX_ANOINT_EMOTION.get(tlow, 11)
     cur = (gear_plan.anoint_notable or "").strip()
     cur_recipe = recipe_map.get(cur)
-    cur_ok = bool(cur) and (cur.lower() not in excl) and (cur_recipe is None or _anoint_recipe_max_tier(cur_recipe) <= max_tier)
+    is_minion = "minion" in set(main_gem.tags) or gear_plan.offense_profile == "minion_spirit"
+    eff_elem_tags = get_skill_profile(game_data, main_gem).effective_element_tags(main_gem)
+    has_ele_damage = (not has_brutality) and (
+        bool(eff_elem_tags & {"fire", "cold", "lightning"})
+        or gear_plan.offense_profile in ("elemental_hit", "ignite")
+        or is_minion
+    )
+    cur_node_text = next(
+        (" ".join(nd.get("stats", [])).lower() for nd in game_data.nodes.values() if str(nd.get("name", "")).strip().lower() == cur.lower()),
+        "",
+    )
+    cur_is_dead = (
+        (not has_ele_damage and "penetrates" in cur_node_text and "elemental resistance" in cur_node_text)
+        or (not is_minion and "command skills" in cur_node_text)
+    )
+    cur_ok = bool(cur) and (not cur_is_dead) and (cur.lower() not in excl) and (cur_recipe is None or _anoint_recipe_max_tier(cur_recipe) <= max_tier)
     if cur_ok:
         return gear_plan
 
@@ -1674,6 +1729,7 @@ def reselect_amulet_anoint(
         tier_name=tlow,
         excluded_notables=excluded_notables,
         stat_axis=gear_plan.stat_axis,
+        has_brutality=has_brutality,
     )
     new_items = []
     for it in gear_plan.items:
@@ -4167,10 +4223,11 @@ def synthesize_gear_plan(
 
     # 10. Flasks & Charms (PoE2 0.5 Saturated T1 Life/Mana Flasks + Experimenter's Charms with real Implicits!)
     if not tier_name.startswith("campaign"):
-        items.append({
-            "slot": "Flask 1",
-            "raw": "Rarity: MAGIC\nSaturated Ultimate Life Flask\nUltimate Life Flask\nQuality: 20\nImplicits: 0\n78% increased Amount Recovered",
-        })
+        if def_profile not in ("ci_es", "ci_evasion_es"):
+            items.append({
+                "slot": "Flask 1",
+                "raw": "Rarity: MAGIC\nSaturated Ultimate Life Flask\nUltimate Life Flask\nQuality: 20\nImplicits: 0\n78% increased Amount Recovered",
+            })
         items.append({
             "slot": "Flask 2",
             "raw": "Rarity: MAGIC\nSaturated Ultimate Mana Flask\nUltimate Mana Flask\nQuality: 20\nImplicits: 0\n78% increased Amount Recovered",

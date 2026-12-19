@@ -2483,6 +2483,8 @@ def optimize_pob_xml(
                 is_totem_main = "totem" in mg_tags_low
                 cannot_keep_full_mana = bool(
                     getattr(cur_ev.stats, "has_infernal_flame", False)
+                    or getattr(cur_ev.stats, "blood_magic", False)
+                    or float(cur_ev.stats.mana or 0.0) <= 0.0
                     or (float(cur_ev.stats.mana_cost or 0.0) * max(0.5, float(cur_ev.stats.speed or 1.0)))
                     > max(15.0, float(cur_ev.stats.mana_regen or 0.0) * 1.05)
                 )

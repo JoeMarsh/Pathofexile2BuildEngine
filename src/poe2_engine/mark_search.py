@@ -155,7 +155,15 @@ def _options(gd, gem, spec, ev, one_button):
                     {"level": min(20, main.get("level", 20)), "quality": main.get("quality", 0)}
                 ]}
                 if is_mark:
-                    for sn in ("Mark for Death II", "Eternal Mark", "Charged Mark"):
+                    from .optimizer import can_break_armour
+
+                    main_gem_obj = gd.gems_by_name.get(str(main.get("name", "")))
+                    mk_candidates = (
+                        ("Mark for Death II", "Eternal Mark", "Charged Mark")
+                        if can_break_armour(main_gem_obj, utility_groups=skills)
+                        else ("Eternal Mark", "Charged Mark")
+                    )
+                    for sn in mk_candidates:
                         sup = gd.gems_by_name.get(sn)
                         if sup and gd.can_support_gem(obj, sup):
                             group["gems"].append({"name": sn, "id": sup.id, "level": 1, "quality": 0})

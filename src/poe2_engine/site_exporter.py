@@ -39,7 +39,7 @@ from poe2_engine.data_extractor import (
     support_family_keys,
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, load_economy_snapshot
-from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, cap_charms_to_belt, prune_dead_gear_slots, synthesize_gear_plan
 from poe2_engine.herald_chains import HERALD, probe_boss_mark, probe_herald
 from poe2_engine.mark_search import restore_sockets, select_mark_herald
 from poe2_engine.verifier import ACTIVATION_BUFF_MARKS
@@ -768,6 +768,13 @@ def _reconstruct_spec_and_gear(
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
     gear.items = cap_charms_to_belt(gear.items)
+    gear.items = prune_dead_gear_slots(
+        gear.items,
+        allocated_node_ids=all_nodes,
+        blood_magic=bool(eval_stats and getattr(eval_stats, "blood_magic", False)),
+        chaos_immune=bool(eval_stats and getattr(eval_stats, "chaos_immune", False)),
+        defense_profile=gear.defense_profile,
+    )
     from poe2_engine.data_extractor import has_pyromantic_pact
     from poe2_engine.optimizer import _meta_totem_payload_gem, _pick_spirit_gems, _spirit_buff_compatible
 

@@ -674,6 +674,12 @@ def score_node_relevance(
     if exclude_phrases and any(ph in stats_text for ph in exclude_phrases):
         return 0.0
     text = f"{str(node.get('name', '')).lower()} {stats_text}"
+    if "with command skills" in stats_text and not any("minion" in kw for kw, _ in keywords):
+        return 0.0
+    if "penetrates" in stats_text and "elemental resistance" in stats_text and not any(
+        any(el in kw for el in ("elemental", "fire", "cold", "lightning")) for kw, _ in keywords
+    ):
+        return 0.0
     val = 0.0
     for kw, weight in keywords:
         if kw in text:
@@ -1021,11 +1027,19 @@ def optimize_ascendancy_nodes_live(
                 bonus -= 25.0
             if kw_list:
                 kw_score += score_node_relevance(meta, kw_list)
+            if defense_profile in ("ci_es", "ci_evasion_es") and any(
+                k in nlow for k in ("beidat's will", "beidat's hand", "beidat's gaze")
+            ):
+                # CI has 1 Max Life, so reserving 33% of Life yields 0 Spirit/ES/Mana.
+                bonus -= 25.0
             if is_minion:
                 if "infernal hound" in txt or "hellhound" in nlow:
                     # 20% damage redirect + Ignite/Detonator enabler for Command minions
                     bonus += 3.2
-                if "beidat's will" in nlow or ("maximum spirit" in txt and "maximum life" in txt):
+                if (
+                    defense_profile not in ("ci_es", "ci_evasion_es")
+                    and ("beidat's will" in nlow or ("maximum spirit" in txt and "maximum life" in txt))
+                ):
                     bonus += 2.5
                 if "minion" in txt or "allies in your presence" in txt:
                     if zero_live_impact:
@@ -1181,9 +1195,9 @@ def optimize_ascendancy_nodes_live(
                     bonus += 12.0
                 elif "lucid dreaming" in nlow:
                     bonus += 9.5
-                elif "chayula's gift" in nlow:
+                elif "chayula's gift" in nlow and zero_live_impact:
                     bonus += 4.5
-                elif "sap of nightmares" in nlow and "attack" in main_tags:
+                elif "sap of nightmares" in nlow and zero_live_impact and "attack" in main_tags and offense_profile != "chaos_dot":
                     bonus += 4.0
 
             # Deadeye: credit Gathering Winds (Tailwind enabled post-tree!), Endless Munitions (+1 proj), and Mirage Deadeye!
@@ -1200,9 +1214,9 @@ def optimize_ascendancy_nodes_live(
             # Master at Arms: credit Weapon Mastery: Ruin (Melee Splash), Conviction (Lucky Phys), Determination, Pinpoint, Manifold Master, Traditions of Combat!
             if asc_low == "master at arms" and not is_minion:
                 need_gb_asc = bool(giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe")))
-                if "weapon mastery: ruin" in nlow and ("strike" in main_tags or "melee" in main_tags):
+                if "weapon mastery: ruin" in nlow and zero_live_impact and ("strike" in main_tags or "melee" in main_tags):
                     bonus += 9.5
-                elif "weapon mastery: conviction" in nlow and ("attack" in main_tags or "physical" in main_tags):
+                elif "weapon mastery: conviction" in nlow and zero_live_impact and ("attack" in main_tags or "physical" in main_tags):
                     bonus += 8.5 if offense_profile == "bleed" else 8.0
                 elif "manifold master" in nlow and "attack" in main_tags:
                     bonus += 9.0 if need_gb_asc else 5.5
