@@ -837,13 +837,18 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
-    # Strip dead/anti-synergistic Spirit buffs (e.g. Archmage on Channelling/Totem/Pyromantic Pact; Mana Remnants on Pyromantic Pact)
+    # Strip dead/anti-synergistic Spirit buffs (e.g. Archmage on Channelling/Totem/Pyromantic Pact; Mana Remnants on Pyromantic Pact or non-elemental spells; Wind Dancer on Wands)
     # and backfill compatible Spirit buffs within eff_spirit so freed Spirit is put to productive use!
+    from poe2_engine.optimizer import _spirit_weapon_compatible
+
     is_chan_or_tot_sp = ("channelling" in gem.tags) or ("totem" in gem.tags)
+    has_ele_for_mr_exp = bool(set(gem.tags) & {"fire", "cold", "lightning"}) or gear.offense_profile in ("elemental_hit", "ignite")
     cleaned_sp = [
         sg for sg in sp_gems
         if not (sg.name.lower() == "archmage" and (is_chan_or_tot_sp or has_pyro))
         and not (has_pyro and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+        and not (sg.name.lower() == "mana remnants" and (gear.offense_profile == "chaos_dot" or not has_ele_for_mr_exp))
+        and _spirit_weapon_compatible(sg, gear.weapon_type)
     ]
     if len(cleaned_sp) != len(sp_gems):
         used_sp_clean = sum(max(0, sg.spirit_cost) for sg in cleaned_sp)
@@ -1470,6 +1475,8 @@ def _resolve_early_stage_spirit_fallback(
         if g.unlock_level > max_level:
             continue
         if not _weapon_matches_gem(wt, g.weapon_types):
+            continue
+        if nm.lower() == "mana remnants" and (off == "chaos_dot" or not bool(set(tags) & {"fire", "cold", "lightning"})):
             continue
         return g
     return None

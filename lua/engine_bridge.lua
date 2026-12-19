@@ -1552,6 +1552,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			manaCost = manaCost,
 			manaPerSecondCost = manaPerSecondCost,
 			life = safeNum(out.Life),
+			lifeUnreserved = safeNum(out.LifeUnreserved),
 			energyShield = safeNum(out.EnergyShield),
 			mana = safeNum(out.Mana),
 			spirit = safeNum(out.Spirit),

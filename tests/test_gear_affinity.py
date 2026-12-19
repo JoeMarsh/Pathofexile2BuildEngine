@@ -274,7 +274,7 @@ _SUFFIX_PATTERNS = (
 )
 
 _JEWEL_SUFFIX_PATTERNS = (
-    re.compile(r"^\d+% increased (Critical Damage Bonus|Critical Spell Damage Bonus|Critical Hit Chance|Cast Speed|Attack Speed|Flammability Magnitude|Bleeding Duration|Poison Duration|Life Regeneration rate)"),
+    re.compile(r"^\d+% increased (Critical Damage Bonus|Critical Spell Damage Bonus|Critical Hit Chance|Cast Speed|Attack Speed|Flammability Magnitude|Bleeding Duration|Poison Duration|Life Regeneration rate|Mana Regeneration Rate)"),
     re.compile(r"^(\d+% chance to Poison on Hit|Damaging Ailments deal damage \d+% faster|Gain \d+ Rage on Melee Hit|\+\d+% to Maximum Fire Resistance|Minions have (\+\d+% to all Elemental Resistances|\d+% increased Attack and Cast Speed|\d+% increased Critical Damage Bonus|\d+% increased Critical Hit Chance))$"),
 )
 

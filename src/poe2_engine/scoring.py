@@ -486,32 +486,29 @@ def score_evaluation(
             violations.append("Uncastable Life-cost skill under Eternal Life (1.0.0c)")
         else:
             life_burn = life_burn_total
-            has_life_remnants = (
-                "life remnants" in buffs_low_sc
-                or (result.ascendancy_name or "").strip().lower() == "blood mage"
-            )
-            life_rem_credit = (s.life * 0.12) if has_life_remnants else 0.0
             life_rec = (
                 max(0.0, s.life_regen)
                 + max(0.0, s.life_leech_rate)
                 + max(0.0, s.life_on_hit_rate)
-                + life_rem_credit
             )
             net_life_drain = life_burn - life_rec
-            # Tighten free pass when life recovery covers <50% of life burn (blocks Atalui's Bloodletting
-            # mana-deficit loophole on 0-regen / 0-leech builds like Lv95 Amazon Ice Shot!)
-            free_life_drain = (
-                max(15.0, s.life * 0.025)
-                if life_rec < life_burn * 0.50
-                else max(25.0, s.life * 0.10)
-            )
-            if net_life_drain > free_life_drain:
-                drain_frac = net_life_drain / max(100.0, s.life)
-                penalty += min(140.0, 15.0 + drain_frac * 220.0)
-                if drain_frac >= 0.22:
-                    violations.append(
-                        f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
-                    )
+            if life_burn > 5.0 and life_rec < 0.5 * life_burn:
+                # Match verifier.py:1153 unfunded_life_cost_drain gate so Blood Price / Life-cost uniques
+                # cannot slip past scoring on 0-regen / 0-leech builds.
+                drain_frac = max(0.0, net_life_drain) / max(100.0, s.life)
+                penalty += min(160.0, 45.0 + drain_frac * 220.0)
+                violations.append(
+                    f"Unfunded Life Cost Drain ({life_rec:.0f}/{life_burn:.0f} life/s)"
+                )
+            else:
+                free_life_drain = max(25.0, s.life * 0.10)
+                if net_life_drain > free_life_drain:
+                    drain_frac = net_life_drain / max(100.0, s.life)
+                    penalty += min(140.0, 15.0 + drain_frac * 220.0)
+                    if drain_frac >= 0.22:
+                        violations.append(
+                            f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
+                        )
 
     # Action-Economy & QoL Automation incentive:
     # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;

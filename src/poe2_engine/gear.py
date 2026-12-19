@@ -1769,7 +1769,7 @@ def synthesize_rare_jewel(
         # intjewel-legal 2P + 2S
         if is_minion:
             prefixes = [
-                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 f"Minions deal {_clamp_int(15 * scale, 5, 15)}% increased Damage",
             ]
             if _is_crit_caster_minion(main_gem):
@@ -1800,20 +1800,20 @@ def synthesize_rare_jewel(
             ]
             suffixes = [
                 f"{_clamp_int(4 * scale, 2, 4)}% increased Cast Speed",
-                f"{_clamp_int(18 * scale, 10, 18)}% increased Mana Regeneration Rate" if is_1_0_j else f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
+                f"{_clamp_int(12 * scale, 8, 12)}% increased Mana Regeneration Rate" if is_1_0_j else f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
             ]
         elif offense_profile == "ignite":
             prefixes = [
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Ignite Magnitude",
-                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Ignite Magnitude",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
             ]
             suffixes = [
-                f"{_clamp_int(19 * scale, 10, 20)}% increased Flammability Magnitude",
-                f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(19 * scale, 10, 20)}% increased Flammability Magnitude",
+                f"Damaging Ailments deal damage {_clamp_int(6 * scale, 4, 6) if is_1_0_j else _clamp_int(7 * scale, 3, 7)}% faster",
             ]
         elif offense_profile == "elemental_hit":
             prefixes = [
-                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Elemental Damage",
             ]
             suffixes = (
@@ -1828,13 +1828,13 @@ def synthesize_rare_jewel(
                 ]
             )
         elif sa == "mana_stack":
-            # ModJewel.lua intjewel-legal Mana Regeneration Rate (5-15%) + Spell/ES scaling
+            # ModJewel.lua intjewel-legal Mana Regeneration Rate + Spell/ES scaling
             prefixes = [
-                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 (f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage" if is_spell else f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Elemental Damage"),
             ]
             suffixes = [
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Mana Regeneration Rate",
+                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Mana Regeneration Rate",
                 (
                     f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus"
                     if is_1_0_j
@@ -1843,7 +1843,7 @@ def synthesize_rare_jewel(
             ]
         elif is_spell:
             prefixes = [
-                f"{_clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
                 f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
             ]
             suffixes = (

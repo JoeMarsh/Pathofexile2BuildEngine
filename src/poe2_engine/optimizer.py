@@ -1525,6 +1525,38 @@ def _pick_utility_skill_groups(
     return groups
 
 
+def _spirit_weapon_compatible(gem: GemInfo, weapon_type: str) -> bool:
+    """Reject persistent Spirit gems whose weaponTypes exclude the equipped weapon (e.g. Wind Dancer on Wands)."""
+    wtypes = {str(w).strip().lower() for w in (getattr(gem, "weapon_types", None) or ()) if w}
+    wt = str(weapon_type or "").strip().lower()
+    if not wtypes or not wt:
+        return True
+    if wt in wtypes:
+        return True
+    if wt == "quarterstaff" and "staff" in wtypes:
+        return True
+    return False
+
+
+def _stats_can_elemental_ailment(stats: Any) -> bool:
+    """True when live PoB2 stats show elemental damage or elemental ailment chance/buildup."""
+    if stats is None:
+        return False
+    return any(
+        float(getattr(stats, k, 0.0) or 0.0) > 0.0
+        for k in (
+            "ignite_chance",
+            "shock_chance",
+            "freeze_chance",
+            "freeze_buildup_avg",
+            "electrocute_buildup_avg",
+            "fire_dps",
+            "cold_dps",
+            "lightning_dps",
+        )
+    )
+
+
 def _spirit_buff_compatible(
     buff_name: str,
     main_gem: GemInfo,
@@ -1693,6 +1725,8 @@ def _pick_spirit_gems(
             return False
         if g.unlock_level > max_gem_level:
             return False
+        if not _spirit_weapon_compatible(g, weapon_type):
+            return False
         cost = max(0, g.spirit_cost)
         if used + cost > max_spirit:
             return False
@@ -1704,11 +1738,17 @@ def _pick_spirit_gems(
     def _def_allowed(dname: str) -> bool:
         from poe2_engine.data_extractor import requires_mana_fuel_spending
 
+        has_ele_for_mr = (
+            eff_off_prof in ("elemental_hit", "ignite")
+            or bool(tags & {"fire", "cold", "lightning"})
+        )
         if dname == "Mana Remnants" and (
             has_infernal_flame
             or "totem" in tags
             or "spell" not in tags
             or requires_mana_fuel_spending(main_gem)
+            or eff_off_prof == "chaos_dot"
+            or not has_ele_for_mr
         ):
             return False
         if dname == "Magma Barrier" and not has_shield:
@@ -5210,10 +5250,27 @@ def optimize_spirit_gems(
         and float(getattr(baseline_eval.stats, "life", 0.0) or 0.0) > 1.0
         and float(getattr(baseline_eval.stats, "life_regen", 0.0) or 0.0) < -1.0
     )
+    from poe2_engine.skill_profiles import get_skill_profile
+
+    _cur_sp_prof = get_skill_profile(game_data, main_gem)
+    _cur_eff_tags = tags | _cur_sp_prof.effective_element_tags(main_gem)
+    _cur_has_ele = (
+        bool(_cur_eff_tags & {"fire", "cold", "lightning"})
+        or gear.offense_profile in ("elemental_hit", "ignite")
+        or _is_elemental_twister(main_gem, offense_profile=gear.offense_profile, gear=gear)
+        or mlow == "spell totem"
+        or (baseline_eval.ok and _stats_can_elemental_ailment(baseline_eval.stats))
+    )
+    _mr_allowed_for_build = (
+        gear.offense_profile != "chaos_dot"
+        and _cur_has_ele
+    )
     clean_cur_spirit = [
         sg for sg in cur_spirit_gems
         if not (sg.name.lower() == "ghost dance" and not has_es_for_ghost_dance)
         and not (sg.name.lower() == "berserk" and has_neg_life_regen)
+        and _spirit_weapon_compatible(sg, gear.weapon_type)
+        and not (sg.name.lower() == "mana remnants" and not _mr_allowed_for_build)
     ]
     cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, main_gem, clean_cur_spirit, utility_groups,
@@ -5311,7 +5368,7 @@ def optimize_spirit_gems(
         low = nm.lower()
         if low in cur_names or low in seen_c:
             continue
-        if low == "mana remnants" and not is_spell:
+        if low == "mana remnants" and (not is_spell or not _mr_allowed_for_build):
             continue
         if low == "magma barrier" and not has_shield:
             continue
@@ -5321,11 +5378,13 @@ def optimize_spirit_gems(
             continue
         if low in ("mirage archer", "projected mirage") and one_button:
             continue
+        g = game_data.gems_by_name.get(nm)
+        if g and not _spirit_weapon_compatible(g, gear.weapon_type):
+            continue
         if low not in _def_utility_spirits and not _spirit_buff_compatible(
             nm, main_gem, gear.weapon_type, offense_profile=gear.offense_profile, gear=gear
         ):
             continue
-        g = game_data.gems_by_name.get(nm)
         if g and g.spirit_cost > 0:
             candidates.append(g)
             seen_c.add(low)
@@ -5374,8 +5433,8 @@ def optimize_spirit_gems(
         if m_drain <= 1.0:
             return 1.0
         has_mr = any(g.name.lower() == "mana remnants" for g in trial_list)
-        # Mana Remnants contributes ~110/s avg sustained mana on crit/ailment hit spells (281 / 2.0s CD * proc)
-        mr_bonus = 110.0 if (has_mr and is_spell) else 0.0
+        # Mana Remnants contributes ~110/s avg sustained mana ONLY on elemental-ailment-capable spells
+        mr_bonus = 110.0 if (has_mr and is_spell and _stats_can_elemental_ailment(s)) else 0.0
         m_rec = (
             max(0.0, float(s.mana_regen or 0.0))
             + max(0.0, float(s.mana_leech_rate or 0.0))

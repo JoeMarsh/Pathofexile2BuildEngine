@@ -544,7 +544,7 @@ class BossSimReport:
     def __post_init__(self) -> None:
         if self.kill_ttk_seconds <= 0.0:
             self.kill_ttk_seconds = self.avg_ttk_seconds
-        if self.deathless_rate == 0.0 and self.survival_rate > 0.0:
+        if self.deathless_rate == 0.0 and self.survival_rate > 0.0 and self.kill_rate > 0.0:
             self.deathless_rate = self.survival_rate
 
 
@@ -580,7 +580,7 @@ class MapSimReport:
     elapsed_seconds: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.deathless_rate == 0.0 and self.survival_rate > 0.0:
+        if self.deathless_rate == 0.0 and self.survival_rate > 0.0 and self.kill_rate > 0.0:
             self.deathless_rate = self.survival_rate
 
 
@@ -773,6 +773,15 @@ def _effective_block_probs(stats: BuildStats) -> tuple[float, float, float]:
     ):
         dmg_taken_on_block = 0.20
     return atk_p, spell_p, dmg_taken_on_block
+
+
+def _effective_max_life(stats: BuildStats) -> float:
+    """Use unreserved Life when PoB2 reports a positive reservation-reduced pool (e.g. Beidat's Will)."""
+    raw_life = float(stats.life)
+    lu = float(getattr(stats, "life_unreserved", 0.0) or 0.0)
+    if 0.0 < lu <= raw_life:
+        return max(1.0, lu)
+    return max(1.0, raw_life)
 
 
 def _chaos_hit_pool(stats: BuildStats, pool: float) -> float:
@@ -1018,7 +1027,7 @@ def simulate_boss_encounter(
     boss_acc = _monster_accuracy(boss.enemy_level, boss.enemy_accuracy)
 
     dt = 0.25
-    max_life = max(1.0, stats.life)
+    max_life = _effective_max_life(stats)
     max_es = max(0.0, stats.energy_shield)
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
@@ -1670,7 +1679,9 @@ def simulate_boss_encounter(
     denom = max(1, completed_runs)
     kill_rate = kills / denom
     first_attempt_rate = first_attempt_kills / denom
-    deathless_rate = survivals / denom
+    survival_rate = survivals / denom
+    # Deathless KILL rate: a 0-kill timeout must report 0.0 deathless, never 1.0!
+    deathless_rate = first_attempt_rate
     # Successful kill time ONLY — never distorted by 120s failure timeouts unless 0 kills!
     kill_ttk = (total_kill_ttk / kills) if kills > 0 else boss.timeout_seconds
     kills_per_hour = (kills / (total_elapsed_all / 3600.0)) if total_elapsed_all > 0.0 else 0.0
@@ -1683,7 +1694,7 @@ def simulate_boss_encounter(
     speed_component = 42.0 * math.exp(-kill_ttk / ttk_decay) * (0.15 + 0.85 * kill_rate)
     progress_component = 16.0 * avg_progress
     if ps == "hardcore":
-        reliability_component = 12.0 * kill_rate + 24.0 * deathless_rate * (0.2 + 0.8 * avg_progress)
+        reliability_component = 12.0 * kill_rate + 24.0 * survival_rate * (0.2 + 0.8 * avg_progress)
     else:
         reliability_component = 20.0 * kill_rate + 14.0 * first_attempt_rate * (0.2 + 0.8 * avg_progress)
     sustain_component = 8.0 * mana_uptime * (0.2 + 0.8 * avg_progress)
@@ -1694,7 +1705,7 @@ def simulate_boss_encounter(
         elapsed_combat_seconds=elapsed_combat,
         runs=completed_runs,
         kill_rate=round(kill_rate, 3),
-        survival_rate=round(deathless_rate, 3),
+        survival_rate=round(survival_rate, 3),
         avg_ttk_seconds=round(kill_ttk, 2),
         realized_dps=round(realized_dps, 1),
         mana_uptime=round(mana_uptime, 3),
@@ -1743,7 +1754,7 @@ def simulate_pinnacle_suite(
             stop_on_death=stop_on_death,
         )
         reports.append((pkey, rep))
-        if stop_on_death and rep.deathless_rate < 1.0:
+        if stop_on_death and (rep.survival_rate < 1.0 or rep.one_shot_deaths > 0 or rep.attrition_deaths > 0):
             break
 
     total_runs = sum(r.runs for _, r in reports)
@@ -1830,7 +1841,7 @@ def run_deterministic_hc_stress_test(
         rare_phys_raw, rare_ele_raw = 4_800.0, 8_800.0
         min_chaos_floor = 45.0
 
-    max_life = max(1.0, float(stats.life))
+    max_life = _effective_max_life(stats)
     max_es = max(0.0, float(stats.energy_shield))
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     max_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
@@ -2162,7 +2173,7 @@ def _simulate_interleaved_waystone_route(
         pob_evade_enemy_level=None if rotation_accounted else pob_evade_enemy_level,
     )
 
-    max_life = max(1.0, stats.life)
+    max_life = _effective_max_life(stats)
     max_es = max(0.0, stats.energy_shield)
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     max_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
@@ -2959,7 +2970,7 @@ def simulate_map_run(
         engage_dist_mult = 0.94 if has_herald_clear else 1.0
     eff_pack_dist = mp.distance_between_packs * engage_dist_mult
 
-    max_life = max(1.0, stats.life)
+    max_life = _effective_max_life(stats)
     max_es = max(0.0, stats.energy_shield)
     mom_frac = min(1.0, max(0.0, float(getattr(stats, "mind_over_matter_pct", 0.0) or 0.0) / 100.0))
     unreserved_mana = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or 0.0))
@@ -3567,17 +3578,20 @@ def simulate_map_run(
                 monster_speed_mult=sc_mspd,
             )
             boss_t = b_rep.elapsed_combat_seconds
+            boss_died = (
+                (getattr(b_rep, "one_shot_deaths", 0) + getattr(b_rep, "attrition_deaths", 0)) > 0
+                or getattr(b_rep, "survival_rate", b_rep.deathless_rate) < 1.0
+            )
             if not had_death:
-                if b_rep.deathless_rate < 1.0:
+                if boss_died:
                     first_failures["boss_death"] += 1
                 elif not b_rep.kill_rate:
                     first_failures["boss_timeout"] += 1
-            if b_rep.deathless_rate < 1.0:
+            if boss_died:
                 had_death = True
+                dead = True
             if b_rep.kill_rate > 0.0:
                 completions += 1
-            else:
-                dead = True
 
         if not dead and not had_death:
             survivals += 1

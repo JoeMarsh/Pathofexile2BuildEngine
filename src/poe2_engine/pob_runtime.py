@@ -161,6 +161,7 @@ class BuildStats:
     es_sacrifice_pct_on_cast: float = 0.0
     has_infernal_flame: bool = False
     eternal_life: bool = False
+    life_unreserved: float = 0.0
     can_aggravate_bleed: bool = False
     augment_limit_warnings: tuple[str, ...] = ()
     strikes_deal_splash: bool = False
@@ -373,6 +374,7 @@ class BuildStats:
             hit_chance=float(d.get("hitChance", 0.0)),
             mana_cost=float(d.get("manaCost", 0.0)),
             life=float(d.get("life", 0.0)),
+            life_unreserved=float(d.get("lifeUnreserved", 0.0) or 0.0),
             energy_shield=float(d.get("energyShield", 0.0)),
             mana=float(d.get("mana", 0.0)),
             spirit=float(d.get("spirit", 0.0)),

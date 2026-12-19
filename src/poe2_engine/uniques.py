@@ -2138,9 +2138,21 @@ def optimize_unique_synergies(
         "biting frost" in s.name.lower() for s in supports
     )
 
+    def _is_unfunded_life_drain(st: BuildStats) -> bool:
+        xbow_clip = (
+            max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))
+            if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0
+            else 1.0
+        )
+        eff_drain = st.effective_life_drain_per_sec(xbow_clip=xbow_clip)
+        eff_rec = max(0.0, st.life_regen) + max(0.0, st.life_leech_rate) + max(0.0, st.life_on_hit_rate)
+        return eff_drain > 5.0 and eff_rec < 0.5 * eff_drain
+
     def _eval_witnessed_unique_trial(
         trial_gear: GearPlan,
         trial_used_slots: set[str],
+        *,
+        check_life_drain: bool = True,
     ) -> tuple[GearPlan, EvaluationResult, BuildScore, dict[str, Any]] | None:
         """Evaluate a candidate GearPlan with live PoB2 group witnesses, re-derived earned config,
         disabled-slot resolution (e.g. Bringer of Rain), resistance suffix rebalance, and Freeze duty cycle.
@@ -2241,6 +2253,8 @@ def optimize_unique_synergies(
                 return None
             ev1 = ev2
 
+        if check_life_drain and not _is_unfunded_life_drain(best_eval.stats) and _is_unfunded_life_drain(ev1.stats):
+            return None
         duty_mult = (
             compute_freeze_duty_cycle(main_gem, sup_name_list, ev1.stats, ev1.group_witnesses).duty_cycle_mult
             if need_grp_witness
@@ -2258,7 +2272,7 @@ def optimize_unique_synergies(
 
     # Re-baseline under the exact same witnessed + duty-cycle metric so comparisons are 100% apples-to-apples!
     best_cfg: dict[str, Any] = dict(cfg)
-    base_res_w = _eval_witnessed_unique_trial(copy.deepcopy(cur_gear), set(used_slots))
+    base_res_w = _eval_witnessed_unique_trial(copy.deepcopy(cur_gear), set(used_slots), check_life_drain=False)
     if base_res_w is not None:
         cur_gear, best_eval, best_score, best_cfg = base_res_w
 

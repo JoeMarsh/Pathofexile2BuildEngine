@@ -1253,12 +1253,12 @@ def optimize_ascendancy_nodes_live(
                         bonus += 8.5
                     elif "grasping wounds" in nlow:
                         bonus += 7.5
-                    elif "sunder the flesh" in nlow:
+                    elif "sunder the flesh" in nlow and zero_live_impact:
                         bonus += 7.0
-                    elif "gore spike" in nlow:
+                    elif "gore spike" in nlow and zero_live_impact:
                         bonus += 6.0
                     elif "vitality siphon" in nlow:
-                        bonus += 2.5
+                        bonus += 6.0
                     elif "whispers of the flesh" in nlow:
                         bonus -= 2.0
                 elif offense_profile != "bleed" and defense_profile in ("es_hybrid", "evasion_es"):
