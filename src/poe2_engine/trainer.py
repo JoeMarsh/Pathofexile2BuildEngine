@@ -655,6 +655,7 @@ def _apply_saved_uniques(
         from poe2_engine.gear import _element_for_skill
         u_gem = game_data.find_gem(u_skill) if u_skill else None
         u_elem = _element_for_skill(u_gem, game_data) if u_gem else ""
+        u_is_minion = bool(u_gem and "minion" in set(u_gem.tags))
         pob_raw = format_unique_for_pob(
             str(meta.get("raw", "")),
             replaced_rare_raw=replaced_rare_raw,
@@ -665,13 +666,25 @@ def _apply_saved_uniques(
             defense_profile=str(getattr(gear, "defense_profile", "") or ""),
             element=u_elem,
             stat_axis=str(getattr(gear, "stat_axis", "") or ""),
+            is_minion=u_is_minion,
         )
         if not pob_raw:
             continue
         if slot == "Unique Jewel":
             unique_jewel_raw = pob_raw
         else:
-            items = _replace_slot_item(items, slot, pob_raw)
+            if (
+                slot == "Weapon 1"
+                and str(getattr(gear, "weapon_type", "")) == "Sceptre"
+                and u_is_minion
+                and str(meta.get("category", "")).lower() == "mace"
+                and "sceptre" in replaced_rare_raw.lower()
+            ):
+                # PoB2 requires 1H minion Mace (e.g. Trenchtimbre) in W1 and displaced Sceptre in W2 to preserve Spirit.
+                items = _replace_slot_item(items, "Weapon 2", replaced_rare_raw)
+                items = _replace_slot_item(items, "Weapon 1", pob_raw)
+            else:
+                items = _replace_slot_item(items, slot, pob_raw)
             pob_low = pob_raw.lower()
             if "can't use body armour" in pob_low or "cannot use body armour" in pob_low:
                 items = [it for it in items if str(it.get("slot", "")) != "Body Armour"]
@@ -3882,7 +3895,22 @@ def _run_loadout(
         verified=bool(ver_rep.valid),
         verification_violations=list(ver_rep.hard_violations),
         partner_lift_pct=ver_rep.partner_lift_pct,
-        pruned_partner=pruned_partner_name,
+        pruned_partner=(
+            ""
+            if (
+                pruned_partner_name
+                and any(
+                    grp.get("enabled", True)
+                    and any(
+                        g.get("enabled", True) is not False
+                        and str(g.get("name", "")).strip().lower() == pruned_partner_name.strip().lower()
+                        for g in (grp.get("gems") or ())
+                    )
+                    for grp in ((final_spec.get("skills") or ()) + list(chosen_sockets or ()))
+                )
+            )
+            else pruned_partner_name
+        ),
         freeze_duty_cycle_mult=round(float(eff_combo_mult), 4),
         charge_setup=charge_setup,
         rare_tier=tier.rare_tier,

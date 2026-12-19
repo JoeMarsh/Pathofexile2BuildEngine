@@ -605,7 +605,7 @@ def witness_earned_config(
         cfg["conditionFullLife"] = True
 
     # Preserve/witness Trinity Resonance from live elemental damage shares so it is never silently wiped to 0.
-    if "trinity" in spirit_names:
+    if "trinity" in equipped_names:
         _shares = stats.damage_shares()
         _ele_sorted = sorted(
             (float(_shares.get("Fire", 0.0)), float(_shares.get("Cold", 0.0)), float(_shares.get("Lightning", 0.0))),
@@ -1193,6 +1193,11 @@ def verify_build_spec(
         _add_violation("unfunded_life_on_use", "replace_life_spending_support")
     if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0 or st.life_percent_cost > 0.0 or st.life_percent_per_second_cost > 0.0):
         _add_violation("eternal_life_cannot_pay_life_cost", "remove_life_cost_with_eternal_life")
+    if st.chaos_immune and st.life <= 1.0 and any(
+        gw.is_reservation and gw.gem_name.strip().lower() == "berserk"
+        for gw in groups
+    ):
+        _add_violation("ci_berserk_life_drain", "remove_berserk_with_ci")
     xbow_clip = (
         max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))
         if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0

@@ -3278,6 +3278,11 @@ def _build_spec_dict(
             for it in (getattr(gear, "items", None) or ())
         )
     )
+    has_ci_spec = bool(
+        game_data is not None
+        and nodes
+        and any(str(game_data.nodes.get(int(nid), {}).get("name", "")).strip().lower() == "chaos inoculation" for nid in nodes)
+    )
     main_tags_spec = set(main_gem.tags)
     is_chan_or_totem_spec = ("channelling" in main_tags_spec) or ("totem" in main_tags_spec)
     _brutality_blocked_spirit = frozenset({
@@ -3289,6 +3294,7 @@ def _build_spec_dict(
         if not (has_brutality and sg.name.lower() in _brutality_blocked_spirit)
         and not (sg.name.lower() == "archmage" and (is_chan_or_totem_spec or has_pyro_spec))
         and not ((has_pyro_spec or has_bm_spec) and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+        and not (has_ci_spec and sg.name.lower() == "berserk")
     ]
 
     # Compute honest spare Spirit budget for Tier-I/II Spirit supports (Vitality II=40, Clarity II=20, etc.)
@@ -3831,6 +3837,12 @@ def _build_spec_dict(
         if ws_bind["mode"] == "none" and any(int(v) == 2 for v in weapon_sets.values()):
             ws2_drop = {int(k) for k, v in weapon_sets.items() if str(k).isdigit() and int(v) == 2}
             spec_dict["nodes"] = [int(n) for n in nodes if int(n) not in ws2_drop]
+            _rem_nodes = set(spec_dict["nodes"])
+            spec_dict["attributeChoices"] = {
+                str(k): v
+                for k, v in (spec_dict.get("attributeChoices") or {}).items()
+                if str(k).isdigit() and int(k) in _rem_nodes
+            }
             weapon_sets = None
     if weapon_sets:
         spec_dict["weaponSets"] = weapon_sets
@@ -5447,8 +5459,13 @@ def optimize_spirit_gems(
         has_es_for_ghost_dance = gear.defense_profile in ("evasion_es", "ci_evasion_es")
     has_neg_life_regen = (
         baseline_eval.ok
-        and float(getattr(baseline_eval.stats, "life", 0.0) or 0.0) > 1.0
-        and float(getattr(baseline_eval.stats, "life_regen", 0.0) or 0.0) < -1.0
+        and (
+            float(getattr(baseline_eval.stats, "life_regen", 0.0) or 0.0) < -1.0
+            or (
+                float(getattr(baseline_eval.stats, "life", 0.0) or 0.0) <= 1.0
+                and bool(getattr(baseline_eval.stats, "chaos_immune", False))
+            )
+        )
     )
     from poe2_engine.skill_profiles import get_skill_profile
 
