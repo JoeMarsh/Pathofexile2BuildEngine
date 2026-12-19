@@ -169,7 +169,7 @@ def build_plan(trials, codes, refs, categories=()):
         skill = data["entry"]["main_skill"]
         code = (codes / (f.stem+".pob")).read_text(encoding="ascii")
         ours = reference(dict(code=code),skill)
-        if not data["entry"]["verified"] or main_links(ours,skill,ours["primary"]) != data["entry"]["supports"]:
+        if not data["entry"]["verified"] or main_links(ours,skill,features(ours,skill,tree,bases,{})["primary"]) != data["entry"]["supports"]:
             raise ValueError(f"Unverified or mismatched export {f.stem}")
         for pid, source in players.items():
             target = reference(source, skill)
