@@ -299,3 +299,71 @@ def test_pob_optimizer_shield_wall_detonator_league_start_and_monotonic_leveling
         dropped.update(seen_ever - cur_sp)
         seen_ever.update(cur_sp)
     print("LEVELING_SPIRITS:", [(st.get("level"), st.get("spiritGems")) for st in stages])
+
+    # 4. S2 (Lv 31): no Swift Affliction on hit Shield Wall & Normal Body Armour when Smith's Masterwork allocated
+    s2 = next((st for st in stages if int(st.get("level") or 0) == 31), None)
+    assert s2 is not None, "Missing S2 (Lv 31) leveling stage"
+    s2_sw_sups = []
+    for sg in (s2.get("skillGroups") or []):
+        if str(sg.get("name") or "").lower() == "shield wall":
+            s2_sw_sups = [str(x) for x in (sg.get("supports") or [])]
+    print("S2_SHIELD_WALL_SUPS:", s2_sw_sups)
+    assert not any("swift affliction" in s.lower() for s in s2_sw_sups), (
+        f"S2 Shield Wall received DoT support Swift Affliction: {s2_sw_sups}"
+    )
+    s2_body = next((it for it in (s2.get("gearSlots") or []) if str(it.get("slot") or "") == "Body Armour"), None)
+    if s2_body is not None:
+        s2_asc_names = {str(gd.nodes.get(int(n), {}).get("name", "")).lower() for n in (s2.get("ascNodes") or [])}
+        if any("smith's masterwork" in nm for nm in s2_asc_names):
+            print("S2_BODY_RARITY:", s2_body.get("rarity"), s2_body.get("base"))
+            assert str(s2_body.get("rarity") or "").lower() == "normal", (
+                f"S2 Smith's Masterwork equipped non-Normal Body Armour: {s2_body}"
+            )
+
+
+def test_campaign_gear_ilvl_legality_smith_masterwork_and_no_dot_support_on_hit():
+    """Verify Act 1 (Lv 15) & Act 2 (Lv 31) campaign rares pass ModItem.lua ilvl legality and realistic mod caps."""
+    import json
+    from poe2_engine.config import CACHE_DIR
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.gear import synthesize_gear_plan
+
+    bases = {b["name"]: b for b in json.loads((CACHE_DIR / "bases.json").read_text(encoding="utf-8"))["bases"]}
+    gd = load_game_data(auto_extract=False)
+
+    for skill_name, lvl, force_sm, max_mods in (
+        ("Armour Breaker", 15, False, 4),
+        ("Shield Wall", 31, True, 5),
+    ):
+        gem = gd.gems_by_name[skill_name]
+        gp = synthesize_gear_plan(
+            gd,
+            gem,
+            tier_name="campaign_early",
+            char_level=lvl,
+            ascendancy_name="Smith of Kitava",
+            force_smith_masterwork=force_sm,
+        )
+        failures = []
+        for it in gp.items:
+            raw = str(it.get("raw") or "")
+            lines = raw.splitlines()
+            if not lines:
+                continue
+            if it.get("slot") == "Body Armour" and force_sm:
+                assert lines[0] == "Rarity: NORMAL", f"Expected NORMAL Body Armour with Smith's Masterwork, got {lines[0]}"
+            if lines[0] != "Rarity: RARE" or len(lines) < 3:
+                continue
+            base = bases.get(lines[2])
+            if base is None:
+                continue
+            imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+            if imp_idx is None:
+                continue
+            start = imp_idx + 1 + int(lines[imp_idx].split(":", 1)[1].strip())
+            exp_lines = [ln.strip() for ln in lines[start:] if ln.strip()]
+            assert len(exp_lines) <= max_mods, f"Lv{lvl} {it['slot']} has {len(exp_lines)} mods > {max_mods}: {exp_lines}"
+            if explain_explicit(exp_lines, base["tags"], item_level=lvl) is None:
+                bad = [ln for ln in exp_lines if explain_explicit([ln], base["tags"], item_level=lvl) is None]
+                failures.append((it["slot"], lines[2], bad))
+        assert not failures, f"Lv{lvl} campaign rare(s) failed ModItem.lua ilvl={lvl}: {failures}"

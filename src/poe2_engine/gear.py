@@ -2415,6 +2415,162 @@ def _weapon_ele_dmg_pct(weapon_type: str, t: dict[str, Any]) -> int:
     return _clamp_int(96 * sc, 19, 100)
 
 
+_CAMPAIGN_RES_RE = re.compile(r"^\+(\d+)% to (Fire|Cold|Lightning) Resistance$")
+_CAMPAIGN_CHAOS_RES_RE = re.compile(r"^\+(\d+)% to Chaos Resistance$")
+_CAMPAIGN_LIFE_RE = re.compile(r"^\+(\d+) to maximum Life$")
+_CAMPAIGN_ES_RE = re.compile(r"^\+(\d+) to maximum Energy Shield$")
+_CAMPAIGN_FLAT_DEF_RE = re.compile(r"^\+(\d+) to (Armour|Evasion Rating)$")
+_CAMPAIGN_PCT_DEF_RE = re.compile(r"^(\d+)% increased (Armour|Evasion Rating|Energy Shield|Armour and Evasion|Armour and Energy Shield|Evasion and Energy Shield)$")
+_CAMPAIGN_LIFE_REGEN_RE = re.compile(r"^([\d.]+) Life Regeneration per second$")
+_CAMPAIGN_MS_RE = re.compile(r"^(\d+)% increased Movement Speed$")
+_CAMPAIGN_PHYS_PCT_RE = re.compile(r"^(\d+)% increased Physical Damage$")
+_CAMPAIGN_ACC_RE = re.compile(r"^\+(\d+) to Accuracy Rating$")
+_CAMPAIGN_FLAT_PHYS_RE = re.compile(r"^Adds (\d+) to (\d+) Physical Damage$")
+_CAMPAIGN_FLAT_PHYS_ATK_RE = re.compile(r"^Adds (\d+) to (\d+) Physical Damage to Attacks$")
+_CAMPAIGN_PLUS_LVL_RE = re.compile(r"^\+(\d+) to Level of all (Melee|Projectile|Spell|Minion) Skills$")
+_CAMPAIGN_ARM_ELE_RE = re.compile(r"^\+(\d+)% of Armour also applies to Elemental Damage$")
+_CAMPAIGN_MANA_REGEN_RE = re.compile(r"^(\d+)% increased Mana Regeneration Rate$")
+_CAMPAIGN_FLASK_CHG_RE = re.compile(r"^(\d+)% increased Flask Charges gained$")
+_CAMPAIGN_STUN_RE = re.compile(r"^\+(\d+) to Stun Threshold$")
+_CAMPAIGN_ATTR_RE = re.compile(r"^\+(\d+) to (Strength|Dexterity|Intelligence)$")
+_CAMPAIGN_ALL_ATTR_RE = re.compile(r"^\+(\d+) to all Attributes$")
+
+
+def _sanitize_campaign_rare_items(
+    items: list[dict[str, Any]],
+    char_level: int,
+    weapon_type: str = "",
+) -> list[dict[str, Any]]:
+    """Clamp campaign rare explicit affixes to ModItem.lua-legal ilvl caps and realistic mod counts.
+
+    Pure-Python with zero filesystem dependency so it runs identically in native Python and Pyodide WASM.
+    """
+    lvl = max(1, int(char_level))
+    if lvl > 55:
+        return items
+    is_act1 = lvl <= 18
+    is_act2 = 19 <= lvl <= 35
+    if not (is_act1 or is_act2):
+        return items
+
+    max_mods = 4 if is_act1 else 5
+    is_2h = weapon_type.startswith("Two Hand") or weapon_type in ("Bow", "Crossbow", "Staff")
+
+    out: list[dict[str, Any]] = []
+    for it in items:
+        raw = str(it.get("raw", "") or "")
+        if not raw or "Rarity: RARE" not in raw:
+            out.append(it)
+            continue
+        lines = raw.splitlines()
+        imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+        if imp_idx is None:
+            out.append(it)
+            continue
+        try:
+            imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+        except (ValueError, IndexError):
+            out.append(it)
+            continue
+        start = imp_idx + 1 + imp_cnt
+        header = lines[:start]
+        slot = str(it.get("slot", "") or "")
+        is_amulet = slot == "Amulet"
+        is_ring = slot.startswith("Ring")
+        is_jewellery = is_amulet or is_ring or slot == "Belt"
+        is_weapon = slot.startswith("Weapon") and "Shield" not in raw and "Focus" not in raw and "Quiver" not in raw
+
+        cleaned: list[str] = []
+        for raw_ln in lines[start:]:
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            # Drop +skill level rolls before ilvl 18 (not legal in ModItem.lua)
+            if (m := _CAMPAIGN_PLUS_LVL_RE.match(ln)):
+                v = int(m.group(1))
+                if lvl < 18:
+                    continue
+                if is_act2 and m.group(2) == "Melee":
+                    cap = 2 if (is_weapon and is_2h) else 1
+                    v = min(v, cap)
+                ln = f"+{v} to Level of all {m.group(2)} Skills"
+            elif (m := _CAMPAIGN_CHAOS_RES_RE.match(ln)):
+                if lvl < 16:
+                    continue
+                cap = 11 if lvl <= 35 else 16
+                ln = f"+{min(int(m.group(1)), cap)}% to Chaos Resistance"
+            elif (m := _CAMPAIGN_RES_RE.match(ln)):
+                cap = 15 if is_act1 else 20
+                ln = f"+{min(int(m.group(1)), cap)}% to {m.group(2)} Resistance"
+            elif (m := _CAMPAIGN_LIFE_RE.match(ln)):
+                cap = 29 if is_act1 else 59
+                ln = f"+{min(int(m.group(1)), cap)} to maximum Life"
+            elif (m := _CAMPAIGN_ES_RE.match(ln)):
+                cap = (20 if is_jewellery else 24) if is_act1 else (33 if is_jewellery else 45)
+                ln = f"+{min(int(m.group(1)), cap)} to maximum Energy Shield"
+            elif (m := _CAMPAIGN_FLAT_DEF_RE.match(ln)):
+                if is_act1:
+                    cap = 51 if is_jewellery else 56
+                else:
+                    cap = 98
+                ln = f"+{min(int(m.group(1)), cap)} to {m.group(2)}"
+            elif (m := _CAMPAIGN_PCT_DEF_RE.match(ln)):
+                if is_jewellery:
+                    cap = 14 if is_act1 else 20
+                else:
+                    cap = 26 if is_act1 else 42
+                ln = f"{min(int(m.group(1)), cap)}% increased {m.group(2)}"
+            elif (m := _CAMPAIGN_LIFE_REGEN_RE.match(ln)):
+                cap = 4 if is_act1 else 9
+                val = min(float(m.group(1)), float(cap))
+                ln = f"{int(val) if val.is_integer() else val:g} Life Regeneration per second"
+            elif (m := _CAMPAIGN_MS_RE.match(ln)):
+                cap = 10 if is_act1 else 15
+                ln = f"{min(int(m.group(1)), cap)}% increased Movement Speed"
+            elif (m := _CAMPAIGN_PHYS_PCT_RE.match(ln)):
+                cap = 64 if is_act1 else 84
+                ln = f"{min(int(m.group(1)), cap)}% increased Physical Damage"
+            elif (m := _CAMPAIGN_ACC_RE.match(ln)):
+                cap = 60 if is_act1 else 100
+                ln = f"+{min(int(m.group(1)), cap)} to Accuracy Rating"
+            elif (m := _CAMPAIGN_FLAT_PHYS_RE.match(ln)):
+                a, b = int(m.group(1)), int(m.group(2))
+                if is_act1:
+                    ca, cb = (5, 10) if is_2h else (3, 6)
+                else:
+                    ca, cb = (10, 18) if is_2h else (6, 12)
+                if a > ca or b > cb:
+                    ln = f"Adds {ca} to {cb} Physical Damage"
+            elif (m := _CAMPAIGN_FLAT_PHYS_ATK_RE.match(ln)):
+                a, b = int(m.group(1)), int(m.group(2))
+                ca, cb = (3, 6) if is_act1 else (4, 8)
+                if a > ca or b > cb:
+                    ln = f"Adds {ca} to {cb} Physical Damage to Attacks"
+            elif (m := _CAMPAIGN_ARM_ELE_RE.match(ln)):
+                cap = 19 if is_act1 else 25
+                ln = f"+{min(int(m.group(1)), cap)}% of Armour also applies to Elemental Damage"
+            elif (m := _CAMPAIGN_MANA_REGEN_RE.match(ln)):
+                cap = 19 if is_act1 else 39
+                ln = f"{min(int(m.group(1)), cap)}% increased Mana Regeneration Rate"
+            elif (m := _CAMPAIGN_FLASK_CHG_RE.match(ln)):
+                cap = 10 if is_act1 else 16
+                ln = f"{min(int(m.group(1)), cap)}% increased Flask Charges gained"
+            elif (m := _CAMPAIGN_STUN_RE.match(ln)):
+                cap = 49 if is_act1 else 80
+                ln = f"+{min(int(m.group(1)), cap)} to Stun Threshold"
+            elif (m := _CAMPAIGN_ATTR_RE.match(ln)):
+                cap = 12 if is_act1 else 16
+                ln = f"+{min(int(m.group(1)), cap)} to {m.group(2)}"
+            elif (m := _CAMPAIGN_ALL_ATTR_RE.match(ln)):
+                cap = 7 if is_act1 else 10
+                ln = f"+{min(int(m.group(1)), cap)} to all Attributes"
+            cleaned.append(ln)
+            if len(cleaned) >= max_mods:
+                break
+        out.append(dict(it, raw="\n".join([*header, *cleaned])))
+    return out
+
+
 def synthesize_gear_plan(
     game_data: GameData,
     main_gem: GemInfo,
@@ -2434,6 +2590,7 @@ def synthesize_gear_plan(
     stat_axis: str = "",
     explore_offhand: str | None = None,
     base_trace: list | None = None,
+    force_smith_masterwork: bool | None = None,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     pick_base = partial(_pick_best_base, trace=base_trace)
@@ -2488,7 +2645,11 @@ def synthesize_gear_plan(
         or main_gem.name.lower().startswith(("kelari", "navira", "ruzhan"))
         or asc_low == "disciple of varashta"
     )
-    is_smith_masterwork = asc_low == "smith of kitava" and not tier_name.startswith("campaign")
+    is_smith_masterwork = (
+        bool(force_smith_masterwork)
+        if force_smith_masterwork is not None
+        else (asc_low == "smith of kitava" and not tier_name.startswith("campaign"))
+    )
     is_invoker_grace = asc_low == "invoker" and not tier_name.startswith("campaign")
     valid_profiles = DEFENSE_PROFILES
     if is_shield_skill:
@@ -4344,6 +4505,9 @@ def synthesize_gear_plan(
                 explore_offhand=explore_offhand, base_trace=base_trace,
                 stat_axis=stat_axis,
             )
+
+    if tier_name.startswith("campaign") and char_level <= 55:
+        items = _sanitize_campaign_rare_items(items, char_level, weapon_type=weapon_type)
 
     return GearPlan(
         items=items,

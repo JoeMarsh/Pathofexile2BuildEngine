@@ -2030,9 +2030,19 @@ def _build_leveling_roadmap(
                     main_local_fams.update(sfams)
                     if _is_lineage_gem(sobj):
                         stage_lineage_used.add(sobj.name.lower())
+            active_desc_l = (active_gem.description or "").lower()
+            is_dot_stage_skill = (
+                stage_offense in ("chaos_dot", "poison")
+                or bool(active_tags_early & {"ignite", "poison", "bleed", "chaos", "damageovertime"})
+                or ("damage over time" in active_desc_l)
+                or (stage_offense == "bleed" and ("bleed" in active_desc_l or "bleeding" in active_desc_l))
+            )
+            _pure_dot_sup_prefixes = ("swift affliction", "deadly poison", "bursting plague", "lacerate")
             for s in compat:
                 if len(chosen_sups) >= cp.support_slots:
                     break
+                if not is_dot_stage_skill and s.name.lower().startswith(_pure_dot_sup_prefixes):
+                    continue
                 if "rageforged" in s.name.lower() and not stage_has_rage_source:
                     continue
                 if _is_lineage_gem(s) and s.name.lower() in stage_lineage_used:
@@ -2064,6 +2074,10 @@ def _build_leveling_roadmap(
                 giants_blood_shield=bool(getattr(entry, "giants_blood_shield", False)) if cp.gear_tier == "mid" else False,
                 dual_wield=bool(getattr(entry, "dual_wield", False)) if cp.gear_tier == "mid" else False,
                 stat_axis=str(getattr(entry, "stat_axis", "") or "").strip().lower() if cp.gear_tier == "mid" else "",
+                force_smith_masterwork=any(
+                    "smith's masterwork" in str(gd.nodes.get(n, {}).get("name", "")).lower()
+                    for n in asc_nodes
+                ),
             )
             if cp.gear_tier == "mid" and entry.equipped_uniques:
                 mid_uniques_stg: list[dict[str, Any]] = []
