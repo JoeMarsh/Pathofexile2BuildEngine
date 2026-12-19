@@ -3175,11 +3175,17 @@ def _run_loadout(
 
     # Independent Paid Boss Rotation Competition: compare paid 2-button combo against re-scored 1-button Solo!
     if not is_stage1_screen and not one_button and combo_pair is not None:
+        _partner_drop_low = combo_pair.partner_skill.strip().lower()
         solo_utils = [
             grp for grp in utility_groups
             if not (
                 str(grp.get("label", "")).lower().startswith("combo (")
                 or str(grp.get("label", "")).lower().startswith("co-dps (")
+                or (
+                    _partner_drop_low
+                    and grp.get("gems")
+                    and str(grp["gems"][0].get("name", "")).strip().lower() == _partner_drop_low
+                )
             )
         ]
         solo_spec_same = _build_spec_dict(
@@ -3259,7 +3265,14 @@ def _run_loadout(
         ):
             if selection is not None:
                 selection["rescores"]["solo"]["decision"] = "choose_solo"
-            pruned_partner_name = combo_pair.partner_skill
+            _p_low_prune = combo_pair.partner_skill.strip().lower()
+            _still_active_util = any(
+                grp.get("enabled", True)
+                and grp.get("gems")
+                and str(grp["gems"][0].get("name", "")).strip().lower() == _p_low_prune
+                for grp in (solo_utils or ())
+            )
+            pruned_partner_name = "" if _still_active_util else combo_pair.partner_skill
             combo_pair = None
             partner_supports_opt = []
             supports = rescored_solo_sups

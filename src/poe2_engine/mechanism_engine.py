@@ -66,7 +66,7 @@ VERIFIER_FEEDBACK_V2_FILENAME = "mechanism_verifier_feedback_v2.json"
 # Mutual-exclusion algebra across PoE2 Keystones
 KEYSTONE_CONFLICTS: dict[str, frozenset[str]] = {
     "chaos inoculation": frozenset({
-        "blood magic", "eldritch battery", "pain attunement", "eternal youth", "zealot's oath",
+        "blood magic", "eldritch battery", "pain attunement", "eternal youth",
     }),
     "blood magic": frozenset({
         "chaos inoculation", "mind over matter", "eldritch battery",

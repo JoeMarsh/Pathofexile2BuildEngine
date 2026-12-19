@@ -42,7 +42,6 @@ HARD_KEYSTONE_CONFLICTS: tuple[tuple[str, str], ...] = (
     ("chaos inoculation", "blood magic"),
     ("chaos inoculation", "eternal youth"),
     ("chaos inoculation", "pain attunement"),
-    ("chaos inoculation", "zealot's oath"),
     ("blood magic", "mind over matter"),
     ("blood magic", "eldritch battery"),
     ("resolute technique", "pain attunement"),
@@ -389,18 +388,20 @@ def witness_earned_config(
                     util_gem_names.add(gn)
     equipped_names = {mlow} | sup_set | spirit_names | util_gem_names
 
-    # 1. Positioning (`enemyDistance = 10` for melee, merging shotgun crossbows, or Close Combat supports)
+    # 1. Positioning (`enemyDistance = 10` for genuine melee or merging shotgun crossbows;
+    #    ranged projectiles/grenades default to 35 so Close Combat II is not self-inflated).
     is_melee_or_close = (
         bool(skill_flags.get("melee"))
         or bool(skill_flags.get("merging"))
         or "melee" in tags
         or "merging" in tags
-        or any("close combat" in sn for sn in sup_set)
     )
     if is_melee_or_close or "Moving" not in cfg:
         cfg["conditionMoving"] = not ("channelling" in tags and mlow in ("incinerate", "flameblast", "snipe", "siege cascade", "plasma blast"))
     if is_melee_or_close:
         cfg["enemyDistance"] = 10
+    elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
+        cfg["enemyDistance"] = max(35, int((base_config or {}).get("enemyDistance") or 35))
 
     witnesses = [
         gw
@@ -438,8 +439,14 @@ def witness_earned_config(
         cfg["conditionEnemyShocked"] = True
 
     # Ignite: witnessed >= 70% steady-state uptime over 4s Ignite duration across any active non-herald group
-    best_ignite_up = _probabilistic_uptime(stats.ignite_chance, max(0.25, stats.speed), 4.0)
+    # (Skip main skill when main links include an ignite-blocking support such as Immolate.)
+    _main_blocks_ignite = any(
+        sn == "immolate" or "immolate" in sn for sn in sup_set
+    )
+    best_ignite_up = 0.0 if _main_blocks_ignite else _probabilistic_uptime(stats.ignite_chance, max(0.25, stats.speed), 4.0)
     for gw in active_witnesses:
+        if gw.index == 1 and _main_blocks_ignite:
+            continue
         best_ignite_up = max(best_ignite_up, _probabilistic_uptime(gw.ignite_chance, max(0.25, gw.speed), 4.0))
     if not stats.cannot_ignite and best_ignite_up >= 0.70:
         cfg["conditionEnemyIgnited"] = True
@@ -593,6 +600,22 @@ def witness_earned_config(
     if bool(skill_flags.get("warcry")) or "warcry" in tags or any(n.endswith(" cry") for n in equipped_names):
         cfg["conditionUsedWarcryRecently"] = True
         cfg["conditionUsedWarcryInPast8Seconds"] = True
+    # Chaos Inoculation is always at Full Life (1/1 HP), which Zealot's Oath requires.
+    if stats.chaos_immune and stats.life <= 1.0:
+        cfg["conditionFullLife"] = True
+
+    # Preserve/witness Trinity Resonance from live elemental damage shares so it is never silently wiped to 0.
+    if "trinity" in spirit_names:
+        _shares = stats.damage_shares()
+        _ele_sorted = sorted(
+            (float(_shares.get("Fire", 0.0)), float(_shares.get("Cold", 0.0)), float(_shares.get("Lightning", 0.0))),
+            reverse=True,
+        )
+        if _ele_sorted[0] >= 0.15 and _ele_sorted[1] >= 0.15:
+            cfg["configResonanceCount"] = 300
+        elif _ele_sorted[0] >= 0.30:
+            cfg["configResonanceCount"] = 100
+
     if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
         cfg["flameWallAddedDamage"] = True
 
@@ -1124,6 +1147,17 @@ def verify_build_spec(
     if not st.blood_magic and not st.has_infernal_flame and st.mana_cost > 0:
         if st.mana_cost > st.mana_unreserved + 1.0 and st.mana_unreserved > 0:
             _add_violation(f"mana_cost_exceeds_pool:{st.mana_cost:.0f}>{st.mana_unreserved:.0f}", "repair_mana_cost")
+    # Utility-skill mana sustain guard (e.g. CI + Soulless Form collapsing mana regen to ~0.1-3/s on curses/offerings/marks)
+    if not st.blood_magic and not st.has_infernal_flame:
+        eff_mana_rec = max(0.0, float(st.mana_regen or 0.0)) + max(0.0, float(st.mana_leech_rate or 0.0)) + max(0.0, float(st.mana_on_hit_rate or 0.0))
+        has_paid_active_util = any(
+            (not gw.is_reservation)
+            and gw.index != (main_idx + 1)
+            and float(getattr(gw, "mana_cost", 0.0) or 0.0) > 0.0
+            for gw in groups
+        )
+        if has_paid_active_util and eff_mana_rec < 4.0:
+            _add_violation("unfunded_utility_mana_sustain", "restore_mana_regen_or_drop_soulless_form")
 
     # --- OPTIONAL: 2-Call PoB2 Counterfactual Partner Ablation ---
     partner_name = ""

@@ -888,14 +888,23 @@ def audit_site_exports(
 
         # Allocated keystones
         ks_names: set[str] = set()
+        alloc_node_names: set[str] = set()
         spec_el = root.find(".//Tree/Spec")
         if spec_el is not None:
             for tok in spec_el.attrib.get("nodes", "").split(","):
                 tok = tok.strip()
                 if tok.isdigit():
                     nd = game_data.nodes.get(int(tok))
-                    if isinstance(nd, dict) and nd.get("isKeystone") and nd.get("name"):
-                        ks_names.add(str(nd["name"]).lower())
+                    if isinstance(nd, dict):
+                        if nd.get("name"):
+                            alloc_node_names.add(str(nd["name"]).lower())
+                        sw = nd.get("switchOptions")
+                        if isinstance(sw, dict):
+                            for sv in sw.values():
+                                if isinstance(sv, dict) and sv.get("name"):
+                                    alloc_node_names.add(str(sv["name"]).lower())
+                        if nd.get("isKeystone") and nd.get("name"):
+                            ks_names.add(str(nd["name"]).lower())
 
         mg = game_data.gems_by_name.get(main_name)
         mtags = set(mg.tags) if mg else set()
@@ -1012,9 +1021,13 @@ def audit_site_exports(
         if float(cfg.get("ShockStacks") or 0) >= 2 and asc != "Stormweaver":
             violations["wrong_ascendancy_config"].append(f"{bid}: 2x Shock on {asc}")
 
-        # 10. Duplicate curses without Whispers of Doom
+        # 10. Duplicate curses without Whispers of Doom or Incessant Cacophony (+1 Curse)
         eq_curses = sorted(all_gems & _ALL_CURSES)
-        if len(eq_curses) > 1 and "whispers of doom" not in ks_names:
+        _has_extra_curse = (
+            "whispers of doom" in ks_names
+            or "incessant cacophony" in alloc_node_names
+        )
+        if len(eq_curses) > 1 and not _has_extra_curse:
             violations["duplicate_curses"].append(f"{bid}: {eq_curses}")
 
         # 11. Per-swing / per-volley charge-draining skills must never assume 100% max-charge boss uptime

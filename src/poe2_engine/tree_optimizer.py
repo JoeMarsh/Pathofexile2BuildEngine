@@ -1338,7 +1338,10 @@ def optimize_ascendancy_nodes_live(
                 elif "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
                     bonus += 5.5
                 elif "soulless form" in nlow:
-                    bonus += 4.0 if is_es_shell else 2.5
+                    if defense_profile in ("ci_es", "ci_evasion_es"):
+                        bonus -= 14.0
+                    else:
+                        bonus += 4.0 if is_es_shell else 2.5
                 elif "blackened heart" in nlow and is_minion:
                     bonus += 2.5
                 elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
@@ -1685,7 +1688,10 @@ def optimize_ascendancy_nodes_live(
                     elif "eternal life" in nlow and defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es"):
                         adj_v += 5.5
                     elif "soulless form" in nlow:
-                        adj_v += 4.0 if is_es_shell else 2.5
+                        if defense_profile in ("ci_es", "ci_evasion_es"):
+                            adj_v -= 14.0
+                        else:
+                            adj_v += 4.0 if is_es_shell else 2.5
                     elif "blackened heart" in nlow and is_minion:
                         adj_v += 2.5
                     elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
@@ -3221,6 +3227,7 @@ def _eligible_keystones(
     dual_wield: bool = False,
     has_shield: bool = False,
     glancing_uses_deflect: bool = False,
+    has_dual_curse: bool = False,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
@@ -3315,7 +3322,8 @@ def _eligible_keystones(
         allowed.add("Crimson Assault")
     if glancing_uses_deflect and can_glancing_blows:
         allowed.add("Glancing Blows")
-    allowed.add("Whispers of Doom")
+    if has_dual_curse:
+        allowed.add("Whispers of Doom")
     return allowed
 
 
@@ -3342,6 +3350,7 @@ def _explore_beneficial_keystones(
     protected: set[int] | None = None,
     has_shield: bool = False,
     stat_axis: str = "",
+    has_dual_curse: bool = False,
 ) -> tuple[list[int], dict[str, int], EvaluationResult, BuildScore, float]:
     """Test nearby compatible PoE2 Keystones directly in PoB2 and keep any that strictly raise score."""
     eligible_names = _eligible_keystones(
@@ -3353,6 +3362,7 @@ def _explore_beneficial_keystones(
             "chance to deflect is lucky" in line.lower()
             for line in game_data.nodes.get(19288, {}).get("stats", ())
         ),
+        has_dual_curse=has_dual_curse,
     )
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
@@ -3475,17 +3485,8 @@ def _explore_beneficial_keystones(
             alt, _, alt_obj = eval_fn(without, asc_nodes, cand_attr)
             if alt.ok and (obj <= alt_obj or ev.stats.total_ehp < alt.stats.total_ehp * 0.85):
                 continue
-        # When testing Whispers of Doom (47759) on a non-Spirit-minion build with >=60 spare unreserved Spirit,
-        # preview the Blasphemy + Temporal Chains dual-curse EHP & QoL automation gain that materializes post-tree!
-        if (
-            ks_nm_cand == "Whispers of Doom"
-            and ev.ok
-            and not ("minion" in set(main_gem.tags) and main_gem.spirit_cost > 0)
-            and ev.stats.spirit_unreserved >= 60.0
-        ):
-            # +18% EHP from Blasphemy Temporal Chains -> +2.15 defense_score, +7.5 QoL automation -> ~+1.9..+2.8 overall obj
-            obj += 2.6 if ev.stats.spirit_unreserved >= 120.0 else 1.8
         # Keep keystone only if it strictly improves PoB2 score without breaking DPS
+        # (No synthetic Whispers of Doom bonus when the build does not actually run >=2 curses.)
         # (and never let Iron Reflexes / Mind Over Matter gut total EHP!)
         ehp_ok_ks = (
             ks_nm_cand not in ("Iron Reflexes", "Mind Over Matter", "Eldritch Battery", "Chaos Inoculation", "Glancing Blows")

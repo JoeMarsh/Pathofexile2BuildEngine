@@ -399,6 +399,27 @@ _NO_ELE_AILMENT_SUPPORTS: frozenset[str] = frozenset({
     "elemental focus",
     "elemental armament iii",
 })
+_NO_IGNITE_SUPPORTS: frozenset[str] = frozenset({
+    "immolate",
+})
+
+
+def _support_blocks_ignite(sup_or_name: GemInfo | str, game_data: GameData | None = None) -> bool:
+    """Return True if a support prevents the supported skill from inflicting Ignite."""
+    if isinstance(sup_or_name, GemInfo):
+        nm = sup_or_name.name.strip().lower()
+        desc = (sup_or_name.description or "").lower()
+    else:
+        nm = str(sup_or_name).strip().lower()
+        gem_obj = (
+            (game_data.support_gems_by_name.get(sup_or_name) or game_data.gems_by_name.get(sup_or_name))
+            if game_data is not None
+            else None
+        )
+        desc = (gem_obj.description or "").lower() if gem_obj is not None else ""
+    if nm in _NO_IGNITE_SUPPORTS:
+        return True
+    return any(p in desc for p in ("unable to ignite", "cannot ignite", "cannot inflict ignite"))
 _SECONDARY_SHOCK_ENABLERS: frozenset[str] = frozenset({
     "orb of storms",
     "thunderstorm",
@@ -1198,10 +1219,14 @@ def _pick_utility_skill_groups(
             groups.append({"label": "Amplifier (Tornado Shot)", "enabled": True, "includeInFullDPS": False, "gems": ts_gems})
             added_gem_names.add("tornado shot")
     if is_crossbow_skill and "emergency reload" not in added_gem_names:
-        er_gems = _attach_supports("Emergency Reload", ("Cooldown Recovery II", "Prolonged Duration II"), max_sups=2)
-        if er_gems:
-            groups.append({"label": "Empower (Emergency Reload)", "enabled": True, "includeInFullDPS": False, "gems": er_gems})
-            added_gem_names.add("emergency reload")
+        _w1_raw_er = " ".join(
+            str(it.get("raw", "")) for it in (getattr(gear, "items", None) or ()) if it.get("slot") in ("Weapon 1", "Weapon 1 Swap")
+        ).lower()
+        if "cannot load or fire ammunition" not in _w1_raw_er:
+            er_gems = _attach_supports("Emergency Reload", ("Cooldown Recovery II", "Prolonged Duration II"), max_sups=2)
+            if er_gems:
+                groups.append({"label": "Empower (Emergency Reload)", "enabled": True, "includeInFullDPS": False, "gems": er_gems})
+                added_gem_names.add("emergency reload")
     has_wall_shatter_combo = bool(
         resolved_combo is not None
         and resolved_combo.mechanic in ("wall_shatter", "warcry_shatter")
@@ -1640,6 +1665,61 @@ def _has_rage_source(
     return False
 
 
+def _has_charge_source(
+    main_gem: GemInfo | None,
+    eval_stats: Any | None = None,
+    spirit_gems: list[GemInfo] | tuple[GemInfo, ...] = (),
+    supports: list[GemInfo] | tuple[GemInfo, ...] = (),
+    utility_groups: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> bool:
+    """Return True if the build has a genuine charge generation source (so Charge Regulation is not dead)."""
+    _CHARGE_GEN_GEMS = frozenset({
+        "combat frenzy",
+        "sniper's mark",
+        "lingering illusion",
+        "siphoning strike",
+        "killing palm",
+        "scavenged plating",
+        "charge profusion",
+        "ailith's chimes",
+        "magma barrier",
+    })
+    equipped_low: set[str] = set()
+    if main_gem is not None:
+        equipped_low.add(main_gem.name.strip().lower())
+    for g in spirit_gems or ():
+        gn = str(getattr(g, "name", "") or "").strip().lower()
+        if gn in _CHARGE_GEN_GEMS:
+            return True
+        equipped_low.add(gn)
+    for s in supports or ():
+        sn = str(getattr(s, "name", "") or "").strip().lower()
+        sd = str(getattr(s, "description", "") or "").lower()
+        if sn in _CHARGE_GEN_GEMS:
+            return True
+        if ("gain" in sd or "grant" in sd or "generate" in sd) and "charge" in sd:
+            return True
+    for grp in utility_groups or ():
+        if not grp.get("enabled", True):
+            continue
+        for g in grp.get("gems") or ():
+            gn = str(g.get("name", "") or "").strip().lower()
+            if gn in _CHARGE_GEN_GEMS:
+                return True
+            equipped_low.add(gn)
+    if "profane ritual" in equipped_low and "sacrifice" in equipped_low:
+        return True
+    if "engage" in equipped_low and bool(eval_stats and getattr(eval_stats, "can_parry", False)):
+        return True
+    if main_gem is not None:
+        md = (main_gem.description or "").lower()
+        if ("gain" in md or "grant" in md or "generate" in md) and any(
+            ct in md for ct in ("frenzy charge", "power charge", "endurance charge")
+        ) and "consume" not in md:
+            return True
+    return False
+
+
 def _spirit_buff_compatible(
     buff_name: str,
     main_gem: GemInfo,
@@ -1647,6 +1727,7 @@ def _spirit_buff_compatible(
     offense_profile: str = "",
     gear: GearPlan | None = None,
     has_infernal_flame: bool = False,
+    has_blood_magic: bool = False,
 ) -> bool:
     """Strictly verify PoE2 mechanical compatibility between a Spirit buff and the main skill + weapon."""
     b = buff_name.strip().lower()
@@ -1708,7 +1789,7 @@ def _spirit_buff_compatible(
             and not has_infernal_flame
         )
     if b in ("mana remnants", "clarity i", "clarity ii"):
-        return is_spell and not is_minion and "totem" not in tags and not has_infernal_flame
+        return is_spell and not is_minion and "totem" not in tags and not has_infernal_flame and not has_blood_magic
     if b == "siphon elements":
         return is_spell and has_ele and not is_minion
     if b == "trinity":
@@ -1929,7 +2010,7 @@ def _pick_spirit_gems(
         or mlow == "tempest flurry"
     ) and ps != "hardcore" and max_spirit >= 130:
         _try_add("Trinity")
-        if mlow in ("whirling assault", "tempest flurry", "ice strike"):
+        if mlow in ("whirling assault", "tempest flurry", "ice strike") and _has_charge_source(main_gem, eval_stats=None, spirit_gems=chosen):
             _try_add("Charge Regulation")
 
     if ps == "softcore":
@@ -2310,6 +2391,7 @@ def prune_unwitnessed_utility_groups(
     game_data: GameData | None = None,
     has_rakiatas_flow: bool = False,
     has_infernal_flame: bool = False,
+    has_blood_magic: bool = False,
     main_gem: GemInfo | None = None,
 ) -> list[dict[str, Any]]:
     """Prune dead conditional utility groups (e.g. Charged Staff without Power Charges, Archmage/Mana Tempest with Pyromantic Pact) and align curses."""
@@ -2346,9 +2428,11 @@ def prune_unwitnessed_utility_groups(
             continue
         if g0_low in ("mana remnants", "mana tempest") and has_infernal_flame:
             continue
+        if g0_low == "mana remnants" and has_blood_magic:
+            continue
         if g0_low == "mana tempest" and "totem" in main_tags:
             continue
-        if has_infernal_flame and len(gems) > 1:
+        if (has_infernal_flame or has_blood_magic) and len(gems) > 1:
             cleaned_gems = [
                 g for idx_g, g in enumerate(gems)
                 if idx_g == 0 or not str(g.get("name", "")).strip().lower().startswith(("clarity ", "mysticism "))
@@ -2469,13 +2553,12 @@ def infer_earned_config(
         or "merging" in tags
         or bool(skill_flags.get("melee"))
         or bool(skill_flags.get("merging"))
-        or any("close combat" in sn for sn in support_names)
     )
     if is_close_or_merging:
         cfg["enemyDistance"] = 10
         cfg["conditionAtCloseRange"] = True
-    elif "projectile" in tags or bool(skill_flags.get("projectile")):
-        cfg.setdefault("enemyDistance", 25)
+    elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
+        cfg.setdefault("enemyDistance", 35)
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
@@ -2703,12 +2786,16 @@ def infer_earned_config(
     if cannot_shock_all:
         cfg.pop("conditionEnemyShocked", None)
         cfg.pop("ShockStacks", None)
+    main_has_no_ignite = any(_support_blocks_ignite(sn) for sn in support_names)
     if cannot_ignite_all:
         cfg.pop("conditionEnemyIgnited", None)
-
-    if non_main_ignite or (not main_has_ele_focus and (ignite_up >= 0.70 or ("fire" in tags and not eval_stats))):
+    elif non_main_ignite or (
+        not main_has_ele_focus
+        and not main_has_no_ignite
+        and (ignite_up >= 0.70 or ("fire" in tags and not eval_stats))
+    ):
         cfg["conditionEnemyIgnited"] = True
-    elif main_has_ele_focus:
+    elif main_has_ele_focus or main_has_no_ignite:
         cfg.pop("conditionEnemyIgnited", None)
 
     if bleed_up >= 0.70:
@@ -3180,6 +3267,17 @@ def _build_spec_dict(
 
     has_brutality = any("brutality" in s.name.lower() for s in supports)
     has_pyro_spec = has_pyromantic_pact(game_data, nodes)
+    has_bm_spec = bool(
+        (
+            game_data is not None
+            and nodes
+            and any(str(game_data.nodes.get(int(nid), {}).get("name", "")).strip().lower() == "blood magic" for nid in nodes)
+        )
+        or any(
+            ("spend life instead of mana" in str(it.get("raw", "")).lower() or "you have no mana" in str(it.get("raw", "")).lower())
+            for it in (getattr(gear, "items", None) or ())
+        )
+    )
     main_tags_spec = set(main_gem.tags)
     is_chan_or_totem_spec = ("channelling" in main_tags_spec) or ("totem" in main_tags_spec)
     _brutality_blocked_spirit = frozenset({
@@ -3190,7 +3288,7 @@ def _build_spec_dict(
         sg for sg in spirit_gems
         if not (has_brutality and sg.name.lower() in _brutality_blocked_spirit)
         and not (sg.name.lower() == "archmage" and (is_chan_or_totem_spec or has_pyro_spec))
-        and not (has_pyro_spec and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+        and not ((has_pyro_spec or has_bm_spec) and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
     ]
 
     # Compute honest spare Spirit budget for Tier-I/II Spirit supports (Vitality II=40, Clarity II=20, etc.)
@@ -3280,7 +3378,7 @@ def _build_spec_dict(
         if game_data is not None and level >= 70:
             local_sp_fams: set[str] = set()
             for sname, scost_fallback in SPIRIT_SUPPORT_MAP.get(sg_low, []):
-                if has_pyro_spec and sname.lower().startswith(("clarity ", "mysticism ")):
+                if (has_pyro_spec or has_bm_spec) and sname.lower().startswith(("clarity ", "mysticism ")):
                     continue
                 fams = _support_fams(game_data, sname)
                 if fams & local_sp_fams:
@@ -3658,6 +3756,10 @@ def _build_spec_dict(
         if (one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_CHILL_ENABLERS)) and not _has_unblocked_ailment_enabler(sec_groups, frozenset({"arctic armour", "herald of ice"})):
             spec_cfg.pop("conditionEnemyChilled", None)
             spec_cfg.pop("conditionEnemyFrozen", None)
+        if one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_IGNITE_ENABLERS):
+            spec_cfg.pop("conditionEnemyIgnited", None)
+    elif any(_support_blocks_ignite(s) for s in supports):
+        sec_groups = skills[1:]
         if one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_IGNITE_ENABLERS):
             spec_cfg.pop("conditionEnemyIgnited", None)
 
@@ -4698,6 +4800,8 @@ def optimize_support_gems(
             if not _partner_owns_ignite:
                 out_c.pop("conditionEnemyIgnited", None)
                 out_c.pop("conditionEnemyFireExposure", None)
+        elif any(_support_blocks_ignite(s) for s in trial_sups) and not _partner_owns_ignite:
+            out_c.pop("conditionEnemyIgnited", None)
         return out_c
 
     if support_allowance is not None:
@@ -5369,7 +5473,16 @@ def optimize_spirit_gems(
         for g in (grp.get("gems") or ())
     }
     _has_surplus_frenzy = bool({"combat frenzy", "sniper's mark"} & (_util_names_sp | {sg.name.lower() for sg in cur_spirit_gems}))
-    _block_charge_reg = _needs_frenzy_sp(game_data, main_gem) and not _has_surplus_frenzy
+    _block_charge_reg = (
+        (_needs_frenzy_sp(game_data, main_gem) and not _has_surplus_frenzy)
+        or not _has_charge_source(
+            main_gem,
+            baseline_eval.stats if baseline_eval.ok else None,
+            cur_spirit_gems,
+            supports,
+            utility_groups,
+        )
+    )
     clean_cur_spirit = [
         sg for sg in cur_spirit_gems
         if not (sg.name.lower() == "ghost dance" and not has_es_for_ghost_dance)
@@ -5627,18 +5740,21 @@ def optimize_spirit_gems(
         if eff_sups is not supports:
             # Keep the coupled score for ranking Eternal Rage, while caller's post-Spirit support re-pass locks Rageforged II!
             pass
-        # E33: Charge Regulation consumes 1 Frenzy/Power/Endurance charge every 10.0-12.4s.
-        # Do not attach it to exact Frenzy-consuming loops (e.g. Eviscerate) without surplus Frenzy generation.
-        if (
-            _needs_frenzy_sp(game_data, main_gem)
-            and any(g.name.lower() == "charge regulation" for g in trial_list)
-            and not bool({"combat frenzy", "sniper's mark"} & (_util_names_sp | {g.name.lower() for g in trial_list}))
-        ):
-            attempt.update(status="charge_regulation_steals_frenzy")
-            return None
-        # Never allow Berserk when standing Life Regen goes negative OR the build has no Rage source / 0 max Rage!
+        # E33/E37: Charge Regulation consumes 1 charge every 10.0-12.4s.
+        # Do not attach it without a genuine charge generator OR to exact Frenzy-consuming loops without surplus Frenzy.
+        if any(g.name.lower() == "charge regulation" for g in trial_list):
+            if not _has_charge_source(main_gem, ev.stats, trial_list, eff_sups, utility_groups):
+                attempt.update(status="charge_regulation_no_charge_source")
+                return None
+            if (
+                _needs_frenzy_sp(game_data, main_gem)
+                and not bool({"combat frenzy", "sniper's mark"} & (_util_names_sp | {g.name.lower() for g in trial_list}))
+            ):
+                attempt.update(status="charge_regulation_steals_frenzy")
+                return None
+        # Never allow Berserk when standing Life Regen goes negative (including CI life=1!) OR no Rage source.
         if any(g.name.lower() == "berserk" for g in trial_list):
-            if ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
+            if ev.stats.life_regen < -1.0 or (ev.stats.life <= 1.0 and ev.stats.chaos_immune):
                 attempt.update(status="negative_regen")
                 return None
             if float(getattr(ev.stats, "maximum_rage", 0.0) or 0.0) <= 0.0 or not _has_rage_source(
