@@ -24,6 +24,7 @@ from poe2_engine.gear import synthesize_gear_plan
 from poe2_engine.lifecycle_curve import _ev_with_paid_dps
 from poe2_engine.milp_tree_solver import _scalarize_node_vectors, is_mechanical_qol_notable
 from poe2_engine.optimizer import (
+    SPIRIT_SUPPORT_MAP,
     _build_spec_dict,
     _compute_main_skill_count,
     _pick_spirit_gems,
@@ -1995,6 +1996,18 @@ def optimize_pob_xml(
             )
 
         if eff_mode == "keep_gear" and not zero_dps_unmodeled:
+            def _is_lineage_sup(sup: GemInfo) -> bool:
+                stags = {str(t).lower() for t in (getattr(sup, "tags", None) or ())}
+                return "lineage" in stags or int(getattr(sup, "tier", 1) or 0) == 0
+
+            def _sup_fams(sup_name: str) -> set[str]:
+                import re as _re_f
+                stem = _re_f.sub(r"\s+(?:i|ii|iii|iv|v)$", "", sup_name.strip().lower())
+                so = gd.support_gems_by_name.get(sup_name) or gd.gems_by_name.get(sup_name)
+                if so is not None:
+                    return {str(k).lower() for k in support_family_keys(so)} | {stem}
+                return {stem} if stem else set()
+
             def _run_skill_kit_pass(
                 cur_xml: str,
                 cur_ev: EvaluationResult,
@@ -2100,23 +2113,85 @@ def optimize_pob_xml(
 
                 # Candidate Utility / Debuff / Combo groups (Curse, Mark, Combo partner, Warcry, Buff)
                 combo_pair_k = get_synergy_graph(gd).resolve_combo_partner(main_gem, one_button=False)
-                cand_util_groups = _pick_utility_skill_groups(
-                    gd,
-                    main_gem,
-                    gem_level=gem_lvl_k,
-                    gem_quality=20,
-                    combo_pair=combo_pair_k,
-                    spirit_gems=picked_spirits,
-                    max_spirit=total_spirit_k,
-                    weapon_type=weapon_type_k,
-                    offense_profile=off_prof_k,
-                    ascendancy_name=asc.name,
-                    one_button=False,
+                cand_util_groups = list(
+                    _pick_utility_skill_groups(
+                        gd,
+                        main_gem,
+                        gem_level=gem_lvl_k,
+                        gem_quality=20,
+                        combo_pair=combo_pair_k,
+                        spirit_gems=picked_spirits,
+                        max_spirit=total_spirit_k,
+                        weapon_type=weapon_type_k,
+                        offense_profile=off_prof_k,
+                        ascendancy_name=asc.name,
+                        one_button=False,
+                    )
                 )
+                # Preserve existing enabled non-Spirit, non-item-granted active groups (e.g. Stampede/Sunder/Fortifying Cry
+                # wall_shatter detonators, Vulnerability) as candidates before stripping them from the base kit.
+                _existing_util_groups: list[dict[str, Any]] = []
+                _cand_util_leads = {
+                    str((ug.get("gems") or [{}])[0].get("name", "") or "").strip().lower()
+                    for ug in cand_util_groups
+                    if ug.get("gems")
+                }
+                for idx_sk, sk in enumerate(p_kit["skill_groups"]):
+                    if idx_sk == g_m_idx or str(sk.attrib.get("source", "") or "").strip():
+                        continue
+                    if str(sk.attrib.get("enabled", "true")).lower() == "false":
+                        continue
+                    g_list = [g for g in sk.findall("Gem") if str(g.attrib.get("enabled", "true")).lower() != "false"]
+                    if not g_list:
+                        continue
+                    gn0 = str(g_list[0].attrib.get("nameSpec", "") or "").strip()
+                    gi0 = gd.gems_by_name.get(gn0)
+                    if not gn0 or gn0.lower() == main_gem.name.lower() or gn0.lower() in _cand_util_leads:
+                        continue
+                    if gi0 is None or gi0.is_support or gi0.spirit_cost > 0 or "persistent" in {t.lower() for t in gi0.tags}:
+                        continue
+                    _cand_util_leads.add(gn0.lower())
+                    _existing_util_groups.append({
+                        "label": str(sk.attrib.get("label") or gn0),
+                        "gems": [
+                            {
+                                "name": str(g.attrib.get("nameSpec", "") or "").strip(),
+                                "level": int(g.attrib.get("level", gem_lvl_k) or gem_lvl_k),
+                                "quality": int(g.attrib.get("quality", 0) or 0),
+                            }
+                            for g in g_list
+                            if str(g.attrib.get("nameSpec", "") or "").strip()
+                        ],
+                    })
+                if _existing_util_groups:
+                    cand_util_groups = [*_existing_util_groups, *cand_util_groups]
+
+                def _is_wall_shatter_detonator(lead_name: str, grp_label: str = "") -> bool:
+                    ln_low = lead_name.strip().lower()
+                    if not ln_low:
+                        return False
+                    if "wall_shatter" in grp_label.lower() or "warcry_shatter" in grp_label.lower():
+                        return True
+                    if ln_low == "shield charge" or ln_low.endswith(" cry"):
+                        return True
+                    if combo_pair_k is not None and combo_pair_k.mechanic in ("wall_shatter", "warcry_shatter"):
+                        if ln_low == combo_pair_k.partner_skill.strip().lower():
+                            return True
+                    g_obj = gd.gems_by_name.get(lead_name)
+                    if g_obj is not None:
+                        gt = {t.lower() for t in g_obj.tags}
+                        if "slam" in gt or "warcry" in gt:
+                            return True
+                    return False
+
+                needs_wall_shatter = main_gem.name.strip().lower() == "shield wall"
 
                 # Start from clean pruned base: [Main Skill + item-granted skills]
                 kit_skill_els: list[ET.Element] = [main_grp_el, *item_granted_els]
                 kit_xml = _replace_xml_skill_groups(cur_xml, kit_skill_els, main_group_idx=1)
+                if needs_wall_shatter:
+                    # Clear stale conditionShieldWallSlammed so base DPS doesn't assume wall explosions with 0 detonator.
+                    kit_xml = _upsert_xml_config_inputs(kit_xml, {"conditionShieldWallSlammed": False})
                 ev_kit_base = w.evaluate_xml(kit_xml)
                 if not ev_kit_base.ok:
                     return cur_xml, cur_ev, cur_score, norm_witnesses
@@ -2193,12 +2268,22 @@ def optimize_pob_xml(
                 chosen_util_dicts: list[dict[str, Any]] = []
 
                 def _earned_cfg_delta(sp_list: list[GemInfo], ut_list: list[dict[str, Any]], eval_st: BuildStats) -> dict[str, Any]:
+                    ut_lead_names = {
+                        str((u.get("gems") or [{}])[0].get("name", "") or "").strip().lower()
+                        for u in ut_list
+                        if u.get("gems")
+                    }
+                    eff_combo_k = (
+                        combo_pair_k
+                        if (combo_pair_k is not None and combo_pair_k.partner_skill.strip().lower() in ut_lead_names)
+                        else None
+                    )
                     inferred = infer_earned_config(
                         HONEST_BOSS_CONFIG,
                         main_gem,
                         sp_list,
                         ut_list,
-                        combo_pair=combo_pair_k,
+                        combo_pair=eff_combo_k,
                         eval_stats=eval_st,
                     )
                     # Only propagate newly earned active-buff/debuff keys (never overwrite user boss/res/quest config)
@@ -2216,8 +2301,9 @@ def optimize_pob_xml(
                         if k in allow_keys and v not in (None, False, 0, 0.0, "")
                     }
 
-                total_steps_k = len(cand_spirit_list[:12]) + len(cand_util_groups[:6])
+                total_steps_k = len(cand_spirit_list[:12]) + len(cand_util_groups[:8])
                 step_k = 0
+                allow_lin_k = is_lineage_allowed_for_tier(tier.name, char_lvl_k)
 
                 # Greedy live PoB2 screening of Spirit buffs (strict Spirit + attribute budget).
                 # Preserves valid existing/archetype utility Spirit buffs (e.g. Herald of Blood,
@@ -2235,6 +2321,25 @@ def optimize_pob_xml(
                     else:
                         sp_lvl = _cap_gem_level_for_attrs(sp_g, gem_lvl_k, cur_str_k, cur_dex_k, cur_int_k)
                         sp_gems_spec: list[dict[str, Any]] = [{"name": sp_g.name, "level": sp_lvl, "quality": 0}]
+                        sp_fams_used: set[str] = set()
+                        for raw_sp_sup, raw_sp_cost in SPIRIT_SUPPORT_MAP.get(sp_low, []):
+                            if int(raw_sp_cost or 0) != 0:
+                                continue
+                            sup_o = gd.support_gems_by_name.get(raw_sp_sup) or gd.gems_by_name.get(raw_sp_sup)
+                            if sup_o is None or not sup_o.is_support:
+                                continue
+                            if (sup_o.spirit_cost or 0) > 0:
+                                continue
+                            if not allow_lin_k and _is_lineage_sup(sup_o):
+                                continue
+                            if not gd.can_support_gem(sp_g, sup_o):
+                                continue
+                            sfams = _sup_fams(sup_o.name)
+                            if sfams & sp_fams_used:
+                                continue
+                            slvl = _cap_gem_level_for_attrs(sup_o, min(20, char_lvl_k), cur_str_k, cur_dex_k, cur_int_k)
+                            sp_gems_spec.append({"name": sup_o.name, "level": slvl, "quality": 0})
+                            sp_fams_used.update(sfams)
                         sp_el = _build_xml_skill_el(f"Spirit ({sp_g.name})", sp_gems_spec, gd)
                     trial_els = [*kit_skill_els, sp_el]
                     trial_xml = _replace_xml_skill_groups(kit_xml, trial_els, main_group_idx=1)
@@ -2296,7 +2401,8 @@ def optimize_pob_xml(
                         })
 
                 # Greedy live PoB2 screening of Utility / Debuff / Combo groups
-                for ug in cand_util_groups[:6]:
+                has_wall_shatter_chosen = False
+                for ug in cand_util_groups[:8]:
                     if cancel_fn and cancel_fn():
                         break
                     step_k += 1
@@ -2306,6 +2412,8 @@ def optimize_pob_xml(
                     lead_nm = str(ug_gems_raw[0].get("name", "") or "").strip()
                     if not lead_nm or lead_nm.lower() == main_gem.name.lower():
                         continue
+                    ug_label = str(ug.get("label") or lead_nm)
+                    is_shatter_ug = needs_wall_shatter and _is_wall_shatter_detonator(lead_nm, ug_label)
                     # Cap gem levels against character attributes so new curses/marks never trigger req warnings
                     capped_gems: list[dict[str, Any]] = []
                     for gdict in ug_gems_raw:
@@ -2315,7 +2423,7 @@ def optimize_pob_xml(
                         if gi_u is not None:
                             gl = _cap_gem_level_for_attrs(gi_u, gl, cur_str_k, cur_dex_k, cur_int_k)
                         capped_gems.append({"name": gn, "level": gl, "quality": int(gdict.get("quality", 0) or 0)})
-                    ug_el = _build_xml_skill_el(str(ug.get("label") or lead_nm), capped_gems, gd)
+                    ug_el = _build_xml_skill_el(ug_label, capped_gems, gd)
                     trial_els = [*kit_skill_els, ug_el]
                     trial_xml = _replace_xml_skill_groups(kit_xml, trial_els, main_group_idx=1)
                     trial_utils = [*chosen_util_dicts, {**ug, "gems": capped_gems}]
@@ -2339,8 +2447,15 @@ def optimize_pob_xml(
                     ev_tr, sc_tr = _score_opt(ev_tr0, cur_main_sups_k, wits=trial_wits)
                     tr_dps = float(ev_tr.stats.effective_dps or 0.0)
                     tr_ehp = float(ev_tr.stats.total_ehp or 0.0)
+                    keep_mandatory_shatter = bool(
+                        is_shatter_ug
+                        and not has_wall_shatter_chosen
+                        and tr_dps >= kit_best_dps * 0.90
+                        and tr_ehp >= kit_best_ehp * 0.95
+                    )
                     improved_ug = bool(
-                        sc_tr > kit_best_score + 0.08
+                        keep_mandatory_shatter
+                        or sc_tr > kit_best_score + 0.08
                         or (tr_dps >= kit_best_dps * 1.015 and tr_ehp >= kit_best_ehp * 0.98)
                         or (tr_ehp >= kit_best_ehp * 1.04 and tr_dps >= kit_best_dps * 0.98)
                     )
@@ -2353,6 +2468,8 @@ def optimize_pob_xml(
                         kit_best_score = sc_tr
                         kit_best_dps = tr_dps
                         kit_best_ehp = tr_ehp
+                        if is_shatter_ug:
+                            has_wall_shatter_chosen = True
                     if step_cb is not None:
                         step_cb({
                             "phase": "skill_kit",
@@ -2466,18 +2583,6 @@ def optimize_pob_xml(
                     fams = {str(f).lower() for f in (getattr(sup, "gem_families", None) or ())}
                     return sn in ("lifetap", "extraction", "atalui's bloodletting") or "lifetap" in fams or "atalui" in sn
 
-                def _is_lineage_sup(sup: GemInfo) -> bool:
-                    stags = {str(t).lower() for t in (getattr(sup, "tags", None) or ())}
-                    return "lineage" in stags or int(getattr(sup, "tier", 1) or 0) == 0
-
-                def _sup_fams(sup_name: str) -> set[str]:
-                    import re as _re_f
-                    stem = _re_f.sub(r"\s+(?:i|ii|iii|iv|v)$", "", sup_name.strip().lower())
-                    so = gd.support_gems_by_name.get(sup_name) or gd.gems_by_name.get(sup_name)
-                    if so is not None:
-                        return {str(k).lower() for k in support_family_keys(so)} | {stem}
-                    return {stem} if stem else set()
-
                 existing_sup_low = {str(ge.attrib.get("nameSpec", "") or "").strip().lower() for ge in sup_els}
                 already_has_conc = any(sn.startswith("concentrated area") for sn in existing_sup_low)
                 is_totem_main = "totem" in mg_tags_low
@@ -2582,8 +2687,17 @@ def optimize_pob_xml(
                     "astral projection", "hex bloom", "cursed ground",
                     "font of mana", "font of rage", "second wind", "cooldown recovery", "ingenuity",
                 }
-                slot_contrib: list[tuple[float, int, int]] = []
+                enforce_lineage_budget = bool(not allow_lin and (optimize_gear or optimize_skill_kit))
+                disallowed_lineage_positions: set[int] = set()
+                if enforce_lineage_budget:
+                    for pos_i in range(len(sup_gem_indices)):
+                        sg_obj = gd.support_gems_by_name.get(cur_sup_names[pos_i])
+                        if sg_obj is not None and _is_lineage_sup(sg_obj):
+                            disallowed_lineage_positions.add(pos_i)
+
+                slot_contrib: list[tuple[int, float, int, int]] = []
                 for pos_i, g_pos in enumerate(sup_gem_indices):
+                    is_bad_lin = pos_i in disallowed_lineage_positions
                     sn_base = _re_sup.sub(r"\s+(?:i|ii|iii|iv|v)$", "", cur_sup_names[pos_i].strip().lower())
                     without_gems = [g for k_i, g in enumerate(group_gems_live) if k_i != g_pos]
                     wo_names = [cur_sup_names[j] for j in range(len(cur_sup_names)) if j != pos_i]
@@ -2591,17 +2705,17 @@ def optimize_pob_xml(
                     ev_wo, _ = _wrap_paid_ev(ev_wo_raw, wo_names) if ev_wo_raw.ok else (ev_wo_raw, 1.0)
                     wo_dps = float(ev_wo.stats.effective_dps or 0.0) if ev_wo.ok else best_fast_dps
                     contrib_pct = (best_fast_dps - wo_dps) / max(1.0, best_fast_dps)
-                    if not was_hydrated and sn_base in _mech_unmodeled_bases and contrib_pct <= 0.005:
+                    if not was_hydrated and not is_bad_lin and sn_base in _mech_unmodeled_bases and contrib_pct <= 0.005:
                         continue
-                    slot_contrib.append((contrib_pct, pos_i, g_pos))
+                    slot_contrib.append((0 if is_bad_lin else 1, contrib_pct, pos_i, g_pos))
                 # Restore original group after leave-one-out probe
                 w.evaluate_group_gems_fast(g_i + 1, group_gems_live, main_skill_name=main_gem.name)
                 if not slot_contrib:
                     return cur_xml, cur_ev, cur_score
-                slot_contrib.sort(key=lambda x: x[0])  # weakest slot first!
+                slot_contrib.sort(key=lambda x: (x[0], x[1]))  # budget-disallowed lineage first, then weakest slot!
 
-                probe_pos_i = slot_contrib[0][1]
-                probe_g_pos = slot_contrib[0][2]
+                probe_pos_i = slot_contrib[0][2]
+                probe_g_pos = slot_contrib[0][3]
                 ranked_cands: list[tuple[float, GemInfo]] = []
                 orig_slot0_live = dict(group_gems_live[probe_g_pos])
                 orig_slot0 = dict(main_grp_gems[probe_g_pos])
@@ -2623,12 +2737,15 @@ def optimize_pob_xml(
                 top_cands = [c for _, c in ranked_cands[:12]]
 
                 changed_slots: dict[int, GemInfo] = {}
-                for step_num, (_, pos_i, g_pos) in enumerate(slot_contrib, start=1):
+                replaced_disallowed_lineage = False
+                for step_num, (_, _, pos_i, g_pos) in enumerate(slot_contrib, start=1):
+                    force_replace_lineage = pos_i in disallowed_lineage_positions
                     orig_slot_live = dict(group_gems_live[g_pos])
                     orig_slot = dict(main_grp_gems[g_pos])
                     best_slot_gem: GemInfo | None = None
                     best_slot_dps = best_fast_dps
                     best_slot_ehp = best_fast_ehp
+                    best_forced_sc = -1e18
                     used_other = {cur_sup_names[j].lower() for j in range(len(cur_sup_names)) if j != pos_i}
                     used_other_fams: set[str] = set()
                     for j in range(len(cur_sup_names)):
@@ -2637,6 +2754,8 @@ def optimize_pob_xml(
                     for cand in top_cands:
                         cand_low = cand.name.lower()
                         if cand_low in used_other or cand_low == cur_sup_names[pos_i].lower():
+                            continue
+                        if _is_lineage_sup(cand) and not allow_lin:
                             continue
                         if _sup_fams(cand.name) & used_other_fams:
                             continue
@@ -2650,6 +2769,13 @@ def optimize_pob_xml(
                             ev_c, sc_c = _score_opt(ev_c_raw, trial_names)
                             c_dps = float(ev_c.stats.effective_dps or 0.0)
                             c_ehp = float(ev_c.stats.total_ehp or 0.0)
+                            if force_replace_lineage:
+                                if sc_c > best_forced_sc:
+                                    best_forced_sc = sc_c
+                                    best_slot_gem = cand
+                                    best_slot_dps = c_dps
+                                    best_slot_ehp = c_ehp
+                                continue
                             min_dps_gain = 1.005 if was_hydrated else 1.015
                             min_sc_gain = 0.15 if was_hydrated else 0.25
                             real_gain = (
@@ -2673,6 +2799,9 @@ def optimize_pob_xml(
                         best_fast_dps = best_slot_dps
                         best_fast_ehp = best_slot_ehp
                         changed_slots[pos_i] = best_slot_gem
+                        if force_replace_lineage:
+                            fast_best_score = best_forced_sc
+                            replaced_disallowed_lineage = True
                         if step_cb is not None:
                             step_cb({
                                 "phase": "supports",
@@ -2703,9 +2832,12 @@ def optimize_pob_xml(
                         return cur_xml, cur_ev, cur_score
                     if ev_ver_raw.main_skill_name == cur_ev.main_skill_name:
                         ev_ver_sup, sc_ver_sup = _score_opt(_paid_view(ev_ver_raw, dps, duty, summary))
-                        if sc_ver_sup > cur_score + 0.15 and (
-                            ev_ver_sup.stats.effective_dps >= cur_ev.stats.effective_dps * 0.985
-                            or ev_ver_sup.stats.total_ehp >= cur_ev.stats.total_ehp * 1.05
+                        if replaced_disallowed_lineage or (
+                            sc_ver_sup > cur_score + 0.15
+                            and (
+                                ev_ver_sup.stats.effective_dps >= cur_ev.stats.effective_dps * 0.985
+                                or ev_ver_sup.stats.total_ehp >= cur_ev.stats.total_ehp * 1.05
+                            )
                         ):
                             active_sup_names_ref[0] = list(cur_sup_names)
                             norm_witnesses = ev_ver_raw.group_witnesses

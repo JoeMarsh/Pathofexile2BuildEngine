@@ -187,3 +187,115 @@ def test_wasm_transpiler_handles_pluto_const_and_calcoffence():
     transpiled = transpile_pob_lua_for_lua54(calc_offence)
     leftover = re.findall(r"^[ \t]*const[ \t]+[A-Za-z_]", transpiled, re.MULTILINE)
     assert not leftover, f"Untranspiled const declarations left in CalcOffence.lua: {leftover}"
+
+
+def test_pob_optimizer_shield_wall_detonator_league_start_and_monotonic_leveling():
+    """End-to-end regression test for the 3 live browser optimizer bugs on Smith of Kitava Shield Wall."""
+    import json
+    import pytest
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.pob_optimizer import optimize_pob_xml
+
+    export_path = Path("G:/PoEEngine-Web/site/data/exports/smith_of_kitava_shield_wall.json")
+    if not export_path.is_file():
+        pytest.skip("PoEEngine-Web smith_of_kitava_shield_wall.json export not present")
+
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+    code = data["variants"]["softcore"]["pobCode"]
+    gd = load_game_data(auto_extract=False)
+
+    res = optimize_pob_xml(
+        code,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="league_start",
+        tree_iterations=5,
+        optimize_supports=True,
+        optimize_tree=False,
+        optimize_anoint=False,
+        optimize_skill_kit=True,
+        optimize_gear=False,
+        build_leveling=True,
+        game_data=gd,
+    )
+    assert res.get("ok"), res.get("error")
+    opt = res["optimized"]
+
+    # 1. Must preserve/include a valid wall_shatter detonator (Slam, Warcry, or Shield Charge)
+    skill_groups = opt.get("skill_groups") or opt.get("skills") or []
+    lead_gems = []
+    main_sups = []
+    for grp in skill_groups:
+        if isinstance(grp, dict):
+            gems = grp.get("gems") or []
+            if gems:
+                nm = str(gems[0].get("name") or gems[0].get("n") if isinstance(gems[0], dict) else gems[0])
+                lead_gems.append(nm)
+                if nm.lower() == "shield wall":
+                    main_sups = [
+                        str(g.get("name") or g.get("n") if isinstance(g, dict) else g)
+                        for g in gems[1:]
+                    ]
+    has_detonator = False
+    for nm in lead_gems:
+        nl = nm.lower()
+        if nl == "shield charge" or nl.endswith(" cry"):
+            has_detonator = True
+            break
+        go = gd.gems_by_name.get(nm)
+        if go is not None and ({"slam", "warcry"} & {t.lower() for t in go.tags}):
+            has_detonator = True
+            break
+    # Fallback: parse optimized pob_code XML if skill_groups dict has a different shape
+    if not lead_gems or not main_sups:
+        import base64, zlib, xml.etree.ElementTree as ET
+        pcode = opt.get("pob_code") or res.get("pob_code") or ""
+        assert pcode, f"No skill_groups or pob_code in result keys={list(opt.keys())}"
+        xml = zlib.decompress(base64.urlsafe_b64decode(pcode + "==")).decode("utf-8", errors="replace")
+        root = ET.fromstring(xml)
+        lead_gems = []
+        for sk in root.findall(".//Skill"):
+            if str(sk.attrib.get("enabled", "true")).lower() == "false":
+                continue
+            gs = [g.attrib.get("nameSpec") or "" for g in sk.findall("Gem") if g.attrib.get("nameSpec")]
+            if not gs:
+                continue
+            lead_gems.append(gs[0])
+            if gs[0].lower() == "shield wall":
+                main_sups = gs[1:]
+            nl = gs[0].lower()
+            if nl == "shield charge" or nl.endswith(" cry"):
+                has_detonator = True
+            go = gd.gems_by_name.get(gs[0])
+            if go is not None and ({"slam", "warcry"} & {t.lower() for t in go.tags}):
+                has_detonator = True
+
+    print("OPT_LEAD_GEMS:", lead_gems)
+    print("OPT_MAIN_SUPS:", main_sups)
+    assert has_detonator, f"Missing Shield Wall detonator! lead_gems={lead_gems}"
+
+    # 2. League Start must swap out Lineage supports on Shield Wall
+    lineage_in_main = [
+        sn for sn in main_sups
+        if (
+            (so := gd.support_gems_by_name.get(sn)) is not None
+            and ("lineage" in {str(t).lower() for t in (getattr(so, "tags", None) or ())} or int(getattr(so, "tier", 1) or 0) == 0)
+        )
+    ]
+    assert not lineage_in_main, f"League Start kept Lineage supports on Shield Wall: {lineage_in_main} (all={main_sups})"
+
+    # 3. Monotonic Spirit progression across S1->S8 (no Spirit buff drops at Sk and returns at S>k)
+    stages = opt.get("leveling_stages") or []
+    assert stages, "Missing leveling_stages in optimized output"
+    seen_ever: set[str] = set()
+    dropped: set[str] = set()
+    for st in stages:
+        cur_sp = {str(s).strip().lower() for s in (st.get("spiritGems") or [])}
+        reappeared = cur_sp & dropped
+        assert not reappeared, (
+            f"Spirit gem(s) flipped off then back on at lv={st.get('level')}: {sorted(reappeared)} | "
+            f"all={[ (s.get('level'), s.get('spiritGems')) for s in stages ]}"
+        )
+        dropped.update(seen_ever - cur_sp)
+        seen_ever.update(cur_sp)
+    print("LEVELING_SPIRITS:", [(st.get("level"), st.get("spiritGems")) for st in stages])

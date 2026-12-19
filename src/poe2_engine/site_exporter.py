@@ -1762,6 +1762,7 @@ def _build_leveling_roadmap(
     stages: list[dict[str, Any]] = []
     prev_skill_name: str | None = None
     prev_nodes_set: set[int] = set()
+    prev_stage_spirit_order: list[str] = []
     target_payload_actives: list[GemInfo] = []
     if final_skills and final_skills[0].get("gems"):
         for g_sub_d in final_skills[0]["gems"][1:]:
@@ -2398,21 +2399,33 @@ def _build_leveling_roadmap(
                     early_clear_sec_cnt += 1
 
             ordered_sec_groups = list(final_skills[1:])
-            if cp.level < 45 and normalize_playstyle(getattr(entry, "playstyle", "balanced")) != "hardcore":
-                def _early_stage_grp_priority(idx_g: tuple[int, dict[str, Any]]) -> tuple[int, int]:
-                    orig_i, g_d = idx_g
-                    gl = g_d.get("gems") or []
-                    gn = str(gl[0].get("n") or "") if gl else ""
-                    g_obj = gd.gems_by_name.get(gn)
-                    r_str = str(g_d.get("role") or "utility")
-                    is_sp = r_str == "spirit" or (g_obj is not None and g_obj.spirit_cost > 0)
-                    if not is_sp:
-                        return (0 if r_str in ("combo", "co_dps") else 2, orig_i)
-                    g_t = {t.lower() for t in g_obj.tags} if g_obj is not None else set()
-                    is_herald_or_min = ("herald" in g_t) or ("minion" in g_t)
-                    return (1 if is_herald_or_min else 3, orig_i)
+            prev_stage_spirit_idx = {sn: si for si, sn in enumerate(prev_stage_spirit_order)}
+            is_non_hc_early = cp.level < 45 and normalize_playstyle(getattr(entry, "playstyle", "balanced")) != "hardcore"
 
-                ordered_sec_groups = [g_d for _, g_d in sorted(enumerate(ordered_sec_groups), key=_early_stage_grp_priority)]
+            def _stage_grp_priority(idx_g: tuple[int, dict[str, Any]]) -> tuple[int, int, int, int, int]:
+                orig_i, g_d = idx_g
+                gl = g_d.get("gems") or []
+                gn = str(gl[0].get("n") or "") if gl else ""
+                gn_low = gn.strip().lower()
+                g_obj = gd.gems_by_name.get(gn)
+                r_str = str(g_d.get("role") or "utility")
+                is_sp = r_str == "spirit" or (g_obj is not None and g_obj.spirit_cost > 0)
+                if not is_sp:
+                    return (0 if r_str in ("combo", "co_dps") else 2, 0, 0, 0, orig_i)
+                g_t = {t.lower() for t in g_obj.tags} if g_obj is not None else set()
+                is_herald_or_min = ("herald" in g_t) or ("minion" in g_t)
+                unlock_lvl = gd.skill_unlock_info(g_obj, ascendancy_name=asc.name).min_level if g_obj is not None else 1
+                # Monotonic Spirit order: any Spirit buff already active in an earlier stage keeps priority
+                # so a higher-level buff never temporarily evicts it at S6 only to re-add it at S7.
+                return (
+                    1 if (is_non_hc_early and is_herald_or_min) else (1 if gn_low in prev_stage_spirit_idx else 3),
+                    0 if gn_low in prev_stage_spirit_idx else 1,
+                    prev_stage_spirit_idx.get(gn_low, 999),
+                    unlock_lvl,
+                    orig_i,
+                )
+
+            ordered_sec_groups = [g_d for _, g_d in sorted(enumerate(ordered_sec_groups), key=_stage_grp_priority)]
 
             for grp in ordered_sec_groups:
                 glist = grp.get("gems") or []
@@ -2611,6 +2624,11 @@ def _build_leveling_roadmap(
                         "unlockLevel": max(11, gd.skill_unlock_info(fb_sp, ascendancy_name=asc.name).min_level),
                     })
                     seen_group_names.add(fb_sp.name.lower())
+
+            for sp_active in spirit_gems:
+                sp_active_low = sp_active.strip().lower()
+                if sp_active_low and sp_active_low not in prev_stage_spirit_order:
+                    prev_stage_spirit_order.append(sp_active_low)
 
             raw_stage_slots = [
                 _parse_item_summary(str(it.get("raw", "")), str(it.get("slot", "")))
