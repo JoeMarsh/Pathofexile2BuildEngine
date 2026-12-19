@@ -3529,6 +3529,30 @@ def _run_loadout(
     earned_cfg = dict(ver_rep.witnessed_config) if ver_rep.witnessed_config else earned_cfg
     final_spec["config"] = earned_cfg
     sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+    # E35: If verification failed ONLY on stale unearned_condition:* flags that were just stripped
+    # by overwriting final_spec["config"] with ver_rep.witnessed_config, re-verify the sanitized spec
+    # honestly so valid builds aren't falsely flagged unverified (never weakens any real invariant).
+    if (
+        not is_stage1_screen
+        and not ver_rep.valid
+        and ver_rep.witnessed_config
+        and ver_rep.hard_violations
+        and all(v.startswith("unearned_condition:") for v in ver_rep.hard_violations)
+    ):
+        ver_rep = verify_build_spec(
+            worker,
+            game_data,
+            final_spec,
+            gem,
+            tier=tier,
+            one_button=one_button,
+            run_partner_ablation=bool(combo_pair is not None and not one_button),
+            inspect_roundtrip_xml=True,
+        )
+        if ver_rep.witnessed_config:
+            earned_cfg = dict(ver_rep.witnessed_config)
+            final_spec["config"] = earned_cfg
+            sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
     eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
     if ver_rep.detonation_part:
         final_spec["skills"][0]["gems"][0]["statSet"] = ver_rep.detonation_part

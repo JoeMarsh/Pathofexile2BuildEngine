@@ -145,3 +145,19 @@ def test_e34_rage_pricing_fast_probe_parity():
             assert ev_full.stats.rage_regen == ev_fast.stats.rage_regen
     finally:
         worker.close()
+
+
+def test_e35_trainer_reverify_guard_only_triggers_for_unearned_conditions():
+    """Verify E35 re-verifies sanitized specs only when every violation is unearned_condition:*."""
+    src = (Path(__file__).resolve().parents[1] / "src" / "poe2_engine" / "trainer.py").read_text(encoding="utf-8")
+    assert 'all(v.startswith("unearned_condition:") for v in ver_rep.hard_violations)' in src
+    assert "inspect_roundtrip_xml=True" in src
+    # Also verify logic truth table directly
+    for viols, expected in (
+        (["unearned_condition:conditionEnemyShocked"], True),
+        (["unearned_condition:conditionEnemyShocked", "unearned_condition:usePowerCharges"], True),
+        (["unearned_condition:conditionEnemyShocked", "budget_exceeded:10>5"], False),
+        (["mana_starved"], False),
+        ([], False),
+    ):
+        assert (bool(viols) and all(v.startswith("unearned_condition:") for v in viols)) is expected
