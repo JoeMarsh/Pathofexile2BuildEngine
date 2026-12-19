@@ -8,6 +8,26 @@ def needs_frenzy(gd, gem):
                 and gd.gem_has_skill_type(gem, "SkillConsumesFrenzyChargesOnUse"))
 
 
+def charge_regulation_interval_s(skills_or_gems) -> float:
+    """Return Charge Regulation's periodic charge-consumption interval (10.0s + 0.12s/quality), or 0.0 if inactive."""
+    for item in skills_or_gems or ():
+        if isinstance(item, dict):
+            if not item.get("enabled", True):
+                continue
+            for g in item.get("gems") or ():
+                if str(g.get("name", "")).strip().lower() == "charge regulation":
+                    q = max(0.0, float(g.get("quality", 0) or 0.0))
+                    return 10.0 + 0.12 * q
+            if str(item.get("name", "")).strip().lower() == "charge regulation":
+                q = max(0.0, float(item.get("quality", 0) or 0.0))
+                return 10.0 + 0.12 * q
+        else:
+            if str(getattr(item, "name", "")).strip().lower() == "charge regulation":
+                q = max(0.0, float(getattr(item, "quality", 20) or 0.0))
+                return 10.0 + 0.12 * q
+    return 0.0
+
+
 def independent_source(groups):
     # Counting consumption is sufficient. Never infer two triggers from dual wield,
     # or assume a target starts Parried or that a reaction is always available.

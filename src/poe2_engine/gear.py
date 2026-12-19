@@ -1126,6 +1126,12 @@ def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+_DEAD_MANA_LEECH_RE = re.compile(
+    r"^(?:Leech|Leeches)\s+[\d.]+%\s+of\s+Physical(?:\s+Attack)?\s+Damage\s+as\s+Mana$",
+    re.IGNORECASE,
+)
+
+
 def prune_dead_gear_slots(
     items: list[dict[str, Any]],
     *,
@@ -1134,7 +1140,7 @@ def prune_dead_gear_slots(
     chaos_immune: bool = False,
     defense_profile: str = "",
 ) -> list[dict[str, Any]]:
-    """Remove strictly inert auxiliary slots (Prospero's Coins without Prospero's Blade, dead CI/BM flasks)."""
+    """Remove strictly inert auxiliary slots and replace dead Blood Magic Mana Leech suffixes on rare rings."""
     alloc_set = {int(n) for n in allocated_node_ids} if allocated_node_ids else set()
     has_prosperos_blade = 1053 in alloc_set
     is_ci = bool(chaos_immune or defense_profile in ("ci_es", "ci_evasion_es"))
@@ -1149,6 +1155,30 @@ def prune_dead_gear_slots(
             continue
         if sl == "Flask 2" and blood_magic and not is_unique and "Ultimate Mana Flask" in raw:
             continue
+        if blood_magic and not is_unique and sl.startswith("Ring ") and "Rarity: RARE" in raw:
+            lines = raw.splitlines()
+            start = next(
+                (i + 1 + int(ln.split(":")[1]) for i, ln in enumerate(lines) if ln.startswith("Implicits:")),
+                len(lines),
+            )
+            changed = False
+            exp_text = "\n".join(lines[start:])
+            # Legal ModItem.lua ring suffix fallbacks (LifeRegeneration7 max 18, Strength6 25, Dexterity6 25, Intelligence6 25)
+            for idx in range(start, len(lines)):
+                if _DEAD_MANA_LEECH_RE.match(lines[idx].strip()):
+                    for repl_key, repl_line in (
+                        ("life regeneration per second", "18 Life Regeneration per second"),
+                        ("to strength", "+25 to Strength"),
+                        ("to dexterity", "+25 to Dexterity"),
+                        ("to intelligence", "+25 to Intelligence"),
+                    ):
+                        if repl_key not in exp_text.lower():
+                            lines[idx] = repl_line
+                            exp_text += "\n" + repl_line
+                            changed = True
+                            break
+            if changed:
+                it = dict(it, raw="\n".join(lines))
         out.append(it)
     return out
 

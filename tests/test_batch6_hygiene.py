@@ -13,7 +13,7 @@ from poe2_engine.tree_optimizer import score_node_relevance
 
 
 def test_e25_uul_netol_bias_reduced():
-    src = Path("src/poe2_engine/data_extractor.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "src" / "poe2_engine" / "data_extractor.py").read_text(encoding="utf-8")
     assert 'elif name_low == "uul-netol\'s embrace" and ("physical" in active_tags or is_minion):\n                    score += 0.5' in src
 
 

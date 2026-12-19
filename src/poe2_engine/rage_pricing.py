@@ -212,9 +212,22 @@ def price_spec(worker, gd, gem, supports, spec, ev, *, one_button=False, pack=Fa
     if not ev.ok or not has_rage(ev.stats, ev.group_witnesses):
         return None
 
+    primed = False
+
     def probe(n):
+        nonlocal primed
+        cfg_n = dict(spec.get("config") or {}, multiplierRage=n)
+        if primed and hasattr(worker, "evaluate_skills_fast") and spec.get("skills"):
+            return worker.evaluate_skills_fast(
+                spec["skills"],
+                int(spec.get("mainSocketGroup", 1)),
+                config=cfg_n,
+                include_group_witness=not pack,
+                include_exports=False,
+            )
+        primed = True
         return worker.evaluate_spec(dict(spec, includeGroupWitness=not pack, includeExports=False,
-                                         config=dict(spec.get("config") or {}, multiplierRage=n)))
+                                         config=cfg_n))
 
     curve = RageCurve(gd, gem, supports, ev, probe, one_button=one_button, pack=pack,
                       main_index=int(spec.get("mainSocketGroup", 1)))

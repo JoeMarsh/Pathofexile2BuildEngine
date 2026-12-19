@@ -5360,10 +5360,21 @@ def optimize_spirit_gems(
         supports,
         utility_groups,
     )
+    from .charge_cycle import needs_frenzy as _needs_frenzy_sp
+
+    _util_names_sp = {
+        str(g.get("name", "")).strip().lower()
+        for grp in (utility_groups or ())
+        if grp.get("enabled", True)
+        for g in (grp.get("gems") or ())
+    }
+    _has_surplus_frenzy = bool({"combat frenzy", "sniper's mark"} & (_util_names_sp | {sg.name.lower() for sg in cur_spirit_gems}))
+    _block_charge_reg = _needs_frenzy_sp(game_data, main_gem) and not _has_surplus_frenzy
     clean_cur_spirit = [
         sg for sg in cur_spirit_gems
         if not (sg.name.lower() == "ghost dance" and not has_es_for_ghost_dance)
         and not (sg.name.lower() == "berserk" and (has_neg_life_regen or not _has_rage_cur))
+        and not (sg.name.lower() == "charge regulation" and _block_charge_reg)
         and _spirit_weapon_compatible(sg, gear.weapon_type)
         and not (sg.name.lower() == "mana remnants" and not _mr_allowed_for_build)
     ]
@@ -5615,6 +5626,15 @@ def optimize_spirit_gems(
         if eff_sups is not supports:
             # Keep the coupled score for ranking Eternal Rage, while caller's post-Spirit support re-pass locks Rageforged II!
             pass
+        # E33: Charge Regulation consumes 1 Frenzy/Power/Endurance charge every 10.0-12.4s.
+        # Do not attach it to exact Frenzy-consuming loops (e.g. Eviscerate) without surplus Frenzy generation.
+        if (
+            _needs_frenzy_sp(game_data, main_gem)
+            and any(g.name.lower() == "charge regulation" for g in trial_list)
+            and not bool({"combat frenzy", "sniper's mark"} & (_util_names_sp | {g.name.lower() for g in trial_list}))
+        ):
+            attempt.update(status="charge_regulation_steals_frenzy")
+            return None
         # Never allow Berserk when standing Life Regen goes negative OR the build has no Rage source / 0 max Rage!
         if any(g.name.lower() == "berserk" for g in trial_list):
             if ev.stats.life > 1.0 and ev.stats.life_regen < -1.0:
