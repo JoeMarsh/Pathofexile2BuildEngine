@@ -1074,8 +1074,24 @@ def verify_build_spec(
             else:
                 actives.append(gobj)
         if actives:
-            for s_gem in sups:
-                if not any(game_data.can_support_gem(a_gem, s_gem) for a_gem in actives):
+            # Transitive addSkillTypes closure (e.g. Ahn's Citadel adds CreatesFissure,
+            # unlocking Kaom's Madness / Seismic Upheaval; Culmination II unlocks Ailith's Chimes).
+            extra_types_by_active: list[frozenset[int]] = [frozenset() for _ in actives]
+            valid_sup: list[bool] = [False] * len(sups)
+            changed = True
+            while changed:
+                changed = False
+                for s_idx, s_gem in enumerate(sups):
+                    for a_idx, a_gem in enumerate(actives):
+                        if game_data.can_support_gem(a_gem, s_gem, extra_skill_types=extra_types_by_active[a_idx]):
+                            if not valid_sup[s_idx]:
+                                valid_sup[s_idx] = True
+                                changed = True
+                            if s_gem.add_skill_types and not (s_gem.add_skill_types <= extra_types_by_active[a_idx]):
+                                extra_types_by_active[a_idx] = extra_types_by_active[a_idx] | s_gem.add_skill_types
+                                changed = True
+            for s_idx, s_gem in enumerate(sups):
+                if not valid_sup[s_idx]:
                     _add_violation(f"illegal_support_link:{actives[0].name}+{s_gem.name}", "resync_supports")
     if tier is not None and tier.is_ssf and lineage_count > 0:
         _add_violation("ssf_lineage_support_forbidden", "resync_supports")

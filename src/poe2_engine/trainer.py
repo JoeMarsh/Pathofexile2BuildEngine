@@ -2486,7 +2486,11 @@ def _run_loadout(
         and not any(s.name.lower().startswith("rageforged") for s in supports)
     ):
         rf2_gem = game_data.support_gems_by_name.get("Rageforged II") or game_data.gems_by_name.get("Rageforged II")
-        if rf2_gem is not None and rf2_gem.unlock_level <= tier.character_level:
+        if (
+            rf2_gem is not None
+            and rf2_gem.unlock_level <= tier.character_level
+            and game_data.can_support_gem(gem, rf2_gem)
+        ):
             best_rf_sups = supports
             best_rf_ev = tree_sol.evaluation
             best_rf_sc = tree_sol.score

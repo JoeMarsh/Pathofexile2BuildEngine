@@ -57,8 +57,19 @@ def explain_explicit(lines, tags, *, item_level=100, include_veiled=False):
     pool = item_mods() + (veiled_mods() if include_veiled else [])
     choices = []
     for label, kind, lvl, family, gates, amounts in pool:
-        if lvl > item_level or next((w for key,w in gates if key in tags), 0) <= 0:
+        if lvl > item_level:
             continue
+        weight = next((w for key, w in gates if key in tags), 0)
+        if weight <= 0:
+            is_essence_weapon = (
+                label.startswith("EssenceDamageasExtra")
+                and (
+                    ("two_hand_weapon" in tags and label.endswith("2H"))
+                    or ("one_hand_weapon" in tags and not label.endswith("2H"))
+                )
+            )
+            if not is_essence_weapon:
+                continue
         if all(k in target and low <= target[k] for k,(low,_) in amounts.items()):
             choices.append((label, kind, lvl, family, amounts))
 

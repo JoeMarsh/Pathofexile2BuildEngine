@@ -770,10 +770,41 @@ def _reconstruct_spec_and_gear(
     if s_jewel and not gear.unique_jewel_raw:
         gear.unique_jewel_raw = s_jewel
     gear.items = cap_charms_to_belt(gear.items)
+    _has_bm_state = bool(eval_stats and getattr(eval_stats, "blood_magic", False)) or (
+        eval_stats is None
+        and any(
+            str((gd.nodes.get(int(n)) or {}).get("name", "")).strip().lower() == "blood magic"
+            for n in all_nodes
+        )
+    )
+    if not _has_bm_state and eval_stats is None:
+        import re as _re_bm
+
+        for it in gear.items:
+            raw_it = str(it.get("raw", ""))
+            if "blood magic" not in raw_it.lower():
+                continue
+            sel_vars: set[str] = set()
+            for ln in raw_it.splitlines():
+                mv = _re_bm.match(r"Selected(?: Alt(?: Two| Three)?)? Variant:\s*(\d+)", ln.strip())
+                if mv:
+                    sel_vars.add(mv.group(1))
+            for ln in raw_it.splitlines():
+                s = ln.strip()
+                mv = _re_bm.match(r"\{variant:([\d,]+)\}(.+)", s)
+                if mv:
+                    if sel_vars and not (set(mv.group(1).split(",")) & sel_vars):
+                        continue
+                    s = mv.group(2).strip()
+                if s.lower() == "blood magic":
+                    _has_bm_state = True
+                    break
+            if _has_bm_state:
+                break
     gear.items = prune_dead_gear_slots(
         gear.items,
         allocated_node_ids=all_nodes,
-        blood_magic=bool(eval_stats and getattr(eval_stats, "blood_magic", False)),
+        blood_magic=_has_bm_state,
         chaos_immune=bool(eval_stats and getattr(eval_stats, "chaos_immune", False)),
         defense_profile=gear.defense_profile,
     )

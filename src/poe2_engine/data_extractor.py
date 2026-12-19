@@ -631,13 +631,16 @@ class GameData:
                 stack.append(matched)
         return any(stack)
 
-    def can_support_gem(self, active_gem: GemInfo, support_gem: GemInfo) -> bool:
+    def can_support_gem(
+        self,
+        active_gem: GemInfo,
+        support_gem: GemInfo,
+        *,
+        extra_skill_types: frozenset[int] | None = None,
+    ) -> bool:
         """Exact mirror of PoB2 `CalcTools.canGrantedEffectSupportActiveSkill`."""
         if not support_gem.is_support:
             return False
-        # Meta container gems (Spell Totem, Cast on Crit, Hand of Chayula, Weaver's Trap) forward supports to socketed payloads
-        if "meta" in active_gem.tags:
-            return True
         if not self.skill_type_map or not active_gem.skill_types:
             return True
         if support_gem.support_gems_only and active_gem.from_item:
@@ -651,10 +654,11 @@ class GameData:
             st_xbow_ammo is not None and st_xbow_ammo in support_gem.require_skill_types
         )
 
+        extra = extra_skill_types or frozenset()
         effects: list[tuple[frozenset[int], frozenset[int], bool]] = []
         if not is_ammo_loader_wrapper or req_targets_ammo_loader:
-            effects.append((active_gem.skill_types, active_gem.minion_skill_types, active_gem.cannot_be_supported))
-        effects.extend(active_gem.extra_effects)
+            effects.append((active_gem.skill_types | extra, active_gem.minion_skill_types, active_gem.cannot_be_supported))
+        effects.extend((eff_st | extra, eff_mst, eff_no_sup) for eff_st, eff_mst, eff_no_sup in active_gem.extra_effects)
         for eff_st, eff_mst, eff_no_sup in effects:
             if eff_no_sup or not eff_st:
                 continue
@@ -667,6 +671,12 @@ class GameData:
                 support_gem.require_skill_types, eff_st, eff_minion
             ):
                 return True
+        # Meta container gems (Spell Totem, Cast on Crit, Weaver's Trap) forward payload supports
+        # only when the support itself matches an actual socketed active or meta requirement.
+        # Keep fallback for unlinked container gems whose socketed payload isn't represented separately.
+        st_combo = self.skill_type_map.get("ComboStacking")
+        if "meta" in active_gem.tags and not (st_combo is not None and st_combo in support_gem.require_skill_types):
+            return True
         return False
 
     def _ensure_tier0_unlock_index(self) -> dict[str, Any]:

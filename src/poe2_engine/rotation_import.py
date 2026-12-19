@@ -57,7 +57,8 @@ def _seed(gd, doc, *, enemy_level=82, enemy_is_boss="Pinnacle"):
                 for x in tree.findall("Sockets/Socket") if x.get("itemId") in raws)
     groups = _active(doc.find("Skills"), "SkillSet", "activeSkillSet").findall("Skill")
     main = groups[int(build.get("mainSocketGroup", "1")) - 1]
-    if not _enabled(main) or main.get("source"):
+    main_source = main.get("source", "")
+    if not _enabled(main) or (main_source and not main_source.startswith(("Tree:", "Item:"))):
         raise ValueError("Selected main skill must be an enabled socketed skill")
     default_set = int(equipped.get("weaponSet", "1"))
     active = next((ws for ws in dict.fromkeys((default_set, 1, 2, 3))

@@ -5583,6 +5583,7 @@ def optimize_spirit_gems(
             not _had_eternal_rage_init
             and not _already_has_rf
             and _rf_gem is not None
+            and game_data.can_support_gem(main_gem, _rf_gem)
             and supports
             and any(g.name.lower() == "eternal rage" for g in trial_list)
         ):
