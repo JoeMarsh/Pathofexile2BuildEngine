@@ -229,6 +229,7 @@ def format_unique_for_pob(
     element: str = "",
     stat_axis: str = "",
     skill_level_roll: int | None = None,
+    is_minion: bool = False,
 ) -> str:
     """Format PoB2 unique text with Rarity: UNIQUE, Current Version/Variant, and inherited Runes/Anoints/Catalysts."""
     text = raw.strip()
@@ -299,7 +300,22 @@ def format_unique_for_pob(
         el = (element or "").strip().lower()
         op = (offense_profile or "").strip().lower()
         dp = (defense_profile or "").strip().lower()
-        if op == "ignite" or el == "fire":
+        if is_minion:
+            if dp == "life_armour":
+                picks = [
+                    _find_v("amanamu increased spirit percent", 20),
+                    _find_v("amanamu spirit efficiency", 27),
+                    _find_v("amanamu flat spirit if at least 200 strength", 12),
+                    _find_v("amanamu increased armour percent", 17),
+                ]
+            else:
+                picks = [
+                    _find_v("amanamu increased spirit percent", 20),
+                    _find_v("amanamu spirit efficiency", 27),
+                    _find_v("kurgal flat spirit if at least 200 intelligence", 46),
+                    _find_v("kurgal increased energy shield percent", 52),
+                ]
+        elif op == "ignite" or el == "fire":
             picks = [
                 _find_v("amanamu damage as extra fire", 10),
                 _find_v("amanamu ignite magnitude", 16),
@@ -551,6 +567,7 @@ def _slot_compatible(
     dual_wield: bool = False,
     two_hand_sword_bases: set[str] | None = None,
     one_hand_sword_bases: set[str] | None = None,
+    is_minion: bool = False,
 ) -> str | None:
     """Resolve PoB2 equipment slot for a unique category (including 'generated' and 'flask'/Charm) given weapon_type."""
     cat = category.lower()
@@ -592,9 +609,19 @@ def _slot_compatible(
             "mace" in wt_low
             or (
                 wt_low == "sceptre"
-                and ascendancy_name.strip().lower() == "spirit walker"
-                and _is_two_hand_mace_base(
-                    base, raw, two_hand_mace_bases=two_hand_mace_bases, one_hand_mace_bases=one_hand_mace_bases
+                and (
+                    (
+                        ascendancy_name.strip().lower() == "spirit walker"
+                        and _is_two_hand_mace_base(
+                            base, raw, two_hand_mace_bases=two_hand_mace_bases, one_hand_mace_bases=one_hand_mace_bases
+                        )
+                    )
+                    or (
+                        is_minion
+                        and not _is_two_hand_mace_base(
+                            base, raw, two_hand_mace_bases=two_hand_mace_bases, one_hand_mace_bases=one_hand_mace_bases
+                        )
+                    )
                 )
             )
         ):
@@ -760,8 +787,6 @@ def pick_pre_tree_unique_seed(
         excl.add("the three dragons")
     if "minion" not in set(main_gem.tags) or gear_plan.defense_profile in ("ci_es", "ci_evasion_es"):
         excl.add("prism guardian")
-    if gear_plan.offense_profile == "elemental_hit":
-        excl.add("tangletongue")
     if gear_plan.offense_profile == "poison":
         excl.add("widowhail")
     cands = [c for c in cands if c.name.lower() not in excl]
@@ -1050,7 +1075,7 @@ def rank_candidate_uniques(
             format_unique_for_pob(
                 raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
                 offense_profile=offense_profile, defense_profile=defense_profile,
-                element=_element_for_skill(main_gem), stat_axis=sa,
+                element=_element_for_skill(main_gem), stat_axis=sa, is_minion=is_minion,
             )
             if (nlow == "grip of kulemak" or (nlow == "morior invictus" and sa))
             else raw
@@ -1064,9 +1089,6 @@ def rank_candidate_uniques(
         if "no physical damage" in low:
             if offense_profile in ("bleed", "poison") or (offense_profile != "elemental_hit" and "lightning" not in tags):
                 continue
-        # Tangletongue (low flat phys, 0 ele, 0 +Proj) is a 3.5x DPS trap on elemental_hit builds!
-        if nlow == "tangletongue" and offense_profile == "elemental_hit":
-            continue
         # Widowhail (0 base Phys Bow) is a massive DPS trap on poison builds that need high flat Bow damage!
         if nlow == "widowhail" and offense_profile == "poison":
             continue
@@ -1134,8 +1156,8 @@ def rank_candidate_uniques(
             "prism of belief", "against the darkness", "heart of the well", "megalomaniac",
             "astramentis", "ingenuity", "headhunter", "original sin", "kalandra's touch",
             "svalinn", "olroth's resolve", "melting maelstrom", "the everlasting gaze",
-            "beacon of azis", "from nothing", "voices",
-        ) or (nlow == "widowhail" and offense_profile != "poison") or (nlow == "tangletongue" and offense_profile != "elemental_hit"):
+            "beacon of azis", "from nothing", "voices", "tangletongue",
+        ) or (nlow == "widowhail" and offense_profile != "poison"):
             syn += 6.0
         # Scoped PoE2 0.5 / 0.5.5 Meta Unique synergy boosts
         if nlow == "skysliver" and (offense_profile == "elemental_hit" or "lightning" in tags):
@@ -1278,7 +1300,7 @@ def rank_candidate_uniques(
         pob_raw = format_unique_for_pob(
             raw, main_gem_name=main_gem.name, slot=slot, tier_name=tier.name,
             offense_profile=offense_profile, defense_profile=defense_profile,
-            element=_element_for_skill(main_gem), stat_axis=sa,
+            element=_element_for_skill(main_gem), stat_axis=sa, is_minion=is_minion,
         )
         if not pob_raw:
             continue
@@ -1926,6 +1948,7 @@ def optimize_unique_synergies(
                 dual_wield=eff_dual_wield,
                 two_hand_sword_bases=two_hand_sword_bases,
                 one_hand_sword_bases=one_hand_sword_bases,
+                is_minion=("minion" in set(main_gem.tags)),
             )
             if not slot or slot in ("Unique Jewel", "Flask 1", "Flask 2", "Charm 1", "Charm 2"):
                 event.update(status="other_slot_stage" if slot else "incompatible_slot",slot=slot)
@@ -1968,6 +1991,7 @@ def optimize_unique_synergies(
                 defense_profile=gear_plan.defense_profile,
                 element=main_elem_probe,
                 stat_axis=eff_stat_axis,
+                is_minion=("minion" in set(main_gem.tags)),
             )
             if not pob_raw:
                 event["status"]="format_failed"
@@ -2013,7 +2037,13 @@ def optimize_unique_synergies(
                         c_dps = max(1.0, float(sc_dict.get("dps", 0.0) or 0.0))
                         c_ehp = max(1.0, float(sc_dict.get("ehp", 0.0) or 0.0))
                         c_sp_unres = float(sc_dict.get("spiritUnreserved", 0.0) or 0.0)
-                        if c_sp_unres < -1.0 and b_sp >= 0.0:
+                        _is_minion_mace_scp = (
+                            uc.slot == "Weapon 1"
+                            and gear_plan.weapon_type == "Sceptre"
+                            and "minion" in set(main_gem.tags)
+                            and uc.category == "mace"
+                        )
+                        if c_sp_unres < -1.0 and b_sp >= 0.0 and not _is_minion_mace_scp:
                             if screen_trace is not None:
                                 screen_trace["batch"][uname]["rejected"] = "insufficient_spirit"
                             continue
@@ -2041,7 +2071,7 @@ def optimize_unique_synergies(
                             source = game_data.uniques_by_name.get(uc.name, {})
                             if source.get("base") == uc.base and source.get("raw"):
                                 dual_pool.append((pob_val, replace(uc, pob_raw=source["raw"])))
-                        if pob_val > 0.015 or dps_log > 0.04 or ehp_log > 0.10:
+                        if pob_val > 0.015 or dps_log > 0.04 or ehp_log > 0.10 or _is_minion_mace_scp:
                             ranked_batch.append((pob_val, replace(uc, synergy_score=round(10.0 + 25.0 * pob_val, 2))))
                     ranked_batch.sort(key=lambda x: x[0], reverse=True)
                     per_slot_b: dict[str, int] = {}
@@ -2351,9 +2381,20 @@ def optimize_unique_synergies(
             inherited_raw = format_unique_for_pob(
                 cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
                 offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
-                stat_axis=eff_stat_axis,
+                stat_axis=eff_stat_axis, is_minion=("minion" in set(main_gem.tags)),
             )
-            trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
+            if (
+                target_slot == "Weapon 1"
+                and cur_gear.weapon_type == "Sceptre"
+                and "minion" in set(main_gem.tags)
+                and cand.category == "mace"
+                and "sceptre" in replaced_raw.lower()
+            ):
+                # PoB2 requires 1H minion Mace (e.g. Trenchtimbre) in W1 and displaced Sceptre in W2 to preserve Spirit!
+                trial_items = _replace_slot_item(cur_gear.items, "Weapon 2", replaced_raw)
+                trial_items = _replace_slot_item(trial_items, "Weapon 1", inherited_raw)
+            else:
+                trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_div = max(0.0, cur_gear.estimated_divines - slot_rare_savings + cand.divine_price)
         event.update(total=trial_div,limit=budget_cap,status="over_budget")
         if trial_div > budget_cap + 1e-6:
@@ -2433,9 +2474,19 @@ def optimize_unique_synergies(
             inherited_raw = format_unique_for_pob(
                 cand.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=target_slot, tier_name=tier.name,
                 offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
-                stat_axis=eff_stat_axis,
+                stat_axis=eff_stat_axis, is_minion=("minion" in set(main_gem.tags)),
             )
-            trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
+            if (
+                target_slot == "Weapon 1"
+                and cur_gear.weapon_type == "Sceptre"
+                and "minion" in set(main_gem.tags)
+                and cand.category == "mace"
+                and "sceptre" in replaced_raw.lower()
+            ):
+                trial_items = _replace_slot_item(cur_gear.items, "Weapon 2", replaced_raw)
+                trial_items = _replace_slot_item(trial_items, "Weapon 1", inherited_raw)
+            else:
+                trial_items = _replace_slot_item(cur_gear.items, target_slot, inherited_raw)
         trial_gear = GearPlan(
             items=trial_items,
             estimated_divines=round(trial_div, 2),
@@ -2498,9 +2549,19 @@ def optimize_unique_synergies(
                         inherited_raw = format_unique_for_pob(
                             cc.pob_raw, replaced_rare_raw=replaced_raw, main_gem_name=main_gem.name, slot=tslot, tier_name=tier.name,
                             offense_profile=cur_gear.offense_profile, defense_profile=cur_gear.defense_profile, element=main_elem,
-                            stat_axis=eff_stat_axis,
+                            stat_axis=eff_stat_axis, is_minion=("minion" in set(main_gem.tags)),
                         )
-                        p_items = _replace_slot_item(p_items, tslot, inherited_raw)
+                        if (
+                            tslot == "Weapon 1"
+                            and cur_gear.weapon_type == "Sceptre"
+                            and "minion" in set(main_gem.tags)
+                            and cc.category == "mace"
+                            and "sceptre" in replaced_raw.lower()
+                        ):
+                            p_items = _replace_slot_item(p_items, "Weapon 2", replaced_raw)
+                            p_items = _replace_slot_item(p_items, "Weapon 1", inherited_raw)
+                        else:
+                            p_items = _replace_slot_item(p_items, tslot, inherited_raw)
                 if not valid_pair:
                     continue
                 p_gear = GearPlan(

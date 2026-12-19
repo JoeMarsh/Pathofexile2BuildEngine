@@ -3768,12 +3768,18 @@ def _build_spec_dict(
         if any(str(game_data.nodes.get(nid, {}).get("name", "")).strip().lower() == "primal hunger" for nid in nodes):
             spec_cfg.pop("multiplierRage", None)
 
+    _node_set_spec = {int(n) for n in (nodes or ())}
+    _clean_attr_choices = {
+        str(k): v
+        for k, v in (attribute_choices or {}).items()
+        if str(k).isdigit() and int(k) in _node_set_spec
+    }
     spec_dict: dict[str, Any] = {
         "level": level,
         "classId": cls.id,
         "ascendancyId": asc.id,
         "nodes": nodes,
-        "attributeChoices": attribute_choices,
+        "attributeChoices": _clean_attr_choices,
         "items": cap_charms_to_belt(gear.items),
         "skills": skills,
         "mainSocketGroup": 1,
@@ -4088,7 +4094,7 @@ def optimize_support_gems(
             _seed_into(candidates, sname, allow_minion_buff=not is_minion_skill)
 
         if "command" in main_tags:
-            for cmd_sup in ("Muster", "Bidding III", "Bidding II", "Vorana's Siege", "Kurgal's Leash", "Commandment"):
+            for cmd_sup in ("Muster", "Master's Will", "Bidding II", "Vorana's Siege", "Kurgal's Leash", "Commandment"):
                 _seed_support(cmd_sup)
 
         # Damage Warcry support seeding (Fortifying Cry Shield Wave, Seismic Cry + Paquate's Pact!)
@@ -4156,7 +4162,8 @@ def optimize_support_gems(
                     "Concentrated Area",
                     "Rapid Casting II",
                     "Tul's Stillness",
-                    "Bidding III",
+                    "Master's Will",
+                    "Bidding II",
                     "Muster",
                     "Feeding Frenzy II",
                     "Minion Mastery",
@@ -4175,7 +4182,8 @@ def optimize_support_gems(
             else:
                 for m_sup in (
                     "Muster",
-                    "Bidding III",
+                    "Master's Will",
+                    "Bidding II",
                     "Vorana's Siege",
                     "Kurgal's Leash",
                     "Hulking Minions",

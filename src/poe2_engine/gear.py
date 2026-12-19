@@ -2982,14 +2982,14 @@ def synthesize_gear_plan(
 
             atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
             w_suf.append(f"{atk_spd}% increased Attack Speed")
-            if is_proj_ranged_weapon:
-                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
-                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
-                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
-            elif is_melee_gem:
+            if is_melee_gem:
                 melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            elif is_proj_ranged_weapon:
+                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
+                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
+                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
             elif int(t["local_crit_dmg"]) > 0 and allow_crit_mods:
                 w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
             if float(t["local_crit"]) > 0:
@@ -3023,14 +3023,14 @@ def synthesize_gear_plan(
 
             atk_spd = min(cap_ranged_spd, int(t["ranged_spd"])) if is_ranged_weapon else min(28, int(t["spd"]))
             w_suf.append(f"{atk_spd}% increased Attack Speed")
-            if is_proj_ranged_weapon:
-                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
-                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
-                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
-            elif is_melee_gem:
+            if is_melee_gem:
                 melee_cap = cap_melee_2h if is_2h_melee else cap_melee_1h
                 melee_min = min(melee_cap, 2 if is_2h_melee else 1)
                 w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), melee_min, melee_cap)} to Level of all Melee Skills")
+            elif is_proj_ranged_weapon:
+                proj_cap = cap_proj_crossbow if weapon_type == "Crossbow" else cap_proj_bow_spear
+                proj_min = min(proj_cap, 2 if weapon_type == "Crossbow" else 1)
+                w_suf.append(f"+{_clamp_int(int(t['gem_lvl']), proj_min, proj_cap)} to Level of all Projectile Skills")
             elif int(t["local_crit_dmg"]) > 0 and allow_crit_mods:
                 w_suf.append(f"+{min(25, int(t['local_crit_dmg']))}% to Critical Damage Bonus")
             if float(t["local_crit"]) > 0 and off_profile == "hit_crit" and allow_crit_mods:

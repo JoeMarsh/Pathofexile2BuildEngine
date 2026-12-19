@@ -328,11 +328,11 @@ def _keywords_for_skill(
                 ("right hand of darkness", 7.0),
             ])
         if "kelari" in g_low:
-            kws.extend([("kelari", 18.0), ("deception", 14.0), ("judgment", 14.0), ("command", 8.0)])
+            kws.extend([("kelari", 6.0), ("deception", 4.0), ("judgment", 4.0), ("command", 3.0)])
         elif "navira" in g_low:
-            kws.extend([("navira", 18.0), ("fracturing", 16.0), ("command", 8.0)])
+            kws.extend([("navira", 6.0), ("fracturing", 4.0), ("command", 3.0)])
         elif "ruzhan" in g_low:
-            kws.extend([("ruzhan", 18.0), ("reckoning", 14.0), ("fury", 14.0), ("command", 8.0)])
+            kws.extend([("ruzhan", 6.0), ("reckoning", 4.0), ("fury", 4.0), ("command", 3.0)])
     if "lightning" in tags:
         kws.extend([("lightning damage", 5.2), ("shock", 2.8), ("elemental damage", 3.6)])
     if g_name_low == "spark" or ("lightning" in tags and "spell" in tags and "projectile" in tags):
@@ -1122,35 +1122,35 @@ def optimize_ascendancy_nodes_live(
             # Entwined Realities, and Converging Paths (Moment of Vulnerability) over Fateful Vision / standalone Lesser Harm.
             if asc_low == "oracle":
                 if "unnamed heartwood" in nlow:
-                    bonus += 18.0 if is_totem else -24.0
+                    bonus += 9.0 if is_totem else -24.0
                 elif "forced outcome" in nlow:
-                    bonus += -10.0 if is_minion else (10.0 if not is_dot_only_asc else -4.0)
+                    bonus += -10.0 if is_minion else (5.0 if not is_dot_only_asc else -4.0)
                 elif "the unseen path" in nlow:
-                    bonus += 16.0 if is_minion else 8.0
+                    bonus += 8.0 if is_minion else 4.0
                 elif "entwined realities" in nlow:
-                    bonus += 5.5
+                    bonus += 3.0
                 elif "converging paths" in nlow or "moment of vulnerability" in txt:
-                    bonus += 6.0
+                    bonus += 3.0
                 elif "fateful vision" in nlow:
-                    bonus -= 6.0
+                    bonus -= 4.0
                 elif "the lesser harm" in nlow:
-                    bonus += 4.5 if is_minion else (0.0 if "forced outcome" in branch_names_low else -2.0)
+                    bonus += 2.5 if is_minion else (0.0 if "forced outcome" in branch_names_low else -2.0)
                 elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or (not is_spell and not is_minion)):
                     bonus -= 8.0
 
             if asc_low == "shaman":
                 if "sacred flow" in nlow:
-                    bonus += 18.0 if is_minion else 5.0
+                    bonus += 8.0 if is_minion else 2.5
                 elif "wisdom of the maji" in nlow:
-                    bonus += 9.0 if is_minion else 6.0
+                    bonus += 4.5 if is_minion else 3.0
                 elif "reactive growth" in nlow:
-                    bonus += 6.0
+                    bonus += 3.0
                 elif "avatar of evolution" in nlow:
-                    bonus += 5.5
+                    bonus += 2.5
                 elif ("furious wellspring" in nlow or "druidic champion" in nlow) and is_minion:
                     bonus -= 12.0
                 elif "turning of the seasons" in nlow and is_minion:
-                    bonus += 3.0
+                    bonus += 2.0
 
             # Pathfinder: strongly value Overwhelming Toxicity (2x max Poison stacks!) & Contagious Contamination on
             # Poison builds, value Sustainable Practices on Evasion shells, and penalize dead Concoction options.
@@ -1234,20 +1234,21 @@ def optimize_ascendancy_nodes_live(
                 elif "storm's recollection" in nlow:
                     bonus += 7.5 if main_name_low in ("ice nova", "frost wall", "comet", "arc", "spark", "firestorm") else 4.0
 
-            # Smith of Kitava: credit Smith's Masterwork Normal-Chest Armour-to-Ele/Chaos defensive core!
+            # Smith of Kitava: modest tie-breaker for Smith's Masterwork Normal-Chest defensive core
+            # (keeps Coal Stoker / Tantalum Alloy competitive via live PoB2 scoring without hardcoding Living Weapon).
             if asc_low == "smith of kitava" and defense_profile == "life_armour":
                 if "smith's masterwork" in nlow:
-                    bonus += 10.0
-                elif "heatproofing" in nlow:
-                    bonus += 7.5
-                elif "flowing metal" in nlow or "dedication to kitava" in nlow:
-                    bonus += 6.5
-                elif "kitavan engraving" in nlow:
-                    bonus += 6.0
-                elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
                     bonus += 5.0
+                elif "heatproofing" in nlow:
+                    bonus += 4.0
+                elif "flowing metal" in nlow or "dedication to kitava" in nlow:
+                    bonus += 3.5
+                elif "kitavan engraving" in nlow:
+                    bonus += 3.0
+                elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
+                    bonus += 2.5
                 elif "support straps" in nlow or "leather bindings" in nlow:
-                    bonus += 4.5
+                    bonus += 2.5
 
             # Blood Mage: value Blood Barbs for Bleed/slow Ele attacks, AND value Crimson Power + Grasping Wounds
             # + Sunder the Flesh + Gore Spike cleanly for Blood Mage crit spells (Bone Cage, Spark, Comet)!
@@ -1310,15 +1311,20 @@ def optimize_ascendancy_nodes_live(
                 elif "esteemed mentor" in nlow:
                     bonus += 3.5 if (is_minion or "melee" in main_tags) else 0.5
 
-            # Amazon: credit Open Weakness notables (Predatory Instinct 50% more damage + In for the Kill 40% Skill Speed)
-            # whose config toggle (`conditionEnemyHasOpenWeakness`) is enabled post-tree by infer_earned_config!
+            # Amazon: credit Open Weakness notables (Predatory Instinct + In for the Kill)
+            # whose config toggle (`conditionEnemyHasOpenWeakness`) is enabled post-tree by infer_earned_config.
+            # Skip Mystic Harvest (life leech) bonus on CI shells where Life is 1.
             if asc_low == "amazon" and "attack" in main_tags:
                 if "predatory instinct" in nlow:
-                    bonus += 7.5
-                elif "in for the kill" in nlow:
                     bonus += 5.0
-                elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
-                    bonus += 3.0
+                elif "in for the kill" in nlow:
+                    bonus += 4.0
+                elif (
+                    "mystic harvest" in nlow
+                    and defense_profile not in ("ci_es", "ci_evasion_es")
+                    and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire")))
+                ):
+                    bonus += 2.5
 
             # Lich / Abyssal Lich: strongly value Crystalline Phylactery (100% Jewel Effect -> 2.34x Minion Crit / Caster Jewel synergy!)
             # alongside Necromantic Conduit, Soulless Form, and Eternal Life on ES/CI shells.
@@ -1578,41 +1584,41 @@ def optimize_ascendancy_nodes_live(
                         adj_v += 5.0
                 elif asc_low_cmp == "smith of kitava" and defense_profile == "life_armour":
                     if "smith's masterwork" in nlow:
-                        adj_v += 10.0
-                    elif "flowing metal" in nlow or "dedication to kitava" in nlow:
-                        adj_v += 6.5
-                    elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
                         adj_v += 5.0
+                    elif "flowing metal" in nlow or "dedication to kitava" in nlow:
+                        adj_v += 3.5
+                    elif "internal layer" in nlow or "molten symbol" in nlow or "forged in flame" in nlow:
+                        adj_v += 2.5
                 elif asc_low_cmp == "oracle":
                     if "unnamed heartwood" in nlow:
-                        adj_v += 18.0 if is_totem else -24.0
+                        adj_v += 9.0 if is_totem else -24.0
                     elif "forced outcome" in nlow:
-                        adj_v += -10.0 if is_minion else (10.0 if not is_dot_only_asc else -4.0)
+                        adj_v += -10.0 if is_minion else (5.0 if not is_dot_only_asc else -4.0)
                     elif "the unseen path" in nlow:
-                        adj_v += 16.0 if is_minion else 8.0
+                        adj_v += 8.0 if is_minion else 4.0
                     elif "entwined realities" in nlow:
-                        adj_v += 5.5
+                        adj_v += 3.0
                     elif "converging paths" in nlow or "moment of vulnerability" in txt:
-                        adj_v += 6.0
+                        adj_v += 3.0
                     elif "fateful vision" in nlow:
-                        adj_v -= 6.0
+                        adj_v -= 4.0
                     elif "the lesser harm" in nlow:
-                        adj_v += 4.5 if is_minion else (0.0 if "forced outcome" in set_names_low else -2.0)
+                        adj_v += 2.5 if is_minion else (0.0 if "forced outcome" in set_names_low else -2.0)
                     elif "harmony within" in nlow and (defense_profile in ("ci_es", "ci_evasion_es") or (not is_spell and not is_minion)):
                         adj_v -= 8.0
                 elif asc_low_cmp == "shaman":
                     if "sacred flow" in nlow:
-                        adj_v += 18.0 if is_minion else 5.0
+                        adj_v += 8.0 if is_minion else 2.5
                     elif "wisdom of the maji" in nlow:
-                        adj_v += 9.0 if is_minion else 6.0
+                        adj_v += 4.5 if is_minion else 3.0
                     elif "reactive growth" in nlow:
-                        adj_v += 6.0
+                        adj_v += 3.0
                     elif "avatar of evolution" in nlow:
-                        adj_v += 5.5
+                        adj_v += 2.5
                     elif ("furious wellspring" in nlow or "druidic champion" in nlow) and is_minion:
                         adj_v -= 12.0
                     elif "turning of the seasons" in nlow and is_minion:
-                        adj_v += 3.0
+                        adj_v += 2.0
                 elif asc_low_cmp == "pathfinder":
                     is_poison_pf = (
                         offense_profile == "poison"
@@ -1667,11 +1673,15 @@ def optimize_ascendancy_nodes_live(
                             adj_v += 5.0
                 elif asc_low_cmp == "amazon" and "attack" in main_tags:
                     if "predatory instinct" in nlow:
-                        adj_v += 7.5
-                    elif "in for the kill" in nlow:
                         adj_v += 5.0
-                    elif "mystic harvest" in nlow and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire"))):
-                        adj_v += 3.0
+                    elif "in for the kill" in nlow:
+                        adj_v += 4.0
+                    elif (
+                        "mystic harvest" in nlow
+                        and defense_profile not in ("ci_es", "ci_evasion_es")
+                        and (offense_profile == "elemental_hit" or any(t in main_tags for t in ("lightning", "cold", "fire")))
+                    ):
+                        adj_v += 2.5
                 elif asc_low_cmp in ("lich", "abyssal lich"):
                     is_es_shell = defense_profile in ("es_hybrid", "evasion_es", "ci_es", "ci_evasion_es", "")
                     if "crystalline phylactery" in nlow:
@@ -3282,9 +3292,9 @@ def _eligible_keystones(
 
     if "totem" in tags:
         allowed.add("Ancestral Bond")
-    # Wildsurge Incantation grants 50% more damage at 75% less duration: useful for non-sustained burst Plant spells,
-    # but collapses multi-storm duration overlap (6.0s -> 1.5s) and 4x-multiplies Infusion burn on sustained Storms!
-    if "plant" in tags and "sustained" not in tags and "storm" not in tags:
+    # Wildsurge Incantation grants 50% more damage at 75% less duration: allow on Plant spells (incl. Entangle),
+    # but exclude sustained Storms (collapses multi-storm overlap 6.0s -> 1.5s and 4x-multiplies Infusion burn).
+    if "plant" in tags and "storm" not in tags:
         allowed.add("Wildsurge Incantation")
     if "fire" in tags and "spell" in tags:
         allowed.add("Blackflame Covenant")
