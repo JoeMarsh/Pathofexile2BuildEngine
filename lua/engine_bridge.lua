@@ -1124,6 +1124,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local manaUnreserved = safeNum(out.ManaUnreserved)
 	local lifeCost = safeNum(out.LifeCost)
 	local lifePerSecondCost = safeNum(out.LifePerSecondCost)
+	local lifePercentCost = safeNum(out.LifePercentCost)
+	local lifePercentPerSecondCost = safeNum(out.LifePercentPerSecondCost)
+	local esCost = safeNum(out.ESCost)
+	local esPerSecondCost = safeNum(out.ESPerSecondCost)
 	local lifeRechargeVal = safeNum(out.LifeRecharge)
 	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
 	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
@@ -1309,9 +1313,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 
 	local armourAppliesToElePct = 0
-	if modDB and not hasFlag("ArmourDoesNotApplyToElementalDamageTaken") then
+	if modDB then
 		local okA, aVal = pcall(function()
-			return modDB:Sum("BASE", nil, "ArmourAppliesToElementalDamageTaken") or 0
+			local elemBase = 0
+			if not hasFlag("ArmourDoesNotApplyToElementalDamageTaken") then
+				elemBase = modDB:Sum("BASE", nil, "ArmourAppliesToElementalDamageTaken") or 0
+			end
+			local fA = hasFlag("ArmourDoesNotApplyToFireDamageTaken") and 0 or (modDB:Sum("BASE", nil, "ArmourAppliesToFireDamageTaken") or 0)
+			local cA = hasFlag("ArmourDoesNotApplyToColdDamageTaken") and 0 or (modDB:Sum("BASE", nil, "ArmourAppliesToColdDamageTaken") or 0)
+			local lA = hasFlag("ArmourDoesNotApplyToLightningDamageTaken") and 0 or (modDB:Sum("BASE", nil, "ArmourAppliesToLightningDamageTaken") or 0)
+			return elemBase + math.min(fA, cA, lA)
 		end)
 		if okA and type(aVal) == "number" then
 			armourAppliesToElePct = safeNum(aVal)
@@ -1352,7 +1363,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					eternalYouth = true
 				end
 				for _, line in ipairs(node.sd) do
-					local low = string.lower(tostring(line))
+					local low = string.lower(tostring(line)):gsub("[\r\n]+", " ")
 					local dSec, dPct = string.match(low, "(%d+) seconds? after being damaged by an enemy hit, take damage equal to (%d+)%%")
 					if dSec and dPct then
 						staggerDelaySeconds = math.max(staggerDelaySeconds, tonumber(dSec) or 0)
@@ -1364,6 +1375,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 						staggerDelayPct = tonumber(pPct) or 0
 						staggerDelaySeconds = tonumber(pSec) or 0
 						staggerIsDot = true
+					end
+					local rPerRage, rMaxPct, rSec = string.match(low, "prevent ([%d%.]+)%% of life loss from hits per rage, up to a maximum of (%d+)%%, then lose that much life over (%d+) seconds?")
+					if rMaxPct and rSec and staggerDelayPct == 0 then
+						local curRage = math.max(0, safeNum(out.Rage or (mainSkill and mainSkill.output and mainSkill.output.Rage)))
+						local effPct = math.min(tonumber(rMaxPct) or 0, curRage * (tonumber(rPerRage) or 0))
+						if effPct > 0 then
+							staggerDelayPct = effPct
+							staggerDelaySeconds = tonumber(rSec) or 4
+							staggerIsDot = true
+						end
 					end
 					if string.find(low, "cannot dodge roll", 1, true) or string.find(low, "dodge roll cannot avoid damage", 1, true) then
 						cannotDodgeRoll = true
@@ -1613,6 +1634,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bloodMagic = hasBloodMagic,
 			lifeCost = lifeCost,
 			lifePerSecondCost = lifePerSecondCost,
+			lifePercentCost = lifePercentCost,
+			lifePercentPerSecondCost = lifePercentPerSecondCost,
+			esCost = esCost,
+			esPerSecondCost = esPerSecondCost,
 			lifeRecharge = lifeRechargeVal,
 			esRechargeAppliesToEs = esRechargeAppliesToEs,
 			esRechargeAppliesToLife = esRechargeAppliesToLife,

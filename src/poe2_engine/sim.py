@@ -1067,6 +1067,7 @@ def simulate_boss_encounter(
     life_flask_total = 1104.0 * (0.5 if eternal_youth else 1.0) * rec_m  # Ultimate Life Flask @ 20q over 3.0s (7 uses)
     mana_flask_total = 372.0                                             # Ultimate Mana Flask @ 20q over 3.0s (7 uses)
     es_sac_frac = max(0.0, float(getattr(stats, "es_sacrifice_pct_on_cast", 0.0) or 0.0) / 100.0)
+    es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
     self_ignite_dps = (
         (max_life + max_es) * 0.15 * max(0.10, 1.0 - min(90.0, stats.fire_res) / 100.0) * min(1.0, max(0.0, stats.crit_chance) / 25.0)
         if getattr(stats, "self_ignite_on_crit", False) and stats.crit_chance >= 5.0
@@ -1074,13 +1075,18 @@ def simulate_boss_encounter(
     )
     has_infernal_flame = bool(getattr(stats, "has_infernal_flame", False))
     max_infernal_flame = max(20.0, 2.0 * max(float(stats.mana or 0.0), unreserved_mana))
-    can_trigger_remnants = (stats.crit_chance >= 5.0) or (
-        max(stats.shock_chance, stats.ignite_chance, stats.freeze_chance) >= 10.0
+    _has_ele_ailment_cap = (
+        (stats.fire_dps + stats.cold_dps + stats.lightning_dps) > 0.0
+        or max(stats.shock_chance, stats.ignite_chance, stats.freeze_chance) > 0.0
+    )
+    can_trigger_remnants = _has_ele_ailment_cap and (
+        (stats.crit_chance >= 5.0)
+        or (max(stats.shock_chance, stats.ignite_chance, stats.freeze_chance) >= 10.0)
     )
     remnant_hit_p = min(
         1.0,
         max(stats.crit_chance, stats.shock_chance, stats.ignite_chance, stats.freeze_chance) / 100.0,
-    )
+    ) if _has_ele_ailment_cap else 0.0
 
     # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
     slam_dodge_p, dodge_pause_s = _build_telegraph_dodge_profile(
@@ -1408,6 +1414,8 @@ def simulate_boss_encounter(
                             life -= life_spend_ps * dt * uptime
                     if es_sac_frac > 0.0 and es > 0.0:
                         es = max(0.0, es - max_es * es_sac_frac * casts_this_tick * uptime)
+                    if es_cost_drain_ps > 0.0 and es > 0.0:
+                        es = max(0.0, es - es_cost_drain_ps * dt * uptime)
                     if self_ignite_dps > 0.0:
                         es, mana, life, _ = _apply_hit_damage(
                             self_ignite_dps * dt, es, mana, life, mom_frac=mom_frac, eternal_life=eternal_life
@@ -1936,9 +1944,10 @@ def run_deterministic_hc_stress_test(
         failed.append(f"uncapped_ele_res_{min_ele_res:.0f}")
     if not chaos_immune and stats.chaos_res < min_chaos_floor:
         failed.append(f"low_chaos_res_{stats.chaos_res:.0f}")
+    es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
     if stats.life > 1.0 and stats.life_regen < -1.0:
         failed.append("standing_life_degen")
-    if stats.energy_shield > 10.0 and stats.es_regen < -1.0:
+    if stats.energy_shield > 10.0 and (stats.es_regen < -1.0 or ("covenant of k'tash" in buffs_low and stats.es_regen < 0.05 * max_es)):
         failed.append("standing_es_degen")
     # Reduced-recovery (-38%) sustained recovery floor: credit honest passive/active/Spirit recovery layers
     # (Life/ES regen, leech, on-hit, Time of Need, Ghost Dance, base ES recharge <= 4.5s, and Life Flask if allowed)
@@ -1950,26 +1959,29 @@ def run_deterministic_hc_stress_test(
     ton_ps = (628.0 / 8.1) if (has_ton and not stats.no_life_flask_recovery and not chaos_immune) else 0.0
     gd_ps = (float(stats.evasion or 0.0) * 0.012) if (has_gd and max_es > 0.0) else 0.0
     protected = 3.95 / (30 + 0.5 + 3.95) if has_conv else 0.0
-    active_or_prot_rec = (
-        (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_regen))
-        + max(0.0, stats.life_leech_rate)
-        + max(0.0, stats.life_on_hit_rate)
-        + max(0.0, stats.es_regen)
+    cont_rec = (
+        max(0.0, stats.es_regen)
         + max(0.0, stats.es_leech_rate)
-        + es_rech_rate * protected
-        + ton_ps
-        + gd_ps
+        + (0.0 if chaos_immune else (
+            (0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_regen))
+            + max(0.0, stats.life_leech_rate)
+            + max(0.0, stats.life_on_hit_rate)
+        ))
     )
+    active_or_prot_rec = cont_rec + es_rech_rate * protected + ton_ps + gd_ps
+    # Only genuine continuous recovery (never burst Convalescence, Ghost Dance, or Life-only Time of Need on CI)
+    # may unlock passive natural ES recharge when recharge delay > 2.5s.
     natural = (
         max(0.08, 0.28 - max(0.0, es_delay_val - 2.0) * 0.06)
-        if (es_delay_val <= 2.5 or (es_delay_val <= 4.5 and active_or_prot_rec >= 50.0))
+        if (es_delay_val <= 2.5 or (es_delay_val <= 4.5 and cont_rec >= 50.0))
         else 0.0
     )
     es_rech_credit = es_rech_rate * (protected + (1 - protected) * natural)
     # Honest sustained Life Flask emergency buffer (only when Life Flask is usable & not CI)
     flask_sustain_ps = 0.0 if (stats.no_life_flask_recovery or chaos_immune or max_life <= 10.0) else (65.0 if eternal_youth else 130.0)
-    rec_under_red = (active_or_prot_rec + es_rech_rate * (1 - protected) * natural) * 0.62 - life_spend_ps
+    rec_under_red = (active_or_prot_rec + es_rech_rate * (1 - protected) * natural) * 0.62 - life_spend_ps - es_cost_drain_ps
     details["life_spend_ps"] = round(life_spend_ps, 1)
+    details["es_spend_ps"] = round(es_cost_drain_ps, 1)
     details["reduced_recovery_ps"] = round(rec_under_red, 1)
     # Require real sustained recovery (>= 95/s non-flask or >= 150/s incl. flask emergency sustain)
     if rec_under_red < 95.0 and (rec_under_red + flask_sustain_ps * 0.62) < 150.0:

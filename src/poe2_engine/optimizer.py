@@ -2353,8 +2353,6 @@ def infer_earned_config(
         cfg["conditionAtCloseRange"] = True
     elif "projectile" in tags or bool(skill_flags.get("projectile")):
         cfg.setdefault("enemyDistance", 25)
-    if str(cfg.get("enemyIsBoss", "")) in ("Pinnacle", "Uber", "Boss"):
-        cfg["conditionEnemyIsolated"] = True
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if "wind dancer" in equipped_names:
@@ -2793,7 +2791,13 @@ def infer_earned_config(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):
             cfg["conditionInfusionConsumedRecently"] = True
-        if not one_button and "eclipse" in equipped_names and (
+        if "eldritch empowerment" in asc_notables and float(getattr(eval_stats, "energy_shield", 0.0) or 0.0) > 0.0:
+            cfg["eldritchEmpowermentSacrifice"] = True
+        _has_stealth_source = bool(
+            {"shadow step", "withering step", "smoke bomb", "grasp of darkness", "darkness", "vanish"} & equipped_names
+            or any(k in asc_notables for k in ("embrace the darkness", "nightfall", "shadow dancer", "hidden in plain sight"))
+        )
+        if not one_button and "eclipse" in equipped_names and _has_stealth_source and (
             mname == "blade of night"
             or getattr(eval_stats, "can_impale", False)
             or "impale" in (support_names | equipped_names)
@@ -4599,6 +4603,8 @@ def optimize_support_gems(
             earned["multiplierMinionRage"] = minion_stacks
         if recheck_break and sustained_minion_break(main_gem, result.stats, _base_witnesses):
             earned["conditionEnemyArmourBroken"] = True
+            if any(str(getattr(s, "name", "")).strip().lower() == "uruk's smelting" for s in links):
+                earned["multiplierUruksSmeltingStacks"] = 4
         if earned:
             last_cfg = dict(trial_cfg, **earned)
             result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], last_cfg)

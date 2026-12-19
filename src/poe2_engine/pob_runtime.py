@@ -150,6 +150,10 @@ class BuildStats:
     life_cost: float = 0.0
     mana_per_second_cost: float = 0.0
     life_per_second_cost: float = 0.0
+    life_percent_cost: float = 0.0
+    life_percent_per_second_cost: float = 0.0
+    es_cost: float = 0.0
+    es_per_second_cost: float = 0.0
     life_recharge: float = 0.0
     es_recharge_applies_to_es: bool = True
     es_recharge_applies_to_life: bool = False
@@ -296,16 +300,33 @@ class BuildStats:
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
-        if self.life_per_second_cost > 0 and 0 < self.speed < 0.2:
+        if (self.life_per_second_cost > 0 or self.life_percent_per_second_cost > 0) and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use(xbow_clip)
-        per_use = (max(0.0, self.life_cost) / hits_per_use) * rate
-        lps = max(0.0, self.life_per_second_cost)
-        if self.life_cost > 0.0 and hits_per_use > 1.0:
+        pct_use = max(0.0, self.life_percent_cost) * max(0.0, self.life) / 100.0
+        pct_ps = max(0.0, self.life_percent_per_second_cost) * max(0.0, self.life) / 100.0
+        per_use = ((max(0.0, self.life_cost) + pct_use) / hits_per_use) * rate
+        lps = max(0.0, self.life_per_second_cost) + pct_ps
+        if (self.life_cost > 0.0 or pct_use > 0.0) and hits_per_use > 1.0:
             lps = lps / hits_per_use
-        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and lps > 0.0) else 1.0
+        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and pct_use <= 0.0 and lps > 0.0) else 1.0
         bm_drain = self.effective_mana_drain_per_sec(rate, xbow_clip) if self.blood_magic else 0.0
         return max(per_use, lps * ch_duty) + bm_drain
+
+    def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+        """Active Energy Shield drain/sec from ESCost, ESPerSecondCost (e.g. Derange), and Covenant of K'Tash (5%/s max ES)."""
+        rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        if self.es_per_second_cost > 0 and 0 < self.speed < 0.2:
+            rate = min(rate, self.speed)
+        hits_per_use = self.hits_per_use(xbow_clip)
+        per_use = (max(0.0, self.es_cost) / hits_per_use) * rate
+        eps = max(0.0, self.es_per_second_cost)
+        if self.es_cost > 0.0 and hits_per_use > 1.0:
+            eps = eps / hits_per_use
+        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.es_cost <= 0.0 and eps > 0.0) else 1.0
+        buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
+        cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
+        return max(per_use, eps * ch_duty) + cov_drain
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -434,6 +455,10 @@ class BuildStats:
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
             mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
             life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
+            life_percent_cost=max(0.0, float(d.get("lifePercentCost", 0.0) or 0.0)),
+            life_percent_per_second_cost=max(0.0, float(d.get("lifePercentPerSecondCost", 0.0) or 0.0)),
+            es_cost=max(0.0, float(d.get("esCost", 0.0) or 0.0)),
+            es_per_second_cost=max(0.0, float(d.get("esPerSecondCost", 0.0) or 0.0)),
             life_recharge=max(0.0, float(d.get("lifeRecharge", 0.0) or 0.0)),
             es_recharge_applies_to_es=bool(d.get("esRechargeAppliesToEs", True)),
             es_recharge_applies_to_life=bool(d.get("esRechargeAppliesToLife", False)),

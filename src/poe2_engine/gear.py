@@ -14,6 +14,59 @@ from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo
 from poe2_engine.economy import ENDGAME_RUNE_FLOOR_DIVINES, EconomySnapshot
 
 
+@lru_cache(maxsize=1)
+def load_mod_rune_rules() -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+    """Parse PoB2 Data/ModRunes.lua once -> (limited_rune_names, {rune_name: frozenset(allowed_slot_types)})."""
+    limited: set[str] = {
+        "Saqawal's Rune of the Sky",
+        "Farrul's Rune of the Hunt",
+        "Idol of Thruldana",
+        "Soul Core of Opiloti",
+        "Hedgewitch Assandra's Rune of Wisdom",
+        "Jiquani's Soul Core of Munitions",
+        "Xipocado's Soul Core of Dominion",
+        "Soul Core of Ticaba",
+    }
+    slot_types: dict[str, set[str]] = {}
+    path = POB_SRC / "Data" / "ModRunes.lua"
+    if not path.is_file():
+        return frozenset(limited), {}
+    cur_rune = ""
+    cur_slot = ""
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        m_rune = re.match(r'^\t\["([^"]+)"\]\s*=\s*\{', line)
+        if m_rune:
+            cur_rune = m_rune.group(1)
+            cur_slot = ""
+            slot_types.setdefault(cur_rune, set())
+            continue
+        if cur_rune:
+            m_slot = re.match(r'^\t\t\["([^"]+)"\]\s*=\s*\{', line)
+            if m_slot:
+                cur_slot = m_slot.group(1).strip().lower()
+                slot_types[cur_rune].add(cur_slot)
+                continue
+            if cur_slot and re.search(r'\blimit\s*=\s*1\b', line):
+                limited.add(cur_rune)
+    return frozenset(limited), {k: frozenset(v) for k, v in slot_types.items()}
+
+
+def is_rune_allowed_for_slot_kind(rune_name: str, slot_kind: str) -> bool:
+    """Return True if rune_name may legally be socketed in a PoB2 ModRunes.lua slot category."""
+    _, slot_types = load_mod_rune_rules()
+    allowed = slot_types.get(rune_name)
+    if not allowed:
+        return True
+    sk = slot_kind.strip().lower()
+    if sk in allowed:
+        return True
+    if sk in ("bow", "crossbow", "spear", "sword", "axe", "mace", "dagger", "claw", "quarterstaff", "flail", "weapon 1", "weapon 2"):
+        return "weapon" in allowed
+    if sk in ("armour", "body armour", "helmet", "gloves", "boots", "shield"):
+        return "armour" in allowed
+    return False
+
+
 @dataclass
 class GearPlan:
     items: list[dict[str, str]]  # [{"slot": "Weapon 1", "raw": "..."}]
@@ -1742,12 +1795,12 @@ def synthesize_rare_jewel(
                 ]
         elif offense_profile == "chaos_dot":
             prefixes = [
-                f"{_clamp_int(13 * scale, 7, 13)}% increased Chaos Damage",
-                f"{_clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
+                f"{_clamp_int(12 * scale, 7, 12) if is_1_0_j else _clamp_int(13 * scale, 7, 13)}% increased Chaos Damage",
+                f"{_clamp_int(12 * scale, 5, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
             ]
             suffixes = [
                 f"{_clamp_int(4 * scale, 2, 4)}% increased Cast Speed",
-                f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
+                f"{_clamp_int(18 * scale, 10, 18)}% increased Mana Regeneration Rate" if is_1_0_j else f"Damaging Ailments deal damage {_clamp_int(7 * scale, 3, 7)}% faster",
             ]
         elif offense_profile == "ignite":
             prefixes = [
@@ -2782,15 +2835,7 @@ def synthesize_gear_plan(
                 w2_suf[-1] = f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life"
             else:
                 w2_suf.append(f"Leeches {min(9.9, float(t['life_leech_pct'])):g}% of Physical Damage as Life")
-        _limited_runes = {
-            "Saqawal's Rune of the Sky",
-            "Farrul's Rune of the Hunt",
-            "Idol of Thruldana",
-            "Soul Core of Opiloti",
-            "Hedgewitch Assandra's Rune of Wisdom",
-            "Jiquani's Soul Core of Munitions",
-            "Xipocado's Soul Core of Dominion",
-        }
+        _limited_runes, _ = load_mod_rune_rules()
         _fallback_rune = (
             "Greater Storm Rune" if (off_profile == "elemental_hit" and element == "Lightning")
             else ("Greater Glacial Rune" if (off_profile == "elemental_hit" and element == "Cold")
@@ -3078,11 +3123,11 @@ def synthesize_gear_plan(
             # Owl Idol (focus): 12% increased Cooldown Recovery Rate for Djinn Command skills!
             f_runes = ["Owl Idol"]
         elif rune_tier == "soul_core" and tier_name == "endgame":
-            f_runes = ["Perfect Iron Rune"]
+            f_runes = []
         elif rune_tier in ("greater", "soul_core"):
-            f_runes = ["Greater Iron Rune"]
+            f_runes = []
         elif rune_tier == "basic":
-            f_runes = ["Iron Rune"]
+            f_runes = []
         else:
             f_runes = []
         w2_raw = _make_raw_item("Engine Focus", f_base, _flatten_affixes(f_pre, f_suf), quality=q, runes=f_runes, implicits=f_imps)

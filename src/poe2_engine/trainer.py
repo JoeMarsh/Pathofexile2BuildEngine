@@ -3078,16 +3078,19 @@ def _run_loadout(
                     ]
 
         # 5) Re-witness earned config from live PoB2 group witnesses & prune unwitnessed/mismatched utilities
-        if not ev_fin.group_witnesses:
-            final_spec["includeGroupWitness"] = True
-            ev_gw = worker.evaluate_spec(final_spec)
-            if ev_gw.ok:
-                ev_fin = ev_gw
+        # Suspend Mark buffs on a throwaway evaluation so infer_earned_config and verify_build_spec
+        # agree identically on Freeze/Ailment eligibility (fixes Freezing Mark bootstrap mismatch).
+        from .mark_search import suspend_mark_buffs
+        _gw_spec = copy.deepcopy(final_spec)
+        _gw_spec["includeGroupWitness"] = True
+        suspend_mark_buffs(_gw_spec.get("skills") or [])
+        ev_gw = worker.evaluate_spec(_gw_spec)
+        ev_for_infer = ev_gw if ev_gw.ok else ev_fin
         earned_cfg = infer_earned_config(
             HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
-            eval_stats=ev_fin.stats if ev_fin.ok else None,
+            eval_stats=ev_for_infer.stats if ev_for_infer.ok else None,
             main_count=main_count, one_button=one_button, combo_pair=combo_pair,
-            supports=supports, gear=gear, group_witnesses=ev_fin.group_witnesses,
+            supports=supports, gear=gear, group_witnesses=ev_for_infer.group_witnesses,
         )
         utility_groups = prune_unwitnessed_utility_groups(
             utility_groups,
@@ -3385,7 +3388,7 @@ def _run_loadout(
                         final_spec["skills"][final_spec.get("mainSocketGroup", 1)-1]["gems"][1:]]
         if task.get("discovery_trace"):
             dependency_log["paid_links"] = link_log
-        if (task.get("dependency_search") and not is_stage1_screen and playstyle == "softcore" and not blueprint
+        if (task.get("dependency_search") and not is_stage1_screen and not blueprint
                 and ver_rep.charge_payment):
             from .tree_recovery import try_capacity_path
             capacity_log = []
@@ -3489,7 +3492,7 @@ def _run_loadout(
                                           if int(v)==1 and int(n) not in hidden]
             tree_sol.attribute_choices = dict(final_spec["attributeChoices"])
             tree_sol.ws2_evaluation = None
-    if refresh_links and ver_rep.valid and not blueprint and playstyle == "softcore":
+    if refresh_links and ver_rep.valid and not blueprint:
         from .refresh_search import restore_damage_links
 
         cross = restore_damage_links(worker, game_data, final_spec, gem, tier, one_button,
@@ -3559,7 +3562,6 @@ def _run_loadout(
                 earned_cfg = final_spec["config"]
                 eff_combo_mult = (ver_rep.freeze_duty_cycle.duty_cycle_mult * choice["dps"]
                                   / max(1.0, ver_rep.witnessed_effective_dps))
-                ver_rep.witnessed_effective_dps = choice["dps"]
     if ev_fin2.ok:
         tree_sol.evaluation = ev_fin2
         tree_sol.score = score_evaluation(

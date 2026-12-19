@@ -222,7 +222,7 @@ def propose(gd, data, goal, trace):
                 for op in sorted(asc_used - starts):
                     if gd.nodes.get(op, {}).get("isFreeAllocate") or str(op) in (source.get("weaponSets") or {}):
                         continue
-                    for on in sorted(n for n in graph.neighbors(op) if n in asc_used and n not in starts and graph.degree(n) == 1):
+                    for on in sorted(n for n in graph.neighbors(op) if n in asc_used and n not in starts and sum(1 for nb in graph.neighbors(n) if nb in asc_used) == 1):
                         if gd.nodes.get(on, {}).get("isFreeAllocate") or str(on) in (source.get("weaponSets") or {}):
                             continue
                         if on == op:

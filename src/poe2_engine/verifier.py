@@ -650,7 +650,13 @@ def witness_earned_config(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):
         cfg["conditionInfusionConsumedRecently"] = True
-    if not one_button and "eclipse" in equipped_names and (
+    if "eldritch empowerment" in asc_notables and stats.energy_shield > 0.0:
+        cfg["eldritchEmpowermentSacrifice"] = True
+    _has_stealth_source = bool(
+        {"shadow step", "withering step", "smoke bomb", "grasp of darkness", "darkness", "vanish"} & equipped_names
+        or any(k in asc_notables for k in ("embrace the darkness", "nightfall", "shadow dancer", "hidden in plain sight"))
+    )
+    if not one_button and "eclipse" in equipped_names and _has_stealth_source and (
         mlow == "blade of night"
         or stats.can_impale
         or "impale" in equipped_names
@@ -1135,7 +1141,7 @@ def verify_build_spec(
         _add_violation("duplicate_limited_augment", "deduplicate_limited_runes")
     if st.life_loss_percent_per_five_rage and st.life_cost + st.rage_life_loss_on_use >= st.life:
         _add_violation("unfunded_life_on_use", "replace_life_spending_support")
-    if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0):
+    if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0 or st.life_percent_cost > 0.0 or st.life_percent_per_second_cost > 0.0):
         _add_violation("eternal_life_cannot_pay_life_cost", "remove_life_cost_with_eternal_life")
     xbow_clip = (
         max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))

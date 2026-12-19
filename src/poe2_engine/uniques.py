@@ -452,7 +452,35 @@ def format_unique_for_pob(
         if slot == "Amulet" and enc_lines and not has_enc:
             insert_lines.extend(enc_lines)
         if slot in ("Body Armour", "Helmet", "Gloves", "Boots", "Weapon 1", "Weapon 2") and rune_lines and not has_sock and not has_runes:
-            insert_lines.extend(rune_lines)
+            from .gear import is_rune_allowed_for_slot_kind, load_mod_rune_rules
+            _lim_runes, _ = load_mod_rune_rules()
+            _base_line = (out[2] if len(out) > 2 else "").lower()
+            if slot in ("Body Armour", "Helmet", "Gloves", "Boots"):
+                _skind = slot.lower()
+            elif "focus" in _base_line:
+                _skind = "focus"
+            elif "shield" in _base_line or "buckler" in _base_line or "targe" in _base_line or "defender" in _base_line or "aegis" in _base_line:
+                _skind = "shield"
+            elif "wand" in _base_line:
+                _skind = "wand"
+            elif "staff" in _base_line and "quarterstaff" not in _base_line:
+                _skind = "staff"
+            elif "sceptre" in _base_line:
+                _skind = "sceptre"
+            else:
+                _skind = "weapon"
+            _safe_rune_lines = []
+            _dropped_any = False
+            for rln in rune_lines:
+                if rln.startswith("Rune: "):
+                    _rn = rln[6:].strip()
+                    if (slot == "Weapon 2" and _rn in _lim_runes) or not is_rune_allowed_for_slot_kind(_rn, _skind):
+                        _dropped_any = True
+                        continue
+                _safe_rune_lines.append(rln)
+            if _dropped_any:
+                _safe_rune_lines = [rln for rln in _safe_rune_lines if not rln.startswith("Sockets:") and not rln.startswith("{rune}")]
+            insert_lines.extend(_safe_rune_lines)
         if insert_lines:
             # Insert right before Implicits: (or after base name line)
             imp_idx = next((i for i, ln in enumerate(out) if ln.startswith("Implicits:")), None)
@@ -1911,6 +1939,9 @@ def optimize_unique_synergies(
             event.update(slot=slot,price=price,cap=max_single)
             if price > max_single:
                 event["status"]="over_budget"
+                continue
+            if "source: no longer obtainable" in raw.lower():
+                event["status"]="unobtainable"
                 continue
             low_u = _active_unique_text(raw)
             event["status"]="mechanic_filter"
