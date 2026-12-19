@@ -1148,7 +1148,9 @@ def simulate_boss_encounter(
     base_up = 0.94 if is_passive_tick else (0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
     base_uptime = min(0.97, base_up) * cadence * mob_up
     life_spend_ps = stats.effective_life_drain_per_sec(eff_cast_spd, xbow_clip_boss)
-    delivered_dps_base = max(0.0, stats.effective_dps * sg_boss * meta_dps_mult)
+    dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps)))
+    hit_dps_boss = max(0.0, stats.effective_dps - dot_dps_boss)
+    delivered_dps_base = max(0.0, (hit_dps_boss * sg_boss + dot_dps_boss) * meta_dps_mult)
 
     # Arena sustained DoT mitigation (70% Ele / 30% Chaos)
     arena_ele_mult = max(0.10, 1.0 - min(90.0, min_ele_res) / 100.0)

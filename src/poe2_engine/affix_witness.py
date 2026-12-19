@@ -13,7 +13,7 @@ _VALUE = re.compile(r"\((\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\)|(\d+(?:\.\d+)?)")
 
 
 def _bounds(text):
-    shape = _VALUE.sub("#", text)
+    shape = _VALUE.sub("#", text).lower()
     return {(shape, i): (float(a or v), float(b or v))
             for i, (a,b,v) in enumerate(_VALUE.findall(text))}
 

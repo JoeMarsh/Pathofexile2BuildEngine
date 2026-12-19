@@ -83,7 +83,11 @@ def check(worker, gd, econ, path, out, *, as_saved=False):
         if result["dps"] is None:
             result["issues"] = [*result["issues"], "socket_price_unavailable"]
     if report.valid and result["xml"] and (not needs_payment or report.charge_payment):
-        spec.update(config=report.witnessed_config, includeExports=True)
+        export_cfg = dict(report.witnessed_config)
+        if entry.mark_herald_groups is not None and "conditionEnemyShocked" not in (original.get("config") or {}):
+            export_cfg.pop("conditionEnemyShocked", None)
+            export_cfg.pop("ShockStacks", None)
+        spec.update(config=export_cfg, includeExports=True)
         ev = worker.evaluate_spec(spec)
         assert ev.ok
         if original.get("socketJewels"):

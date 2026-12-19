@@ -279,13 +279,15 @@ def score_evaluation(
         )
     ):
         raw_skill_cycle = 1.0
+    dot_dps_score = max(0.0, min(s.effective_dps, max(0.0, float(getattr(s, "total_dot_dps", 0.0) or 0.0))))
+    hit_dps_score = max(0.0, s.effective_dps - dot_dps_score)
+    shotgun_adjusted_dps = hit_dps_score * sg_overlap + dot_dps_score
     cycle_mult = (
         raw_skill_cycle
-        * sg_overlap
         * max(0.02, min(1.0, float(combo_rotation_mult)))
         * honest_meta_dps_multiplier(main_gem, s)
     )
-    realized_dps = s.effective_dps * cycle_mult
+    realized_dps = shotgun_adjusted_dps * cycle_mult
 
     if s.effective_dps <= 1.0:
         violations.append("Zero effective DPS (skill/weapon mismatch or unconfigured)")

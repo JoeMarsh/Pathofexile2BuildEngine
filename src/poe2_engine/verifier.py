@@ -359,13 +359,19 @@ def witness_earned_config(
     tags = set(main_gem.tags)
     from .armour_cycle import sustained_minion_break
 
-    # The player's capability flag cannot witness a summoned actor's hits,
-    # boss armour threshold, or a consuming link's reapplication cycle.
-    can_credit_break = "minion" not in tags and stats.can_armour_break
     mlow = main_gem.name.strip().lower()
     skill_flags = stats.skill_flags or {}
     sup_names = [s.name.strip().lower() for s in (supports or ())]
     sup_set = set(sup_names)
+
+    # The player's capability flag cannot witness a summoned actor's hits,
+    # boss armour threshold, or a consuming link's reapplication cycle.
+    can_credit_break = (
+        "minion" not in tags
+        and not skill_flags.get("fakeHit")
+        and "exploit weakness" not in sup_set
+        and stats.can_armour_break
+    )
     spirit_names = {g.name.strip().lower() for g in (spirit_gems or ())}
     util_gem_names: set[str] = set()
     if not one_button:
@@ -652,6 +658,8 @@ def witness_earned_config(
     ):
         cfg["conditionInStealth"] = True
         cfg["conditionAmbushing"] = True
+    if mlow == "incendiary shot" and "rapid shot" in util_gem_names and not one_button:
+        cfg["incendiaryShotConsumedHeat"] = True
     if "uruk's smelting" in equipped_names and (
         can_credit_break
         or "eroding sands" in equipped_names
@@ -1127,7 +1135,12 @@ def verify_build_spec(
         _add_violation("unfunded_life_on_use", "replace_life_spending_support")
     if st.eternal_life and (st.life_cost > 0.0 or st.life_per_second_cost > 0.0):
         _add_violation("eternal_life_cannot_pay_life_cost", "remove_life_cost_with_eternal_life")
-    eff_life_drain = st.effective_life_drain_per_sec()
+    xbow_clip = (
+        max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))
+        if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0
+        else 1.0
+    )
+    eff_life_drain = st.effective_life_drain_per_sec(xbow_clip=xbow_clip)
     eff_life_rec = max(0.0, st.life_regen) + max(0.0, st.life_leech_rate) + max(0.0, st.life_on_hit_rate)
     if eff_life_drain > 5.0 and eff_life_rec < 0.5 * eff_life_drain:
         _add_violation("unfunded_life_cost_drain", "add_life_recovery_or_remove_life_cost")

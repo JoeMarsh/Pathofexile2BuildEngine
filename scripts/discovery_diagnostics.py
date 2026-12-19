@@ -66,13 +66,15 @@ def plan(gd, ours, target, skill, player, tree, bases):
     if target["asc"] != ours["asc"]:
         raise ValueError("Different ascendancy")
     a, b = [features(x, skill, tree, bases, {}) for x in (ours, target)]
-    if a["primary"] != 1 or b["primary"] != 1:
-        raise ValueError("Requires the primary group on weapon set one")
+    if a["primary"] not in (1, 2, 3) or b["primary"] not in (1, 2, 3):
+        raise ValueError("Unsupported primary weapon set")
+    active_set = b["primary"]
+    cand_set = a["primary"]
     diff = compare(b, a)
     jobs = []
     def emit(category, label, **goal):
         jobs.append((category, label, goal))
-    target_nodes = primary(target)
+    target_nodes = primary(target, active_set)
     for category in ("ascendancy","notables","keystones"):
         for name in sorted(b[category]-a[category]):
             n = next(int(n) for n in sorted(target_nodes) if tree.get(n,{}).get("name") == name and
@@ -90,7 +92,7 @@ def plan(gd, ours, target, skill, player, tree, bases):
         emit("supports", name, kind="support", name=name)
     if a["supports"] != b["supports"] and not target.get("delivery", {}).get("host"):
         # An entire hosted package cannot replace a direct skill's support links.
-        emit("main_links", skill, kind="main_links", name=skill, links=main_links(target, skill))
+        emit("main_links", skill, kind="main_links", name=skill, links=main_links(target, skill, active_set))
     sources = source_slots(player)
     providers = provider_groups(player, target["gear"])
     def linked(name, links):
@@ -115,7 +117,8 @@ def plan(gd, ours, target, skill, player, tree, bases):
         for links in sorted(variants-current):
             emit("utility_links", name, kind="utility_links", name=name, links=list(links), **linked(name,links))
     gear = target["gear"]
-    hands = {k:gear[k] for k in ("Weapon 1","Weapon 2") if k in gear}
+    suffix = {1: "", 2: " Swap", 3: " Set 3"}[active_set]
+    hands = {k:gear[k] for k in (f"Weapon 1{suffix}", f"Weapon 2{suffix}") if k in gear}
     for name in sorted(b["weapons"]-a["weapons"]):
         emit("weapons", name, kind="pair", name="primary pair", gear=hands)
     if len(hands)==2:
@@ -135,8 +138,8 @@ def plan(gd, ours, target, skill, player, tree, bases):
         missing = b[category] - a[category] - actual
         if missing:
             raise ValueError(f"Unaccounted differences in {category}: {missing}")
-    diff["primary_ids_missing"] = sorted(map(int, target_nodes-primary(ours)))
-    diff["primary_ids_extra"] = sorted(map(int, primary(ours)-target_nodes))
+    diff["primary_ids_missing"] = sorted(map(int, target_nodes-primary(ours, cand_set)))
+    diff["primary_ids_extra"] = sorted(map(int, primary(ours, cand_set)-target_nodes))
     diff["sets"] = {str(i): dict(missing=sorted(target["sets"].get(i,set())-ours["sets"].get(i,set())),
                                 extra=sorted(ours["sets"].get(i,set())-target["sets"].get(i,set()))) for i in (1,2,3)}
     diff["extra_slots"] = sorted(set(ours["gear"])-set(gear))
@@ -166,7 +169,7 @@ def build_plan(trials, codes, refs, categories=()):
         skill = data["entry"]["main_skill"]
         code = (codes / (f.stem+".pob")).read_text(encoding="ascii")
         ours = reference(dict(code=code),skill)
-        if not data["entry"]["verified"] or main_links(ours,skill) != data["entry"]["supports"]:
+        if not data["entry"]["verified"] or main_links(ours,skill,ours["primary"]) != data["entry"]["supports"]:
             raise ValueError(f"Unverified or mismatched export {f.stem}")
         for pid, source in players.items():
             target = reference(source, skill)

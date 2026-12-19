@@ -15,12 +15,12 @@ from .variant_goal import goal_paths
 from .verifier import verify_build_spec
 
 
-def primary(build):
-    return build["nodes"] - set().union(*(s for i, s in build["sets"].items() if i != 1))
+def primary(build, active_set=1):
+    return build["nodes"] - set().union(*(s for i, s in build["sets"].items() if i != active_set))
 
 
-def main_links(build, skill):
-    return max((names for names, sets in build["groups"] if names[0] == skill and 1 in sets), key=len)[1:]
+def main_links(build, skill, active_set=1):
+    return max((names for names, sets in build["groups"] if names[0] == skill and active_set in sets), key=len)[1:]
 
 
 def passive_route(gd, spec, node):
@@ -204,6 +204,41 @@ def propose(gd, data, goal, trace):
                 trial["nodes"] = [new if int(n) == old else n for n in source["nodes"]]
                 trace["refunded"] = old
                 return trial, None
+        # Fallback: equal-cost 2-node depth-2 ascendancy branch swap (e.g. travel + notable <-> sibling travel + notable)
+        graph = gd.ascendancy_graphs.get(asc)
+        if graph is not None and goal["node"] in graph:
+            import networkx as nx
+            used = set(map(int, source["nodes"]))
+            asc_used = used & set(graph)
+            starts = {n for n in graph if gd.nodes.get(n, {}).get("isAscendancyStart")}
+            target_node = int(goal["node"])
+            target_parents = [p for p in graph.neighbors(target_node) if p not in asc_used and p not in starts]
+            for tp in sorted(target_parents):
+                anchors = [a for a in graph.neighbors(tp) if a in asc_used]
+                if not anchors:
+                    continue
+                if bool(gd.nodes.get(target_node, {}).get("isFreeAllocate")) or bool(gd.nodes.get(tp, {}).get("isFreeAllocate")):
+                    continue
+                for op in sorted(asc_used - starts):
+                    if gd.nodes.get(op, {}).get("isFreeAllocate") or str(op) in (source.get("weaponSets") or {}):
+                        continue
+                    for on in sorted(n for n in graph.neighbors(op) if n in asc_used and n not in starts and graph.degree(n) == 1):
+                        if gd.nodes.get(on, {}).get("isFreeAllocate") or str(on) in (source.get("weaponSets") or {}):
+                            continue
+                        if on == op:
+                            continue
+                        # Verify remaining allocated ascendancy nodes stay connected to start and cost is equal
+                        new_asc = (asc_used - {op, on}) | {tp, target_node}
+                        sub = graph.subgraph(new_asc)
+                        if starts and any(not nx.has_path(sub, s, n) for s in starts & new_asc for n in new_asc):
+                            continue
+                        if len(new_asc) != len(asc_used):
+                            continue
+                        trial = deepcopy(source)
+                        trial["nodes"] = [n for n in source["nodes"] if int(n) not in (op, on)] + [tp, target_node]
+                        trace["refunded"] = [op, on]
+                        trace["added_branch"] = [tp, target_node]
+                        return trial, None
         return None, "no_equal_cost_sibling"
     if kind in ("main_links", "support"):
         return _links(gd, source, e["main_skill"], goal.get("links", name), tier, trace)

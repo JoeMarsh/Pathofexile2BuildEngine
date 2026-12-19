@@ -14,9 +14,10 @@ def signature(gd, tree, bases, raw, skill):
     root, = [c.start_node_id for c in gd.classes.values() if any(a.name == asc for a in c.ascendancies)]
     info, common, sets, _ = breakdown(gd, root, build)
     profile = features(build, skill, tree, bases, {})
-    if profile["primary"] != 1:
-        raise ValueError("Requires the main skill on the first weapon set")
-    profile["primary_nodes"] = common | sets[1]
+    primary_set = profile["primary"]
+    if primary_set not in (1, 2, 3):
+        raise ValueError(f"Unsupported primary weapon set: {primary_set}")
+    profile["primary_nodes"] = common | sets[primary_set]
     return profile, info
 
 

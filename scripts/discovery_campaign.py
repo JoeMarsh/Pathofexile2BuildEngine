@@ -14,7 +14,7 @@ from discovery_diagnostics import build_plan, fingerprints
 from discovery_gate import require, state
 from discovery_search import load_ceilings
 from discovery_preferences import assemble
-from poe2_engine.affix_witness import audit_generated_weapons
+from poe2_engine.affix_witness import audit_generated_rare_items
 from poe2_engine.config import CACHE_DIR
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.economy import EconomySnapshot
@@ -84,7 +84,7 @@ def verify(folder, plan, economy, budget, *, unlimited=False):
                 issues.append("over_budget")
             else:
                 issues.extend(tree_issues(gd,trial["audit_spec"]))
-                rolls=audit_generated_weapons(trial["audit_spec"],bases)
+                rolls=audit_generated_rare_items(trial["audit_spec"],bases,include_veiled=True)
                 if any(not item["witness"] for item in rolls):
                     issues.append("missing_affix_witness")
                 row=check(worker,gd,economy,f,codes,as_saved=True)

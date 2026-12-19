@@ -652,6 +652,9 @@ def _apply_saved_uniques(
             else ""
         )
         u_skill = str(u.get("variant_skill") or main_skill or "")
+        from poe2_engine.gear import _element_for_skill
+        u_gem = game_data.find_gem(u_skill) if u_skill else None
+        u_elem = _element_for_skill(u_gem, game_data) if u_gem else ""
         pob_raw = format_unique_for_pob(
             str(meta.get("raw", "")),
             replaced_rare_raw=replaced_rare_raw,
@@ -660,6 +663,7 @@ def _apply_saved_uniques(
             tier_name=tier_name,
             offense_profile=str(getattr(gear, "offense_profile", "") or ""),
             defense_profile=str(getattr(gear, "defense_profile", "") or ""),
+            element=u_elem,
             stat_axis=str(getattr(gear, "stat_axis", "") or ""),
         )
         if not pob_raw:

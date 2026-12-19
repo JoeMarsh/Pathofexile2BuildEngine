@@ -632,8 +632,20 @@ class ProducerConsumerGraph:
                     partner_supports=("Supercritical", "Concentrated Area", "Elemental Armament II"),
                 )
 
-        # Crossbow Incendiary Shot -> Oil Grenade (Fire Exposure + Ignite Spread ground enabler)
+        # Crossbow Incendiary Shot -> Rapid Shot (Heat producer for 2.0x Ignite) or Oil Grenade fallback
         if main_gem.name.lower() == "incendiary shot":
+            rs = self.game_data.gems_by_name.get("Rapid Shot")
+            if rs and self._weapons_compatible(main_gem, rs):
+                return ComboPair(
+                    main_skill=main_gem.name,
+                    partner_skill=rs.name,
+                    mechanic="ignite",
+                    role="producer",
+                    include_partner_in_full_dps=False,
+                    rotation_dps_mult=0.90,
+                    earned_config={"conditionEnemyIgnited": True, "incendiaryShotConsumedHeat": True},
+                    partner_supports=("Martial Tempo", "Prolonged Duration II"),
+                )
             og = self.game_data.gems_by_name.get("Oil Grenade")
             if og and self._weapons_compatible(main_gem, og):
                 return ComboPair(
@@ -678,8 +690,8 @@ class ProducerConsumerGraph:
         if "poison_gas" in sm.produces and main_gem.name.lower() in ("gas arrow", "gas grenade"):
             if main_gem.name.lower() == "gas arrow":
                 det = (
-                    self.game_data.gems_by_name.get("Detonating Arrow")
-                    or self.game_data.gems_by_name.get("Rolling Magma")
+                    self.game_data.gems_by_name.get("Rolling Magma")
+                    or self.game_data.gems_by_name.get("Detonating Arrow")
                 )
             else:
                 det = (

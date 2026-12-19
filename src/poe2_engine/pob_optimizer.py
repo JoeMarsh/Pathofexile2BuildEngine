@@ -2874,6 +2874,7 @@ def optimize_pob_xml(
                     if not target_sl or target_sl in equipped_u_slots:
                         continue
                     old_raw_u = str((cur_g_items.get(target_sl) or {}).get("raw", ""))
+                    from poe2_engine.gear import _element_for_skill
                     fmt_u_raw = format_unique_for_pob(
                         uc.pob_raw,
                         replaced_rare_raw=old_raw_u,
@@ -2882,6 +2883,7 @@ def optimize_pob_xml(
                         tier_name=eff_budget,
                         offense_profile=off_g,
                         defense_profile=def_g,
+                        element=_element_for_skill(main_gem, gd),
                     )
                     if not fmt_u_raw.strip():
                         continue
