@@ -2671,7 +2671,17 @@ def optimize_passive_tree(
         if defense_profile in ("ci_es", "ci_evasion_es"):
             keywords = keywords + [("maximum energy shield", 8.0), ("recharge", 6.0), ("deflection", 5.5), ("evasion", 5.0)]
         else:
-            keywords = keywords + [("maximum life", 6.5), ("maximum energy shield", 6.5), ("armour", 4.5), ("block", 5.0), ("chaos resistance", 5.0), ("recharge", 4.5)]
+            keywords = keywords + [
+                ("maximum life", 7.5),
+                ("maximum energy shield", 6.5),
+                ("armour", 6.0),
+                ("physical damage reduction", 5.5),
+                ("block", 5.5),
+                ("life regeneration", 4.5),
+                ("leech", 4.5),
+                ("chaos resistance", 5.0),
+                ("recharge", 4.5),
+            ]
     g = game_data.main_graph
     root = cls.start_node_id
 

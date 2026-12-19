@@ -384,11 +384,13 @@ def score_evaluation(
     if not campaign_mode:
         # Guardrail Max Hit floors: let combat sim evaluate Evasion/Block/Deflect/Freeze/Range honestly
         # while catching paper-thin builds early in Softcore and enforcing strict margins in Hardcore.
-        mh_mult = 1.25 if ps == "hardcore" else 0.55
-        phys_pen_w = 75.0 if ps == "hardcore" else 18.0
+        # In sim.py, HC stress tests a 5,000 raw heavy phys hit at 80% pool (needs >= 6,250 phys max hit).
+        mh_mult_phys = 1.45 if ps == "hardcore" else 0.55
+        mh_mult_ele = 1.25 if ps == "hardcore" else 0.55
+        phys_pen_w = 95.0 if ps == "hardcore" else 18.0
         ele_pen_w = 60.0 if ps == "hardcore" else 14.0
-        target_phys = tier.target_min_phys_max_hit * mh_mult
-        target_ele = tier.target_min_ele_max_hit * mh_mult
+        target_phys = tier.target_min_phys_max_hit * mh_mult_phys
+        target_ele = tier.target_min_ele_max_hit * mh_mult_ele
         if eff_phys_max_hit < target_phys:
             ratio = (target_phys - eff_phys_max_hit) / max(1.0, target_phys)
             violations.append(f"Phys Max Hit {s.phys_max_hit:.0f} (eff {eff_phys_max_hit:.0f}) < {target_phys:.0f}")
@@ -473,6 +475,34 @@ def score_evaluation(
 
     # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap / channelling life drain on 1-Life CI or 0-regen casters!)
     life_burn_total = s.effective_life_drain_per_sec(eff_cast_rate, xbow_clip)
+    es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate)
+    if not campaign_mode and ps == "hardcore":
+        is_ci_hc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
+        hc_cont_rec = (
+            max(0.0, s.es_regen)
+            + max(0.0, s.es_leech_rate)
+            + (
+                0.0
+                if is_ci_hc
+                else (
+                    (0.0 if getattr(s, "no_life_flask_recovery", False) else max(0.0, s.life_regen))
+                    + max(0.0, s.life_leech_rate)
+                    + max(0.0, s.life_on_hit_rate)
+                )
+            )
+        )
+        hc_es_rech = (
+            max(0.0, s.es_recharge_rate) * 0.20
+            if (delay_val <= 4.5 and getattr(s, "es_recharge_applies_to_es", True))
+            else 0.0
+        )
+        hc_net_rec = hc_cont_rec + hc_es_rech - life_burn_total - es_burn_total
+        # Mirrors sim.py reduced-recovery (-38%) floor: 95/s / 0.62 ~= 153/s sustained recovery
+        if hc_net_rec < 155.0:
+            rec_ratio = (155.0 - hc_net_rec) / 155.0
+            penalty += min(55.0, rec_ratio * 42.0)
+            if hc_net_rec < 80.0:
+                violations.append(f"Low HC Sustained Recovery ({hc_net_rec:.0f}/s < 155/s)")
     life_cost_cast = life_burn_total / max(0.2, eff_cast_rate)
     if life_cost_cast > 0.5:
         is_ci_lc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
@@ -501,11 +531,11 @@ def score_evaluation(
                     f"Unfunded Life Cost Drain ({life_rec:.0f}/{life_burn:.0f} life/s)"
                 )
             else:
-                free_life_drain = max(25.0, s.life * 0.10)
+                free_life_drain = 0.0 if ps == "hardcore" else max(25.0, s.life * 0.10)
                 if net_life_drain > free_life_drain:
                     drain_frac = net_life_drain / max(100.0, s.life)
-                    penalty += min(140.0, 15.0 + drain_frac * 220.0)
-                    if drain_frac >= 0.22:
+                    penalty += min(140.0, (25.0 if ps == "hardcore" else 15.0) + drain_frac * (260.0 if ps == "hardcore" else 220.0))
+                    if drain_frac >= (0.05 if ps == "hardcore" else 0.22):
                         violations.append(
                             f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
                         )

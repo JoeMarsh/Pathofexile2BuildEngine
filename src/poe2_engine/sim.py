@@ -580,7 +580,7 @@ class MapSimReport:
     elapsed_seconds: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.deathless_rate == 0.0 and self.survival_rate > 0.0 and self.kill_rate > 0.0:
+        if self.deathless_rate == 0.0 and self.survival_rate > 0.0 and self.completion_rate > 0.0:
             self.deathless_rate = self.survival_rate
 
 

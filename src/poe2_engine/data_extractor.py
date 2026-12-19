@@ -1252,7 +1252,7 @@ class GameData:
                 continue
             if "physical" in name_low and ele_tags and "physical" not in active_tags:
                 continue
-            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed") and not (damaging_child and "physical" in active_tags):
+            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed") and (is_minion or not (damaging_child and "physical" in active_tags)):
                 continue
             if is_pure_phys and sup_eles and any(k in name_low for k in ("mastery", "penetration", "attunement")):
                 continue

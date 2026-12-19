@@ -523,6 +523,8 @@ def build_tree_topology(
             "n": str(cnode.get("name") or ""),
             "sid": str(rnode.get("stringId") or cnode.get("stringId") or ""),
         }
+        if cnode.get("isMultipleChoice"):
+            entry["mc"] = 1
         if asc_name:
             entry["a"] = asc_name
             if cnode.get("isMultipleChoiceOption") or cnode.get("isFreeAllocate") or cnode.get("isAscendancyStart"):

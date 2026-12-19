@@ -54,6 +54,14 @@ def pob_worker():
     return PoBWorker()
 
 
+_HAS_CAMPAIGN_PACK = DEFAULT_PACK_DIR.exists()
+_SKIP_NO_PACK = pytest.mark.skipif(
+    not _HAS_CAMPAIGN_PACK,
+    reason=f"External campaign boss benchmark pack not present at {DEFAULT_PACK_DIR}",
+)
+
+
+@_SKIP_NO_PACK
 def test_offline_pack_validation_directory_and_zip():
     pack_dir = load_campaign_boss_pack(DEFAULT_PACK_DIR)
     assert pack_dir.source_kind == "directory"
@@ -79,6 +87,7 @@ def test_offline_pack_validation_directory_and_zip():
         assert val_zip == val_dir
 
 
+@_SKIP_NO_PACK
 def test_unknown_resistances_and_unsampled_forms_never_coerced_to_zero():
     pack = load_campaign_boss_pack(DEFAULT_PACK_DIR)
     val = validate_campaign_boss_pack(pack)
@@ -111,6 +120,7 @@ def test_unknown_resistances_and_unsampled_forms_never_coerced_to_zero():
     }
 
 
+@_SKIP_NO_PACK
 def test_replay_parity_no_overkill_carryover_and_encounter_sensitivities():
     pack = load_campaign_boss_pack(DEFAULT_PACK_DIR)
 
@@ -143,6 +153,7 @@ def test_replay_parity_no_overkill_carryover_and_encounter_sensitivities():
     assert math.isclose(rep_dor["pools"][0]["target_life"], 88092 * 1.40, rel_tol=1e-6)  # (0.50 + 0.20) / 0.50 = 1.4x
 
 
+@_SKIP_NO_PACK
 def test_pob_worker_enemy_overrides_and_hit_test_mitigation(game_data, empty_econ, pob_worker):
     pack = load_campaign_boss_pack(DEFAULT_PACK_DIR)
     sorc = next(c for c in game_data.classes.values() if c.name == "Sorceress")
@@ -245,6 +256,7 @@ def test_pob_worker_enemy_overrides_and_hit_test_mitigation(game_data, empty_eco
     assert ev_uniq_after.stats.effective_dps == dps_before
 
 
+@_SKIP_NO_PACK
 def test_player_level_decoupled_from_fixed_enemy_level_and_baseline_unchanged(game_data, empty_econ, pob_worker):
     pack = load_campaign_boss_pack(DEFAULT_PACK_DIR)
     sample_files = sorted((Path(__file__).resolve().parents[1] / "site" / "data" / "exports").glob("*.json"))
@@ -300,6 +312,7 @@ def test_player_level_decoupled_from_fixed_enemy_level_and_baseline_unchanged(ga
     assert sc1.overall == sc2.overall
 
 
+@_SKIP_NO_PACK
 def test_xesht82_overwhelm_and_9stage_curve_classifier(game_data, empty_econ, pob_worker):
     from poe2_engine.campaign_boss_benchmark import evaluate_xesht_stage_check
     from poe2_engine.lifecycle_curve import (
