@@ -639,7 +639,9 @@ class GameData:
         extra_skill_types: frozenset[int] | None = None,
     ) -> bool:
         """Exact mirror of PoB2 `CalcTools.canGrantedEffectSupportActiveSkill`."""
-        if not support_gem.is_support:
+        if not support_gem.is_support or active_gem.is_support:
+            return False
+        if support_gem.name.strip().lower() == active_gem.name.strip().lower():
             return False
         if not self.skill_type_map or not active_gem.skill_types:
             return True
@@ -1031,6 +1033,9 @@ class GameData:
         """
         from poe2_engine.skill_profiles import get_skill_profile
 
+        if active_gem.is_support:
+            return []
+
         skill_prof = get_skill_profile(self, active_gem)
         active_tags = set(active_gem.tags) | skill_prof.effective_element_tags(active_gem)
         active_name_low = active_gem.name.lower()
@@ -1262,7 +1267,15 @@ class GameData:
                 continue
             if "physical" in name_low and ele_tags and "physical" not in active_tags:
                 continue
-            if "brutality" in name_low and ele_tags and prof not in ("phys_hit", "bleed") and not (damaging_child and "physical" in active_tags):
+            if (
+                "brutality" in name_low
+                and ele_tags
+                and prof not in ("phys_hit", "bleed")
+                and (
+                    (is_minion and bool(active_tags & {"fire", "cold", "lightning"}))
+                    or not (damaging_child and "physical" in active_tags)
+                )
+            ):
                 continue
             if is_pure_phys and sup_eles and any(k in name_low for k in ("mastery", "penetration", "attunement")):
                 continue

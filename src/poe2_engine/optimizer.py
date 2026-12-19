@@ -1552,6 +1552,95 @@ def _pick_utility_skill_groups(
                 groups.append({"label": f"{role} ({partner.name})", "enabled": True,
                                "includeInFullDPS": False, "gems": gems})
                 added_gem_names.add(partner.name.lower())
+
+    # Fill sparse gem kits up to 6 total non-item groups (main + spirit + utility) with practical
+    # 0-Spirit, weapon-matched, tier-unlocked mobility and defensive/control skills.
+    _total_groups_now = 1 + len(spirit_gems or ()) + len(groups)
+    if _total_groups_now < 6:
+        _w2_raw_util = " ".join(
+            str(it.get("raw", "")) for it in (getattr(gear, "items", None) or ()) if it.get("slot") in ("Weapon 2", "Weapon 2 Swap")
+        ).lower()
+        _has_shield_util = (
+            ("shield" in _w2_raw_util and "focus" not in _w2_raw_util and "quiver" not in _w2_raw_util)
+            or bool(tags & {"active_blocking", "shield"})
+        )
+        _has_warcry_util = any(str(g.get("label", "")).startswith("Warcry") for g in groups)
+
+        def _try_add_practical(skill_name: str, label: str, prefs: tuple[str, ...], min_tier: int = 1) -> bool:
+            nonlocal _total_groups_now
+            if _total_groups_now >= 6:
+                return False
+            sk_low = skill_name.strip().lower()
+            if sk_low in added_gem_names:
+                return False
+            g_obj = game_data.active_gems_by_name.get(skill_name)
+            if g_obj is None or g_obj.is_support or int(g_obj.spirit_cost or 0) != 0:
+                return False
+            if gem_level < max(int(min_tier), int(g_obj.tier or 1)):
+                return False
+            p_gems = _attach_supports(g_obj.name, prefs, max_sups=2, fallback_from_pob=False)
+            if not p_gems:
+                return False
+            groups.append({
+                "label": label,
+                "enabled": True,
+                "includeInFullDPS": False,
+                "gems": p_gems,
+            })
+            added_gem_names.add(g_obj.name.lower())
+            _total_groups_now += 1
+            return True
+
+        # 1. Mobility (at most 1)
+        _mobility_candidates: list[tuple[str, str, tuple[str, ...], int]] = []
+        if _has_shield_util:
+            _mobility_candidates.append(("Shield Charge", "Mobility (Shield Charge)", ("Rapid Attacks II", "Cooldown Recovery II"), 3))
+        if any(m in wtypes_low for m in ("one hand mace", "two hand mace")):
+            _mobility_candidates.append(("Leap Slam", "Mobility (Leap Slam)", ("Rapid Attacks II", "Rage III"), 7))
+        if is_bow_skill:
+            _mobility_candidates.append(("Escape Shot", "Mobility (Escape Shot)", ("Rapid Attacks II", "Freeze"), 1))
+        if "spear" in wtypes_low:
+            _mobility_candidates.append(("Disengage", "Mobility (Disengage)", ("Rapid Attacks II", "Cooldown Recovery II"), 1))
+        if is_qstaff_skill:
+            _mobility_candidates.append(("Vaulting Impact", "Mobility (Vaulting Impact)", ("Rapid Attacks II", "Magnified Area II"), 5))
+        if any(s in wtypes_low for s in ("one hand sword", "two hand sword")):
+            _mobility_candidates.append(("Rending Dash", "Mobility (Rending Dash)", ("Rapid Attacks II", "Cooldown Recovery II"), 5))
+        if "dagger" in wtypes_low:
+            _mobility_candidates.append(("Whirling Blades", "Mobility (Whirling Blades)", ("Rapid Attacks II", "Cooldown Recovery II"), 7))
+        if is_crossbow_skill:
+            _mobility_candidates.append(("Flash Grenade", "Defense (Flash Grenade)", ("Cooldown Recovery II", "Magnified Area II"), 3))
+        for _sn, _lbl, _prefs, _mt in _mobility_candidates:
+            if _try_add_practical(_sn, _lbl, _prefs, _mt):
+                break
+
+        # 2. Defensive / Control utility (while total < 6)
+        if _total_groups_now < 6:
+            if is_minion:
+                for _sn, _lbl, _prefs, _mt in (
+                    ("Unearth", "Utility (Unearth)", ("Prolonged Duration II", "Magnified Area II"), 1),
+                    ("Frost Wall", "Defense (Frost Wall)", ("Prolonged Duration II", "Cooldown Recovery II"), 9),
+                    ("Bone Cage", "Defense (Bone Cage)", ("Magnified Area II", "Pin"), 3),
+                ):
+                    if _total_groups_now >= 6:
+                        break
+                    _try_add_practical(_sn, _lbl, _prefs, _mt)
+            elif is_spell or "intelligence" in tags:
+                _spell_defs: list[tuple[str, str, tuple[str, ...], int]] = []
+                if off_prof_low in ("poison", "chaos_dot") or "chaos" in eff_tags:
+                    _spell_defs.append(("Dark Effigy", "Utility (Dark Effigy)", ("Withering Touch", "Rapid Casting II"), 7))
+                _spell_defs.extend([
+                    ("Frost Wall", "Defense (Frost Wall)", ("Prolonged Duration II", "Cooldown Recovery II"), 9),
+                    ("Bone Cage", "Defense (Bone Cage)", ("Magnified Area II", "Pin"), 3),
+                ])
+                for _sn, _lbl, _prefs, _mt in _spell_defs:
+                    if _total_groups_now >= 6:
+                        break
+                    _try_add_practical(_sn, _lbl, _prefs, _mt)
+            elif is_melee_or_slam or "strength" in tags:
+                if _has_shield_util and _total_groups_now < 6:
+                    _try_add_practical("Shield Wall", "Defense (Shield Wall)", ("Magnified Area II", "Prolonged Duration II"), 5)
+                if not _has_warcry_util and _total_groups_now < 6:
+                    _try_add_practical("Seismic Cry", "Warcry (Seismic Cry)", ("Magnified Area II", "Prolonged Duration II"), 5)
     return groups
 
 

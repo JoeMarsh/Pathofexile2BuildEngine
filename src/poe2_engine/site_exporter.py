@@ -2183,7 +2183,7 @@ def _build_leveling_roadmap(
                 role_hint: str = "utility",
                 spare_spirit: int = 0,
             ) -> list[str]:
-                if cap <= 0 or sec_gem is None:
+                if cap <= 0 or sec_gem is None or sec_gem.is_support:
                     return []
                 nonlocal used_spirit
                 sec_low = sec_gem.name.lower()
@@ -2488,7 +2488,9 @@ def _build_leveling_roadmap(
                 pname = str(glist[0].get("n") or "")
                 if not pname or pname.lower() in seen_group_names:
                     continue
-                pg = gd.gems_by_name.get(pname)
+                pg = gd.active_gems_by_name.get(pname) or gd.gems_by_name.get(pname)
+                if (pg is not None and pg.is_support) or (pg is None and gd.support_gems_by_name.get(pname) is not None):
+                    continue
                 if pg is not None:
                     if not gd.is_skill_unlocked(
                         pg,
