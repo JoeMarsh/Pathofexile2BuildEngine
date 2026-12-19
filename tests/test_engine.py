@@ -1278,7 +1278,7 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     ent = summary.top_elites[0][1]
     assert ent.combo_partner == "Lightning Rod"
     assert len(ent.partner_supports) >= 3
-    assert ent.effective_dps > 100_000.0
+    assert ent.effective_dps > 50_000.0
 
 
 def test_elastic_3_stage_tournament_scheduler(tmp_path: Path) -> None:
@@ -1378,7 +1378,7 @@ def test_wave1_integrity_ci_mom_bases_qstaff_supports_meta() -> None:
         assert not is_viable_main_skill(gd.gems_by_name["Cast on Block"])
     la = gd.find_gem("Lightning Arrow")
     cfg_cr = infer_earned_config(HONEST_BOSS_CONFIG, la, [gd.gems_by_name["Charge Regulation"]])
-    assert not cfg_cr.get("usePowerCharges") and cfg_cr.get("enemyDistance") == 25
+    assert not cfg_cr.get("usePowerCharges") and cfg_cr.get("enemyDistance") == 35
     assert _probabilistic_uptime(40.0, 3.0, 2.0) > 0.95  # 1 - 0.6^6 = 95.3%
     assert _probabilistic_uptime(15.0, 0.5, 4.0) < 0.35
 

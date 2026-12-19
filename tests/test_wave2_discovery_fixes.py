@@ -139,7 +139,7 @@ def test_bidding_iii_replaced_with_masters_will_and_family_preserved():
     from poe2_engine.data_extractor import support_family_keys
 
     gd = load_game_data()
-    src = Path("src/poe2_engine/optimizer.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "src" / "poe2_engine" / "optimizer.py").read_text(encoding="utf-8")
     assert '"Bidding III"' not in src
     assert '"Master\'s Will"' in src
     # Family exclusion between Bidding II and Master's Will stays intact!

@@ -281,7 +281,7 @@ def test_utility_mana_sustain_violation_on_zero_regen_ci_soulless():
 
 def test_trainer_solo_utils_excludes_mark_labelled_combo_partner():
     """Ensure solo_utils strips combo_pair.partner_skill even when labelled 'Mark (Sniper's Mark)'."""
-    src = Path("src/poe2_engine/trainer.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "src" / "poe2_engine" / "trainer.py").read_text(encoding="utf-8")
     assert "_partner_drop_low = combo_pair.partner_skill.strip().lower()" in src
     assert "_still_active_util = any(" in src
     # Verify the exact filter behavior

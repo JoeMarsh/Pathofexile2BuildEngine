@@ -629,8 +629,9 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     assert "Hand of Chayula" in hoc_names
     assert "Elemental Weakness" in hoc_names
     assert any(n.endswith(" Mark") for n in hoc_names)
-    assert "Ailith's Chimes" in hoc_names
-    assert any(g["label"] == "Buff (Charged Staff)" for g in u_hoc)
+    # E36: Hand of Chayula lacks ComboStacking, so Ailith's Chimes is illegal on it in PoE2 1.0.
+    assert "Ailith's Chimes" not in hoc_names
+    assert not any(g["label"] == "Buff (Charged Staff)" for g in u_hoc)
     assert not any(g["label"].startswith("Curse (") for g in u_hoc)
     assert not any(g["label"].startswith("Mark (") for g in u_hoc)
 
@@ -643,7 +644,7 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
         group_witnesses=[GroupWitness(index=2, label=hoc_grp["label"], gem_name="Hand of Chayula", is_meta=True, gems=hoc_names)],
         game_data=gd,
     )
-    assert w_cfg.get("usePowerCharges") is True
+    assert not w_cfg.get("usePowerCharges")
 
     paid_manual = evaluate_paid_boss_cycle(
         tf_gem,
