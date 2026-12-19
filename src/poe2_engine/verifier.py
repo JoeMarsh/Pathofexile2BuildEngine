@@ -239,6 +239,22 @@ def restore_earned_mark_buffs(
             mark["enableGlobal1"] = True
 
 
+def has_unfunded_life_cost_drain(stats: Any) -> bool:
+    """True when net life-cost drain exceeds 5/s and recovery is below 50% of drain."""
+    xbow_clip = (
+        max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
+        if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
+        else 1.0
+    )
+    eff_life_drain = float(stats.effective_life_drain_per_sec(xbow_clip=xbow_clip))
+    eff_life_rec = (
+        max(0.0, float(getattr(stats, "life_regen", 0.0) or 0.0))
+        + max(0.0, float(getattr(stats, "life_leech_rate", 0.0) or 0.0))
+        + max(0.0, float(getattr(stats, "life_on_hit_rate", 0.0) or 0.0))
+    )
+    return eff_life_drain > 5.0 and eff_life_rec < 0.5 * eff_life_drain
+
+
 def _charged_mark_source(
     utility_groups: list[dict[str, Any]] | None,
     stats: BuildStats,
@@ -1198,14 +1214,7 @@ def verify_build_spec(
         for gw in groups
     ):
         _add_violation("ci_berserk_life_drain", "remove_berserk_with_ci")
-    xbow_clip = (
-        max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))
-        if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0
-        else 1.0
-    )
-    eff_life_drain = st.effective_life_drain_per_sec(xbow_clip=xbow_clip)
-    eff_life_rec = max(0.0, st.life_regen) + max(0.0, st.life_leech_rate) + max(0.0, st.life_on_hit_rate)
-    if eff_life_drain > 5.0 and eff_life_rec < 0.5 * eff_life_drain:
+    if has_unfunded_life_cost_drain(st):
         _add_violation("unfunded_life_cost_drain", "add_life_recovery_or_remove_life_cost")
     from .rage_pricing import price_spec
     rage = price_spec(worker, game_data, main_gem, main_sup_gems, work_spec, ev, one_button=one_button)

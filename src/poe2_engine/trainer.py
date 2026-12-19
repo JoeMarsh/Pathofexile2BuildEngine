@@ -3274,7 +3274,8 @@ def _run_loadout(
                 partner_lift=ver_rep.partner_lift_pct, decision="retain_combo",
             )
         if ver_solo.valid and (
-            failed_freeze_setup or paid_solo_dps >= paid_combo_dps * 0.99
+            not ver_rep.valid
+            or failed_freeze_setup or paid_solo_dps >= paid_combo_dps * 0.99
             or (ver_rep.partner_lift_pct is not None and ver_rep.partner_lift_pct < 1.0)
         ):
             if selection is not None:
@@ -3358,6 +3359,234 @@ def _run_loadout(
         if accepted:
             final_spec, ver_rep = proposal, contender
             utility_groups = [g for g in utility_groups or [] if retained(g)]
+
+    # Unwitnessed Gas Cloud detonation (e.g. Gas Arrow / Gas Grenade with slow/missing detonator):
+    # strip detonator/combo groups (including any group holding a detonator-tagged active gem)
+    # and fall back cleanly to verified solo Poison Cloud (gas_stat_sets[0]).
+    if "unwitnessed_cloud_detonation" in ver_rep.hard_violations and not is_stage1_screen:
+        from poe2_engine.gas_rotation import gas_stat_sets as _gas_ss_fn
+
+        def _is_detonator_grp(grp: dict[str, Any]) -> bool:
+            if str(grp.get("label", "")).lower().startswith(("combo (", "co-dps (", "detonator (")):
+                return True
+            for _gm in (grp.get("gems") or ()):
+                if _gm.get("enabled") is False:
+                    continue
+                _go = game_data.gems_by_name.get(str(_gm.get("name", "")).strip())
+                if _go is not None and not _go.is_support and "detonator" in set(_go.tags):
+                    return True
+            return False
+
+        def _strip_mismatched_curses(groups_in: list[dict[str, Any]], bad_curses: set[str]) -> list[dict[str, Any]]:
+            if not bad_curses:
+                return groups_in
+            return [
+                g for g in groups_in
+                if not (
+                    g.get("gems")
+                    and g.get("enabled", True)
+                    and g["gems"][0].get("enabled", True)
+                    and str(g["gems"][0].get("name", "")).strip().lower() in bad_curses
+                )
+            ]
+
+        _cloud_parts = _gas_ss_fn(gem)
+        solo_cloud_utils = [grp for grp in (utility_groups or ()) if not _is_detonator_grp(grp)]
+        solo_cloud_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+            weapon_sets=ws_map_fin, active_weapon_set=1,
+            utility_groups=solo_cloud_utils, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        if _cloud_parts:
+            solo_cloud_spec["skills"][0]["gems"][0]["statSet"] = _cloud_parts[0]
+        else:
+            sync_main_skill_stat_set(solo_cloud_spec, gem, gear.offense_profile, game_data=game_data)
+        ver_cloud = verify_build_spec(
+            worker, game_data, solo_cloud_spec, gem, tier=tier, one_button=one_button,
+            run_partner_ablation=False, inspect_roundtrip_xml=True,
+        )
+        # If cloud solo unmasked a mismatched curse (e.g. Elemental Weakness on a Poison Cloud build),
+        # remove that exact rejected curse and re-verify (also forcing statSet to the cloud part if needed).
+        if not ver_cloud.valid and ver_cloud.mismatched_curses:
+            _bad_c = set(ver_cloud.mismatched_curses)
+            solo_cloud_utils = _strip_mismatched_curses(solo_cloud_utils, _bad_c)
+            solo_cloud_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=solo_cloud_utils, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            solo_cloud_spec["skills"][1:] = _strip_mismatched_curses(solo_cloud_spec["skills"][1:], _bad_c)
+            if _cloud_parts:
+                solo_cloud_spec["skills"][0]["gems"][0]["statSet"] = _cloud_parts[0]
+            ver_cloud = verify_build_spec(
+                worker, game_data, solo_cloud_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=True,
+            )
+        if not ver_cloud.valid:
+            re_cloud_sups = rescore_main_supports_for_witnessed_state(
+                worker, game_data, solo_cloud_spec, gem, supports, tier,
+                offense_profile=gear.offense_profile,
+                can_freeze_pinnacle=ver_cloud.freeze_duty_cycle.can_freeze_pinnacle,
+                **rescore_options("cloud_solo"),
+            )
+            if re_cloud_sups:
+                solo_cloud_spec = _build_spec_dict(
+                    cls, asc, tier.character_level, gem, re_cloud_sups, spirit_gems, gear,
+                    tree_sol.all_nodes, tree_sol.attribute_choices,
+                    tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+                    weapon_sets=ws_map_fin, active_weapon_set=1,
+                    utility_groups=solo_cloud_utils, game_data=game_data, main_count=main_count,
+                    one_button=one_button,
+                )
+                if _cloud_parts:
+                    solo_cloud_spec["skills"][0]["gems"][0]["statSet"] = _cloud_parts[0]
+                ver_cloud = verify_build_spec(
+                    worker, game_data, solo_cloud_spec, gem, tier=tier, one_button=one_button,
+                    run_partner_ablation=False, inspect_roundtrip_xml=True,
+                )
+                if ver_cloud.valid:
+                    supports = re_cloud_sups
+        if ver_cloud.valid and ver_cloud.xml_roundtrip_ok:
+            final_spec, ver_rep = solo_cloud_spec, ver_cloud
+            utility_groups = solo_cloud_utils
+            earned_cfg = dict(ver_cloud.witnessed_config) if ver_cloud.witnessed_config else solo_cloud_spec["config"]
+
+    # Unfunded life cost drain repair: swap life-cost supports first, then drop Blood Magic (tree node or unique item).
+    if "unfunded_life_cost_drain" in ver_rep.hard_violations and not is_stage1_screen:
+        _lc_names = {"lifetap", "atalui's bloodletting", "extraction"}
+        repaired_lc = False
+        if any(s.name.lower() in _lc_names for s in supports):
+            kept_lc = [s for s in supports if s.name.lower() not in _lc_names]
+            repl_cands = [
+                s for s in game_data.get_compatible_supports(
+                    gem, max_level=tier.character_level, limit=40,
+                    allow_lineage=is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level),
+                )
+                if s.name.lower() not in _lc_names and s.name.lower() not in {k.name.lower() for k in kept_lc}
+            ]
+            cand_sups = list(kept_lc)
+            used_lc_fams: set[str] = set()
+            from poe2_engine.data_extractor import support_family_keys
+            for k in cand_sups:
+                used_lc_fams.update(str(f).lower() for f in support_family_keys(k))
+            for rc in repl_cands:
+                if len(cand_sups) >= len(supports):
+                    break
+                rc_fams = {str(f).lower() for f in support_family_keys(rc)}
+                if rc_fams & used_lc_fams:
+                    continue
+                cand_sups.append(rc)
+                used_lc_fams.update(rc_fams)
+            lc_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, cand_sups, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            sync_main_skill_stat_set(lc_spec, gem, gear.offense_profile, game_data=game_data)
+            ver_lc = verify_build_spec(
+                worker, game_data, lc_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=True,
+            )
+            if ver_lc.valid and ver_lc.xml_roundtrip_ok:
+                supports, final_spec, ver_rep = cand_sups, lc_spec, ver_lc
+                earned_cfg = dict(ver_lc.witnessed_config) if ver_lc.witnessed_config else lc_spec["config"]
+                repaired_lc = True
+        if not repaired_lc:
+            bm_ids = {
+                int(nid) for nid in tree_sol.main_nodes
+                if str((game_data.nodes.get(int(nid)) or {}).get("name", "")).strip().lower() == "blood magic"
+            }
+            if bm_ids:
+                g_bm = game_data.main_graph_for(asc.name, tree_sol.ascendancy_nodes, extra_nodes=tree_sol.main_nodes)
+                rem_set = {int(n) for n in tree_sol.main_nodes if int(n) not in bm_ids}
+                # BFS from class start node to keep only connected passives
+                conn_main: list[int] = []
+                if cls.start_node_id in g_bm:
+                    vis = {int(cls.start_node_id)}
+                    q_bm = [int(cls.start_node_id)]
+                    while q_bm:
+                        u = q_bm.pop(0)
+                        for nb in g_bm.neighbors(u):
+                            nb_i = int(nb)
+                            if nb_i in rem_set and nb_i not in vis:
+                                vis.add(nb_i)
+                                conn_main.append(nb_i)
+                                q_bm.append(nb_i)
+                if conn_main:
+                    bm_nodes = list(dict.fromkeys([*conn_main, *tree_sol.ascendancy_nodes]))
+                    conn_set_s = {str(n) for n in conn_main}
+                    bm_attr = {k: v for k, v in (tree_sol.attribute_choices or {}).items() if str(k) in conn_set_s}
+                    bm_spec = _build_spec_dict(
+                        cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                        bm_nodes, bm_attr,
+                        tier.gem_level, tier.gem_quality, dict(HONEST_BOSS_CONFIG),
+                        weapon_sets=None, active_weapon_set=1,
+                        utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                        one_button=one_button,
+                    )
+                    sync_main_skill_stat_set(bm_spec, gem, gear.offense_profile, game_data=game_data)
+                    ver_bm = verify_build_spec(
+                        worker, game_data, bm_spec, gem, tier=tier, one_button=one_button,
+                        run_partner_ablation=False, inspect_roundtrip_xml=True,
+                    )
+                    if ver_bm.valid and ver_bm.xml_roundtrip_ok:
+                        tree_sol.main_nodes = conn_main
+                        tree_sol.weapon_set1_nodes = []
+                        tree_sol.weapon_set2_nodes = []
+                        tree_sol.attribute_choices = bm_attr
+                        ws_map_fin = None
+                        final_spec, ver_rep = bm_spec, ver_bm
+                        earned_cfg = dict(ver_bm.witnessed_config) if ver_bm.witnessed_config else bm_spec["config"]
+                        repaired_lc = True
+        if not repaired_lc:
+            # Replace any unique item granting Blood Magic (e.g. Blood Price) with the rare fallback for that slot.
+            bm_u_slots = [
+                str(it.get("slot", ""))
+                for it in (final_spec.get("items") or ())
+                if str(it.get("raw", "")).startswith("Rarity: UNIQUE")
+                and any(tok in str(it.get("raw", "")).lower() for tok in ("blood magic", "instead of mana"))
+            ]
+            if bm_u_slots:
+                from poe2_engine.gear import synthesize_gear_plan as _synth_bm_rare
+                rare_fb = _synth_bm_rare(
+                    game_data, gem, tier_name=tier.rare_tier, char_level=tier.character_level,
+                    economy=economy, max_divines=eff_max_div, ascendancy_name=asc.name,
+                    defense_profile_override=gear.defense_profile,
+                    offense_profile_override=gear.offense_profile,
+                    weapon_type_override=gear.weapon_type,
+                )
+                rare_by_sl = {str(x.get("slot", "")): str(x.get("raw", "")) for x in rare_fb.items if str(x.get("raw", "")).startswith("Rarity: RARE")}
+                bm_u_spec = copy.deepcopy(final_spec)
+                replaced_any = False
+                for _it in bm_u_spec.get("items") or ():
+                    _sl = str(_it.get("slot", ""))
+                    if _sl in bm_u_slots and _sl in rare_by_sl:
+                        _it["raw"] = rare_by_sl[_sl]
+                        replaced_any = True
+                if replaced_any:
+                    bm_u_spec["config"] = dict(HONEST_BOSS_CONFIG)
+                    sync_main_skill_stat_set(bm_u_spec, gem, gear.offense_profile, game_data=game_data)
+                    ver_bmu = verify_build_spec(
+                        worker, game_data, bm_u_spec, gem, tier=tier, one_button=one_button,
+                        run_partner_ablation=False, inspect_roundtrip_xml=True,
+                    )
+                    if ver_bmu.valid and ver_bmu.xml_roundtrip_ok:
+                        gear.items = list(bm_u_spec["items"])
+                        gear.equipped_uniques = [
+                            u for u in (gear.equipped_uniques or ())
+                            if str(u.get("slot", "")) not in bm_u_slots
+                        ]
+                        final_spec, ver_rep = bm_u_spec, ver_bmu
+                        earned_cfg = dict(ver_bmu.witnessed_config) if ver_bmu.witnessed_config else bm_u_spec["config"]
 
     # A support that wins on a fully funded hit may lose over the rotation.
     # Rank replacements without Rage, then verify both at their own cadence.

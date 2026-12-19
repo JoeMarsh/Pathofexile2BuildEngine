@@ -132,7 +132,7 @@ def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> t
     mlow = main_gem.name.lower()
     asc_low = ascendancy_name.strip().lower()
     desc_low = (main_gem.description or "").lower()
-    if "minion" in tags and mlow != "manifest weapon":
+    if "minion" in tags and mlow != "manifest weapon" and "attack" not in tags:
         return ("minion_spirit",)
     # Pure Chaos DoT spells never scale profitably with hit_crit (dead Spell Crit Wand/Focus/Amulet!)
     if mlow in ("essence drain", "contagion"):
@@ -828,8 +828,12 @@ def _weapon_type_for_skill(gem: GemInfo, game_data: GameData) -> str:
                     if b.get("subType") == "Warstaff" or "quarterstaff" in b["name"].lower():
                         return "Quarterstaff"
         return gem.weapon_types[0]
-    if "minion" in tags:
+    if "minion" in tags and "attack" not in tags:
         return "Sceptre"
+    if "warcry" in tags:
+        if "Two Hand Mace" in game_data.bases_by_type:
+            return "Two Hand Mace"
+        return "One Hand Mace"
     # PoE2 1.0 Attack Traps & Hazards: prefer Trap/TrapTool when loaded in PoB2, falling back to Dagger!
     if "trap" in tags:
         if "Trap" in game_data.bases_by_type:
@@ -2638,7 +2642,7 @@ def synthesize_gear_plan(
     base_weapon_type = "Unarmed" if is_hollow_palm else _weapon_type_for_skill(main_gem, game_data)
     element = _element_for_skill(main_gem)
     is_spell = is_meta_trigger or ("spell" in main_gem.tags and "attack" not in main_gem.tags)
-    is_minion = "minion" in main_gem.tags and not is_manifest_weapon
+    is_minion = "minion" in main_gem.tags and not is_manifest_weapon and "attack" not in main_gem.tags
     is_crit_minion = _is_crit_caster_minion(main_gem)
     is_command_minion = is_minion and (
         "command" in main_gem.tags
@@ -2741,8 +2745,8 @@ def synthesize_gear_plan(
         w_imps = _resolve_base_implicits(game_data, w_base, tier_name)
         w_pre: list[str | tuple[str, ...]] = []
         w_suf: list[str | tuple[str, ...]] = []
-        if is_spell or is_minion:
-            if is_minion:
+        if (is_spell or weapon_type in ("Wand", "Staff")) or (is_minion and weapon_type == "Sceptre"):
+            if is_minion and weapon_type == "Sceptre":
                 m_lvl = min(cap_sceptre_minion_lvl, int(t["gem_lvl"]))
                 if is_1_0:
                     # PoE2 1.0 Sceptre: +Level of all Minion Skills moved to Prefix! (3P + 3S)

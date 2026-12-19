@@ -2372,6 +2372,22 @@ def _default_stat_set_for_gem(
         has_parried=has_parried,
         has_poison_enabler=has_poison_enabler,
     )
+    # Non-damaging wrapper statSet 1 fallback (e.g. Elemental Sundering 'Pulse', Frozen Locus 'Crystal',
+    # Rolling Slam wrapper, Spearfield wrapper) — pick the first unconditional damaging sub-part.
+    if rec.stat_set == 1 and float(getattr(rec, "effective_dps", 0.0) or 0.0) <= 0.0 and len(labels) >= 2:
+        from poe2_engine.skill_profiles import classify_part_condition
+
+        wrapper_lbl = labels[0][1].strip()
+        if wrapper_lbl in (low, "pulse", "crystal"):
+            for pref_lbl in ("second slam", "first slam"):
+                hit_idx = next((idx for idx, lbl in labels[1:] if lbl.strip() == pref_lbl), None)
+                if hit_idx is not None:
+                    return hit_idx
+            desc_low_ss = (gem.description or "").lower()
+            for idx, lbl in labels[1:]:
+                if not classify_part_condition(lbl, "", desc_low_ss):
+                    if any(k in lbl for k in ("explosion", "slam", "cold", "fire", "lightning", "impact", "hit", "burst")):
+                        return idx
     return rec.stat_set if rec.stat_set >= 1 else 1
 
 
@@ -3693,8 +3709,8 @@ def _build_spec_dict(
                 }
                 ag_gems = [{"id": g_obj.id, "name": g_obj.name, "level": gem_level, "quality": gem_quality}]
                 for sn in pref_map.get(glow, ()):
-                    so = game_data.gems_by_name.get(sn)
-                    if so:
+                    so = game_data.support_gems_by_name.get(sn) or game_data.gems_by_name.get(sn)
+                    if so and so.is_support and game_data.can_support_gem(g_obj, so):
                         ag_gems.append({"id": so.id, "name": so.name, "level": 1, "quality": 0})
                 if len(ag_gems) > 1 and glow not in existing_labels_low:
                     asc_grp = {
@@ -4960,6 +4976,9 @@ def optimize_support_gems(
         best_eval = _trial_evaluation(base_spec, chosen)
         best_raw_dps = _eval_dps_metric(best_eval, enforce_mana=False)
 
+    _life_cost_sup_names = {"lifetap", "atalui's bloodletting", "extraction"}
+    from poe2_engine.verifier import has_unfunded_life_cost_drain
+
     marginal: list[tuple[float, GemInfo]] = []
     conditional = set()
     if screen is not None:
@@ -4974,6 +4993,10 @@ def optimize_support_gems(
         )
         ev = _trial_evaluation(test_spec, [sup])
         if ev.ok:
+            if sup.name.lower() in _life_cost_sup_names and has_unfunded_life_cost_drain(ev.stats):
+                if screen is not None:
+                    screen["damage"][sup.name] = dict(dps=0.0, passed=False, reason="unfunded_life_cost_drain")
+                continue
             s_dps = _eval_dps_metric(ev, enforce_mana=False)
             if screen is not None:
                 screen["damage"][sup.name] = dict(dps=s_dps, passed=s_dps > best_raw_dps * 1.005)
@@ -5078,6 +5101,9 @@ def optimize_support_gems(
             if not ev.ok:
                 attempt.update(status="evaluation_failed", reason=ev.error)
             if ev.ok:
+                if sup_low in _life_cost_sup_names and has_unfunded_life_cost_drain(ev.stats):
+                    attempt.update(status="unfunded_life_cost_drain")
+                    continue
                 s_dps = _eval_dps_metric(ev, enforce_mana=False)
                 # Freeze-consuming payoff supports (e.g. Biting Frost I/II) grant SkillConsumesFreeze:
                 # only 1 single hit consumes each Boss Freeze cycle! Evaluate paid single-consumption duty-cycle DPS
@@ -5192,6 +5218,11 @@ def optimize_support_gems(
                     if screen is not None:
                         screen.setdefault("mana_trials", []).append(dict(
                             links=[g.name for g in trial_ms], error=ev_ms.error or "pob_eval_failed"))
+                    continue
+                if ms_gem.name.lower() in _life_cost_sup_names and has_unfunded_life_cost_drain(ev_ms.stats):
+                    if screen is not None:
+                        screen.setdefault("mana_trials", []).append(dict(
+                            links=[g.name for g in trial_ms], error="unfunded_life_cost_drain"))
                     continue
                 s_dps_ms = _eval_dps_metric(ev_ms, enforce_mana=True)
                 if screen is not None:

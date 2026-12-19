@@ -3238,6 +3238,7 @@ def _eligible_keystones(
     has_shield: bool = False,
     glancing_uses_deflect: bool = False,
     has_dual_curse: bool = False,
+    game_data: GameData | None = None,
 ) -> set[str]:
     """Identify PoE2 0.5 meta keystones compatible with this build's archetype to test live in PoB2."""
     tags = set(main_gem.tags)
@@ -3299,7 +3300,9 @@ def _eligible_keystones(
     if "fire" in tags and "spell" in tags:
         allowed.add("Blackflame Covenant")
     if "attack" in tags:
-        allowed.add("Resonance")
+        from .charge_cycle import needs_frenzy
+        if not (hasattr(game_data, "gem_has_skill_type") and needs_frenzy(game_data, main_gem)):
+            allowed.add("Resonance")
         gem_wts = " ".join(main_gem.weapon_types).lower()
         if empty_offhand and (
             wt_low in _DANCE_WITH_DEATH_WEAPONS
@@ -3373,6 +3376,7 @@ def _explore_beneficial_keystones(
             for line in game_data.nodes.get(19288, {}).get("stats", ())
         ),
         has_dual_curse=has_dual_curse,
+        game_data=game_data,
     )
     if not eligible_names:
         return best_main, best_attr, best_eval, best_score, best_obj
@@ -3488,6 +3492,10 @@ def _explore_beneficial_keystones(
         ev, sc, obj = eval_fn(cand_main, asc_nodes, cand_attr)
         if not ev.ok:
             continue
+        if ks_nm_cand == "Blood Magic":
+            from poe2_engine.verifier import has_unfunded_life_cost_drain
+            if has_unfunded_life_cost_drain(ev.stats):
+                continue
         # A profitable route can hide a harmful last point. Test the same
         # connecting passives without the optional defensive keystone.
         if ks_nm_cand in {"Eldritch Battery", "Chaos Inoculation", "Glancing Blows"}:
