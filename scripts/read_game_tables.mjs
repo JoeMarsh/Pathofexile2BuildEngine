@@ -39,9 +39,22 @@ const include = {
   GrantedEffectStatSets: 'Id Label ConstantStats ConstantStatsValues ImplicitStats',
   GrantedEffectStatSetsPerLevel: 'StatSet GemLevel AdditionalStats AdditionalStatsValues AdditionalFlags FloatStats FloatStatsValues BaseMultiplier',
   GrantedEffectQualityStats: 'GrantedEffect Stats StatsValuesPermille ApplyToStatSets AltStats AltStatValuesPermille AltApplyToStatSets',
-  GrantedEffects: 'Id IsSupport AllowedActiveSkillTypes ExcludedActiveSkillTypes AddedActiveSkillTypes ActiveSkill StatSet AdditionalStatSets CostTypes CastTime SupportWeaponRestrictions',
+  GrantedEffects: 'Id IsSupport AllowedActiveSkillTypes ExcludedActiveSkillTypes AddedActiveSkillTypes ActiveSkill StatSet AdditionalStatSets CostTypes CastTime SupportWeaponRestrictions MinionType CooldownNotRecoverDuringActive',
   GrantedEffectsPerLevel: 'GrantedEffect Level CostAmounts CostMultiplier Cooldown AttackSpeedMultiplier AttackTime Reservation ReservationMultiplier',
-  ActiveSkills: 'Id DisplayedName ActiveSkillTypes WeaponRequirements GrantedEffect Description',
+  ActiveSkills: 'Id DisplayedName ActiveSkillTypes WeaponRequirements GrantedEffect Description ActionType ActiveSkillTargetTypes SkillTotemId AlternateSkillTargetingBehaviour MinionActiveSkillTypes',
+  ActiveSkillType: 'Id FlagStat',
+  ActionTypes: 'Id',
+  GrantedEffectLabels: 'Id Text',
+  AlternateSkillTargetingBehaviours: 'Id MaxDistance TargetingFlags',
+  Projectiles: 'Id ProjectileSpeed UseTargetLocation CollisionRadius CollisionCandidateRadius BounceOverride CollisionBehaviourFlags',
+  GeometryProjectiles: 'Id Projectile GeometryChannel',
+  BallisticBounceBehaviour: 'Id @1:Param1 @2:Param2 @3:MaxBounces @4:BounceOffTerrain @5:Param5 @6:IsGrenade',
+  BallisticBounceOverride: 'Id @1:RestitutionX @2:RestitutionY @3:RestitutionZ @4:Flag4 @5:BounceLimit @6:GravityMult @7:Flag7 @8:Param8 @9:Flag9 @10:Param10 @11:Param11',
+  GroundEffects: 'GroundEffectTypesKey AOFile EndEffect BuffVisual1 BuffVisual2 Animation',
+  GroundEffectTypes: 'Id Stat BuffDefinition1 BuffDefinition2',
+  MinionType: 'Id LimitStat ActiveCountStat Invulnerable',
+  CrossbowSkillBoltOverride: 'ActiveSkill ProjectileOverride',
+  ProjectileOverrides: 'Id',
   GemEffects: 'Id Name GrantedEffect GemTags AdditionalGrantedEffects SupportName SupportText',
   GemTags: 'Id Name',
   SkillGems: 'BaseItemType GemEffects MinLevelReq Tier GemType',
@@ -91,6 +104,14 @@ try {
     })
     if (offset !== data.rowLength) throw Error(table + ' expected ' + offset + ' bytes but found ' + data.rowLength)
     const values = columns.split(' ').map(column => {
+      const pos = /^@(\d+):([A-Za-z0-9_]+)$/.exec(column)
+      if (pos) {
+        const idx = Number(pos[1])
+        const alias = pos[2]
+        const header = headers[idx]
+        if (!header) throw Error('Missing positional column ' + table + '@' + idx)
+        return [alias, readColumn(header, data)]
+      }
       const header = headers.find(h => h.name === column)
       if (!header) throw Error('Missing column ' + table + '.' + column)
       return [column, readColumn(header, data)]

@@ -1,0 +1,752 @@
+"""Phase 2 tests: multi-part travel witnesses, 1-button payoff eligibility, PackClearOption, and partner swap."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from poe2_engine.config import CACHE_DIR
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
+from poe2_engine.sim import (
+    MAP_PROFILES,
+    PackClearOption,
+    _select_best_pack_clear_option,
+    simulate_build_suite,
+    simulate_map_run,
+)
+from poe2_engine.synergy import ComboPair, candidate_clear_skills, is_one_button_skill
+from poe2_engine.trainer import _build_pack_clear_options
+
+
+def _resolve_cache_dir() -> Path:
+    if (CACHE_DIR / "gems.json").exists():
+        return CACHE_DIR
+    sibling = Path(r"G:\Pathofexile2BuildEngine\data\cache")
+    if (sibling / "gems.json").exists():
+        return sibling
+    return CACHE_DIR
+
+
+def _load_gd():
+    return load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+
+
+def _base_stats(**overrides: object) -> BuildStats:
+    base = BuildStats.from_dict({
+        "effectiveDPS": 400_000,
+        "totalDPS": 400_000,
+        "combinedDPS": 400_000,
+        "fullDPS": 400_000,
+        "physicalDPS": 400_000,
+        "speed": 1.4,
+        "mana": 900,
+        "manaUnreserved": 750,
+        "manaCost": 35,
+        "manaRegen": 120,
+        "life": 3_600,
+        "lifeRegen": 250,
+        "lifeLeechRate": 300,
+        "physMaxHit": 6_500,
+        "fireMaxHit": 18_000,
+        "coldMaxHit": 18_000,
+        "lightningMaxHit": 18_000,
+        "minEleMaxHit": 18_000,
+        "chaosMaxHit": 6_500,
+        "fireRes": 75,
+        "coldRes": 75,
+        "lightningRes": 75,
+        "chaosRes": 60,
+        "armour": 14_000,
+        "totalEHP": 55_000,
+        "moveSpeedMod": 1.25,
+        "areaOfEffectMod": 1.35,
+    })
+    return replace(base, **overrides)
+
+
+def test_is_one_button_skill_allows_unconditional_payoffs_and_blocks_consumers():
+    gd = _load_gd()
+    # Unconditional base-hit attacks with optional bonus payoff tag (e.g. Sunder, Leap Slam)
+    for name in ("Sunder", "Leap Slam", "Vaulting Impact", "Rending Dash"):
+        gem = gd.find_gem(name)
+        ok, reason = is_one_button_skill(gem, game_data=gd)
+        assert ok, f"{name} should be 1-button clear capable (got {reason!r})"
+        ok_no_gd, reason2 = is_one_button_skill(gem)
+        assert ok_no_gd, f"{name} without game_data should still be 1-button (got {reason2!r})"
+
+    # True setup/ailment/charge consumers MUST remain excluded
+    for name in (
+        "Fragmentation Rounds",
+        "Snap",
+        "Hexblast",
+        "Elemental Sundering",
+        "Snipe",
+        "Lightning Conduit",
+        "Shockburst Shards",
+        "Blood Hunt",
+        "Siphoning Strike",
+        "Tempest Bell",
+        "Detonate Dead",
+    ):
+        gem = gd.find_gem(name)
+        ok, _ = is_one_button_skill(gem, game_data=gd)
+        assert not ok, f"{name} requires setup and must NOT pass is_one_button_skill"
+
+    # candidate_clear_skills for mace slams can now discover Sunder
+    eq = gd.find_gem("Earthquake")
+    clear_names = {g.name for g in candidate_clear_skills(eq, gd, limit=20)}
+    assert "Sunder" in clear_names
+
+
+def test_pack_clear_option_selects_best_of_main_partner_combo_for_trash():
+    gd = _load_gd()
+    sw = gd.find_gem("Shield Wall")
+    sunder = gd.find_gem("Sunder")
+    eq = gd.find_gem("Earthquake")
+
+    # 1. Slow unslammed Shield Wall vs fast 1-button Sunder partner vs 2-button combo:
+    #    1-button Sunder must win trash packs while combo stays active on Rares & Boss.
+    st_main_solo = _base_stats(effective_dps=140_000, speed=1.35, mana_cost=120)
+    st_partner_sunder = _base_stats(effective_dps=520_000, speed=1.05, mana_cost=55)
+    st_combo = _base_stats(effective_dps=750_000, speed=1.20, mana_cost=140)
+
+    opts = [
+        PackClearOption(mode="main", gem=sw, stats=st_main_solo, label="Main (Shield Wall)"),
+        PackClearOption(mode="partner", gem=sunder, stats=st_partner_sunder, label="Partner (Sunder)"),
+        PackClearOption(mode="combo", gem=sw, stats=st_combo, combo_rotation_mult=0.55, label="Combo"),
+    ]
+    chosen = _select_best_pack_clear_option(opts, MAP_PROFILES["waystone_t15_juiced"], None, "softcore")
+    assert chosen is not None and chosen.mode == "partner" and chosen.gem is sunder
+
+    rep = simulate_map_run(
+        st_main_solo,
+        main_gem=sw,
+        boss_stats=st_combo,
+        rare_stats=st_combo,
+        runs=4,
+        seed=123,
+        playstyle="softcore",
+        pack_clear_options=opts,
+    )
+    assert rep.selected_pack_mode == "partner"
+    assert rep.selected_pack_skill == "Sunder"
+
+    # Compare against main-only: 1-button Sunder partner must clear packs noticeably faster
+    rep_main_only = simulate_map_run(
+        st_main_solo,
+        main_gem=sw,
+        boss_stats=st_combo,
+        rare_stats=st_combo,
+        runs=4,
+        seed=123,
+        playstyle="softcore",
+    )
+    assert rep.pack_clear_seconds < rep_main_only.pack_clear_seconds
+
+    # 2. Delayed partner (e.g. Earthquake with high action_delay_s and lower hit DPS) loses to strong main/combo
+    st_eq_slow = _base_stats(effective_dps=120_000, speed=1.4)
+    opts_delayed = [
+        PackClearOption(mode="main", gem=sw, stats=_base_stats(effective_dps=450_000, speed=1.5)),
+        PackClearOption(mode="partner", gem=eq, stats=st_eq_slow, action_delay_s=1.5),
+        PackClearOption(mode="combo", gem=sw, stats=st_combo, combo_rotation_mult=0.55),
+    ]
+    chosen_d = _select_best_pack_clear_option(opts_delayed, MAP_PROFILES["waystone_t15_juiced"], None, "softcore")
+    assert chosen_d is not None and chosen_d.mode != "partner"
+
+
+def test_build_pack_clear_options_extracts_equipped_partner_witness():
+    gd = _load_gd()
+    sw = gd.find_gem("Shield Wall")
+    st_boss = _base_stats(effective_dps=700_000, speed=1.35)
+    gw_sunder = GroupWitness(
+        index=2,
+        label="Co-DPS (Sunder [wall_shatter])",
+        gem_name="Sunder",
+        own_dps=440_000.0,
+        average_damage=440_000.0,
+        speed=1.0,
+        mana_cost=65.0,
+        area_of_effect_mod=1.4,
+    )
+    ev_boss = EvaluationResult(
+        ok=True,
+        character_level=95,
+        class_name="Warrior",
+        ascendancy_name="Smith of Kitava",
+        main_skill_name="Shield Wall",
+        used_passives=118,
+        used_ascendancy=8,
+        stats=st_boss,
+        group_witnesses=[
+            GroupWitness(index=1, label="Main Skill", gem_name="Shield Wall", own_dps=600_000.0, speed=1.35),
+            gw_sunder,
+        ],
+    )
+    pair = ComboPair(
+        main_skill="Shield Wall",
+        partner_skill="Sunder",
+        mechanic="wall_shatter",
+        role="co_dps_payoff",
+        include_partner_in_full_dps=True,
+        rotation_dps_mult=0.55,
+    )
+    # Without a separate solo map_eval, a 2-button combo build must not fabricate
+    # a 1-button "main" option from combo-buffed boss_eval; only partner & combo compete.
+    opts_no_map = _build_pack_clear_options(sw, ev_boss, None, combo_rotation_mult=0.55, combo_pair=pair, game_data=gd)
+    assert {o.mode for o in opts_no_map} == {"partner", "combo"}
+
+    # With an honest solo main_eval (e.g. unslammed Shield Wall), all 3 options compete cleanly.
+    ev_main_solo = replace(ev_boss, stats=_base_stats(effective_dps=140_000, speed=1.35))
+    opts = _build_pack_clear_options(sw, ev_boss, ev_main_solo, combo_rotation_mult=0.55, combo_pair=pair, game_data=gd)
+    modes = {o.mode: o for o in opts}
+    assert set(modes.keys()) == {"main", "partner", "combo"}
+    assert modes["partner"].gem.name == "Sunder"
+    assert modes["partner"].stats.effective_dps == pytest.approx(440_000.0)
+    assert modes["partner"].stats.area_of_effect_mod == pytest.approx(1.4)
+
+    suite = simulate_build_suite(
+        ev_boss, main_gem=sw, boss_runs=4, map_runs=7, seed=42,
+        combo_rotation_mult=0.55, playstyle="softcore", pack_clear_options=opts,
+    )
+    assert suite.t15_map.selected_pack_mode == "partner"
+    assert suite.t15_map.selected_pack_skill == "Sunder"
+
+
+def test_live_pob_witness_exposes_charge_slam_terminal_statset_generically():
+    """Live PoBWorker test: Stampede partner witness resolves terminal Slam (statSet 2) generically via display_charge_speed_is_move_speed."""
+    spec = {
+        "classId": 6,
+        "ascendancyId": 0,
+        "level": 90,
+        "nodes": [],
+        "items": [
+            {
+                "slot": "Weapon 1",
+                "raw": "Rarity: RARE\nTest Mace\nWooden Club\nQuality: 20\nImplicits: 0\nAdds 60 to 120 Physical Damage\n140% increased Physical Damage",
+            },
+            {
+                "slot": "Weapon 2",
+                "raw": "Rarity: RARE\nTest Shield\nSplintered Tower Shield\nQuality: 20\nImplicits: 0\n+250 to Armour\n+400 to Strength",
+            },
+        ],
+        "skills": [
+            {"label": "Main Skill", "enabled": True, "gems": [{"name": "Shield Wall", "level": 20, "quality": 20}]},
+            {"label": "Co-DPS (Stampede [wall_shatter])", "enabled": True, "gems": [{"name": "Stampede", "level": 20, "quality": 20}]},
+            {"label": "Co-DPS (Sunder [wall_shatter])", "enabled": True, "gems": [{"name": "Sunder", "level": 20, "quality": 20}]},
+        ],
+        "mainSocketGroup": 1,
+        "activeWeaponSet": 1,
+        "config": {"enemyIsBoss": "Pinnacle", "enemyLevel": 82},
+        "includeGroupWitness": True,
+        "includeExports": False,
+    }
+    with closing(PoBWorker()) as worker:
+        ev = worker.evaluate_spec(spec)
+        assert ev.ok, ev.error
+        assert ev.stats.area_radius > 0.0
+        assert ev.stats.skill_duration > 0.0
+        by_name = {gw.gem_name: gw for gw in ev.group_witnesses}
+        stampede = by_name["Stampede"]
+        sunder = by_name["Sunder"]
+        # Stampede carries display_charge_speed_is_move_speed -> terminal Slam (statSet 2) witnessed generically
+        assert stampede.uses_charge_move_speed is True
+        assert stampede.terminal_stat_set == 2
+        assert stampede.terminal_average_damage > stampede.average_damage * 2.0
+        assert stampede.terminal_dps > stampede.own_dps * 2.0
+        assert stampede.terminal_area_radius > stampede.area_radius
+        assert stampede.area_of_effect_mod > 0.0
+        # Grounded slam Sunder does NOT trigger charge-move-speed terminal override
+        assert sunder.uses_charge_move_speed is False
+        assert sunder.terminal_stat_set == 0
+        assert sunder.area_of_effect_mod > 0.0
+
+
+def test_geometry_driven_coverage_scales_by_archetype_and_aoe():
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    gd = _load_gd()
+    st_base = _base_stats(area_of_effect_mod=1.0)
+    st_big_aoe = _base_stats(area_of_effect_mod=1.8)
+
+    sunder = gd.find_gem("Sunder")
+    strike = gd.find_gem("Mace Strike")
+    comet = gd.find_gem("Comet")
+    sw = gd.find_gem("Shield Wall")
+    stampede = gd.find_gem("Stampede")
+
+    geo_sunder = resolve_skill_geometry("Sunder", eval_stats=st_base)
+    geo_strike = resolve_skill_geometry("Mace Strike", eval_stats=st_base)
+    geo_comet_1 = resolve_skill_geometry("Comet", eval_stats=st_base)
+    geo_comet_2 = resolve_skill_geometry("Comet", eval_stats=st_big_aoe)
+    geo_sw = resolve_skill_geometry("Shield Wall", eval_stats=st_base)
+    geo_stampede = resolve_skill_geometry("Stampede", eval_stats=st_base)
+
+    assert geo_sunder is not None and geo_strike is not None
+    assert geo_comet_1 is not None and geo_comet_2 is not None
+    assert geo_sw is not None and geo_stampede is not None
+
+    cov_sunder = _skill_coverage_factor(sunder, aoe_mod=1.0, stats=st_base, geometry=geo_sunder)
+    cov_strike = _skill_coverage_factor(strike, aoe_mod=1.0, stats=st_base, geometry=geo_strike)
+    cov_comet_1 = _skill_coverage_factor(comet, aoe_mod=1.0, stats=st_base, geometry=geo_comet_1)
+    cov_comet_2 = _skill_coverage_factor(comet, aoe_mod=1.8, stats=st_big_aoe, geometry=geo_comet_2)
+    cov_sw = _skill_coverage_factor(sw, aoe_mod=1.0, stats=st_base, geometry=geo_sw)
+    cov_stampede = _skill_coverage_factor(stampede, aoe_mod=1.0, stats=st_base, geometry=geo_stampede)
+
+    # Expanding fissure cascade (Sunder) hits far more of a 3.2m pack than a narrow melee strike
+    assert cov_sunder > cov_strike + 2.5
+    # AoE investment increases Comet's geometric pack coverage monotonically
+    assert cov_comet_2 > cov_comet_1
+    # Shield Wall arc & Stampede terminal slam both resolve cleanly into valid pack coverage bounds
+    assert 3.0 <= cov_sw <= 9.0
+    assert cov_stampede > cov_strike + 2.0
+
+    # Secondary projectile count ("count" key, e.g. Ice Shot shard cone) adds real pack coverage
+    ice_shot = gd.find_gem("Ice Shot")
+    geo_ice_shot = resolve_skill_geometry("Ice Shot", eval_stats=st_base)
+    assert geo_ice_shot is not None and isinstance(geo_ice_shot.secondary, dict) and geo_ice_shot.secondary.get("count", 0) > 0
+    geo_ice_shot_no_sec = replace(geo_ice_shot, secondary=None)
+    cov_is_with = _skill_coverage_factor(ice_shot, aoe_mod=1.0, stats=st_base, geometry=geo_ice_shot)
+    cov_is_without = _skill_coverage_factor(ice_shot, aoe_mod=1.0, stats=st_base, geometry=geo_ice_shot_no_sec)
+    assert cov_is_with > cov_is_without + 0.8
+
+
+def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
+    """Phase 2.3 (#32/#33): travel tag on offensive melee-commitment skills must NOT grant evasive dodge bonus."""
+    from poe2_engine.sim import _build_telegraph_dodge_profile
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    gd = _load_gd()
+    st = _base_stats(speed=1.35, move_speed_mod=1.20)
+    st_blink = replace(st, active_buffs=["Blink"])
+
+    stampede = gd.find_gem("Stampede")
+    shield_charge = gd.find_gem("Shield Charge")
+    leap_slam = gd.find_gem("Leap Slam")
+    flicker = gd.find_gem("Flicker Strike")
+    comet = gd.find_gem("Comet")
+    arc = gd.find_gem("Arc")
+    sunder = gd.find_gem("Sunder")
+    sw = gd.find_gem("Shield Wall")
+    strike = gd.find_gem("Mace Strike")
+
+    geo_stampede = resolve_skill_geometry("Stampede", eval_stats=st)
+    geo_sc = resolve_skill_geometry("Shield Charge", eval_stats=st)
+    geo_leap = resolve_skill_geometry("Leap Slam", eval_stats=st)
+    geo_flicker = resolve_skill_geometry("Flicker Strike", eval_stats=st)
+    geo_comet = resolve_skill_geometry("Comet", eval_stats=st)
+    geo_arc = resolve_skill_geometry("Arc", eval_stats=st)
+    geo_sunder = resolve_skill_geometry("Sunder", eval_stats=st)
+    geo_sw = resolve_skill_geometry("Shield Wall", eval_stats=st)
+    geo_strike = resolve_skill_geometry("Mace Strike", eval_stats=st)
+
+    # 1. With ResolvedSkillGeometry: offensive melee travel skills get LOWER dodge_p than even basic melee strike
+    #    (never +0.03/+0.05 bonus, never skip melee exposure), including Flicker Strike despite travel=="blink"!
+    dp_strike, _ = _build_telegraph_dodge_profile(st, strike, geometry=geo_strike)
+    for g, geo in (
+        (stampede, geo_stampede),
+        (shield_charge, geo_sc),
+        (leap_slam, geo_leap),
+        (flicker, geo_flicker),
+    ):
+        assert geo is not None
+        dp_off, pause_off = _build_telegraph_dodge_profile(st, g, geometry=geo)
+        assert dp_off < dp_strike, f"{g.name} offensive travel must have lower dodge_p than plain strike ({dp_off} vs {dp_strike})"
+        assert pause_off >= 0.65, f"{g.name} offensive travel must pay commitment pause ({pause_off})"
+
+    # 2. Tag-only fallback (geometry=None): melee+travel skills MUST NOT get +0.03 bonus or skip is_pure_melee
+    dp_strike_fb, _ = _build_telegraph_dodge_profile(st, strike, geometry=None)
+    for g in (stampede, shield_charge, leap_slam):
+        dp_fb, _ = _build_telegraph_dodge_profile(st, g, geometry=None)
+        assert dp_fb < dp_strike_fb, f"Fallback {g.name} must NOT get travel dodge bonus ({dp_fb} vs {dp_strike_fb})"
+    dp_flicker_fb, _ = _build_telegraph_dodge_profile(st, flicker, geometry=None)
+    assert dp_flicker_fb <= dp_strike_fb
+
+    # 3. Evasive mobility (Comet 3.0m backflip & Blink buff) DOES earn evasive dodge credit
+    assert geo_comet is not None and geo_comet.backflip_m >= 2.5
+    dp_comet, pause_comet = _build_telegraph_dodge_profile(st, comet, geometry=geo_comet)
+    dp_comet_nobf, pause_comet_nobf = _build_telegraph_dodge_profile(
+        st, comet, geometry=replace(geo_comet, travel="", backflip_m=0.0)
+    )
+    assert dp_comet > dp_comet_nobf + 0.03
+    assert pause_comet < pause_comet_nobf
+
+    dp_arc, _ = _build_telegraph_dodge_profile(st, arc, geometry=geo_arc)
+    dp_arc_blink, _ = _build_telegraph_dodge_profile(st_blink, arc, geometry=geo_arc)
+    assert dp_arc_blink > dp_arc + 0.02
+
+    # 4. 2-button boss rotation partner commitment: Shield Wall + Sunder beats Shield Wall + Stampede
+    dp_sw_sunder, pause_sw_sunder = _build_telegraph_dodge_profile(
+        st, sw, geometry=geo_sw, partner_geometry=geo_sunder,
+    )
+    dp_sw_stampede, pause_sw_stampede = _build_telegraph_dodge_profile(
+        st, sw, geometry=geo_sw, partner_geometry=geo_stampede,
+    )
+    assert dp_sw_sunder > dp_sw_stampede + 0.03
+    assert pause_sw_sunder < pause_sw_stampede
+
+
+def test_geometry_driven_exposure_and_telegraph_dodge_safety():
+    from poe2_engine.sim import _build_telegraph_dodge_profile, _compute_exposure_profile
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    gd = _load_gd()
+    st = _base_stats(speed=1.4, move_speed_mod=1.20)
+
+    comet = gd.find_gem("Comet")
+    arc = gd.find_gem("Arc")
+    grenade = gd.find_gem("Explosive Grenade")
+    escape_shot = gd.find_gem("Escape Shot")
+    stampede = gd.find_gem("Stampede")
+
+    geo_comet = resolve_skill_geometry("Comet", eval_stats=st)
+    geo_arc = resolve_skill_geometry("Arc", eval_stats=st)
+    geo_grenade = resolve_skill_geometry("Explosive Grenade", eval_stats=st)
+    geo_escape = resolve_skill_geometry("Escape Shot", eval_stats=st)
+    geo_stampede = resolve_skill_geometry("Stampede", eval_stats=st)
+    assert all(g is not None for g in (geo_comet, geo_arc, geo_grenade, geo_escape, geo_stampede))
+
+    exp_comet = _compute_exposure_profile(st, comet, 5.5, geometry=geo_comet)
+    exp_arc = _compute_exposure_profile(st, arc, 5.5, geometry=geo_arc)
+    exp_grenade = _compute_exposure_profile(st, grenade, 5.5, geometry=geo_grenade)
+    exp_escape = _compute_exposure_profile(st, escape_shot, 4.5, geometry=geo_escape)
+    exp_stampede = _compute_exposure_profile(st, stampede, 5.5, geometry=geo_stampede)
+
+    # Fall delay (Comet) and fuse delay (Explosive Grenade) strictly increase time-to-first-hit
+    assert exp_comet["first_hit_s"] > exp_arc["first_hit_s"] + 0.5
+    assert exp_grenade["first_hit_s"] > exp_arc["first_hit_s"] + 1.0
+    # Charge dive (Stampede) compresses range_buffer_s to 0, while backflip (Escape Shot) adds safety standoff
+    assert exp_stampede["range_buffer_s"] == 0.0
+    assert exp_escape["range_buffer_s"] >= 0.45
+
+    # Telegraph dodge: backflip beats forward charge commitment in both dodge probability and pause time
+    dp_escape, pause_escape = _build_telegraph_dodge_profile(st, escape_shot, geometry=geo_escape)
+    dp_stampede, pause_stampede = _build_telegraph_dodge_profile(st, stampede, geometry=geo_stampede)
+    assert dp_escape > dp_stampede
+    assert pause_escape < pause_stampede
+
+    # Higher move_mult while performing action reduces dodge DPS pause
+    geo_slow_move = replace(geo_arc, move_mult=0.10)
+    geo_fast_move = replace(geo_arc, move_mult=0.90)
+    _, pause_slow = _build_telegraph_dodge_profile(st, arc, geometry=geo_slow_move)
+    _, pause_fast = _build_telegraph_dodge_profile(st, arc, geometry=geo_fast_move)
+    assert pause_fast < pause_slow
+
+
+def test_charge_slam_shatter_period_and_payment_replay_use_effective_action_time():
+    from poe2_engine.rotation_payments import simulate_payments
+    from poe2_engine.shatter_timing import partner_action_time_s, shatter_period
+
+    gw_stampede = GroupWitness(
+        index=2,
+        label="Co-DPS (Stampede [wall_shatter])",
+        gem_name="Stampede",
+        own_dps=100_000.0,
+        average_damage=55_000.0,
+        speed=1.80,
+        mana_cost=40.0,
+        uses_charge_move_speed=True,
+        terminal_stat_set=2,
+        terminal_average_damage=175_000.0,
+    )
+    gw_shield_charge = GroupWitness(
+        index=2,
+        label="Co-DPS (Shield Charge [wall_shatter])",
+        gem_name="Shield Charge",
+        own_dps=90_000.0,
+        average_damage=50_000.0,
+        speed=1.80,
+        mana_cost=30.0,
+        uses_charge_move_speed=True,
+    )
+    gw_wall = GroupWitness(
+        index=1,
+        label="Main Skill",
+        gem_name="Shield Wall",
+        own_dps=300_000.0,
+        average_damage=200_000.0,
+        speed=1.50,
+        mana_cost=40.0,
+        duration=8.0,
+    )
+    gw_grounded = GroupWitness(
+        index=2,
+        label="Co-DPS (Rolling Slam [wall_shatter])",
+        gem_name="Mace Strike",
+        own_dps=100_000.0,
+        average_damage=55_000.0,
+        speed=1.80,
+        mana_cost=40.0,
+    )
+
+    t_stampede = partner_action_time_s(gw_stampede, move_speed_mod=1.20)
+    t_shield_charge = partner_action_time_s(gw_shield_charge, move_speed_mod=1.20)
+    assert t_stampede > (1.0 / gw_stampede.speed) + 0.30
+    assert t_shield_charge > (1.0 / gw_shield_charge.speed) + 0.25
+
+    cyc_st, _ = shatter_period(1.0 / 1.5, 8.0, gw_stampede, "attack", move_speed_mod=1.20)
+    cyc_gr, _ = shatter_period(1.0 / 1.5, 8.0, gw_grounded, "attack", move_speed_mod=1.20)
+    assert cyc_st > cyc_gr + 0.30
+
+    st = _base_stats(move_speed_mod=1.20, mana_unreserved=1200, mana_regen=300)
+    pay_st = simulate_payments(st, gw_wall, gw_stampede, overhead=0.05, seconds=60.0)
+    pay_gr = simulate_payments(st, gw_wall, gw_grounded, overhead=0.05, seconds=60.0)
+    assert len(pay_st["events"]) < len(pay_gr["events"])
+
+
+def test_tier1_proxy_rotation_hook_enforces_strict_tier_gate():
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    gd = _load_gd()
+    st_fw = _base_stats(effective_dps=180_000, speed=1.4, average_damage=128_000, mana_cost=40, mana_regen=200)
+
+    # 1. Tier 2 unverified hypothesis (Frost Wall + Herald of Chayula) MUST get strictly 0 bonus DPS
+    fw = gd.find_gem("Frost Wall")
+    gws_t2 = [
+        GroupWitness(index=1, label="Main Skill", gem_name="Frost Wall", own_dps=180_000.0, average_damage=128_000.0, speed=1.4, mana_cost=40.0),
+        GroupWitness(index=2, label="Herald", gem_name="Herald of Chayula", own_dps=500_000.0, average_damage=250_000.0, speed=1.0, is_herald=True, is_reservation=True),
+    ]
+    m_t2 = evaluate_paid_boss_cycle(fw, [], st_fw, gws_t2, gd, one_button=False)
+    assert m_t2.proxy_tier == 0
+    assert m_t2.proxy_bonus_dps == 0.0
+    assert m_t2.proxy_rule_id == ""
+
+    # 2. Tier 3 disproved interaction (Shield Wall multi-segment shotgun) gets 0 bonus DPS and overlap=1.0
+    sw = gd.find_gem("Shield Wall")
+    st_sw = _base_stats(effective_dps=220_000, speed=1.3, average_damage=169_000, mana_cost=45, mana_regen=200)
+    gws_sw = [
+        GroupWitness(index=1, label="Main Skill", gem_name="Shield Wall", own_dps=220_000.0, average_damage=169_000.0, speed=1.3, mana_cost=45.0),
+    ]
+    m_sw = evaluate_paid_boss_cycle(sw, [], st_sw, gws_sw, gd, one_button=False)
+    assert m_sw.proxy_tier == 0
+    assert m_sw.proxy_bonus_dps == 0.0
+    assert m_sw.shotgun_overlap == 1.0
+
+    # 3. Verified Tier 1 proxy (Ice Strike + Tempest Bell) receives bounded Tier 1 credit
+    ice_strike = gd.find_gem("Ice Strike")
+    st_is = _base_stats(effective_dps=260_000, speed=3.2, average_damage=81_250, mana_cost=18, mana_regen=220)
+    gws_bell = [
+        GroupWitness(index=1, label="Main Skill", gem_name="Ice Strike", own_dps=260_000.0, average_damage=81_250.0, speed=3.2, mana_cost=18.0),
+        GroupWitness(index=2, label="Co-DPS (Tempest Bell)", gem_name="Tempest Bell", own_dps=200_000.0, average_damage=95_000.0, speed=2.0, mana_cost=30.0),
+    ]
+    m_bell = evaluate_paid_boss_cycle(ice_strike, [], st_is, gws_bell, gd, one_button=False)
+    assert m_bell.proxy_tier == 1
+    assert m_bell.proxy_bonus_dps > 0.0
+    assert "tempest_bell" in m_bell.proxy_rule_id
+
+    # 4. Verified Tier 1 stat-matched rule (Frost Wall + Fragmentation Rounds -> destroy_frost_wall_segment_on_hit)
+    st_fw_big = _base_stats(effective_dps=300_000, speed=1.4, average_damage=900_000, mana_cost=40, mana_regen=200)
+    gws_frag = [
+        GroupWitness(index=1, label="Main Skill", gem_name="Frost Wall", own_dps=300_000.0, average_damage=900_000.0, speed=1.4, mana_cost=40.0),
+        GroupWitness(index=2, label="Co-DPS (Fragmentation Rounds)", gem_name="Fragmentation Rounds", own_dps=240_000.0, average_damage=160_000.0, speed=1.5, mana_cost=30.0),
+    ]
+    m_frag = evaluate_paid_boss_cycle(fw, [], st_fw_big, gws_frag, gd, one_button=False)
+    assert m_frag.proxy_tier == 1
+    assert m_frag.proxy_rule_id == "frost_wall_explicit_crystal_destroyer"
+    assert m_frag.proxy_bonus_dps > 0.0
+
+
+def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organically():
+    """Live PoBWorker end-to-end verification on Smith of Kitava — Shield Wall (same tree/gear/EHP).
+
+    Verifies that with real multi-part witness + ResolvedSkillGeometry + best(main, partner, combo):
+    - Stampede gets full honest credit for its terminal Slam (statSet 2) at real charge+slam timing.
+    - Sunder organically beats Stampede on paid boss shatter DPS, T15 maps/hr, and combined_sim_score,
+      selecting 1-button Sunder partner clear on white/magic packs.
+    - Earthquake beats Stampede on paid boss shatter DPS without inflating instant pack clear.
+    """
+    import base64
+    import copy
+    import json
+    import xml.etree.ElementTree as ET
+    import zlib
+
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    from poe2_engine.trainer import _resolve_geo
+
+    gd = _load_gd()
+    sw = gd.find_gem("Shield Wall")
+
+    export_path = Path(r"G:\PoEEngine-Web\site\data\exports\smith_of_kitava_shield_wall.json")
+    if export_path.exists():
+        data = json.loads(export_path.read_text(encoding="utf-8"))
+        code = data["pobCode"]
+        xml_text = zlib.decompress(
+            base64.urlsafe_b64decode(code.replace("-", "+").replace("_", "/") + "==")
+        ).decode("utf-8")
+        root = ET.fromstring(xml_text)
+        build = root.find("Build")
+        spec_el = root.find("./Tree/Spec")
+        nodes = [int(x) for x in (spec_el.attrib.get("nodes", "")).split(",") if x.strip()]
+        attr_choices = {
+            ov.attrib["nodeId"]: int(ov.attrib["choice"])
+            for ov in spec_el.findall("./Overrides/AttributeChoice")
+        }
+        items_by_id = {it.attrib["id"]: (it.text or "").strip() for it in root.findall("./Items/Item")}
+        items = [
+            {"slot": sl.attrib["name"], "raw": items_by_id[sl.attrib["itemId"]]}
+            for sl in root.find("./Items/ItemSet").findall("Slot")
+            if sl.attrib.get("itemId", "0") in items_by_id
+        ]
+        sset = root.find("./Skills/SkillSet")
+        if sset is None:
+            sset = root.find("./Skills")
+        skills = []
+        for sk in sset.findall("Skill"):
+            gems = []
+            for g in sk.findall("Gem"):
+                gd_entry: dict[str, object] = {
+                    "name": g.attrib.get("nameSpec", ""),
+                    "level": int(g.attrib["level"]) if str(g.attrib.get("level", "")).isdigit() else 20,
+                    "quality": int(g.attrib["quality"]) if str(g.attrib.get("quality", "")).isdigit() else 0,
+                    "enabled": g.attrib.get("enabled", "true") != "false",
+                }
+                if str(g.attrib.get("count", "")).isdigit():
+                    gd_entry["count"] = int(g.attrib["count"])
+                if str(g.attrib.get("skillPart", "")).isdigit():
+                    gd_entry["statSet"] = int(g.attrib["skillPart"])
+                gems.append(gd_entry)
+            skills.append({
+                "label": sk.attrib.get("label", ""),
+                "enabled": sk.attrib.get("enabled", "true") != "false",
+                "includeInFullDPS": sk.attrib.get("includeInFullDPS", "false") == "true",
+                "gems": gems,
+            })
+        cset = root.find("./Config/ConfigSet")
+        if cset is None:
+            cset = root.find("./Config")
+        cfg: dict[str, object] = {}
+        for inp in cset.findall("Input"):
+            k = inp.attrib["name"]
+            if "boolean" in inp.attrib:
+                cfg[k] = inp.attrib["boolean"] == "true"
+            elif "number" in inp.attrib:
+                v = float(inp.attrib["number"])
+                cfg[k] = int(v) if v.is_integer() else v
+            elif "string" in inp.attrib:
+                cfg[k] = inp.attrib["string"]
+        cname = build.attrib.get("className", "Warrior")
+        aname = build.attrib.get("ascendClassName", "Smith of Kitava")
+        cinfo = next(c for c in gd.classes.values() if c.name == cname)
+        ainfo = next(a for a in cinfo.ascendancies if a.name == aname)
+        base_spec = {
+            "classId": cinfo.id,
+            "ascendancyId": ainfo.id,
+            "level": int(build.attrib.get("level", 95)),
+            "nodes": nodes,
+            "attributeChoices": attr_choices,
+            "items": items,
+            "skills": skills,
+            "mainSocketGroup": int(build.attrib.get("mainSocketGroup", 1)),
+            "activeWeaponSet": 1,
+            "config": cfg,
+            "includeGroupWitness": True,
+            "includeExports": False,
+        }
+    else:
+        base_spec = {
+            "classId": 6,
+            "ascendancyId": 3,
+            "level": 90,
+            "nodes": [],
+            "items": [
+                {
+                    "slot": "Weapon 1",
+                    "raw": "Rarity: RARE\nTest Mace\nWooden Club\nQuality: 20\nImplicits: 0\nAdds 90 to 180 Physical Damage\n160% increased Physical Damage",
+                },
+                {
+                    "slot": "Weapon 2",
+                    "raw": "Rarity: RARE\nTest Shield\nSplintered Tower Shield\nQuality: 20\nImplicits: 0\n+450 to Armour\n+400 to Strength\n+120 to maximum Life",
+                },
+            ],
+            "skills": [
+                {"label": "Main Skill", "enabled": True, "gems": [{"name": "Shield Wall", "level": 20, "quality": 20}]},
+                {"label": "Co-DPS (Stampede [wall_shatter])", "enabled": True, "gems": [{"name": "Stampede", "level": 20, "quality": 20}]},
+            ],
+            "mainSocketGroup": 1,
+            "activeWeaponSet": 1,
+            "config": {"enemyIsBoss": "Pinnacle", "enemyLevel": 82},
+            "includeGroupWitness": True,
+            "includeExports": False,
+        }
+
+    results: dict[str, dict[str, object]] = {}
+    with closing(PoBWorker()) as worker:
+        for partner_name in ("Stampede", "Sunder", "Earthquake"):
+            sp = copy.deepcopy(base_spec)
+            for grp in sp["skills"]:
+                if grp["gems"] and grp["gems"][0]["name"] == "Stampede":
+                    grp["label"] = f"Co-DPS ({partner_name} [wall_shatter])"
+                    grp["gems"][0] = {"name": partner_name, "level": 20, "quality": 20, "enabled": True}
+            ev = worker.evaluate_spec(sp)
+            assert ev.ok, ev.error
+            paid = evaluate_paid_boss_cycle(sw, [], ev.stats, ev.group_witnesses, gd, one_button=False)
+            pair = ComboPair(
+                main_skill="Shield Wall",
+                partner_skill=partner_name,
+                mechanic="wall_shatter",
+                role="co_dps_payoff",
+                include_partner_in_full_dps=True,
+                rotation_dps_mult=paid.duty_cycle_mult,
+            )
+            pack_opts = _build_pack_clear_options(
+                sw, ev, None,
+                combo_rotation_mult=paid.duty_cycle_mult,
+                combo_pair=pair,
+                game_data=gd,
+                one_button=False,
+                geometry_resolver=_resolve_geo,
+            )
+            main_geo = _resolve_geo(sw, ev.stats)
+            p_gw = next(g for g in ev.group_witnesses if g.gem_name == partner_name)
+            p_geo = resolve_skill_geometry(partner_name, witness=p_gw, move_speed_mod=ev.stats.move_speed_mod)
+            suite_sc = simulate_build_suite(
+                ev, main_gem=sw, boss_runs=12, map_runs=14, seed=202601,
+                combo_rotation_mult=paid.duty_cycle_mult, playstyle="softcore",
+                main_geometry=main_geo, partner_geometry=p_geo, pack_clear_options=pack_opts,
+            )
+            suite_hc = simulate_build_suite(
+                ev, main_gem=sw, boss_runs=12, map_runs=14, seed=202601,
+                combo_rotation_mult=paid.duty_cycle_mult, playstyle="hardcore",
+                main_geometry=main_geo, partner_geometry=p_geo, pack_clear_options=pack_opts,
+            )
+            from poe2_engine.sim import _build_telegraph_dodge_profile
+            boss_dodge_p, boss_pause_s = _build_telegraph_dodge_profile(
+                ev.stats, sw, geometry=main_geo, partner_geometry=p_geo,
+            )
+            results[partner_name] = {
+                "witness": p_gw,
+                "geo": p_geo,
+                "paid": paid,
+                "suite": suite_sc,
+                "suite_hc": suite_hc,
+                "boss_dodge_p": boss_dodge_p,
+                "boss_pause_s": boss_pause_s,
+            }
+
+    st_w = results["Stampede"]["witness"]
+    st_geo = results["Stampede"]["geo"]
+    assert st_w.uses_charge_move_speed is True
+    assert st_w.terminal_stat_set == 2
+    assert st_w.terminal_average_damage > st_w.average_damage * 2.0
+    assert st_geo.effective_action_time_s(1.25, 4.0) > (1.0 / st_w.speed) + 0.25
+
+    # Sunder organically beats Stampede on boss shatter DPS, T15 pack clear, SC combined sim, AND HC safety
+    assert results["Sunder"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
+    assert results["Sunder"]["suite"].t15_map.selected_pack_mode == "partner"
+    assert results["Sunder"]["suite"].t15_map.selected_pack_skill == "Sunder"
+    assert results["Sunder"]["suite"].t15_map.maps_per_hour > results["Stampede"]["suite"].t15_map.maps_per_hour
+    assert results["Sunder"]["suite"].combined_sim_score > results["Stampede"]["suite"].combined_sim_score
+    assert results["Sunder"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"] + 0.03
+    assert results["Sunder"]["suite_hc"].pinnacle_boss.deathless_rate >= results["Stampede"]["suite_hc"].pinnacle_boss.deathless_rate
+    assert results["Sunder"]["suite_hc"].combined_sim_score > results["Stampede"]["suite_hc"].combined_sim_score
+
+    # Earthquake beats Stampede on boss shatter DPS and HC boss safety without inflating instant pack clear
+    assert results["Earthquake"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
+    assert results["Earthquake"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"]
+    assert results["Earthquake"]["suite"].t15_map.selected_pack_mode != "partner"

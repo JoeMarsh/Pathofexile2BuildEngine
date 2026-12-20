@@ -1,0 +1,735 @@
+{
+  "schema_version": 1,
+  "game_patch": "poe2_1.0",
+  "confidence_tiers": {
+    "verified": {
+      "tier": 1,
+      "training_credit": true,
+      "export_credit": true,
+      "description": "Explicit game.sqlite stats/ActiveSkillTypes + verified PoE2 1.0 server behaviour."
+    },
+    "unverified_hypothesis": {
+      "tier": 2,
+      "training_credit": false,
+      "export_credit": false,
+      "description": "Client-hinted interaction with unconfirmed server edge cases. Strictly 0 DPS credit in normal training and exports; surfaced only by scripts/combo_hypotheses.py."
+    },
+    "disproved": {
+      "tier": 3,
+      "training_credit": false,
+      "export_credit": false,
+      "description": "Explicitly disproved by GGG patch notes or live PoE2 1.0 testing. Strictly 0 DPS credit everywhere, including hypothesis exploration."
+    }
+  },
+  "interactions": [
+    {
+      "id": "shield_wall_slam_shatter",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Shield Wall",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "slam|warcry|Shield Charge",
+        "primitive": "destroy_object_trigger"
+      },
+      "summary": "Player Slams, Warcries, and Shield Charge instantly shatter all Shield Wall segments together, dealing +100% more damage when slammed; capped at 1 wall-shatter hit per enemy regardless of segment count.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": true,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "shield_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "GGG 0.3.0 patch notes + PoE2 1.0 game.sqlite ShieldWallPlayer",
+        "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+        "stat_ids": [
+          "is_shield_barricade_segment",
+          "shield_wall_maximum_life",
+          "shield_wall_damage_+%_final_when_slammed",
+          "wall_maximum_length",
+          "wall_expand_delay_ms",
+          "base_number_of_shield_walls_allowed"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "tempest_bell_strike_shockwave",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Tempest Bell",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "attack|strike|slam",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Player attacks strike spawned Tempest Bells to emit 2.6m AoE shockwaves bounded by bell_hit_limit (10, or infinite with Ako's Answer) and bell_shockwave_cooldown_ms (300ms per bell), scaling +30% extra elemental damage per elemental ailment on the bell.",
+      "pricing_constraints": {
+        "interaction_mode": "shockwave_on_hit",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 3,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0,
+        "hit_limit_stat": "bell_hit_limit",
+        "shockwave_cd_ms_stat": "bell_shockwave_cooldown_ms"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite TempestBellPlayer + Ako's Answer unique",
+        "url": "",
+        "stat_ids": [
+          "is_bell_skill",
+          "base_number_of_tempest_bells_allowed",
+          "bell_hit_limit",
+          "bell_shockwave_cooldown_ms",
+          "active_skill_required_number_of_combo_stacks",
+          "spawned_object_ailment_threshold",
+          "tempest_bell_physical_damage_%_as_elemental_per_ailment"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "molten_forge_anvil_strike",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Molten Forge",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "strike|attack",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Striking a Molten Forge Anvil triggers a 2.4m AoE shockwave bounded by anvil_hit_limit (6) and anvil_shockwave_cooldown_ms (300ms), gaining +50% phys as fire when ignited and granting Forged in Flame stacks.",
+      "pricing_constraints": {
+        "interaction_mode": "shockwave_on_hit",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0,
+        "hit_limit_stat": "anvil_hit_limit",
+        "shockwave_cd_ms_stat": "anvil_shockwave_cooldown_ms"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite MoltenForgeAnvilPlayer",
+        "url": "",
+        "stat_ids": [
+          "base_number_of_anvils_allowed",
+          "anvil_hit_limit",
+          "anvil_shockwave_cooldown_ms",
+          "anvil_physical_damage_%_as_fire_if_ignited",
+          "anvil_grants_X_forged_in_flame_on_strike_hit",
+          "spawned_object_ailment_threshold"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "hollow_focus_bell_strike",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Hollow Focus",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "hit|attack|strike",
+        "primitive": "destroy_object_trigger"
+      },
+      "summary": "Hits immediately destroy periodically spawned Hollow Focus ethereal bells (bell_hit_limit=1, max 3 active, 2.05s repeat interval) for a 2.3m AoE shockwave; hits against them are always Critical Hits.",
+      "pricing_constraints": {
+        "interaction_mode": "shockwave_on_hit",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 3,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.2,
+        "hit_limit_stat": "bell_hit_limit",
+        "shockwave_cd_ms_stat": "bell_shockwave_cooldown_ms"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite HollowFocusPlayer (Martial Artist node 19370)",
+        "url": "",
+        "stat_ids": [
+          "is_bell_skill",
+          "is_spectral_bell_shockwave",
+          "spectral_bells_maximum_active_bells",
+          "bell_hit_limit",
+          "base_cooldown_modifiable_repeat_interval_ms"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "frost_wall_explicit_crystal_destroyer",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars|Fangs of Agnar",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "stat",
+        "name": "destroy_frost_wall_segment_on_hit|support_warcries_explode_ice_crystals",
+        "primitive": "destroy_object_trigger"
+      },
+      "summary": "Skills with destroy_frost_wall_segment_on_hit (Fragmentation Rounds, Glacial Cascade, Gelid Palm, Fangs of Agnar, Embrace The Fall) or Warcries with Vruun's Aftermath immediately shatter Ice Crystals on contact; conservatively capped at 1 overlapping crystal blast per enemy unless multi-crystal overlap is verified.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "frost_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite destroy_frost_wall_segment_on_hit & SupportVruunsAftermath",
+        "url": "",
+        "stat_ids": [
+          "is_ice_crystal_explosion",
+          "frost_wall_maximum_life",
+          "destroy_frost_wall_segment_on_hit",
+          "support_warcries_explode_ice_crystals"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "lightning_rod_chain_burst",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Lightning Rod",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Lightning Arrow|Arc|Orb of Storms|Shockchain Arrow|Voltaic Beam",
+        "primitive": "chain_fork_split"
+      },
+      "summary": "Chaining Lightning skills chain into planted Lightning Rods (max 10 active, 8 chains per rod, 2.0m AoE burst); Lightning Arrow overrides burst delay to 100ms.",
+      "pricing_constraints": {
+        "interaction_mode": "chain_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 10,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.8,
+        "hit_limit_stat": "lightning_rod_number_of_chains_allowed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite LightningRodPlayer & LightningArrowPlayer",
+        "url": "",
+        "stat_ids": [
+          "number_of_lightning_rods_allowed",
+          "lightning_rod_number_of_chains_allowed",
+          "skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "earthshatter_warcry_shatter",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Earthshatter",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "warcry",
+        "primitive": "destroy_object_trigger"
+      },
+      "summary": "Warcries performed near Earthshatter Earthen pillars (max 9 spikes, 1.0m explosion radius each) shatter them to damage nearby enemies.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": true,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 3,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite EarthshatterPlayer / EarthshatterSpikePlayer",
+        "url": "",
+        "stat_ids": [
+          "spike_slam_max_spikes",
+          "active_skill_base_area_of_effect_radius"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "orb_of_storms_cast_trigger",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Orb of Storms",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "lightning|spell",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Orb of Storms (max 1 orb, 6 hits max, 5 chains, 12s duration) fires chaining lightning bolts on interval and on nearby Lightning casts, leaving a Lightning Infusion Remnant on expiry.",
+      "pricing_constraints": {
+        "interaction_mode": "chain_burst",
+        "friendly_hit_allowed": false,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0,
+        "hit_limit_stat": "orb_of_storms_maximum_number_of_hits"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite OrbOfStormsPlayer",
+        "url": "",
+        "stat_ids": [
+          "orb_of_storms_base_maximum_number_of_orbs",
+          "orb_of_storms_maximum_number_of_hits",
+          "orb_of_storms_base_bolt_frequency_ms",
+          "number_of_chains"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "blade_vortex_herald_of_chayula_decay",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Herald of Chayula",
+        "primitive": "produces_state"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dreamer's Wrath",
+        "primitive": "consumes_debuff"
+      },
+      "summary": "Non-Herald attack hits (e.g., Blade Vortex orbiting blades + weapon hits) inflict Decay on living enemies; Dreamer's Wrath manually consumes accumulated Decay for a Chaos AoE explosion (already priced in blade_rotation.py).",
+      "pricing_constraints": {
+        "interaction_mode": "decay_detonation",
+        "friendly_hit_allowed": false,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite HeraldOfChayulaPlayer / HeraldOfChayulaActivePlayer + blade_rotation.py",
+        "url": "",
+        "stat_ids": [
+          "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
+          "skill_deal_X_chaos_damage_per_decay_consumed",
+          "herald_of_chayula_active_maximum_proliferation_depth"
+        ]
+      },
+      "verification_questions": []
+    },
+    {
+      "id": "frost_wall_friendly_hit_herald_of_chayula_decay",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars|Midnight Zenith",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Herald of Chayula|Dreamer's Wrath",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Client data shows Ice Crystal segments have HP (12,714 at L20) and can be damaged by player attacks, while Herald of Chayula inflicts Decay on non-Herald Attack hits and explodes for 2.0m Chaos AoE on Killing Blows or Dreamer's Wrath. Server eligibility of friendly Ice Crystals for Decay + Killing Blow is unconfirmed.",
+      "pricing_constraints": {
+        "interaction_mode": "decay_detonation",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 6,
+        "counts_as_killing_blow": true,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "frost_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite FrostWallPlayer + HeraldOfChayulaPlayer (server-unconfirmed)",
+        "url": "",
+        "stat_ids": [
+          "frost_wall_maximum_life",
+          "wall_maximum_length",
+          "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
+          "skill_deal_X_chaos_damage_per_decay_consumed",
+          "snap_maximum_proliferation_depth"
+        ]
+      },
+      "verification_questions": [
+        "Cast Frost Wall next to a lone boss with Herald of Chayula active and strike the crystals with a non-Herald Attack: do the friendly Ice Crystal segments accumulate Decay stacks (visible indicator or Dreamer's Wrath triggerable on them)?",
+        "When your Attack breaks a decayed Ice Crystal segment, does it count as a Killing Blow and trigger Herald of Chayula's 2.0m Chaos explosion onto the adjacent boss (and do multiple segments overlap)?"
+      ]
+    },
+    {
+      "id": "frost_wall_multi_segment_overlap",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Wall|Glacial Bolt|Grim Pillars",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "attack|spell|area",
+        "primitive": "destroy_object_trigger"
+      },
+      "summary": "Destroying multiple adjacent Ice Crystal segments (e.g., Frost Wall 5.6m arc or Grim Pillars 5 pillars) within a single boss's hitbox may overlap multiple 2.0m Cold explosions per cast, or may share Shield Wall's single-hit cap.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 5,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "frost_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite FrostWallPlayer / GlacialBoltPlayer / GrimPillarsPlayer (segment spacing & overlap cap server-unconfirmed)",
+        "url": "",
+        "stat_ids": [
+          "frost_wall_maximum_life",
+          "wall_maximum_length",
+          "grim_pillars_number_of_pillars_to_create",
+          "active_skill_base_area_of_effect_radius",
+          "is_ice_crystal_explosion"
+        ]
+      },
+      "verification_questions": [
+        "Cast Frost Wall directly across a boss (or Grim Pillars around it) and break all segments at once: does the boss take damage from multiple overlapping crystal explosions or strictly 1 explosion like Shield Wall?",
+        "How many individual Ice Crystal segments spawn in a single level 20 Frost Wall (5.6m wall_maximum_length) without Fortress support?"
+      ]
+    },
+    {
+      "id": "frost_wall_overkill_trampletoe_herald_of_ash",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "unique",
+        "name": "Trampletoe|Herald of Ash",
+        "primitive": "on_kill_explosion"
+      },
+      "summary": "Overkilling friendly Ice Crystal segments (12,714 HP) with a massive single hit may trigger Trampletoe's 30% Overkill splash (2.0m) or Herald of Ash's Overkill Ignite onto an adjacent boss if friendly crystals qualify as killed enemies.",
+      "pricing_constraints": {
+        "interaction_mode": "overkill_splash",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 5,
+        "counts_as_killing_blow": true,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": true,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "frost_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 Trampletoe unique + HeraldOfAshPlayer + FrostWallPlayer (server-unconfirmed in 1.0)",
+        "url": "",
+        "stat_ids": [
+          "frost_wall_maximum_life",
+          "herald_of_ash_overkill_threshold_%",
+          "herald_of_ash_%_overkill_damage_as_fire_attack_damage"
+        ]
+      },
+      "verification_questions": [
+        "Equip Trampletoe (or activate Herald of Ash), cast Frost Wall beside a lone boss, and one-shot a crystal with a high-damage hit: does the boss take the 30% Overkill splash / Herald of Ash Ignite?",
+        "If yes, does breaking N crystals simultaneously trigger N separate Overkill splashes on the same boss?"
+      ]
+    },
+    {
+      "id": "herald_of_chayula_decay_to_soulrend_extraction",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Herald of Chayula",
+        "primitive": "produces_state"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Soulrend|Soul Extraction",
+        "primitive": "consumes_debuff"
+      },
+      "summary": "Herald of Chayula applies Decay on non-Herald Attack hits (skill_grants_apply_X_decay_on_hit_with_non_herald_attacks), while Soulrend and Soul Extraction deal 10x Chaos DoT when consuming Decay (base_decay_to_consume_per_minute=17.6). Shared Decay pool across Attack Herald and Spell Chaos DoT is unconfirmed.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed",
+        "friendly_hit_allowed": false,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite HeraldOfChayulaPlayer + SoulrendPlayer + SoulExtractionPlayer",
+        "url": "",
+        "stat_ids": [
+          "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
+          "base_chaos_damage_to_deal_per_minute_if_target_has_decay",
+          "base_decay_to_consume_per_minute"
+        ]
+      },
+      "verification_questions": [
+        "On Acolyte of Chayula with Herald of Chayula active, hit a boss with an Attack (no Essence Drain/Contagion) and immediately channel Soul Extraction or cast Soulrend: does the boss take the 10x Decay-consumed Chaos DoT?",
+        "Does consuming that Decay with Soulrend/Soul Extraction remove the stacks from Herald of Chayula / Dreamer's Wrath?"
+      ]
+    },
+    {
+      "id": "tempest_bell_elemental_sundering_ailment_proxy",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Tempest Bell|Molten Forge",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Elemental Sundering",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Tempest Bell and Molten Forge explicitly carry spawned_object_ailment_threshold (6,357 at L20) and accept Freeze/Shock/Ignite, while Elemental Sundering explicitly consumes Freeze/Shock/Ignite on up to 20 nearby 'enemies, Allies and Corpses' (1.6m AoE each). Whether spawned bells/anvils qualify as Elemental Sundering targets is unconfirmed.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 3,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0,
+        "hit_limit_stat": "bell_hit_limit"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite TempestBellPlayer + ElementalSunderingPlayer",
+        "url": "",
+        "stat_ids": [
+          "spawned_object_ailment_threshold",
+          "base_number_of_tempest_bells_allowed",
+          "elemental_sundering_number_of_explosion_allowed",
+          "active_skill_base_area_of_effect_radius"
+        ]
+      },
+      "verification_questions": [
+        "Place a Tempest Bell (or Molten Forge anvil) next to a boss, inflict Freeze/Shock/Ignite on the bell, then cast Elemental Sundering: does Elemental Sundering consume the ailment(s) off the bell and emit overlapping 1.6m explosion(s) that hit the boss?",
+        "Does consuming ailments off the bell remove its +30% elemental shockwave bonus immediately?"
+      ]
+    },
+    {
+      "id": "hollow_focus_cull_and_boneshatter_boss_proxy",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Hollow Focus",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Killing Palm|Cull the Weak|Boneshatter",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Hollow Focus client text states its ethereal bells are 'always Primed for Stun, can be Culled, and Hits against them are always Critical Hits'. Whether Culling a bell with Killing Palm/Cull the Weak grants Power/Frenzy Charges on a lone boss or Boneshatter emits its Heavy Stun shockwave off a bell is unconfirmed.",
+      "pricing_constraints": {
+        "interaction_mode": "proxy_cull_stun",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 3,
+        "counts_as_killing_blow": true,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.2,
+        "hit_limit_stat": "bell_hit_limit"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite HollowFocusPlayer + KillingPalmPlayer + CullTheWeakPlayer + BoneshatterPlayer",
+        "url": "",
+        "stat_ids": [
+          "spectral_bells_maximum_active_bells",
+          "bell_hit_limit",
+          "base_cooldown_modifiable_repeat_interval_ms",
+          "kill_enemy_on_hit_if_under_10%_life",
+          "crushing_blow"
+        ]
+      },
+      "verification_questions": [
+        "With Martial Artist's Hollow Focus active on a lone boss, dash to an ethereal bell with Killing Palm or Cull the Weak: do you gain Power/Frenzy Charges from Culling the bell?",
+        "Strike an ethereal bell with Boneshatter next to a boss: does it trigger Boneshatter's 2.0m Heavy Stun shockwave onto the boss?"
+      ]
+    },
+    {
+      "id": "projectile_chain_fork_off_destructible_objects",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Wall|Tempest Bell|Molten Forge|Frozen Locus|Grim Pillars",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "primitive",
+        "name": "chain_fork_split",
+        "primitive": "chain_fork_split"
+      },
+      "summary": "Projectiles/beams with Chain, Fork, or Split (Arc, Lightning Arrow, Exsanguinate, SupportChain, SupportFork, Snakepit, Slivertongue, Splinterheart) may bounce off friendly Ice Crystals or Bells back onto a lone boss (Hydrosphere-style doubling).",
+      "pricing_constraints": {
+        "interaction_mode": "projectile_bounce",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 2,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite number_of_chains / projectiles_fork / projectile_number_to_split + destructible objects",
+        "url": "",
+        "stat_ids": [
+          "number_of_chains",
+          "projectiles_fork",
+          "projectile_number_to_split",
+          "frost_wall_maximum_life",
+          "bell_hit_limit"
+        ]
+      },
+      "verification_questions": [
+        "Place Frost Wall or Tempest Bell directly beside a lone boss and fire a Chaining/Forking skill (e.g., Arc, Lightning Arrow, or Fork-supported projectile) at the object: does it Chain/Fork from the object onto the boss (or from boss -> object -> boss)?",
+        "Does a Chaining projectile respect the 1-hit-per-projectile rule or allow secondary AoE overlap (e.g., Ice Shot / Explosive Shot) onto the boss?"
+      ]
+    },
+    {
+      "id": "living_bomb_friendly_object_attachment",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Tempest Bell|Frost Wall|Frozen Locus|Grim Pillars",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Living Bomb|Untether",
+        "primitive": "per_target_aoe_payoff"
+      },
+      "summary": "Living Bomb (2.5m explosion, Fire Infusion on detonation) and Untether (max 5) detonate after threshold damage or kill. Whether Living Bomb can be planted on a friendly Tempest Bell or Ice Crystal for on-demand boss Infusion/AoE pops is unconfirmed.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite LivingBombPlayer + AbyssalLivingBomb",
+        "url": "",
+        "stat_ids": [
+          "living_bomb_base_number_of_bombs_allowed",
+          "living_bomb_damage_threshold_%_of_ailment_threshold",
+          "active_skill_base_area_of_effect_radius"
+        ]
+      },
+      "verification_questions": [
+        "Can you cast Living Bomb directly onto your own Frost Wall crystal or Tempest Bell?",
+        "If yes, does breaking the crystal immediately detonate Living Bomb and drop a Fire Infusion Remnant?"
+      ]
+    },
+    {
+      "id": "shield_wall_multi_segment_shotgun",
+      "status": "disproved",
+      "producer": {
+        "kind": "skill",
+        "name": "Shield Wall",
+        "primitive": "spawns_destructible_object"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "slam|warcry|Shield Charge",
+        "primitive": "multi_segment_shotgun"
+      },
+      "summary": "DISPROVED: Shattering multiple Shield Wall segments does NOT hit the same enemy multiple times. The entire wall shatters together as a single hit per enemy (barricade_overlap_factor = 1.0).",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst",
+        "friendly_hit_allowed": true,
+        "shatter_all_at_once": true,
+        "destroy_on_single_hit": true,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": false,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 0.9,
+        "object_hp_stat": "shield_wall_maximum_life"
+      },
+      "evidence": {
+        "source": "GGG 0.3.0 patch notes — Shield Wall simultaneous shatter rule (rotation_optimizer.py:60)",
+        "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+        "stat_ids": [
+          "is_shield_barricade_segment",
+          "wall_maximum_length"
+        ]
+      },
+      "verification_questions": []
+    }
+  ]
+}

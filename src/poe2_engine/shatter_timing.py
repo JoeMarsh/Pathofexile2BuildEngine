@@ -14,7 +14,42 @@ def _ticks_to_cover(seconds, period):
     return max(1, math.ceil((seconds - EPS) / period))
 
 
-def shatter_period(wall_dt, hold, partner, kind):
+def partner_action_time_s(
+    partner,
+    *,
+    move_speed_mod: float = 1.0,
+    engage_dist_m: float = 4.0,
+    geometry=None,
+) -> float:
+    """Realistic single-use action time (s) for an attack shatter/combo partner.
+
+    Uses `ResolvedSkillGeometry.effective_action_time_s(...)` when available so
+    charge/travel/leap/min-channel skills pay their real travel + recovery floor
+    instead of PoB2's raw weapon/footstep rate.
+    """
+    raw_dt = 1.0 / max(0.08, float(getattr(partner, "speed", 0.0) or 0.75))
+    geo = geometry
+    if geo is None:
+        gname = str(getattr(partner, "gem_name", "") or "").strip()
+        if gname:
+            try:
+                from .skill_geometry import resolve_skill_geometry
+
+                geo = resolve_skill_geometry(
+                    gname,
+                    witness=partner,
+                    move_speed_mod=move_speed_mod or getattr(partner, "move_speed_mod", 1.0) or 1.0,
+                )
+            except Exception:
+                geo = None
+    if geo is None:
+        return raw_dt
+    ms = float(move_speed_mod or getattr(partner, "move_speed_mod", 1.0) or 1.0)
+    eff_t = float(geo.effective_action_time_s(move_speed_mod=ms, engage_dist_m=engage_dist_m))
+    return max(raw_dt, eff_t)
+
+
+def shatter_period(wall_dt, hold, partner, kind, *, move_speed_mod=1.0, engage_dist_m=4.0, geometry=None):
     """Nominal seconds and trigger cost fraction per shatter for selection.
 
     The resource replay pays actual placements and handles expired durations.
@@ -33,7 +68,9 @@ def shatter_period(wall_dt, hold, partner, kind):
         if not (0 < partner.warcry_cast_time <= hold and partner.cooldown > 0):
             return None
         return max(partner.cooldown, wall_dt + partner.warcry_cast_time), 1.
-    return wall_dt + 1 / max(.08, partner.speed or .75), 1.
+    return wall_dt + partner_action_time_s(
+        partner, move_speed_mod=move_speed_mod, engage_dist_m=engage_dist_m, geometry=geometry,
+    ), 1.
 
 
 def trigger_timeline(wall, slam, *, wall_dt, seconds, active_window, gap, curse, now, pay,

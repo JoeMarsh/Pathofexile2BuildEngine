@@ -548,6 +548,19 @@ class BossSimReport:
             self.deathless_rate = self.survival_rate
 
 
+@dataclass(frozen=True)
+class PackClearOption:
+    """Candidate clearing mode for white/magic T15 packs (`best(main, partner_standalone, combo)`)."""
+
+    mode: str  # "main" | "partner" | "combo"
+    gem: GemInfo | None
+    stats: BuildStats
+    combo_rotation_mult: float = 1.0
+    geometry: Any | None = None
+    label: str = ""
+    action_delay_s: float = 0.0
+
+
 @dataclass
 class MapSimReport:
     map_name: str
@@ -578,6 +591,8 @@ class MapSimReport:
     all_hc_scenarios_passed: bool = True
     first_failure_counts: dict[str, int] = field(default_factory=dict)
     elapsed_seconds: float = 0.0
+    selected_pack_mode: str = ""
+    selected_pack_skill: str = ""
 
     def __post_init__(self) -> None:
         if self.deathless_rate == 0.0 and self.survival_rate > 0.0 and self.completion_rate > 0.0:
@@ -842,14 +857,125 @@ def _skill_coverage_factor(
     gem: GemInfo | None,
     aoe_mod: float = 1.0,
     stats: BuildStats | None = None,
+    geometry: Any | None = None,
 ) -> float:
     """Estimate how many mobs in a pack a skill effectively hits per cast/attack (1.5 .. 11.0).
 
-    Uses live PoB2 AoE, ProjectileCount, ChainMax, PierceCount, ForkCountMax, and Herald explosion
-    buffs (Herald of Ice / Thunder / Ash) so genuine screen-clearing mappers separate cleanly from
-    single-target skills.
+    When `geometry` (`ResolvedSkillGeometry`) is provided, derives pack intersection directly
+    from real PoE2 1.0 skill geometry (radii, cascade steps, wall arc length, projectile count,
+    chain/pierce/fork, bounces, summon counts) against a canonical R=3.2m T15 pack disc.
+    Falls back to live PoB2 tag/stat heuristics when `geometry is None`.
     """
-    if gem is None:
+    used_geometry = False
+    if geometry is not None and str(getattr(geometry, "archetype", "") or ""):
+        used_geometry = True
+        arch = str(getattr(geometry, "archetype", "") or "")
+        geo_aoe = max(0.1, float(getattr(geometry, "aoe_mod", 1.0) or 1.0))
+        aoe_ratio_sqrt = math.sqrt(max(0.25, float(aoe_mod or 1.0)) / geo_aoe) if aoe_mod and abs(float(aoe_mod) - geo_aoe) > 1e-3 else 1.0
+        rad = max(0.0, float(getattr(geometry, "radius_m", 0.0) or 0.0)) * aoe_ratio_sqrt
+        sec_rad = max(0.0, float(getattr(geometry, "secondary_radius_m", 0.0) or 0.0)) * aoe_ratio_sqrt
+        step_rad = max(0.0, float(getattr(geometry, "step_radius_m", 0.0) or 0.0)) * aoe_ratio_sqrt
+        wall_len = max(0.0, float(getattr(geometry, "wall_length_m", 0.0) or 0.0)) * aoe_ratio_sqrt
+        range_m = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+        cascade_steps = max(0, int(getattr(geometry, "cascade_steps", 0) or 0))
+        shockwave_cap = max(0, int(getattr(geometry, "shockwave_cap", 0) or 0))
+        fissure_count = max(0, int(getattr(geometry, "fissure_count", 0) or 0))
+        proj = max(1, int(getattr(geometry, "projectiles", 1) or 1))
+        chain = max(0, int(getattr(geometry, "chain", 0) or 0))
+        pierce = max(0, int(getattr(geometry, "pierce", 0) or 0))
+        fork = bool(getattr(geometry, "fork", False))
+        bounces = max(0, int(getattr(geometry, "bounces", 0) or 0))
+        summon_count = max(0, int(getattr(geometry, "summon_count", 0) or 0))
+        hits_per_charge = max(0, int(getattr(geometry, "hits_per_charge", 0) or 0))
+        secondary = getattr(geometry, "secondary", None)
+        if stats is not None:
+            proj = max(proj, int(round(float(stats.projectile_count or 1.0))))
+            chain = max(chain, int(round(float(stats.chain_count or 0.0))))
+            pierce = max(pierce, int(round(float(stats.pierce_count or 0.0))))
+            fork = fork or (float(stats.fork_count or 0.0) > 0.0)
+
+        a_pack = math.pi * 3.2 * 3.2  # Canonical T15 pack disc (R=3.2m, ~32.17 m^2)
+        if arch == "fissure_line":
+            if cascade_steps > 0:
+                eff_step_w = max(0.9, rad or step_rad * 0.70 or 1.2)
+                eff_len = min(9.5, max(3.5, range_m or (cascade_steps * max(0.9, step_rad * 0.65))))
+                line_frac = min(1.0, (eff_len * (2.0 * eff_step_w) * 0.62) / a_pack)
+                base = 2.1 + 5.3 * (line_frac ** 0.78)
+                if shockwave_cap > 0:
+                    base += min(1.6, shockwave_cap * 0.16)
+            else:
+                n_fiss = max(1, fissure_count)
+                eff_w = max(1.1, rad or 1.4)
+                line_frac = min(1.0, (n_fiss * eff_w * 3.8) / a_pack)
+                base = 2.2 + 4.8 * (line_frac ** 0.80)
+        elif arch == "wall_arc":
+            eff_len = max(2.2, wall_len or 4.5)
+            eff_blast = max(1.2, rad or sec_rad or 1.6)
+            strip_frac = min(1.0, (eff_len * eff_blast * 1.55) / a_pack)
+            base = 2.0 + 4.8 * (strip_frac ** 0.82)
+        elif arch in ("slam_aoe", "nova_ring", "sky_drop", "ground_hazard"):
+            eff_r = max(1.0, rad or sec_rad or 2.0)
+            area = math.pi * eff_r * eff_r + (0.35 * math.pi * sec_rad * sec_rad if sec_rad > 0.0 else 0.0)
+            area_ratio = area / a_pack
+            disc_frac = min(1.0, area_ratio)
+            # Beyond a single canonical R=3.2m pack disc, extra AoE clips spread stragglers/adjacent packs
+            spillover = min(2.0, max(0.0, area_ratio - 1.0) * 1.05)
+            base = 2.0 + 5.2 * (disc_frac ** 0.75) + spillover
+            if proj > 1:
+                base += min(2.0, (proj - 1) * 0.45)
+        elif arch == "ballistic_grenade":
+            eff_r = max(1.3, rad or 1.8)
+            single_frac = min(0.90, (math.pi * eff_r * eff_r) / a_pack)
+            eff_impacts = min(5.0, float(proj) * (1.0 + 0.35 * bounces))
+            union_frac = 1.0 - ((1.0 - 0.68 * single_frac) ** eff_impacts)
+            base = 2.2 + 5.6 * union_frac
+        elif arch == "charge_slam":
+            eff_r = max(1.4, rad, sec_rad)
+            # Sweeps an entry path and lands terminal slam at pack edge/interior
+            disc_frac = min(1.0, (math.pi * eff_r * eff_r * 0.78 + 3.2) / a_pack)
+            base = 2.0 + 4.6 * (disc_frac ** 0.80)
+        elif arch == "leap_travel":
+            eff_r = max(1.4, rad or 2.0)
+            disc_frac = min(1.0, (math.pi * eff_r * eff_r) / a_pack)
+            base = 2.0 + 4.6 * (disc_frac ** 0.80)
+        elif arch == "straight_projectile":
+            base = 2.3
+            if rad > 0.5:
+                base += min(2.4, ((math.pi * rad * rad) / a_pack) * 4.4)
+            if proj > 1:
+                base += min(3.4, (proj - 1) * 0.72)
+            if chain > 0:
+                base += min(3.0, chain * 0.85)
+            if pierce > 0:
+                base += min(2.5, min(5.0, float(pierce)) * 0.55)
+            if fork:
+                base += 1.2
+            if isinstance(secondary, dict) and secondary:
+                sec_proj = max(0, int(secondary.get("count", secondary.get("projectiles", 0)) or 0))
+                base += min(1.8, 0.85 + sec_proj * 0.18)
+        elif arch == "channel_beam":
+            eff_r = max(1.2, rad or 1.8)
+            base = 2.6 + min(3.8, (eff_r / 3.2) * 2.2 + (min(10.0, range_m) / 10.0) * 1.4)
+        elif arch == "totem_summon":
+            totems = max(1, summon_count)
+            eff_r = max(1.0, rad or 1.6)
+            base = 3.6 + min(2.8, (totems - 1) * 0.90 + (eff_r / 3.2) * 1.4)
+        elif arch == "minion_pack":
+            minions = max(2, summon_count)
+            base = 4.2 + min(3.2, minions * 0.42)
+        elif arch == "flicker_blink":
+            hits = max(2, hits_per_charge or 3)
+            base = 3.2 + min(3.2, hits * 0.65)
+        else:
+            # melee_strike_step and generic narrow hits
+            eff_r = max(0.8, rad or 1.2)
+            disc_frac = min(1.0, (math.pi * eff_r * eff_r * 0.45) / a_pack)
+            base = 1.6 + 2.4 * disc_frac
+            if proj > 1:
+                base += min(2.5, (proj - 1) * 0.60)
+            if chain > 0:
+                base += min(2.5, chain * 0.75)
+    elif gem is None:
         base = 3.5
     else:
         tags = set(gem.tags)
@@ -870,17 +996,18 @@ def _skill_coverage_factor(
             cov = min(cov, 2.2)
         base = cov
 
-    # Live PoB2 projectile / chain / pierce / fork clear multipliers
+    # Live PoB2 projectile / chain / pierce / fork clear multipliers (fallback path only; geometry already includes them)
     if stats is not None:
-        extra_proj = max(0.0, float(stats.projectile_count or 1.0) - 1.0)
-        if extra_proj > 0.0:
-            base += min(3.5, extra_proj * 0.75)
-        if float(stats.chain_count or 0.0) > 0.0:
-            base += min(3.0, float(stats.chain_count) * 0.85)
-        if float(stats.pierce_count or 0.0) > 0.0:
-            base += min(2.5, min(5.0, float(stats.pierce_count)) * 0.55)
-        if float(stats.fork_count or 0.0) > 0.0:
-            base += min(2.0, float(stats.fork_count) * 1.1)
+        if not used_geometry:
+            extra_proj = max(0.0, float(stats.projectile_count or 1.0) - 1.0)
+            if extra_proj > 0.0:
+                base += min(3.5, extra_proj * 0.75)
+            if float(stats.chain_count or 0.0) > 0.0:
+                base += min(3.0, float(stats.chain_count) * 0.85)
+            if float(stats.pierce_count or 0.0) > 0.0:
+                base += min(2.5, min(5.0, float(stats.pierce_count)) * 0.55)
+            if float(stats.fork_count or 0.0) > 0.0:
+                base += min(2.0, float(stats.fork_count) * 1.1)
 
         # Strike Splash pack-clear coverage (e.g. Weapon Mastery: Ruin, Tribal Fury, Melee Splash)
         # PoB2 does not add AoE/area tags for "Strikes deal Splash Damage", so credit it on non-totem Strike skills.
@@ -919,6 +1046,8 @@ def _skill_coverage_factor(
             herald_bonus += 2.6
         base += min(4.0, herald_bonus)
 
+    if used_geometry:
+        return min(11.0, max(1.5, base))
     aoe_scale = 1.0 + max(-0.2, min(0.65, (aoe_mod - 1.0) * 0.55))
     return min(11.0, max(1.5, base * aoe_scale))
 
@@ -928,21 +1057,124 @@ def _skill_boss_uptime_factor(main_gem: GemInfo | None, pob_speed: float = 1.5) 
     return realized_cycle_dps_multiplier(main_gem, pob_speed)
 
 
-def _build_telegraph_dodge_profile(
+def _is_offensive_melee_travel(geometry: Any, tags: set[str] | None = None, action_t: float = 0.0) -> bool:
+    """Classify offensive melee-commitment travel skills (charge_slam, flicker_blink, slow/melee leap_travel).
+
+    These commit the character into melee range on a locked trajectory and MUST NOT receive
+    evasive mobility dodge credit or skip melee exposure.
+    """
+    arch = str(getattr(geometry, "archetype", "") or "")
+    if arch in ("charge_slam", "flicker_blink"):
+        return True
+    if arch == "leap_travel":
+        air_t = max(0.0, float(getattr(geometry, "air_time_s", 0.0) or 0.0))
+        lunge_m = max(0.0, float(getattr(geometry, "lunge_m", 0.0) or 0.0))
+        tset = tags or set()
+        return air_t >= 0.45 or action_t >= 1.15 or lunge_m > 0.0 or bool(tset & {"melee", "slam"})
+    return False
+
+
+def _single_skill_dodge_profile(
     stats: BuildStats,
     main_gem: GemInfo | None,
     *,
     boss_curse_up: float = 0.0,
     has_temp_chains: bool = False,
     execution_profile: str = "competent",
+    geometry: Any | None = None,
 ) -> tuple[float, float]:
-    """Compute (telegraph_dodge_prob, dodge_dps_pause_seconds) using the SAME player execution baseline
-    for Softcore and Hardcore, modified strictly by the build's real mobility & action commitment."""
     mg_tags = set(main_gem.tags) if main_gem is not None else set()
     mlow = main_gem.name.lower() if main_gem is not None else ""
     desc_low = (main_gem.description or "").lower() if main_gem is not None else ""
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     ms_mod = float(stats.move_speed_mod or 1.0)
+
+    if geometry is not None and str(getattr(geometry, "archetype", "") or ""):
+        arch = str(getattr(geometry, "archetype", "") or "")
+        travel = str(getattr(geometry, "travel", "") or "")
+        geo_move_mult = max(0.0, float(getattr(geometry, "move_mult", 1.0) or 0.0))
+        backflip_m = max(0.0, float(getattr(geometry, "backflip_m", 0.0) or 0.0))
+        lunge_m = max(0.0, float(getattr(geometry, "lunge_m", 0.0) or 0.0))
+        range_m = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+        air_time_s = max(0.0, float(getattr(geometry, "air_time_s", 0.0) or 0.0))
+        fall_delay_s = max(0.0, float(getattr(geometry, "fall_delay_s", 0.0) or 0.0))
+        min_chan_s = max(0.0, float(getattr(geometry, "min_channel_s", 0.0) or 0.0))
+        action_t = float(geometry.effective_action_time_s(move_speed_mod=ms_mod, engage_dist_m=3.5))
+        is_off_travel = _is_offensive_melee_travel(geometry, mg_tags, action_t=action_t)
+        is_evasive_backflip = (not is_off_travel) and (travel == "backflip" or backflip_m >= 0.8)
+        is_evasive_blink = (not is_off_travel) and (travel == "blink" and arch != "flicker_blink")
+        is_evasive_leap = (not is_off_travel) and (arch == "leap_travel" or travel == "leap")
+        has_blink_buff = "blink" in buffs_low
+
+        is_passive_dmg = (
+            arch in ("minion_pack", "totem_summon")
+            or (main_gem is not None and (("minion" in mg_tags) or ("totem" in mg_tags)))
+            or (stats.total_dot_dps > stats.effective_dps * 0.55 and float(getattr(geometry, "duration_s", 0.0) or 0.0) >= 2.0)
+        )
+        mobile_channel = (
+            bool(getattr(geometry, "is_channel", False))
+            and not is_off_travel
+            and (geo_move_mult >= 0.25 or stats.moving_skill_speed > 0.0)
+        )
+        if mobile_channel and stats.moving_skill_speed > 0.0:
+            ms_mod = float(stats.moving_skill_speed)
+        is_stationary_channel = bool(getattr(geometry, "is_channel", False)) and not mobile_channel and not is_off_travel
+
+        if is_passive_dmg:
+            dodge_pause_s = 0.10
+        elif is_stationary_channel:
+            dodge_pause_s = min(1.40, max(0.95, 0.90 + min_chan_s * 0.45))
+        else:
+            dodge_pause_s = max(0.30, min(0.78, 0.65 - max(0.0, ms_mod - 1.0) * 0.35))
+            if (not is_off_travel) and geo_move_mult >= 0.45 and travel != "lunge":
+                dodge_pause_s = max(0.24, dodge_pause_s - min(0.12, (geo_move_mult - 0.35) * 0.16))
+            if is_evasive_backflip:
+                dodge_pause_s = max(0.22, dodge_pause_s - 0.08)
+            lock_t = action_t + air_time_s * 0.40 + fall_delay_s * 0.20
+            if lock_t > 0.85:
+                dodge_pause_s = min(0.98, dodge_pause_s + min(0.24, (lock_t - 0.85) * 0.22))
+            if is_off_travel:
+                dodge_pause_s = min(1.05, dodge_pause_s + 0.10)
+
+        if stats.cannot_dodge_roll or execution_profile == "forced_mistake":
+            return 0.0, dodge_pause_s
+
+        base_p = EXECUTION_PROFILES.get(execution_profile, 0.86)
+        ms_adj = max(-0.08, min(0.08, (ms_mod - 1.0) * 0.20))
+        travel_adj = 0.0
+        if is_off_travel:
+            if arch in ("charge_slam", "flicker_blink"):
+                travel_adj -= 0.05
+            else:
+                travel_adj -= 0.04 + (0.02 if air_time_s >= 0.55 else 0.0)
+        else:
+            if is_evasive_backflip:
+                travel_adj += 0.05
+            elif is_evasive_blink:
+                travel_adj += 0.04
+            elif is_evasive_leap:
+                travel_adj += 0.03
+            elif travel == "lunge" and 0.0 < range_m <= 3.5 and lunge_m >= 0.5:
+                travel_adj -= 0.02
+        if has_blink_buff and not is_evasive_blink:
+            travel_adj += 0.03
+
+        commit_pen = 0.0
+        if is_stationary_channel:
+            commit_pen += 0.08
+        elif not is_passive_dmg:
+            eff_commit = action_t + air_time_s * 0.50 + fall_delay_s * 0.25
+            if eff_commit > 0.85:
+                commit_pen += min(0.08, (eff_commit - 0.85) * 0.08)
+        # Melee exposure: offensive melee-commitment travel NEVER skips melee exposure!
+        if not is_passive_dmg and not is_evasive_backflip and (is_off_travel or (0.0 < range_m <= 2.8)):
+            commit_pen += 0.04
+        # Mobile strafing while acting only helps non-offensive-travel skills
+        if not is_passive_dmg and not is_off_travel and geo_move_mult >= 0.50 and travel != "lunge":
+            commit_pen = max(0.0, commit_pen - min(0.03, (geo_move_mult - 0.40) * 0.05))
+        tc_adj = (0.03 * boss_curse_up) if has_temp_chains else 0.0
+        dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj + tc_adj - commit_pen))
+        return dodge_p, dodge_pause_s
 
     is_passive_dmg = (
         ("minion" in mg_tags)
@@ -954,13 +1186,16 @@ def _build_telegraph_dodge_profile(
     mobile_channel = {"channelling", "sustained"} <= mg_tags and stats.moving_skill_speed > 0
     if mobile_channel:
         ms_mod = stats.moving_skill_speed
+    is_melee_travel = ("travel" in mg_tags) and bool(mg_tags & {"melee", "slam"})
     is_stationary_channel = (
         ("channelling" in mg_tags and "travel" not in mg_tags and not mobile_channel)
         or "lengthy charging" in desc_low
         or mlow in ("flameblast", "plasma blast", "snipe")
     )
-    is_pure_melee = ("melee" in mg_tags) and not (mg_tags & {"projectile", "travel", "slam"})
-    has_travel = ("travel" in mg_tags) or ("blink" in buffs_low)
+    # Offensive melee travel skills (e.g. Stampede, Shield Charge, Leap Slam, Flicker Strike)
+    # do NOT skip melee exposure and do NOT receive evasive travel dodge credit.
+    is_pure_melee = is_melee_travel or (("melee" in mg_tags) and not (mg_tags & {"projectile", "slam"}))
+    has_evasive_travel = ("blink" in buffs_low) or (("travel" in mg_tags) and not is_melee_travel)
 
     # Dodging costs DPS uptime depending on whether the build keeps dealing damage while moving
     if is_passive_dmg:
@@ -969,13 +1204,15 @@ def _build_telegraph_dodge_profile(
         dodge_pause_s = 1.15
     else:
         dodge_pause_s = max(0.35, min(0.75, 0.65 - max(0.0, ms_mod - 1.0) * 0.35))
+        if is_melee_travel:
+            dodge_pause_s = min(0.95, dodge_pause_s + 0.10)
 
     if stats.cannot_dodge_roll or execution_profile == "forced_mistake":
         return 0.0, dodge_pause_s
 
     base_p = EXECUTION_PROFILES.get(execution_profile, 0.86)
     ms_adj = max(-0.08, min(0.08, (ms_mod - 1.0) * 0.20))
-    travel_adj = 0.03 if has_travel else 0.0
+    travel_adj = 0.03 if has_evasive_travel else (-0.04 if is_melee_travel else 0.0)
     commit_pen = 0.0
     if is_stationary_channel:
         commit_pen += 0.08
@@ -987,6 +1224,36 @@ def _build_telegraph_dodge_profile(
 
     dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj + tc_adj - commit_pen))
     return dodge_p, dodge_pause_s
+
+
+def _build_telegraph_dodge_profile(
+    stats: BuildStats,
+    main_gem: GemInfo | None,
+    *,
+    boss_curse_up: float = 0.0,
+    has_temp_chains: bool = False,
+    execution_profile: str = "competent",
+    geometry: Any | None = None,
+    partner_geometry: Any | None = None,
+) -> tuple[float, float]:
+    """Compute (telegraph_dodge_prob, dodge_dps_pause_seconds) using the SAME player execution baseline
+    for Softcore and Hardcore, modified strictly by the build's real mobility & action commitment."""
+    main_p, main_pause = _single_skill_dodge_profile(
+        stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains,
+        execution_profile=execution_profile, geometry=geometry,
+    )
+    if partner_geometry is None or not str(getattr(partner_geometry, "archetype", "") or ""):
+        return main_p, main_pause
+    part_p, part_pause = _single_skill_dodge_profile(
+        stats, None, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains,
+        execution_profile=execution_profile, geometry=partner_geometry,
+    )
+    if stats.cannot_dodge_roll or execution_profile == "forced_mistake":
+        return 0.0, round(0.55 * main_pause + 0.45 * part_pause, 4)
+    # In a 2-button boss rotation, an offensive-commitment partner exposes the player on its action share.
+    dodge_p = (0.50 * main_p + 0.50 * part_p) if part_p < main_p else (0.65 * main_p + 0.35 * part_p)
+    dodge_pause_s = 0.55 * main_pause + 0.45 * part_pause
+    return max(0.50, min(0.96, dodge_p)), dodge_pause_s
 
 
 @_snapshot_constants
@@ -1007,6 +1274,8 @@ def simulate_boss_encounter(
     damage_mult: float = 1.0,
     monster_speed_mult: float = 1.0,
     stop_on_death: bool = False,
+    main_geometry: Any | None = None,
+    partner_geometry: Any | None = None,
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations (v3: paused active clocks, build-adjusted dodging, separate Kill TTK)."""
     ps = normalize_playstyle(playstyle)
@@ -1099,7 +1368,8 @@ def simulate_boss_encounter(
 
     # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
     slam_dodge_p, dodge_pause_s = _build_telegraph_dodge_profile(
-        stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss, execution_profile=execution_profile
+        stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss,
+        execution_profile=execution_profile, geometry=main_geometry, partner_geometry=partner_geometry,
     )
     stagger_pct = max(0.0, min(75.0, float(stats.stagger_delay_pct or 0.0)))
     stagger_delay_s = max(0.5, float(stats.stagger_delay_seconds or 0.0)) if stagger_pct > 0 else 0.0
@@ -1111,14 +1381,50 @@ def simulate_boss_encounter(
         or ("totem" in mg_tags)
         or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags)
     )
-    is_melee_boss = ("melee" in mg_tags) and ("projectile" not in mg_tags)
     ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
-    if "minion" in mg_tags or "totem" in mg_tags:
+
+    def _boss_kite_and_melee(geo: Any, tags: set[str]) -> tuple[bool, float]:
+        g_arch = str(getattr(geo, "archetype", "") or "")
+        g_travel = str(getattr(geo, "travel", "") or "")
+        g_range = max(0.0, float(getattr(geo, "range_m", 0.0) or 0.0))
+        g_move_m = max(0.0, float(getattr(geo, "move_mult", 1.0) or 0.0))
+        g_backflip = max(0.0, float(getattr(geo, "backflip_m", 0.0) or 0.0))
+        g_off_travel = _is_offensive_melee_travel(geo, tags)
+        g_melee = g_off_travel or (
+            g_arch not in ("minion_pack", "totem_summon") and 0.0 < g_range <= 3.5
+        )
+        if g_arch in ("minion_pack", "totem_summon"):
+            return False, min(0.68, 0.50 + ms_bonus)
+        if g_off_travel:
+            return True, max(0.14, min(0.36, 0.18 + ms_bonus * 0.75))
+        range_frac = max(0.0, min(1.0, (g_range - 2.0) / 7.0))
+        base_kite = 0.22 + 0.18 * range_frac
+        if g_travel == "backflip" or g_backflip >= 0.8 or (g_travel == "blink" and g_arch != "flicker_blink"):
+            base_kite += 0.06
+        if g_move_m >= 0.45 and g_travel != "lunge":
+            base_kite += min(0.04, (g_move_m - 0.40) * 0.06)
+        return g_melee, max(0.16, min(0.62, base_kite + ms_bonus * (0.85 if g_range <= 3.0 else 1.0)))
+
+    if main_geometry is not None and str(getattr(main_geometry, "archetype", "") or ""):
+        is_melee_boss, kite_avoid_p = _boss_kite_and_melee(main_geometry, mg_tags)
+    elif "minion" in mg_tags or "totem" in mg_tags:
+        is_melee_boss = False
         kite_avoid_p = min(0.68, 0.50 + ms_bonus)
-    elif is_melee_boss:
+    elif ("melee" in mg_tags) and ("projectile" not in mg_tags):
+        is_melee_boss = True
         kite_avoid_p = min(0.42, 0.22 + ms_bonus * 0.85)
     else:
+        is_melee_boss = False
         kite_avoid_p = min(0.58, 0.38 + ms_bonus)
+
+    if partner_geometry is not None and str(getattr(partner_geometry, "archetype", "") or ""):
+        p_melee, p_kite = _boss_kite_and_melee(partner_geometry, set())
+        if _is_offensive_melee_travel(partner_geometry, set()):
+            is_melee_boss = True
+            kite_avoid_p = min(kite_avoid_p, 0.50 * kite_avoid_p + 0.50 * p_kite)
+        else:
+            is_melee_boss = is_melee_boss or p_melee
+            kite_avoid_p = 0.60 * kite_avoid_p + 0.40 * p_kite
 
     # Hoist static skill overlap / cadence / mobility uptime outside the tick loop
     from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_ov_boss
@@ -1731,6 +2037,8 @@ def simulate_pinnacle_suite(
     *,
     execution_profile: str = "competent",
     stop_on_death: bool = False,
+    main_geometry: Any | None = None,
+    partner_geometry: Any | None = None,
 ) -> BossSimReport:
     """Evaluate build across all 4 distinct Pinnacle encounter profiles (Xesht, Arbiter, Mobile, Arena)."""
     ps = normalize_playstyle(playstyle)
@@ -1752,6 +2060,8 @@ def simulate_pinnacle_suite(
             has_life_remnants=has_life_remnants,
             execution_profile=execution_profile,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            partner_geometry=partner_geometry,
         )
         reports.append((pkey, rep))
         if stop_on_death and (rep.survival_rate < 1.0 or rep.one_shot_deaths > 0 or rep.attrition_deaths > 0):
@@ -2100,6 +2410,7 @@ def _simulate_interleaved_waystone_route(
     totals: RouteTotals | None = None,
     pack_payment: RoutePayment | None = None,
     boss_payment: RoutePayment | None = None,
+    pack_geometry: Any | None = None,
 ) -> MapSimReport:
     """Opt-in interleaved Waystone route simulator (`MAPPING.md` line 89).
 
@@ -2158,7 +2469,7 @@ def _simulate_interleaved_waystone_route(
     max_deflect_eff = float(gc.get("maxDeflectEffect", 100.0))
     base_es_delay = float(gc.get("baseEsRechargeDelay", 4.0))
 
-    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
+    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats, geometry=pack_geometry)
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
@@ -2749,6 +3060,7 @@ def _compute_exposure_profile(
     coverage: float,
     *,
     has_herald_clear: bool = False,
+    geometry: Any | None = None,
 ) -> dict[str, float]:
     """Compute data-driven pack/rare combat exposure metrics from real PoB2 stats and gem tags.
 
@@ -2766,25 +3078,45 @@ def _compute_exposure_profile(
     spd = max(0.35, float(action_speed or stats.speed or 1.2))
 
     # 1. Time to first damage (separates instant/fast attacks from charge-up or delayed detonators)
-    windup = min(1.10, 0.45 / spd)
-    is_charge_release = (
-        ("channelling" in tags and "sustained" not in tags and "travel" not in tags)
-        or "lengthy charging" in desc_low
-        or mlow in ("plasma blast", "snipe", "flameblast")
-    )
-    if mlow == "hexblast" or "half of the duration has expired" in desc_low:
-        extra_delay = 1.40
-    elif is_charge_release:
-        extra_delay = 0.80
-    elif mlow in ("lightning warp", "detonate dead", "living bomb"):
-        extra_delay = 0.45
-    elif "minion" in tags or "totem" in tags:
-        extra_delay = -0.10
-    elif "projectile" in tags:
-        extra_delay = 0.14
+    if geometry is not None and str(getattr(geometry, "archetype", "") or ""):
+        g_arch = str(getattr(geometry, "archetype", "") or "")
+        g_travel = str(getattr(geometry, "travel", "") or "")
+        eff_t = float(geometry.effective_action_time_s(move_speed_mod=float(stats.move_speed_mod or 1.0), engage_dist_m=4.5))
+        if g_arch in ("charge_slam", "leap_travel"):
+            windup = min(1.80, eff_t * 0.85)
+        elif g_arch in ("minion_pack", "totem_summon"):
+            windup = max(0.08, min(0.60, eff_t * 0.35))
+        else:
+            windup = min(1.25, eff_t * 0.50)
+        fall_d = max(0.0, float(getattr(geometry, "fall_delay_s", 0.0) or 0.0))
+        fuse_d = max(0.0, float(getattr(geometry, "fuse_s", 0.0) or 0.0))
+        wall_d = max(0.0, float(getattr(geometry, "wall_delay_s", 0.0) or 0.0))
+        chan_d = max(0.0, float(getattr(geometry, "min_channel_s", 0.0) or 0.0)) * 0.65
+        proj_spd = max(0.0, float(getattr(geometry, "proj_speed_mps", 0.0) or 0.0))
+        g_range = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+        flight_d = min(0.35, min(7.0, max(2.5, g_range or 6.0)) / proj_spd) if proj_spd > 1.0 else 0.0
+        curse_wait = 1.40 if (mlow == "hexblast" or "half of the duration has expired" in desc_low) else 0.0
+        first_hit_s = max(0.08, windup + fall_d + fuse_d + wall_d + chan_d + flight_d + curse_wait)
     else:
-        extra_delay = 0.05
-    first_hit_s = max(0.08, windup + extra_delay)
+        windup = min(1.10, 0.45 / spd)
+        is_charge_release = (
+            ("channelling" in tags and "sustained" not in tags and "travel" not in tags)
+            or "lengthy charging" in desc_low
+            or mlow in ("plasma blast", "snipe", "flameblast")
+        )
+        if mlow == "hexblast" or "half of the duration has expired" in desc_low:
+            extra_delay = 1.40
+        elif is_charge_release:
+            extra_delay = 0.80
+        elif mlow in ("lightning warp", "detonate dead", "living bomb"):
+            extra_delay = 0.45
+        elif "minion" in tags or "totem" in tags:
+            extra_delay = -0.10
+        elif "projectile" in tags:
+            extra_delay = 0.14
+        else:
+            extra_delay = 0.05
+        first_hit_s = max(0.08, windup + extra_delay)
 
     # 2. Initial pack coverage fraction
     init_cov_frac = min(0.98, max(0.25, (coverage / 8.5) + (0.08 if has_herald_clear else 0.0)))
@@ -2823,16 +3155,30 @@ def _compute_exposure_profile(
     cc_rare_frac = min(0.55, 1.0 - cc_rare_rem)
 
     # 4. Engagement distance buffer before melee mobs reach the player
-    is_long_range = bool(tags & {"projectile", "chaining", "minion", "totem"}) or (
-        "spell" in tags and "area" in tags and "melee" not in tags
-    )
-    is_medium_range = ("area" in tags or "slam" in tags or "nova" in tags or "travel" in tags) and not is_long_range
-    if is_long_range:
-        range_buffer_s = 0.48
-    elif is_medium_range:
-        range_buffer_s = 0.20
+    if geometry is not None and str(getattr(geometry, "archetype", "") or ""):
+        g_arch = str(getattr(geometry, "archetype", "") or "")
+        g_travel = str(getattr(geometry, "travel", "") or "")
+        if g_travel in ("charge", "leap", "flicker"):
+            range_buffer_s = 0.0
+        else:
+            g_range = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+            g_lunge = max(0.0, float(getattr(geometry, "lunge_m", 0.0) or 0.0))
+            g_backflip = max(0.0, float(getattr(geometry, "backflip_m", 0.0) or 0.0))
+            standoff_m = max(0.0, g_range - g_lunge + g_backflip * 0.85)
+            if g_arch in ("minion_pack", "totem_summon"):
+                standoff_m = max(standoff_m, 9.0)
+            range_buffer_s = max(0.0, min(0.62, (standoff_m - 2.0) / 14.5))
     else:
-        range_buffer_s = 0.0
+        is_long_range = bool(tags & {"projectile", "chaining", "minion", "totem"}) or (
+            "spell" in tags and "area" in tags and "melee" not in tags
+        )
+        is_medium_range = ("area" in tags or "slam" in tags or "nova" in tags or "travel" in tags) and not is_long_range
+        if is_long_range:
+            range_buffer_s = 0.48
+        elif is_medium_range:
+            range_buffer_s = 0.20
+        else:
+            range_buffer_s = 0.0
 
     return {
         "first_hit_s": first_hit_s,
@@ -2847,6 +3193,117 @@ def _lv95_xp_efficiency(deathless_rate: float) -> float:
     """PoE2 Lv 95 net XP retention under the -10% XP death penalty (~18 juiced T15 maps = 10% XP bar)."""
     death_prob = max(0.0, min(1.0, 1.0 - float(deathless_rate)))
     return round(max(0.0, 1.0 - death_prob * 18.0), 3)
+
+
+def _select_best_pack_clear_option(
+    options: list[PackClearOption] | tuple[PackClearOption, ...],
+    mp: MapProfile,
+    scenario: MapScenario | None,
+    playstyle: str,
+) -> PackClearOption | None:
+    """Select `best(main_pack_clear, partner_standalone_clear, combo_clear)` for white/magic T15 packs.
+
+    Evaluates each valid option's canonical pack clear time (DPS x coverage, mana sustain,
+    and action/detonation delay) plus incoming exposure risk (higher weight on Hardcore).
+    Rares and Map Bosses continue to use `rare_stats` and `boss_stats` independently.
+    """
+    valid = [opt for opt in options if opt is not None and opt.stats is not None and float(opt.stats.effective_dps or 0.0) > 1.0]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return valid[0]
+
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _sg_opt
+
+    sc_extra_res = float(scenario.extra_ele_res) if scenario is not None else 0.0
+    sc_range_comp = float(scenario.range_compression) if scenario is not None else 1.0
+    sc_mspd = float(scenario.monster_speed_mult) if scenario is not None else 1.0
+    pack_hp = mp.mob_hp * mp.mobs_per_pack
+    risk_w = 0.45 if playstyle == "hardcore" else 0.18
+    _off_curses = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
+
+    best_opt: PackClearOption | None = None
+    best_cost = math.inf
+    for opt in valid:
+        st = opt.stats
+        gem = opt.gem
+        buffs_low = {b.lower() for b in (st.active_buffs or ())}
+        has_herald = any(
+            h in buffs_low
+            for h in ("herald of ice", "herald of thunder", "herald of ash", "herald of blood", "herald of plague")
+        )
+        cov = _skill_coverage_factor(gem, aoe_mod=st.area_of_effect_mod, stats=st, geometry=opt.geometry)
+        sg = _sg_opt(
+            st.projectile_count,
+            can_shotgun=bool(not getattr(st, "projectiles_not_fired", False) and (getattr(st, "can_shotgun", False) or st.skill_flags.get("merging"))),
+            projectiles_not_fired=bool(getattr(st, "projectiles_not_fired", False)),
+            spread_std_dev=float(getattr(st, "spread_std_dev", 0.0) or 0.0),
+            target="pack",
+            main_gem=gem,
+        )
+        rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
+        sk_up = _skill_boss_uptime_factor(gem, st.speed)
+        if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
+            sk_up = 1.0
+        meta_m = honest_meta_dps_multiplier(gem, st)
+        if st.skill_flags.get("paid_contact_cycle"):
+            dps = max(1.0, st.effective_dps * meta_m)
+        else:
+            dps = max(1.0, st.effective_dps * sg * meta_m * sk_up * rot)
+        if sc_extra_res > 0.0:
+            ele = st.fire_dps + st.cold_dps + st.lightning_dps
+            tot = st.physical_dps + ele + st.chaos_dps
+            if tot > 1.0:
+                juiced_m = max(0.25, 1.0 - (30.0 + sc_extra_res) / 100.0)
+                dps *= max(0.25, 1.0 - ele / tot * (1.0 - juiced_m / 0.70))
+        has_blasp = "blasphemy" in buffs_low and not getattr(st, "cannot_apply_curses", False)
+        has_hoc = "hand of chayula" in buffs_low and not getattr(st, "cannot_apply_curses", False)
+        has_oc = bool(buffs_low & _off_curses) and not getattr(st, "cannot_apply_curses", False)
+        curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else 0.82)
+        eff_pack_dps = max(1.0, dps * curse_f * min(mp.mobs_per_pack, cov))
+
+        min_s = 0.32 if has_blasp else 0.35
+        if cov >= 6.5 and (st.speed >= 2.0 or has_herald):
+            min_s = max(0.18, 0.35 - min(0.17, (cov - 5.5) * 0.025 + (0.06 if has_herald else 0.0)))
+        if opt.geometry is not None and str(getattr(opt.geometry, "archetype", "") or ""):
+            g_arch = str(getattr(opt.geometry, "archetype", "") or "")
+            g_act_t = float(opt.geometry.effective_action_time_s(move_speed_mod=float(st.move_speed_mod or 1.0), engage_dist_m=4.5))
+            g_delay = (
+                max(0.0, float(getattr(opt.geometry, "fall_delay_s", 0.0) or 0.0)) * 0.55
+                + max(0.0, float(getattr(opt.geometry, "fuse_s", 0.0) or 0.0)) * 0.50
+                + max(0.0, float(getattr(opt.geometry, "wall_delay_s", 0.0) or 0.0)) * 0.50
+            )
+            if g_arch in ("charge_slam", "leap_travel"):
+                min_s = max(min_s, min(3.5, g_act_t * 0.85 + g_delay))
+            elif g_arch not in ("minion_pack", "totem_summon"):
+                min_s = max(min_s, min(3.5, g_act_t * 0.65 + g_delay))
+        min_s = max(min_s, max(0.0, float(opt.action_delay_s or 0.0)))
+        if opt.mode == "combo" and not st.skill_flags.get("paid_contact_cycle"):
+            # A two-button combo pays an explicit per-pack setup+trigger floor unless already baked into speed.
+            min_s = max(min_s, 0.75)
+        est_clear = max(min_s, pack_hp / eff_pack_dps)
+
+        # Account for mana starvation throttle on the pack contact
+        unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
+        if unres_mana > 0.0 and not getattr(st, "blood_magic", False) and not getattr(st, "has_infernal_flame", False):
+            clip = max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0)) if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0 else 1.0
+            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed), clip) * est_clear
+            m_avail = unres_mana * 0.5 + (max(0.0, st.mana_regen) + max(0.0, st.mana_leech_rate) + max(0.0, st.mana_on_hit_rate)) * est_clear
+            if m_need > m_avail + 1e-6:
+                est_clear = est_clear / max(0.28, m_avail / max(1e-6, m_need))
+
+        exp = _compute_exposure_profile(st, gem, cov, has_herald_clear=has_herald, geometry=opt.geometry)
+        first_hit = exp["first_hit_s"] + max(0.0, float(opt.action_delay_s or 0.0)) * 0.5
+        range_buf = exp["range_buffer_s"] * sc_range_comp
+        neutralize = first_hit + (1.0 - exp["init_cov_frac"]) * 0.45 * est_clear
+        melee_w = max(0.0, min(est_clear, neutralize) - range_buf) + max(0.0, est_clear - neutralize) * (1.0 - exp["cc_pack_frac"] * 0.86)
+        ranged_w = max(0.0, min(est_clear, neutralize * 0.75)) + max(0.0, est_clear - neutralize) * (1.0 - exp["cc_pack_frac"] * 0.73)
+        exp_hits = (melee_w * 2.1 + ranged_w * 0.95) * sc_mspd
+        cost = est_clear + risk_w * exp_hits
+        if cost < best_cost:
+            best_cost = cost
+            best_opt = opt
+    return best_opt
 
 
 @_snapshot_constants
@@ -2871,6 +3328,10 @@ def simulate_map_run(
     overlap: float = 0.0,
     scenario: MapScenario | None = None,
     stop_on_death: bool = False,
+    main_geometry: Any | None = None,
+    clear_geometry: Any | None = None,
+    partner_geometry: Any | None = None,
+    pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
 ) -> MapSimReport:
     """Simulate full PoE2 Waystone map clear (v3: exposure-based discrete hits, variable rare timings,
     immediate death checks, continuous resources into map boss, single portal budget, real Lv 95 XP curve)."""
@@ -2892,11 +3353,30 @@ def simulate_map_run(
             scenario_modifiers=eff_mods,
             stats_already_adjusted_for_mods=stats_already_adjusted_for_mods,
             overlap=overlap,
+            pack_geometry=clear_geometry if clear_gem is not None else main_geometry,
         )
     ps = normalize_playstyle(playstyle)
     mp = MAP_PROFILES[profile] if isinstance(profile, str) else profile
     rng = random.Random(seed)
+    pack_geometry: Any | None = clear_geometry if clear_gem is not None else main_geometry
+    pack_action_delay_s = 0.0
+    selected_pack_mode = "partner" if (clear_gem is not None and main_gem is not None and clear_gem.name != main_gem.name) else "main"
+    if pack_clear_options:
+        chosen_pack = _select_best_pack_clear_option(pack_clear_options, mp, scenario, ps)
+        if chosen_pack is not None:
+            stats = chosen_pack.stats
+            selected_pack_mode = chosen_pack.mode
+            pack_geometry = chosen_pack.geometry
+            pack_action_delay_s = max(0.0, float(chosen_pack.action_delay_s or 0.0))
+            if chosen_pack.mode == "partner" and chosen_pack.gem is not None:
+                clear_gem = chosen_pack.gem
+            elif chosen_pack.mode == "main":
+                clear_gem = None
+            else:
+                clear_gem = None
+                combo_rotation_mult = chosen_pack.combo_rotation_mult
     pack_gem = clear_gem if clear_gem is not None else main_gem
+    selected_pack_skill = pack_gem.name if pack_gem is not None else ""
 
     # Scenario modifiers (defaults to neutral juiced map when single scenario not specified)
     sc_density = float(scenario.pack_density_mult) if scenario is not None else 1.0
@@ -2940,7 +3420,7 @@ def simulate_map_run(
 
     ele_res_dps_mult = _resistance_multiplier(stats)
 
-    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats)
+    coverage = _skill_coverage_factor(pack_gem, aoe_mod=stats.area_of_effect_mod, stats=stats, geometry=pack_geometry)
     # PoE2 base player movement speed from live `constants.json` (3.7 m/s in 0.5)
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     p_name_low = pack_gem.name.strip().lower() if pack_gem is not None else ""
@@ -2952,22 +3432,37 @@ def simulate_map_run(
 
     # Ranged / projectile / chaining / minion builds engage packs from afar while moving;
     # pure melee strikes must walk all the way into each pack.
-    ptags_move = set(pack_gem.tags) if pack_gem is not None else set()
-    is_ranged_clear = bool(ptags_move & {"projectile", "chaining", "minion", "totem"}) or (
-        "spell" in ptags_move and "area" in ptags_move and "melee" not in ptags_move
-    )
-    is_pure_melee = (
-        "melee" in ptags_move
-        and not (ptags_move & {"projectile", "travel", "slam"})
-        and "area" not in ptags_move
-        and not is_flicker_teleporter
-    )
-    if is_ranged_clear or is_flicker_teleporter:
-        engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5 or is_flicker_teleporter) else 0.85
-    elif is_pure_melee:
-        engage_dist_mult = 1.04
+    if pack_geometry is not None and str(getattr(pack_geometry, "archetype", "") or ""):
+        p_arch = str(getattr(pack_geometry, "archetype", "") or "")
+        p_travel = str(getattr(pack_geometry, "travel", "") or "")
+        p_range = max(0.0, float(getattr(pack_geometry, "range_m", 0.0) or 0.0))
+        if p_travel == "flicker" or is_flicker_teleporter:
+            engage_dist_mult = 0.78
+        elif p_travel in ("charge", "leap"):
+            engage_dist_mult = 0.92 if has_herald_clear else 0.96
+        elif p_arch in ("minion_pack", "totem_summon") or p_range >= 7.0:
+            engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5) else 0.85
+        elif p_range <= 2.4:
+            engage_dist_mult = 1.04
+        else:
+            engage_dist_mult = max(0.84, min(1.02, 1.04 - (p_range - 2.4) * 0.038)) - (0.04 if has_herald_clear else 0.0)
     else:
-        engage_dist_mult = 0.94 if has_herald_clear else 1.0
+        ptags_move = set(pack_gem.tags) if pack_gem is not None else set()
+        is_ranged_clear = bool(ptags_move & {"projectile", "chaining", "minion", "totem"}) or (
+            "spell" in ptags_move and "area" in ptags_move and "melee" not in ptags_move
+        )
+        is_pure_melee = (
+            "melee" in ptags_move
+            and not (ptags_move & {"projectile", "travel", "slam"})
+            and "area" not in ptags_move
+            and not is_flicker_teleporter
+        )
+        if is_ranged_clear or is_flicker_teleporter:
+            engage_dist_mult = 0.78 if (has_herald_clear or coverage >= 7.5 or is_flicker_teleporter) else 0.85
+        elif is_pure_melee:
+            engage_dist_mult = 1.04
+        else:
+            engage_dist_mult = 0.94 if has_herald_clear else 1.0
     eff_pack_dist = mp.distance_between_packs * engage_dist_mult
 
     max_life = _effective_max_life(stats)
@@ -3087,9 +3582,25 @@ def simulate_map_run(
             step_travel_est = eff_pack_dist / max(1.0, move_mps)
             cd_pack_floor = max(cast_interval - step_travel_est, cast_interval * (0.72 if stats.speed < 0.35 else 0.50))
             pack_min_clear_s = max(pack_min_clear_s, min(7.5, cd_pack_floor))
+    if pack_geometry is not None and str(getattr(pack_geometry, "archetype", "") or ""):
+        g_arch = str(getattr(pack_geometry, "archetype", "") or "")
+        g_act_t = float(pack_geometry.effective_action_time_s(move_speed_mod=float(stats.move_speed_mod or 1.0), engage_dist_m=4.5))
+        g_delay = (
+            max(0.0, float(getattr(pack_geometry, "fall_delay_s", 0.0) or 0.0)) * 0.55
+            + max(0.0, float(getattr(pack_geometry, "fuse_s", 0.0) or 0.0)) * 0.50
+            + max(0.0, float(getattr(pack_geometry, "wall_delay_s", 0.0) or 0.0)) * 0.50
+        )
+        if g_arch in ("charge_slam", "leap_travel"):
+            pack_min_clear_s = max(pack_min_clear_s, min(3.5, g_act_t * 0.85 + g_delay))
+        elif g_arch not in ("minion_pack", "totem_summon"):
+            pack_min_clear_s = max(pack_min_clear_s, min(3.5, g_act_t * 0.65 + g_delay))
+    if pack_action_delay_s > 0.0:
+        pack_min_clear_s = max(pack_min_clear_s, pack_action_delay_s)
+    if selected_pack_mode == "combo" and not stats.skill_flags.get("paid_contact_cycle"):
+        pack_min_clear_s = max(pack_min_clear_s, 0.75)
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))
 
-    exp_prof = _compute_exposure_profile(stats, pack_gem, coverage, has_herald_clear=has_herald_clear)
+    exp_prof = _compute_exposure_profile(stats, pack_gem, coverage, has_herald_clear=has_herald_clear, geometry=pack_geometry)
     first_hit_s = exp_prof["first_hit_s"]
     init_cov_frac = exp_prof["init_cov_frac"]
     cc_pack_frac = exp_prof["cc_pack_frac"]
@@ -3126,7 +3637,8 @@ def simulate_map_run(
         rare_source.mana_regen, rare_source.mana_leech_rate, rare_source.mana_on_hit_rate,
     ))
     rare_gem = main_gem if rare_stats else pack_gem
-    rare_exposure = _compute_exposure_profile(rare_source, rare_gem, coverage) if rare_stats else exp_prof
+    rare_geometry = main_geometry if rare_stats else pack_geometry
+    rare_exposure = _compute_exposure_profile(rare_source, rare_gem, coverage, geometry=rare_geometry) if rare_stats else exp_prof
     rare_range_buffer = rare_exposure["range_buffer_s"] * sc_range_comp
     rare_first_hit = rare_exposure["first_hit_s"]
     cc_rare_frac = rare_exposure["cc_rare_frac"]
@@ -3134,6 +3646,7 @@ def simulate_map_run(
     # No roll against the opener, fast swings, or ground damage.
     rare_dodge, rare_pause = _build_telegraph_dodge_profile(
         rare_source, rare_gem, boss_curse_up=map_curse_up, has_temp_chains="temporal chains" in buffs_low,
+        geometry=rare_geometry,
     )
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
     pack_upfront, pack_life_drain = _life_payment(stats)
@@ -3576,6 +4089,8 @@ def simulate_map_run(
                 recovery_mult=sc_rec,
                 damage_mult=sc_mdmg,
                 monster_speed_mult=sc_mspd,
+                main_geometry=main_geometry,
+                partner_geometry=partner_geometry,
             )
             boss_t = b_rep.elapsed_combat_seconds
             boss_died = (
@@ -3645,6 +4160,8 @@ def simulate_map_run(
         all_hc_scenarios_passed=(deathless_rate >= 1.0),
         first_failure_counts=first_failures,
         elapsed_seconds=total_raw_elapsed,
+        selected_pack_mode=selected_pack_mode,
+        selected_pack_skill=selected_pack_skill,
     )
 
 
@@ -3662,6 +4179,10 @@ def simulate_map_suite(
     *,
     rare_stats: BuildStats | None = None,
     stop_on_death: bool = False,
+    main_geometry: Any | None = None,
+    clear_geometry: Any | None = None,
+    partner_geometry: Any | None = None,
+    pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
 ) -> MapSimReport:
     """Simulate across the weighted 7-scenario Juiced T15 distribution (tracking per-scenario HC gates)."""
     ps = normalize_playstyle(playstyle)
@@ -3705,6 +4226,10 @@ def simulate_map_suite(
             playstyle=ps,
             scenario=sc,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            clear_geometry=clear_geometry,
+            partner_geometry=partner_geometry,
+            pack_clear_options=pack_clear_options,
         )
         reps.append((sc, rep))
         if sc.dangerous_for_hc and rep.deathless_rate < 1.0:
@@ -3773,6 +4298,8 @@ def simulate_map_suite(
             cause: sum(r.first_failure_counts.get(cause, 0) for _, r in reps)
             for cause in reps[0][1].first_failure_counts
         } if reps else {},
+        selected_pack_mode=reps[0][1].selected_pack_mode if reps else "",
+        selected_pack_skill=reps[0][1].selected_pack_skill if reps else "",
     )
 
 
@@ -3807,6 +4334,10 @@ def simulate_build_suite(
     pob_evade_enemy_level: int | None = None,
     execution_profile: str = "competent",
     stop_on_death: bool = False,
+    main_geometry: Any | None = None,
+    clear_geometry: Any | None = None,
+    partner_geometry: Any | None = None,
+    pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
 ) -> SimSuiteReport:
     """Run tier-matched Boss (Weapon Set 1) & Waystone Map (Weapon Set 2 / Clear Skill if present) simulations."""
     ps = normalize_playstyle(playstyle)
@@ -3827,6 +4358,8 @@ def simulate_build_suite(
             has_life_remnants=is_blood_mage,
             execution_profile=execution_profile,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            partner_geometry=partner_geometry,
         )
         t15_map = simulate_map_suite(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
@@ -3834,6 +4367,10 @@ def simulate_build_suite(
             seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
             clear_gem=clear_gem, playstyle=ps,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            clear_geometry=clear_geometry,
+            partner_geometry=partner_geometry,
+            pack_clear_options=pack_clear_options,
         )
     else:
         pinnacle = simulate_boss_encounter(
@@ -3842,6 +4379,8 @@ def simulate_build_suite(
             has_life_remnants=is_blood_mage,
             execution_profile=execution_profile,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            partner_geometry=partner_geometry,
         )
         t15_map = simulate_map_run(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,
@@ -3852,6 +4391,10 @@ def simulate_build_suite(
             interleaved_route=interleaved_route,
             pob_evade_enemy_level=pob_evade_enemy_level,
             stop_on_death=stop_on_death,
+            main_geometry=main_geometry,
+            clear_geometry=clear_geometry,
+            partner_geometry=partner_geometry,
+            pack_clear_options=pack_clear_options,
         )
 
     hc_stress = run_deterministic_hc_stress_test(boss_s, main_gem=main_gem, tier_name=tkey)

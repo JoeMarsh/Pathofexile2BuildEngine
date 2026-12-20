@@ -60,12 +60,23 @@ def stat_rows(tables):
                     yield owner, owner_id, stat, level, kind, low, high, source, rid
 
 
+PROJECTILE_SPEED_TO_MPS = 0.0092
+
+
 def label_for(table, row, tables):
     if table == "UniqueStashLayout" and row["WordsKey"] is not None:
         return tables["Words"]["Text"][row["WordsKey"]]
     if table == "GrantedEffects" and row["ActiveSkill"] is not None:
         return tables["ActiveSkills"]["DisplayedName"][row["ActiveSkill"]] or row["Id"]
-    return row.get("Name") or row.get("DisplayedName") or row.get("Text") or row.get("Id")
+    if table == "GroundEffects" and row.get("GroundEffectTypesKey") is not None and "GroundEffectTypes" in tables:
+        return tables["GroundEffectTypes"]["Id"][row["GroundEffectTypesKey"]]
+    if table == "GeometryProjectiles":
+        proj = row.get("Projectile")
+        if proj is not None and "Projectiles" in tables:
+            return tables["Projectiles"]["Id"][proj]
+        return str(row["Id"]) if row.get("Id") is not None else None
+    val = row.get("Name") or row.get("DisplayedName") or row.get("Text") or row.get("Id")
+    return str(val) if val is not None else None
 
 
 def populate(db, tables, meta):
@@ -84,6 +95,11 @@ def populate(db, tables, meta):
         CREATE TABLE facts(owner TEXT, owner_id INTEGER, stat INTEGER REFERENCES stats,
             level INTEGER, kind TEXT, low NUMERIC, high NUMERIC, source TEXT, rid INTEGER,
             FOREIGN KEY(owner,owner_id) REFERENCES records, FOREIGN KEY(source,rid) REFERENCES records);
+        CREATE TABLE skill_types(active_skill INTEGER, type_id TEXT,
+            PRIMARY KEY(active_skill, type_id)) WITHOUT ROWID;
+        CREATE TABLE projectiles(rid INTEGER PRIMARY KEY, tail TEXT NOT NULL, id TEXT UNIQUE NOT NULL,
+            speed_raw INTEGER, speed_mps REAL, collision_radius_m REAL,
+            use_target_location INTEGER, bounce_override_id TEXT);
     """)
     counts = Counter()
     for table in tables:
@@ -96,11 +112,37 @@ def populate(db, tables, meta):
         (idx,r["Id"],r["MainHandAlias_Stat"],r["OffHandAlias_Stat"]) for idx,r in rows(tables,"Stats")))
     db.executemany("INSERT INTO effect_levels VALUES(?,?,?)", (
         (r["GrantedEffect"],r["Level"],idx) for idx,r in rows(tables,"GrantedEffectsPerLevel")))
+    if "ActiveSkillType" in tables and "ActiveSkills" in tables and "ActiveSkillTypes" in tables["ActiveSkills"]:
+        type_names = tables["ActiveSkillType"]["Id"]
+        skill_type_rows = set()
+        for as_rid, as_row in rows(tables, "ActiveSkills"):
+            for tid in as_row.get("ActiveSkillTypes") or ():
+                if tid is not None and 0 <= tid < len(type_names) and type_names[tid]:
+                    skill_type_rows.add((as_rid, type_names[tid]))
+        db.executemany("INSERT OR IGNORE INTO skill_types VALUES(?,?)", sorted(skill_type_rows))
+    if "Projectiles" in tables:
+        bounces = tables["BallisticBounceOverride"]["Id"] if "BallisticBounceOverride" in tables else []
+        proj_rows = []
+        for rid, prow in rows(tables, "Projectiles"):
+            pid = prow.get("Id") or ""
+            tail = normalized(pid.rsplit("/", 1)[-1]) if pid else ""
+            raw_spd = prow.get("ProjectileSpeed")
+            spd_mps = round(raw_spd * PROJECTILE_SPEED_TO_MPS, 4) if isinstance(raw_spd, (int, float)) else None
+            coll = prow.get("CollisionRadius")
+            coll_m = round(coll / 10.0, 4) if isinstance(coll, (int, float)) else None
+            b_idx = prow.get("BounceOverride")
+            b_id = bounces[b_idx] if b_idx is not None and 0 <= b_idx < len(bounces) else None
+            proj_rows.append((rid, tail, pid, raw_spd, spd_mps, coll_m, 1 if prow.get("UseTargetLocation") else 0, b_id))
+        db.executemany("INSERT INTO projectiles VALUES(?,?,?,?,?,?,?,?)", proj_rows)
+        db.execute("CREATE INDEX by_projectile_tail ON projectiles(tail)")
     names = set()
     for table in tables:
         for rid, row in rows(tables, table):
-            for name in (label_for(table, row, tables), row.get("Id")):
-                if name and normalized(name):
+            cands = [label_for(table, row, tables), row.get("Id")]
+            if table == "Projectiles" and isinstance(row.get("Id"), str) and "/" in row["Id"]:
+                cands.append(row["Id"].rsplit("/", 1)[-1])
+            for name in cands:
+                if isinstance(name, str) and name and normalized(name):
                     names.add((normalized(name), table, rid, name))
     for _, gem in rows(tables, "SkillGems"):
         if gem["BaseItemType"] is None:

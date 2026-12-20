@@ -46,6 +46,8 @@ from poe2_engine.verifier import ACTIVATION_BUFF_MARKS
 from poe2_engine.lifecycle_curve import (
     UNIFIED_LIFECYCLE_CHECKPOINTS,
     annotate_early_trade_unique_swaps,
+    build_combat_sim_bundle,
+    build_skill_geometry_preview,
     compute_milestone_respecs,
     evaluate_lifecycle_stages_in_pob,
     evaluate_playstyle_variants,
@@ -70,6 +72,7 @@ from poe2_engine.optimizer import (
     prune_unwitnessed_utility_groups,
     strip_rakiata_conflicting_utilities,
 )
+from poe2_engine.skill_geometry import get_skill_geometry_index
 from poe2_engine.skill_profiles import get_skill_profile
 from poe2_engine.pob_runtime import PoBWorker, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
@@ -3475,7 +3478,26 @@ def _enrich_single_build_entry(
             "es_regen": round(st.es_regen, 0),
             "life_leech": round(st.life_leech_rate, 0),
             "mana_leech": round(st.mana_leech_rate, 0),
+            "life_on_hit": round(st.life_on_hit_rate, 1),
+            "mana_on_hit": round(st.mana_on_hit_rate, 1),
             "es_recharge": round(st.es_recharge_rate, 0),
+            "es_delay": round(st.es_recharge_delay, 2),
+            "mana_unreserved": round(st.mana_unreserved, 0),
+            "mana_spend": round(0.0 if st.blood_magic else st.effective_mana_drain_per_sec(), 1),
+            "life_spend": round(st.effective_life_drain_per_sec(), 1),
+            "mana_shield": round(max(0.0, min(1.0, st.mind_over_matter_pct / 100.0)), 3),
+            "aoe_mod": round(st.area_of_effect_mod, 3),
+            "projectiles": max(1, int(round(st.projectile_count or 1.0))),
+            "moving_skill_speed": round(st.moving_skill_speed, 3),
+            "area_radius": round(st.area_radius, 1),
+            "skill_cooldown": round(st.skill_cooldown, 3),
+            "skill_duration": round(st.skill_duration, 2),
+            "physical_dps": round(st.physical_dps, 1),
+            "fire_dps": round(st.fire_dps, 1),
+            "cold_dps": round(st.cold_dps, 1),
+            "lightning_dps": round(st.lightning_dps, 1),
+            "chaos_dps": round(st.chaos_dps, 1),
+            "bleed_dps": round(st.bleed_dps, 1),
         },
         "pob_code": pob_code,
         "poe2_build_json": build_json_obj,
@@ -4621,6 +4643,82 @@ def export_static_site(
                     v_fill["uniquesCount"] = len(v_fill["uniques"]) if isinstance(v_fill.get("uniques"), list) else base_uniq_cnt
                 if v_fill.get("divines") is None:
                     v_fill["divines"] = round(e.estimated_divines, 1)
+                if not isinstance(v_fill.get("combatSim"), dict):
+                    v_fill["combatSim"] = build_combat_sim_bundle(
+                        ev_stats,
+                        paid_dps=v_fill.get("dps"),
+                        pob_dps=v_fill.get("pobDps"),
+                    )
+                if s1b or e.one_button:
+                    v_cp_eff = ""
+                    v_cm_eff = ""
+                elif "comboPartner" in v_fill:
+                    v_cp_eff = str(v_fill.get("comboPartner") or "").strip()
+                    v_cm_eff = str(v_fill.get("comboMechanic") or "").strip() if v_cp_eff else ""
+                else:
+                    v_grp_cp = next(
+                        (
+                            str(grp_c["gems"][0].get("n") or "").strip()
+                            for grp_c in (v_fill.get("skillGroups") or ())
+                            if grp_c.get("role") == "combo" and grp_c.get("gems")
+                        ),
+                        "",
+                    )
+                    v_cp_eff = v_grp_cp or str(live_cp or "").strip()
+                    v_cm_eff = str(live_cm or "").strip() if v_cp_eff else ""
+                v_geo_existing = v_fill.get("skillGeometry")
+                if isinstance(v_geo_existing, dict):
+                    if not v_cp_eff:
+                        v_geo_existing.pop("partner", None)
+                    elif (
+                        not isinstance(v_geo_existing.get("partner"), dict)
+                        or str(v_geo_existing["partner"].get("name") or "").strip().lower() != v_cp_eff.lower()
+                    ):
+                        v_cs = v_fill.get("combatSim") or {}
+                        v_ms_pct = v_fill.get("moveSpeedPct")
+                        v_geo_re = build_skill_geometry_preview(
+                            e.main_skill,
+                            skill_id=str(getattr(target_gem, "granted_effect_id", "") or ""),
+                            eval_stats=ev_stats,
+                            combo_partner=v_cp_eff,
+                            combo_mechanic=v_cm_eff,
+                            weapon_type=gear.weapon_type,
+                            one_button=bool(s1b or e.one_button),
+                            speed=v_fill.get("speed"),
+                            aoe_mod=v_cs.get("aoeMod"),
+                            projectiles=v_cs.get("projectiles"),
+                            move_speed_mod=(1.0 + float(v_ms_pct) / 100.0) if v_ms_pct is not None else None,
+                            summon_count=(
+                                int(v_fill["skillGroups"][0]["gems"][0].get("c"))
+                                if (v_fill.get("skillGroups") and v_fill["skillGroups"][0].get("gems") and v_fill["skillGroups"][0]["gems"][0].get("c"))
+                                else None
+                            ),
+                        )
+                        if v_geo_re is not None:
+                            v_fill["skillGeometry"] = v_geo_re
+                else:
+                    v_cs = v_fill.get("combatSim") or {}
+                    v_ms_pct = v_fill.get("moveSpeedPct")
+                    v_geo_new = build_skill_geometry_preview(
+                        e.main_skill,
+                        skill_id=str(getattr(target_gem, "granted_effect_id", "") or ""),
+                        eval_stats=ev_stats,
+                        combo_partner=v_cp_eff,
+                        combo_mechanic=v_cm_eff,
+                        weapon_type=gear.weapon_type,
+                        one_button=bool(s1b or e.one_button),
+                        speed=v_fill.get("speed"),
+                        aoe_mod=v_cs.get("aoeMod"),
+                        projectiles=v_cs.get("projectiles"),
+                        move_speed_mod=(1.0 + float(v_ms_pct) / 100.0) if v_ms_pct is not None else None,
+                        summon_count=(
+                            int(v_fill["skillGroups"][0]["gems"][0].get("c"))
+                            if (v_fill.get("skillGroups") and v_fill["skillGroups"][0].get("gems") and v_fill["skillGroups"][0]["gems"][0].get("c"))
+                            else None
+                        ),
+                    )
+                    if v_geo_new is not None:
+                        v_fill["skillGeometry"] = v_geo_new
         live_cp = bal_v.get("comboPartner", live_cp)
         live_cm = bal_v.get("comboMechanic", live_cm)
         discovered_combo_obj = bal_v.get("discovered_combo")
@@ -4846,6 +4944,8 @@ def export_static_site(
             build_record["discovered_combo"] = discovered_combo_obj
         if bal_v.get("mechanicCombos"):
             build_record["mechanicCombos"] = bal_v["mechanicCombos"]
+        if isinstance(bal_v.get("skillGeometry"), dict):
+            build_record["skillGeometry"] = copy.deepcopy(bal_v["skillGeometry"])
         builds_out[bid] = build_record
 
         export_payload: dict[str, Any] = {
@@ -5001,13 +5101,21 @@ def export_static_site(
                     "entries": view_entries,
                 }
 
-    # 6. Write compact catalog.json (referenced gems, uniques, combos, ascendancy skills)
+    # 6. Write compact catalog.json (referenced gems + active gem base geometry fallback, uniques, combos)
+    try:
+        _geo_index = get_skill_geometry_index()
+    except (FileNotFoundError, ValueError):
+        _geo_index = None
+
+    catalog_gem_names = set(referenced_gems) | {
+        g.name for g in gd.active_gems if not g.is_support and g.tier > 0
+    }
     gems_catalog: dict[str, dict[str, Any]] = {}
-    for gname in sorted(referenced_gems):
+    for gname in sorted(catalog_gem_names):
         g = gd.gems_by_name.get(gname)
         if not g:
             continue
-        gems_catalog[gname] = {
+        gem_rec: dict[str, Any] = {
             "gid": g.game_id,
             "color": _gem_color(g),
             "isSup": bool(g.is_support),
@@ -5018,6 +5126,13 @@ def export_static_site(
             "tags": g.tags[:8],
             "desc": g.description,
         }
+        if not g.is_support and _geo_index is not None:
+            base_geo = _geo_index.base_geometry(gname)
+            if base_geo is None and getattr(g, "granted_effect_id", ""):
+                base_geo = _geo_index.base_geometry(g.granted_effect_id)
+            if base_geo is not None:
+                gem_rec["geo"] = base_geo.resolve().to_preview_dict()
+        gems_catalog[gname] = gem_rec
 
     uniques_catalog: dict[str, dict[str, Any]] = {}
     for uname in sorted(referenced_uniques):

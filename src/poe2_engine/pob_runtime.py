@@ -177,6 +177,8 @@ class BuildStats:
     blood_loss_leech_duration: float = 0.0
     reservation_dps_multiplier: float = 1.0
     moving_skill_speed: float = 0.0
+    area_radius: float = 0.0
+    skill_duration: float = 0.0
     final_combo_part: int = 0
     pulse_seconds: float = 0.0
     ignite_dps: float = 0.0
@@ -482,6 +484,8 @@ class BuildStats:
             blood_loss_leech_duration=float(d.get("bloodLossLeechDuration") or 0),
             reservation_dps_multiplier=float(d.get("reservationDpsMultiplier") or 1),
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
+            area_radius=max(0.0, float(d.get("areaRadius") or 0)),
+            skill_duration=max(0.0, float(d.get("skillDuration") or 0)),
             final_combo_part=int(d.get("finalComboPart") or 0),
             pulse_seconds=max(0.0, float(d.get("pulseSeconds") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
@@ -611,6 +615,14 @@ class GroupWitness:
     is_mark: bool = False
     is_meta: bool = False
     area_radius: float = 0.0
+    area_of_effect_mod: float = 1.0
+    move_speed_mod: float = 1.0
+    moving_skill_speed: float = 0.0
+    uses_charge_move_speed: bool = False
+    terminal_stat_set: int = 0
+    terminal_dps: float = 0.0
+    terminal_average_damage: float = 0.0
+    terminal_area_radius: float = 0.0
     blade_limit: float = 0.0
     blade_damage_per_additional_impale: float = 0.0
     blade_durability_cost_normal: float = 0.0
@@ -752,6 +764,14 @@ class GroupWitness:
             blade_hit_rate=max(0.0, float(d.get("bladeHitRate") or 0)),
             impale_applications_per_hit=max(0.0, float(d.get("impaleApplicationsPerHit") or 0)),
             area_radius=max(0.0, float(d.get("areaRadius") or 0)),
+            area_of_effect_mod=max(0.1, float(d.get("areaOfEffectMod") or 1.0)),
+            move_speed_mod=max(0.1, float(d.get("moveSpeedMod") or 1.0)),
+            moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
+            uses_charge_move_speed=bool(d.get("usesChargeMoveSpeed", False)),
+            terminal_stat_set=max(0, int(d.get("terminalStatSet") or 0)),
+            terminal_dps=max(0.0, float(d.get("terminalDPS") or 0)),
+            terminal_average_damage=max(0.0, float(d.get("terminalAverageDamage") or 0)),
+            terminal_area_radius=max(0.0, float(d.get("terminalAreaRadius") or 0)),
             blade_limit=max(0.0, float(d.get("bladeLimit") or 0)),
             blade_damage_per_additional_impale=max(0.0, float(d.get("bladeDamagePerAdditionalImpale") or 0)),
             blade_durability_cost_normal=max(0.0, float(d.get("bladeDurabilityCostNormal") or 0)),

@@ -1680,6 +1680,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bloodLossLeechDuration = safeNum(out.PhysicalHitBloodLoss) > 0 and safeNum(out.LifeLeechDuration) or 0,
 			reservationDpsMultiplier = safeNum(out.ReservationDpsMultiplier or 1),
 			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
+			areaRadius = safeNum(out.AreaOfEffectRadius),
+			skillDuration = safeNum(out.Duration),
 			finalComboPart = thirdPart == 1 and finalPart > 1 and finalPart or 0,
 			pulseSeconds = pulseMs / 1000,
 			igniteDPS = safeNum(out.IgniteDPS),
@@ -2112,6 +2114,9 @@ local function collectGroupWitnesses()
 				end
 			end
 			local detonationDamage, impactDps = 0, 0
+			local terminalStatSet, terminalDps, terminalAvgDmg, terminalAreaRadius = 0, 0, 0, 0
+			local isChargeMoveSpeed = type(gwSs) == "table" and isValueInArray(gwSs.stats, "display_charge_speed_is_move_speed")
+			local isChargeTerminal = false
 			local now, future = recover(gOut), nil
 			local alternateSet
 			if gOut and st1[SkillType.Attack] and gwGe == ge and ge.statSets then
@@ -2128,6 +2133,12 @@ local function collectGroupWitnesses()
 							alternateSet = 2
 						end
 					end
+				elseif isChargeMoveSpeed and gwSsIdx == 1 and ge.statSets[2] then
+					-- Travel/charge skills whose speed is governed by movement speed
+					-- (e.g. charge-then-slam statSets) report travel footsteps/ticks on
+					-- statSet 1 while the terminal slam/collision lives on statSet 2.
+					alternateSet = 2
+					isChargeTerminal = true
 				end
 			end
 			if alternateSet then
@@ -2138,7 +2149,13 @@ local function collectGroupWitnesses()
 					g1.statSet, g1.statSetCalcs = alt, alt
 					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
 					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
-					if ok and other and safeNum(gOut.DetonationLimit) == 0 then
+					if ok and other and isChargeTerminal then
+						local tHit, tDot, tComb = resolveChannelAdjustedDps(other)
+						terminalStatSet = alternateSet
+						terminalDps = math.max(tComb, tHit + tDot)
+						terminalAvgDmg = safeNum(other.AverageDamage)
+						terminalAreaRadius = safeNum(other.AreaOfEffectRadius)
+					elseif ok and other and safeNum(gOut.DetonationLimit) == 0 then
 						now = recover(other)
 						impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
 					elseif ok and other and safeNum(other.DetonationTime) == gOut.DetonationTime then
@@ -2279,6 +2296,14 @@ local function collectGroupWitnesses()
 				bladeHitRate = safeNum(gOut and (gOut.BladeHitRate)),
 				impaleApplicationsPerHit = safeNum(gOut and (gOut.ImpaleApplicationsPerHit)),
 				areaRadius = safeNum(gOut and (gOut.AreaOfEffectRadius)),
+				areaOfEffectMod = safeNum(gOut and (gOut.AreaOfEffectMod or 1)),
+				moveSpeedMod = safeNum(gOut and (gOut.MovementSpeedMod or 1)),
+				movingSkillSpeed = safeNum(gOut and (gOut.MovementSpeedWhileUsingSkill)),
+				usesChargeMoveSpeed = isChargeMoveSpeed,
+				terminalStatSet = terminalStatSet,
+				terminalDPS = terminalDps,
+				terminalAverageDamage = terminalAvgDmg,
+				terminalAreaRadius = terminalAreaRadius,
 				bladeLimit = safeNum(gOut and (gOut.BladeLimit)),
 				bladeDamagePerAdditionalImpale = safeNum(gOut and (gOut.BladeDamagePerAdditionalImpale)),
 				bladeDurabilityCostNormal = safeNum(gOut and (gOut.BladeDurabilityCostNormal)),

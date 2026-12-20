@@ -151,7 +151,13 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
             raise ValueError("Missing manual refresh timing")
         duty = min(1., duty + .068)
     wall_dt = 1 / wall.speed / duty
-    slam_dt = slam.warcry_cast_time if independent else 1 / slam.speed / duty
+    if independent:
+        slam_dt = slam.warcry_cast_time
+    else:
+        from .shatter_timing import partner_action_time_s
+        slam_dt = partner_action_time_s(
+            slam, move_speed_mod=float(getattr(stats, "move_speed_mod", 1.0) or 1.0),
+        ) / duty
     hold = wall.duration or math.inf
     if hold + EPS < slam_dt:
         raise ValueError("Placement expires before the impact")

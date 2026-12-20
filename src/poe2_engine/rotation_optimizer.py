@@ -166,6 +166,120 @@ class PaidBossRotationMetrics:
     cycle_mana: float = 0.0
     cycle_life: float = 0.0
     charge_cycle: object | None = None
+    proxy_rule_id: str = ""
+    proxy_tier: int = 0
+    proxy_bonus_dps: float = 0.0
+
+
+_PROXY_CACHE: dict[str, Any] = {}
+
+
+def _get_proxy_catalog_and_registry() -> tuple[Any, Any]:
+    if "catalog" not in _PROXY_CACHE:
+        from poe2_engine.mechanic_primitives import extract_mechanic_primitives, load_verified_interactions
+
+        _PROXY_CACHE["catalog"] = extract_mechanic_primitives()
+        _PROXY_CACHE["registry"] = load_verified_interactions()
+    return _PROXY_CACHE["catalog"], _PROXY_CACHE["registry"]
+
+
+def evaluate_tier1_proxy_rotation(
+    main_gem: GemInfo,
+    stats: BuildStats,
+    group_witnesses: list[GroupWitness] | tuple[GroupWitness, ...],
+    game_data: GameData | None = None,
+    *,
+    one_button: bool = False,
+    allow_tier2: bool = False,
+) -> Any | None:
+    """Price any Tier 1 verified target-proxy rotation present in `group_witnesses`.
+
+    STRICT Tier 1 gate: normal engine callers MUST keep `allow_tier2=False` so Tier 2
+    unverified hypotheses (e.g. Frost Wall + Herald of Chayula) and Tier 3 disproved
+    interactions receive strictly 0 DPS credit.
+    """
+    if one_button or not group_witnesses:
+        return None
+    try:
+        catalog, registry = _get_proxy_catalog_and_registry()
+        from poe2_engine.proxy_rotation import price_proxy_rotation, proxy_actor_from_witness
+    except Exception:
+        return None
+
+    try:
+        from poe2_engine.skill_geometry import resolve_skill_geometry
+    except Exception:
+        resolve_skill_geometry = None  # type: ignore[assignment]
+
+    objs_by_low = {k.strip().lower(): v for k, v in (catalog.destructible_objects or {}).items()}
+    if not objs_by_low:
+        return None
+
+    active_gws = [
+        gw for gw in group_witnesses
+        if gw.gem_name and not (gw.is_reservation and not gw.is_herald and not gw.is_minion)
+    ]
+    if len(active_gws) < 2:
+        return None
+
+    best_res = None
+    best_dps = 0.0
+    for sp_gw in active_gws:
+        sp_low = sp_gw.gem_name.strip().lower()
+        obj_spec = objs_by_low.get(sp_low)
+        if obj_spec is None:
+            continue
+        sp_geo = (
+            resolve_skill_geometry(sp_gw.gem_name, witness=sp_gw, move_speed_mod=stats.move_speed_mod)
+            if resolve_skill_geometry is not None
+            else None
+        )
+        sp_gem_obj = game_data.gems_by_name.get(sp_gw.gem_name) if game_data is not None else None
+        sp_tags = tuple(sp_gem_obj.tags) if sp_gem_obj is not None else ()
+        sp_actor = proxy_actor_from_witness(sp_gw, geo=sp_geo, tags=sp_tags, stat_ids=obj_spec.stat_ids)
+
+        for co_gw in active_gws:
+            if co_gw is sp_gw or co_gw.index == sp_gw.index:
+                continue
+            if co_gw.is_curse or co_gw.is_mark:
+                continue
+            # Ensure at least one side of the pair is the main skill (index 1)
+            if sp_gw.index != 1 and co_gw.index != 1:
+                continue
+            co_geo = (
+                resolve_skill_geometry(co_gw.gem_name, witness=co_gw, move_speed_mod=stats.move_speed_mod)
+                if resolve_skill_geometry is not None
+                else None
+            )
+            co_gem_obj = game_data.gems_by_name.get(co_gw.gem_name) if game_data is not None else None
+            co_tags = tuple(co_gem_obj.tags) if co_gem_obj is not None else ()
+            stats_idx = getattr(catalog, "skill_stats_index", None) or {}
+            raw_co_stats = stats_idx.get(co_gw.gem_name)
+            if raw_co_stats is None and co_gw.gem_name:
+                co_low = co_gw.gem_name.strip().lower()
+                raw_co_stats = next(
+                    (v for k, v in stats_idx.items() if k.strip().lower() == co_low),
+                    (),
+                )
+            co_stat_ids = tuple(sorted(raw_co_stats or ()))
+            co_destroy = "destroy_frost_wall_segment_on_hit" in co_stat_ids
+            co_actor = proxy_actor_from_witness(
+                co_gw, geo=co_geo, tags=co_tags, stat_ids=co_stat_ids, destroy_on_hit=co_destroy,
+            )
+            res = price_proxy_rotation(
+                obj_spec,
+                sp_actor,
+                co_actor,
+                registry=registry,
+                allow_tier2=allow_tier2,
+                spawner_geo=sp_geo,
+                consumer_geo=co_geo,
+                stats=stats,
+            )
+            if res.active and res.bonus_dps > 0.0 and res.realized_dps > best_dps:
+                best_dps = res.realized_dps
+                best_res = res
+    return best_res
 
 
 def release_period(gem: GemInfo | None, witness: GroupWitness | None, speed: float) -> float:
@@ -670,16 +784,41 @@ def evaluate_paid_boss_cycle(
             wall_hit = wall_dps / wall_speed
             best_paid = 0.0
             from .shatter_timing import shatter_period
+            try:
+                from .skill_geometry import resolve_skill_geometry as _resolve_geo
+            except Exception:
+                _resolve_geo = None  # type: ignore[assignment]
 
+            ms_mod = float(getattr(stats, "move_speed_mod", 1.0) or 1.0)
             for partner, kind in shatter_gws:
                 speed = max(0.08, partner.speed or 0.75)
-                pair = shatter_period(1 / wall_speed, (wall and wall.duration) or math.inf, partner, kind)
+                p_geo = (
+                    _resolve_geo(partner.gem_name, witness=partner, move_speed_mod=ms_mod)
+                    if (_resolve_geo is not None and kind == "attack" and partner.gem_name)
+                    else None
+                )
+                pair = shatter_period(
+                    1 / wall_speed,
+                    (wall and wall.duration) or math.inf,
+                    partner,
+                    kind,
+                    move_speed_mod=ms_mod,
+                    geometry=p_geo,
+                )
                 if not pair:
                     continue
                 cycle, placements = pair
                 cost = stats.mana_cost + partner.mana_cost * placements
                 eta, _ = mana_sustainability_factor(cost, 1 / cycle, 1, False, stats)
-                hit = (partner.impact_dps or partner.own_dps) / speed if kind == "attack" else 0
+                if kind == "attack":
+                    if getattr(partner, "uses_charge_move_speed", False) and float(getattr(partner, "terminal_average_damage", 0.0) or 0.0) > 0.0:
+                        # Charge-then-slam skills (e.g. Stampede) deliver their terminal slam hit at the end
+                        # of the charge travel cycle rather than repeating statSet 1 footsteps at weapon rate.
+                        hit = float(partner.terminal_average_damage)
+                    else:
+                        hit = (partner.impact_dps or partner.own_dps) / speed
+                else:
+                    hit = 0.0
                 extra = fraction = 0.0
                 if partner.detonation_time > 0 and partner.detonation_limit >= 1:
                     # The time between impacts determines available ground slots.
@@ -712,6 +851,20 @@ def evaluate_paid_boss_cycle(
             * totem_charge_mult
             * infusion_mult
         )
+        proxy_rule_id = ""
+        proxy_tier = 0
+        proxy_bonus_dps = 0.0
+        if not shatter_pair and not one_button and group_witnesses:
+            proxy_res = evaluate_tier1_proxy_rotation(
+                main_gem, stats, group_witnesses, game_data, one_button=one_button, allow_tier2=False,
+            )
+            if proxy_res is not None and proxy_res.active and proxy_res.tier == 1:
+                proxy_realized = proxy_res.realized_dps * (1.0 - util_overhead)
+                if proxy_realized > realized:
+                    proxy_bonus_dps = max(0.0, proxy_realized - realized)
+                    realized = proxy_realized
+                    proxy_rule_id = str(proxy_res.rule_id or "")
+                    proxy_tier = int(proxy_res.tier)
         delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
         base_unthrottled = max(1.0, stats.effective_dps * max(overlap_main, 1.0))
         mult = min(1.0, max(0.02, realized / base_unthrottled))
@@ -736,6 +889,9 @@ def evaluate_paid_boss_cycle(
             realized_paid_dps=round(realized, 2),
             burst_payoff_hit=round(stats.average_damage * overlap_main, 1),
             duty_cycle_mult=round(mult, 4),
+            proxy_rule_id=proxy_rule_id,
+            proxy_tier=proxy_tier,
+            proxy_bonus_dps=round(proxy_bonus_dps, 2),
         )
 
     # Pure multi-ailment consumer check (e.g. Snap: ALL 3 statSets require consuming Freeze, Shock, or Ignite;
@@ -985,6 +1141,7 @@ def score_pack_clear_capability(
     gem: GemInfo,
     ev: EvaluationResult,
     game_data: GameData,
+    geometry: Any | None = None,
 ) -> float:
     """Data-driven pack-clear throughput score (`Normal/Rare` target DPS x geometric coverage x Mana sustainability)."""
     if not ev.ok or ev.stats.effective_dps <= 1.0:
@@ -1000,18 +1157,38 @@ def score_pack_clear_capability(
         spread_std_dev=spread,
         target="pack",
     )
-    is_xbow = bool(st.skill_flags.get("crossbow") or st.reload_time > 0.0 or "ammunition" in tags)
-    eta_m, _ = mana_sustainability_factor(st.mana_cost, max(0.25, st.speed), st.bolt_count, is_xbow, st, horizon_sec=30.0)
+    geo = geometry
+    if geo is None:
+        try:
+            from poe2_engine.skill_geometry import resolve_skill_geometry
 
-    # Geometric multi-target coverage factor (AoE radius, projectile fan, pierce, chain, fork, shatter)
-    cov = 1.0
-    if "area" in tags or st.skill_flags.get("area"):
-        cov += 0.35 * min(2.2, max(0.8, st.area_of_effect_mod))
-    if "projectile" in tags or st.skill_flags.get("projectile"):
-        cov += 0.12 * min(8.0, max(1.0, st.projectile_count))
-    cov += 0.18 * min(5.0, st.chain_count)
-    cov += 0.10 * min(4.0, st.pierce_count)
-    cov += 0.15 * min(3.0, st.fork_count)
+            geo = resolve_skill_geometry(gem.name, eval_stats=st)
+        except Exception:
+            geo = None
+
+    eff_speed = max(0.25, float(st.speed or 1.0))
+    action_rate_scale = 1.0
+    delay_penalty = 1.0
+    if geo is not None:
+        eff_act_t = geo.effective_action_time_s(
+            move_speed_mod=float(st.move_speed_mod or 1.0),
+            engage_dist_m=min(4.5, max(2.5, geo.range_m or 3.5)),
+        )
+        raw_t = 1.0 / eff_speed
+        if eff_act_t > raw_t * 1.05:
+            action_rate_scale = max(0.25, raw_t / eff_act_t)
+            eff_speed = 1.0 / eff_act_t
+        extra_delay = max(0.0, float(geo.fall_delay_s or 0.0) + float(geo.fuse_s or 0.0) + float(geo.wall_delay_s or 0.0))
+        if extra_delay > 0.25:
+            delay_penalty = max(0.55, 1.0 / (1.0 + extra_delay * 0.45))
+
+    is_xbow = bool(st.skill_flags.get("crossbow") or st.reload_time > 0.0 or "ammunition" in tags)
+    eta_m, _ = mana_sustainability_factor(st.mana_cost, eff_speed, st.bolt_count, is_xbow, st, horizon_sec=30.0)
+
+    # Unified geometric coverage factor (shared with sim.py)
+    from poe2_engine.sim import _skill_coverage_factor
+
+    cov = _skill_coverage_factor(gem, aoe_mod=st.area_of_effect_mod, stats=st, geometry=geo) / 2.2
     if st.freeze_buildup_avg * pack_overlap >= 80.0:
         # Reliable 1-shot pack Freeze enables instant screen-wide shatter safety & Herald chains
         cov *= 1.25
@@ -1019,7 +1196,7 @@ def score_pack_clear_capability(
     if "channelling" in tags and "sustained" not in tags and "travel" not in tags:
         cov *= 0.45
 
-    return st.effective_dps * pack_overlap * eta_m * cov
+    return st.effective_dps * action_rate_scale * delay_penalty * pack_overlap * eta_m * cov
 
 
 def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo,
@@ -1170,82 +1347,125 @@ def optimize_clear_rotation(
             break
 
     candidates: list[GemInfo] = []
+    equipped_partner_supports: dict[str, list[GemInfo]] = {}
+    if verified_spec:
+        for grp in verified_spec.get("skills", ())[1:]:
+            if grp.get("enabled") is False:
+                continue
+            glist = [g for g in (grp.get("gems") or ()) if g.get("enabled", True) is not False]
+            if not glist:
+                continue
+            lead_name = str(glist[0].get("name", "") or "").strip()
+            if not lead_name or lead_name.lower() == main_gem.name.lower():
+                continue
+            lead_sups = [
+                sg for g in glist[1:]
+                if (sg := game_data.support_gems_by_name.get(str(g.get("name", "") or "").strip())) is not None
+            ]
+            equipped_partner_supports[lead_name.lower()] = lead_sups
     # A retained boss payoff (e.g. Snipe for Ice Shot) must pass the same
     # pack-clear timing constraints as independently discovered candidates.
     if (
         kept_partner_gem is not None and kept_partner_gem.name != main_gem.name
         and not is_slow_boss_nuke(kept_partner_gem) and kept_partner_gem.cooldown <= 1.5
-        and is_one_button_skill(kept_partner_gem)[0]
+        and is_one_button_skill(kept_partner_gem, game_data=game_data)[0]
     ):
         candidates.append(kept_partner_gem)
-    for cg in candidate_clear_skills(main_gem, game_data, limit=3):
-        if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
-            candidates.append(cg)
+    if enable_weapon_sets:
+        for cg in candidate_clear_skills(main_gem, game_data, limit=3):
+            if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
+                candidates.append(cg)
 
-    if not candidates or not enable_weapon_sets:
+    if not candidates:
         return best_gem, best_eval
 
     max_sups = min(4, tier.support_slots)
     allow_lin = (not tier.is_ssf) and (tier.max_divines >= 10.0)
     for cand in candidates[:3]:
-        pool = [
-            s for s in game_data.get_compatible_supports(
-                cand, max_level=tier.character_level, limit=18,
-                offense_profile=gear.offense_profile, allow_lineage=allow_lin,
+        already_equipped = cand.name.lower() in equipped_partner_supports
+        if not enable_weapon_sets and not already_equipped:
+            continue
+        if already_equipped:
+            eq_sups = [
+                s for s in equipped_partner_supports[cand.name.lower()]
+                if game_data.can_support_gem(cand, s)
+                and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
+            ]
+            cand_spec = _build_spec_dict(
+                cls, asc, tier.character_level, cand, eq_sups, spirit_gems, gear,
+                clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
+                pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
-            if game_data.can_support_gem(cand, s)
-            and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
-        ]
-        seed_sups = pool[:max_sups]
-        cand_spec = _build_spec_dict(
-            cls, asc, tier.character_level, cand, seed_sups, spirit_gems, gear,
-            clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-            pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
-            utility_groups=[], game_data=game_data, main_count=1, one_button=True,
-        )
-        try:
-            ev_seed = worker.evaluate_spec(cand_spec)
-            if ev_seed.ok and len(pool) > max_sups:
-                # Strip supports on group 1 first so score_supports ranks all candidate IDs cleanly from base skill
-                bare_spec = copy.deepcopy(cand_spec)
-                bare_spec["skills"][0]["gems"] = [bare_spec["skills"][0]["gems"][0]]
-                worker.evaluate_spec(bare_spec)
-                batch_res = worker.score_supports(
-                    candidate_ids=[s.id for s in pool[:16]],
-                    socket_group_index=1,
-                    support_level=1,
-                    support_quality=tier.gem_quality,
+        else:
+            pool = [
+                s for s in game_data.get_compatible_supports(
+                    cand, max_level=tier.character_level, limit=18,
+                    offense_profile=gear.offense_profile, allow_lineage=allow_lin,
                 )
-                batch_rows = sorted(
-                    list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else [],
-                    key=lambda r: float(r.get("dps", 0.0) or 0.0),
-                    reverse=True,
-                )
-                chosen_sups: list[GemInfo] = []
-                used_fams: set[str] = set()
-                for row in batch_rows:
-                    if float(row.get("dps", 0.0) or 0.0) <= 0.0:
-                        continue
-                    r_name = str(row.get("name", "") or "")
-                    sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
-                    if sg is None or not game_data.can_support_gem(cand, sg):
-                        continue
-                    if game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
-                        continue
-                    fams = set(sg.gem_families or (sg.name.lower(),))
-                    if fams & used_fams:
-                        continue
-                    chosen_sups.append(sg)
-                    used_fams.update(fams)
-                    if len(chosen_sups) >= max_sups:
-                        break
-                if chosen_sups:
-                    cand_spec = _build_spec_dict(
-                        cls, asc, tier.character_level, cand, chosen_sups, spirit_gems, gear,
-                        clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                        pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
-                        utility_groups=[], game_data=game_data, main_count=1, one_button=True,
+                if game_data.can_support_gem(cand, s)
+                and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
+            ]
+            seed_sups = pool[:max_sups]
+            cand_spec = _build_spec_dict(
+                cls, asc, tier.character_level, cand, seed_sups, spirit_gems, gear,
+                clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
+                pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                utility_groups=[], game_data=game_data, main_count=1, one_button=True,
+            )
+            try:
+                ev_seed = worker.evaluate_spec(cand_spec)
+                if ev_seed.ok and len(pool) > max_sups:
+                    # Strip supports on group 1 first so score_supports ranks all candidate IDs cleanly from base skill
+                    bare_spec = copy.deepcopy(cand_spec)
+                    bare_spec["skills"][0]["gems"] = [bare_spec["skills"][0]["gems"][0]]
+                    worker.evaluate_spec(bare_spec)
+                    batch_res = worker.score_supports(
+                        candidate_ids=[s.id for s in pool[:16]],
+                        socket_group_index=1,
+                        support_level=1,
+                        support_quality=tier.gem_quality,
                     )
+                    batch_rows = sorted(
+                        list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else [],
+                        key=lambda r: float(r.get("dps", 0.0) or 0.0),
+                        reverse=True,
+                    )
+                    chosen_sups: list[GemInfo] = []
+                    used_fams: set[str] = set()
+                    for row in batch_rows:
+                        if float(row.get("dps", 0.0) or 0.0) <= 0.0:
+                            continue
+                        r_name = str(row.get("name", "") or "")
+                        sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
+                        if sg is None or not game_data.can_support_gem(cand, sg):
+                            continue
+                        if game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
+                            continue
+                        fams = set(sg.gem_families or (sg.name.lower(),))
+                        if fams & used_fams:
+                            continue
+                        chosen_sups.append(sg)
+                        used_fams.update(fams)
+                        if len(chosen_sups) >= max_sups:
+                            break
+                    if chosen_sups:
+                        cand_spec = _build_spec_dict(
+                            cls, asc, tier.character_level, cand, chosen_sups, spirit_gems, gear,
+                            clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
+                            pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                            utility_groups=[], game_data=game_data, main_count=1, one_button=True,
+                        )
+            except Exception:
+                pass
+        # Charge-then-slam skills (e.g. Stampede) deliver their terminal slam statSet
+        # rather than repeating statSet 1 footsteps; evaluate their real terminal part
+        # and let score_pack_clear_capability divide out raw speed via effective_action_time_s.
+        try:
+            from poe2_engine.skill_geometry import resolve_skill_geometry as _res_clr_geo
+            _cand_geo = _res_clr_geo(cand.name)
+            if _cand_geo is not None and _cand_geo.archetype == "charge_slam" and _cand_geo.terminal_stat_set >= 2:
+                cand_spec["skills"][0]["gems"][0]["statSet"] = int(_cand_geo.terminal_stat_set)
         except Exception:
             pass
         candidate_reference = ev_cand = worker.evaluate_spec(cand_spec)
@@ -1257,9 +1477,11 @@ def optimize_clear_rotation(
         ev_cand = price_clear(cand, cand_spec, ev_cand, candidate_reference)
         if not ev_cand.ok or ev_cand.stats.effective_dps <= 1000.0:
             continue
-        # Require dedicated clear skill to beat main-skill pack clear by >= 18% to justify the extra gem group
+        # Already-equipped combo partners pay no extra socket-group tax (1.00x);
+        # new Set-2 clear skills must beat main-skill pack clear by >= 18%.
         c_score = score_pack_clear_capability(cand, ev_cand, game_data)
-        if c_score > best_score * 1.18:
+        threshold = 1.00 if already_equipped else 1.18
+        if c_score > best_score * threshold:
             best_score = c_score
             best_gem = cand
             best_eval = ev_cand

@@ -31,6 +31,7 @@ from poe2_engine.rage_pricing import paid_spec, snapshot_stacks
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 from poe2_engine.scoring import score_evaluation
 from poe2_engine.sim import simulate_build_suite
+from poe2_engine.skill_geometry import get_skill_geometry_index
 from poe2_engine.synergy import get_synergy_graph
 from poe2_engine.trainer import (
     ArchiveEntry,
@@ -362,6 +363,203 @@ def is_hardcore_viable_stats(
     return assess(stats_map, stage=stage, fallback_stats=fallback_stats)[0]
 
 
+def _stat_num(src: Any, *keys: str, default: float = 0.0) -> float:
+    """Safely extract a finite float from either a `BuildStats` instance or an `ev_stats` dict."""
+    if src is None:
+        return default
+    is_dict = isinstance(src, dict)
+    for k in keys:
+        val = src.get(k) if is_dict else getattr(src, k, None)
+        if val is not None and not isinstance(val, bool):
+            try:
+                f = float(val)
+                if math.isfinite(f):
+                    return f
+            except (TypeError, ValueError):
+                pass
+    return default
+
+
+def build_combat_sim_bundle(
+    stats_src: Any,
+    *,
+    sim_report: Any = None,
+    group_witnesses: Any = None,
+    paid_dps: float | None = None,
+    pob_dps: float | None = None,
+) -> dict[str, Any]:
+    """Build the compact per-variant `combatSim` sustain/cost bundle for the Combat Lab."""
+    is_dict = isinstance(stats_src, dict)
+    mana_unres = _stat_num(stats_src, "mana_unreserved", "manaUnreserved", default=0.0)
+    mana_tot = _stat_num(stats_src, "mana", default=0.0)
+    mana_pool = mana_unres if mana_unres > 0.0 else mana_tot
+
+    if stats_src is not None and not is_dict and hasattr(stats_src, "effective_mana_drain_per_sec"):
+        blood_magic = bool(getattr(stats_src, "blood_magic", False))
+        mana_spend = 0.0 if blood_magic else float(stats_src.effective_mana_drain_per_sec())
+        life_spend = float(stats_src.effective_life_drain_per_sec())
+        life_leech = _stat_num(stats_src, "life_leech_rate") + _stat_num(stats_src, "life_on_hit_rate")
+        mana_leech = _stat_num(stats_src, "mana_leech_rate") + _stat_num(stats_src, "mana_on_hit_rate")
+        es_regen = _stat_num(stats_src, "es_regen")
+        es_recharge = _stat_num(stats_src, "es_recharge_rate")
+        es_delay = _stat_num(stats_src, "es_recharge_delay", default=4.0)
+        mana_shield = max(0.0, min(1.0, _stat_num(stats_src, "mind_over_matter_pct") / 100.0))
+        aoe_mod = _stat_num(stats_src, "area_of_effect_mod", default=1.0)
+        proj_cnt = _stat_num(stats_src, "projectile_count", default=1.0)
+        eff_pob_dps = _stat_num(stats_src, "effective_dps", default=0.0)
+    else:
+        mana_spend = _stat_num(stats_src, "mana_spend", "manaSpend", default=0.0)
+        life_spend = _stat_num(stats_src, "life_spend", "lifeSpend", default=0.0)
+        life_leech = _stat_num(stats_src, "life_leech", "lifeLeech", default=0.0) + _stat_num(
+            stats_src, "life_on_hit", "lifeOnHit", default=0.0
+        )
+        mana_leech = _stat_num(stats_src, "mana_leech", "manaLeech", default=0.0) + _stat_num(
+            stats_src, "mana_on_hit", "manaOnHit", default=0.0
+        )
+        es_regen = _stat_num(stats_src, "es_regen", "esRegen", default=0.0)
+        es_recharge = _stat_num(stats_src, "es_recharge", "esRecharge", default=0.0)
+        es_delay = _stat_num(stats_src, "es_delay", "esDelay", default=4.0)
+        raw_ms = _stat_num(stats_src, "mana_shield", "manaShield", default=0.0)
+        mana_shield = max(0.0, min(1.0, raw_ms / 100.0 if raw_ms > 1.0 else raw_ms))
+        aoe_mod = _stat_num(stats_src, "aoe_mod", "aoeMod", "area_of_effect_mod", default=1.0)
+        proj_cnt = _stat_num(stats_src, "projectiles", "projectile_count", default=1.0)
+        eff_pob_dps = _stat_num(stats_src, "pob_configured_dps", "effective_dps", default=0.0)
+
+    if es_delay <= 0.0:
+        es_delay = 4.0
+    if aoe_mod <= 0.0:
+        aoe_mod = 1.0
+
+    # Pack DPS: prefer selected standalone pack-clear skill's witnessed DPS when active
+    pack_dps_val = 0.0
+    t15 = getattr(sim_report, "t15_map", None) if sim_report is not None else None
+    sel_mode = str(getattr(t15, "selected_pack_mode", "") or "")
+    sel_skill = str(getattr(t15, "selected_pack_skill", "") or "").strip().lower()
+    if sel_mode in ("partner", "partner_standalone", "clear") and sel_skill and group_witnesses:
+        for gw in group_witnesses:
+            gname = str(getattr(gw, "gem_name", "") or getattr(gw, "active_skill_name", "") or "").strip().lower()
+            if gname == sel_skill:
+                gw_dps = float(getattr(gw, "terminal_dps", 0.0) or 0.0) or float(getattr(gw, "own_dps", 0.0) or 0.0)
+                if gw_dps > 0.0:
+                    pack_dps_val = gw_dps
+                    break
+    if pack_dps_val <= 0.0:
+        cand_pob = float(pob_dps) if (pob_dps is not None and float(pob_dps) > 0.0) else eff_pob_dps
+        cand_paid = float(paid_dps) if (paid_dps is not None and float(paid_dps) > 0.0) else 0.0
+        pack_dps_val = cand_pob if cand_pob > 0.0 else cand_paid
+
+    return {
+        "mana": round(max(0.0, mana_pool), 0),
+        "manaSpend": round(max(0.0, mana_spend), 1),
+        "lifeSpend": round(max(0.0, life_spend), 1),
+        "lifeLeech": round(max(0.0, life_leech), 1),
+        "manaLeech": round(max(0.0, mana_leech), 1),
+        "esRegen": round(max(0.0, es_regen), 1),
+        "esRecharge": round(max(0.0, es_recharge), 1),
+        "esDelay": round(es_delay, 2),
+        "manaShield": round(mana_shield, 3),
+        "packDps": round(max(0.0, pack_dps_val), 0),
+        "aoeMod": round(aoe_mod, 3),
+        "projectiles": max(1, int(round(proj_cnt))),
+    }
+
+
+def build_skill_geometry_preview(
+    main_skill: str,
+    *,
+    skill_id: str = "",
+    eval_stats: Any = None,
+    group_witnesses: Any = None,
+    combo_partner: str = "",
+    combo_mechanic: str = "",
+    weapon_type: str = "",
+    one_button: bool = False,
+    speed: float | None = None,
+    aoe_mod: float | None = None,
+    projectiles: int | None = None,
+    move_speed_mod: float | None = None,
+    summon_count: int | None = None,
+    db_path: Any = None,
+) -> dict[str, Any] | None:
+    """Resolve compact camelCase `skillGeometry` JSON (plus nested `partner` if active)."""
+    if not main_skill and not skill_id:
+        return None
+    try:
+        idx = get_skill_geometry_index(db_path=db_path)
+    except (FileNotFoundError, ValueError):
+        return None
+
+    base = idx.base_geometry(main_skill) if main_skill else None
+    if base is None and skill_id:
+        base = idx.base_geometry(skill_id)
+    if base is None:
+        return None
+
+    eff_summon_count = (
+        int(summon_count)
+        if (summon_count is not None and int(summon_count) > 0 and base.archetype in ("totem_summon", "minion_pack"))
+        else None
+    )
+    main_eval_stats = eval_stats
+    if aoe_mod is not None and eval_stats is not None:
+        src_aoe = _stat_num(eval_stats, "aoe_mod", "aoeMod", "area_of_effect_mod", default=0.0)
+        aoe_differs = src_aoe <= 0.0 or abs(float(aoe_mod) - src_aoe) >= 0.01
+        if isinstance(eval_stats, dict) and ("area_radius" in eval_stats or "areaRadius" in eval_stats):
+            main_eval_stats = {
+                k: v for k, v in eval_stats.items() if k not in ("area_radius", "areaRadius")
+            }
+        elif (
+            aoe_differs
+            and hasattr(eval_stats, "area_radius")
+            and float(getattr(eval_stats, "area_radius", 0.0) or 0.0) > 0.0
+        ):
+            main_eval_stats = copy.copy(eval_stats)
+            main_eval_stats.area_radius = 0.0
+
+    main_geo = base.resolve(
+        eval_stats=main_eval_stats,
+        speed=speed,
+        aoe_mod=aoe_mod,
+        projectile_count=projectiles,
+        move_speed_mod=move_speed_mod,
+        weapon_type=weapon_type or None,
+        summon_count=eff_summon_count,
+    )
+
+    partner_geo = None
+    p_name = str(combo_partner or "").strip()
+    if p_name and not one_button:
+        partner_gw = None
+        if group_witnesses:
+            p_low = p_name.lower()
+            for gw in group_witnesses:
+                gname = str(getattr(gw, "gem_name", "") or getattr(gw, "active_skill_name", "") or "").strip().lower()
+                if gname == p_low:
+                    partner_gw = gw
+                    break
+        # Never bleed main-skill eval_stats (area_radius, speed, *_dps, cooldown, duration) into partner geometry.
+        eff_partner_ms = move_speed_mod
+        if eff_partner_ms is None and eval_stats is not None:
+            if isinstance(eval_stats, dict) and eval_stats.get("move_speed_pct") is not None:
+                eff_partner_ms = 1.0 + float(eval_stats["move_speed_pct"]) / 100.0
+            else:
+                ms_raw = _stat_num(eval_stats, "move_speed_mod", "moveSpeedMod", default=0.0)
+                if ms_raw > 0.0:
+                    eff_partner_ms = ms_raw
+        partner_geo = idx.resolve(
+            p_name,
+            witness=partner_gw,
+            eval_stats=None,
+            move_speed_mod=eff_partner_ms,
+            weapon_type=weapon_type or None,
+        )
+
+    return main_geo.to_preview_dict(
+        partner=partner_geo,
+        partner_mech=(str(combo_mechanic or "").strip() or None) if partner_geo is not None else None,
+    )
+
+
 def _ev_with_paid_dps(ev: Any, paid_dps: float) -> Any:
     """Return a shallow EvaluationResult copy whose `stats.effective_dps` reflects honest paid-rotation DPS.
 
@@ -456,6 +654,37 @@ def evaluate_playstyle_variants(
         rotation = evaluate_paid_boss_cycle(
             gem, src_e.supports, stv, ev_v.group_witnesses, game_data=gd, one_button=s1b,
         )
+        v_one_btn = bool(s1b or getattr(src_e, "one_button", False))
+        v_partner_name = "" if v_one_btn else str(getattr(src_e, "combo_partner", "") or "").strip()
+        v_partner_mech = "" if v_one_btn else str(getattr(src_e, "combo_mechanic", "") or "").strip()
+        if not v_partner_name and not v_one_btn:
+            for grp_u in skills_ui_v:
+                if grp_u.get("role") == "combo" and grp_u.get("gems"):
+                    v_partner_name = str(grp_u["gems"][0].get("n") or "").strip()
+                    break
+        v_main_cnt: int | None = None
+        if skills_ui_v and skills_ui_v[0].get("gems"):
+            raw_mc = skills_ui_v[0]["gems"][0].get("c")
+            if isinstance(raw_mc, (int, float)) and int(raw_mc) > 0:
+                v_main_cnt = int(raw_mc)
+        v_combat_sim = build_combat_sim_bundle(
+            stv,
+            sim_report=sim_v,
+            group_witnesses=ev_v.group_witnesses,
+            paid_dps=paid_dps_v,
+            pob_dps=stv.effective_dps,
+        )
+        v_skill_geo = build_skill_geometry_preview(
+            gem.name,
+            skill_id=str(getattr(gem, "granted_effect_id", "") or ""),
+            eval_stats=stv,
+            group_witnesses=ev_v.group_witnesses,
+            combo_partner=v_partner_name,
+            combo_mechanic=v_partner_mech,
+            weapon_type=str(stv.equipped_weapon1_type or getattr(src_e, "weapon_family", "") or ""),
+            one_button=v_one_btn,
+            summon_count=v_main_cnt,
+        )
         out_v: dict[str, Any] = {
             "mechanicEvidence": {
                 "suppressedMarks": [
@@ -528,7 +757,10 @@ def evaluate_playstyle_variants(
             "ws2Nodes": ws2_nids,
             "anoint": anoint_name_v,
             "anointNodeId": anoint_nid_v,
+            "combatSim": v_combat_sim,
         }
+        if v_skill_geo is not None:
+            out_v["skillGeometry"] = v_skill_geo
         selected = base_search if variant_spec is None else search
         if selected:
             out_v["markSearch"] = selected

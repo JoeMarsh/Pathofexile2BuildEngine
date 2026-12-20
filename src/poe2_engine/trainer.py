@@ -46,7 +46,7 @@ from poe2_engine.optimizer import (
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
-from poe2_engine.sim import SimSuiteReport, simulate_build_suite
+from poe2_engine.sim import PackClearOption, SimSuiteReport, simulate_build_suite
 from poe2_engine.synergy import (
     compute_skill_ascendancy_affinity,
     get_synergy_graph,
@@ -1170,6 +1170,478 @@ def _repair_hc_reservations(worker, game_data, spec, gem, tier, one_button, prof
         if check.passed and (best is None or report.witnessed_effective_dps > best[2].witnessed_effective_dps):
             best = name, probe, report
     return best
+
+
+def _resolve_geo(
+    gem: GemInfo | str | None,
+    eval_stats: Any | None = None,
+    witness: Any | None = None,
+) -> Any | None:
+    """Resolve build-scaled PoE2 1.0 `ResolvedSkillGeometry` for a gem (returns None if DB absent)."""
+    if gem is None:
+        return None
+    name = gem.name if isinstance(gem, GemInfo) else str(gem)
+    if not name:
+        return None
+    try:
+        from poe2_engine.skill_geometry import resolve_skill_geometry
+        return resolve_skill_geometry(name, eval_stats=eval_stats, witness=witness)
+    except Exception:
+        return None
+
+
+def _build_pack_clear_options(
+    main_gem: GemInfo,
+    boss_eval: Any,
+    map_eval: Any | None,
+    *,
+    combo_rotation_mult: float = 1.0,
+    active_clear_gem: GemInfo | None = None,
+    combo_pair: Any | None = None,
+    game_data: GameData | None = None,
+    one_button: bool = False,
+    geometry_resolver: Any | None = None,
+) -> list[PackClearOption]:
+    """Build `(main_pack_clear, partner_standalone_clear, combo_clear)` options for T15 trash packs.
+
+    Rares and Map Bosses remain driven by `rare_stats` and `boss_stats`; this helper gives
+    already-equipped Co-DPS / combo partners (e.g. `[wall_shatter]` slams) honest 1-button
+    trash-clear credit alongside standalone main clear and 2-button combo clear.
+    """
+    def _geo_for(g: GemInfo | None, st: Any, wit: Any | None = None) -> Any | None:
+        if geometry_resolver is None or g is None:
+            return None
+        try:
+            return geometry_resolver(g, st, wit)
+        except TypeError:
+            try:
+                return geometry_resolver(g, st)
+            except Exception:
+                return None
+        except Exception:
+            return None
+
+    options: list[PackClearOption] = []
+    if map_eval is not None and getattr(map_eval, "ok", False):
+        if active_clear_gem is not None and active_clear_gem.name != main_gem.name:
+            options.append(PackClearOption(
+                mode="partner",
+                gem=active_clear_gem,
+                stats=map_eval.stats,
+                combo_rotation_mult=1.0,
+                geometry=_geo_for(active_clear_gem, map_eval.stats),
+                label=f"Clear ({active_clear_gem.name})",
+            ))
+        else:
+            options.append(PackClearOption(
+                mode="main",
+                gem=main_gem,
+                stats=map_eval.stats,
+                combo_rotation_mult=1.0,
+                geometry=_geo_for(main_gem, map_eval.stats),
+                label=f"Main ({main_gem.name})",
+            ))
+    elif boss_eval is not None and getattr(boss_eval, "ok", False) and (one_button or combo_pair is None):
+        options.append(PackClearOption(
+            mode="main",
+            gem=main_gem,
+            stats=boss_eval.stats,
+            combo_rotation_mult=1.0,
+            geometry=_geo_for(main_gem, boss_eval.stats),
+            label=f"Main ({main_gem.name})",
+        ))
+
+    if (
+        not one_button
+        and combo_pair is not None
+        and boss_eval is not None
+        and getattr(boss_eval, "ok", False)
+        and game_data is not None
+    ):
+        partner_name = str(getattr(combo_pair, "partner_skill", "") or "").strip()
+        partner_gem = game_data.gems_by_name.get(partner_name) if partner_name else None
+        already_has_partner = any(
+            opt.mode == "partner" and opt.gem is not None and opt.gem.name.lower() == partner_name.lower()
+            for opt in options
+        )
+        if (
+            partner_gem is not None
+            and partner_gem.name != main_gem.name
+            and not already_has_partner
+            and is_one_button_skill(partner_gem, game_data=game_data)[0]
+        ):
+            p_gw = next(
+                (
+                    gw for gw in (getattr(boss_eval, "group_witnesses", None) or ())
+                    if gw.index != 1 and gw.gem_name.lower() == partner_gem.name.lower()
+                ),
+                None,
+            )
+            if p_gw is not None:
+                p_geo = _geo_for(partner_gem, None, p_gw)
+                p_dps = float(p_gw.impact_dps or p_gw.own_dps or 0.0)
+                p_speed = float(p_gw.speed or 0.0)
+                p_avg = float(p_gw.average_damage or (p_dps / max(0.2, p_speed) if p_speed > 0.0 else 0.0))
+                if (
+                    bool(getattr(p_gw, "uses_charge_move_speed", False))
+                    and float(getattr(p_gw, "terminal_average_damage", 0.0) or 0.0) > 0.0
+                ):
+                    term_hit = float(p_gw.terminal_average_damage)
+                    if p_geo is not None:
+                        eff_t = max(
+                            0.25,
+                            float(
+                                p_geo.effective_action_time_s(
+                                    move_speed_mod=float(boss_eval.stats.move_speed_mod or 1.0),
+                                    engage_dist_m=4.5,
+                                )
+                            ),
+                        )
+                        p_dps = term_hit / eff_t
+                        p_speed = 1.0 / eff_t
+                        p_avg = term_hit
+                    else:
+                        p_dps = float(getattr(p_gw, "terminal_dps", 0.0) or p_dps)
+                        p_avg = term_hit
+                if p_dps > 1000.0 and p_speed > 0.0:
+                    p_rad = float(
+                        getattr(p_gw, "terminal_area_radius", 0.0)
+                        if (bool(getattr(p_gw, "uses_charge_move_speed", False)) and float(getattr(p_gw, "terminal_area_radius", 0.0) or 0.0) > 0.0)
+                        else (getattr(p_gw, "area_radius", 0.0) or 0.0)
+                    )
+                    p_stats = replace(
+                        boss_eval.stats,
+                        effective_dps=p_dps,
+                        total_dps=p_dps,
+                        combined_dps=p_dps,
+                        average_damage=p_avg,
+                        speed=p_speed,
+                        mana_cost=float(p_gw.mana_cost or 0.0),
+                        life_cost=float(p_gw.life_cost or 0.0),
+                        mana_per_second_cost=float(p_gw.mana_per_second_cost or 0.0),
+                        life_per_second_cost=float(p_gw.life_per_second_cost or 0.0),
+                        area_of_effect_mod=float(getattr(p_gw, "area_of_effect_mod", 1.0) or boss_eval.stats.area_of_effect_mod),
+                        area_radius=p_rad,
+                        projectile_count=float(p_gw.projectile_count or 1.0),
+                        can_shotgun=bool(p_gw.can_shotgun or p_gw.merging),
+                        projectiles_not_fired=bool(p_gw.projectiles_not_fired),
+                        spread_std_dev=float(p_gw.spread_std_dev or 0.0),
+                        skill_flags={
+                            k: v for k, v in (boss_eval.stats.skill_flags or {}).items()
+                            if k != "paid_contact_cycle"
+                        },
+                    )
+                    # Delayed detonation skills (e.g. Earthquake 4.0s aftershock) cannot rely
+                    # on their delayed detonation for instant trash clear; price only immediate hit
+                    # plus any honest delay floor if detonation dominates.
+                    det_delay = float(p_gw.detonation_time or 0.0)
+                    options.append(PackClearOption(
+                        mode="partner",
+                        gem=partner_gem,
+                        stats=p_stats,
+                        combo_rotation_mult=1.0,
+                        geometry=p_geo if p_geo is not None else _geo_for(partner_gem, p_stats, p_gw),
+                        label=f"Partner ({partner_gem.name})",
+                        action_delay_s=min(1.5, det_delay * 0.25) if det_delay > 1.5 and p_gw.detonation_damage > p_gw.average_damage else 0.0,
+                    ))
+
+        # Also offer the full 2-button combo rotation on packs so builds whose combo out-clears
+        # standalone skills still pick combo cleanly.
+        options.append(PackClearOption(
+            mode="combo",
+            gem=main_gem,
+            stats=boss_eval.stats,
+            combo_rotation_mult=combo_rotation_mult,
+            geometry=_geo_for(main_gem, boss_eval.stats),
+            label=f"Combo ({main_gem.name} + {partner_name})" if partner_name else f"Combo ({main_gem.name})",
+        ))
+
+    return options
+
+
+def _verify_best_combo_partner_swap(
+    worker: PoBWorker,
+    game_data: GameData,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    tier: Any,
+    gem: GemInfo,
+    supports: list[GemInfo],
+    spirit_gems: list[GemInfo],
+    gear: GearPlan,
+    tree_sol: Any,
+    final_spec: dict[str, Any],
+    ver_rep: Any,
+    ev_fin: Any,
+    combo_pair: Any,
+    combo_cands: list[Any],
+    utility_groups: list[dict[str, Any]],
+    partner_supports_opt: list[str],
+    earned_cfg: dict[str, Any],
+    *,
+    main_count: int,
+    ws_map_fin: dict[str, int] | None,
+    playstyle: str,
+    eff_max_div: float,
+    economy: EconomySnapshot,
+    one_button: bool = False,
+    enable_weapon_sets: bool = True,
+    seed: int = 202601,
+    max_candidates: int = 4,
+    geometry_resolver: Any | None = None,
+) -> dict[str, Any]:
+    """Deterministic final partner swap check on the frozen winning tree/gear/EHP build.
+
+    Compares sibling weapon-compatible `combo_cands` of the same mechanic on the exact same
+    tree, gear, Spirit gems, and main supports (preserving EHP, resistances, and budget),
+    optimizing only each challenger's partner supports in 1 fast Lua batch and scoring with
+    matched-seed `simulate_build_suite` (`best(main, partner_standalone, combo)` on T15 packs).
+    """
+    from poe2_engine.economy import equipped_lineage_cost
+    from poe2_engine.rotation_optimizer import rare_rotation_stats
+
+    trace: list[dict[str, Any]] = []
+    if one_button or combo_pair is None or not ver_rep.valid or not ev_fin.ok:
+        return {"swapped": False, "trace": trace}
+
+    inc_name_low = combo_pair.partner_skill.strip().lower()
+    inc_mech = combo_pair.mechanic
+    challengers = [
+        c for c in combo_cands
+        if c.mechanic == inc_mech and c.partner_skill.strip().lower() != inc_name_low
+    ][: max(0, int(max_candidates))]
+    if not challengers:
+        return {"swapped": False, "trace": trace}
+
+    # `gear.estimated_divines` already includes incumbent equipped lineage cost at this point.
+    inc_lineage_cost = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, final_spec, economy)
+    base_gear_divines = max(0.0, float(gear.estimated_divines) - inc_lineage_cost)
+
+    def _eval_partner_fitness(
+        cand_pair: Any,
+        cand_ver: Any,
+        cand_ev: Any,
+        cand_divines: float,
+    ) -> tuple[float, Any, Any]:
+        eff_mult = float(cand_ver.freeze_duty_cycle.duty_cycle_mult)
+        boss_ev = cand_ev
+        wit = float(cand_ver.witnessed_effective_dps or 0.0)
+        if cand_ver.rage_price.get("payment"):
+            from poe2_engine.rotation_payments import _encounter_stats
+            payment = cand_ver.rage_price["payment"]
+            boss_ev = replace(boss_ev, stats=_encounter_stats(boss_ev.stats, dict(payment, dps=wit)))
+            eff_mult = 1.0
+        elif cand_ver.rage_price:
+            rp = cand_ver.rage_price
+            boss_ev = replace(boss_ev, stats=replace(boss_ev.stats, effective_dps=boss_ev.stats.effective_dps * rp["factor"]))
+        rare_st = rare_rotation_stats(boss_ev.stats, gem, eff_mult, wit)
+        eff_geo_resolver = geometry_resolver if geometry_resolver is not None else _resolve_geo
+        pack_opts = _build_pack_clear_options(
+            gem, boss_ev, None,
+            combo_rotation_mult=eff_mult,
+            combo_pair=cand_pair,
+            game_data=game_data,
+            one_button=one_button,
+            geometry_resolver=eff_geo_resolver,
+        )
+        pob_sc = score_evaluation(
+            cand_ev, tier, gem, cand_divines, combo_rotation_mult=eff_mult, playstyle=playstyle,
+        )
+        main_geo = None
+        partner_geo = None
+        try:
+            main_geo = eff_geo_resolver(gem, boss_ev.stats)
+            p_name_c = str(getattr(cand_pair, "partner_skill", "") or "").strip()
+            p_gem_c = game_data.gems_by_name.get(p_name_c) if p_name_c else None
+            p_gw_c = next(
+                (w for w in (getattr(boss_ev, "group_witnesses", None) or ()) if w.index != 1 and w.gem_name.lower() == p_name_c.lower()),
+                None,
+            ) if p_name_c else None
+            if p_gem_c is not None and not one_button:
+                partner_geo = eff_geo_resolver(p_gem_c, None, p_gw_c)
+        except Exception:
+            pass
+        sim_r = simulate_build_suite(
+            boss_ev,
+            rare_stats=rare_st,
+            main_gem=gem,
+            boss_runs=10,
+            map_runs=14,
+            seed=seed,
+            combo_rotation_mult=eff_mult,
+            playstyle=playstyle,
+            tier_name=tier.name,
+            main_geometry=main_geo,
+            partner_geometry=partner_geo,
+            pack_clear_options=pack_opts,
+        )
+        fit = round(0.45 * pob_sc.overall + 0.55 * sim_r.combined_sim_score, 2)
+        return fit, pob_sc, sim_r
+
+    inc_fit, inc_pob, inc_sim = _eval_partner_fitness(combo_pair, ver_rep, ev_fin, gear.estimated_divines)
+    trace.append({
+        "partner": combo_pair.partner_skill,
+        "role": "incumbent",
+        "valid": True,
+        "fitness": inc_fit,
+        "witnessed_dps": float(ver_rep.witnessed_effective_dps or 0.0),
+        "maps_per_hour": inc_sim.t15_map.maps_per_hour,
+        "pack_mode": inc_sim.t15_map.selected_pack_mode,
+        "pack_skill": inc_sim.t15_map.selected_pack_skill,
+    })
+
+    # Strip only the incumbent combo/co-dps group, keeping all non-partner utility groups frozen.
+    non_partner_utils = [
+        copy.deepcopy(grp) for grp in (utility_groups or ())
+        if not (
+            str(grp.get("label", "")).lower().startswith(("combo (", "co-dps ("))
+            or (
+                grp.get("gems")
+                and str(grp["gems"][0].get("name", "")).strip().lower() == inc_name_low
+            )
+        )
+    ]
+
+    best_win: dict[str, Any] | None = None
+    best_fit = inc_fit
+    best_dps = float(ver_rep.witnessed_effective_dps or 0.0)
+    spirit_cap = int(getattr(ev_fin.stats, "spirit", 100) or 100)
+
+    for cand_cp in challengers:
+        try:
+            fresh_utils = _pick_utility_skill_groups(
+                game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
+                one_button=one_button, combo_pair=cand_cp, spirit_gems=spirit_gems, max_spirit=spirit_cap,
+                weapon_type=gear.weapon_type, offense_profile=gear.offense_profile,
+                ascendancy_name=asc.name, gear=gear,
+            )
+            cand_grp = next(
+                (
+                    g for g in fresh_utils
+                    if g.get("gems") and str(g["gems"][0].get("name", "")).strip().lower() == cand_cp.partner_skill.strip().lower()
+                ),
+                None,
+            )
+            if cand_grp is None:
+                continue
+            cand_utils = [*copy.deepcopy(non_partner_utils), copy.deepcopy(cand_grp)]
+            cand_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, cand_utils,
+                eval_stats=ev_fin.stats, main_count=main_count, one_button=one_button,
+                combo_pair=cand_cp, supports=supports, gear=gear,
+            )
+            cand_p_sups, cand_utils, _ = optimize_partner_supports(
+                worker, game_data, cls, asc, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices, tier, cand_cp,
+                cand_cfg, cand_utils, main_count=main_count,
+                economy=economy, max_divines=None if tier.is_ssf else eff_max_div,
+            )
+            cand_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, cand_cfg,
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=cand_utils, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            cand_spec["includeGroupWitness"] = True
+            sync_main_skill_stat_set(cand_spec, gem, gear.offense_profile, game_data=game_data)
+            ev_pre = worker.evaluate_spec(cand_spec)
+            if not ev_pre.ok:
+                trace.append({"partner": cand_cp.partner_skill, "valid": False, "reason": "eval_failed"})
+                continue
+            cand_spec, ev_pre, dropped = fit_off_attribute_gem_levels(worker, game_data, cand_spec, ev_pre)
+            if cand_cp.partner_skill.strip().lower() in (dropped or set()):
+                trace.append({"partner": cand_cp.partner_skill, "valid": False, "reason": "attr_dropped"})
+                continue
+            cand_lin = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, cand_spec, economy)
+            cand_divines = round(base_gear_divines + cand_lin, 6)
+            if not tier.is_ssf and eff_max_div > 0 and cand_divines > eff_max_div + 1e-8:
+                trace.append({"partner": cand_cp.partner_skill, "valid": False, "reason": "budget_exceeded"})
+                continue
+            cand_ver = verify_build_spec(
+                worker, game_data, cand_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=False,
+            )
+            if not cand_ver.valid:
+                trace.append({
+                    "partner": cand_cp.partner_skill, "valid": False,
+                    "violations": list(cand_ver.hard_violations),
+                })
+                continue
+            cand_cfg_w = dict(cand_ver.witnessed_config) if cand_ver.witnessed_config else cand_cfg
+            cand_spec["config"] = cand_cfg_w
+            cand_spec["includeGroupWitness"] = True
+            sync_main_skill_stat_set(cand_spec, gem, gear.offense_profile, game_data=game_data)
+            cand_ev = worker.evaluate_spec(cand_spec)
+            if not cand_ev.ok or cand_ev.stats.spirit_unreserved < -1e-4:
+                continue
+            cand_fit, cand_pob, cand_sim = _eval_partner_fitness(cand_cp, cand_ver, cand_ev, cand_divines)
+            cand_dps = float(cand_ver.witnessed_effective_dps or 0.0)
+            trace.append({
+                "partner": cand_cp.partner_skill,
+                "role": "challenger",
+                "valid": True,
+                "fitness": cand_fit,
+                "witnessed_dps": cand_dps,
+                "maps_per_hour": cand_sim.t15_map.maps_per_hour,
+                "pack_mode": cand_sim.t15_map.selected_pack_mode,
+                "pack_skill": cand_sim.t15_map.selected_pack_skill,
+            })
+            beats = (cand_fit > best_fit + 0.15) or (
+                abs(cand_fit - best_fit) <= 0.15 and cand_dps > best_dps * 1.02
+            )
+            if beats:
+                best_fit = cand_fit
+                best_dps = cand_dps
+                best_win = {
+                    "combo_pair": cand_cp,
+                    "partner_supports": cand_p_sups,
+                    "utility_groups": cand_utils,
+                    "final_spec": cand_spec,
+                    "earned_cfg": cand_cfg_w,
+                    "divines": cand_divines,
+                }
+        except Exception as exc:
+            trace.append({"partner": cand_cp.partner_skill, "valid": False, "reason": str(exc)})
+
+    if best_win is None:
+        return {"swapped": False, "trace": trace}
+
+    # Full XML round-trip verification gate on the winning partner swap before adoption.
+    win_spec = best_win["final_spec"]
+    win_ver = verify_build_spec(
+        worker, game_data, win_spec, gem, tier=tier, one_button=one_button,
+        run_partner_ablation=True, inspect_roundtrip_xml=True,
+    )
+    if not (win_ver.valid and win_ver.xml_roundtrip_ok):
+        trace.append({
+            "partner": best_win["combo_pair"].partner_skill,
+            "role": "roundtrip_rejected",
+            "violations": list(win_ver.hard_violations),
+        })
+        return {"swapped": False, "trace": trace}
+
+    win_cfg = dict(win_ver.witnessed_config) if win_ver.witnessed_config else best_win["earned_cfg"]
+    win_spec["config"] = win_cfg
+    win_spec["includeGroupWitness"] = True
+    sync_main_skill_stat_set(win_spec, gem, gear.offense_profile, game_data=game_data)
+    win_ev = worker.evaluate_spec(win_spec)
+    if not win_ev.ok:
+        return {"swapped": False, "trace": trace}
+
+    return {
+        "swapped": True,
+        "combo_pair": best_win["combo_pair"],
+        "partner_supports": best_win["partner_supports"],
+        "utility_groups": best_win["utility_groups"],
+        "final_spec": win_spec,
+        "ver_rep": win_ver,
+        "earned_cfg": win_cfg,
+        "eval_result": win_ev,
+        "divines": best_win["divines"],
+        "trace": trace,
+    }
 
 
 def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
@@ -3868,6 +4340,44 @@ def _run_loadout(
             ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
         )
 
+    # 5a-iii. Deterministic Final Combo Partner Swap Verification on the winning tree/gear/EHP build
+    # Prevents early stochastic partner mutation luck from freezing an inferior partner in Finals.
+    if (
+        not is_stage1_screen
+        and not one_button
+        and ver_rep.valid
+        and ev_fin2.ok
+        and combo_pair is not None
+        and len(combo_cands) >= 2
+        and not bp_locked_partner_supports
+        and (bool(task.get("is_finals")) or bool(task.get("is_finals_polish")) or tree_iterations >= 25)
+    ):
+        swap_res = _verify_best_combo_partner_swap(
+            worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
+            final_spec, ver_rep, ev_fin2, combo_pair, combo_cands, utility_groups,
+            partner_supports_opt, earned_cfg,
+            main_count=main_count, ws_map_fin=ws_map_fin, playstyle=playstyle,
+            eff_max_div=eff_max_div, economy=economy, one_button=one_button,
+            enable_weapon_sets=enable_weapon_sets, seed=70_000 + ep_idx,
+            geometry_resolver=_resolve_geo,
+        )
+        if selection is not None and swap_res.get("trace"):
+            selection["partner_swap"] = swap_res["trace"]
+        if swap_res.get("swapped"):
+            combo_pair = swap_res["combo_pair"]
+            partner_supports_opt = swap_res["partner_supports"]
+            utility_groups = swap_res["utility_groups"]
+            final_spec = swap_res["final_spec"]
+            ver_rep = swap_res["ver_rep"]
+            earned_cfg = swap_res["earned_cfg"]
+            ev_fin2 = swap_res["eval_result"]
+            gear.estimated_divines = swap_res["divines"]
+            eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+            tree_sol.evaluation = ev_fin2
+            tree_sol.score = score_evaluation(
+                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+            )
+
     # Persist ALL modified rare item slots (rebalanced resistances, repaired attributes, live affix swaps) for 0.00% drift!
     for it_fin in gear.items:
         sl_fin = str(it_fin.get("slot", ""))
@@ -3971,6 +4481,32 @@ def _run_loadout(
     rare_stats = rare_rotation_stats(
         boss_for_sim.stats, gem, eff_combo_mult, witnessed,
     ) if ver_rep.valid else None
+    pack_clear_options = _build_pack_clear_options(
+        gem,
+        boss_for_sim,
+        map_eval_for_sim,
+        combo_rotation_mult=eff_combo_mult,
+        active_clear_gem=active_clear_gem,
+        combo_pair=combo_pair,
+        game_data=game_data,
+        one_button=one_button,
+        geometry_resolver=_resolve_geo,
+    )
+    main_geo_sim = _resolve_geo(gem, boss_for_sim.stats)
+    clear_geo_sim = _resolve_geo(
+        active_clear_gem,
+        map_eval_for_sim.stats if (map_eval_for_sim is not None and getattr(map_eval_for_sim, "ok", False)) else None,
+    )
+    partner_geo_sim = None
+    if not one_button and combo_pair is not None:
+        _p_name_sim = str(getattr(combo_pair, "partner_skill", "") or "").strip()
+        _p_gem_sim = game_data.gems_by_name.get(_p_name_sim) if _p_name_sim else None
+        _p_gw_sim = next(
+            (w for w in (getattr(boss_for_sim, "group_witnesses", None) or ()) if w.index != 1 and w.gem_name.lower() == _p_name_sim.lower()),
+            None,
+        ) if _p_name_sim else None
+        if _p_gem_sim is not None:
+            partner_geo_sim = _resolve_geo(_p_gem_sim, None, _p_gw_sim)
     sim_rep = simulate_build_suite(
         boss_for_sim,
         rare_stats=rare_stats,
@@ -3983,6 +4519,10 @@ def _run_loadout(
         clear_gem=active_clear_gem,
         playstyle=playstyle,
         tier_name=budget_name,
+        main_geometry=main_geo_sim,
+        clear_geometry=clear_geo_sim,
+        partner_geometry=partner_geo_sim,
+        pack_clear_options=pack_clear_options,
     )
     audit_runs = int(task.get("audit_map_runs", 0))
     screen = sim_rep.to_dict() if audit_runs else None
@@ -4000,6 +4540,10 @@ def _run_loadout(
             clear_gem=active_clear_gem,
             playstyle=playstyle,
             tier_name=budget_name,
+            main_geometry=main_geo_sim,
+            clear_geometry=clear_geo_sim,
+            partner_geometry=partner_geo_sim,
+            pack_clear_options=pack_clear_options,
         )
 
     joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)

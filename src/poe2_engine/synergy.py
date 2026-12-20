@@ -1040,13 +1040,84 @@ _MANDATORY_TWO_BUTTON_NAMES = {
 }
 
 
-def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
+_PAYOFF_CONSUME_SKILL_TYPES: tuple[str, ...] = (
+    "SkillConsumesFreeze",
+    "SkillConsumesShock",
+    "SkillConsumesIgnite",
+    "SkillConsumesPowerChargesOnUse",
+    "SkillConsumesFrenzyChargesOnUse",
+    "SkillConsumesEnduranceChargesOnUse",
+    "SkillConsumesParried",
+    "SkillConsumesBleed",
+    "SkillConsumesPoison",
+    "SkillConsumesArmourBreak",
+    "SkillConsumesCombo",
+)
+
+_PAYOFF_REQUIRES_SETUP_PHRASES: tuple[str, ...] = (
+    "consume the freeze",
+    "consumes the freeze",
+    "consume freeze",
+    "consumes freeze",
+    "consume the elemental",
+    "consume their shock",
+    "consume shock",
+    "consumes shock",
+    "consuming ignite",
+    "consume ignite",
+    "consumes ignite",
+    "consume bleeding",
+    "consumes the debuff",
+    "consumes a cold infusion",
+    "consumes a fire infusion",
+    "consumes a lightning infusion",
+    "detonate a curse",
+    "affected by a lightning ailment",
+    "affected by lightning ailments",
+    "significantly more damage to shocked",
+    "suffered blood loss",
+    "hitting a target that is poisoned",
+    "poisoned enemy",
+    "enemies with fully broken armour",
+    "bleeding targets hit",
+    "the pulse itself deals no damage",
+    "consuming freeze",
+    "are consumed to fuel",
+)
+
+
+def _payoff_requires_setup(gem: GemInfo, game_data: GameData | None = None) -> bool:
+    """Return True iff a `payoff`-tagged skill genuinely requires an external setup/consumption prerequisite.
+
+    Unconditional attacks whose base statSet 1 deals full standalone damage and merely grant an
+    optional bonus effect on primed targets (e.g. Sunder, Leap Slam, Vaulting Impact) return False.
+    """
+    if game_data is not None:
+        if any(game_data.gem_has_skill_type(gem, st) for st in _PAYOFF_CONSUME_SKILL_TYPES):
+            return True
+    desc_low = (gem.description or "").lower()
+    if any(phrase in desc_low for phrase in _PAYOFF_REQUIRES_SETUP_PHRASES):
+        return True
+    if gem.stat_sets:
+        ss0 = gem.stat_sets[0]
+        ss0_stats = {str(x).lower() for x in (ss0.get("stats") or ())}
+        if "base_deal_no_damage" in ss0_stats or bool(ss0.get("projectilesNotFired")):
+            return True
+        from poe2_engine.skill_profiles import classify_part_condition
+
+        if classify_part_condition(str(ss0.get("label") or ""), "", desc_low):
+            return True
+    return False
+
+
+def is_one_button_skill(gem: GemInfo, game_data: GameData | None = None) -> tuple[bool, str]:
     """Return `(eligible, reason)` for true One-Button / Lazy Build gameplay.
 
     Excludes skills that mechanically require a second setup skill (corpses, curses,
-    Ball Lightning, ailment payoffs, combo finishers). Allows standalone 1-button attacks,
-    spells, persistent minions, totems, shapeshift attacks, and auto-trigger Meta skills
-    (Cast on Critical / Cast on Elemental Ailment).
+    Ball Lightning, ailment/charge-consuming payoffs, combo finishers). Allows standalone
+    1-button attacks (including unconditional base-hit attacks that carry an optional
+    `payoff` bonus tag), spells, persistent minions, totems, shapeshift attacks, and
+    auto-trigger Meta skills (Cast on Critical / Cast on Elemental Ailment).
     """
     from poe2_engine.data_extractor import requires_mana_fuel_spending, requires_runic_ward_pool
 
@@ -1062,7 +1133,7 @@ def is_one_button_skill(gem: GemInfo) -> tuple[bool, str]:
         return False, "requires mandatory setup skill"
     if "conditional" in tags:
         return False, "conditional/combo finisher"
-    if "payoff" in tags:
+    if "payoff" in tags and "minion" not in tags and _payoff_requires_setup(gem, game_data=game_data):
         return False, "requires setup ailment payoff"
     if "half of the duration has expired" in desc_low:
         return False, "requires curse expiry window"
@@ -1191,7 +1262,7 @@ def candidate_clear_skills(
     for g in game_data.active_gems:
         if g.is_support or g.is_spirit or g.spirit_cost > 0 or g.tier <= 0 or g.name == main_gem.name:
             continue
-        if g.cooldown > 1.5 or is_slow_boss_nuke(g) or not is_one_button_skill(g)[0]:
+        if g.cooldown > 1.5 or is_slow_boss_nuke(g) or not is_one_button_skill(g, game_data=game_data)[0]:
             continue
         gt = {t.lower() for t in g.tags}
         if gt & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"}:
