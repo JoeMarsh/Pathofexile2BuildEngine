@@ -20,7 +20,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
+try:
+    import sqlite3
+except ImportError:  # Pyodide / WASM stdlib unvendors sqlite3
+    sqlite3 = None  # type: ignore[assignment]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1269,6 +1272,8 @@ def extract_mechanic_primitives(
     level: int = 20,
 ) -> PrimitiveCatalog:
     """Build a `PrimitiveCatalog` directly from `game.sqlite` + optional PoB2 metadata."""
+    if sqlite3 is None:
+        raise RuntimeError("sqlite3 is not available in this Python runtime")
     resolved_db = Path(db_path) if db_path is not None else default_game_sqlite_path()
     if resolved_db is None or not resolved_db.is_file():
         raise FileNotFoundError(

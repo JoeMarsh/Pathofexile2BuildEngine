@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import sqlite3
+try:
+    import sqlite3
+except ImportError:  # Pyodide / WASM stdlib unvendors sqlite3
+    sqlite3 = None  # type: ignore[assignment]
 
 
 FORMAT = 1
@@ -34,6 +37,8 @@ class GameIndex:
     """An optional offline evidence source. Use as a context manager, one reader per thread."""
 
     def __init__(self, path: Path, *, steam: Path | None = None):
+        if sqlite3 is None:
+            raise RuntimeError("sqlite3 is not available in this Python runtime")
         self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
         self.db.row_factory = sqlite3.Row
         try:

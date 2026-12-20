@@ -3,7 +3,11 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -436,3 +440,115 @@ def test_live_pob_worker_geometry_resolution(geo_index: SkillGeometryIndex):
         geo_fw = geo_index.resolve("Frost Wall", eval_stats=ev_fw.stats)
         assert geo_fw is not None
         assert geo_fw.duration_s == pytest.approx(12.0, abs=0.1)
+
+
+def test_pyodide_no_sqlite3_imports_and_json_geometry_fallback(geo_index: SkillGeometryIndex, tmp_path: Path):
+    # 1. Dump compact skill_geometry.json and verify exact SQLite <-> JSON parity
+    json_path = geo_index.dump_json(tmp_path / "skill_geometry.json", level=20)
+    assert json_path.is_file()
+    json_idx = SkillGeometryIndex.from_json_file(json_path)
+    assert not json_idx.is_sqlite_backed
+
+    for name in ("Stampede", "Sunder", "Shield Wall", "Comet", "Explosive Grenade", "Frost Wall"):
+        g_sql = geo_index.resolve(name)
+        g_json = json_idx.resolve(name)
+        assert g_sql is not None and g_json is not None
+        assert g_json.archetype == g_sql.archetype
+        assert g_json.base_radius_m == g_sql.base_radius_m
+        assert g_json.range_m == g_sql.range_m
+        assert g_json.terminal_stat_set == g_sql.terminal_stat_set
+        assert g_json.effective_action_time_s(1.0, 4.0) == g_sql.effective_action_time_s(1.0, 4.0)
+        assert g_json.to_preview_dict() == g_sql.to_preview_dict()
+
+    # 2. Simulate Pyodide 3.12 (sqlite3 / _sqlite3 blocked by MetaPathFinder) in a fresh subprocess
+    script = """
+import sys
+from importlib.abc import MetaPathFinder
+
+class BlockSqlite(MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname in ("sqlite3", "_sqlite3") or fullname.startswith("sqlite3."):
+            raise ModuleNotFoundError(f"No module named {fullname!r}")
+        return None
+
+sys.meta_path.insert(0, BlockSqlite())
+sys.modules.pop("sqlite3", None)
+sys.modules.pop("_sqlite3", None)
+
+import poe2_engine.game_index
+import poe2_engine.skill_geometry as sg
+import poe2_engine.mechanic_primitives
+import poe2_engine.proxy_rotation
+import poe2_engine.sim
+import poe2_engine.rotation_optimizer
+import poe2_engine.lifecycle_curve
+import poe2_engine.pob_optimizer
+
+idx = sg.get_skill_geometry_index()
+assert not idx.is_sqlite_backed
+for name, expected_arch in (
+    ("Stampede", "charge_slam"),
+    ("Sunder", "fissure_line"),
+    ("Shield Wall", "wall_arc"),
+    ("Comet", "sky_drop"),
+):
+    g = sg.resolve_skill_geometry(name)
+    assert g is not None, f"Missing {name} in JSON-backed no-sqlite3 mode"
+    assert g.archetype == expected_arch, f"{name}: {g.archetype} != {expected_arch}"
+
+stampede = sg.resolve_skill_geometry("Stampede", speed=1.89)
+assert stampede.terminal_stat_set == 2
+assert stampede.effective_action_time_s(1.0, 4.0) > 0.95
+print("PYODIDE_JSON_OK")
+"""
+    env = dict(os.environ)
+    env["POE2_SKILL_GEOMETRY_JSON"] = str(json_path)
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Pyodide no-sqlite3 check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "PYODIDE_JSON_OK" in proc.stdout
+
+    # 3. Verify empty fallback when neither sqlite3 nor skill_geometry.json exists
+    empty_script = """
+import sys
+from importlib.abc import MetaPathFinder
+
+class BlockSqlite(MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname in ("sqlite3", "_sqlite3") or fullname.startswith("sqlite3."):
+            raise ModuleNotFoundError(f"No module named {fullname!r}")
+        return None
+
+sys.meta_path.insert(0, BlockSqlite())
+import poe2_engine.skill_geometry as sg
+sg._DEFAULT_JSON_CANDIDATES = ()
+idx = sg.get_skill_geometry_index()
+assert not idx.is_sqlite_backed
+assert sg.resolve_skill_geometry("Comet") is None
+print("PYODIDE_EMPTY_OK")
+"""
+    env2 = dict(os.environ)
+    env2.pop("POE2_SKILL_GEOMETRY_JSON", None)
+    proc2 = subprocess.run(
+        [sys.executable, "-c", empty_script],
+        env=env2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc2.returncode == 0, f"Empty fallback failed:\n{proc2.stderr}"
+    assert "PYODIDE_EMPTY_OK" in proc2.stdout
+
+    # 4. Verify wasm_packager bundles verified_interactions.json + skill_geometry.json
+    from poe2_engine.wasm_packager import _collect_meta_python_bundle
+
+    py_files, cache_files = _collect_meta_python_bundle(tmp_path)
+    assert "poe2_engine/verified_interactions.json" in py_files
+    assert "skill_geometry.json" in cache_files
+    bundled_payload = json.loads(cache_files["skill_geometry.json"])
+    assert bundled_payload["skillCount"] >= 250

@@ -13,13 +13,16 @@ Unit conventions across public dataclasses:
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as dc_fields
 import json
 import math
 import os
 from pathlib import Path
 import re
-import sqlite3
+try:
+    import sqlite3
+except ImportError:  # Pyodide / WASM stdlib unvendors sqlite3
+    sqlite3 = None  # type: ignore[assignment]
 import threading
 from typing import Any
 
@@ -52,6 +55,11 @@ _DEFAULT_DB_CANDIDATES: tuple[Path, ...] = (
     _ROOT / "build" / "game-index" / "game.sqlite",
     Path(r"G:\Pathofexile2BuildEngine\build\game-index\game.sqlite"),
 )
+_DEFAULT_JSON_CANDIDATES: tuple[Path, ...] = (
+    _ROOT / "data" / "cache" / "skill_geometry.json",
+    Path("/meta/data/cache/skill_geometry.json"),
+    Path(r"G:\Pathofexile2BuildEngine\data\cache\skill_geometry.json"),
+)
 
 
 def default_game_index_path(explicit: Path | str | None = None) -> Path:
@@ -67,6 +75,22 @@ def default_game_index_path(explicit: Path | str | None = None) -> Path:
         if cand.exists():
             return cand
     return _DEFAULT_DB_CANDIDATES[0]
+
+
+def default_skill_geometry_json_path(explicit: Path | str | None = None) -> Path | None:
+    """Locate pre-extracted `skill_geometry.json` (used by Pyodide WASM when `sqlite3` is unavailable)."""
+    if explicit:
+        p = Path(explicit)
+        return p if p.is_file() else None
+    env_path = os.environ.get("POE2_SKILL_GEOMETRY_JSON", "").strip()
+    if env_path:
+        p = Path(env_path)
+        if p.is_file():
+            return p
+    for cand in _DEFAULT_JSON_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return None
 
 
 def calc_poe2_radius_m(base_radius_m: float, aoe_mod: float = 1.0, radius_mod: float = 1.0) -> float:
@@ -374,6 +398,50 @@ class StatSetGeometry:
         if self.stats is None:
             object.__setattr__(self, "stats", {})
 
+    def to_dict(self) -> dict[str, Any]:
+        # Keep only element-conversion stats needed at resolve() time to stay compact for WASM
+        slim_stats = {
+            k: v for k, v in (self.stats or {}).items()
+            if k.startswith("active_skill_base_physical_damage_%_to_convert_to_")
+        }
+        d: dict[str, Any] = {"index": self.index, "id": self.id, "label": self.label}
+        if self.radius_m:
+            d["radius_m"] = self.radius_m
+        if self.secondary_radius_m:
+            d["secondary_radius_m"] = self.secondary_radius_m
+        if self.tertiary_radius_m:
+            d["tertiary_radius_m"] = self.tertiary_radius_m
+        if self.projectiles:
+            d["projectiles"] = self.projectiles
+        if self.spread_deg:
+            d["spread_deg"] = self.spread_deg
+        if self.spread_radius_m:
+            d["spread_radius_m"] = self.spread_radius_m
+        if self.spread_std_dev:
+            d["spread_std_dev"] = self.spread_std_dev
+        if self.is_terminal:
+            d["is_terminal"] = True
+        if slim_stats:
+            d["stats"] = slim_stats
+        return d
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StatSetGeometry:
+        return cls(
+            index=int(data.get("index", 1)),
+            id=str(data.get("id", "")),
+            label=str(data.get("label", "")),
+            radius_m=float(data.get("radius_m", 0.0)),
+            secondary_radius_m=float(data.get("secondary_radius_m", 0.0)),
+            tertiary_radius_m=float(data.get("tertiary_radius_m", 0.0)),
+            projectiles=int(data.get("projectiles", 0)),
+            spread_deg=float(data.get("spread_deg", 0.0)),
+            spread_radius_m=float(data.get("spread_radius_m", 0.0)),
+            spread_std_dev=float(data.get("spread_std_dev", 0.0)),
+            is_terminal=bool(data.get("is_terminal", False)),
+            stats=dict(data.get("stats") or {}),
+        )
+
 
 @dataclass(frozen=True)
 class BaseSkillGeometry:
@@ -460,6 +528,41 @@ class BaseSkillGeometry:
     secondary: dict[str, Any] | None = None
     missing_fields: tuple[str, ...] = ()
     estimated_fields: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize unscaled `BaseSkillGeometry` into a compact JSON-compatible dict."""
+        out: dict[str, Any] = {}
+        for f in dc_fields(self):
+            val = getattr(self, f.name)
+            if f.name == "stat_sets":
+                if val:
+                    out["stat_sets"] = [ss.to_dict() for ss in val]
+            elif isinstance(val, tuple):
+                if val:
+                    out[f.name] = list(val)
+            elif val != f.default:
+                out[f.name] = val
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> BaseSkillGeometry:
+        """Reconstruct `BaseSkillGeometry` from a `to_dict()` payload."""
+        kwargs: dict[str, Any] = {}
+        tuple_fields = {"active_skill_types", "minion_skill_types", "missing_fields", "estimated_fields"}
+        valid_names = {f.name for f in dc_fields(cls)}
+        for k, v in data.items():
+            if k not in valid_names:
+                continue
+            if k == "stat_sets":
+                kwargs[k] = tuple(StatSetGeometry.from_dict(x) for x in (v or ()))
+            elif k in tuple_fields:
+                kwargs[k] = tuple(str(x) for x in (v or ()))
+            else:
+                kwargs[k] = v
+        # Ensure required tuple fields have defaults when omitted
+        kwargs.setdefault("active_skill_types", ())
+        kwargs.setdefault("minion_skill_types", ())
+        return cls(**kwargs)
 
     def resolve(
         self,
@@ -1026,12 +1129,13 @@ class ResolvedSkillGeometry:
 
 
 class SkillGeometryIndex:
-    """Thread-safe read-only query engine for PoE2 1.0 skill spatial geometry."""
+    """Thread-safe read-only query engine for PoE2 1.0 skill spatial geometry.
 
-    def __init__(self, db_path: Path | str | None = None):
-        self.db_path = default_game_index_path(db_path)
-        if not self.db_path.exists():
-            raise FileNotFoundError(f"Game index SQLite not found at {self.db_path}")
+    Supports both direct SQLite (`build/game-index/game.sqlite`) and zero-sqlite3
+    pre-extracted JSON snapshots (`data/cache/skill_geometry.json`) for Pyodide WASM.
+    """
+
+    def __init__(self, db_path: Path | str | None = None, *, _json_mode: bool = False):
         self._local = threading.local()
         self._lock = threading.RLock()
         self._cache: dict[tuple[int, int], BaseSkillGeometry] = {}
@@ -1047,9 +1151,86 @@ class SkillGeometryIndex:
         self._gem_extra_effects: dict[int, list[int]] = {}
         self._gem_tags_by_ge: dict[int, set[str]] = {}
         self._primary_player_ge_rids: list[tuple[str, int]] = []
+        self._json_skills: dict[int, BaseSkillGeometry] = {}
+        self._json_mode: bool = _json_mode
+
+        if _json_mode:
+            self.db_path = Path(db_path) if db_path is not None else Path("<json>")
+            self._loaded_lookups = True
+            return
+
+        if sqlite3 is None:
+            raise RuntimeError("sqlite3 is not available; load SkillGeometryIndex.from_json_file() instead")
+        self.db_path = default_game_index_path(db_path)
+        if not self.db_path.exists():
+            raise FileNotFoundError(f"Game index SQLite not found at {self.db_path}")
         self._validate_and_load_lookups()
 
+    @property
+    def is_sqlite_backed(self) -> bool:
+        return not self._json_mode
+
+    @classmethod
+    def empty(cls) -> SkillGeometryIndex:
+        """Return an empty zero-sqlite3 index (safe fallback when neither SQLite nor JSON exists)."""
+        return cls(db_path=Path("<empty>"), _json_mode=True)
+
+    @classmethod
+    def from_json_dict(cls, payload: dict[str, Any], *, source_path: Path | str | None = None) -> SkillGeometryIndex:
+        """Construct a zero-sqlite3 `SkillGeometryIndex` from a `to_json_dict()` payload."""
+        idx = cls(db_path=Path(source_path) if source_path else Path("<json>"), _json_mode=True)
+        for raw_skill in payload.get("skills") or ():
+            geo = BaseSkillGeometry.from_dict(raw_skill)
+            rid = int(geo.granted_effect_rid)
+            idx._json_skills[rid] = geo
+            idx._primary_player_ge_rids.append((geo.skill_name, rid))
+            n_name = normalized(geo.skill_name)
+            if n_name and n_name not in idx._name_to_rid:
+                idx._name_to_rid[n_name] = rid
+            n_id = normalized(geo.granted_effect_id)
+            if n_id and n_id not in idx._name_to_rid:
+                idx._name_to_rid[n_id] = rid
+            n_as = normalized(geo.active_skill_id)
+            if n_as and n_as not in idx._name_to_rid:
+                idx._name_to_rid[n_as] = rid
+        for term, rid in (payload.get("aliases") or {}).items():
+            if term and term not in idx._name_to_rid and int(rid) in idx._json_skills:
+                idx._name_to_rid[str(term)] = int(rid)
+        return idx
+
+    @classmethod
+    def from_json_file(cls, path: Path | str) -> SkillGeometryIndex:
+        """Load a pre-extracted `skill_geometry.json` snapshot without `sqlite3`."""
+        p = Path(path)
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        return cls.from_json_dict(payload, source_path=p)
+
+    def to_json_dict(self, *, level: int = 20) -> dict[str, Any]:
+        """Export all player active skills into a compact JSON-serializable snapshot for Pyodide WASM."""
+        skills = self.all_player_skills(level=level)
+        skill_rids = {s.granted_effect_rid for s in skills}
+        aliases = {k: v for k, v in self._name_to_rid.items() if v in skill_rids}
+        return {
+            "schemaVersion": 1,
+            "level": level,
+            "skillCount": len(skills),
+            "skills": [s.to_dict() for s in skills],
+            "aliases": aliases,
+        }
+
+    def dump_json(self, dest: Path | str, *, level: int = 20) -> Path:
+        """Write `to_json_dict()` to `dest`."""
+        out_path = Path(dest)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(self.to_json_dict(level=level), separators=(",", ":"), ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return out_path
+
     def _conn(self) -> sqlite3.Connection:
+        if self._json_mode or sqlite3 is None:
+            raise RuntimeError("SQLite connection unavailable in JSON/no-sqlite3 mode")
         con = getattr(self._local, "con", None)
         if con is None:
             con = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)
@@ -1179,6 +1360,8 @@ class SkillGeometryIndex:
         rid = self._name_to_rid.get(key)
         if rid is not None:
             return rid
+        if self._json_mode:
+            return None
         con = self._conn()
         row = con.execute("SELECT effect FROM gem_aliases WHERE term=? LIMIT 1", (key,)).fetchone()
         if row:
@@ -1904,6 +2087,8 @@ class SkillGeometryIndex:
         ge_rid = self._resolve_ge_rid(skill_name_or_id)
         if ge_rid is None:
             return None
+        if self._json_mode:
+            return self._json_skills.get(ge_rid)
         cache_key = (ge_rid, level)
         with self._lock:
             cached = self._cache.get(cache_key)
@@ -1937,6 +2122,8 @@ class SkillGeometryIndex:
 
     def all_player_skills(self, *, level: int = 20) -> list[BaseSkillGeometry]:
         """Return `BaseSkillGeometry` for all active player skills in `SkillGems`."""
+        if self._json_mode:
+            return [self._json_skills[rid] for _, rid in self._primary_player_ge_rids if rid in self._json_skills]
         results: list[BaseSkillGeometry] = []
         for gname, ge_rid in self._primary_player_ge_rids:
             cache_key = (ge_rid, level)
@@ -2008,15 +2195,35 @@ _DEFAULT_INDEX: SkillGeometryIndex | None = None
 
 
 def get_skill_geometry_index(db_path: Path | str | None = None) -> SkillGeometryIndex:
-    """Return a cached thread-safe `SkillGeometryIndex` singleton (or a fresh instance if `db_path` differs)."""
+    """Return a cached thread-safe `SkillGeometryIndex` singleton.
+
+    Prefers `game.sqlite` when `sqlite3` and the local database are available,
+    falling back automatically to pre-extracted `data/cache/skill_geometry.json`
+    (Pyodide WASM) and finally to an empty index so callers never crash.
+    """
     global _DEFAULT_INDEX
-    target = default_game_index_path(db_path)
+    if db_path is not None:
+        target = Path(db_path)
+        if target.suffix.lower() == ".json":
+            return SkillGeometryIndex.from_json_file(target)
+        return SkillGeometryIndex(target)
+
     with _DEFAULT_INDEX_LOCK:
-        if _DEFAULT_INDEX is not None and _DEFAULT_INDEX.db_path.resolve() == target.resolve():
+        if _DEFAULT_INDEX is not None:
             return _DEFAULT_INDEX
-        idx = SkillGeometryIndex(target)
-        if db_path is None:
+        if sqlite3 is not None:
+            target = default_game_index_path()
+            if target.exists():
+                idx = SkillGeometryIndex(target)
+                _DEFAULT_INDEX = idx
+                return idx
+        json_path = default_skill_geometry_json_path()
+        if json_path is not None:
+            idx = SkillGeometryIndex.from_json_file(json_path)
             _DEFAULT_INDEX = idx
+            return idx
+        idx = SkillGeometryIndex.empty()
+        _DEFAULT_INDEX = idx
         return idx
 
 
@@ -2032,6 +2239,6 @@ def resolve_skill_geometry(
     """Convenience entry point to resolve a skill's geometry from the local PoE2 1.0 index."""
     try:
         idx = get_skill_geometry_index(db_path=db_path)
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, RuntimeError):
         return None
     return idx.resolve(skill_name_or_id, level=level, eval_stats=eval_stats, witness=witness, **overrides)

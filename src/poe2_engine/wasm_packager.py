@@ -341,6 +341,9 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
         if p.name in skip_py:
             continue
         py_files[f"poe2_engine/{p.name}"] = p.read_text(encoding="utf-8")
+    vi_path = pkg_dir / "verified_interactions.json"
+    if vi_path.is_file():
+        py_files["poe2_engine/verified_interactions.json"] = vi_path.read_text(encoding="utf-8")
 
     cache_files: dict[str, str] = {}
     for fname in ("tree.json", "gems.json", "uniques.json", "bases.json", "constants.json", "beasts_spectres.json"):
@@ -349,6 +352,23 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
             cache_files[fname] = cp.read_text(encoding="utf-8")
     for cp in sorted(cache_dir.glob("economy_*.json")):
         cache_files[cp.name] = cp.read_text(encoding="utf-8")
+    # Pre-extracted PoE2 1.0 skill geometry snapshot so Pyodide WASM has full geometry without sqlite3
+    geo_cache = cache_dir / "skill_geometry.json"
+    if geo_cache.is_file():
+        cache_files["skill_geometry.json"] = geo_cache.read_text(encoding="utf-8")
+    else:
+        try:
+            from poe2_engine.skill_geometry import get_skill_geometry_index
+
+            geo_idx = get_skill_geometry_index()
+            if geo_idx.is_sqlite_backed:
+                cache_files["skill_geometry.json"] = json.dumps(
+                    geo_idx.to_json_dict(level=20),
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+        except Exception:
+            pass
     return py_files, cache_files
 
 
