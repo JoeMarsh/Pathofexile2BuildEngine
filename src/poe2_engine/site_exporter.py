@@ -104,7 +104,12 @@ from poe2_engine.tree_optimizer import (
     sanitize_ci_es_bypass_nodes,
 )
 from poe2_engine.trade_links import build_item_trade_spec, fetch_poe2_trade_leagues
-from poe2_engine.uniques import rebalance_spec_for_uniques, repair_rare_item_attributes
+from poe2_engine.uniques import (
+    filter_unique_mod_line,
+    rebalance_spec_for_uniques,
+    repair_rare_item_attributes,
+    resolve_selected_version,
+)
 
 
 CLASS_COLORS: dict[str, str] = {
@@ -206,30 +211,26 @@ def _gem_color(gem: GemInfo) -> str:
 
 
 def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
-    """Parse PoB2 unique item raw text into (base_type, implicits, explicits) for active/current variant."""
+    """Parse PoB2 unique item raw text into (base_type, implicits, explicits) for active/current version & variant."""
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return "", [], []
 
+    sel_ver, _ = resolve_selected_version(lines)
     variant_count = 0
     current_idx = 0
-    selected_var: str | None = None
-    selected_alt: str | None = None
+    selected_vars: set[str] = set()
     for ln in lines:
         if ln.startswith("Variant:"):
             variant_count += 1
             if "current" in ln.lower():
                 current_idx = variant_count
-        elif ln.startswith("Selected Variant:"):
-            selected_var = ln.split(":", 1)[1].strip()
-        elif ln.startswith("Selected Alt Variant:"):
-            selected_alt = ln.split(":", 1)[1].strip()
+        elif ln.startswith(("Selected Variant:", "Selected Alt Variant")):
+            m_sv = re.search(r":\s*(\d+)", ln)
+            if m_sv:
+                selected_vars.add(m_sv.group(1))
 
-    allowed_vars: set[str] = set()
-    if selected_var:
-        allowed_vars.add(selected_var)
-    if selected_alt:
-        allowed_vars.add(selected_alt)
+    allowed_vars: set[str] = set(selected_vars)
     if not allowed_vars and variant_count > 0:
         allowed_vars.add(str(current_idx if current_idx > 0 else variant_count))
 
@@ -237,6 +238,7 @@ def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
         "Rarity:",
         "Variant:",
         "Version:",
+        "Base Variant:",
         "League:",
         "Source:",
         "Has Alt",
@@ -253,6 +255,7 @@ def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
     implicits: list[str] = []
     explicits: list[str] = []
     seen_implicits_hdr = False
+    raw_implicits_seen = 0
 
     for ln in lines:
         if ln.startswith(skip_prefixes):
@@ -271,19 +274,19 @@ def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
             base_name = ln
             continue
 
-        # Check {variant:...} filter
-        m_var = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
-        if m_var:
-            v_tokens = {p.strip() for p in m_var.group(1).split(",")}
-            if allowed_vars and not (v_tokens & allowed_vars):
-                continue
-            ln = m_var.group(2).strip()
+        is_implicit_slot = seen_implicits_hdr and raw_implicits_seen < implicit_count
+        if is_implicit_slot:
+            raw_implicits_seen += 1
 
-        # Strip PoB inline tags like {tags:mana}, {group:1}, {range:...}, {crafted}
-        cleaned = re.sub(r"\{[^}]+\}", "", ln).strip()
+        cleaned = filter_unique_mod_line(
+            ln,
+            selected_version=sel_ver,
+            allowed_variants=allowed_vars or None,
+            strip_inline_tags=True,
+        )
         if not cleaned:
             continue
-        if seen_implicits_hdr and len(implicits) < implicit_count:
+        if is_implicit_slot:
             implicits.append(cleaned)
         else:
             explicits.append(cleaned)
@@ -292,28 +295,29 @@ def _clean_unique_stats(raw: str) -> tuple[str, list[str], list[str]]:
 
 
 def _parse_item_summary(raw_item: str, fallback_slot: str) -> dict[str, Any]:
-    """Extract clean item name, base, rarity, and mods from a PoB2 raw item text block (respecting Selected Variant)."""
+    """Extract clean item name, base, rarity, and mods from a PoB2 raw item text block (respecting Selected Version & Variant)."""
     lines = [ln.strip() for ln in raw_item.splitlines() if ln.strip()]
     rarity = "RARE"
-    selected_var: str | None = None
+    sel_ver, _ = resolve_selected_version(lines)
+    selected_vars: set[str] = set()
     for ln in lines:
-        if ln.startswith("Selected Variant:"):
-            selected_var = ln.split(":", 1)[1].strip()
-            break
+        if ln.startswith(("Selected Variant:", "Selected Alt Variant")):
+            m_sv = re.search(r":\s*(\d+)", ln)
+            if m_sv:
+                selected_vars.add(m_sv.group(1))
     body: list[str] = []
     for ln in lines:
         if ln.startswith("Rarity:"):
             rarity = ln.split(":", 1)[1].strip().upper()
             continue
-        if ln.startswith(("Item Level:", "Quality:", "Sockets:", "Catalyst:", "CatalystQuality:", "Implicits:", "Variant:", "Version:", "Selected ", "Has Alt", "Source:", "League:", "Radius:", "Limited to:", "Charm Slots:", "LevelReq:")):
+        if ln.startswith(("Item Level:", "Quality:", "Sockets:", "Catalyst:", "CatalystQuality:", "Implicits:", "Variant:", "Version:", "Base Variant:", "Selected ", "Has Alt", "Source:", "League:", "Radius:", "Limited to:", "Charm Slots:", "LevelReq:")):
             continue
-        m_var = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
-        if m_var:
-            v_tokens = {p.strip() for p in m_var.group(1).split(",")}
-            if selected_var is not None and selected_var not in v_tokens:
-                continue
-            ln = m_var.group(2).strip()
-        cleaned = re.sub(r"\{[^}]+\}", "", ln).strip()
+        cleaned = filter_unique_mod_line(
+            ln,
+            selected_version=sel_ver,
+            allowed_variants=selected_vars or None,
+            strip_inline_tags=True,
+        )
         if cleaned:
             body.append(cleaned)
     if rarity == "NORMAL":
@@ -792,19 +796,21 @@ def _reconstruct_spec_and_gear(
             raw_it = str(it.get("raw", ""))
             if "blood magic" not in raw_it.lower():
                 continue
+            it_lines = raw_it.splitlines()
+            sel_ver_bm, _ = resolve_selected_version(it_lines)
             sel_vars: set[str] = set()
-            for ln in raw_it.splitlines():
+            for ln in it_lines:
                 mv = _re_bm.match(r"Selected(?: Alt(?: Two| Three)?)? Variant:\s*(\d+)", ln.strip())
                 if mv:
                     sel_vars.add(mv.group(1))
-            for ln in raw_it.splitlines():
-                s = ln.strip()
-                mv = _re_bm.match(r"\{variant:([\d,]+)\}(.+)", s)
-                if mv:
-                    if sel_vars and not (set(mv.group(1).split(",")) & sel_vars):
-                        continue
-                    s = mv.group(2).strip()
-                if s.lower() == "blood magic":
+            for ln in it_lines:
+                cleaned_bm = filter_unique_mod_line(
+                    ln,
+                    selected_version=sel_ver_bm,
+                    allowed_variants=sel_vars or None,
+                    strip_inline_tags=True,
+                )
+                if cleaned_bm and cleaned_bm.lower() == "blood magic":
                     _has_bm_state = True
                     break
             if _has_bm_state:

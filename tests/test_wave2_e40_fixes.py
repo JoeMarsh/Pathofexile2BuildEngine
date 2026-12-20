@@ -52,11 +52,19 @@ def test_rebuild_gear_from_entry_preserves_minion_kulemak_and_trenchtimbre_swap(
     assert "Rune:" not in by_slot["Weapon 1"]
     assert "Chronal Sceptre" in by_slot["Weapon 2"]
     assert "Xipocado's Soul Core of Dominion" in by_slot["Weapon 2"]
-    # Minion Grip of Kulemak variants (20, 27, 46, 52), NOT player DPS variants (10, 16, ...)
-    assert "Selected Variant: 20" in by_slot["Ring 1"]
-    assert "Selected Alt Variant: 27" in by_slot["Ring 1"]
-    assert "Selected Alt Variant Two: 46" in by_slot["Ring 1"]
-    assert "Selected Alt Variant Three: 52" in by_slot["Ring 1"]
+    # Minion Grip of Kulemak variants (Spirit / ES), NOT player DPS variants (Fire / Ignite)
+    k_vars = [
+        ln.split(":", 1)[1].strip().lower()
+        for ln in gd.uniques_by_name["Grip of Kulemak"]["raw"].splitlines()
+        if ln.strip().startswith("Variant:")
+    ]
+    def _kv(sub: str) -> int:
+        return next(i for i, v in enumerate(k_vars, start=1) if sub in v)
+
+    assert f"Selected Variant: {_kv('amanamu increased spirit percent')}" in by_slot["Ring 1"]
+    assert f"Selected Alt Variant: {_kv('amanamu spirit efficiency')}" in by_slot["Ring 1"]
+    assert f"Selected Alt Variant Two: {_kv('kurgal flat spirit if at least 200 intelligence')}" in by_slot["Ring 1"]
+    assert f"Selected Alt Variant Three: {_kv('kurgal increased energy shield percent')}" in by_slot["Ring 1"]
 
 
 def test_build_spec_dict_strips_berserk_on_ci():

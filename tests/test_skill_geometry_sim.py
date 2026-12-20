@@ -744,9 +744,13 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
     assert results["Sunder"]["suite"].combined_sim_score > results["Stampede"]["suite"].combined_sim_score
     assert results["Sunder"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"] + 0.03
     assert results["Sunder"]["suite_hc"].pinnacle_boss.deathless_rate >= results["Stampede"]["suite_hc"].pinnacle_boss.deathless_rate
-    assert results["Sunder"]["suite_hc"].combined_sim_score > results["Stampede"]["suite_hc"].combined_sim_score
+    assert results["Sunder"]["suite_hc"].bosser_sim_score > results["Stampede"]["suite_hc"].bosser_sim_score
+    assert results["Sunder"]["suite_hc"].mapper_sim_score > results["Stampede"]["suite_hc"].mapper_sim_score
+    assert results["Sunder"]["suite_hc"].tank_sim_score > results["Stampede"]["suite_hc"].tank_sim_score
+    assert results["Sunder"]["suite_hc"].combined_sim_score >= results["Stampede"]["suite_hc"].combined_sim_score
 
     # Earthquake beats Stampede on boss shatter DPS and HC boss safety without inflating instant pack clear
     assert results["Earthquake"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
     assert results["Earthquake"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"]
+    assert results["Earthquake"]["suite_hc"].bosser_sim_score > results["Stampede"]["suite_hc"].bosser_sim_score
     assert results["Earthquake"]["suite"].t15_map.selected_pack_mode != "partner"

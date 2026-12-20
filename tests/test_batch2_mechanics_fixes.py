@@ -74,13 +74,21 @@ def test_d1_discovery_goals_two_node_ascendancy_branch_swap():
 def test_e6_grip_of_kulemak_preserves_element_variants():
     gd = load_game_data(auto_extract=False)
     raw = gd.uniques_by_name["Grip of Kulemak"]["raw"]
+    variants = [
+        ln.split(":", 1)[1].strip().lower()
+        for ln in raw.splitlines()
+        if ln.strip().startswith("Variant:")
+    ]
+    def _vidx(sub: str) -> int:
+        return next(i for i, v in enumerate(variants, start=1) if sub in v)
+
     fire_out = format_unique_for_pob(raw, slot="Ring 1", offense_profile="hit_crit", element="Fire")
     cold_out = format_unique_for_pob(raw, slot="Ring 1", offense_profile="hit_crit", element="Cold")
     fallback_out = format_unique_for_pob(raw, slot="Ring 1", offense_profile="hit_crit", element="")
-    assert "Selected Variant: 10" in fire_out
-    assert "Selected Alt Variant: 16" in fire_out
-    assert "Selected Variant: 42" in cold_out
-    assert "Selected Variant: 41" in fallback_out
+    assert f"Selected Variant: {_vidx('amanamu damage as extra fire')}" in fire_out
+    assert f"Selected Alt Variant: {_vidx('amanamu ignite magnitude')}" in fire_out
+    assert f"Selected Variant: {_vidx('kurgal damage as extra cold')}" in cold_out
+    assert f"Selected Variant: {_vidx('kurgal critical strike chance percent')}" in fallback_out
 
 
 def test_e7_exploit_weakness_and_fakehit_do_not_self_credit_armour_break():
