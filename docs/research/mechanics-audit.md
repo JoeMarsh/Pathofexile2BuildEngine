@@ -91,3 +91,17 @@ next unclaimed assignment in your area. Do not repeat exhausted searches.
 ~~~
 
 A batch is complete when every assignment has a reproducible result or an actionable blocker, all admitted changes have review and passing checks, and affected recommendations have been remeasured. A blocked claim remains open. The next batch starts from the updated evidence and measured impact.
+
+## Rolling overnight checks
+
+Use one continuous campaign. Pin the engine, Preview, input data and configuration in an isolated checkout before launch. Keep other PRs in a separate checkout. Never update the trainer's dependencies in place.
+
+Every hour, have one reader copy completed archives into a new directory outside the campaign. Check that the source bytes still match after copying, parse the copy and validate its build ID, variant and completion metadata. Retry changed or partial files later. Record the revision set, time and content hashes. Reuse earlier checks for identical inputs. Record missing builds separately from failures. A snapshot can span different generations.
+
+- Hours 1 and 2. Check the first completed builds for legality, resource budgets and missing data. Compare the previous release and inspect large changes.
+- Hours 3 and 4. Reimport changed leaders from each view and investigate score or eligibility disagreements. Expand to other changed variants when capacity permits.
+- Hours 5 and 6. Replay the most sensitive interactions and investigate shared unknowns in the mechanics registry. Include low-coverage classes and one-button variants.
+- Hours 7 and 8. Test the candidate export, browser optimizer, share codes, mobile layouts and leaderboard on the copies. Compare any incoming Preview patches on the same fixtures.
+- Final hour or early stop. Reconcile all remaining changes against the final completed snapshot. Report coverage, regressions, blocked recommendations and which results a dependency change invalidates.
+
+Run the checks on completed data as soon as available. If a batch is empty, continue the existing registry queue. Use separate caches and throttle checks if training slows. No automatic rule promotions or publication.

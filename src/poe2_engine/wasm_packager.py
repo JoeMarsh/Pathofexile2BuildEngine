@@ -295,7 +295,8 @@ def _collect_pob2_headless_files(pob_root: Path, tree_version: str) -> dict[str,
             rel = p.relative_to(pob_src).as_posix()
             parts = rel.split("/")
             top = parts[0]
-            if top in ("Assets", "Fonts", "Export", "Test"):
+            # PoB can create local audit output beneath src/build.
+            if top.lower() in ("assets", "fonts", "export", "test", "build"):
                 continue
             if top == "TreeData" and len(parts) >= 2:
                 # Only include the active tree version folder + top-level TreeData/*.lua files
