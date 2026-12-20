@@ -256,7 +256,7 @@ def test_full_coverage_audit_all_archetypes_populated(geo_index: SkillGeometryIn
 
 def test_estimated_fields_tracking_and_preview_emission(geo_index: SkillGeometryIndex):
     # Authoritative skills with direct game.sqlite / Projectiles data omit estimatedFields completely
-    for auth_name in ("Comet", "Lightning Spear", "Leap Slam", "Sunder", "Stampede", "Shockwave Totem"):
+    for auth_name in ("Comet", "Lightning Spear", "Leap Slam", "Stampede", "Shockwave Totem"):
         geo = geo_index.resolve(auth_name)
         assert geo is not None
         assert geo.estimated_fields == (), f"{auth_name} unexpectedly had estimated_fields={geo.estimated_fields}"
@@ -264,6 +264,8 @@ def test_estimated_fields_tracking_and_preview_emission(geo_index: SkillGeometry
         assert "estimatedFields" not in pd
 
     # Skills using genuine fallback values tag those exact fields in estimatedFields
+    wave = geo_index.resolve("Sunder")
+    assert wave.to_preview_dict()["estimatedFields"] == ["rangeM"]
     ice = geo_index.resolve("Ice Shot")
     assert ice is not None
     assert "rangeM" in ice.estimated_fields

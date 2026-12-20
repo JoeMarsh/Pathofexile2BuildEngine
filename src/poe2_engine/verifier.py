@@ -65,7 +65,11 @@ def _normalize_weapon_classes(pob_weapon_type: str) -> set[str]:
         return set()
     low = raw.lower()
     out = {raw}
-    if "quarterstaff" in low or low == "staff":
+    if low == "unarmed":
+        # The gear planner calls an empty main hand Unarmed. PoB uses
+        # weaponTypes["None"] for the slot. This grants no unarmed damage tag.
+        out.add("None")
+    elif "quarterstaff" in low or low == "staff":
         out.update({"Staff", "Quarterstaff"})
     elif "warstaff" in low:
         out.update({"Staff", "Warstaff"})

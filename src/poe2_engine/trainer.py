@@ -272,6 +272,7 @@ class MAPElitesArchive:
         self.skill_best_fitness: dict[str, float] = {}
         self.total_episodes: int = 0
         self.tournament_status: dict[str, Any] | None = None
+        self.discovery_state = {}
         self.load()
 
     def load(self) -> None:
@@ -279,6 +280,7 @@ class MAPElitesArchive:
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+            self.discovery_state = raw.get("discovery_state", {})
             self.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
             self.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
             self.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
@@ -298,6 +300,7 @@ class MAPElitesArchive:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            **({"discovery_state": self.discovery_state} if self.discovery_state else {}),
             "total_episodes": self.total_episodes,
             "arm_pulls": self.arm_pulls,
             "arm_reward_sum": self.arm_reward_sum,
@@ -1190,6 +1193,23 @@ def _resolve_geo(
         return None
 
 
+def _wall_wave_weights(witnesses, partner_name, resolver):
+    """Use linked Preview hit sizes only for relative coverage, never extra DPS."""
+    wall = next((w for w in witnesses if w.index == 1 and w.gem_name == "Shield Wall"), None)
+    wave = next((w for w in witnesses if w.index != 1 and w.gem_name == partner_name), None)
+    if wall is None or wave is None:
+        return {}
+    geo = resolver(wave)
+    if getattr(geo, "granted_effect_id", "") != "SunderPlayer":
+        return {}
+    def hit(w):
+        return w.average_damage or (w.own_dps / w.speed if w.speed > 0 else 0)
+    a, b = hit(wall), hit(wave)
+    if min(a, b) <= 0:
+        return {}
+    return dict(partner_geometry=geo, partner_hit_share=b / (a + b))
+
+
 def _build_pack_clear_options(
     main_gem: GemInfo,
     boss_eval: Any,
@@ -1354,6 +1374,8 @@ def _build_pack_clear_options(
             combo_rotation_mult=combo_rotation_mult,
             geometry=_geo_for(main_gem, boss_eval.stats),
             label=f"Combo ({main_gem.name} + {partner_name})" if partner_name else f"Combo ({main_gem.name})",
+            **_wall_wave_weights(getattr(boss_eval, "group_witnesses", ()) or (), partner_name,
+                                 lambda w: _geo_for(partner_gem, None, w)),
         ))
 
     return options
@@ -1906,7 +1928,21 @@ def _verify_best_combo_partner_swap(
 
 
 def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
+    if "discovery_base_source" not in task:
+        return _compare_loadouts(worker, game_data, task)
+    from .mechanism_engine import trial_base_source
+    with trial_base_source(task["discovery_base_source"]):
+        return _compare_loadouts(worker, game_data, task)
+
+
+def _compare_loadouts(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
     """When an upgrade removes another item, compare the complete competing loadout."""
+    def keep_alternative(winner, a, b):
+        loser = b if winner is a else a
+        if loser.get("observed_loadout"):
+            winner["other_loadouts"] = [{"observed_loadout": loser["observed_loadout"]}]
+        return winner
+
     chosen = _run_loadout(worker, game_data, task)
     missing = chosen.pop("_displaced_slots", [])
     # A paid refresh can spare a damage socket early, yet change the later
@@ -1925,7 +1961,7 @@ def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str
             groups = source.get("skills", []) if source.get("mainSocketGroup", 1) == 1 else []
             links = groups[0]["gems"] if groups and chosen["entry"]["verified"] else []
             reserve = _run_loadout(worker, game_data, task, refresh_links=links)
-            return compare_refresh(chosen, reserve)
+            return keep_alternative(compare_refresh(chosen, reserve), chosen, reserve)
         chosen["discovery"]["refresh_comparison"] = dict(reason="slot_comparison", winner=None)
     if not missing:
         return chosen
@@ -1934,7 +1970,7 @@ def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str
     other = _run_loadout(worker, game_data, task, preserve_slots=True)
     still_missing = other.pop("_displaced_slots", [])
     if still_missing:
-        return chosen
+        return keep_alternative(chosen, chosen, other)
 
     def rank(result):
         entry = result["entry"]
@@ -1954,7 +1990,7 @@ def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str
         "preserved": rank(other),
         "kept_slots": winner is other,
     }
-    return winner
+    return keep_alternative(winner, chosen, other)
 
 
 def preserve_verified_loadout(entry, spec):
@@ -2014,6 +2050,17 @@ def _run_loadout(
     blueprint = task.get("blueprint")
     if not isinstance(blueprint, dict):
         blueprint = None
+    package_proposal = blueprint if task.get("package_search") else None
+    package_trace = None
+    package_rejections = []
+    package_asc = None
+    if package_proposal:
+        from .mechanism_engine import proposal_rejections
+        package_rejections = proposal_rejections(package_proposal, skill_name, asc_name, one_button)
+        if package_rejections:
+            # Use an independent baseline for the episode, never the rejected proposal.
+            blueprint = None
+    bp_partner = str(blueprint.get("partner_skill") or "").strip() if package_proposal and blueprint else ""
 
     bp_locked_uniques: list[str] = (
         [str(u).strip() for u in (blueprint.get("locked_uniques") or ()) if str(u).strip()]
@@ -2549,7 +2596,12 @@ def _run_loadout(
             game_data.gems_by_name.get(pair.partner_skill), "RequiresShield",
         )]
     parent_cp_name = str(parent_dict.get("combo_partner") or "").strip() if parent_dict else ""
-    if not combo_cands:
+    if bp_partner:
+        combo_pair = next((c for c in combo_cands if c.partner_skill == bp_partner), None)
+        if combo_pair is None:
+            package_rejections.append("partner_ineligible")
+            bp_locked_partner_supports = []
+    elif not combo_cands:
         combo_pair = None
     elif len(combo_cands) == 1:
         combo_pair = combo_cands[0]
@@ -2596,6 +2648,8 @@ def _run_loadout(
         if (same_partner_as_parent and parent_dict.get("budget_tier") == budget_name)
         else list(bp_locked_partner_supports)
     )
+    if bp_partner and bp_locked_partner_supports:
+        parent_p_sups = list(bp_locked_partner_supports)
     if combo_pair and combo_pair.partner_skill.lower() == "permafrost bolts" and "Projectile Acceleration III" in parent_p_sups:
         parent_p_sups = []
     utility_groups = _pick_utility_skill_groups(
@@ -2696,6 +2750,10 @@ def _run_loadout(
             ),
             26282,
         )
+    if req_asc_nid is None and bp_req_asc_notable and package_proposal and blueprint:
+        from .tree_optimizer import _asc_node_meta_for
+        req_asc_nid = next((nid for nid in blueprint.get("required_ascendancy_node_ids", ())
+                            if _asc_node_meta_for(game_data, nid, asc.name).get("name") == bp_req_asc_notable), None)
     if req_asc_nid is None and bp_req_asc_notable:
         req_asc_nid = next(
             (
@@ -2714,6 +2772,16 @@ def _run_loadout(
         pre_asc_nodes = choose_ascendancy_nodes(
             game_data, asc, tier.ascendancy_points, asc_seed_kws, required_node_id=req_asc_nid
         )
+        if package_proposal and blueprint and blueprint.get("required_ascendancy_node_ids"):
+            from .mechanism_engine import package_ascendancy_path
+            package_asc = package_ascendancy_path(
+                game_data, asc, tier.ascendancy_points, blueprint["required_ascendancy_node_ids"],
+                pre_asc_nodes, req_asc_nid,
+            )
+            if package_asc:
+                pre_asc_nodes = package_asc
+            else:
+                package_rejections.append("infeasible_ascendancy_path")
         seen_sup = set(sup_seed_nodes)
         sup_seed_nodes.extend(n for n in pre_asc_nodes if n not in seen_sup)
     if gear.weapon_type.lower() == "unarmed":
@@ -2906,6 +2974,17 @@ def _run_loadout(
         one_button=one_button, combo_pair=combo_pair, supports=supports, gear=gear,
     )
     base_spec["config"] = earned_cfg
+    partner_screen_trace = selection if selection is not None else {}
+    if (task.get("package_search") and task.get("early_partner_search") and ev_seed.ok
+            and combo_pair and not one_button and not bp_locked_partner_supports):
+        from .partner_screen import screen_partner
+        pick = screen_partner(worker, game_data, base_spec, gem, supports, spirit_gems, gear,
+                              utility_groups, combo_pair, combo_cands, main_count,
+                              fixed_partner=bool(bp_partner), trace=partner_screen_trace)
+        if pick:
+            combo_pair, utility_groups, parent_p_sups, base_spec, ev_seed = pick
+            combo_rot_mult = combo_pair.rotation_dps_mult
+            earned_cfg = base_spec["config"]
     worker.evaluate_spec(base_spec)
 
     # In from_zero mode with no parent, start from a shallow random walk before SA mutates it
@@ -2937,6 +3016,7 @@ def _run_loadout(
         ascendancy_points=tier.ascendancy_points,
         iterations=tree_iterations,
         required_asc_node_id=req_asc_nid if bp_req_asc_notable else None,
+        seed_asc_nodes=package_asc, preserve_seed_start=bool(package_asc),
         seed_nodes=seed_nodes,
         rng_seed=rng.randint(1, 999_999),
         combo_rotation_mult=combo_rot_mult,
@@ -3277,6 +3357,7 @@ def _run_loadout(
         not is_stage1_screen
         and not one_button
         and combo_pair is not None
+        and not (bp_partner and bp_locked_partner_supports)
         and (not partner_supports_opt or rng.random() < 0.45
              or (not tier.is_ssf and gear.estimated_divines
                  + equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
@@ -3396,6 +3477,7 @@ def _run_loadout(
                 ascendancy_points=tier.ascendancy_points,
                 iterations=min(8, tree_iterations),
                 required_asc_node_id=req_asc_nid if bp_req_asc_notable else None,
+                seed_asc_nodes=package_asc, preserve_seed_start=bool(package_asc),
                 seed_nodes=list(tree_sol.main_nodes),
                 rng_seed=rng.randint(1, 999_999),
                 combo_rotation_mult=combo_rot_mult,
@@ -4363,7 +4445,7 @@ def _run_loadout(
                     {name.casefold() for name in bp_locked_spirit_gems}}
         change = optimise_choices(
             worker, game_data, final_spec, gem, tier, asc.name, ver_rep, optional, dependency_log,
-            locked=[bp_req_asc_notable], partner=bool(combo_pair and not one_button),
+            locked=(package_proposal or {}).get("required_ascendancy_notables") or [bp_req_asc_notable], partner=bool(combo_pair and not one_button),
         )
         if change:
             tree_sol.ascendancy_nodes = [int(n) for n in change.spec["nodes"]
@@ -4459,7 +4541,7 @@ def _run_loadout(
             late = optimise_choices(
                 worker, game_data, final_spec, gem, tier, asc.name, ver_rep, set(), late_log,
                 keep_frontier=bool(task.get("discovery_trace")),
-                locked=[bp_req_asc_notable], partner=bool(combo_pair and not one_button),
+                locked=(package_proposal or {}).get("required_ascendancy_notables") or [bp_req_asc_notable], partner=bool(combo_pair and not one_button),
             )
             dependency_log["final_choices"] = late_log
             if late:
@@ -4860,6 +4942,10 @@ def _run_loadout(
     eq_u_low = {str(u.get("name", "")).strip().lower() for u in gear.equipped_uniques}
     ks_low_set = {k.strip().lower() for k in ks_names}
     asc_names = {str(game_data.nodes.get(n, {}).get("name", "")).lower() for n in tree_sol.ascendancy_nodes}
+    if task.get("package_search"):
+        from .tree_optimizer import _asc_node_meta_for
+        asc_names = {str(_asc_node_meta_for(game_data, n, asc.name).get("name", "")).lower()
+                     for n in tree_sol.ascendancy_nodes}
     if blueprint is not None:
         has_all_u = all(u.lower() in eq_u_low for u in bp_locked_uniques) if bp_locked_uniques else True
         has_all_ks = all(k.lower() in ks_low_set for k in bp_locked_keystones) if bp_locked_keystones else True
@@ -4882,6 +4968,23 @@ def _run_loadout(
         if retained:
             discovered_combo_meta = prev_dc
 
+    inherited = (discovered_combo_meta or {}).get("package_contract") if task.get("package_search") else None
+    if package_proposal or inherited:
+        from .mechanism_engine import package_outcome
+        package_trace = package_outcome(
+            package_proposal or inherited, final_spec, combo_pair.partner_skill if combo_pair else "", ver_rep.valid,
+            asc_names, eq_u_low, ks_low_set, stat_axis, package_rejections,
+        )
+        if package_trace["status"] != "accepted":
+            discovered_combo_meta = None
+        elif package_proposal and discovered_combo_meta is not None:
+            discovered_combo_meta["package_contract"] = {
+                key: package_proposal[key] for key in (
+                    "id", "partner_skill", "required_ascendancy_node_ids", "required_ascendancy_notables",
+                    "required_ascendancy_notable", "locked_partner_supports", "locked_supports",
+                    "locked_spirit_gems", "locked_uniques", "locked_keystones", "stat_axis",
+                ) if package_proposal.get(key)
+            }
     if discovered_combo_meta is not None:
         if pruned_partner_name and combo_pair is None:
             discovered_combo_meta["pieces"] = [
@@ -5006,15 +5109,26 @@ def _run_loadout(
                 None if tier.is_ssf else eff_max_div,
             )
     preserve_verified_loadout(entry, final_spec)
+    from .discovery_review import observed_loadout
+    observed = observed_loadout(
+        game_data, final_spec, getattr(ev_fin2, "group_witnesses", ()) or (),
+        entry.equipped_uniques, entry.ascendancy_name, pruned_partner_name,
+    )
     if selection is not None:
         selection["witnessed_dps"] = ver_rep.witnessed_effective_dps
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
     return {
+        "observed_loadout": observed,
+        "partner_screen": partner_screen_trace.get("partner_screen", []),
+        **({"package_trace": package_trace} if package_trace else {}),
         **({"discovery": {"screens": support_screens or [], "dependencies": dependency_log, "selection":selection}}
            if support_screens is not None or dependency_log else {}),
         "_displaced_slots": sorted(before_unique_slots - {it.get("slot") for it in gear.items}),
         "entry": entry.to_dict(),
         "sim": sim_rep.to_dict(),
+        # A focused optimizer must replay the winning loadout, not synthesize
+        # new gear from its archive summary. Do not retain specs in campaigns.
+        **({"candidate_spec": final_spec} if task.get("capture_candidate") and entry.verified else {}),
         **({"screen": screen, "audit_spec": final_spec, "rotation_notes": rotation_notes,
             "pob_stats": asdict(st), "map_inputs": {
             "boss": asdict(boss_for_sim.stats),
@@ -5157,6 +5271,7 @@ class TrainingSummary:
     elapsed_seconds: float = 0.0
     workers_used: int = 1
     tournament_status: dict[str, Any] | None = None
+    discovery: dict[str, Any] | None = None
 
 
 class TournamentController:
@@ -5609,8 +5724,22 @@ def train_on_simulator(
     tournament: bool = True,
     use_discovered_combos: bool = True,
     mechanism_seed_ratio: float = 0.75,
+    search_policy: str = "current",
+    rng_seed: int | None = None,
+    discovery_only: bool = False,
+    candidate_cb: Any = None,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
+    from .discovery_scheduler import DiscoveryScheduler, POLICIES
+    from .discovery_log import RunLog
+    if search_policy not in POLICIES:
+        raise ValueError(f"Unknown search policy {search_policy}")
+    if discovery_only and reset_archive:
+        raise ValueError("A discovery preview cannot reset an archive")
+    guided = search_policy in ("packages", "hybrid")
+    scheduled = guided or search_policy == "coverage"
+    if search_policy in ("evolution", "coverage"):
+        use_discovered_combos = False
     t0 = time.perf_counter()
     ps = normalize_playstyle(playstyle)
     tier = _resolve_tier_with_level(
@@ -5618,6 +5747,14 @@ def train_on_simulator(
         char_level_override,
     )
     eff_max_div = tier.max_divines if max_divines_override is None else max(0.0, max_divines_override)
+    if search_policy != "current" and Path(cache_dir).resolve() == CACHE_DIR.resolve():
+        from .discovery_scheduler import isolated_cache
+        partition = Path(search_policy) / ps / archive_path_for_budget(budget_name, CACHE_DIR, one_button, ps).stem
+        cache_dir = isolated_cache(CACHE_DIR, CACHE_DIR / "experiments" / partition)
+        if experience_path == EXPERIENCE_PATH:
+            experience_path = cache_dir / "sim_experience.jsonl"
+        if out_dir == OUTPUT_DIR:
+            out_dir = OUTPUT_DIR / "experiments" / partition
     resolved_archive = (
         archive_path
         if archive_path is not None
@@ -5640,7 +5777,13 @@ def train_on_simulator(
         f"{asc.name}::{gem.name}": (cls, asc, gem) for cls, asc, gem in archetypes
     }
 
-    rng = random.Random(int(time.time()) % 100_000)
+    seed = int(time.time()) % 100_000 if rng_seed is None else rng_seed
+    rng = random.Random(seed)
+    audit = RunLog(resolved_archive, search_policy, seed)
+    cache_audit = {}
+    skipped = []
+    if not arch_map:
+        raise ValueError("No eligible archetypes for this search")
 
     if all_skills and len(archetypes) > 250:
         # Affinity-Ranked Skill-Stratified Interleaving:
@@ -5699,8 +5842,15 @@ def train_on_simulator(
 
     # Engine v2 Seed-First Queue (~75% Composable Mechanism & Legal-Exploit Package Seeds + ~25% Pure Breadth!)
     injected_blueprints: list[tuple[str, dict[str, Any]]] = []
+    legal_seed_pool = []
     if use_discovered_combos and mechanism_seed_ratio > 0.0:
         combined_raw_bps: list[dict[str, Any]] = []
+        if guided:
+            from .package_search import generate_package_blueprints
+            combined_raw_bps.extend(generate_package_blueprints(
+                game_data, archetypes, one_button=one_button, playstyle=ps,
+                budget_name=budget_name, on_skip=skipped.append))
+            cache_audit["generated"] = len(combined_raw_bps)
         if not one_button:
             from poe2_engine.granted_synergies import discovery_blueprints
 
@@ -5717,10 +5867,11 @@ def train_on_simulator(
                 budget_name=budget_name,
                 max_divines_override=max_divines_override,
                 auto_discover=False,
+                **({"audit": cache_audit} if guided else {}),
             )
             combined_raw_bps.extend(s.to_blueprint_dict() for s in v2_seeds)
-        except Exception:
-            pass
+        except Exception as exc:
+            cache_audit["error"] = str(exc)
 
         if enable_uniques and tier.allow_uniques and not tier.is_ssf:
             try:
@@ -5734,11 +5885,11 @@ def train_on_simulator(
                     workers=max(1, min(workers, 16)),
                 )
                 combined_raw_bps.extend(bp.to_dict() if hasattr(bp, "to_dict") else dict(bp) for bp in legacy_bps)
-            except Exception:
-                pass
+            except Exception as exc:
+                cache_audit["legacy_error"] = str(exc)
 
         if combined_raw_bps:
-            legal_seed_pool: list[tuple[str, dict[str, Any]]] = []
+            cache_audit["raw"] = len(combined_raw_bps)
             seen_bp_ids: set[str] = set()
             for bp_dict in combined_raw_bps:
                 bp_id = str(bp_dict.get("id") or "")
@@ -5777,9 +5928,32 @@ def train_on_simulator(
                 )
                 injected_blueprints.extend(prioritized_pool[:target_seed_eps])
 
+    scheduler = None
+    if scheduled:
+        scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed)
+    audit.log("start", cache=cache_audit, observations=skipped, proposals=len(legal_seed_pool),
+              discovery_only=discovery_only, tree_version=game_data.tree_version,
+              filters=dict(ascendancy=ascendancy_filter, skill=skill_filter, cls=class_filter, tag=tag_filter),
+              max_divines=eff_max_div, level=tier.character_level, all_skills=all_skills,
+              eligible=len(candidate_keys), episodes=episodes, workers=eff_workers, budget=budget_name,
+              one_button=one_button, playstyle=ps, iterations=tree_iterations,
+              setup_seconds=time.perf_counter() - t0)
+    if discovery_only:
+        for arm, bp in legal_seed_pool:
+            audit.log("proposal", arm=arm, concept_id=bp.get("id"), partner=bp.get("partner_skill"),
+                      sources=bp.get("package_sources", []), roles=bp.get("package_roles", []),
+                      nodes=bp.get("required_ascendancy_notables", []), rules=bp.get("package_rule_ids", []))
+        audit.log("end", completed=0, elapsed=time.perf_counter() - t0,
+                  deficits=scheduler.coverage() if scheduler else {})
+        return TrainingSummary(episodes_run=0, total_archive_episodes=archive.total_episodes,
+                               cells_filled=len(archive.cells), archetypes_explored=len(archive.archetypes),
+                               top_elites=[], export_dir=None, elapsed_seconds=time.perf_counter() - t0,
+                               workers_used=0, tournament_status=None,
+                               discovery=dict(audit.summary(), proposals=len(legal_seed_pool),
+                                              eligible=len(candidate_keys), cache=cache_audit))
     # Engage Elastic 3-Stage Tournament for full/broad runs (>=40 arms and >=100 episodes)
     tourn: TournamentController | None = None
-    if tournament and len(candidate_keys) >= 40 and episodes >= 100:
+    if tournament and not scheduled and len(candidate_keys) >= 40 and episodes >= 100:
         tourn = TournamentController(
             archive=archive,
             candidate_keys=candidate_keys,
@@ -5824,6 +5998,8 @@ def train_on_simulator(
         parent = archive.archetypes.get(arm_key)
         return {
             "ep_idx": ep_num,
+            **({"capture_candidate": True} if candidate_cb is not None else {}),
+            **({"discovery_base_source": False} if search_policy == "evolution" else {}),
             "arm_key": arm_key,
             "class_id": cls.id,
             "ascendancy_name": asc.name,
@@ -5849,6 +6025,21 @@ def train_on_simulator(
             "blueprint": blueprint_dict,
         }
 
+    def planned_task(seq):
+        lane, key, bp = scheduler.choose(seq)
+        task = _make_task(seq, key, tree_iterations, lane == "refine", False, bp)
+        use_packages = guided and lane != "evolution" and use_discovered_combos and mechanism_seed_ratio > 0
+        bases = str(cache_dir) if use_packages and cache_audit.get("status") == "loaded" else False
+        task.update(search_lane=lane, package_search=use_packages,
+                    early_partner_search=use_packages, discovery_base_source=bases)
+        if lane == "evolution":
+            task["parent"] = scheduler.parents.get(key)
+            donors = [p for k, p in scheduler.parents.items()
+                      if k != key and p["class_id"] == task["class_id"] and len(p["main_nodes"]) >= 15]
+            task["crossover_donor_nodes"] = (rng.choice(donors)["main_nodes"]
+                                               if donors and enable_crossover else None)
+        return task
+
     if eff_workers <= 1:
         worker = PoBWorker()
         try:
@@ -5857,7 +6048,11 @@ def train_on_simulator(
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 bp_for_ep: dict[str, Any] | None = None
-                if bp_queue:
+                if scheduler:
+                    task = planned_task(ep)
+                    arm_key, bp_for_ep = task["arm_key"], task["blueprint"]
+                    is_finals = task["is_finals_polish"]
+                elif bp_queue:
                     arm_key, bp_for_ep = bp_queue.pop(0)
                     wave_iters, is_finals, is_s1 = max(tree_iterations, 45), False, False
                 elif tourn is not None:
@@ -5872,13 +6067,22 @@ def train_on_simulator(
                     st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
                     bp_lbl = f" ⚡{bp_for_ep.get('label', 'Combo')}" if bp_for_ep else ""
                     progress_cb(ep + 1, episodes, f"{st_prefix}[{mode}] {cls.name}/{asc.name} — {gem.name}{bp_lbl}")
-                res = _execute_episode_core(
-                    worker, game_data, _make_task(ep, arm_key, wave_iters, is_finals, is_s1, blueprint_dict=bp_for_ep)
-                )
+                if not scheduler:
+                    task = _make_task(ep, arm_key, wave_iters, is_finals, is_s1, blueprint_dict=bp_for_ep)
+                audit.begin(task)
+                try:
+                    res = _execute_episode_core(worker, game_data, task)
+                except Exception as exc:
+                    audit.finish(ep, game_data, {"error": str(exc)}, scheduler)
+                    archive.save()
+                    raise
                 completed += 1
                 entry = ArchiveEntry.from_dict(res["entry"])
                 prev_arch = archive.archetypes.get(entry.archetype_key)
                 improved_cell, improved_arch = archive.record(entry)
+                audit.finish(ep, game_data, res, scheduler, entry)
+                if candidate_cb is not None:
+                    candidate_cb(entry, res.get("candidate_spec"))
                 _process_episode_verifier_feedback(
                     entry, res.get("verification"), str(res.get("blueprint_id") or ""), prev_arch, cache_dir
                 )
@@ -5946,6 +6150,7 @@ def train_on_simulator(
         pool = PoBWorkerPool(max_workers=eff_workers)
         pool.__enter__()
         in_flight: dict[Any, tuple[str, bool]] = {}  # future -> (arm_key, was_finals)
+        sequences = {}
         try:
             while completed < episodes:
                 if cancel_event is not None and cancel_event.is_set():
@@ -5953,15 +6158,21 @@ def train_on_simulator(
 
                 # Keep all `eff_workers` slots continuously saturated
                 while len(in_flight) < eff_workers and ep_submitted < episodes:
-                    if not pending_specs:
-                        _refill_pending()
-                    if not pending_specs:
-                        break
-                    arm_k, w_iters, w_fin, w_s1, w_bp = pending_specs.popleft()
-                    task = _make_task(ep_submitted, arm_k, w_iters, w_fin, w_s1, blueprint_dict=w_bp)
+                    if scheduler:
+                        task = planned_task(ep_submitted)
+                        arm_k, w_fin = task["arm_key"], task["is_finals_polish"]
+                    else:
+                        if not pending_specs:
+                            _refill_pending()
+                        if not pending_specs:
+                            break
+                        arm_k, w_iters, w_fin, w_s1, w_bp = pending_specs.popleft()
+                        task = _make_task(ep_submitted, arm_k, w_iters, w_fin, w_s1, blueprint_dict=w_bp)
+                    audit.begin(task)
                     ep_submitted += 1
                     fut = pool.submit(_parallel_episode_entrypoint, task)
                     in_flight[fut] = (arm_k, w_fin)
+                    sequences[fut] = task["ep_idx"]
 
                 if not in_flight:
                     break
@@ -5972,9 +6183,13 @@ def train_on_simulator(
                 pool_crashed = False
                 for fut in done_set:
                     _done_arm, was_fin = in_flight.pop(fut, ("", False))
+                    seq = sequences.pop(fut)
                     try:
                         res = fut.result()
                     except BrokenProcessPool as exc:
+                        for lost in [seq, *sequences.values()]:
+                            audit.finish(lost, game_data, {"error": "worker pool restart"}, scheduler)
+                        sequences.clear()
                         pool_crashed = True
                         consecutive_pool_crashes += 1
                         print(
@@ -5984,17 +6199,22 @@ def train_on_simulator(
                         )
                         break
                     except Exception as exc:
+                        audit.finish(seq, game_data, {"error": str(exc)}, scheduler)
                         print(f"[poe2-engine] Future error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                         completed += 1
                         continue
 
                     if not res or res.get("ok") is False:
+                        audit.finish(seq, game_data, res or {}, scheduler)
                         completed += 1
                         continue
                     completed += 1
                     entry = ArchiveEntry.from_dict(res["entry"])
                     prev_arch = archive.archetypes.get(entry.archetype_key)
                     improved_cell, improved_arch = archive.record(entry)
+                    audit.finish(seq, game_data, res, scheduler, entry)
+                    if candidate_cb is not None:
+                        candidate_cb(entry, res.get("candidate_spec"))
                     _process_episode_verifier_feedback(
                         entry, res.get("verification"), str(res.get("blueprint_id") or ""), prev_arch, cache_dir
                     )
@@ -6028,6 +6248,8 @@ def train_on_simulator(
             was_cancelled = cancel_event is not None and cancel_event.is_set()
             try:
                 if was_cancelled:
+                    for seq in sequences.values():
+                        audit.finish(seq, game_data, {"error": "cancelled"}, scheduler)
                     pool.terminate()
                 else:
                     pool.__exit__(None, None, None)
@@ -6056,6 +6278,10 @@ def train_on_simulator(
             finally:
                 export_worker.close()
 
+    audit.log("end", completed=completed, elapsed=time.perf_counter() - t0,
+              **{k: v for k, v in audit.summary().items() if k not in {"run", "log"}},
+              deficits=scheduler.coverage() if scheduler else {},
+              worker_seconds=dict(scheduler.cost) if scheduler else {})
     return TrainingSummary(
         episodes_run=completed,
         total_archive_episodes=archive.total_episodes,
@@ -6066,6 +6292,7 @@ def train_on_simulator(
         elapsed_seconds=round(time.perf_counter() - t0, 2),
         workers_used=eff_workers,
         tournament_status=tourn.status_dict() if tourn is not None else None,
+        discovery=audit.summary(),
     )
 
 

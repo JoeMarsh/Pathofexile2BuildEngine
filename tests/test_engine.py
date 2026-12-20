@@ -14,10 +14,11 @@ from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import decode_pob_code, encode_pob_code
 
 
-def test_extract_and_load_game_data() -> None:
-    res = extract_all_data(CACHE_DIR)
+def test_extract_and_load_game_data(tmp_path: Path) -> None:
+    # Other workers load the shared cache while this test rewrites every file.
+    res = extract_all_data(tmp_path)
     assert res["ok"] is True
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = load_game_data(tmp_path, auto_extract=False)
     assert len(gd.classes) >= 6
     assert len(gd.nodes) > 4000
     assert len(gd.active_gems) > 200

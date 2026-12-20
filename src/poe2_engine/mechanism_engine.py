@@ -24,6 +24,8 @@ import json
 import math
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 try:
     from concurrent.futures import ProcessPoolExecutor, as_completed
 except Exception:  # pragma: no cover - Pyodide / Emscripten has no _multiprocessing
@@ -3530,6 +3532,106 @@ def _select_diverse_seeds(all_seeds: list[ComposedBuildSeed], max_seeds: int = 1
 # ---------------------------------------------------------------------------
 
 
+def proposal_rejections(bp, skill, ascendancy, one_button):
+    """Reject invalid proposals before they can affect equipment or the rotation."""
+    reasons = []
+    if bp.get("main_skill", skill) != skill or bp.get("ascendancy_name", ascendancy) != ascendancy:
+        reasons.append("wrong_host")
+    if one_button and (bp.get("partner_skill") or bp.get("locked_partner_supports")):
+        reasons.append("manual_partner_forbidden")
+    if bp.get("locked_partner_supports") and not bp.get("partner_skill"):
+        reasons.append("orphan_partner_supports")
+    if bp.get("package_rule_ids"):
+        from .mechanic_primitives import load_verified_interactions
+        registry = load_verified_interactions()
+        for rule_id in bp["package_rule_ids"]:
+            rule = registry.get(rule_id)
+            if not rule or rule.status != "verified":
+                reasons.append(f"ineligible_rule:{rule_id}")
+    return reasons
+
+
+def package_ascendancy_path(gd, asc, points, required, preferred, mandatory=None):
+    """Keep the requested connected bundle and fill spare points from normal seed paths."""
+    from .tree_optimizer import _asc_point_cost, _violates_asc_exclusivity
+
+    graph = gd.ascendancy_graphs.get(asc.name)
+    root = asc.start_node_id
+    if graph is None or root not in graph:
+        return None
+    chosen = []
+    for node in [*required, *([mandatory] if mandatory else []), *preferred]:
+        if node in chosen:
+            continue
+        try:
+            path = nx.shortest_path(graph, root, node)[1:]
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            continue
+        new = [n for n in path if n not in chosen]
+        if (_asc_point_cost(gd, chosen + new) <= points
+                and not _violates_asc_exclusivity(gd, graph, chosen, new)):
+            chosen.extend(new)
+    if not set(required).issubset(chosen) or (mandatory and mandatory not in chosen):
+        return None
+    return chosen
+
+
+def package_outcome(bp, spec, actual_partner, valid, asc_names, unique_names,
+                    keystones, stat_axis, rejected=()):
+    """Describe the realised character. A legal mutation cannot inherit the original badge."""
+    reasons = list(rejected)
+    if not valid:
+        reasons.append("verification_failed")
+    failed = bool(reasons)
+    requested = bp.get("partner_skill") or ""
+    groups = [[gem["name"] for gem in group.get("gems", ()) if gem.get("enabled", True)]
+              for group in spec.get("skills", ()) if group.get("enabled", True)]
+    if requested and (requested != actual_partner or not any(g[:1] == [requested] for g in groups)):
+        reasons.append("partner_changed")
+    required = set(bp.get("required_ascendancy_notables") or ())
+    if bp.get("required_ascendancy_notable"):
+        required.add(bp["required_ascendancy_notable"])
+    if any(n.lower() not in asc_names for n in required):
+        reasons.append("ascendancy_changed")
+    if not set(bp.get("required_ascendancy_node_ids") or ()).issubset(spec.get("nodes", ())):
+        reasons.append("ascendancy_path_changed")
+    if bp.get("stat_axis") and stat_axis != bp["stat_axis"]:
+        reasons.append("stat_axis_changed")
+    for key, realised in (
+        ("locked_supports", groups[0] if groups else []),
+        ("locked_partner_supports", next((g[1:] for g in groups if g[:1] == [requested]), [])),
+        ("locked_spirit_gems", [name for g in groups for name in g]),
+        ("locked_uniques", unique_names),
+        ("locked_keystones", keystones),
+    ):
+        if not {s.lower() for s in bp.get(key) or ()} <= {s.lower() for s in realised}:
+            reasons.append(key + "_changed")
+    return dict(concept_id=bp.get("id"), requested_partner=requested, actual_partner=actual_partner,
+                reasons=reasons, status="rejected" if failed else "descendant" if reasons else "accepted")
+
+
+def mechanism_inputs(cache_dir: Path, economy: EconomySnapshot) -> dict[str, str]:
+    """Fingerprint the inputs used by discovery, including local Preview edits."""
+    from .config import POB_SRC
+
+    def digest(root, paths):
+        h = hashlib.sha256()
+        for p in sorted(paths):
+            h.update(p.relative_to(root).as_posix().encode())
+            h.update(hashlib.sha256(p.read_bytes()).digest() if p.is_file() else b"missing")
+        return h.hexdigest()
+
+    engine = Path(__file__).parent
+    data = ("gems.json", "bases.json", "tree.json", "uniques.json", "beasts_spectres.json", "constants.json")
+    return {
+        "engine": digest(engine, [*engine.glob("*.py"), *engine.rglob("*.lua")]),
+        "preview": digest(POB_SRC, POB_SRC.rglob("*.lua")),
+        "game": digest(cache_dir, [cache_dir / name for name in data]),
+        "evidence": digest(engine, [engine / "verified_interactions.json", engine / "combat_mechanics.json"]),
+        "economy": hashlib.sha256(json.dumps(economy.to_dict(), sort_keys=True).encode()).hexdigest(),
+    }
+
+
 def discover_and_cache_mechanisms(
     game_data: GameData | None = None,
     economy: EconomySnapshot | None = None,
@@ -3546,6 +3648,7 @@ def discover_and_cache_mechanisms(
     t0 = time.perf_counter()
     gd = game_data or load_game_data(cache_dir, auto_extract=False)
     econ = economy or load_economy_snapshot(allow_network=False, cache_dir=cache_dir)
+    discovery_inputs = mechanism_inputs(Path(cache_dir), econ)
     eff_workers = (
         1 if worker is not None
         else (max(1, min(16, (os.cpu_count() or 4) // 2)) if int(workers) <= 0 else max(1, min(24, int(workers))))
@@ -3616,6 +3719,8 @@ def discover_and_cache_mechanisms(
     payload = {
         "schema_version": 2,
         "discovery_mode": "blind_full_catalog_thorough" if thorough else "blind_full_catalog_standard",
+        "inputs": discovery_inputs,
+        "settings": {"max_seeds": max_seeds, "verify_packages_in_pob": verify_packages_in_pob},
         "tree_version": gd.tree_version,
         "generated_at": time.time(),
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
@@ -3643,6 +3748,17 @@ def discover_and_cache_mechanisms(
 
 
 _OPTIMAL_BASES_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_BASE_SOURCE = ContextVar("discovery_base_source", default=None)
+
+
+@contextmanager
+def trial_base_source(source):
+    """Restrict implicit gear lookups to a validated trial cache, or disable them."""
+    token = _BASE_SOURCE.set(source)
+    try:
+        yield
+    finally:
+        _BASE_SOURCE.reset(token)
 
 
 def load_optimal_bases(cache_dir: Path = CACHE_DIR) -> dict[str, dict[str, list[dict[str, Any]]]]:
@@ -3672,7 +3788,10 @@ def get_discovered_optimal_bases(
     cache_dir: Path = CACHE_DIR,
 ) -> list[str]:
     """Return ordered rare base names discovered by Good Base Finder for `(category, primary_type, sub_keys)`."""
-    opt = load_optimal_bases(cache_dir=cache_dir)
+    scoped = _BASE_SOURCE.get()
+    if scoped is False:
+        return []
+    opt = load_optimal_bases(cache_dir=Path(scoped) if scoped else cache_dir)
     cat_map = opt.get(category) if isinstance(opt, dict) else None
     if not isinstance(cat_map, dict):
         return []
@@ -3693,23 +3812,46 @@ def load_or_discover_mechanism_seeds(
     budget_name: str = "endgame",
     max_divines_override: float | None = None,
     auto_discover: bool = False,
+    audit: dict[str, Any] | None = None,
 ) -> list[ComposedBuildSeed]:
-    """Load precomputed once-per-patch ComposedBuildSeeds in 0 ms (`auto_discover=False` during normal training)."""
+    """Passing audit opts into strict provenance and standalone feedback proposals."""
     gd = game_data or load_game_data(cache_dir, auto_extract=False)
     cache_path = Path(cache_dir) / MECHANISMS_V2_FILENAME
     payload: dict[str, Any] | None = None
+    if audit is not None:
+        audit.update(status="missing", cached=0, harvested=0, filtered=0, accepted=0, invalid=0)
+        econ = economy or load_economy_snapshot(allow_network=False, cache_dir=cache_dir)
+        audit["inputs"] = mechanism_inputs(Path(cache_dir), econ)
     if cache_path.exists():
         try:
             raw = json.loads(cache_path.read_text(encoding="utf-8"))
-            if raw.get("schema_version") == 2 and str(raw.get("tree_version", "")) == str(gd.tree_version):
+            if audit is not None:
+                audit["status"] = "stale"
+                old = raw.get("inputs") or {}
+                audit["mismatch"] = [k for k,v in audit["inputs"].items() if old.get(k) != v]
+                if raw.get("schema_version") != 2:
+                    audit["mismatch"].append("schema")
+                if str(raw.get("tree_version", "")) != str(gd.tree_version):
+                    audit["mismatch"].append("tree")
+                if not audit["mismatch"]:
+                    if not isinstance(raw.get("composed_seeds"), list):
+                        raise ValueError("invalid composed seeds")
+                    payload = raw
+            elif raw.get("schema_version") == 2 and str(raw.get("tree_version", "")) == str(gd.tree_version):
                 payload = raw
         except Exception:
+            if audit is not None:
+                audit["status"] = "invalid"
             payload = None
 
     if payload is None and auto_discover:
         payload = discover_and_cache_mechanisms(gd, economy, cache_dir=cache_dir)
-    if not payload:
+    if not payload and audit is None:
         return []
+    if audit is not None and payload:
+        audit["cached"] = len(payload["composed_seeds"])
+        audit["status"] = "loaded" if audit["cached"] else "empty"
+    payload = payload or {}
 
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["endgame"])
     eff_max_div = tier.max_divines if max_divines_override is None else float(max_divines_override)
@@ -3740,12 +3882,25 @@ def load_or_discover_mechanism_seeds(
     raw_seed_dicts = list(payload.get("composed_seeds") or ())
     for harvested_sd in (feedback.get("harvested_seeds") or ()):
         if isinstance(harvested_sd, dict):
+            if audit is not None:
+                audit["harvested"] += 1
+                # Old witnesses justify retrying a concept, never importing its score.
+                harvested_sd = dict(harvested_sd, pob_verified=False, package_score=0,
+                                    dps_lift=1, ehp_lift=1, synergy_ratio=1, baseline_dps=0, combo_dps=0)
             raw_seed_dicts.append(harvested_sd)
 
     seeds: list[ComposedBuildSeed] = []
     seen_ids: set[str] = set()
     for raw_sd in raw_seed_dicts:
-        sd = ComposedBuildSeed.from_dict(raw_sd)
+        try:
+            sd = ComposedBuildSeed.from_dict(raw_sd)
+        except (TypeError, AttributeError, ValueError, KeyError):
+            if audit is None:
+                raise
+            audit["invalid"] += 1
+            continue
+        if audit is not None and sd.main_skill not in gd.gems_by_name:
+            continue
         if sd.id in seen_ids or _seed_conflicts_with_feedback(sd):
             continue
         if is_ssf_tier and not sd.ssf_legal:
@@ -3768,6 +3923,9 @@ def load_or_discover_mechanism_seeds(
         seeds.append(sd)
         seen_ids.add(sd.id)
     seeds.sort(key=lambda x: x.package_score, reverse=True)
+    if audit is not None:
+        audit["accepted"] = len(seeds)
+        audit["filtered"] = len(raw_seed_dicts) - len(seeds) - audit["invalid"]
     return seeds
 
 

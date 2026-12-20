@@ -705,16 +705,20 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
             main_geo = _resolve_geo(sw, ev.stats)
             p_gw = next(g for g in ev.group_witnesses if g.gem_name == partner_name)
             p_geo = resolve_skill_geometry(partner_name, witness=p_gw, move_speed_mod=ev.stats.move_speed_mod)
-            suite_sc = simulate_build_suite(
-                ev, main_gem=sw, boss_runs=12, map_runs=14, seed=202601,
-                combo_rotation_mult=paid.duty_cycle_mult, playstyle="softcore",
-                main_geometry=main_geo, partner_geometry=p_geo, pack_clear_options=pack_opts,
-            )
-            suite_hc = simulate_build_suite(
-                ev, main_gem=sw, boss_runs=12, map_runs=14, seed=202601,
-                combo_rotation_mult=paid.duty_cycle_mult, playstyle="hardcore",
-                main_geometry=main_geo, partner_geometry=p_geo, pack_clear_options=pack_opts,
-            )
+            # A single 14-map roll can reverse the ranking on retry-limited maps.
+            # Compare the same ten final-budget samples for every partner and mode.
+            def trials(mode):
+                return [
+                    simulate_build_suite(
+                        ev, main_gem=sw, boss_runs=80, map_runs=80, seed=seed,
+                        combo_rotation_mult=paid.duty_cycle_mult, playstyle=mode,
+                        main_geometry=main_geo, partner_geometry=p_geo, pack_clear_options=pack_opts,
+                    )
+                    for seed in range(202601, 202611)
+                ]
+
+            suite_sc = trials("softcore")
+            suite_hc = trials("hardcore")
             from poe2_engine.sim import _build_telegraph_dodge_profile
             boss_dodge_p, boss_pause_s = _build_telegraph_dodge_profile(
                 ev.stats, sw, geometry=main_geo, partner_geometry=p_geo,
@@ -736,21 +740,24 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
     assert st_w.terminal_average_damage > st_w.average_damage * 2.0
     assert st_geo.effective_action_time_s(1.25, 4.0) > (1.0 / st_w.speed) + 0.25
 
-    # Sunder organically beats Stampede on boss shatter DPS, T15 pack clear, SC combined sim, AND HC safety
+    from statistics import mean
+
+    def average(skill, metric, mode="suite_hc"):
+        return mean(metric(r) for r in results[skill][mode])
+
     assert results["Sunder"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
-    assert results["Sunder"]["suite"].t15_map.selected_pack_mode == "partner"
-    assert results["Sunder"]["suite"].t15_map.selected_pack_skill == "Sunder"
-    assert results["Sunder"]["suite"].t15_map.maps_per_hour > results["Stampede"]["suite"].t15_map.maps_per_hour
-    assert results["Sunder"]["suite"].combined_sim_score > results["Stampede"]["suite"].combined_sim_score
+    assert all(r.t15_map.selected_pack_mode == "partner" and r.t15_map.selected_pack_skill == "Sunder"
+               for r in results["Sunder"]["suite"])
+    for metric in (lambda r: r.t15_map.maps_per_hour, lambda r: r.combined_sim_score):
+        assert average("Sunder", metric, "suite") > average("Stampede", metric, "suite")
     assert results["Sunder"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"] + 0.03
-    assert results["Sunder"]["suite_hc"].pinnacle_boss.deathless_rate >= results["Stampede"]["suite_hc"].pinnacle_boss.deathless_rate
-    assert results["Sunder"]["suite_hc"].bosser_sim_score > results["Stampede"]["suite_hc"].bosser_sim_score
-    assert results["Sunder"]["suite_hc"].mapper_sim_score > results["Stampede"]["suite_hc"].mapper_sim_score
-    assert results["Sunder"]["suite_hc"].tank_sim_score > results["Stampede"]["suite_hc"].tank_sim_score
-    assert results["Sunder"]["suite_hc"].combined_sim_score >= results["Stampede"]["suite_hc"].combined_sim_score
+    for metric in (lambda r: r.pinnacle_boss.deathless_rate, lambda r: r.combined_sim_score):
+        assert average("Sunder", metric) >= average("Stampede", metric)
+    for metric in (lambda r: r.bosser_sim_score, lambda r: r.mapper_sim_score, lambda r: r.tank_sim_score):
+        assert average("Sunder", metric) > average("Stampede", metric)
 
     # Earthquake beats Stampede on boss shatter DPS and HC boss safety without inflating instant pack clear
     assert results["Earthquake"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
     assert results["Earthquake"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"]
-    assert results["Earthquake"]["suite_hc"].bosser_sim_score > results["Stampede"]["suite_hc"].bosser_sim_score
-    assert results["Earthquake"]["suite"].t15_map.selected_pack_mode != "partner"
+    assert average("Earthquake", lambda r: r.bosser_sim_score) > average("Stampede", lambda r: r.bosser_sim_score)
+    assert all(r.t15_map.selected_pack_mode != "partner" for r in results["Earthquake"]["suite"])

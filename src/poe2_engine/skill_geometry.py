@@ -785,10 +785,12 @@ class BaseSkillGeometry:
         # Effective engage/cast range (metres)
         eff_range = self.base_range_m
         if self.archetype == "fissure_line" and self.cascade_steps > 0 and eff_rad > 0.0:
-            # Wave reach = sum of expanding step diameters (90% spacing) + initial action distance
+            # Approximation. The spacing override describes aftershocks, so
+            # the inferred corridor is not a measured targeting distance.
+            est_fields.add("rangeM")
             step_r = self.step_radius_m * math.sqrt(eff_aoe_mod)
             corridor = sum(2.0 * (eff_rad + i * step_r) * 0.9 for i in range(self.cascade_steps))
-            eff_range = round(max(eff_range, min(14.0, corridor)), 2)
+            eff_range = round(max(eff_range, corridor), 2)
         elif self.archetype == "nova_ring" and eff_rad > 0.0:
             eff_range = round(max(eff_range, eff_rad), 2)
         elif self.archetype == "slam_aoe" and eff_rad > 0.0:
@@ -805,6 +807,8 @@ class BaseSkillGeometry:
         eff_secondary: dict[str, Any] | None = None
         if self.secondary is not None:
             eff_secondary = dict(self.secondary)
+            if self.shockwave_cap and self.cascade_steps:
+                eff_secondary["kind"] = "shockwave"
             if "radiusM" in eff_secondary and eff_aoe_mod != 1.0:
                 eff_secondary["radiusM"] = calc_poe2_radius_m(_num(eff_secondary["radiusM"]), eff_aoe_mod)
 
@@ -993,6 +997,7 @@ class ResolvedSkillGeometry:
         self,
         partner: ResolvedSkillGeometry | None = None,
         partner_mech: str | None = None,
+        *, include_pattern: bool = False,
     ) -> dict[str, Any]:
         """Serialize to the compact (~140-220 B) camelCase `skillGeometry` JSON contract for site export."""
         out: dict[str, Any] = {
@@ -1091,6 +1096,12 @@ class ResolvedSkillGeometry:
             if sec:
                 out["secondary"] = sec
 
+        shape = spatial_pattern(self) if include_pattern else None
+        if shape:
+            out["spatialPattern"] = shape
+            if shape["kind"] == "cascade":
+                out["secondary"] = {"kind": "shockwave", "radiusM": shape["shockwaveRadiusM"]}
+
         # Tag only emitted fields populated by fallback/estimate (omitted when empty)
         emitted_est = [f for f in self.estimated_fields if f in out]
         if emitted_est:
@@ -1123,9 +1134,49 @@ class ResolvedSkillGeometry:
                 p_dict["fuseS"] = round(partner.fuse_s, 2)
             if partner.travel:
                 p_dict["travel"] = partner.travel
+            if include_pattern and spatial_pattern(partner):
+                full = partner.to_preview_dict(include_pattern=True)
+                for key in ("spatialPattern", "stepRadiusM", "shockwaveCap", "secondary",
+                            "lungeM", "wallDelayS", "estimatedFields"):
+                    if key in full:
+                        p_dict[key] = full[key]
             out["partner"] = p_dict
 
         return out
+
+
+def spatial_pattern(g, scale=1.0):
+    """Local metres along/across aim. Shape placement is a practice estimate.
+
+    Emit the exact samples consumed by the simulator for replay clients.
+    """
+    if g.archetype == "fissure_line" and g.cascade_steps and g.shockwave_cap and g.radius_m > 0:
+        radii = [(g.radius_m + i * g.step_radius_m) * scale for i in range(g.cascade_steps)]
+        factor = g.range_m * scale / (2 * sum(radii))
+        cursor, cells = 0., []
+        for radius in radii:
+            cells.append([round(cursor + radius * factor, 4), round(radius, 4)])
+            cursor += 2 * radius * factor
+        return dict(kind="cascade", estimatedPlacement=True, waves=cells,
+                    shockwaveRadiusM=round(g.secondary_radius_m * scale, 4),
+                    sourcesPerWave=g.shockwave_cap, excludeSource=True)
+    if g.archetype == "wall_arc" and g.granted_effect_id == "ShieldWallPlayer" and g.wall_length_m > 0:
+        from .mechanic_primitives import load_verified_interactions
+        rule = load_verified_interactions().get("shield_wall_slam_shatter")
+        if not rule or rule.status != "verified":
+            return None
+        spacing = rule.pricing_constraints.default_segment_spacing_m
+        count = max(1, round(g.wall_length_m / spacing))
+        cells = []
+        for i in range(count):
+            step = i - (count - 1) / 2
+            angle = step * g.wall_length_m / count / 5
+            cells.append([round(5 * (math.cos(angle) - 1), 4), round(5 * math.sin(angle), 4),
+                          round(math.floor(abs(step)) * g.wall_delay_s, 4)])
+        return dict(kind="wall", estimatedPlacement=True, segments=cells,
+                    frontM=round(g.radius_m * scale, 4), nearM=round(g.secondary_radius_m * scale, 4),
+                    maxHits=rule.pricing_constraints.max_overlapping_explosions_per_target)
+    return None
 
 
 class SkillGeometryIndex:

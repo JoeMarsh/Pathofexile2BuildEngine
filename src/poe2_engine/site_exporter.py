@@ -5138,6 +5138,11 @@ def export_static_site(
                 base_geo = _geo_index.base_geometry(g.granted_effect_id)
             if base_geo is not None:
                 gem_rec["geo"] = base_geo.resolve().to_preview_dict()
+                # The unscaled catalogue defaults to one use per second. Retain
+                # explicit rates on live variants and all uncertainty markers.
+                geo = gem_rec["geo"]
+                if geo.get("attackRate") == 1 and "attackRate" not in geo.get("estimatedFields", ()):
+                    del geo["attackRate"]
         gems_catalog[gname] = gem_rec
 
     uniques_catalog: dict[str, dict[str, Any]] = {}

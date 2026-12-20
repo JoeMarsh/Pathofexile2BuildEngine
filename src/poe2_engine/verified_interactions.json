@@ -35,7 +35,7 @@
         "name": "slam|warcry|Shield Charge",
         "primitive": "destroy_object_trigger"
       },
-      "summary": "Player Slams, Warcries, and Shield Charge instantly shatter all Shield Wall segments together, dealing +100% more damage when slammed; capped at 1 wall-shatter hit per enemy regardless of segment count.",
+      "summary": "Player Slams, Warcries and Shield Charge shatter the wall together. Each enemy takes at most one explosion hit per wall. The base self-destruction bonus is 100% more before quality. Enemy destruction within the first 500 ms deals 80% less damage.",
       "pricing_constraints": {
         "interaction_mode": "shatter_burst",
         "friendly_hit_allowed": true,
@@ -50,11 +50,16 @@
       },
       "evidence": {
         "source": "GGG 0.3.0 patch notes + PoE2 1.0 game.sqlite ShieldWallPlayer",
+        "patch": "poe2_1.0",
+        "validation": "Preview act_str.lua and the client agree on the damage modifiers, 7 m length, 40 ms expansion interval, 4 m and 1.4 m radii, and base limit of two. The single-hit restriction is from the official patch notes. Exact segment spacing is an estimate.",
         "url": "https://www.pathofexile.com/forum/view-thread/3826682",
         "stat_ids": [
           "is_shield_barricade_segment",
           "shield_wall_maximum_life",
           "shield_wall_damage_+%_final_when_slammed",
+          "shield_wall_damage_+%_final_for_first_500_ms_when_not_killed_by_self",
+          "active_skill_base_area_of_effect_radius",
+          "active_skill_base_secondary_area_of_effect_radius",
           "wall_maximum_length",
           "wall_expand_delay_ms",
           "base_number_of_shield_walls_allowed"
@@ -917,6 +922,100 @@
       },
       "verification_questions": [
         "What fraction of spawned remnants is collected in a boss fight, and can the triggering hit itself apply the prerequisite ailment?"
+      ]
+    },
+    {
+      "id": "arbiter_repeat_contact_timing",
+      "status": "unverified_hypothesis",
+      "producer": {"kind": "primitive", "name": "DemonClawBossStandalone"},
+      "consumer": {"kind": "state", "name": "arbiter_repeat_contact_timing"},
+      "summary": "The repeat encounter's damage taper, contact count per volley, phase timing and vulnerability windows are unresolved. No build earns extra hits, debuff uptime or proc credit from this hypothesis.",
+      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "evidence": {
+        "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets. See docs/research/arbiter.md. Quest-scale footage at 00:24 and 00:33 cannot validate the level 82 repeat fight.",
+        "url": "https://www.youtube.com/watch?v=DC-3FuWkxV0&t=24s",
+        "patch": "poe2_1.0",
+        "stat_ids": ["active_skill_base_physical_damage_%_to_convert_to_fire", "number_of_additional_projectiles", "spell_minimum_base_fire_damage", "spell_maximum_base_fire_damage"],
+        "validation": "Verified skill records include GADemonClawBossChasmSlam, MPSDemonClawBossPulsingBall and GSDemonClawBossFlameSeedDonutNuke. The encounter schedule is a synthetic benchmark only."
+      },
+      "verification_questions": [
+        "Record solo repeat area level, damage totals, health pixels, first untargetable frame and first damaging frame after transformation for multiple kills.",
+        "Measure chasm slam and single-projectile damage against known armour and fire resistance with avoidance disabled. Compare two fire resistances and check for overlapping contacts."
+      ]
+    },
+    {
+      "id": "waystone_adjacent_pack_exposure",
+      "status": "unverified_hypothesis",
+      "producer": {"kind": "state", "name": "waystone_pack_layout"},
+      "consumer": {"kind": "state", "name": "adjacent_pack_contact"},
+      "summary": "T15 affix and tablet tags are available in the client. The joint distribution of gap, lateral offset, occlusion, magic packs and aggro timing has not been measured. Encounter schedules are estimates. No extra triggered skill hit or damage multiplier is granted.",
+      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "evidence": {
+        "source": "Steam 27491293 BaseItemTypes Waystone (Tier 15), Mods domain 6 and 36, Tags map_key_high. See docs/research/waystone-device.md.",
+        "url": "https://poe2db.tw/Waystones",
+        "patch": "poe2_1.0",
+        "stat_ids": ["map_pack_size_+%_final_from_map", "map_pack_size_+%"],
+        "validation": "Synthetic route populations are not server measurements. No inferred shockwave, detonation or repeat hit credit."
+      },
+      "verification_questions": [
+        "For fixed layout and tablet combinations, measure consecutive pack centroids, first aggro and surviving hostile counts before each cast. Compare standard and six-mod maps.",
+        "Isolate stacking of increased and more pack size, rare count and fractional tablet rolls in City areas."
+      ]
+    },
+    {
+      "id": "recovery_flask_charge_income",
+      "status": "unverified_hypothesis",
+      "producer": {"kind": "state", "name": "monster_kill"},
+      "consumer": {"kind": "state", "name": "flask_charge_income"},
+      "summary": "Client Ultimate flask capacity 75 and local cost 10 are distinct from realised refill rates, overflow and unique effects. No unique effect is inferred from a base.",
+      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "evidence": {
+        "source": "Steam 27491293 ComponentCharges FourFlaskLife9 and FourFlaskMana9, Flasks, Mods FlaskIncreasedRecoveryAmount8, Preview Item.lua",
+        "url": "https://poe2db.tw/us/Ultimate_Life_Flask",
+        "patch": "poe2_1.0",
+        "stat_ids": ["local_flask_amount_to_recover_+%", "map_player_charges_gained_+%"],
+        "validation": "Preview 0% and 78% local recovery controls and empty slots tested. Kill income is an encounter assumption."
+      },
+      "verification_questions": [
+        "Record charge changes across single normal, magic and rare kills with and without reduced charges gained. Does rounding carry across kills?",
+        "Measure flask termination at full resources and verify passive and unique exceptions independently."
+      ]
+    },
+    {
+      "id": "sunder_cascade_contact",
+      "status": "unverified_hypothesis",
+      "producer": {"kind": "skill", "name": "Sunder"},
+      "consumer": {"kind": "state", "name": "cascade_contact"},
+      "summary": "SunderPlayer has five areas, 0.9 m base radius and 0.2 m growth. At most seven enemies per area emit shockwaves against other enemies. SunderShockwavePlayer has a 1.2 m radius. Exact centre spacing and repeated hits remain unresolved.",
+      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "evidence": {
+        "source": "1.0 game.sqlite SunderPlayer and SunderShockwavePlayer, Preview act_str.lua Wave and Shockwave, skill description",
+        "url": "https://poe2db.tw/us/Sunder",
+        "patch": "poe2_1.0",
+        "stat_ids": ["sunder_wave_max_steps", "sunder_wave_radius_+_per_step", "sunder_shockwave_limit_per_cascade", "active_skill_base_area_of_effect_radius", "active_skill_base_secondary_area_of_effect_radius", "cascade_aftershock_spacing_area_%_override"],
+        "validation": "The aftershock spacing stat does not prove wave centre positions. No automatic secondary hits or additional boss multipliers."
+      },
+      "verification_questions": [
+        "Measure centres, first contact and inter-wave times at two AoE modifiers with fixed origin and no aftershocks.",
+        "Compare one isolated target with one adjacent enemy and a dense pack. Count primary and secondary hits separately per target."
+      ]
+    },
+    {
+      "id": "shield_wall_blast_shape",
+      "status": "unverified_hypothesis",
+      "producer": {"kind": "skill", "name": "Shield Wall"},
+      "consumer": {"kind": "state", "name": "directional_blast"},
+      "summary": "The client supplies two radii. The exact front angle, proximity boundary, curvature, spacing and contact at partial expansion require a controlled replay.",
+      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "evidence": {
+        "source": "ShieldWallPlayer in 1.0 game.sqlite and Preview, GGG 0.3.0 directional and proximity wording",
+        "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+        "patch": "poe2_1.0",
+        "stat_ids": ["wall_maximum_length", "wall_expand_delay_ms", "active_skill_base_area_of_effect_radius", "active_skill_base_secondary_area_of_effect_radius"]
+      },
+      "verification_questions": [
+        "Compare targets ahead, behind and beside a wall at increasing distances. Record the segment count and explosion boundary at base and increased area.",
+        "Repeat early and fully expanded shatters using Sunder. Check hit count and the timing of the first connecting wave."
       ]
     },
     {

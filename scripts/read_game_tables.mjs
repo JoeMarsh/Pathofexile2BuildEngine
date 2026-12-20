@@ -75,6 +75,16 @@ const include = {
   Tags: 'Id',
 }
 
+// Isolated map catalogue extraction. Don't change the game index format.
+if (process.argv[5] === '--maps') {
+  for (const key of Object.keys(include)) {
+    if (!['Mods', 'Tags', 'Stats', 'BaseItemTypes'].includes(key)) delete include[key]
+  }
+  include.Mods += ' SpawnWeight_Tags SpawnWeight_Values GenerationWeight_Tags GenerationWeight_Values SpawnLevel_Override'
+  include.Flasks = 'BaseItemType LifePerUse ManaPerUse RecoveryTime'
+  include.ComponentCharges = 'BaseItemTypesKey MaxCharges PerCharge'
+}
+
 function field(c, offset) {
   const type = {array: c.array, interval: c.interval}
   const name = c.type === 'enumrow' ? 'i32' : c.type

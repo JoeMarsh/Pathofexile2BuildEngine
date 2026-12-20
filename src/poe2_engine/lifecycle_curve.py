@@ -433,6 +433,9 @@ def build_combat_sim_bundle(
     # Pack DPS: prefer selected standalone pack-clear skill's witnessed DPS when active
     pack_dps_val = 0.0
     t15 = getattr(sim_report, "t15_map", None) if sim_report is not None else None
+    from .map_device import compatibility
+    map_risk = compatibility(getattr(t15, "per_scenario", None) or {})
+    flasks = getattr(stats_src, "recovery_flasks", None)
     sel_mode = str(getattr(t15, "selected_pack_mode", "") or "")
     sel_skill = str(getattr(t15, "selected_pack_skill", "") or "").strip().lower()
     if sel_mode in ("partner", "partner_standalone", "clear") and sel_skill and group_witnesses:
@@ -459,6 +462,8 @@ def build_combat_sim_bundle(
         "esDelay": round(es_delay, 2),
         "manaShield": round(mana_shield, 3),
         "packDps": round(max(0.0, pack_dps_val), 0),
+        **({"mapCompatibility": map_risk} if map_risk else {}),
+        **({"flasks": flasks} if flasks is not None else {}),
         "aoeMod": round(aoe_mod, 3),
         "projectiles": max(1, int(round(proj_cnt))),
     }
@@ -467,6 +472,7 @@ def build_combat_sim_bundle(
 def build_skill_geometry_preview(
     main_skill: str,
     *,
+    include_pattern: bool = False,
     skill_id: str = "",
     eval_stats: Any = None,
     group_witnesses: Any = None,
@@ -555,6 +561,7 @@ def build_skill_geometry_preview(
         )
 
     return main_geo.to_preview_dict(
+        include_pattern=include_pattern,
         partner=partner_geo,
         partner_mech=(str(combo_mechanic or "").strip() or None) if partner_geo is not None else None,
     )

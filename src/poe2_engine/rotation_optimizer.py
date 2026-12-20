@@ -1244,6 +1244,18 @@ def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo
     )
 
 
+def _solo_pack_config(earned_cfg, level, main_skill):
+    """A fresh pack has not paid for a boss opener or a wall trigger."""
+    cfg = dict(earned_cfg or HONEST_BOSS_CONFIG)
+    for key in ("conditionEnemyFrozen", "ascDetonatedByDetonator", "conditionShieldWallSlammed",
+                "conditionEnemySunderedArmour"):
+        cfg.pop(key, None)
+    if main_skill in ("Shield Wall", "Sunder"):
+        cfg.pop("conditionEnemyArmourBroken", None)
+    cfg.update(enemyIsBoss="None", enemyLevel=min(82, max(1, level)))
+    return cfg
+
+
 def optimize_clear_rotation(
     worker: PoBWorker,
     game_data: GameData,
@@ -1269,13 +1281,7 @@ def optimize_clear_rotation(
     if one_button or "minion" in {t.lower() for t in main_gem.tags}:
         return None, tree_sol.ws2_evaluation
 
-    pack_cfg = {
-        k: v
-        for k, v in (earned_cfg or HONEST_BOSS_CONFIG).items()
-        if k not in ("enemyIsBoss", "conditionEnemyFrozen", "ascDetonatedByDetonator")
-    }
-    pack_cfg["enemyIsBoss"] = "None"
-    pack_cfg["enemyLevel"] = min(82, max(1, tier.character_level))
+    pack_cfg = _solo_pack_config(earned_cfg, tier.character_level, main_gem.name)
 
     clr_nodes = list(dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes]))
     ws_map = {str(n): 1 for n in tree_sol.weapon_set1_nodes}

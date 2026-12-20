@@ -36,6 +36,26 @@ local _socketJewels, _socketJewelIds = {}, {}
 local _autoUniqueJewelId = nil
 local _pristineDefaultConfig = nil
 
+-- Read calculated local item data without toggling any flask effect on in PoB.
+local function equippedRecoveryFlasks(build)
+    local result = { equipped = true }
+    local tab = build.itemsTab
+    for index, kind in ipairs({"life", "mana"}) do
+        local slot = tab and tab.slots and tab.slots["Flask " .. index]
+        local item = slot and tab.items[slot.selItemId]
+        local f = item and item.flaskData
+        if f and f[kind .. "Total"] and f.chargesUsed > 0 then
+            result[kind] = {
+                capacity = f.chargesMax, cost = f.chargesUsed, duration = f.duration,
+                amount = f[kind .. "Total"], instant = f[kind .. "Instant"] or 0,
+                gain = (1 + (f.gainInc or 0) / 100) * (f.gainMod or 1),
+                base = item.base.name, unique = item.rarity == "UNIQUE"
+            }
+        end
+    end
+    return result
+end
+
 local function safeNum(v)
 	if type(v) == "number" then
 		if v ~= v or v == math.huge or v == -math.huge then
@@ -1643,6 +1663,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			staggerIsDot = staggerIsDot,
 			cannotDodgeRoll = cannotDodgeRoll,
 			noLifeFlaskRecovery = noLifeFlaskRecovery,
+			recoveryFlasks = equippedRecoveryFlasks(build),
 			chaosImmune = chaosImmune,
 			chaosNotDoubleESDamage = hasFlag("ChaosNotDoubleESDamage"),
 			mindOverMatterPct = mindOverMatterPct,
@@ -3182,6 +3203,28 @@ local function newBuildWithDefaults()
 	end
 end
 
+-- Transient probes read only the MAIN calculation. Mirror the MAIN phase of Preview
+-- CalcsTab:BuildOutput (including Full DPS and weapon-set validation), skipping
+-- the CALCS display and unused incremental calculator. Candidate batches
+-- restore the original items or gems with a full BuildOutput afterwards.
+local function probeCandidateOutput()
+	local tab = build.calcsTab
+	if not (build.skillsTab.ReconcileSocketGroupWeaponSets and tab.calcs and tab.calcs.buildOutput) then
+		return tab:BuildOutput()
+	end
+	tab.powerBuildFlag = true
+	for _, node in pairs(build.spec.nodes) do
+		node.finalModList = node.modList
+	end
+	tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
+	if build.skillsTab:ReconcileSocketGroupWeaponSets(tab.mainEnv) then
+		wipeGlobalCache()
+		tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
+		build.skillsTab:CacheSocketGroupWeaponSetValidity(tab.mainEnv)
+	end
+	tab.mainOutput = tab.mainEnv.player.output
+end
+
 local function applyBuildSpec(spec)
 	newBuildWithDefaults()
 	_currentJewelTemplate = spec.jewelTemplate
@@ -3253,7 +3296,7 @@ local function applyBuildSpec(spec)
 	-- (Giant's Blood, Instruments of Power, Lord of the Wilds, AdditionalRingSlot)
 	-- are live in mainEnv.modDB BEFORE ItemsTab:PopulateSlots() validates Weapon 2 / Ring 3!
 	build.buildFlag = true
-	build.calcsTab:BuildOutput()
+	probeCandidateOutput()
 
 	-- 4. Items
 	if spec.items then
@@ -3335,8 +3378,14 @@ local function applyBuildSpec(spec)
 	applySkillGroups(spec.skills, spec.mainSocketGroup)
 
 	build.buildFlag = true
+	-- OnFrame normally performs the complete BuildOutput, including CALCS,
+	-- after clearing the global cache. Repeat only if it did not rebuild,
+	-- or if another change during that frame invalidated the result.
+	local revision = build.outputRevision
 	runCallback("OnFrame")
-	build.calcsTab:BuildOutput()
+	if not revision or build.outputRevision == revision or build.buildFlag then
+		build.calcsTab:BuildOutput()
+	end
 	resolveAutoBestMinionSkill()
 	resolveAutoBestWarcrySkill()
 end
@@ -3374,6 +3423,32 @@ function ENGINE_EVAL_SPEC(jsonSpec)
 		result.groupWitnesses = collectGroupWitnesses()
 	end
 	return dkjson.encode(result)
+end
+
+-- A non-exporting tree/skill trial reads MAIN, never the CALCS display.
+-- The next trial usually replaces this one without a marginal calculation.
+-- Defer only that per-build calculator, discarding the previous one every time.
+local function buildPatchOutput(patch)
+	local tab = build.calcsTab
+	if patch.includeExports or not (build.skillsTab.ReconcileSocketGroupWeaponSets
+			and tab.calcs and tab.calcs.buildOutput and tab.calcs.getMiscCalculator) then
+		return tab:BuildOutput()
+	end
+	probeCandidateOutput()
+	tab.calcsEnv, tab.calcsOutput = nil, nil
+	local preview = build.itemsTab.previewTree
+	-- Preview's GetMiscCalculator reads the function and base at indices 1 and 2.
+	-- Preserve previewTree even when the first consumer is a later bridge call.
+	tab.miscCalculator = setmetatable({}, { __index = function(t, k)
+		local previous = build.itemsTab.previewTree
+		build.itemsTab.previewTree = preview
+		local ok, fn, base = pcall(tab.calcs.getMiscCalculator, build)
+		build.itemsTab.previewTree = previous
+		if not ok then error(fn) end
+		setmetatable(t, nil)
+		t[1], t[2] = fn, base
+		return t[k]
+	end })
 end
 
 function ENGINE_EVAL_TREE_FAST(jsonPatch)
@@ -3434,7 +3509,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 			syncAllocatedTreeJewels()
 		end
 		build.buildFlag = true
-		build.calcsTab:BuildOutput()
+		buildPatchOutput(patch)
 	end)
 	build.itemsTab.previewTree = previous
 	if not ok then
@@ -3574,7 +3649,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			applySkillGroups(patch.skills, patch.mainSocketGroup)
 		end
 		build.buildFlag = true
-		build.calcsTab:BuildOutput()
+		buildPatchOutput(patch)
 		resolveAutoBestMinionSkill()
 		resolveAutoBestWarcrySkill()
 	end)
@@ -4733,7 +4808,7 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 						end
 						build.itemsTab:PopulateSlots()
 						build.buildFlag = true
-						local okB = pcall(function() build.calcsTab:BuildOutput() end)
+						local okB = pcall(probeCandidateOutput)
 						if okB and build.calcsTab.mainOutput then
 							resultsOut[cid] = _packItemEvalSummary(build.calcsTab.mainOutput)
 						end
@@ -4878,7 +4953,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 						pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
 					end
 					build.buildFlag = true
-					local okB = pcall(function() build.calcsTab:BuildOutput() end)
+					local okB = pcall(probeCandidateOutput)
 					if okB then
 						local o = build.calcsTab.mainOutput or {}
 						local mdb = build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB

@@ -6002,6 +6002,38 @@ def _partner_support_budget(game_data, base_spec, economy, limit, gear_cost):
     return occupied, remaining
 
 
+def _primer_evaluator(worker):
+    """Reuse only the immediately preceding load in an uninterrupted primer scan.
+
+    No result cache. Equipment, allocation, configuration or group identity
+    changes force a full load. The worker must not be shared with other probes.
+    """
+    previous = None
+
+    def evaluate(spec):
+        nonlocal previous
+        groups = spec["skills"]
+        fast = getattr(worker, "evaluate_skills_fast", None)
+        if not fast or spec.get("includeExports") or any(
+                g.get("grantNode") or g.get("grantSlot") for g in groups):
+            previous = None
+            return worker.evaluate_spec(spec)
+        # Snapshot mutable inputs. Only non-leading gems may change.
+        static = dict(spec, skills=[dict(g, gems=g.get("gems", [])[:1]) for g in groups])
+        key = json.dumps(static)
+        if key == previous:
+            previous = None
+            ev = fast(groups, spec["mainSocketGroup"], spec["config"], include_group_witness=True)
+            if ev.ok and ev.group_witnesses:
+                previous = key
+                return ev
+        ev = worker.evaluate_spec(spec)
+        previous = key if ev.ok and ev.group_witnesses else None
+        return ev
+
+    return evaluate
+
+
 def optimize_partner_supports(
     worker: PoBWorker,
     game_data: GameData,
@@ -6316,6 +6348,8 @@ def optimize_partner_supports(
                     bonus += 0.08 + 0.01 * max(0, int(sg.tier or 0))
             return bonus
 
+        evaluate_primer = _primer_evaluator(worker)
+
         def _measure_primer_buildup_score(trial_sups: list[GemInfo]) -> tuple[EvaluationResult, float, float]:
             u_t = _with_p_sups(trial_sups)
             cfg_t = infer_earned_config(
@@ -6329,7 +6363,7 @@ def optimize_partner_supports(
                 utility_groups=u_t, game_data=game_data, main_count=main_count,
             )
             sp_t["includeGroupWitness"] = True
-            ev_t = worker.evaluate_spec(sp_t)
+            ev_t = evaluate_primer(sp_t)
             if not ev_t.ok:
                 return ev_t, 0.0, 0.0
             p_gw = next((gw for gw in ev_t.group_witnesses if gw.gem_name.lower() == partner_gem.name.lower()), None)

@@ -143,6 +143,7 @@ class BuildStats:
     stagger_is_dot: bool = False
     cannot_dodge_roll: bool = False
     no_life_flask_recovery: bool = False
+    recovery_flasks: dict | None = None
     chaos_immune: bool = False
     mind_over_matter_pct: float = 0.0
     mana_unreserved: float = 0.0
@@ -453,6 +454,7 @@ class BuildStats:
             stagger_is_dot=bool(d.get("staggerIsDot", False)),
             cannot_dodge_roll=bool(d.get("cannotDodgeRoll", False)),
             no_life_flask_recovery=bool(d.get("noLifeFlaskRecovery", False)),
+            recovery_flasks=d.get("recoveryFlasks"),
             chaos_immune=bool(d.get("chaosImmune", False)),
             chaos_not_double_es_damage=bool(d.get("chaosNotDoubleESDamage", False)),
             mind_over_matter_pct=max(0.0, min(100.0, float(d.get("mindOverMatterPct", 0.0) or 0.0))),

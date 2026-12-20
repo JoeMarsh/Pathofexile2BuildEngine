@@ -21,7 +21,7 @@ from poe2_engine.gear import (
     _stat_rune_for_axis,
     cap_charms_to_belt,
 )
-from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBWorker
+from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBRuntimeError, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 
 
@@ -1901,6 +1901,43 @@ def _trim_unusable_charms(gear: GearPlan, protected: set[str], preserve_slots: b
     return True
 
 
+_TRIAL_CONDITIONS = frozenset({
+    "conditionLeeching", "conditionLeechingLife", "conditionLeechingMana",
+    "conditionHaveEnergyShield", "conditionEnemyIgnited", "conditionEnemyShocked",
+    "conditionEnemyArmourBroken", "multiplierRage", "multiplierUruksSmeltingStacks",
+})
+
+
+def _reprice_loaded_unique(
+    worker: PoBWorker,
+    loaded: dict[str, Any],
+    revised: dict[str, Any],
+) -> EvaluationResult | None:
+    """Apply earned combat conditions to the immediately preceding full trial.
+
+    An empty skills patch keeps the loaded socket groups, including item-granted
+    skills. The bridge replaces config inputs and recomputes output and requested
+    witnesses. Only use this for an unchanged build with a known active loadout.
+    """
+    fast = getattr(worker, "evaluate_skills_fast", None)
+    if (not fast or revised.get("includeExports") or not revised.get("skills")
+            or not isinstance(loaded.get("config"), dict) or not isinstance(revised.get("config"), dict)
+            or loaded.keys() != revised.keys()
+            or any(loaded[k] != revised[k] for k in loaded if k != "config")):
+        return None
+    before, after = loaded["config"], revised["config"]
+    if any(k not in before or k not in after or before[k] != after[k]
+           for k in (before.keys() | after.keys()) - _TRIAL_CONDITIONS):
+        return None
+    try:
+        result = fast([], config=after, include_group_witness=bool(revised.get("includeGroupWitness")))
+    except PoBRuntimeError:
+        return None
+    if not result.ok or result.stats.disabled_item_slots:
+        return None
+    return result
+
+
 def optimize_unique_synergies(
     worker: PoBWorker,
     game_data: GameData,
@@ -2280,6 +2317,9 @@ def optimize_unique_synergies(
         ev1 = _eval_unique_spec(sp1)
         if not ev1.ok:
             return None
+        # A minion count solve can leave a different count loaded. Mark changes
+        # are checked by comparing the final skill groups after restoration.
+        config_only = not (is_perm_spirit_minion or ev1.stats.disabled_item_slots)
 
         has_ailment_rule_shift = bool(
             ev1.stats.cold_cannot_freeze
@@ -2291,6 +2331,7 @@ def optimize_unique_synergies(
             or ev1.stats.cannot_ignite
         )
         if has_ailment_rule_shift and not need_grp_witness:
+            config_only = False
             need_grp_witness = True
             sp1_gw = dict(sp1, includeGroupWitness=True)
             ev1_gw = _eval_unique_spec(sp1_gw)
@@ -2327,6 +2368,7 @@ def optimize_unique_synergies(
                 game_data=game_data, locked_slots=locked_slots,
             )
             if rb_changed:
+                config_only = False
                 trial_gear.items = rb_items
                 need_re_eval = True
         if need_re_eval:
@@ -2340,7 +2382,9 @@ def optimize_unique_synergies(
                 sp2["skills"] = copy.deepcopy(sp2["skills"])
                 freeze = compute_freeze_duty_cycle(main_gem, supports, ev1.stats, ev1.group_witnesses, game_data=game_data)
                 restore_earned_mark_buffs(suspend_mark_buffs(sp2["skills"]), freeze, ev1, False)
-            ev2 = _eval_unique_spec(sp2)
+            ev2 = _reprice_loaded_unique(worker, sp1, sp2) if config_only else None
+            if ev2 is None:
+                ev2 = _eval_unique_spec(sp2)
             if not ev2.ok:
                 return None
             if ev2.stats.disabled_item_slots:

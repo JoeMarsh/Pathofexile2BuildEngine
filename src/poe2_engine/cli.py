@@ -491,6 +491,13 @@ def sim(
 
 @app.command()
 def train(
+    search_policy: str = typer.Option(
+        "current", "--search-policy",
+        help="current, evolution, coverage, packages or hybrid. Experimental policies use separate archives.",
+    ),
+    search_seed: Optional[int] = typer.Option(None, "--search-seed", help="Seed the search RNG."),
+    discovery_only: bool = typer.Option(False, "--discovery-only",
+                                       help="Log discovery inputs and eligible proposals without training."),
     episodes: int = typer.Option(
         800,
         help="Training episodes per budget tier (200=~3m fast sweep, 400=~7m standard, 800=~13m recommended full meta).",
@@ -566,12 +573,23 @@ def train(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
 
+    from .discovery_scheduler import POLICIES
+    if discovery_only and reset:
+        raise typer.BadParameter("Cannot combine --discovery-only with --reset")
+    if search_policy not in POLICIES:
+        raise typer.BadParameter(f"Select one of {', '.join(POLICIES)}", param_hint="--search-policy")
     gd = load_game_data()
     econ = load_economy_snapshot(league=league, allow_network=False)
 
     for tier_idx, eff_budget in enumerate(target_budgets, start=1):
+        archive = archive_path_for_budget(eff_budget, CACHE_DIR, one_button, eff_playstyle)
+        if search_policy != "current":
+            partition = Path(search_policy) / eff_playstyle / archive.stem
+            archive = CACHE_DIR / "experiments" / partition / archive.name
+        console.print(f"Discovery log {archive.with_suffix('.discovery.jsonl')}")
         with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
-            tid = prog.add_task(f"[{tier_idx}/{len(target_budgets)}] Booting {workers} workers for '{eff_budget}'...")
+            action = "Previewing proposals" if discovery_only else f"Booting {workers} workers"
+            tid = prog.add_task(f"[{tier_idx}/{len(target_budgets)}] {action} for '{eff_budget}'...")
 
             def _cb(cur: int, total: int, label: str, _b: str = eff_budget, _ti: int = tier_idx) -> None:
                 prog.update(tid, description=f"[cyan][{_ti}/{len(target_budgets)} {_b}] Ep [{cur}/{total}][/cyan] {label}")
@@ -601,8 +619,24 @@ def train(
                 use_discovered_combos=use_combos,
                 mechanism_seed_ratio=seed_ratio,
                 progress_cb=_cb,
+                search_policy=search_policy,
+                rng_seed=search_seed,
+                discovery_only=discovery_only,
             )
 
+        if discovery_only:
+            info = summary.discovery or {}
+            console.print(f"{info.get('eligible')} eligible combinations, {info.get('proposals')} proposals. "
+                          f"Mechanism cache {info.get('cache', {}).get('status', 'unchecked')}. "
+                          "No training episodes ran.")
+            continue
+        if summary.discovery:
+            counts = summary.discovery["review_leads"]
+            console.print(f"Mechanics review found {len(counts)} distinct leads in the training log. "
+                          f"Inventory errors {summary.discovery['inventory_errors']}.")
+            if counts:
+                console.print("Most frequent leads " + ", ".join(
+                    f"{key} ({n})" for key, n in sorted(counts.items(), key=lambda pair: -pair[1])[:5]))
         eps_sec = summary.episodes_run / max(0.1, summary.elapsed_seconds)
         ps_prefix = f"{eff_playstyle}/" if eff_playstyle != "balanced" else ""
         scope_lbl = ps_prefix + ("1-button/" if one_button else "") + ("all-skills" if all_skills else "curated")

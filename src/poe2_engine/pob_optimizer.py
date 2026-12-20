@@ -14,8 +14,10 @@ import copy
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from functools import wraps
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Generator
 
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_data, support_family_keys
@@ -23,6 +25,7 @@ from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
 from poe2_engine.gear import synthesize_gear_plan
 from poe2_engine.lifecycle_curve import _ev_with_paid_dps
 from poe2_engine.milp_tree_solver import _scalarize_node_vectors, is_mechanical_qol_notable
+from poe2_engine.partner_screen import payment_pressure, repair_priority, weakest_slot
 from poe2_engine.optimizer import (
     SPIRIT_SUPPORT_MAP,
     _build_spec_dict,
@@ -40,15 +43,13 @@ from poe2_engine.rotation_optimizer import (
     candidate_partner_sustain_supports,
     evaluate_paid_boss_cycle,
 )
-from poe2_engine.scoring import normalize_playstyle, score_evaluation
+from poe2_engine.scoring import joint_fitness, normalize_playstyle, score_evaluation
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.site_exporter import _reconstruct_spec_and_gear
 from poe2_engine.synergy import get_synergy_graph
 from poe2_engine.trainer import (
     ArchiveEntry,
-    MAPElitesArchive,
     _resolve_tier_with_level,
-    archive_path_for_budget,
     fit_off_attribute_gem_levels,
     resolve_totem_limit,
     set_main_skill_count,
@@ -1572,6 +1573,151 @@ def _export_entry_to_xml(
     return ev_final.pob_xml, (ev_final.poe2_build_json or "")
 
 
+def _focused_candidate(worker, gd, econ, cache_dir, cls, asc, gem, budget, playstyle,
+                       level, iterations, episodes, workers, seed, emit, cancelled):
+    """Run the trainer against one host without inheriting scores or publishing results.
+
+    A single optimizer probe uses the package lane of hybrid discovery. Longer
+    native searches allocate time across the normal hybrid lanes.
+    """
+    from .discovery_scheduler import isolated_cache
+
+    best = None
+    completed = 0
+
+    def capture(entry, spec):
+        nonlocal best, completed
+        completed += 1
+        if not spec or not entry.verified or (playstyle == "hardcore" and not entry.hc_stress_passed):
+            return
+        if (entry.main_skill, entry.ascendancy_name) != (gem.name, asc.name):
+            return
+        if best is None or entry.fitness > best[0].fitness:
+            best = entry, spec
+
+    class Stop:
+        def is_set(self):
+            return bool(cancelled and cancelled())
+
+    policy = "packages" if episodes == 1 else "hybrid"
+    with tempfile.TemporaryDirectory(prefix="meta_focused_") as tmp:
+        root = Path(tmp)
+        local = isolated_cache(Path(cache_dir), root / "cache")
+        train_on_simulator(
+            gd, econ, episodes=episodes, top_n=0, tree_iterations=iterations,
+            budget_name=budget, class_filter=cls.name, ascendancy_filter=asc.name,
+            skill_filter=gem.name, all_skills=True, workers=workers, playstyle=playstyle,
+            char_level_override=level, cache_dir=local, archive_path=root / "focused.json",
+            experience_path=root / "experience.jsonl", out_dir=root / "output",
+            search_policy=policy, rng_seed=seed, candidate_cb=capture, cancel_event=Stop(),
+            progress_cb=lambda i, total, msg: emit(f"Trainer {i}/{total} · {msg}"),
+        )
+    info = dict(episodes=completed, policy=policy, selected=False)
+    if Stop().is_set() or best is None:
+        return None, dict(info, status="cancelled" if Stop().is_set() else "unverified")
+    entry, spec = best
+    # Export the exact paid loadout. Reconstructing from the archive summary
+    # could replace its partner, skill links or equipped items.
+    ev = worker.evaluate_spec(dict(spec, includeExports=True))
+    if not ev.ok or not ev.pob_xml or ev.stats.disabled_item_slots:
+        return None, dict(info, status="unverified")
+    return ev.pob_xml, dict(info, status="verified", fitness=entry.fitness,
+                            partner=entry.combo_partner, dps=entry.effective_dps)
+
+
+def optimizer_probe(worker, gd, job):
+    """Run a single independent XML evaluation on a separate PoB instance."""
+    if job["kind"] == "anoint":
+        if not worker.evaluate_xml(job["xml"]).ok:
+            return None
+        return _anoint_scores(worker, job)
+    if job["kind"] == "eval":
+        return {"ev": asdict(worker.evaluate_xml(job["xml"]))}
+    if job["kind"] != "price":
+        raise ValueError("Unknown optimizer probe")
+    gem = gd.gems_by_name[job["skill"]]
+    supports = [gd.support_gems_by_name.get(name) or gd.gems_by_name.get(name)
+                for name in job["supports"]]
+    xml, ev, dps, duty, summary = _price_xml_rotation(
+        worker, gd, gem, [g for g in supports if g and g.is_support], job["xml"], 1)
+    return dict(xml=xml, ev=asdict(ev), dps=dps, duty=duty, summary=summary)
+
+
+def _anoint_scores(worker, job):
+    return worker.score_passive_nodes(node_ids=job["ids"], include_allocated=False,
+                                      include_keystones=False, fast=True)
+
+
+def _anoint_scan(worker, xml, ids, lanes):
+    def local(job):
+        return _anoint_scores(worker, job)
+
+    full = dict(kind="anoint", xml=xml, ids=ids)
+    if lanes < 2 or len(ids) < 60:
+        return local(full)
+    size = (len(ids) + lanes - 1) // lanes
+    jobs = [dict(full, ids=ids[i:i + size]) for i in range(0, len(ids), size)]
+    parts = yield from _ordered_probes(jobs, local, True)
+    if not all(part.get("ok") for part in parts):
+        return local(full)
+    return {"ok": True, "scores": {k: v for part in parts for k, v in part["scores"].items()}}
+
+
+def _probe_evaluation(data):
+    def witness(row):
+        return GroupWitness(**{**row, "nested_hazards": [witness(x) for x in row["nested_hazards"]]})
+
+    stats = BuildStats(**data["stats"])
+    stats.augment_limit_warnings = tuple(stats.augment_limit_warnings)
+    return EvaluationResult(**{**data, "stats": stats,
+                               "group_witnesses": [witness(x) for x in data["group_witnesses"]]})
+
+
+def _ordered_probes(jobs, local, parallel):
+    """Schedule a prefix remotely, run the rest locally, then restore input order.
+
+    Each job is a standalone XML snapshot. A failed remote item runs locally.
+    No dependent choices are made until every candidate has been resolved.
+    """
+    count = 0
+    if parallel and len(jobs) > 1:
+        count = (yield {"batch": jobs}) or 0
+    tail = [local(job) for job in jobs[count:]]
+    if not count:
+        return tail
+    replies = (yield {"collect": True}) or []
+    head = []
+    for index, job in enumerate(jobs[:count]):
+        try:
+            item = replies[index]
+            if job["kind"] == "anoint":
+                if not item or not item.get("ok") or not isinstance(item.get("scores"), dict):
+                    raise ValueError("Incomplete anoint scan")
+                head.append(item)
+                continue
+            ev = _probe_evaluation(item["ev"])
+            value = ev if job["kind"] == "eval" else (
+                item["xml"], ev, item["dps"], item["duty"], item["summary"])
+        except (IndexError, TypeError, KeyError, ValueError):
+            value = local(job)
+        head.append(value)
+    return head + tail
+
+
+def _synchronous_optimizer(steps):
+    """Keep the normal API synchronous. Decline any offer to offload a job."""
+    @wraps(steps)
+    def run(*args, **kwargs):
+        iterator = steps(*args, **kwargs)
+        try:
+            while True:
+                next(iterator)
+        except StopIteration as done:
+            return done.value
+    return run
+
+
+@_synchronous_optimizer
 def optimize_pob_xml(
     source: str,
     *,
@@ -1594,6 +1740,7 @@ def optimize_pob_xml(
     override_ascendancy: str | None = None,
     auto_fill_missing: bool = True,
     full_episodes: int = 60,
+    search_policy: str = "current",
     workers: int = 4,
     game_data: GameData | None = None,
     economy: EconomySnapshot | None = None,
@@ -2372,10 +2519,29 @@ def optimize_pob_xml(
             return _passes_regression_guardrails(cand_ev, cand_score)
 
         zero_dps_unmodeled = bool(eff_mode == "keep_gear" and not hydrated_baseline and ev_orig.stats.effective_dps <= 1.0)
+        # A browser can start an isolated trainer while the import search runs.
+        # Only the resolved host and search settings cross the worker boundary.
+        native_full = eff_mode == "full_upgrade"
+        compare_trainer = native_full or (
+            search_policy == "hybrid" and optimize_gear and optimize_skill_kit
+            and optimize_supports and optimize_tree and optimize_anoint
+            and unlock_keystones_ascendancy and respec_penalty <= 0 and not zero_dps_unmodeled
+        )
+        pending = False
+        if compare_trainer and not native_full and not (cancel_fn and cancel_fn()):
+            pending = yield dict(class_name=cls.name, ascendancy=asc.name, skill=main_gem.name,
+                                 budget=eff_budget, playstyle=eff_ps, level=orig_char_lvl,
+                                 iterations=max(1, int(tree_iterations)), seed=rng_seed)
         if zero_dps_unmodeled:
             auto_filled_notes.append(
                 f"Main skill '{ev_orig.main_skill_name or main_gem.name}' reports 0 DPS in PoB2 (unmodeled mechanic) — skipped destructive optimization to preserve your build"
             )
+
+        parallel = bool(pending and pending > 1)
+
+        def evaluate_batch(xmls):
+            return (yield from _ordered_probes(
+                [dict(kind="eval", xml=x) for x in xmls], lambda job: w.evaluate_xml(job["xml"]), parallel))
 
         if eff_mode == "keep_gear" and not zero_dps_unmodeled:
             def _is_lineage_sup(sup: GemInfo) -> bool:
@@ -2394,7 +2560,7 @@ def optimize_pob_xml(
                 cur_xml: str,
                 cur_ev: EvaluationResult,
                 cur_score: float,
-            ) -> tuple[str, EvaluationResult, float, list[GroupWitness]]:
+            ) -> Generator[dict, Any, tuple[str, EvaluationResult, float, list[GroupWitness]]]:
                 """Rebuild Spirit buffs & utility/debuff/combo groups around the locked Main Skill while keeping exact gear."""
                 _emit(f"Optimizing full skill kit (Spirit buffs + debuffs/combos) around {main_gem.name}…")
                 p_kit = _parse_xml_tree_and_skills(cur_xml, gd)
@@ -3080,6 +3246,34 @@ def optimize_pob_xml(
 
                     best_tp: dict[str, Any] | None = None
                     starved_queue: list[dict[str, Any]] = []
+                    def resolve_partners(probes):
+                        # Prime each generator through the attribute/Spirit checks.
+                        results = [None] * len(probes)
+                        waiting, jobs = [], []
+                        for i, probe in enumerate(probes):
+                            try:
+                                xml = next(probe)
+                            except StopIteration as done:
+                                results[i] = done.value
+                                continue
+                            waiting.append((i, probe))
+                            jobs.append(dict(kind="price", skill=main_gem.name, supports=cur_main_sups_k, xml=xml))
+
+                        def price(job):
+                            try:
+                                return _price_and_cache_xml(job["xml"], cur_main_sups_k, 1)
+                            except ValueError:
+                                return None
+
+                        prices = yield from _ordered_probes(jobs, price, parallel)
+                        for (i, probe), priced in zip(waiting, prices):
+                            try:
+                                probe.send(priced)
+                            except StopIteration as done:
+                                results[i] = done.value
+                        return results
+
+                    partners = []
                     for cand_cp in tourn_pairs:
                         if cancel_fn and cancel_fn():
                             break
@@ -3154,7 +3348,7 @@ def optimize_pob_xml(
                             _cand_cp: Any = cand_cp,
                             _p_gem_t: GemInfo = p_gem_t,
                             _p_lbl_t: str = p_lbl_t,
-                        ) -> tuple[dict[str, Any] | None, EvaluationResult | None, bool]:
+                        ):
                             trial_p_els = [*kit_skill_els, p_el_in]
                             trial_p_xml = _replace_xml_skill_groups(kit_xml, trial_p_els, main_group_idx=1)
                             trial_p_utils = [*chosen_util_dicts, {"label": _p_lbl_t, "gems": p_gems_in}]
@@ -3176,12 +3370,11 @@ def optimize_pob_xml(
                                 or ev_p0.stats.req_int > max(ev_p0.stats.int_val, base_req_int) + 0.5
                             ):
                                 return None, ev_p0, False
-                            try:
-                                conf_p_xml, raw_p_ev, dps_p, duty_p, rage_p = _price_and_cache_xml(
-                                    trial_p_xml, cur_main_sups_k, 1,
-                                )
-                            except ValueError:
+                            priced = yield trial_p_xml
+                            if priced is None:
                                 return None, ev_p0, True
+                            verified_cache[trial_p_xml] = verified_cache[priced[0]] = priced
+                            conf_p_xml, raw_p_ev, dps_p, duty_p, rage_p = priced
                             paid_p_ev = _paid_view(raw_p_ev, dps_p, duty_p, rage_p)
                             pob_sc_p = score_evaluation(paid_p_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
                             sim_p = _sim_with_geometry(
@@ -3213,7 +3406,13 @@ def optimize_pob_xml(
                                 False,
                             )
 
-                        cand_res, ev_p0_base, stalled_base = _eval_partner_spec(cand_p_gems_spec, cand_p_el)
+                        partners.append((cand_cp, p_gem_t, p_lbl_t, cand_p_gems_spec, _eval_partner_spec,
+                                         _eval_partner_spec(cand_p_gems_spec, cand_p_el)))
+
+                    outcomes = yield from resolve_partners([item[-1] for item in partners])
+                    for partner, outcome in zip(partners, outcomes):
+                        cand_cp, p_gem_t, p_lbl_t, cand_p_gems_spec, _eval_partner_spec, _ = partner
+                        cand_res, ev_p0_base, stalled_base = outcome
 
                         # Check whether this partner's paid rotation is resource-starved; defer sustain tuning
                         # to Phase B below so we only spend extra rotation probes on the top 2 starved contenders.
@@ -3224,13 +3423,11 @@ def optimize_pob_xml(
                         if cand_res is not None:
                             pay_p = (cand_res.get("rage") or {}).get("payment") if isinstance(cand_res.get("rage"), dict) else None
                             if isinstance(pay_p, dict):
-                                wait_s_p = float(pay_p.get("waiting", 0.0) or 0.0)
-                                mana_wait_p = float(pay_p.get("mana_waiting", wait_s_p) or 0.0)
-                                life_wait_p = float(pay_p.get("life_waiting", 0.0) or 0.0)
-                                if wait_s_p > 5.0 or mana_wait_p > 5.0 or life_wait_p > 5.0:
+                                wait_s_p, needs_mana, needs_life = payment_pressure(pay_p)
+                                if needs_mana or needs_life:
                                     starved_p = True
-                                    mana_starved_p = mana_wait_p > 2.0 or (wait_s_p > 5.0 and life_wait_p <= 2.0)
-                                    life_starved_p = life_wait_p > 2.0
+                                    mana_starved_p = needs_mana
+                                    life_starved_p = needs_life
                             else:
                                 paid_chk_p = evaluate_paid_boss_cycle(
                                     main_gem,
@@ -3247,11 +3444,8 @@ def optimize_pob_xml(
 
                         if starved_p and len(cand_p_gems_spec) >= 2:
                             base_dps_q = float(cand_res["dps"]) if cand_res is not None else 0.0
-                            unstarved_est = (
-                                base_dps_q * (60.0 / max(8.0, 60.0 - min(52.0, wait_s_p)))
-                                if cand_res is not None
-                                else 1e9
-                            )
+                            priority = (repair_priority(base_dps_q, wait_s_p, float(cand_res["joint"]))
+                                        if cand_res is not None else (1e9, 0.0))
                             starved_queue.append({
                                 "cand_cp": cand_cp,
                                 "p_gem_t": p_gem_t,
@@ -3261,7 +3455,7 @@ def optimize_pob_xml(
                                 "ev_p0_base": ev_p0_base,
                                 "mana_starved": mana_starved_p,
                                 "life_starved": life_starved_p,
-                                "priority": (float(cand_res["joint"]) if cand_res is not None else 0.0, unstarved_est),
+                                "priority": priority,
                                 "eval_fn": _eval_partner_spec,
                             })
 
@@ -3276,7 +3470,7 @@ def optimize_pob_xml(
                     # Phase B: Generic partner sustain-support optimization on at most the top 2 starved contenders.
                     # Zero hardcoded gem names: finds the weakest damage support slot via live PoB2 leave-one-out
                     # and tests legal cost/leech/sustain supports from `candidate_partner_sustain_supports(...)`.
-                    starved_queue.sort(key=lambda q: (q["priority"][1], q["priority"][0]), reverse=True)
+                    starved_queue.sort(key=lambda q: q["priority"], reverse=True)
                     for sq in starved_queue[:2]:
                         if cancel_fn and cancel_fn():
                             break
@@ -3311,8 +3505,8 @@ def optimize_pob_xml(
                         p_sup_specs = p_gems_s[1:]
                         drop_slot = len(p_sup_specs) - 1
                         if len(p_sup_specs) > 1:
-                            best_rem_dps = -1.0
-                            best_rem_nonlin = False
+                            removal_probes = []
+                            removals = []
                             p_grp_idx_loo = len(kit_skill_els) + 1
                             for _si_loo in range(len(p_sup_specs)):
                                 _sn_loo = str(p_sup_specs[_si_loo].get("name", "") or "")
@@ -3328,21 +3522,17 @@ def optimize_pob_xml(
                                 _loo_xml = _replace_xml_skill_groups(
                                     kit_xml, [*kit_skill_els, _loo_el], main_group_idx=p_grp_idx_loo,
                                 )
-                                _ev_loo = w.evaluate_xml(_loo_xml)
+                                removals.append((_si_loo, _is_nonlin_loo, _loo_xml))
+                            removal_evs = yield from evaluate_batch([row[2] for row in removals])
+                            for (_si_loo, _is_nonlin_loo, _), _ev_loo in zip(removals, removal_evs):
                                 _rem_dps = float(_ev_loo.stats.effective_dps or 0.0) if _ev_loo.ok else -1.0
-                                if _rem_dps > best_rem_dps + 1e-3 or (
-                                    abs(_rem_dps - best_rem_dps) <= 1e-3 and _is_nonlin_loo and not best_rem_nonlin
-                                ):
-                                    best_rem_dps = _rem_dps
-                                    best_rem_nonlin = _is_nonlin_loo
-                                    drop_slot = _si_loo
+                                removal_probes.append((_si_loo, _rem_dps, _is_nonlin_loo))
+                            drop_slot = weakest_slot(removal_probes, drop_slot)
 
                         low_wait_hits = 0
+                        swaps = []
                         for sust_g in sustain_cands_p:
                             if cancel_fn and cancel_fn():
-                                break
-                            # Once 2 distinct sustain candidates already eliminated wait (<= 2.0s), skip slower fallbacks
-                            if low_wait_hits >= 2:
                                 break
                             sust_lvl = _cap_gem_level_for_attrs(
                                 sust_g, min(20, char_lvl_k), cur_str_k, cur_dex_k, cur_int_k,
@@ -3360,7 +3550,17 @@ def optimize_pob_xml(
                                 gd,
                                 include_in_full_dps=bool(cand_cp_s.include_partner_in_full_dps),
                             )
-                            swapped_res, _, _ = eval_fn_s(swapped_p_gems, swapped_p_el)
+                            swaps.append(eval_fn_s(swapped_p_gems, swapped_p_el))
+
+                        # The first two always run. Keep the third conditional.
+                        first = yield from resolve_partners(swaps[:2])
+                        for swap_idx in range(len(swaps)):
+                            if low_wait_hits >= 2 or (cancel_fn and cancel_fn()):
+                                break
+                            if swap_idx < len(first):
+                                swapped_res, _, _ = first[swap_idx]
+                            else:
+                                swapped_res, _, _ = (yield from resolve_partners([swaps[swap_idx]]))[0]
                             if swapped_res is None:
                                 continue
                             sw_pay = (swapped_res.get("rage") or {}).get("payment") if isinstance(swapped_res.get("rage"), dict) else None
@@ -3800,7 +4000,8 @@ def optimize_pob_xml(
 
             # 0. Optional Full Skill Kit Pass (keeps exact gear + locked Main Skill, optimizes Spirit buffs & utility/debuff gems)
             if optimize_skill_kit and not (cancel_fn and cancel_fn()):
-                working_xml, best_ev, best_score, norm_witnesses = _run_skill_kit_pass(working_xml, best_ev, best_score)
+                working_xml, best_ev, best_score, norm_witnesses = yield from _run_skill_kit_pass(
+                    working_xml, best_ev, best_score)
             elif _is_spirit_minion_gem(main_gem) and not (cancel_fn and cancel_fn()):
                 _m_xml0, _m_ev0, _ = _solve_xml_minion_count(w, working_xml, main_gem, gd)
                 if _m_ev0.ok and _m_xml0 != working_xml:
@@ -4479,12 +4680,8 @@ def optimize_pob_xml(
                                 anoint_nid_to_name[int(nid)] = nm
 
                             cand_nots: list[tuple[float, str]] = []
-                            an_raw_res = w.score_passive_nodes(
-                                node_ids=list(anoint_nid_to_name.keys()),
-                                include_allocated=False,
-                                include_keystones=False,
-                                fast=True,
-                            )
+                            an_raw_res = yield from _anoint_scan(
+                                w, opt_xml, list(anoint_nid_to_name), int(pending or 1))
                             if an_raw_res.get("ok") and an_raw_res.get("scores"):
                                 an_weights = _scalarize_node_vectors(
                                     an_raw_res["scores"], ev_pre_an, tier, eff_ps, gd, def_scale=1.0
@@ -4512,11 +4709,12 @@ def optimize_pob_xml(
                             has_existing_valid_anoint = bool(cur_anoint_low and cur_anoint_low not in tree_nots_low and not was_hyd_an)
                             min_an_sc_gain = 0.35 if has_existing_valid_anoint else 0.15
                             an_limit = 8 if (use_node_power or two_round) else 6
-                            for idx_a, (_, nm) in enumerate(cand_nots[:an_limit], start=1):
+                            anoints = [(nm, _replace_amulet_anoint_in_xml(opt_xml, amulet_id, nm))
+                                       for _, nm in cand_nots[:an_limit]]
+                            anoint_evs = yield from evaluate_batch([xml for _, xml in anoints])
+                            for idx_a, ((nm, cand_axml), ev_a_raw) in enumerate(zip(anoints, anoint_evs), start=1):
                                 if cancel_fn and cancel_fn():
                                     break
-                                cand_axml = _replace_amulet_anoint_in_xml(opt_xml, amulet_id, nm)
-                                ev_a_raw = w.evaluate_xml(cand_axml)
                                 if not ev_a_raw.ok:
                                     continue
                                 ev_a, sc_a = _score_opt(ev_a_raw)
@@ -4566,56 +4764,24 @@ def optimize_pob_xml(
                                         verified_checkpoints.append(opt_xml)
                                 except ValueError:
                                     pass
-        elif eff_mode == "full_upgrade":
-            # Mode B: Full M.E.T.A. Upgrade (Tree + Supports + Spirit + Gear/Uniques)
-            w.close()
-            _emit(f"Running Full M.E.T.A. Upgrade for {asc.name} — {main_gem.name} ({eff_budget}, {eff_ps})...")
-            with tempfile.TemporaryDirectory(prefix="meta_opt_") as tmp_dir:
-                tmp_arch_path = Path(tmp_dir) / "focused_opt.json"
-                # Seed from any existing elite for this archetype if present
-                existing_ap = archive_path_for_budget(eff_budget, cache_dir, one_button=False, playstyle=eff_ps)
-                best_entry: ArchiveEntry | None = None
-                if existing_ap.exists():
-                    ex_arch = MAPElitesArchive(path=existing_ap)
-                    best_entry = next(
-                        (
-                            e for e in ex_arch.archetypes.values()
-                            if e.ascendancy_name.lower() == asc.name.lower() and e.main_skill.lower() == main_gem.name.lower()
-                        ),
-                        None,
-                    )
-
-                summary = train_on_simulator(
-                    game_data=gd,
-                    economy=econ,
-                    episodes=max(12, min(400, int(full_episodes))),
-                    budget_name=eff_budget,
-                    top_n=3,
-                    tree_iterations=max(15, min(60, int(tree_iterations))),
-                    mode="seeded",
-                    class_filter=cls.name,
-                    ascendancy_filter=asc.name,
-                    skill_filter=main_gem.name,
-                    all_skills=True,
-                    reset_archive=True,
-                    workers=max(1, min(12, int(workers))),
-                    enable_uniques=eff_budget != "ssf",
-                    enable_weapon_sets=True,
-                    enable_crossover=True,
-                    one_button=False,
-                    playstyle=eff_ps,
-                    archive_path=tmp_arch_path,
-                    use_discovered_combos=True,
+        trainer_xml = None
+        trainer_search = None
+        if compare_trainer and not (cancel_fn and cancel_fn()):
+            _emit(f"Testing trainer packages for {asc.name} — {main_gem.name}…")
+            try:
+                # None means the remote runtime failed. Retry locally in that case.
+                reply = (yield None) if pending else None
+                trainer_xml, trainer_search = reply if reply is not None else _focused_candidate(
+                    w, gd, econ, cache_dir, cls, asc, main_gem, eff_budget, eff_ps,
+                    tier.character_level if native_full else orig_char_lvl,
+                    max(1, int(tree_iterations)), max(1, min(400, int(full_episodes))) if native_full else 1,
+                    max(1, min(12, int(workers))) if native_full else 1, rng_seed, _emit, cancel_fn,
                 )
-                trained_entry = summary.top_elites[0][1] if summary.top_elites else None
-                chosen_entry = trained_entry
-                if best_entry is not None and (chosen_entry is None or best_entry.fitness > chosen_entry.fitness):
-                    chosen_entry = best_entry
-
-            w = PoBWorker()
-            if chosen_entry is not None:
-                _emit("Exporting Desktop-parity PoB2 XML for optimized build...")
-                opt_xml, opt_build_json = _export_entry_to_xml(w, gd, econ, chosen_entry, eff_budget, False)
+            except Exception as exc:
+                if native_full:
+                    raise
+                trainer_search = dict(status="unavailable", selected=False, episodes=0)
+                auto_filled_notes.append(f"Trainer comparison unavailable ({exc}). Kept import search active.")
 
         # Final apples-to-apples evaluation of Optimized XML + strict no-regression guarantee
         _emit("Running final Boss & T15 Map benchmark on optimized build...")
@@ -4624,7 +4790,14 @@ def optimize_pob_xml(
         candidates = [opt_xml]
         if eff_mode == "keep_gear":
             candidates.extend((locals().get("pre_anoint_xml"), working_xml, *reversed(verified_checkpoints)))
+        # Select the best eligible imported checkpoint as before, then compare
+        # that finalist and the trainer XML with a common seed and encounter budget.
+        if trainer_xml:
+            candidates.append(trainer_xml)
+        chosen = None
         for candidate in dict.fromkeys(candidates):
+            if chosen and candidate != trainer_xml:
+                continue
             if not candidate or candidate == orig_xml:
                 continue
             parsed = _parse_xml_tree_and_skills(candidate, gd)
@@ -4645,10 +4818,21 @@ def optimize_pob_xml(
             score = score_evaluation(verified, tier, main_gem, est_div, playstyle=eff_ps).overall
             if not _is_acceptable_upgrade(verified, score):
                 continue
+            rank = score
+            if trainer_xml:
+                report = _sim_with_geometry(verified, wits_for_sim=raw.group_witnesses)
+                rank = joint_fitness(score, report.combined_sim_score)
+                if rank < joint_fitness(score_orig, sim_orig["combined_sim_score"]):
+                    continue
+            if chosen is None or rank > chosen[0]:
+                chosen = rank, confirmed, verified, score, rage, candidate == trainer_xml
+        if chosen:
+            _, confirmed, ev_opt, score_opt, opt_rage, from_trainer = chosen
             if confirmed != opt_xml:
                 opt_build_json = ""
-            opt_xml, ev_opt, score_opt, opt_rage = confirmed, verified, score, rage
-            break
+            opt_xml = confirmed
+            if trainer_search:
+                trainer_search["selected"] = from_trainer
         else:
             opt_xml, ev_opt, score_opt, opt_rage = orig_xml, ev_orig, score_orig, original_rage
             opt_build_json = ""
@@ -4952,6 +5136,7 @@ def optimize_pob_xml(
         return {
             "ok": True,
             "mode": eff_mode,
+            **({"trainer_search": trainer_search} if trainer_search else {}),
             "playstyle": eff_ps,
             "budget": eff_budget,
             "improved": improved,
@@ -4983,3 +5168,8 @@ def optimize_pob_xml(
         }
     finally:
         w.close()
+
+
+# The first yield offers a trainer job. Send True to accept it, then send
+# (XML, metadata) at the join point. Closing the iterator releases PoB.
+optimize_pob_steps = optimize_pob_xml.__wrapped__

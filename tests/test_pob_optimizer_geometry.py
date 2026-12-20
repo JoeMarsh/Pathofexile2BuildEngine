@@ -442,9 +442,9 @@ def test_classify_opt_skill_role_preserves_partner_and_clear_roles():
     assert _classify_opt_skill_role("Mobility (Leap Slam)", "Leap Slam", is_main=False, spirit_names_low=sp) == "utility"
 
 
-def _build_portable_mana_starved_shield_wall_sunder_xml() -> str:
-    """Self-contained Lv 92 Shield Wall + mana-starved 6-link Sunder PoB2 XML (zero mana regen on rings/amulet)."""
-    spec = {
+def _mana_starved_wall_spec():
+    """Self-contained Lv 92 Shield Wall + mana-starved 6-link Sunder (zero mana regen on rings/amulet)."""
+    return {
         "classId": 6,
         "ascendancyId": 3,
         "level": 92,
@@ -634,10 +634,42 @@ def _build_portable_mana_starved_shield_wall_sunder_xml() -> str:
         "includeGroupWitness": True,
         "includeExports": True,
     }
+
+
+def _build_portable_mana_starved_shield_wall_sunder_xml() -> str:
+    spec = _mana_starved_wall_spec()
     with closing(PoBWorker()) as worker:
         ev = worker.evaluate_spec(spec)
         assert ev.ok and ev.pob_xml, ev.error
         return ev.pob_xml
+
+
+def test_early_screen_repairs_fixed_partner_without_mutating_seed():
+    from copy import deepcopy
+    from poe2_engine.partner_screen import screen_partner
+    from poe2_engine.synergy import get_synergy_graph
+
+    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+    spec = _mana_starved_wall_spec()
+    original = deepcopy(spec)
+    main = gd.find_gem("Shield Wall")
+    pairs = get_synergy_graph(gd).candidate_combo_partners(main, weapon_type="One Hand Mace", limit=6)
+    sunder = next(p for p in pairs if p.partner_skill == "Sunder")
+    links = [gd.find_gem(s["name"]) for s in spec["skills"][0]["gems"][1:]]
+    trace = {}
+    with closing(PoBWorker()) as worker:
+        result = screen_partner(worker, gd, spec, main, links, [gd.find_gem("Eternal Rage")], None,
+                                [spec["skills"][-1]], sunder, pairs, 1, fixed_partner=True, trace=trace)
+    assert spec == original
+    assert result, trace
+    pair, groups, supports, updated, ev = result
+    assert pair.partner_skill == "Sunder"
+    assert groups[0] == updated["skills"][-1] and ev.ok
+    rows = trace["partner_screen"]
+    assert 2 <= len(rows) <= 3 and {r["partner"] for r in rows} == {"Sunder"}
+    winner = next(r for r in rows if r["links"] == supports)
+    assert winner["dps"] > rows[0]["dps"]
+    assert winner["waiting"] < rows[0]["waiting"]
 
 
 def test_pob_optimizer_starved_partner_sustain_swap_and_leveling_roles():
