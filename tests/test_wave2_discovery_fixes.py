@@ -73,22 +73,30 @@ def test_trenchtimbre_slot_compatible_only_for_minion_sceptre():
 def test_grip_of_kulemak_minion_variants():
     gd = load_game_data()
     kulemak_raw = gd.uniques_by_name["Grip of Kulemak"]["raw"]
+    variants = [
+        ln.split(":", 1)[1].strip().lower()
+        for ln in kulemak_raw.splitlines()
+        if ln.strip().startswith("Variant:")
+    ]
+    def _vidx(sub: str) -> int:
+        return next(i for i, v in enumerate(variants, start=1) if sub in v)
+
     minion_formatted = format_unique_for_pob(
         kulemak_raw, slot="Ring 1", tier_name="endgame",
         offense_profile="minion", defense_profile="ci_es", element="fire", is_minion=True,
     )
     # Must select spirit / ES variants rather than player damage-as-extra-fire / ignite magnitude
-    assert "Selected Variant: 20" in minion_formatted  # Amanamu Increased Spirit Percent
-    assert "Selected Alt Variant: 27" in minion_formatted  # Amanamu Spirit Efficiency
-    assert "Selected Alt Variant Two: 46" in minion_formatted  # Kurgal Flat Spirit (>=200 Int)
-    assert "Selected Alt Variant Three: 52" in minion_formatted  # Kurgal Increased ES Percent
+    assert f"Selected Variant: {_vidx('amanamu increased spirit percent')}" in minion_formatted
+    assert f"Selected Alt Variant: {_vidx('amanamu spirit efficiency')}" in minion_formatted
+    assert f"Selected Alt Variant Two: {_vidx('kurgal flat spirit if at least 200 intelligence')}" in minion_formatted
+    assert f"Selected Alt Variant Three: {_vidx('kurgal increased energy shield percent')}" in minion_formatted
 
     # Non-minion fire build keeps fire/ignite variants
     fire_formatted = format_unique_for_pob(
         kulemak_raw, slot="Ring 1", tier_name="endgame",
         offense_profile="ignite", defense_profile="es_hybrid", element="fire", is_minion=False,
     )
-    assert "Selected Variant: 10" in fire_formatted
+    assert f"Selected Variant: {_vidx('amanamu damage as extra fire')}" in fire_formatted
 
 
 def test_tangletongue_not_hardcoded_banned_on_elemental_hit():

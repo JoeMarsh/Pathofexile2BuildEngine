@@ -138,7 +138,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         )
         assert ("Cold Exposure" in p_sups) or ("Breachlord's Rift" in p_sups)
 
-        # 5. Isolate penetration from losing the rare amulet's damage rolls.
+        # 5. PoE2 1.0 Version: Current formatting on The Pandemonius + live penetration isolation on Leopold's Applause.
         pand = next((u for u in gd.uniques if u.get("name") == "The Pandemonius"), None)
         assert pand is not None
         no_curse_u = [g for g in u_groups if g.get("gems") and g["gems"][0].get("name") == "Permafrost Bolts"]
@@ -148,16 +148,25 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             tier.gem_level, tier.gem_quality, no_curse_cfg, utility_groups=no_curse_u, game_data=gd,
         ))
         rare_am_raw = next((str(it["raw"]) for it in gear.items if it.get("slot") == "Amulet"), "")
-        raw = format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet")
+        pand_raw = format_unique_for_pob(str(pand["raw"]), replaced_rare_raw=rare_am_raw, slot="Amulet")
+        if "Version:" in str(pand["raw"]):
+            assert "Selected Version:" in pand_raw
+        else:
+            assert "Selected Variant:" in pand_raw
+
+        leopold = next((u for u in gd.uniques if u.get("name") == "Leopold's Applause"), None)
+        assert leopold is not None
+        rare_gl_raw = next((str(it["raw"]) for it in gear.items if it.get("slot") == "Gloves"), "")
+        raw = format_unique_for_pob(str(leopold["raw"]), replaced_rare_raw=rare_gl_raw, slot="Gloves")
         raw += "\n+60 to all Attributes"
         control = "\n".join(line for line in raw.splitlines() if "Damage Penetrates" not in line)
         assert control != raw
         u_batch = w.score_items([
-            {"id": "pand", "slot": "Amulet", "raw": raw},
-            {"id": "control", "slot": "Amulet", "raw": control},
+            {"id": "pen", "slot": "Gloves", "raw": raw},
+            {"id": "control", "slot": "Gloves", "raw": control},
         ])
         assert u_batch.get("ok") is True
-        assert float(u_batch["scores"]["pand"]["dps"]) > float(u_batch["scores"]["control"]["dps"]) * 1.15
+        assert float(u_batch["scores"]["pen"]["dps"]) > float(u_batch["scores"]["control"]["dps"]) * 1.05
 
         # 6. Act 1 (Stage 1 Lv 14) leveling roadmap selects Herald of Ice (3-Link) & Permafrost Bolts (3-Link) & down-tiers II->I
         dummy_entry = ArchiveEntry.from_dict({
@@ -2354,6 +2363,91 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
     final_stg_nodes = stgs_55[-1].get("nodes") or []
     assert len(final_stg_nodes) >= 95, f"Expected projected roadmap >=95 nodes past Lv 55, got {len(final_stg_nodes)}"
     assert int(stgs_55[-1].get("ascPoints") or 0) == 8
+
+
+def test_unique_version_current_resolution_and_tag_filtering():
+    """PoE2 1.0 Version:/{version:N} resolution prefers Version: Current and filters legacy mod lines cleanly."""
+    from poe2_engine.gear import resolve_belt_charm_slots
+    from poe2_engine.site_exporter import _clean_unique_stats, _parse_item_summary
+    from poe2_engine.uniques import _active_unique_text, format_unique_for_pob, resolve_selected_version
+
+    # 1. Version: Current at index 3 (The Pandemonius style): drops legacy {version:1} / {version:1,2} lines
+    pand_raw = (
+        "The Pandemonius\n"
+        "Lapis Amulet\n"
+        "Version: Pre 0.4.0\n"
+        "Version: Pre 1.0.0\n"
+        "Version: Current\n"
+        "Implicits: 2\n"
+        "{version:3}Grants Skill: Level (1-20) Heart of Ice\n"
+        "{tags:attribute}+(10-15) to Intelligence\n"
+        "{version:1}{tags:cold_resistance}+(20-30)% to Cold Resistance\n"
+        "{version:2,3}{tags:cold_resistance}+(50-100)% to Cold Resistance\n"
+        "{version:1,2}{tags:elemental_damage}Damage Penetrates 75% Cold Resistance\n"
+        "{version:3}Hits treat Frozen Enemy Monster Elemental Resistance values as inverted\n"
+        "Blind Chilled enemies on Hit\n"
+    )
+    formatted = format_unique_for_pob(pand_raw, slot="Amulet")
+    assert "Selected Version: 3" in formatted
+    # Idempotent on re-format (no duplicate Selected Version headers)
+    reformatted = format_unique_for_pob(formatted, slot="Amulet")
+    assert reformatted.count("Selected Version:") == 1
+
+    active_txt = _active_unique_text(formatted)
+    assert "heart of ice" in active_txt
+    assert "+(50-100)% to cold resistance" in active_txt
+    assert "treat frozen enemy" in active_txt
+    assert "damage penetrates 75%" not in active_txt
+    assert "+(20-30)%" not in active_txt
+    assert "{tags:" not in active_txt
+
+    base_nm, imps, exps = _clean_unique_stats(formatted)
+    assert base_nm == "Lapis Amulet"
+    assert any("Heart of Ice" in m for m in imps)
+    assert any("+(50-100)% to Cold Resistance" in m for m in exps)
+    assert any("Hits treat Frozen Enemy" in m for m in exps)
+    assert not any("Damage Penetrates 75%" in m for m in exps)
+    assert not any("+(20-30)%" in m for m in exps)
+
+    summary = _parse_item_summary(formatted, "Amulet")
+    assert summary["name"] == "The Pandemonius"
+    assert any("Hits treat Frozen Enemy" in m for m in summary["mods"])
+    assert not any("Damage Penetrates 75%" in m for m in summary["mods"])
+
+    # 2. Version: Current NOT last (Death's Harp style: Current at index 5 of 6)
+    non_last_raw = (
+        "Death's Harp\n"
+        "Dualstring Bow\n"
+        "Version: Pre 0.2.0\n"
+        "Version: Pre 0.3.0\n"
+        "Version: Pre 0.5.0\n"
+        "Version: Pre 1.0.0\n"
+        "Version: Current\n"
+        "Version: Pre 0.4.0\n"
+        "Implicits: 0\n"
+        "{version:5}Bow Attacks fire 3 additional Arrows\n"
+        "{version:6}Bow Attacks fire 1 additional Arrow\n"
+    )
+    assert resolve_selected_version(non_last_raw.splitlines()) == (5, 6)
+    harp_fmt = format_unique_for_pob(non_last_raw, slot="Weapon 1")
+    assert "Selected Version: 5" in harp_fmt
+    harp_active = _active_unique_text(harp_fmt)
+    assert "3 additional arrows" in harp_active
+    assert "1 additional arrow" not in harp_active
+
+    # 3. resolve_belt_charm_slots respects {version:N} tags
+    belt_raw = (
+        "Rarity: UNIQUE\n"
+        "Test Versioned Belt\n"
+        "Rawhide Belt\n"
+        "Version: Pre 1.0.0\n"
+        "Version: Current\n"
+        "Selected Version: 2\n"
+        "Implicits: 0\n"
+        "{version:1}Has 1 Charm Slot\n"
+        "{version:2}Has 3 Charm Slots\n"
+    )
+    assert resolve_belt_charm_slots(belt_raw) == 3
 
 
 

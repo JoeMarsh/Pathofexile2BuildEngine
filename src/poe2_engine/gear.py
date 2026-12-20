@@ -1069,24 +1069,50 @@ def resolve_belt_charm_slots(belt_raw: str) -> int:
             return max(1, min(3, int(m_hdr.group(1))))
 
     selected_var: str | None = None
+    version_count = 0
+    current_ver_idx = 0
+    explicit_ver = 0
     for ln in lines:
-        m_sv = re.match(r"^Selected Variant:\s*(\S+)", ln, re.I)
-        if m_sv:
-            selected_var = m_sv.group(1).strip()
-            break
+        if ln.startswith("Version:"):
+            version_count += 1
+            if "current" in ln.split(":", 1)[1].strip().lower():
+                current_ver_idx = version_count
+        elif ln.startswith("Selected Version:"):
+            m_sver = re.match(r"^Selected Version:\s*(\d+)", ln, re.I)
+            if m_sver:
+                explicit_ver = int(m_sver.group(1))
+        elif selected_var is None:
+            m_sv = re.match(r"^Selected Variant:\s*(\S+)", ln, re.I)
+            if m_sv:
+                selected_var = m_sv.group(1).strip()
+    selected_ver = (
+        explicit_ver
+        if 1 <= explicit_ver <= version_count
+        else (current_ver_idx if current_ver_idx > 0 else version_count)
+    )
 
     base_slots: int | None = None
     extra_slots = 0
     for ln in lines:
-        m_v = re.match(r"^\{variant:([^}]+)\}(.*)$", ln)
-        if m_v:
-            v_toks = {p.strip() for p in m_v.group(1).split(",")}
-            if selected_var is not None and selected_var not in v_toks:
-                continue
-            ln = m_v.group(2).strip()
-        m_r = re.search(r"\{range:([0-9.]+)\}", ln)
+        rem = ln
+        skip_ln = False
+        while rem.startswith("{"):
+            m_tg = re.match(r"^\{(version|variant|group|base):([^}]+)\}(.*)$", rem)
+            if not m_tg:
+                break
+            tk, tv, rem = m_tg.group(1), m_tg.group(2), m_tg.group(3).strip()
+            toks = {p.strip() for p in tv.split(",") if p.strip()}
+            if tk == "version" and selected_ver > 0 and str(selected_ver) not in toks:
+                skip_ln = True
+                break
+            if tk == "variant" and selected_var is not None and selected_var not in toks:
+                skip_ln = True
+                break
+        if skip_ln:
+            continue
+        m_r = re.search(r"\{range:([0-9.]+)\}", rem)
         r_val = float(m_r.group(1)) if m_r else 0.5
-        clean = re.sub(r"\{[^}]+\}", "", ln).strip()
+        clean = re.sub(r"\{[^}]+\}", "", rem).strip()
 
         m_base_rng = re.search(r"\bHas\s+\((\d+)-(\d+)\)\s+Charm\s+Slots?\b", clean, re.I)
         if m_base_rng:

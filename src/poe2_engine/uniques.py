@@ -89,6 +89,77 @@ def _rare_slot_credit(gear: GearPlan) -> float:
     return max(0., gear.estimated_divines - unique_cost) * .12
 
 
+def resolve_selected_version(lines: list[str]) -> tuple[int, int]:
+    """Return `(selected_version_idx, version_count)` for a PoB2 item text block.
+
+    Honors an explicit `Selected Version: N` header when present and in-range; otherwise
+    prefers the 1-based `Version: Current` entry (e.g. `Death's Harp`, where `Current` is
+    not the final `Version:` line), falling back to the last `Version:` entry.
+    """
+    version_count = 0
+    current_ver_idx = 0
+    explicit_ver = 0
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("Version:"):
+            version_count += 1
+            if "current" in s.split(":", 1)[1].strip().lower():
+                current_ver_idx = version_count
+        elif s.startswith("Selected Version:"):
+            m_sv = re.search(r":\s*(\d+)", s)
+            if m_sv:
+                explicit_ver = int(m_sv.group(1))
+    if version_count <= 0:
+        return 0, 0
+    if 1 <= explicit_ver <= version_count:
+        return explicit_ver, version_count
+    if current_ver_idx > 0:
+        return current_ver_idx, version_count
+    return version_count, version_count
+
+
+def filter_unique_mod_line(
+    line: str,
+    *,
+    selected_version: int = 0,
+    allowed_variants: set[str] | None = None,
+    strip_inline_tags: bool = True,
+) -> str | None:
+    """Filter a PoB2 item mod line against active `{version:...}` / `{variant:...}` tags.
+
+    Returns `None` if the line belongs to an inactive version or variant; otherwise returns
+    the remaining mod text (with `{...}` prefix tags stripped when `strip_inline_tags=True`).
+    """
+    rem = line.strip()
+    if not rem:
+        return None
+    kept_prefixes: list[str] = []
+    while rem.startswith("{"):
+        m_tag = re.match(r"^\{([^}:]+)(?::([^}]*))?\}(.*)$", rem)
+        if not m_tag:
+            break
+        t_kind = m_tag.group(1).strip().lower()
+        t_val = (m_tag.group(2) or "").strip()
+        full_tag = rem[: m_tag.start(3)]
+        rem = m_tag.group(3).strip()
+        if t_kind == "version" and selected_version > 0:
+            t_parts = {p.strip() for p in t_val.split(",") if p.strip()}
+            if str(selected_version) not in t_parts:
+                return None
+        elif t_kind == "variant" and allowed_variants:
+            t_parts = {p.strip() for p in t_val.split(",") if p.strip()}
+            if not (t_parts & allowed_variants):
+                return None
+        elif not strip_inline_tags and t_kind not in ("version", "variant", "group", "base"):
+            kept_prefixes.append(full_tag)
+    if not rem:
+        return None
+    if strip_inline_tags:
+        rem = re.sub(r"\{[^}]+\}", "", rem).strip()
+        return rem or None
+    return "".join(kept_prefixes) + rem
+
+
 def _active_unique_text(raw: str) -> str:
     """Extract only active (Current) variant/version lines so multi-variant uniques don't spam keyword counts.
 
@@ -99,18 +170,16 @@ def _active_unique_text(raw: str) -> str:
     if not lines:
         return ""
     variant_count = 0
-    version_count = 0
     current_idx = 0
     has_alt_variant = False
     has_variant_group = False
     selected_variants: set[str] = set()
+    sel_ver, _ = resolve_selected_version(lines)
     for ln in lines:
         if ln.startswith("Variant:"):
             variant_count += 1
             if "current" in ln.lower():
                 current_idx = variant_count
-        elif ln.startswith("Version:"):
-            version_count += 1
         elif ln.startswith("Has Alt Variant"):
             has_alt_variant = True
         elif ln.startswith("Selected Variant Group:") or "{group:" in ln:
@@ -132,22 +201,14 @@ def _active_unique_text(raw: str) -> str:
     for ln in lines:
         if ln.startswith(("Variant:", "Version:", "Base Variant:", "League:", "Source:", "Has Alt", "Selected ", "Allow Duplicate", "Implicits:", "Rarity:")):
             continue
-        rem = ln
-        skip_line = False
-        while rem.startswith("{"):
-            m_tag = re.match(r"^\{(version|variant|group|base):([^}]+)\}(.*)$", rem)
-            if not m_tag:
-                break
-            t_kind, t_val, rem = m_tag.group(1), m_tag.group(2), m_tag.group(3).strip()
-            t_parts = {p.strip() for p in t_val.split(",")}
-            if t_kind == "version" and version_count > 0 and str(version_count) not in t_parts:
-                skip_line = True
-                break
-            if t_kind == "variant" and active_set and not (t_parts & active_set):
-                skip_line = True
-                break
-        if not skip_line and rem:
-            kept.append(rem)
+        cleaned = filter_unique_mod_line(
+            ln,
+            selected_version=sel_ver,
+            allowed_variants=active_set or None,
+            strip_inline_tags=True,
+        )
+        if cleaned:
+            kept.append(cleaned)
     return "\n".join(kept[:18]).lower()
 
 
@@ -255,7 +316,7 @@ def format_unique_for_pob(
 
     variant_count = 0
     current_idx = 0
-    version_count = 0
+    sel_ver, version_count = resolve_selected_version(lines)
     has_alt_variant = False
     first_low = lines[0].lower()
     is_darkness_enthroned = "darkness enthroned" in first_low
@@ -272,8 +333,6 @@ def format_unique_for_pob(
                 current_idx = variant_count
             if "body armour" in vlabel:
                 body_armour_variant_idx = variant_count
-        elif ln.startswith("Version:"):
-            version_count += 1
         elif ln.startswith("Has Alt Variant:"):
             has_alt_variant = True
         elif ln.startswith("Selected Variant Group:") or "{group:" in ln:
@@ -286,8 +345,9 @@ def format_unique_for_pob(
         out.append(ln)
 
     if version_count > 0:
+        out = [ln for ln in out if not ln.startswith("Selected Version:")]
         last_ver = max(i for i, ln in enumerate(out) if ln.startswith("Version:"))
-        out.insert(last_ver + 1, f"Selected Version: {version_count}")
+        out.insert(last_ver + 1, f"Selected Version: {sel_ver}")
     if variant_count > 0 and is_grip_of_kulemak:
         # Replace default dummy variants (1, 2, 3, 4) with 4 archetype-matched Abyssal Signet variants on Grip of Kulemak
         out = [ln for ln in out if not ln.startswith(("Selected Variant:", "Selected Alt Variant"))]
@@ -407,15 +467,19 @@ def format_unique_for_pob(
     # Respect explicit counts on imported items, including legacy or corrupted copies.
     if "augment socket" in text.lower() and not any(ln.startswith(("Sockets:", "Rune:", "{rune}")) for ln in out):
         selected = next((ln.split(":", 1)[1].strip() for ln in out if ln.startswith("Selected Variant:")), "")
+        sel_v_set = {selected} if selected else None
         count, rune_slot = 0, slot
         for ln in out:
-            variant = re.match(r"^\{variant:([\d,]+)\}", ln)
-            if variant:
-                if selected not in variant[1].split(","):
-                    continue
-                ln = ln[variant.end():]
-            sockets = re.fullmatch(r"Has (\d+) Augment Sockets?", ln, re.I)
-            override = re.fullmatch(r"This item gains bonuses from Socketed Items as though it was a (.+)", ln, re.I)
+            cleaned_aug = filter_unique_mod_line(
+                ln,
+                selected_version=sel_ver,
+                allowed_variants=sel_v_set,
+                strip_inline_tags=True,
+            )
+            if not cleaned_aug:
+                continue
+            sockets = re.fullmatch(r"Has (\d+) Augment Sockets?", cleaned_aug, re.I)
+            override = re.fullmatch(r"This item gains bonuses from Socketed Items as though it was a (.+)", cleaned_aug, re.I)
             if sockets:
                 count = int(sockets[1])
             if override:
