@@ -525,6 +525,13 @@ def test_combo_hypotheses_cli_surfaces_tier2_chayula_and_excludes_disproved():
     )
     payload = json.loads(proc.stdout)
     entries = payload["entries"]
+    assert any(e["evidence"].get("scope") == "comet" for e in entries)
+    for item in load_verified_interactions().hypotheses():
+        if item.evidence.get("scope") == "comet":
+            row = next(e for e in entries if e["rule_id"] == item.id)
+            assert row["registered"] and row["tier"] == 2
+            assert row["evidence"] == item.evidence
+            assert row["verification_questions"]
     rule_ids = {e["rule_id"] for e in entries}
 
     # Tier 2 Frost Wall + Herald of Chayula MUST be surfaced with exact questions

@@ -4473,7 +4473,13 @@ def _run_loadout(
         rotation_notes = ", ".join(filter(None, (rotation_notes, f'{rp["mean"]:.1f} mean pre-use Rage')))
     # Map and boss encounters debit channel costs against live pools each
     # tick. Only the steady-state scorer needs the long-horizon mana penalty.
-    if ver_rep.valid and boss_for_sim.stats.skill_flags.get("channel") and not has_melee_setup:
+    if ver_rep.valid and getattr(ver_rep.freeze_duty_cycle, "priced_infusion", False):
+        from .combat_mechanics import infusion_encounter
+        encounter, eff_combo_mult, witnessed = infusion_encounter(
+            boss_for_sim.stats, ver_rep.freeze_duty_cycle, eff_combo_mult, witnessed,
+        )
+        boss_for_sim = replace(boss_for_sim, stats=encounter)
+    elif ver_rep.valid and boss_for_sim.stats.skill_flags.get("channel") and not has_melee_setup:
         eta = ver_rep.freeze_duty_cycle.mana_throttle_mult
         if 0 < eta < 1 and not boss_for_sim.stats.mana_cost:
             eff_combo_mult = min(1.0, eff_combo_mult / eta)
@@ -4546,9 +4552,8 @@ def _run_loadout(
             pack_clear_options=pack_clear_options,
         )
 
-    joint_fitness = round(0.45 * tree_sol.score.overall + 0.55 * sim_rep.combined_sim_score, 2)
-    if not ver_rep.valid:
-        joint_fitness = round(min(joint_fitness * 0.15, 5.0), 2)
+    from .scoring import joint_fitness as selection_fitness
+    joint_fitness = selection_fitness(tree_sol.score.overall, sim_rep.combined_sim_score, valid=ver_rep.valid)
     cell = _behavior_cell(sim_rep)
     st = tree_sol.evaluation.stats
     ks_names = [

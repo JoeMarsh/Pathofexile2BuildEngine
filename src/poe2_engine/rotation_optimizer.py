@@ -169,6 +169,8 @@ class PaidBossRotationMetrics:
     proxy_rule_id: str = ""
     proxy_tier: int = 0
     proxy_bonus_dps: float = 0.0
+    infusion_mana_per_use: float = 0.0
+    priced_infusion: bool = False
 
 
 _PROXY_CACHE: dict[str, Any] = {}
@@ -653,6 +655,9 @@ def evaluate_paid_boss_cycle(
             return timed
 
         # Non-consuming skill: check if a separate manual Combo partner requires periodic refresh casts
+        selected = next((g for g in (group_witnesses or ()) if g.index == 1
+                         and g.gem_name == main_gem.name and getattr(g, "infusion_element", "")), None)
+        priced_fire = selected and selected.infusion_element == "fire" and selected.infusion_base_dps > 0 and selected.own_dps > 0
         partner_mult = 1.0
         if opener and stats.speed > 0:
             partner_mult, costed = melee_setup_costs(
@@ -663,6 +668,8 @@ def evaluate_paid_boss_cycle(
             )
         if not one_button:
             for gw in group_witnesses or ():
+                if priced_fire and gw.gem_name == "Living Bomb":
+                    continue  # paid by the witnessed infusion cycle below
                 if gw is opener:
                     continue
                 if gw.index != 1 and gw.label.lower().startswith("combo (") and not gw.is_minion and not gw.is_meta:
@@ -734,7 +741,17 @@ def evaluate_paid_boss_cycle(
         # each cast consumes 1 Infusion Remnant, whereas Living Bomb / Frost Bomb / Orb of Storms / Siphon Elements
         # can only spawn ~0.28-0.45 Infusion Remnants/sec on a single Pinnacle boss; excess casts revert to Uninfused damage!
         infusion_mult = 1.0
-        if (
+        extra_mana = 0.0
+        if priced_fire:
+            from .combat_mechanics import fire_infusion_cycle
+            infusion_mult, extra_mana = fire_infusion_cycle(
+                selected, group_witnesses, stats.speed, one_button=one_button, max_mana=stats.mana,
+            )
+            if extra_mana > 0:
+                eta_mana_solo, _ = mana_sustainability_factor(
+                    stats.mana_cost + extra_mana, stats.speed, stats.bolt_count, is_xbow_main, stats,
+                )
+        elif not selected and (
             len(main_gem.stat_sets or ()) >= 2
             and "infusion" in dlow_m
             and "consume" in dlow_m
@@ -745,20 +762,21 @@ def evaluate_paid_boss_cycle(
 
             m_prof = get_skill_profile(game_data, main_gem)
             if m_prof.payoff_condition == "infusion":
+                fire_payoff = "fire" in (m_prof.best.stat_set_label or "").lower()
                 inf_supply_per_s = 0.0
                 inf_weave_dt = 0.0
                 for gw in (group_witnesses or ()):
                     if gw.index == 1:
                         continue
                     gwl = str(gw.gem_name or "").strip().lower()
+                    if fire_payoff:
+                        # No verified pickup sequence on legacy snapshots.
+                        continue
                     if gwl == "siphon elements":
                         ail_p = min(1.0, (max(0.0, stats.shock_chance) + max(0.0, stats.ignite_chance)) / 100.0)
                         inf_supply_per_s += min(0.32, max(0.08, ail_p * max(0.35, stats.speed) * 0.22))
                     elif not one_button:
-                        if gwl == "living bomb":
-                            inf_supply_per_s += 0.42
-                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
-                        elif gwl == "orb of storms":
+                        if gwl == "orb of storms":
                             inf_supply_per_s += 0.35
                             inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
                         elif gwl == "frost bomb":
@@ -767,7 +785,7 @@ def evaluate_paid_boss_cycle(
                         elif gwl == "snap":
                             inf_supply_per_s += 0.32
                             inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
-                if inf_supply_per_s > 0.0:
+                if fire_payoff or inf_supply_per_s > 0.0:
                     spd_inf = max(0.25, float(stats.speed or 1.0))
                     f_inf = min(1.0, inf_supply_per_s / spd_inf)
                     uninf_ratio = min(
@@ -892,6 +910,8 @@ def evaluate_paid_boss_cycle(
             proxy_rule_id=proxy_rule_id,
             proxy_tier=proxy_tier,
             proxy_bonus_dps=round(proxy_bonus_dps, 2),
+            priced_infusion=bool(priced_fire and not proxy_rule_id),
+            infusion_mana_per_use=extra_mana if not proxy_rule_id else 0.0,
         )
 
     # Pure multi-ailment consumer check (e.g. Snap: ALL 3 statSets require consuming Freeze, Shock, or Ignite;

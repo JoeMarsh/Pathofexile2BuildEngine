@@ -125,6 +125,8 @@ class FreezeDutyCycle:
     realized_paid_dps: float = 0.0
     burst_payoff_hit: float = 0.0
     duty_cycle_mult: float = 1.0
+    infusion_mana_per_use: float = 0.0
+    priced_infusion: bool = False
 
 
 @dataclass
@@ -192,6 +194,8 @@ def compute_freeze_duty_cycle(
         realized_paid_dps=paid.realized_paid_dps,
         burst_payoff_hit=paid.burst_payoff_hit,
         duty_cycle_mult=paid.duty_cycle_mult,
+        priced_infusion=paid.priced_infusion,
+        infusion_mana_per_use=paid.infusion_mana_per_use,
     )
 
 
@@ -679,8 +683,6 @@ def witness_earned_config(
         cfg["ShockStacks"] = 2
     if "gathering winds" in asc_notables:
         cfg["multiplierTailwind"] = 6
-    if "...and i shall rage" in asc_notables:
-        cfg["Unbound"] = True
     if "quicksand hourglass" in asc_notables:
         cfg["buffQuicksandHourglass"] = True
     if "waking dream" in asc_notables or "into the breach" in equipped_names:
@@ -736,6 +738,8 @@ def witness_earned_config(
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
 
+    from .combat_mechanics import restrict_unproven_config
+    restrict_unproven_config(cfg, main_gem)
     return cfg, freeze_dc
 
 
@@ -980,6 +984,24 @@ def verify_build_spec(
         _add_violation("hollow_palm_while_armed", "evict_dead_keystone:Hollow Palm Technique")
 
     w1_classes = _normalize_weapon_classes(st.equipped_weapon1_type)
+    # Validate enabled reservations on the witnessed weapon set. A disabled
+    # skill or an alternate-set setup does not spend Spirit on this set.
+    if w1_classes:
+        active_key = f"set{ev.active_weapon_set or 1}"
+        for grp in skills_list:
+            gems = grp.get("gems") or []
+            if not gems or not grp.get("enabled", True) or not grp.get(active_key, True):
+                continue
+            lead = gems[0]
+            if not lead.get("enabled", True):
+                continue
+            gem = game_data.gems_by_name.get(lead.get("name")) or game_data.gems_by_id.get(lead.get("id"))
+            if gem and gem.spirit_cost > 0 and gem.weapon_types and w1_classes.isdisjoint(gem.weapon_types):
+                _add_violation(
+                    f"incompatible_spirit_skill_weapon:{gem.name}:{st.equipped_weapon1_type}",
+                    f"replace_spirit_gem:{gem.name}",
+                )
+
     from .data_extractor import allocated_stats
     if "trap" in main_gem.tags and w1_classes and not (w1_classes & set(main_gem.weapon_types)):
         _add_violation(f"incompatible_trap_weapon:{st.equipped_weapon1_type}", "equip_trap")
@@ -992,6 +1014,11 @@ def verify_build_spec(
             if not m_grant:
                 continue
             gname = m_grant.group(1).strip()
+            # The grant is legal, but Demon Form reverts at 1 Life. Do not
+            # claim the player can sustain the form on a CI tree.
+            if gname == "Demon Form" and ("chaos inoculation" in ks_low or (st.chaos_immune and st.life == 1)):
+                warnings.append("unusable_granted_skill:Demon Form:Chaos Inoculation")
+                hints.append("reselect_ascendancy_notable:Demon Form")
             ggem = game_data.gems_by_name.get(gname)
             if ggem and ggem.weapon_types and w1_classes:
                 if not (set(ggem.weapon_types) & w1_classes):

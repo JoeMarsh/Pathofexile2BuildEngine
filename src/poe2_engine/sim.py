@@ -1317,7 +1317,11 @@ def simulate_boss_encounter(
     buffs_low = {b.lower() for b in (stats.active_buffs or [])}
     has_ghost_dance = "ghost dance" in buffs_low
     has_convalescence = "convalescence" in buffs_low
-    has_mana_remnants = "mana remnants" in buffs_low
+    from .combat_mechanics import ManaRemnantCycle, training_verified
+    remnant_rule = getattr(stats, "mana_remnants", None)
+    if remnant_rule and not training_verified("mana_remnants_boss_collection"):
+        remnant_rule = None
+    remnant_rng = random.Random(f"remnants-{seed}") if remnant_rule else None
     has_life_remnants = bool(has_life_remnants or "life remnants" in buffs_low)
     has_time_of_need = "time of need" in buffs_low
     has_alchemist_boon = "alchemist's boon" in buffs_low
@@ -1353,19 +1357,6 @@ def simulate_boss_encounter(
     )
     has_infernal_flame = bool(getattr(stats, "has_infernal_flame", False))
     max_infernal_flame = max(20.0, 2.0 * max(float(stats.mana or 0.0), unreserved_mana))
-    _has_ele_ailment_cap = (
-        (stats.fire_dps + stats.cold_dps + stats.lightning_dps) > 0.0
-        or max(stats.shock_chance, stats.ignite_chance, stats.freeze_chance) > 0.0
-    )
-    can_trigger_remnants = _has_ele_ailment_cap and (
-        (stats.crit_chance >= 5.0)
-        or (max(stats.shock_chance, stats.ignite_chance, stats.freeze_chance) >= 10.0)
-    )
-    remnant_hit_p = min(
-        1.0,
-        max(stats.crit_chance, stats.shock_chance, stats.ignite_chance, stats.freeze_chance) / 100.0,
-    ) if _has_ele_ailment_cap else 0.0
-
     # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
     slam_dodge_p, dodge_pause_s = _build_telegraph_dodge_profile(
         stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss,
@@ -1548,7 +1539,7 @@ def simulate_boss_encounter(
         conv_uninterruptible = float(carry.get("conv_uninterruptible", 0.0))
         conv_cast = 0.0
         ton_timer = float(carry.get("ton_timer", 0.0))
-        mana_remnant_cd = 0.0
+        remnants = ManaRemnantCycle(remnant_rule, stats.crit_chance) if remnant_rule and not has_infernal_flame and not blood_magic else None
         dodge_pause_timer = 0.0
 
         cc_buildup = 0.0
@@ -1608,8 +1599,8 @@ def simulate_boss_encounter(
                 conv_uninterruptible = max(0.0, conv_uninterruptible - dt)
             elif conv_cd > 0.0:
                 conv_cd = max(0.0, conv_cd - dt)
-            if mana_remnant_cd > 0.0:
-                mana_remnant_cd = max(0.0, mana_remnant_cd - dt)
+            if remnants:
+                remnants.advance(dt)
 
             if has_ghost_dance:
                 ghost_shroud_timer += dt
@@ -1635,7 +1626,7 @@ def simulate_boss_encounter(
                 life_flask_timer = max(0.0, life_flask_timer - dt)
             if mana_flask_timer > 0.0 and not blood_magic and not has_infernal_flame:
                 step = min(dt, mana_flask_timer)
-                mana = min(max_mana, mana + (mana_flask_total / 3.0) * step)
+                mana = min(max(max_mana, mana), mana + (mana_flask_total / 3.0) * step)
                 mana_flask_timer = max(0.0, mana_flask_timer - dt)
 
             # Sustained arena hazard DoT (tests recovery & sustain even during phases)
@@ -1684,13 +1675,7 @@ def simulate_boss_encounter(
                     + max(0.0, stats.mana_leech_rate)
                     + max(0.0, stats.mana_on_hit_rate)
                 ) * dt
-                mana = min(max_mana, mana + mana_gain)
-
-                if has_mana_remnants and can_trigger_remnants and mana_remnant_cd <= 0.0 and not has_infernal_flame and dodge_dps_scale > 0.0:
-                    proc_p = 1.0 - (1.0 - remnant_hit_p) ** max(0.25, casts_this_tick)
-                    if rng.random() < proc_p:
-                        mana = min(max_mana, mana + 281.0)
-                        mana_remnant_cd = 2.0
+                mana = min(max(max_mana, mana), mana + mana_gain)
 
                 if has_life_remnants and not chaos_immune and stats.crit_chance >= 5.0 and dodge_dps_scale > 0.0:
                     crit_p_rem = min(1.0, max(0.0, stats.crit_chance) / 100.0)
@@ -1708,7 +1693,7 @@ def simulate_boss_encounter(
                     mana_flask_charges -= 10.0
                     mana_flask_timer = 3.0
                     step = min(dt, mana_flask_timer)
-                    mana = min(max_mana, mana + (mana_flask_total / 3.0) * step)
+                    mana = min(max(max_mana, mana), mana + (mana_flask_total / 3.0) * step)
                     mana_flask_timer = max(0.0, mana_flask_timer - dt)
 
                 if dodge_dps_scale <= 0.0:
@@ -1725,6 +1710,9 @@ def simulate_boss_encounter(
                         dmg = delivered_dps_base * dt * uptime * rng.uniform(0.92, 1.08)
                         boss_hp -= dmg
                         damage_dealt += dmg
+                        if remnants and hit_dps_boss > 0:
+                            gain = remnants.paid_hits(casts_this_tick * uptime, remnant_rng)
+                            mana = min(2 * max_mana, mana + gain)
                         if life_spend_ps > 0.0:
                             life -= life_spend_ps * dt * uptime
                     if es_sac_frac > 0.0 and es > 0.0:

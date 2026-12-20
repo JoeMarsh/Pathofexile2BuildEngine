@@ -1110,6 +1110,13 @@ def resolve_belt_charm_slots(belt_raw: str) -> int:
     return max(1, min(3, resolved))
 
 
+def generated_loadout_items(items: list[dict[str, Any]], nodes: set[int], game_data: GameData | None) -> list[dict[str, Any]]:
+    """Keep generated charm slots empty when the tree budgets Sacred Flow Spirit."""
+    if game_data and any(game_data.nodes.get(n, {}).get("name") == "Sacred Flow" for n in nodes):
+        return [item for item in items if not str(item.get("slot", "")).startswith("Charm ")]
+    return cap_charms_to_belt(items)
+
+
 def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop any Charm slot (Charm 2 / Charm 3) exceeding the equipped Belt's actual Charm Slots."""
     belt_raw = next((str(it.get("raw", "")) for it in items if str(it.get("slot", "")) == "Belt"), "")

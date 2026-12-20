@@ -1248,10 +1248,24 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local canCorrode = hasFlag("Condition:CanCorrode")
 	local canBlind = hasFlag("Condition:CanBlind")
 	local canMaim = hasFlag("Condition:CanMaim")
+	local remnantStats
 	local canImpale = (safeNum(out.ImpaleChance) > 0) or (safeNum(out.ImpaleDPS) > 0)
 	local canIntimidate = hasFlag("Condition:CanIntimidate") or hasFlag("Intimidate")
 	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
 		for _, sk in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
+			local effect = sk and sk.activeEffect
+			if effect and effect.grantedEffect.id == "ManaRemnantsPlayer" and not sk.disableReason and effect.statSet then
+				local values = calcLib.buildSkillInstanceStats(effect, effect.grantedEffect, effect.statSet.statSet, build.calcsTab.mainEnv.useAltGemQualityStats)
+				remnantStats = {
+					mana = safeNum(values.mana_remnants_mana_gain_per_globe),
+					period = safeNum(values.mana_remnants_spawn_remnant_on_crit_vs_elemental_ailment_enemy_every_X_ms),
+					ailments = {
+						{ safeNum(out.ChillChanceOnHit or out.ChillChance), safeNum(out.ChillDuration) },
+						{ safeNum(out.ShockChance), safeNum(out.ShockDuration) },
+						{ safeNum(out.IgniteChancePerHit or out.IgniteChance), safeNum(out.IgniteDuration) },
+					},
+				}
+			end
 			if sk and sk.skillModList then
 				local cfgSk = sk.skillCfg
 				pcall(function()
@@ -1593,6 +1607,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			manaLeechRate = safeNum(out.ManaLeechRateTotal or out.ManaLeechRate),
 			esLeechRate = safeNum(out.EnergyShieldLeechRateTotal or out.EnergyShieldLeechRate),
 			lifeOnHitRate = safeNum(out.LifeOnHitRate),
+			manaRemnants = remnantStats,
 			manaOnHitRate = safeNum(out.ManaOnHitRate),
 			lifeOnKill = safeNum(out.LifeOnKill),
 			esOnKill = safeNum(out.EnergyShieldOnKill),
@@ -2118,6 +2133,23 @@ local function collectGroupWitnesses()
 			local isChargeMoveSpeed = type(gwSs) == "table" and isValueInArray(gwSs.stats, "display_charge_speed_is_move_speed")
 			local isChargeTerminal = false
 			local now, future = recover(gOut), nil
+			-- Keep use speed, commitment and infusion supply independent. Never
+			-- infer a fire remnant from a shock or from an unlinked reservation.
+			local infusionElement, infusionBaseDps, infusionBaseIgnite, siphonFire
+			if gwSs and gwSs.stats and gwGe == ge and ge.statSets and #ge.statSets == 2 and ge.statSets[2].label == "Fire-Infused"
+				and isValueInArray(gwSs.stats, "active_skill_consumes_a_fire_infusion") then
+				infusionElement = gwSs.label == "Fire-Infused" and "fire" or "base"
+			end
+			if ge and gwSs and ge.id == "SiphonElementsPlayer" then
+				local env = build.calcsTab.mainEnv
+				for _, skill in ipairs(env.player.activeSkillList) do
+					if skill.socketGroup == grp and skill.activeEffect.grantedEffect == ge and not skill.disableReason then
+						local values = calcLib.buildSkillInstanceStats(skill.activeEffect, ge, gwSs, env.useAltGemQualityStats)
+						siphonFire = safeNum(values["infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy"])
+						break
+					end
+				end
+			end
 			local alternateSet
 			if gOut and st1[SkillType.Attack] and gwGe == ge and ge.statSets then
 				if safeNum(gOut.DetonationLimit) > 0 and safeNum(gOut.DetonationTime) > 0
@@ -2141,6 +2173,10 @@ local function collectGroupWitnesses()
 					isChargeTerminal = true
 				end
 			end
+			if not alternateSet and infusionElement == "fire" and gIdx == savedMainGrp and gwGe == ge
+				and ge.statSets and #ge.statSets == 2 and gwSsIdx == 2 then
+				alternateSet = 1
+			end
 			if alternateSet then
 				local cf = ensureCalcFunc()
 				if cf then
@@ -2149,7 +2185,11 @@ local function collectGroupWitnesses()
 					g1.statSet, g1.statSetCalcs = alt, alt
 					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
 					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
-					if ok and other and isChargeTerminal then
+					if ok and other and infusionElement == "fire" and alternateSet == 1 then
+						local h, d, combined = resolveChannelAdjustedDps(other)
+						infusionBaseDps = math.max(combined, h + d)
+						infusionBaseIgnite = safeNum(other.IgniteChancePerHit or other.IgniteChance)
+					elseif ok and other and isChargeTerminal then
 						local tHit, tDot, tComb = resolveChannelAdjustedDps(other)
 						terminalStatSet = alternateSet
 						terminalDps = math.max(tComb, tHit + tDot)
@@ -2244,6 +2284,8 @@ local function collectGroupWitnesses()
 				end
 			end
 			table.insert(witnesses, {
+				infusionElement = infusionElement, infusionBaseDps = infusionBaseDps,
+				infusionBaseIgnite = infusionBaseIgnite, siphonFire = siphonFire,
 				nestedHazards = nestedHazards,
 				index = gIdx,
 				label = tostring(grp.label or ""),
@@ -3586,6 +3628,85 @@ function ENGINE_EVAL_XML(xmlText)
 	return dkjson.encode(result)
 end
 
+-- Read the evaluated skill instances, including item and ascendancy grants.
+-- A list preserves sources with identical names across weapon sets.
+function ENGINE_EXPLOSION_RULE(nodeId)
+ nodeId=tonumber(nodeId)
+ local env=build.calcsTab.mainEnv
+ local node=build.spec.allocNodes[nodeId]
+ if not node then return dkjson.encode({ok=true}) end
+ local mod
+ for _,m in ipairs(env.player.modDB:Tabulate("LIST",nil,"ExplodeMod")) do
+  if m.mod.source==("Tree:"..nodeId) then mod=m.value end
+ end
+ if not mod then return dkjson.encode({ok=true}) end
+ for i,g in ipairs(build.skillsTab.socketGroupList) do
+  if g.source=="Explode" and #g.gemList==1 then
+   local calc=build.calcsTab:GetMiscCalculator()
+   local row=calc({mainSocketGroup=i},false)
+   local life=env.data.monsterLifeTable[env.enemyLevel]
+   if life>0 and row.AverageHit and row.AverageHit>0 and row.ExplodeChance then
+    return dkjson.encode({ok=true,rule={source=node.dn,baseType=mod.type,basePct=mod.amount,
+       chance=row.ExplodeChance/100,lifeRatio=row.AverageHit/life,radius=row.AreaOfEffectRadiusMetres}})
+   end
+  end
+ end
+ return dkjson.encode({ok=true})
+end
+function ENGINE_SKILL_OUTPUT()
+ local env=build.calcsTab.mainEnv
+ local player=env.player
+ local out=player.output
+ local sk=player.mainSkill
+ local row={}
+ for k,v in pairs(out) do
+  if type(v)=='number' and v~=0 then row[k]=safeNum(v) end
+ end
+ local gem=sk.activeEffect
+ row.GemQuality=gem.quality
+ row.GemLevel=gem.level
+ row.SetIndex=gem.statSet and gem.statSet.index
+ local timers={}
+ for _,skill in ipairs(player.activeSkillList) do
+  local info={}
+  for k,v in pairs(skill.skillData or {}) do
+   if type(v)=='number' then info[k]=safeNum(v) end
+  end
+  timers[skill.activeEffect.grantedEffect.name]=info
+ end
+ return dkjson.encode({ok=true, stats=row,name=gem.grantedEffect.name,timers=timers,disabled=sk.disableReason})
+end
+
+function ENGINE_SKILL_INSTANCES()
+	local env = build.calcsTab.mainEnv
+	local instances = {}
+	for _, skill in ipairs(env.player.activeSkillList or {}) do
+		local effect = skill.activeEffect
+		local ge = effect.grantedEffect
+		local set = effect.statSet and effect.statSet.statSet
+		local stats = set and calcLib.buildSkillInstanceStats(effect, ge, set, env.useAltGemQualityStats) or {}
+		local values, timers, links = {}, {}, {}
+		for key, value in pairs(stats) do
+			if type(value) == "number" then values[key] = safeNum(value) end
+		end
+		for key, value in pairs(skill.skillData or {}) do
+			if type(value) == "number" then timers[key] = safeNum(value) end
+		end
+		for _, link in ipairs(skill.effectList or {}) do
+			if link ~= effect and link.grantedEffect then
+				table.insert(links, link.grantedEffect.name)
+			end
+		end
+		local group = skill.socketGroup or {}
+		table.insert(instances, {
+			name = ge.name, id = ge.id, level = effect.level, quality = effect.quality,
+			source = group.source or "socket", set = effect.statSet and effect.statSet.index,
+			stats = values, timers = timers, supports = links,
+		})
+	end
+	return dkjson.encode({ ok = true, instances = instances })
+end
+
 function ENGINE_INSPECT_XML(xmlText)
 	if not _initialized then
 		ENGINE_INIT()
@@ -3697,9 +3818,17 @@ function ENGINE_INSPECT_XML(xmlText)
 
 	local keystonesOut = {}
 	local allocatedVariants = {}
+	local allocatedChoices = {}
 	local jewelSocketsUsed = 0
 	if build.spec and build.spec.allocNodes then
 		for nid, node in pairs(build.spec.allocNodes) do
+			if node.isMultipleChoiceOption then
+				for _, parent in ipairs(node.linked or {}) do
+					if parent.isMultipleChoice and allocMap[parent.id] then
+						allocatedChoices[tostring(parent.id)] = nid
+					end
+				end
+			end
 			local override = build.spec.hashOverrides and build.spec.hashOverrides[nid]
 			if override and override.variantEffectId then
 				allocatedVariants[tostring(nid)] = override.variantEffectId
@@ -3736,6 +3865,7 @@ function ENGINE_INSPECT_XML(xmlText)
 		socketGroups = groupsOut,
 		keystones = keystonesOut,
 		allocatedVariants = allocatedVariants,
+		allocatedChoices = allocatedChoices,
 		jewelSocketsAllocated = jewelSocketsUsed,
 		configInputs = configOut,
 		droppedSlots = droppedSlots,

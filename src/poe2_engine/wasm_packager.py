@@ -341,9 +341,10 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
         if p.name in skip_py:
             continue
         py_files[f"poe2_engine/{p.name}"] = p.read_text(encoding="utf-8")
-    vi_path = pkg_dir / "verified_interactions.json"
-    if vi_path.is_file():
-        py_files["poe2_engine/verified_interactions.json"] = vi_path.read_text(encoding="utf-8")
+    for name in ("verified_interactions.json", "combat_mechanics.json"):
+        resource = pkg_dir / name
+        if resource.is_file():
+            py_files[f"poe2_engine/{name}"] = resource.read_text(encoding="utf-8")
 
     cache_files: dict[str, str] = {}
     for fname in ("tree.json", "gems.json", "uniques.json", "bases.json", "constants.json", "beasts_spectres.json"):

@@ -586,6 +586,12 @@ def score_evaluation(
     )
 
 
+def joint_fitness(calculation: float, simulation: float, *, valid: bool = True) -> float:
+    """Population selection objective. Research scenarios cannot modify these weights."""
+    score = round(0.45 * calculation + 0.55 * simulation, 2)
+    return score if valid else round(min(score * 0.15, 5.0), 2)
+
+
 def select_diverse_top_n(
     candidates: list[dict[str, Any]],
     top_n: int = 5,

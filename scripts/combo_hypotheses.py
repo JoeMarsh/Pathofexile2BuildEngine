@@ -11,6 +11,7 @@ Usage:
     python scripts/combo_hypotheses.py
     python scripts/combo_hypotheses.py --tier 2 --top 15
     python scripts/combo_hypotheses.py --filter chayula
+    python scripts/combo_hypotheses.py --tier 2 --scope comet --json
     python scripts/combo_hypotheses.py --json
 """
 
@@ -355,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interactions", type=Path, default=None, help="Path to verified_interactions.json")
     parser.add_argument("--tier", type=int, choices=(1, 2), default=None, help="Filter to Tier 1 or Tier 2 only")
     parser.add_argument("--filter", type=str, default="", help="Case-insensitive substring filter (e.g. chayula, frost, bell)")
+    parser.add_argument("--scope", help="Limit results to registered entries with this evidence scope")
     parser.add_argument("--top", type=int, default=25, help="Maximum entries printed per tier")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON to stdout")
     args = parser.parse_args(argv)
@@ -363,11 +365,20 @@ def main(argv: list[str] | None = None) -> int:
     registry = load_verified_interactions(args.interactions)
     entries = generate_hypotheses(catalog, registry, tier_filter=args.tier, name_filter=args.filter)
 
+    if args.scope:
+        entries = [e for e in entries if (rule := registry.get(e.rule_id))
+                   and rule.evidence.get("scope") == args.scope]
     if args.json:
         payload = {
             "db_path": catalog.db_path,
             "counts": catalog.summary_counts(),
-            "entries": [e.to_dict() for e in entries[: args.top * 2]],
+            "game_patch": registry.game_patch,
+            "total_entries": len(entries),
+            "entries": [
+                {**e.to_dict(), "evidence": rule.evidence if (rule := registry.get(e.rule_id)) else {},
+                 "registered": rule is not None}
+                for e in entries[: args.top * 2]
+            ],
         }
         print(json.dumps(payload, indent=2))
     else:

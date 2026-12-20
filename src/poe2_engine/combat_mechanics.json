@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "game_patch": "poe2_1.0",
+  "source": "Preview calcLib.buildSkillInstanceStats",
+  "training_credit": false,
+  "description": "Measured skill parameters and encounter constraints. Training discounts unsupplied infusions and prices setup. Estimated triggers grant no additional DPS.",
+  "skill_stats": {
+    "Comet": {
+      "echo": "base_spell_%_chance_to_echo",
+      "delay": "comet_fall_time_ms",
+      "jump": "range_backflip_conditional_distance",
+      "fire": "active_skill_consumes_a_fire_infusion"
+    },
+    "Blink": {
+      "travel": "blink_travel_distance"
+    },
+    "Living Bomb": {
+      "threshold": "living_bomb_damage_threshold_%_of_ailment_threshold",
+      "limit": "living_bomb_base_number_of_bombs_allowed",
+      "instant": "infusions_have_infinite_pickup_range"
+    },
+    "Eye of Winter": {
+      "shards": "base_number_of_projectiles",
+      "first": "eye_of_winter_first_hit_damage_%_final"
+    },
+    "Mana Remnants": {
+      "mana": "mana_remnants_mana_gain_per_globe",
+      "period": "mana_remnants_spawn_remnant_on_crit_vs_elemental_ailment_enemy_every_X_ms",
+      "kill": "mana_remnants_chance_to_spawn_orb_on_killing_enemy_with_elemental_ailment_%",
+      "expiry": "base_remnant_duration_ms"
+    },
+    "Kelari's Malediction": {
+      "cap": "maximum_corpse_beetles_allowed"
+    },
+    "Sniper's Mark": {
+      "limit": "number_of_marks_allowed_per_type"
+    },
+    "Siphon Elements": {
+      "cold": "infusion_remnants_%_chance_to_spawn_cold_infusion_on_freezing_an_enemy",
+      "lightning": "infusion_remnants_%_chance_to_spawn_lightning_infusion_on_shocking_an_enemy",
+      "fire": "infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy",
+      "range": "remnant_pickup_range_+%"
+    },
+    "Wind Dancer": {
+      "period": "wind_dancer_stages_gained_every_x_ms",
+      "cap": "wind_dancer_maximum_number_of_stages",
+      "evade": "wind_dancer_evasion_rating_+%_final_per_stage"
+    },
+    "Arctic Armour": {
+      "period": "base_active_skill_buff_stack_gain_frequency_ms",
+      "cap": "maximum_number_of_arctic_armour_stationary_stacks"
+    },
+    "Ghost Dance": {
+      "period": "base_cooldown_modifiable_repeat_interval_ms",
+      "cap": "ghost_dance_max_stacks",
+      "regen": "skill_base_ghost_dance_grants_%_evasion_as_es_regeneration_per_minute_if_have_lost_ghost_dance_shroud_recently"
+    },
+    "Alchemist's Boon": {
+      "charges": "skill_alchemists_boon_generate_x_charges_for_any_flask_per_minute"
+    },
+    "Time Freeze": {
+      "resist": "time_freeze_resistance_duration_ms"
+    },
+    "Time Snap": {},
+    "Unbound Avatar": {
+      "cap": "ailment_bearer_required_stacks_to_use",
+      "more": "ailment_bearer_elemental_damage_+%_final"
+    },
+    "Demon Form": {
+      "speed": "demon_form_grants_cast_speed_+%",
+      "loss": "demon_form_life_loss_per_minute_per_stack",
+      "more": "demon_form_spell_damage_+%_final_per_stack"
+    },
+    "Meditate": {
+      "recharge": "meditate_energy_shield_recharge_rate_+%_final"
+    },
+    "Covenant of Beidat": {
+      "more": "skill_buff_grants_spell_damage_+%_final",
+      "mana": "skill_buff_grants_recover_%_maximum_mana_on_kill"
+    },
+    "Into the Breach": {
+      "period": "breach_flame_spawn_rate_ms",
+      "life": "breach_flame_life_leech_%",
+      "mana": "breach_flame_mana_leech_%",
+      "chaos": "breach_flame_chaos_addition_%",
+      "effect": "remnant_effect_+%",
+      "expiry": "base_remnant_duration_ms"
+    },
+    "Moment of Vulnerability": {
+      "share": "time_rip_damage_share_%",
+      "immunity": "rip_from_time_immunity_duration_ms"
+    },
+    "Gale Force": {},
+    "Blasphemy": {},
+    "Convalescence": {},
+    "Elemental Storm": {},
+    "Archmage": {},
+    "Elemental Conflux": {}
+  },
+  "rules": {
+    "rupture_node": 23352,
+    "commands": {
+      "Command": "Kelari, the Tainted Sands",
+      "Beetle Command": "Kelari's Malediction"
+    },
+    "measured_parts": {
+      "Elemental Conflux": 1,
+      "Sniper's Mark": 1,
+      "Covenant of Beidat": 1,
+      "Summon Squire": 1,
+      "Arctic Armour": 1,
+      "Demon Form": 1,
+      "Living Bomb": 1,
+      "Eye of Winter": 1,
+      "Elemental Storm": 1,
+      "Moment of Vulnerability": 1,
+      "Time Freeze": 1,
+      "Time Snap": 1,
+      "Meditate": 1,
+      "Unbound Avatar": 1,
+      "Elemental Weakness": 1,
+      "Comet": 1,
+      "Wind Dancer": 2,
+      "Maraketh Standard": 2,
+      "Kelari, the Tainted Sands": 2,
+      "Kelari's Malediction": 2,
+      "Convalescence": 2,
+      "Blink": 2
+    },
+    "fire_infusion": {
+      "passive": "Siphon Elements",
+      "manual": "Living Bomb",
+      "source": "Single-seed diagnostic only. See living_bomb_fire_pickup for unresolved timing."
+    }
+  }
+}

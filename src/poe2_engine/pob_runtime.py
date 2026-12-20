@@ -196,6 +196,7 @@ class BuildStats:
     wall_reach: float = 0.0
     fissure_count: int = 0
     skill_flags: dict[str, bool] = field(default_factory=dict)
+    mana_remnants: dict = field(default_factory=dict)
     bolt_count: float = 0.0
     burst_more_speed: float = 0.0
     average_burst_hits: float = 0.0
@@ -417,6 +418,7 @@ class BuildStats:
             es_leech_rate=float(d.get("esLeechRate", 0.0)),
             life_on_hit_rate=float(d.get("lifeOnHitRate", 0.0)),
             mana_on_hit_rate=float(d.get("manaOnHitRate", 0.0)),
+            mana_remnants=d.get("manaRemnants") or {},
             life_on_kill=float(d.get("lifeOnKill", 0.0)),
             es_on_kill=float(d.get("esOnKill", 0.0)),
             mana_on_kill=float(d.get("manaOnKill", 0.0)),
@@ -707,6 +709,10 @@ class GroupWitness:
     blade_hits: float = 0.0
     blade_hit_rate: float = 0.0
     impale_applications_per_hit: float = 0.0
+    infusion_element: str = ""
+    infusion_base_dps: float = 0.0
+    infusion_base_ignite: float = 0.0
+    siphon_fire: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
@@ -714,6 +720,10 @@ class GroupWitness:
             index=int(d.get("index", 1) or 1),
             label=str(d.get("label", "") or ""),
             gem_name=str(d.get("gemName", "") or ""),
+            infusion_element=str(d.get("infusionElement") or ""),
+            infusion_base_dps=max(0.0, float(d.get("infusionBaseDps") or 0)),
+            infusion_base_ignite=max(0.0, float(d.get("infusionBaseIgnite") or 0)),
+            siphon_fire=max(0.0, float(d.get("siphonFire") or 0)),
             nested_hazards=[cls.from_dict(w) for w in d.get("nestedHazards") or () if isinstance(w, dict)],
             gem_id=str(d.get("gemId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],
@@ -1265,6 +1275,21 @@ class PoBWorker:
     def evaluate_xml(self, xml_text: str) -> EvaluationResult:
         raw = self._call_json("ENGINE_EVAL_XML", xml_text)
         return EvaluationResult.from_raw(raw)
+
+    def skill_output(self) -> dict[str, Any]:
+        """Numeric PoB output plus effective timers and the current disable reason."""
+        return self._call_json("ENGINE_SKILL_OUTPUT")
+
+    def explosion_rule(self, node_id: int) -> dict[str, Any] | None:
+        """Measure one unambiguous on-kill source independently of corpse skill data."""
+        return self._call_json("ENGINE_EXPLOSION_RULE", str(node_id)).get("rule")
+
+    def skill_instances(self) -> list[dict[str, Any]]:
+        """Read active skill stat sets and linked effects after a successful evaluation."""
+        result = self._call_json("ENGINE_SKILL_INSTANCES")
+        if not result.get("ok"):
+            raise PoBRuntimeError(result.get("error", "Could not read active skills"))
+        return result["instances"]
 
     def inspect_xml(self, xml_text: str) -> dict[str, Any]:
         """Evaluate AND deeply introspect any PoB2 XML (slots, skills, keystones, config, multipliers)."""

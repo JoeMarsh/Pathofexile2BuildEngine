@@ -19,7 +19,7 @@ from poe2_engine.data_extractor import (
     support_family_keys,
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, price_of_lineage_support
-from poe2_engine.gear import GearPlan, cap_charms_to_belt, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, generated_loadout_items, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation, select_diverse_top_n
@@ -2267,6 +2267,11 @@ def _default_stat_set_for_gem(
         return None
     low = gem.name.lower()
     labels = [(int(x.get("index", i + 1)), str(x.get("label", "")).lower()) for i, x in enumerate(ss)]
+    from .combat_mechanics import requires_fire_infusion
+    if requires_fire_infusion(gem):
+        # Automatic selection has no witnessed per-cast supply. Direct
+        # Preview probes can still explicitly select either stat set.
+        return 1
     if has_ready_stance and "from ready stance" in (gem.description or "").lower():
         # A readied attack may replace the normal sequence. Blood/Sand secondary
         # effects still require their own resource and are never the primary hit.
@@ -3096,8 +3101,6 @@ def infer_earned_config(
             cfg["ShockStacks"] = 2
         if "gathering winds" in asc_notables:
             cfg["multiplierTailwind"] = 6
-        if "...and i shall rage" in asc_notables:
-            cfg["Unbound"] = True
         if "quicksand hourglass" in asc_notables:
             cfg["buffQuicksandHourglass"] = True
         if "waking dream" in asc_notables or "into the breach" in equipped_names:
@@ -3148,6 +3151,8 @@ def infer_earned_config(
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
 
+    from .combat_mechanics import restrict_unproven_config
+    restrict_unproven_config(cfg, main_gem)
     return cfg
 
 
@@ -3177,6 +3182,12 @@ def _build_spec_dict(
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
     spec_cfg.setdefault("purpleFlameStacks", 0)
+    # Gear swaps and replayed archives can bypass the initial Spirit picker.
+    # Filter before allocating links, estimating spare Spirit or wrapping Comet.
+    spirit_gems = [
+        gem for gem in spirit_gems
+        if _spirit_weapon_compatible(gem, getattr(gear, "weapon_type", ""))
+    ]
     wrapped_spirit_name: str = ""
     comet_trigger_gem = (
         next((sg for sg in spirit_gems if _is_meta_trigger(sg)), None)
@@ -3891,7 +3902,7 @@ def _build_spec_dict(
         "ascendancyId": asc.id,
         "nodes": nodes,
         "attributeChoices": _clean_attr_choices,
-        "items": cap_charms_to_belt(gear.items),
+        "items": generated_loadout_items(gear.items, _node_set_spec, game_data),
         "skills": skills,
         "mainSocketGroup": 1,
         "config": spec_cfg,
@@ -5796,14 +5807,11 @@ def optimize_spirit_gems(
         m_drain = s.effective_mana_drain_per_sec(min(0.45, spd) if is_ref else spd)
         if m_drain <= 1.0:
             return 1.0
-        has_mr = any(g.name.lower() == "mana remnants" for g in trial_list)
-        # Mana Remnants contributes ~110/s avg sustained mana ONLY on elemental-ailment-capable spells
-        mr_bonus = 110.0 if (has_mr and is_spell and _stats_can_elemental_ailment(s)) else 0.0
+        # No assumed pickup rate in candidate fitness. Compare measured recovery only.
         m_rec = (
             max(0.0, float(s.mana_regen or 0.0))
             + max(0.0, float(s.mana_leech_rate or 0.0))
             + max(0.0, float(s.mana_on_hit_rate or 0.0))
-            + mr_bonus
             + 20.0
         )
         return min(1.0, m_rec / m_drain)

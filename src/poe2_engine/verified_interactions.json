@@ -730,6 +730,457 @@
         ]
       },
       "verification_questions": []
+    },
+    {
+      "id": "ice_bite_linked_freeze_buff",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Ice Bite II",
+        "primitive": "conditionFrozenEnemyRecently"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "summary": "Preview measures a Comet gain after a linked freeze. A socketed support alone supplies no uptime.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "Local Preview PoB2 conditional probes",
+        "url": "",
+        "stat_ids": [
+          "conditionFrozenEnemyRecently"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Can a Living Bomb freeze grant the buff to a subsequent Comet and refresh its duration?"
+      ]
+    },
+    {
+      "id": "unbound_cross_ailments",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Unbound Avatar",
+        "primitive": "AllDamageContributesToElementalAilments"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Eye of Winter"
+      },
+      "summary": "Client requires 100 stacks and grants 50% more elemental damage. Preview measures cross-element eligibility with restrictions. The active snapshot does not establish fury supply.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "GrantedEffectStatSets 8976 and local Preview active/inactive pairs",
+        "url": "https://poe2db.tw/us/Unbound_Avatar",
+        "stat_ids": [
+          "AllDamageContributesToElementalAilments",
+          "ailment_bearer_required_stacks_to_use",
+          "ailment_bearer_elemental_damage_+%_final"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "How quickly can repeated ailments on one boss generate fury and which hits count?"
+      ]
+    },
+    {
+      "id": "rupture_cursed_kill_chain",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Rupture the Flesh",
+        "primitive": "ExplodeMod"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "On Kill Monster Explosion"
+      },
+      "summary": "Preview measures an explosion conditional on a cursed kill. Pack overlap and chain attribution require server evidence.",
+      "pricing_constraints": {
+        "interaction_mode": "on_kill"
+      },
+      "evidence": {
+        "source": "Local Preview PoB2 conditional probes",
+        "url": "",
+        "stat_ids": [
+          "ExplodeMod"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Can a secondary explosion trigger another explosion from a cursed victim?"
+      ]
+    },
+    {
+      "id": "living_bomb_fire_pickup",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Living Bomb",
+        "primitive": "living_bomb_damage_threshold_%_of_ailment_threshold"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "summary": "LivingBombPlayer has one seed, a 15 s base duration, infinite infusion pickup range and a damage threshold of 200% of the target ailment threshold. Detonation cadence remains unverified.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite, GrantedEffectStatSets 8883",
+        "url": "https://poe2db.tw/us/Living_Bomb",
+        "stat_ids": [
+          "living_bomb_damage_threshold_%_of_ailment_threshold",
+          "living_bomb_base_number_of_bombs_allowed",
+          "base_skill_effect_duration",
+          "infusions_have_infinite_pickup_range"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "With one stationary boss and no secondary hits, compare hits just below and above the threshold. Which cast first consumes the remnant?",
+        "Can another seed be planted immediately after detonation? Check expiry separately."
+      ]
+    },
+    {
+      "id": "siphon_fire_pickup",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Siphon Elements",
+        "primitive": "infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "summary": "Ignite is the fire trigger. Base chance is 5% plus 2 percentage points at 20 standard quality. Shock is a lightning trigger. Actual supply depends on eligible applications.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite, GrantedEffectStatSets 669 and GrantedEffectQualityStats for effect 526",
+        "url": "https://poe2db.tw/us/Siphon_Elements",
+        "stat_ids": [
+          "infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Does each ignite roll independently, and when can the next cast consume the remnant?"
+      ]
+    },
+    {
+      "id": "mana_remnants_boss_collection",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Mana Remnants",
+        "primitive": "mana_remnants_spawn_remnant_on_crit_vs_elemental_ailment_enemy_every_X_ms"
+      },
+      "consumer": {
+        "kind": "resource",
+        "name": "Mana"
+      },
+      "summary": "Level 20 grants 281 mana plus 40 at 20 standard quality. Critical hits on afflicted enemies have a 2000 ms interval. Kill rolls use a separate 25% chance. Spawn does not establish collection.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 game.sqlite, GrantedEffectStatSets 8781 and GrantedEffectQualityStats for effect 8925",
+        "url": "https://poe2db.tw/us/Mana_Remnants",
+        "stat_ids": [
+          "mana_remnants_spawn_remnant_on_crit_vs_elemental_ailment_enemy_every_X_ms",
+          "mana_remnants_mana_gain_per_globe",
+          "mana_remnants_chance_to_spawn_orb_on_killing_enemy_with_elemental_ailment_%"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "What fraction of spawned remnants is collected in a boss fight, and can the triggering hit itself apply the prerequisite ailment?"
+      ]
+    },
+    {
+      "id": "comet_close_cast_control",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "movement"
+      },
+      "summary": "GrantedEffectStatSets 274 gives a 30-unit backflip distance condition and 550 ms fall delay. It does not specify movement unlock.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [
+          "range_backflip_conditional_distance",
+          "comet_fall_time_ms"
+        ],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Record single near and far casts with movement held. Compare the first movable frame with cast completion and impact. Repeat without dodge."
+      ]
+    },
+    {
+      "id": "comet_repeat_immobilisation",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "repeat freeze and stun"
+      },
+      "summary": "Preview exposes hit buildup. Repeat resistance, decay and duration on the same boss remain encounter assumptions.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "On one boss measure buildup and recovery on the first three freezes and heavy stuns separately. Control for damage and boss phase."
+      ]
+    },
+    {
+      "id": "comet_simultaneous_buffs",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "combined conditional damage"
+      },
+      "summary": "Separate Preview condition probes measure individual effects. Multiplication of ratios can double count additive bonuses.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare baseline, each buff alone and both together using identical skill, target and stat set. Check typed average hits, crit and costs."
+      ]
+    },
+    {
+      "id": "comet_charged_payoffs",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Comet"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "charge consumption"
+      },
+      "summary": "An equipped charge payoff alone does not establish supply or a repeat. Abyssal Apparition lacks a demonstrated source in the inspected rotations.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare zero and one power charge with the same linked spell. Track charges before and after the repeat, then test a second cast without gaining another."
+      ]
+    },
+    {
+      "id": "kelari_command_hits",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Kelari, the Tainted Sands"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "command hit sequence"
+      },
+      "summary": "Preview measures Command cost and speed. Aggregate minion DPS does not establish the commanded attack sequence.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare idle and commanded attacks on a stationary target. Log timestamps, target count and hits per paid command."
+      ]
+    },
+    {
+      "id": "kelari_beetle_supply",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Kelari's Malediction"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "corpse beetles"
+      },
+      "summary": "The simulator requires a stored beetle and paid command. Corpse timing and burst damage remain estimates.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare zero, one and two corpses. Count beetles created, spent and hits after each command."
+      ]
+    },
+    {
+      "id": "demon_form_weapon_transition",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Demon Form"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "weapon replacement"
+      },
+      "summary": "One-life builds cannot pay the transformation requirement. Weapon suppression and timing need a legal control.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare an eligible character before, during and after transformation. Record life, weapon grants, skill levels and cast speed. Repeat on a one-life control."
+      ]
+    },
+    {
+      "id": "breach_flame_uptime",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Into the Breach"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "purple flames"
+      },
+      "summary": "Preview supports fixed stacks. Existing configuration heuristics assume six or ten stacks. Those assumptions do not measure uptime.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Record flame colours, spawn distances and stack changes on a single boss for a fixed duration. Repeat with and without Choice of Power."
+      ]
+    },
+    {
+      "id": "visage_overlap",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Moment of Vulnerability"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "visage hits"
+      },
+      "summary": "Preview provides separate hit values. Priming, redirection and overlap require target-state evidence.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Compare primed and unprimed casts at fixed range. Count independent hits on the original target and redirected damage."
+      ]
+    },
+    {
+      "id": "eye_winter_exposure",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Eye of Winter"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Cold Exposure"
+      },
+      "summary": "Controlled priming allowed exposure on 23 of 27 measured variants. Four had no measured freeze buildup.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client and local Preview audit",
+        "stat_ids": [],
+        "scope": "comet",
+        "patch": "poe2_1.0",
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+      },
+      "verification_questions": [
+        "Against the same target compare linked and unlinked Eye of Winter, with and without priming. Verify freeze source, exposure application and expiry."
+      ]
     }
   ]
 }

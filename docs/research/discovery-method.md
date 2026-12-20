@@ -69,6 +69,8 @@ A diagnostic success establishes one reachable path under the verifier. A failed
 
 ### Checking a mechanic
 
+For shared claims, see the [cross-family audit and agent handoff](mechanics-audit.md). Older demonstrations can guide replication and version comparisons. Check the 1.0.0 transition and intervening hotfixes against current evidence before relying on continuity.
+
 Use these checks for a missing or disputed effect, eligibility rule, cost, trigger, timing assumption or surprising result. Keep the evidence outside the blind search.
 
 1. **Identify the target.** Record the exact PoE2 game patch and league separately from the Steam build ID, tree version and PoB revision. A tree labelled `1_0` or a recent upload does not establish a game patch.
