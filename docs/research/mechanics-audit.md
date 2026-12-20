@@ -96,6 +96,8 @@ A batch is complete when every assignment has a reproducible result or an action
 
 Use one continuous campaign. Pin the engine, Preview, input data and configuration in an isolated checkout before launch. Keep other PRs in a separate checkout. Never update the trainer's dependencies in place.
 
+Run `python scripts/snapshot_archive.py <archive.json> <new-hour-directory> --revision "<engine / Preview / data / config IDs>"` for each active archive. Use the pinned IDs from launch. This command checks stable bytes and basic entry structure. It does not certify legality or run a scheduler.
+
 Every hour, have one reader copy completed archives into a new directory outside the campaign. Check that the source bytes still match after copying, parse the copy and validate its build ID, variant and completion metadata. Retry changed or partial files later. Record the revision set, time and content hashes. Reuse earlier checks for identical inputs. Record missing builds separately from failures. A snapshot can span different generations.
 
 - Hours 1 and 2. Check the first completed builds for legality, resource budgets and missing data. Compare the previous release and inspect large changes.
