@@ -1637,3 +1637,121 @@ def rescore_main_supports_for_witnessed_state(
     if trace is not None:
         trace.update(selected=[g.name for g in picked], baseline=base_dps)
     return picked
+
+
+_SUSTAIN_KILL_ONLY_MARKERS: tuple[str, ...] = (
+    "on kill",
+    "when it culls",
+    "on culling",
+    "recently killed",
+    "killed by",
+)
+_SUSTAIN_REJECT_MARKERS: tuple[str, ...] = (
+    "energy shield cost",
+    "sacrific",
+    "supports persistent buff",
+)
+_SUSTAIN_COST_REDUCTION_MARKERS: tuple[str, ...] = (
+    "cost less",
+    "less cost",
+    "reduced cost",
+    "less mana",
+    "mana cost efficiency",
+    "restores a portion of its mana cost",
+)
+_SUSTAIN_MANA_RECOVERY_MARKERS: tuple[str, ...] = (
+    "leech mana",
+    "mana regeneration",
+)
+_SUSTAIN_LIFE_RECOVERY_MARKERS: tuple[str, ...] = (
+    "leech life",
+)
+_SUSTAIN_MANA_TO_LIFE_MARKERS: tuple[str, ...] = (
+    "mana cost into a life cost",
+    "life instead of mana",
+)
+
+
+def candidate_partner_sustain_supports(
+    partner_gem: GemInfo,
+    game_data: GameData,
+    *,
+    max_level: int = 95,
+    stats: BuildStats | None = None,
+    exclude_families: set[str] | None = None,
+    mana_starved: bool = True,
+    life_starved: bool = False,
+    limit: int = 4,
+) -> list[GemInfo]:
+    """Generically discover legal non-lineage cost/sustain supports for a starved partner skill.
+
+    Zero hardcoded gem names: candidates are selected purely from PoB2 gem compatibility
+    (`game_data.get_compatible_supports`) and `GemInfo.description` resource mechanics:
+      - Tier 0: direct cost reduction / mana efficiency (helps both mana & life starvation)
+      - Tier 1: hit-based mana recovery (when `mana_starved`) and/or hit-based life recovery (when `life_starved`)
+      - Tier 2: mana-cost-to-life conversion (when `mana_starved` and safe for the character's life pool)
+    Kill-only and self-cost-adding supports are excluded, and families are deduplicated in
+    descending unlock-level order so the highest unlocked tier of each family is tried first.
+    """
+    if partner_gem is None or partner_gem.is_support or limit <= 0:
+        return []
+    if not mana_starved and not life_starved:
+        return []
+
+    from poe2_engine.data_extractor import support_family_keys
+
+    allow_mana_to_life = bool(mana_starved and not life_starved)
+    if allow_mana_to_life and stats is not None:
+        if (
+            bool(getattr(stats, "chaos_immune", False))
+            or bool(getattr(stats, "blood_magic", False))
+            or bool(getattr(stats, "eternal_life", False))
+            or float(getattr(stats, "life", 0.0) or 0.0) <= 100.0
+        ):
+            allow_mana_to_life = False
+
+    compat = game_data.get_compatible_supports(
+        partner_gem,
+        max_level=max(1, int(max_level or 95)),
+        limit=250,
+        allow_lineage=False,
+    )
+    ranked: list[tuple[int, int, str, GemInfo]] = []
+    for sg in compat:
+        if sg is None or not sg.is_support or sg.is_lineage:
+            continue
+        desc = (sg.description or "").strip().lower()
+        if not desc:
+            continue
+        if any(m in desc for m in _SUSTAIN_KILL_ONLY_MARKERS):
+            continue
+        if any(m in desc for m in _SUSTAIN_REJECT_MARKERS):
+            continue
+        if not game_data.can_support_gem(partner_gem, sg):
+            continue
+
+        tier_pri: int | None = None
+        if mana_starved and any(m in desc for m in _SUSTAIN_MANA_RECOVERY_MARKERS):
+            tier_pri = 0
+        elif life_starved and any(m in desc for m in _SUSTAIN_LIFE_RECOVERY_MARKERS):
+            tier_pri = 0
+        elif allow_mana_to_life and any(m in desc for m in _SUSTAIN_MANA_TO_LIFE_MARKERS):
+            tier_pri = 1
+        elif any(m in desc for m in _SUSTAIN_COST_REDUCTION_MARKERS):
+            tier_pri = 2
+        if tier_pri is None:
+            continue
+        ranked.append((tier_pri, -int(sg.unlock_level or 0), sg.name, sg))
+
+    ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+    used_fams = set(exclude_families or ())
+    picked: list[GemInfo] = []
+    for _, _, _, sg in ranked:
+        fams = set(support_family_keys(sg))
+        if fams & used_fams:
+            continue
+        picked.append(sg)
+        used_fams.update(fams)
+        if len(picked) >= limit:
+            break
+    return picked

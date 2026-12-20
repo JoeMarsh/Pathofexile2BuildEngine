@@ -2570,7 +2570,7 @@ def _build_leveling_roadmap(
                         non_spirit_sec_cnt = max(0, non_spirit_sec_cnt - 1)
                     continue
                 pg_unlock_lvl = gd.skill_unlock_info(pg, ascendancy_name=asc.name).min_level if pg is not None else 1
-                if not is_spirit_grp and pg_unlock_lvl <= 10 and role in ("combo", "co_dps"):
+                if not is_spirit_grp and role in ("combo", "co_dps"):
                     early_clear_sec_cnt += 1
                 if is_spirit_grp:
                     is_herald_sp = _is_damaging_spirit_or_minion_army(pg)

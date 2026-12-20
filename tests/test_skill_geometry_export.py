@@ -773,3 +773,107 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
     support_gems = [g for g in gems_cat.values() if g.get("isSup")]
     assert support_gems, "Expected referenced support gems in catalog.json"
     assert all("geo" not in g for g in support_gems)
+
+
+def test_leveling_roadmap_stage2_keeps_unlocked_sunder_without_duplicate_earthquake():
+    from poe2_engine.data_extractor import load_game_data
+
+    cache_dir = CACHE_DIR if (CACHE_DIR / "gems.json").exists() else Path(r"G:\Pathofexile2BuildEngine\data\cache")
+    gd = load_game_data(cache_dir, auto_extract=False)
+    cls_obj = gd.classes_by_name["Warrior"]
+    asc_obj = gd.find_ascendancy(cls_obj, "Smith of Kitava")
+    target_gem = gd.active_gems_by_name["Shield Wall"]
+
+    entry = ArchiveEntry.from_dict(
+        {
+            "archetype_key": "Smith of Kitava::Shield Wall",
+            "behavior_cell": "0_0",
+            "class_id": cls_obj.id,
+            "class_name": cls_obj.name,
+            "ascendancy_id": asc_obj.id,
+            "ascendancy_name": asc_obj.name,
+            "main_skill": "Shield Wall",
+            "supports": ["Fortress", "Magnified Area II", "Brutality II", "Heavy Swing"],
+            "spirit_gems": ["Herald of Ash"],
+            "main_nodes": [],
+            "ascendancy_nodes": [],
+            "attribute_choices": {},
+            "budget_tier": "endgame",
+            "estimated_divines": 10.0,
+            "fitness": 80.0,
+            "pob_score": 80.0,
+            "sim_combined": 80.0,
+            "sim_bosser": 80.0,
+            "sim_mapper": 80.0,
+            "sim_tank": 80.0,
+            "effective_dps": 400_000.0,
+            "total_ehp": 30_000.0,
+            "pinnacle_kill_rate": 1.0,
+            "pinnacle_ttk": 10.0,
+            "maps_per_hour": 16.0,
+            "map_survival_rate": 0.98,
+            "mana_uptime": 0.98,
+            "offense_profile": "hit_phys",
+            "defense_profile": "life_armour",
+            "character_level": 95,
+            "one_button": False,
+        }
+    )
+
+    final_skills = [
+        {
+            "role": "main",
+            "gems": [
+                {"n": "Shield Wall", "l": 20, "q": 20},
+                {"n": "Fortress", "l": 20, "q": 0},
+                {"n": "Magnified Area II", "l": 20, "q": 0},
+                {"n": "Brutality II", "l": 20, "q": 0},
+                {"n": "Heavy Swing", "l": 20, "q": 0},
+            ],
+        },
+        {
+            "role": "co_dps",
+            "gems": [
+                {"n": "Sunder", "l": 20, "q": 20},
+                {"n": "Brutality II", "l": 20, "q": 0},
+                {"n": "Heavy Swing", "l": 20, "q": 0},
+                {"n": "Heft", "l": 20, "q": 0},
+                {"n": "Fist of War II", "l": 20, "q": 0},
+            ],
+        },
+        {
+            "role": "spirit",
+            "gems": [{"n": "Herald of Ash", "l": 20, "q": 0}],
+        },
+    ]
+
+    stages = site_exporter._build_leveling_roadmap(
+        gd,
+        cls_obj,
+        asc_obj,
+        target_gem,
+        entry,
+        "endgame",
+        final_skills,
+    )
+
+    stage1 = next(st for st in stages if st["level"] <= 16)
+    stage2 = next(st for st in stages if st["level"] == 31)
+
+    # Stage 1 (Act 1, Lv <= 16): Sunder unlocks at Lv 31, so Act 1 still gets an early companion
+    s1_groups = stage1["skillGroups"]
+    s1_names = [g["name"] for g in s1_groups]
+    assert "Sunder" not in s1_names
+    assert any(g["role"] in ("combo", "co_dps") for g in s1_groups)
+
+    # Stage 2 (Act 2, Lv 31): Sunder is unlocked, keeps co_dps role + active_sec_sup_cap (2) supports,
+    # and does NOT inject a duplicate Earthquake companion alongside it.
+    s2_groups = stage2["skillGroups"]
+    s2_names = [g["name"] for g in s2_groups]
+    assert "Sunder" in s2_names, f"Expected Sunder at Stage 2 Lv 31, got {s2_names}"
+    assert "Earthquake" not in s2_names, f"Unexpected duplicate Earthquake alongside Sunder at Stage 2: {s2_names}"
+    sunder_grp = next(g for g in s2_groups if g["name"] == "Sunder")
+    assert sunder_grp["role"] == "co_dps"
+    assert len(sunder_grp["supports"]) == 2
+    partner_grps = [g for g in s2_groups if g["role"] in ("combo", "co_dps")]
+    assert [g["name"] for g in partner_grps] == ["Sunder"]

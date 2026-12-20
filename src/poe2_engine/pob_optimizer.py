@@ -36,7 +36,10 @@ from poe2_engine.optimizer import (
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
 from poe2_engine.rage_pricing import ContactPrice, RageCurve, has_rage
-from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+from poe2_engine.rotation_optimizer import (
+    candidate_partner_sustain_supports,
+    evaluate_paid_boss_cycle,
+)
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.site_exporter import _reconstruct_spec_and_gear
@@ -1330,6 +1333,43 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
             original.get(index, index): uptime for index, uptime in summary["bonus_by_group"].items()
         }
     return adjusted, ev, dps, duty, summary
+
+
+def _classify_opt_skill_role(
+    label: str,
+    lead_name: str,
+    *,
+    is_main: bool,
+    spirit_names_low: set[str],
+    include_in_full_dps: bool = False,
+    partner_names_low: set[str] | None = None,
+) -> str:
+    """Classify an optimized PoB2 skill group into canonical leveling-roadmap roles."""
+    lbl_low = (label or "").strip().lower()
+    lead_low = (lead_name or "").strip().lower()
+    if is_main:
+        return "main"
+    if lead_low and lead_low in spirit_names_low:
+        return "spirit"
+    if lbl_low.startswith(("set-2 clear", "clear")):
+        return "clear"
+    if lbl_low.startswith("co-dps"):
+        return "co_dps"
+    if lbl_low.startswith(("combo", "charge generator")):
+        return "combo"
+    if include_in_full_dps:
+        return "co_dps"
+    if ("[" in lbl_low and "]" in lbl_low) or (partner_names_low and lead_low in partner_names_low):
+        return "combo"
+    if lbl_low.startswith(("curse", "passive aura (blasphemy")):
+        return "curse"
+    if lbl_low.startswith("mark"):
+        return "mark"
+    if lbl_low.startswith(("empower", "amplifier", "warcry", "buff", "boss payoff", "exposure", "pain offering")):
+        return "empower"
+    if lbl_low.startswith("trigger activator"):
+        return "trigger"
+    return "utility"
 
 
 def _set_main_gem_stat_set_index(xml_text: str, main_group_idx: int, stat_set_idx: int) -> str:
@@ -3039,6 +3079,7 @@ def optimize_pob_xml(
                     target_p_sups = max(3, min(5, len(inc_sup_names)))
 
                     best_tp: dict[str, Any] | None = None
+                    starved_queue: list[dict[str, Any]] = []
                     for cand_cp in tourn_pairs:
                         if cancel_fn and cancel_fn():
                             break
@@ -3106,60 +3147,240 @@ def optimize_pob_xml(
                                 include_in_full_dps=bool(cand_cp.include_partner_in_full_dps),
                             )
 
-                        trial_p_els = [*kit_skill_els, cand_p_el]
-                        trial_p_xml = _replace_xml_skill_groups(kit_xml, trial_p_els, main_group_idx=1)
-                        trial_p_utils = [*chosen_util_dicts, {"label": p_lbl_t, "gems": cand_p_gems_spec}]
-                        ev_p0 = w.evaluate_xml(trial_p_xml)
-                        if not ev_p0.ok:
-                            continue
-                        cfg_p = dict(cand_cp.earned_config or {})
-                        cfg_p.update(_earned_cfg_delta(chosen_spirits, trial_p_utils, ev_p0.stats))
-                        if cfg_p:
-                            trial_p_xml = _upsert_xml_config_inputs(trial_p_xml, cfg_p)
+                        def _eval_partner_spec(
+                            p_gems_in: list[dict[str, Any]],
+                            p_el_in: ET.Element,
+                            *,
+                            _cand_cp: Any = cand_cp,
+                            _p_gem_t: GemInfo = p_gem_t,
+                            _p_lbl_t: str = p_lbl_t,
+                        ) -> tuple[dict[str, Any] | None, EvaluationResult | None, bool]:
+                            trial_p_els = [*kit_skill_els, p_el_in]
+                            trial_p_xml = _replace_xml_skill_groups(kit_xml, trial_p_els, main_group_idx=1)
+                            trial_p_utils = [*chosen_util_dicts, {"label": _p_lbl_t, "gems": p_gems_in}]
                             ev_p0 = w.evaluate_xml(trial_p_xml)
-                        if not ev_p0.ok:
-                            continue
-                        if float(ev_p0.stats.spirit_unreserved or 0.0) < min(0.0, base_kit_spirit_unres) - 0.5:
-                            continue
-                        if (
-                            ev_p0.stats.req_str > max(ev_p0.stats.str_val, base_req_str) + 0.5
-                            or ev_p0.stats.req_dex > max(ev_p0.stats.dex_val, base_req_dex) + 0.5
-                            or ev_p0.stats.req_int > max(ev_p0.stats.int_val, base_req_int) + 0.5
-                        ):
-                            continue
-                        try:
-                            conf_p_xml, raw_p_ev, dps_p, duty_p, rage_p = _price_and_cache_xml(
-                                trial_p_xml, cur_main_sups_k, 1,
+                            if not ev_p0.ok:
+                                return None, None, False
+                            cfg_p = dict(_cand_cp.earned_config or {})
+                            cfg_p.update(_earned_cfg_delta(chosen_spirits, trial_p_utils, ev_p0.stats))
+                            if cfg_p:
+                                trial_p_xml = _upsert_xml_config_inputs(trial_p_xml, cfg_p)
+                                ev_p0 = w.evaluate_xml(trial_p_xml)
+                            if not ev_p0.ok:
+                                return None, None, False
+                            if float(ev_p0.stats.spirit_unreserved or 0.0) < min(0.0, base_kit_spirit_unres) - 0.5:
+                                return None, ev_p0, False
+                            if (
+                                ev_p0.stats.req_str > max(ev_p0.stats.str_val, base_req_str) + 0.5
+                                or ev_p0.stats.req_dex > max(ev_p0.stats.dex_val, base_req_dex) + 0.5
+                                or ev_p0.stats.req_int > max(ev_p0.stats.int_val, base_req_int) + 0.5
+                            ):
+                                return None, ev_p0, False
+                            try:
+                                conf_p_xml, raw_p_ev, dps_p, duty_p, rage_p = _price_and_cache_xml(
+                                    trial_p_xml, cur_main_sups_k, 1,
+                                )
+                            except ValueError:
+                                return None, ev_p0, True
+                            paid_p_ev = _paid_view(raw_p_ev, dps_p, duty_p, rage_p)
+                            pob_sc_p = score_evaluation(paid_p_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                            sim_p = _sim_with_geometry(
+                                paid_p_ev,
+                                wits_for_sim=raw_p_ev.group_witnesses,
+                                boss_runs=8,
+                                map_runs=7,
+                                seed=202601,
+                                combo_pair_override=_cand_cp,
                             )
-                        except ValueError:
+                            joint_p = round(0.45 * pob_sc_p + 0.55 * float(sim_p.combined_sim_score), 3)
+                            return (
+                                {
+                                    "name": _p_gem_t.name,
+                                    "cp": _cand_cp,
+                                    "el": p_el_in,
+                                    "xml": conf_p_xml,
+                                    "raw_ev": raw_p_ev,
+                                    "paid_ev": paid_p_ev,
+                                    "dps": dps_p,
+                                    "duty": duty_p,
+                                    "rage": rage_p,
+                                    "pob_score": pob_sc_p,
+                                    "sim": sim_p,
+                                    "joint": joint_p,
+                                    "util_dict": {"label": _p_lbl_t, "gems": p_gems_in},
+                                },
+                                ev_p0,
+                                False,
+                            )
+
+                        cand_res, ev_p0_base, stalled_base = _eval_partner_spec(cand_p_gems_spec, cand_p_el)
+
+                        # Check whether this partner's paid rotation is resource-starved; defer sustain tuning
+                        # to Phase B below so we only spend extra rotation probes on the top 2 starved contenders.
+                        starved_p = stalled_base
+                        mana_starved_p = stalled_base
+                        life_starved_p = False
+                        wait_s_p = 60.0 if stalled_base else 0.0
+                        if cand_res is not None:
+                            pay_p = (cand_res.get("rage") or {}).get("payment") if isinstance(cand_res.get("rage"), dict) else None
+                            if isinstance(pay_p, dict):
+                                wait_s_p = float(pay_p.get("waiting", 0.0) or 0.0)
+                                mana_wait_p = float(pay_p.get("mana_waiting", wait_s_p) or 0.0)
+                                life_wait_p = float(pay_p.get("life_waiting", 0.0) or 0.0)
+                                if wait_s_p > 5.0 or mana_wait_p > 5.0 or life_wait_p > 5.0:
+                                    starved_p = True
+                                    mana_starved_p = mana_wait_p > 2.0 or (wait_s_p > 5.0 and life_wait_p <= 2.0)
+                                    life_starved_p = life_wait_p > 2.0
+                            else:
+                                paid_chk_p = evaluate_paid_boss_cycle(
+                                    main_gem,
+                                    _sup_objs_from_names(cur_main_sups_k),
+                                    cand_res["raw_ev"].stats,
+                                    cand_res["raw_ev"].group_witnesses,
+                                    game_data=gd,
+                                )
+                                m_thr_p = float(paid_chk_p.mana_throttle_mult or 1.0)
+                                if m_thr_p < 0.90:
+                                    starved_p = True
+                                    mana_starved_p = True
+                                    wait_s_p = 60.0 * (1.0 - m_thr_p)
+
+                        if starved_p and len(cand_p_gems_spec) >= 2:
+                            base_dps_q = float(cand_res["dps"]) if cand_res is not None else 0.0
+                            unstarved_est = (
+                                base_dps_q * (60.0 / max(8.0, 60.0 - min(52.0, wait_s_p)))
+                                if cand_res is not None
+                                else 1e9
+                            )
+                            starved_queue.append({
+                                "cand_cp": cand_cp,
+                                "p_gem_t": p_gem_t,
+                                "p_lbl_t": p_lbl_t,
+                                "cand_p_gems_spec": cand_p_gems_spec,
+                                "cand_res": cand_res,
+                                "ev_p0_base": ev_p0_base,
+                                "mana_starved": mana_starved_p,
+                                "life_starved": life_starved_p,
+                                "priority": (float(cand_res["joint"]) if cand_res is not None else 0.0, unstarved_est),
+                                "eval_fn": _eval_partner_spec,
+                            })
+
+                        if cand_res is None:
                             continue
-                        paid_p_ev = _paid_view(raw_p_ev, dps_p, duty_p, rage_p)
-                        pob_sc_p = score_evaluation(paid_p_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
-                        sim_p = _sim_with_geometry(
-                            paid_p_ev,
-                            wits_for_sim=raw_p_ev.group_witnesses,
-                            boss_runs=8,
-                            map_runs=7,
-                            seed=202601,
-                            combo_pair_override=cand_cp,
-                        )
-                        joint_p = round(0.45 * pob_sc_p + 0.55 * float(sim_p.combined_sim_score), 3)
-                        if best_tp is None or joint_p > best_tp["joint"] + 0.05 or (
-                            abs(joint_p - best_tp["joint"]) <= 0.05 and dps_p > best_tp["dps"] * 1.02
+                        if best_tp is None or cand_res["joint"] > best_tp["joint"] + 0.05 or (
+                            abs(cand_res["joint"] - best_tp["joint"]) <= 0.05
+                            and cand_res["dps"] > best_tp["dps"] * 1.02
                         ):
-                            best_tp = {
-                                "name": p_gem_t.name,
-                                "cp": cand_cp,
-                                "el": cand_p_el,
-                                "xml": conf_p_xml,
-                                "raw_ev": raw_p_ev,
-                                "paid_ev": paid_p_ev,
-                                "dps": dps_p,
-                                "pob_score": pob_sc_p,
-                                "sim": sim_p,
-                                "joint": joint_p,
-                                "util_dict": {"label": p_lbl_t, "gems": cand_p_gems_spec},
-                            }
+                            best_tp = cand_res
+
+                    # Phase B: Generic partner sustain-support optimization on at most the top 2 starved contenders.
+                    # Zero hardcoded gem names: finds the weakest damage support slot via live PoB2 leave-one-out
+                    # and tests legal cost/leech/sustain supports from `candidate_partner_sustain_supports(...)`.
+                    starved_queue.sort(key=lambda q: (q["priority"][1], q["priority"][0]), reverse=True)
+                    for sq in starved_queue[:2]:
+                        if cancel_fn and cancel_fn():
+                            break
+                        cand_cp_s = sq["cand_cp"]
+                        p_gem_s = sq["p_gem_t"]
+                        p_lbl_s = sq["p_lbl_t"]
+                        p_gems_s = sq["cand_p_gems_spec"]
+                        cand_res_s = sq["cand_res"]
+                        ev_p0_s = sq["ev_p0_base"]
+                        eval_fn_s = sq["eval_fn"]
+                        stats_guard_s = (
+                            cand_res_s["raw_ev"].stats
+                            if cand_res_s is not None
+                            else (ev_p0_s.stats if ev_p0_s is not None else None)
+                        )
+                        existing_pfams: set[str] = set()
+                        for _pg_s in p_gems_s[1:]:
+                            existing_pfams.update(_sup_fams(str(_pg_s.get("name", "") or "")))
+                        sustain_cands_p = candidate_partner_sustain_supports(
+                            p_gem_s,
+                            gd,
+                            max_level=char_lvl_k,
+                            stats=stats_guard_s,
+                            exclude_families=existing_pfams,
+                            mana_starved=sq["mana_starved"],
+                            life_starved=sq["life_starved"],
+                            limit=3,
+                        )
+                        if not sustain_cands_p:
+                            continue
+                        # Pick the weakest damage support slot via live PoB2 leave-one-out on the partner group
+                        p_sup_specs = p_gems_s[1:]
+                        drop_slot = len(p_sup_specs) - 1
+                        if len(p_sup_specs) > 1:
+                            best_rem_dps = -1.0
+                            best_rem_nonlin = False
+                            p_grp_idx_loo = len(kit_skill_els) + 1
+                            for _si_loo in range(len(p_sup_specs)):
+                                _sn_loo = str(p_sup_specs[_si_loo].get("name", "") or "")
+                                _so_loo = gd.support_gems_by_name.get(_sn_loo) or gd.gems_by_name.get(_sn_loo)
+                                _is_nonlin_loo = not (_so_loo is not None and _is_lineage_sup(_so_loo))
+                                _loo_gems = [p_gems_s[0], *(s for _j, s in enumerate(p_sup_specs) if _j != _si_loo)]
+                                _loo_el = _build_xml_skill_el(
+                                    p_lbl_s,
+                                    _loo_gems,
+                                    gd,
+                                    include_in_full_dps=bool(cand_cp_s.include_partner_in_full_dps),
+                                )
+                                _loo_xml = _replace_xml_skill_groups(
+                                    kit_xml, [*kit_skill_els, _loo_el], main_group_idx=p_grp_idx_loo,
+                                )
+                                _ev_loo = w.evaluate_xml(_loo_xml)
+                                _rem_dps = float(_ev_loo.stats.effective_dps or 0.0) if _ev_loo.ok else -1.0
+                                if _rem_dps > best_rem_dps + 1e-3 or (
+                                    abs(_rem_dps - best_rem_dps) <= 1e-3 and _is_nonlin_loo and not best_rem_nonlin
+                                ):
+                                    best_rem_dps = _rem_dps
+                                    best_rem_nonlin = _is_nonlin_loo
+                                    drop_slot = _si_loo
+
+                        low_wait_hits = 0
+                        for sust_g in sustain_cands_p:
+                            if cancel_fn and cancel_fn():
+                                break
+                            # Once 2 distinct sustain candidates already eliminated wait (<= 2.0s), skip slower fallbacks
+                            if low_wait_hits >= 2:
+                                break
+                            sust_lvl = _cap_gem_level_for_attrs(
+                                sust_g, min(20, char_lvl_k), cur_str_k, cur_dex_k, cur_int_k,
+                            )
+                            swapped_p_gems = [
+                                p_gems_s[0],
+                                *[
+                                    ({"name": sust_g.name, "level": sust_lvl, "quality": 0} if _j == drop_slot else _s_sp)
+                                    for _j, _s_sp in enumerate(p_sup_specs)
+                                ],
+                            ]
+                            swapped_p_el = _build_xml_skill_el(
+                                p_lbl_s,
+                                swapped_p_gems,
+                                gd,
+                                include_in_full_dps=bool(cand_cp_s.include_partner_in_full_dps),
+                            )
+                            swapped_res, _, _ = eval_fn_s(swapped_p_gems, swapped_p_el)
+                            if swapped_res is None:
+                                continue
+                            sw_pay = (swapped_res.get("rage") or {}).get("payment") if isinstance(swapped_res.get("rage"), dict) else None
+                            if isinstance(sw_pay, dict) and float(sw_pay.get("waiting", 0.0) or 0.0) <= 2.0:
+                                low_wait_hits += 1
+                            if cand_res_s is None or swapped_res["joint"] > cand_res_s["joint"] + 0.05 or (
+                                abs(swapped_res["joint"] - cand_res_s["joint"]) <= 0.05
+                                and swapped_res["dps"] > cand_res_s["dps"] * 1.02
+                            ):
+                                cand_res_s = swapped_res
+
+                        if cand_res_s is not None and (
+                            best_tp is None
+                            or cand_res_s["joint"] > best_tp["joint"] + 0.05
+                            or (
+                                abs(cand_res_s["joint"] - best_tp["joint"]) <= 0.05
+                                and cand_res_s["dps"] > best_tp["dps"] * 1.02
+                            )
+                        ):
+                            best_tp = cand_res_s
 
                     if best_tp is not None:
                         kit_skill_els = [*kit_skill_els, best_tp["el"]]
@@ -4568,44 +4789,20 @@ def optimize_pob_xml(
                 opt_ws1_raw = [int(n) for n in (opt_parsed.get("ws1_nodes") or ()) if int(n) in roadmap_node_set]
                 use_ws_split = bool(opt_ws2_raw and not projected_endgame)
 
-                opt_entry = ArchiveEntry(
-                    archetype_key=f"{opt_cls.name}/{opt_asc.name}/{main_gem.name}",
-                    behavior_cell="browser_opt",
-                    class_id=opt_cls.id,
-                    class_name=opt_cls.name,
-                    ascendancy_id=opt_asc.id,
-                    ascendancy_name=opt_asc.name,
-                    main_skill=main_gem.name,
-                    supports=list(opt_supports),
-                    spirit_gems=list(opt_lists["spirit_gems"]),
-                    main_nodes=roadmap_main_nodes,
-                    ascendancy_nodes=roadmap_asc_nodes,
-                    attribute_choices=roadmap_attr_choices,
-                    budget_tier=eff_budget,
-                    estimated_divines=0.0,
-                    pob_score=float(score_opt),
-                    sim_combined=float(score_opt),
-                    sim_bosser=float(score_opt),
-                    sim_mapper=float(score_opt),
-                    sim_tank=float(score_opt),
-                    effective_dps=float(ev_opt.stats.effective_dps or 0.0),
-                    total_ehp=float(ev_opt.stats.total_ehp or 0.0),
-                    pinnacle_ttk=float(opt_snap["stats"].get("boss_ttk", 0.0) or 0.0),
-                    pinnacle_kill_rate=float(opt_snap["stats"].get("boss_kill_pct", 0.0) or 0.0) / 100.0,
-                    maps_per_hour=float(opt_snap["stats"].get("maps_per_hour", 0.0) or 0.0),
-                    map_survival_rate=float(opt_snap["stats"].get("map_deathless_pct", 0.0) or 0.0) / 100.0,
-                    fitness=float(score_opt),
-                    updated_at=time.time(),
-                    weapon_set1_nodes=opt_ws1_raw if use_ws_split else [],
-                    weapon_set2_nodes=opt_ws2_raw if use_ws_split else [],
-                    anoint_notable=opt_anoint_n,
-                    defense_profile=opt_def,
-                    offense_profile=opt_off,
-                    character_level=roadmap_char_lvl,
-                    playstyle=eff_ps,
-                )
                 opt_sp_low = {s.lower() for s in opt_lists["spirit_gems"]}
+                opt_cand_partners = list(
+                    get_synergy_graph(gd).candidate_combo_partners(
+                        main_gem, one_button=False, limit=6, weapon_type=opt_wt,
+                    )
+                )
+                opt_partner_by_low = {
+                    cp_o.partner_skill.strip().lower(): cp_o for cp_o in opt_cand_partners
+                }
+                opt_partner_names_low = set(opt_partner_by_low.keys())
                 opt_final_skills: list[dict[str, Any]] = []
+                opt_partner_name = ""
+                opt_partner_mech = ""
+                opt_partner_sups: list[str] = []
                 for sk_i, sk_el in enumerate(opt_parsed["skill_groups"]):
                     if str(sk_el.attrib.get("enabled", "true")).lower() == "false":
                         continue
@@ -4642,12 +4839,66 @@ def optimize_pob_xml(
                         continue
                     if lead_idx > 0:
                         gs_l = [gs_l[lead_idx], *(g for _i, g in enumerate(gs_l) if _i != lead_idx)]
-                    role_l = "main" if is_m else ("spirit" if gs_l[0]["n"].lower() in opt_sp_low else "utility")
+                    lbl_l = str(sk_el.attrib.get("label") or gs_l[0]["n"])
+                    inc_full_l = str(sk_el.attrib.get("includeInFullDPS", "") or "").strip().lower() == "true"
+                    role_l = _classify_opt_skill_role(
+                        lbl_l,
+                        gs_l[0]["n"],
+                        is_main=is_m,
+                        spirit_names_low=opt_sp_low,
+                        include_in_full_dps=inc_full_l,
+                        partner_names_low=opt_partner_names_low,
+                    )
+                    if not opt_partner_name and role_l in ("co_dps", "combo"):
+                        opt_partner_name = gs_l[0]["n"]
+                        cp_matched = opt_partner_by_low.get(opt_partner_name.strip().lower())
+                        opt_partner_mech = cp_matched.mechanic if cp_matched is not None else ""
+                        opt_partner_sups = [g["n"] for g in gs_l[1:] if g.get("n")]
                     opt_final_skills.append({
-                        "label": str(sk_el.attrib.get("label") or gs_l[0]["n"]),
+                        "label": lbl_l,
                         "role": role_l,
                         "gems": gs_l,
                     })
+
+                opt_entry = ArchiveEntry(
+                    archetype_key=f"{opt_cls.name}/{opt_asc.name}/{main_gem.name}",
+                    behavior_cell="browser_opt",
+                    class_id=opt_cls.id,
+                    class_name=opt_cls.name,
+                    ascendancy_id=opt_asc.id,
+                    ascendancy_name=opt_asc.name,
+                    main_skill=main_gem.name,
+                    supports=list(opt_supports),
+                    spirit_gems=list(opt_lists["spirit_gems"]),
+                    main_nodes=roadmap_main_nodes,
+                    ascendancy_nodes=roadmap_asc_nodes,
+                    attribute_choices=roadmap_attr_choices,
+                    budget_tier=eff_budget,
+                    estimated_divines=0.0,
+                    pob_score=float(score_opt),
+                    sim_combined=float(score_opt),
+                    sim_bosser=float(score_opt),
+                    sim_mapper=float(score_opt),
+                    sim_tank=float(score_opt),
+                    effective_dps=float(ev_opt.stats.effective_dps or 0.0),
+                    total_ehp=float(ev_opt.stats.total_ehp or 0.0),
+                    pinnacle_ttk=float(opt_snap["stats"].get("boss_ttk", 0.0) or 0.0),
+                    pinnacle_kill_rate=float(opt_snap["stats"].get("boss_kill_pct", 0.0) or 0.0) / 100.0,
+                    maps_per_hour=float(opt_snap["stats"].get("maps_per_hour", 0.0) or 0.0),
+                    map_survival_rate=float(opt_snap["stats"].get("map_deathless_pct", 0.0) or 0.0) / 100.0,
+                    fitness=float(score_opt),
+                    updated_at=time.time(),
+                    weapon_set1_nodes=opt_ws1_raw if use_ws_split else [],
+                    weapon_set2_nodes=opt_ws2_raw if use_ws_split else [],
+                    anoint_notable=opt_anoint_n,
+                    defense_profile=opt_def,
+                    offense_profile=opt_off,
+                    combo_partner=opt_partner_name,
+                    combo_mechanic=opt_partner_mech,
+                    partner_supports=opt_partner_sups,
+                    character_level=roadmap_char_lvl,
+                    playstyle=eff_ps,
+                )
                 rebuilt_stgs = _build_leveling_roadmap(
                     gd, opt_cls, opt_asc, main_gem, opt_entry, eff_budget, opt_final_skills, econ=econ,
                 )
