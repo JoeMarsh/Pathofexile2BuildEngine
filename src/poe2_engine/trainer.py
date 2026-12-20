@@ -1359,6 +1359,252 @@ def _build_pack_clear_options(
     return options
 
 
+def _partner_rotation_starvation(ver_rep: Any) -> tuple[bool, bool, bool]:
+    """Detect whether a verified rotation is resource-starved (`starved, mana_starved, life_starved`)."""
+    rp = getattr(ver_rep, "rage_price", None)
+    pay = rp.get("payment") if isinstance(rp, dict) else None
+    if isinstance(pay, dict):
+        wait_s = float(pay.get("waiting", 0.0) or 0.0)
+        mana_wait_s = float(pay.get("mana_waiting", wait_s) or 0.0)
+        life_wait_s = float(pay.get("life_waiting", 0.0) or 0.0)
+        if wait_s > 5.0 or mana_wait_s > 5.0 or life_wait_s > 5.0:
+            return (
+                True,
+                mana_wait_s > 2.0 or (wait_s > 5.0 and life_wait_s <= 2.0),
+                life_wait_s > 2.0,
+            )
+        return False, False, False
+    fdc = getattr(ver_rep, "freeze_duty_cycle", None)
+    m_thr = float(getattr(fdc, "mana_throttle_mult", 1.0) or 1.0)
+    if m_thr < 0.90:
+        return True, True, False
+    return False, False, False
+
+
+def _tune_starved_partner_supports(
+    worker: PoBWorker,
+    game_data: GameData,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    tier: Any,
+    gem: GemInfo,
+    supports: list[GemInfo],
+    spirit_gems: list[GemInfo],
+    gear: GearPlan,
+    tree_sol: Any,
+    spec: dict[str, Any],
+    ver_rep: Any,
+    ev: Any,
+    combo_pair: Any,
+    utility_groups: list[dict[str, Any]],
+    partner_supports_opt: list[str],
+    earned_cfg: dict[str, Any],
+    *,
+    main_count: int,
+    ws_map_fin: dict[str, int] | None,
+    base_gear_divines: float,
+    eff_max_div: float,
+    economy: EconomySnapshot,
+    playstyle: str = "softcore",
+    one_button: bool = False,
+    inspect_roundtrip_xml: bool = False,
+) -> dict[str, Any] | None:
+    """Generically swap the weakest partner support for a legal sustain support when starved."""
+    if one_button or combo_pair is None or not ver_rep.valid or not ev.ok:
+        return None
+    starved, mana_starved, life_starved = _partner_rotation_starvation(ver_rep)
+    if not starved:
+        return None
+
+    from poe2_engine.data_extractor import support_family_keys
+    from poe2_engine.economy import equipped_lineage_cost
+    from poe2_engine.rotation_optimizer import candidate_partner_sustain_supports
+
+    p_name = combo_pair.partner_skill.strip()
+    p_low = p_name.lower()
+    p_gem = game_data.active_gems_by_name.get(p_name) or game_data.gems_by_name.get(p_name)
+    if p_gem is None or p_gem.is_support:
+        return None
+
+    p_grp_idx = -1
+    for gi, grp in enumerate(utility_groups or ()):
+        gems_g = grp.get("gems") or []
+        if gems_g and str(gems_g[0].get("name", "") or "").strip().lower() == p_low:
+            p_grp_idx = gi
+            break
+    if p_grp_idx < 0:
+        return None
+    p_gems = list(utility_groups[p_grp_idx].get("gems") or [])
+    if len(p_gems) < 2:
+        return None
+
+    existing_fams: set[str] = set()
+    for sg_d in p_gems[1:]:
+        sn_ex = str(sg_d.get("name", "") or "").strip()
+        so_ex = game_data.support_gems_by_name.get(sn_ex) or game_data.gems_by_name.get(sn_ex)
+        if so_ex is not None:
+            existing_fams.update(support_family_keys(so_ex))
+
+    sustain_cands = candidate_partner_sustain_supports(
+        p_gem,
+        game_data,
+        max_level=int(tier.character_level or 95),
+        stats=ev.stats,
+        exclude_families=existing_fams,
+        mana_starved=mana_starved,
+        life_starved=life_starved,
+        limit=4,
+    )
+    if not sustain_cands:
+        return None
+
+    # Find weakest partner support slot via fast leave-one-out on the partner socket group.
+    p_sup_dicts = p_gems[1:]
+    drop_slot = len(p_sup_dicts) - 1
+    if len(p_sup_dicts) > 1:
+        spec_p_idx = -1
+        for sk_i, sk_d in enumerate(spec.get("skills") or ()):
+            sk_gs = sk_d.get("gems") or []
+            if sk_gs and str(sk_gs[0].get("name", "") or "").strip().lower() == p_low:
+                spec_p_idx = sk_i + 1
+                break
+        if spec_p_idx > 1:
+            best_rem_dps = -1.0
+            best_rem_nonlin = False
+            for si in range(len(p_sup_dicts)):
+                sn_i = str(p_sup_dicts[si].get("name", "") or "").strip()
+                so_i = game_data.support_gems_by_name.get(sn_i) or game_data.gems_by_name.get(sn_i)
+                is_nonlin_i = not (so_i is not None and so_i.is_lineage)
+                loo_skills = copy.deepcopy(spec.get("skills") or [])
+                loo_skills[spec_p_idx - 1]["gems"] = [
+                    p_gems[0],
+                    *(s for j, s in enumerate(p_sup_dicts) if j != si),
+                ]
+                ev_loo = worker.evaluate_skills_fast(loo_skills, spec_p_idx, spec.get("config") or {})
+                rem_dps = float(ev_loo.stats.effective_dps or 0.0) if ev_loo.ok else -1.0
+                if rem_dps > best_rem_dps + 1e-3 or (
+                    abs(rem_dps - best_rem_dps) <= 1e-3 and is_nonlin_i and not best_rem_nonlin
+                ):
+                    best_rem_dps = rem_dps
+                    best_rem_nonlin = is_nonlin_i
+                    drop_slot = si
+
+    def _score_verified(v_rep: Any, ev_v: Any, divs_v: float) -> tuple[float, float]:
+        wit_v = float(v_rep.witnessed_effective_dps or 0.0)
+        eff_ev = ev_v
+        eff_mult = float(v_rep.freeze_duty_cycle.duty_cycle_mult)
+        if isinstance(v_rep.rage_price, dict) and v_rep.rage_price.get("payment"):
+            from poe2_engine.rotation_payments import _encounter_stats
+            eff_ev = replace(eff_ev, stats=_encounter_stats(eff_ev.stats, dict(v_rep.rage_price["payment"], dps=wit_v)))
+            eff_mult = 1.0
+        elif wit_v > 0:
+            eff_ev = replace(eff_ev, stats=replace(eff_ev.stats, effective_dps=wit_v))
+            eff_mult = 1.0
+        sc_v = score_evaluation(eff_ev, tier, gem, divs_v, combo_rotation_mult=eff_mult, playstyle=playstyle).overall
+        return float(sc_v), wit_v
+
+    base_lin = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, spec, economy)
+    base_divs = round(base_gear_divines + base_lin, 6)
+    best_sc, best_dps = _score_verified(ver_rep, ev, base_divs)
+    best_res: dict[str, Any] | None = None
+
+    for sust_g in sustain_cands:
+        try:
+            cand_utils = copy.deepcopy(utility_groups)
+            new_p_gems = [
+                copy.deepcopy(p_gems[0]),
+                *[
+                    (
+                        {
+                            "name": sust_g.name,
+                            "level": min(20, int(tier.gem_level or 20)),
+                            "quality": int(tier.gem_quality or 0),
+                        }
+                        if j == drop_slot
+                        else copy.deepcopy(sg_d)
+                    )
+                    for j, sg_d in enumerate(p_sup_dicts)
+                ],
+            ]
+            cand_utils[p_grp_idx]["gems"] = new_p_gems
+            cand_cfg = infer_earned_config(
+                HONEST_BOSS_CONFIG, gem, spirit_gems, cand_utils,
+                eval_stats=ev.stats, main_count=main_count, one_button=one_button,
+                combo_pair=combo_pair, supports=supports, gear=gear,
+            )
+            cand_spec = _build_spec_dict(
+                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                tree_sol.all_nodes, tree_sol.attribute_choices,
+                tier.gem_level, tier.gem_quality, cand_cfg,
+                weapon_sets=ws_map_fin, active_weapon_set=1,
+                utility_groups=cand_utils, game_data=game_data, main_count=main_count,
+                one_button=one_button,
+            )
+            cand_spec["includeGroupWitness"] = True
+            sync_main_skill_stat_set(cand_spec, gem, gear.offense_profile, game_data=game_data)
+            ev_pre = worker.evaluate_spec(cand_spec)
+            if not ev_pre.ok:
+                continue
+            cand_spec, ev_pre, dropped = fit_off_attribute_gem_levels(worker, game_data, cand_spec, ev_pre)
+            if p_low in (dropped or set()):
+                continue
+            cand_lin = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, cand_spec, economy)
+            cand_divs = round(base_gear_divines + cand_lin, 6)
+            if not tier.is_ssf and eff_max_div > 0 and cand_divs > eff_max_div + 1e-8:
+                continue
+            cand_ver = verify_build_spec(
+                worker, game_data, cand_spec, gem, tier=tier, one_button=one_button,
+                run_partner_ablation=False, inspect_roundtrip_xml=False,
+            )
+            if not cand_ver.valid:
+                continue
+            cand_cfg_w = dict(cand_ver.witnessed_config) if cand_ver.witnessed_config else cand_cfg
+            cand_spec["config"] = cand_cfg_w
+            cand_spec["includeGroupWitness"] = True
+            sync_main_skill_stat_set(cand_spec, gem, gear.offense_profile, game_data=game_data)
+            cand_ev = worker.evaluate_spec(cand_spec)
+            if not cand_ev.ok or cand_ev.stats.spirit_unreserved < -1e-4:
+                continue
+            cand_sc, cand_dps = _score_verified(cand_ver, cand_ev, cand_divs)
+            if cand_sc > best_sc + 0.05 or (abs(cand_sc - best_sc) <= 0.05 and cand_dps > best_dps * 1.02):
+                best_sc = cand_sc
+                best_dps = cand_dps
+                best_res = {
+                    "partner_supports": [str(g.get("name", "")) for g in new_p_gems[1:] if g.get("name")],
+                    "utility_groups": cand_utils,
+                    "final_spec": cand_spec,
+                    "ver_rep": cand_ver,
+                    "earned_cfg": cand_cfg_w,
+                    "eval_result": cand_ev,
+                    "divines": cand_divs,
+                    "sustain_support": sust_g.name,
+                }
+        except Exception:
+            continue
+
+    if best_res is None:
+        return None
+
+    if inspect_roundtrip_xml:
+        rt_ver = verify_build_spec(
+            worker, game_data, best_res["final_spec"], gem, tier=tier, one_button=one_button,
+            run_partner_ablation=True, inspect_roundtrip_xml=True,
+        )
+        if not (rt_ver.valid and rt_ver.xml_roundtrip_ok):
+            return None
+        rt_cfg = dict(rt_ver.witnessed_config) if rt_ver.witnessed_config else best_res["earned_cfg"]
+        best_res["final_spec"]["config"] = rt_cfg
+        best_res["final_spec"]["includeGroupWitness"] = True
+        sync_main_skill_stat_set(best_res["final_spec"], gem, gear.offense_profile, game_data=game_data)
+        rt_ev = worker.evaluate_spec(best_res["final_spec"])
+        if not rt_ev.ok or rt_ev.stats.spirit_unreserved < -1e-4:
+            return None
+        best_res["ver_rep"] = rt_ver
+        best_res["earned_cfg"] = rt_cfg
+        best_res["eval_result"] = rt_ev
+    return best_res
+
+
 def _verify_best_combo_partner_swap(
     worker: PoBWorker,
     game_data: GameData,
@@ -1576,6 +1822,21 @@ def _verify_best_combo_partner_swap(
             cand_ev = worker.evaluate_spec(cand_spec)
             if not cand_ev.ok or cand_ev.stats.spirit_unreserved < -1e-4:
                 continue
+            sust_tuned = _tune_starved_partner_supports(
+                worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
+                cand_spec, cand_ver, cand_ev, cand_cp, cand_utils, cand_p_sups, cand_cfg_w,
+                main_count=main_count, ws_map_fin=ws_map_fin, base_gear_divines=base_gear_divines,
+                eff_max_div=eff_max_div, economy=economy, playstyle=playstyle,
+                one_button=one_button, inspect_roundtrip_xml=False,
+            )
+            if sust_tuned is not None:
+                cand_p_sups = sust_tuned["partner_supports"]
+                cand_utils = sust_tuned["utility_groups"]
+                cand_spec = sust_tuned["final_spec"]
+                cand_ver = sust_tuned["ver_rep"]
+                cand_cfg_w = sust_tuned["earned_cfg"]
+                cand_ev = sust_tuned["eval_result"]
+                cand_divines = sust_tuned["divines"]
             cand_fit, cand_pob, cand_sim = _eval_partner_fitness(cand_cp, cand_ver, cand_ev, cand_divines)
             cand_dps = float(cand_ver.witnessed_effective_dps or 0.0)
             trace.append({
@@ -4339,6 +4600,38 @@ def _run_loadout(
         tree_sol.score = score_evaluation(
             ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
         )
+
+    # 5a-ii-b. Generic Partner Sustain-Support Optimization when the incumbent partner is resource-starved
+    if (
+        not is_stage1_screen
+        and not one_button
+        and ver_rep.valid
+        and ev_fin2.ok
+        and combo_pair is not None
+        and not bp_locked_partner_supports
+    ):
+        inc_lin_s = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, final_spec, economy)
+        base_gear_div_s = max(0.0, float(gear.estimated_divines) - inc_lin_s)
+        inc_sust = _tune_starved_partner_supports(
+            worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
+            final_spec, ver_rep, ev_fin2, combo_pair, utility_groups, partner_supports_opt, earned_cfg,
+            main_count=main_count, ws_map_fin=ws_map_fin, base_gear_divines=base_gear_div_s,
+            eff_max_div=eff_max_div, economy=economy, playstyle=playstyle,
+            one_button=one_button, inspect_roundtrip_xml=True,
+        )
+        if inc_sust is not None:
+            partner_supports_opt = inc_sust["partner_supports"]
+            utility_groups = inc_sust["utility_groups"]
+            final_spec = inc_sust["final_spec"]
+            ver_rep = inc_sust["ver_rep"]
+            earned_cfg = inc_sust["earned_cfg"]
+            ev_fin2 = inc_sust["eval_result"]
+            gear.estimated_divines = inc_sust["divines"]
+            eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+            tree_sol.evaluation = ev_fin2
+            tree_sol.score = score_evaluation(
+                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+            )
 
     # 5a-iii. Deterministic Final Combo Partner Swap Verification on the winning tree/gear/EHP build
     # Prevents early stochastic partner mutation luck from freezing an inferior partner in Finals.

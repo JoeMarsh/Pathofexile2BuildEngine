@@ -6,11 +6,18 @@ from contextlib import closing
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from poe2_engine.config import CACHE_DIR
 from poe2_engine.data_extractor import load_game_data
-from poe2_engine.pob_optimizer import optimize_pob_xml
+from poe2_engine.pob_optimizer import (
+    _classify_opt_skill_role,
+    _parse_xml_tree_and_skills,
+    optimize_pob_xml,
+)
+from poe2_engine.pob_xml import load_xml_or_code
 from poe2_engine.pob_runtime import PoBWorker
+from poe2_engine.rotation_optimizer import candidate_partner_sustain_supports
 
 
 def _resolve_cache_dir() -> Path:
@@ -333,3 +340,373 @@ def test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verifie
     # Geometry-aware HC Boss & Map safety improves cleanly
     assert opt["stats"]["boss_deathless_pct"] >= orig["stats"]["boss_deathless_pct"]
     assert opt["stats"]["maps_per_hour"] >= orig["stats"]["maps_per_hour"]
+
+
+def test_candidate_partner_sustain_supports_generic_filtering():
+    """Generic sustain support selector discovers cost/leech/regen supports from GameData descriptions."""
+    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+    sunder = gd.active_gems_by_name["Sunder"]
+    comet = gd.active_gems_by_name["Comet"]
+
+    # 1. Mana-starved melee attack: finds cost reduction, hit-based mana leech, and cost-to-life
+    healthy = SimpleNamespace(life=2600.0, mana=420.0, chaos_immune=False, blood_magic=False, eternal_life=False)
+    atk_sustain = [
+        g.name
+        for g in candidate_partner_sustain_supports(
+            sunder, gd, max_level=95, stats=healthy, mana_starved=True, life_starved=False, limit=4,
+        )
+    ]
+    assert "Efficiency II" in atk_sustain
+    assert "Mana Leech" in atk_sustain
+    assert "Lifetap" in atk_sustain
+    assert "Efficiency I" not in atk_sustain  # deduplicated to highest tier in family
+    assert "Life Leech III" not in atk_sustain  # not life-starved
+
+    # 2. Low-level unlock cap falls back to lower tier in family automatically
+    low_lvl = [
+        g.name
+        for g in candidate_partner_sustain_supports(
+            sunder, gd, max_level=20, stats=healthy, mana_starved=True, life_starved=False, limit=4,
+        )
+    ]
+    assert "Efficiency I" in low_lvl
+    assert "Efficiency II" not in low_lvl
+
+    # 3. CI / Blood Magic / Eternal Life / low-life guards forbid cost-to-life conversion
+    for guarded_st in (
+        SimpleNamespace(life=1.0, chaos_immune=True, blood_magic=False, eternal_life=False),
+        SimpleNamespace(life=2600.0, chaos_immune=False, blood_magic=True, eternal_life=False),
+        SimpleNamespace(life=2600.0, chaos_immune=False, blood_magic=False, eternal_life=True),
+        SimpleNamespace(life=80.0, chaos_immune=False, blood_magic=False, eternal_life=False),
+    ):
+        names = [
+            g.name
+            for g in candidate_partner_sustain_supports(
+                sunder, gd, max_level=95, stats=guarded_st, mana_starved=True, life_starved=False, limit=4,
+            )
+        ]
+        assert "Lifetap" not in names
+        assert "Efficiency II" in names
+
+    # 4. Life-starved melee attack: includes hit-based Life Leech III and excludes Lifetap
+    life_sustain = [
+        g.name
+        for g in candidate_partner_sustain_supports(
+            sunder, gd, max_level=95, stats=healthy, mana_starved=False, life_starved=True, limit=4,
+        )
+    ]
+    assert "Efficiency II" in life_sustain
+    assert "Life Leech III" in life_sustain
+    assert "Lifetap" not in life_sustain
+
+    # 5. Mana-starved spell: includes cost reduction / spell mana regen, excludes attack-only Mana Leech
+    spell_sustain = [
+        g.name
+        for g in candidate_partner_sustain_supports(
+            comet, gd, max_level=95, stats=healthy, mana_starved=True, life_starved=False, limit=4,
+        )
+    ]
+    assert "Efficiency II" in spell_sustain
+    assert "Arcane Surge" in spell_sustain
+    assert "Mana Leech" not in spell_sustain
+
+
+def test_classify_opt_skill_role_preserves_partner_and_clear_roles():
+    """Leveling roadmap role classifier preserves co_dps/combo/clear instead of demoting to utility."""
+    sp = {"herald of ash", "scavenged plating"}
+    partners = {"sunder", "earthquake"}
+
+    assert _classify_opt_skill_role("Main Skill", "Shield Wall", is_main=True, spirit_names_low=sp) == "main"
+    assert _classify_opt_skill_role("Spirit (Herald of Ash)", "Herald of Ash", is_main=False, spirit_names_low=sp) == "spirit"
+    assert (
+        _classify_opt_skill_role(
+            "Co-DPS (Sunder [wall_shatter])", "Sunder", is_main=False, spirit_names_low=sp, include_in_full_dps=True,
+        )
+        == "co_dps"
+    )
+    assert (
+        _classify_opt_skill_role(
+            "Combo (Infernal Cry [warcry_shatter])", "Infernal Cry", is_main=False, spirit_names_low=sp,
+        )
+        == "combo"
+    )
+    assert (
+        _classify_opt_skill_role(
+            "Sunder", "Sunder", is_main=False, spirit_names_low=sp, partner_names_low=partners,
+        )
+        == "combo"
+    )
+    assert _classify_opt_skill_role("Set-2 Clear (Leap Slam)", "Leap Slam", is_main=False, spirit_names_low=sp) == "clear"
+    assert _classify_opt_skill_role("Curse (Vulnerability)", "Vulnerability", is_main=False, spirit_names_low=sp) == "curse"
+    assert _classify_opt_skill_role("Warcry (Seismic Cry)", "Seismic Cry", is_main=False, spirit_names_low=sp) == "empower"
+    assert _classify_opt_skill_role("Mobility (Leap Slam)", "Leap Slam", is_main=False, spirit_names_low=sp) == "utility"
+
+
+def _build_portable_mana_starved_shield_wall_sunder_xml() -> str:
+    """Self-contained Lv 92 Shield Wall + mana-starved 6-link Sunder PoB2 XML (zero mana regen on rings/amulet)."""
+    spec = {
+        "classId": 6,
+        "ascendancyId": 3,
+        "level": 92,
+        "nodes": _connected_warrior_nodes(80),
+        "items": [
+            {
+                "slot": "Weapon 1",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Ironbreaker\n"
+                    "Wooden Club\n"
+                    "Quality: 20\n"
+                    "Implicits: 0\n"
+                    "Adds 220 to 420 Physical Damage\n"
+                    "220% increased Physical Damage\n"
+                    "22% increased Attack Speed\n"
+                    "+5 to Level of all Melee Skills"
+                ),
+            },
+            {
+                "slot": "Weapon 2",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Fortress Bulwark\n"
+                    "Splintered Tower Shield\n"
+                    "Quality: 20\n"
+                    "Implicits: 0\n"
+                    "+1650 to Armour\n"
+                    "130% increased Armour\n"
+                    "+160 to maximum Life\n"
+                    "Regenerate 110 Life per second\n"
+                    "+45% to Fire Resistance\n"
+                    "+45% to Cold Resistance\n"
+                    "+45% to Lightning Resistance"
+                ),
+            },
+            {
+                "slot": "Body Armour",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Titan Plate\n"
+                    "Iron Cuirass\n"
+                    "Quality: 20\n"
+                    "Implicits: 0\n"
+                    "+800 to Armour\n"
+                    "+180 to maximum Life\n"
+                    "+60 to Spirit\n"
+                    "+45% to Fire Resistance\n"
+                    "+45% to Cold Resistance\n"
+                    "+45% to Lightning Resistance\n"
+                    "+30% to Chaos Resistance"
+                ),
+            },
+            {
+                "slot": "Helmet",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Warlord Crown\n"
+                    "Elite Greathelm\n"
+                    "Implicits: 0\n"
+                    "+350 to Armour\n"
+                    "+120 to maximum Life\n"
+                    "+50 to Strength\n"
+                    "+35% to Fire Resistance\n"
+                    "+35% to Cold Resistance\n"
+                    "+35% to Lightning Resistance"
+                ),
+            },
+            {
+                "slot": "Gloves",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Crusher Grips\n"
+                    "Moulded Mitts\n"
+                    "Implicits: 0\n"
+                    "+100 to maximum Life\n"
+                    "+45 to Strength\n"
+                    "14% increased Attack Speed\n"
+                    "+30% to Chaos Resistance"
+                ),
+            },
+            {
+                "slot": "Boots",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Marching Greaves\n"
+                    "Bronze Greaves\n"
+                    "Implicits: 0\n"
+                    "30% increased Movement Speed\n"
+                    "+110 to maximum Life\n"
+                    "+40 to Strength\n"
+                    "+30% to Lightning Resistance"
+                ),
+            },
+            {
+                "slot": "Amulet",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Stone Pendant\n"
+                    "Amber Amulet\n"
+                    "Implicits: 2\n"
+                    "+30 to Strength\n"
+                    "Allocates Beef\n"
+                    "+110 to maximum Life\n"
+                    "+45 to Spirit\n"
+                    "+55 to Strength\n"
+                    "+3 to Level of all Melee Skills"
+                ),
+            },
+            {
+                "slot": "Ring 1",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Brawn Band\n"
+                    "Iron Ring\n"
+                    "Implicits: 0\n"
+                    "+90 to maximum Life\n"
+                    "+250 to Strength\n"
+                    "Regenerate 60 Life per second"
+                ),
+            },
+            {
+                "slot": "Ring 2",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Grit Loop\n"
+                    "Amethyst Ring\n"
+                    "Implicits: 0\n"
+                    "+90 to maximum Life\n"
+                    "+30% to Chaos Resistance\n"
+                    "+180 to Strength"
+                ),
+            },
+            {
+                "slot": "Belt",
+                "raw": (
+                    "Rarity: RARE\n"
+                    "Heavy Buckle\n"
+                    "Plate Belt\n"
+                    "Implicits: 0\n"
+                    "+140 to maximum Life\n"
+                    "+350 to Armour\n"
+                    "+45 to Strength\n"
+                    "+35% to Fire Resistance"
+                ),
+            },
+        ],
+        "skills": [
+            {
+                "label": "Main Skill",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "gems": [
+                    {"name": "Shield Wall", "level": 20, "quality": 20},
+                    {"name": "Rageforged II", "level": 20, "quality": 0},
+                    {"name": "Close Combat II", "level": 20, "quality": 0},
+                    {"name": "Brutality II", "level": 20, "quality": 0},
+                    {"name": "Efficiency II", "level": 20, "quality": 0},
+                ],
+            },
+            {
+                "label": "Eternal Rage",
+                "enabled": True,
+                "gems": [{"name": "Eternal Rage", "level": 20, "quality": 0}],
+            },
+            {
+                "label": "Co-DPS (Sunder [wall_shatter])",
+                "enabled": True,
+                "includeInFullDPS": True,
+                "gems": [
+                    {"name": "Sunder", "level": 20, "quality": 20},
+                    {"name": "Culling Strike II", "level": 20, "quality": 0},
+                    {"name": "Heavy Swing", "level": 20, "quality": 0},
+                    {"name": "Heft", "level": 20, "quality": 0},
+                    {"name": "Brutality II", "level": 20, "quality": 0},
+                    {"name": "Close Combat II", "level": 20, "quality": 0},
+                ],
+            },
+        ],
+        "mainSocketGroup": 1,
+        "activeWeaponSet": 1,
+        "config": {
+            "enemyIsBoss": "Pinnacle",
+            "enemyLevel": 82,
+            "conditionShieldWallSlammed": True,
+        },
+        "includeGroupWitness": True,
+        "includeExports": True,
+    }
+    with closing(PoBWorker()) as worker:
+        ev = worker.evaluate_spec(spec)
+        assert ev.ok and ev.pob_xml, ev.error
+        return ev.pob_xml
+
+
+def test_pob_optimizer_starved_partner_sustain_swap_and_leveling_roles():
+    """Mana-starved 6-link partner automatically swaps weakest damage support for a legal sustain support,
+    cutting mana wait and lifting paid DPS, while leveling roadmap preserves its co_dps/combo role."""
+    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+    xml = _build_portable_mana_starved_shield_wall_sunder_xml()
+
+    res = optimize_pob_xml(
+        xml,
+        mode="keep_gear",
+        playstyle="softcore",
+        budget_name="league_start",
+        tree_iterations=1,
+        optimize_tree=False,
+        optimize_supports=True,
+        optimize_anoint=False,
+        optimize_skill_kit=True,
+        optimize_gear=False,
+        build_leveling=True,
+        cache_dir=_resolve_cache_dir(),
+    )
+    assert res["ok"] is True, res.get("error")
+    orig = res["original"]
+    opt = res["optimized"]
+    pay_o = (orig.get("rage") or {}).get("payment") or {}
+    pay_n = (opt.get("rage") or {}).get("payment") or {}
+
+    assert float(pay_o.get("waiting", 0.0) or 0.0) > 10.0, f"Expected mana-starved baseline, got {pay_o}"
+    assert float(pay_n.get("waiting", 0.0) or 0.0) < float(pay_o.get("waiting", 0.0)) * 0.5
+    assert float(opt["stats"]["dps"]) > float(orig["stats"]["dps"]) * 1.25
+    assert float(opt["score"]) > float(orig["score"]) + 2.0
+
+    # Verify a sustain support was swapped into the winning partner group (replacing the weakest support)
+    parsed = _parse_xml_tree_and_skills(load_xml_or_code(opt["pob_code"]), gd)
+    partner_sups: list[str] = []
+    for sk in parsed["skill_groups"]:
+        gems = [
+            str(g.attrib.get("nameSpec", "") or "").strip()
+            for g in sk.findall("Gem")
+            if str(g.attrib.get("enabled", "true")).lower() != "false"
+        ]
+        if gems and gems[0] in ("Sunder", "Earthquake"):
+            partner_sups = gems[1:]
+            break
+    assert partner_sups, "Expected winning wall-shatter partner group in optimized XML"
+    assert any(s in ("Lifetap", "Mana Leech", "Efficiency II", "Efficiency I") for s in partner_sups), (
+        f"Expected legal sustain support in partner links, got {partner_sups}"
+    )
+
+    # Verify leveling stages preserve co_dps/combo role for the partner (never demoted to utility)
+    stages = opt.get("leveling_stages") or []
+    assert stages, "Expected leveling_stages when build_leveling=True"
+    partner_roles = [
+        str(sk.get("role") or "")
+        for stg in stages
+        for sk in (stg.get("skillGroups") or [])
+        if str(sk.get("name") or "") in ("Sunder", "Earthquake")
+    ]
+    assert partner_roles, "Expected partner skill to appear in leveling stages"
+    assert all(r in ("co_dps", "combo") for r in partner_roles), (
+        f"Partner skill was demoted from co_dps/combo in leveling stages: {partner_roles}"
+    )
+    # Stage 2 (Lv 31): once Sunder/Earthquake unlocks, no duplicate companion should be injected alongside it
+    stage2 = next((s for s in stages if int(s.get("level") or 0) >= 30 and int(s.get("level") or 0) <= 35), None)
+    if stage2 is not None:
+        s2_partners = [
+            str(sk.get("name") or "")
+            for sk in (stage2.get("skillGroups") or [])
+            if str(sk.get("role") or "") in ("co_dps", "combo")
+        ]
+        assert len(s2_partners) == 1, f"Expected single unlocked combo partner at Stage 2, got {s2_partners}"
