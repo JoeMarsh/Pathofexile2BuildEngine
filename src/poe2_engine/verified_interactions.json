@@ -26,7 +26,7 @@
       "id": "shield_wall_slam_shatter",
       "coverage": {
         "priority": 1,
-        "next": "Compare self and enemy destruction just before and after 500 ms. Trace the same paid sequence through the dedicated wall rotation, imported optimizer, manual Lab and card.",
+        "next": "Retest self and enemy destruction around 500 ms across rotation, optimizer, Lab and card. Preserve failed probe reasons and paid final swap traces. Compare matched final clear and boss seeds after sustain repair.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -35,7 +35,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Paid pack weights only. Trigger timing and encounter replay still need comparison.",
+            "note": "An exact Kitava replay lacked the two-handed shield prerequisite in early screening. Sunder still reached final verification, then lost a single-seed swap to Earthquake. Five matched samples selected Sunder in 18 of 20 trials versus 10 with one. Check prerequisites before retrying sustain.",
             "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
           },
           "optimizer": {
@@ -2408,13 +2408,31 @@
         "systems": {
           "optimizer": {
             "state": "partial",
-            "note": "Equipped skill can set three stacks in the calculation."
+            "note": "Equipped Wind Dancer infers three stages in ordinary and one-button candidate comparisons. Weapon conflicts are rejected on verification.",
+            "test": "tests/test_comet_eligibility.py::test_verifier_flags_active_weapon_conflicts_and_unusable_form"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Practice scales evade chance and resets stages on damaging hits. Rating conversion and trigger ordering need controls."
+            "note": "Practice multiplies evade chance, clears stages on ES damage and knocks back without Gale Force damage. Scripted boss and map hits bypass the reaction."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Shared parameters expose stage period, cap, more Evasion Rating and Gale Force radius. Verified config clears inferred stacks."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "L20 Bow at zero, one, three and five configured stages gave 607, 668, 789 and 789 rating. Wand retained a buff label without the bonus."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "125 reconstructed archetypes matched explicit zero after verification. No stage timeline or Gale Force payoff in encounters."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "HUD shows enabled stages. The knockback event does not establish a damaging Gale Force attack."
           }
-        }
+        },
+        "next": "Remove automatic three-stack assumptions from candidate comparisons. Measure stage loss on blocked and ES-only hits, timer continuity and Gale Force contacts. Use per-stage rating witnesses across shared encounters."
       }
     },
     {
@@ -2451,13 +2469,35 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Rare controls cover refresh and non-stacking. Boss uses a fixed replenishment interval."
+            "note": "Encounter clocks assume three initial stocks and a fixed 10.1 seconds. Hardcore stress credits 1.2% of evasion per second without loss events. Paired removal reversed stress passes."
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Practice consumes shrouds on damaging hits and applies timed regeneration."
+            "note": "Starts empty, gains at tick 606 and refreshes recovery on successive hits. Evade and block preserved stocks in a controlled replay. Check cooldown and entry state."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Rare contact replay refreshes one timed regen effect. Evade and full block preserve stocks, partial block consumes them. Server ordering and cooldown scaling remain open.",
+            "test": "tests/test_rare_calibration.py::test_ghost_dance_is_timed_and_refreshes_instead_of_stacking"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Default quality changes reservation. Alternate quality can add a stock. Static counts and base intervals do not establish replenishment."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Checks evasion and shield thresholds and selects links. No demonstrated shroud uptime. The old 5% heal comment conflicts with current regeneration."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Displays stocks and recovery. No verified time to next shroud."
+          },
+          "card_preview": {
+            "state": "partial",
+            "note": "The ten-second preview resets before the first 10.1-second gain on an empty start."
           }
-        }
+        },
+        "next": "Remove unconditional Hardcore recovery credit. Compare full and partial block, evade, hit and repeated loss with and without cooldown recovery. Check initial stocks, cap timing, swaps and map-to-boss carry."
       }
     },
     {
@@ -2494,7 +2534,7 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Boss clears protection at full shield and pauses cooldown. Supported costs 24 and 26 still cast at 20 mana. Rare uses fixed parameters, grouped handling lacks activation and stress assumes uptime.",
+            "note": "Boss clears protection at full shield but spends 20 mana even for supported costs of 24 and 26. Removing assumed recovery reversed 45 stress passes among 126 exposed Hardcore builds. Retest alongside Ghost Dance.",
             "test": "tests/test_survival_calibration.py::test_boss_convalescence_takes_time_and_requires_resources"
           },
           "combat_lab": {
@@ -2547,13 +2587,30 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "A buff-based avoidance adjustment does not track individual uses."
+            "note": "Blink gives static dodge adjustment and 1.22 map movement multiplier without spending uses. Muting the name moved paired scores at fixed reservation."
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Practice checks a timer and can cancel a windup before teleporting."
+            "note": "A ready Blink cancelled a windup. A second attempt during cooldown did not. Melee profiles lacked measured secondary costs."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Enabled gem names do not witness movement, cast cancellation or protection during cooldown."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Both set flags normalised on XML export. Part two measured different cooldowns with and without Cooldown Recovery II."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Spirit candidate search admits Blink. The scoring adjustment ignores the measured cooldown."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Melee controls can say Roll while the runtime spends Blink. Readiness requires the active skill timer."
           }
-        }
+        },
+        "next": "Record two roll inputs during and after Blink cooldown, with a pending cast, both-set Spirit failure and plain roll controls. Compare linked and bare timers before pricing travel."
       }
     },
     {
@@ -2589,13 +2646,30 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "The pack model can assume full curse coverage."
+            "note": "Name-based automation affects paired scores. An empty aura increased simulated utility at identical DPS."
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Practice uses a radius test and short refresh for Elemental Weakness."
+            "note": "Elemental Weakness refreshed for two ticks in range. The same branch did not apply Despair. Melee profiles lacked conditional curse deltas."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Verifier accepted a set-two-only aura while pricing set one. Empty containers also passed the isolated controls."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Two set-two-only probes released Spirit on set one but retained cursed damage. XML reload reproduced one. Link order affected priority at a one-curse limit."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Immediate aura activation is priced without measuring coverage as targets move."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Melee aura display is limited to Elemental Weakness and does not identify all active curse links."
           }
-        }
+        },
+        "next": "Check Preview and engine guards together. Isolated controls removed inactive damage and preserved 51 linked benchmark scores. Verify XML, weapon switches, empty links, aura exit and curse replacement in 1.0."
       }
     },
     {
@@ -2693,9 +2767,30 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "Practice checks a bite event and can fall back to base cold damage."
+            "note": "Moving characters gain stages. Practice bites spend one under resource and cooldown checks. Scripted boss and map damage bypass this reaction."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Verifier treats Arctic Armour as chilled ground even with no cold damage or inactive weapon set. Removing that assumption reduced DPS and score in ten of twenty reconstructions. Preserve independent sources."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "L20 unlinked Preview gave five stages at Q0 and six at Q20, every 725ms. Inactive set had no reservation or buff."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Removing only the gem-name chill assumption cleared 19 of 20 reconstructed archetypes and lowered DPS and isolated joint score for 10. No stage or melee contact timeline."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "One-button and ordinary candidate inference both set enemy chilled for the gem even when cold damage is disabled."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "HUD describes stillness and general hits despite movement-independent gain and bite-only practice response."
           }
-        }
+        },
+        "next": "Remove automatic chill from Arctic Armour in candidate inference, audits and verification while retaining independent sources. Recheck inactive sets and Elemental Focus. Measure stage use, eligible melee tags and chill uptime on the actual attacker."
       }
     },
     {
@@ -2734,9 +2829,42 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "Practice selects the strongest hit element and spends mana. Check trigger eligibility and ties."
+            "note": "Controlled cold crits spent once, rejected low mana, physical-only and noncritical hits, chose cold on a tie, and landed 20 ticks standing versus zero after exit. Server ordering remains unresolved."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Separate elemental stat-set probes exist. No demonstrated shared encounter schedule for paid storm contacts."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview filters spells by positive average elemental hit, allows triggered sources and overlap. Three elemental probes gave nonzero hits with zero crit. Average eligibility cannot settle per-hit ties."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Removing explicit linked groups left paired verifier DPS unchanged. The granted skill remained active. Removing its buff name separately did not change simulation scores."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Excludes trigger-only mains and links the granted skill. Trigger rate can be zero despite positive group speed."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Comet profiles export three damage sets, a hit period and cooldown. No confirmed per-trigger affordability or contact history."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Records named procs, costs and cooldown. Trigger eligibility and failed spending need verification."
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Draws the stationary storm area. Boundary and tick alignment are unverified."
+          },
+          "card_preview": {
+            "state": "partial",
+            "note": "Reuses the practice simulation for ten seconds. No independent proof of sustained contact."
           }
-        }
+        },
+        "next": "Compare spell and attack critical hits, direct and triggered spells, tied elements and insufficient resources. Verify first and last ticks, exit and overlapping storm contact in play before pricing."
       }
     },
     {
