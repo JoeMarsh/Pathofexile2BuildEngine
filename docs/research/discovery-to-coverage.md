@@ -1,5 +1,7 @@
 # From discovery trials to mechanics coverage
 
+Follow the [mandatory coverage workflow](mechanics-audit.md#required-coverage-workflow-for-every-change) throughout. Feed the frozen review below into `python scripts/mechanics_coverage.py report --review <review.json>`. Use the same input for agent claims. Update existing rule IDs and their system cells. Discovery observations, generated reports and temporary assignments cannot award credit.
+
 Use this handoff after a package campaign or a comparison of search policies. Its purpose is to turn observations into reproducible checks for the next agent. It does not grant training credit, change the live campaign or publish builds. The durable claim record remains [verified_interactions.json](../../src/poe2_engine/verified_interactions.json). Generated reports, claim assignments, raw builds and captures stay in the private run folder.
 
 Start with the [pilot measurements](package-benchmark.md) for a worked example. Use the report's `log_path` and `log_line` to retrieve a complete example from its original snapshot.

@@ -1,5 +1,43 @@
 # Mechanics audit across build families
 
+## Required coverage workflow for every change
+
+The [interaction registry](../../src/poe2_engine/verified_interactions.json) owns each claim, its evidence, questions and implementation coverage. A rule has one ID. The [parameter map](../../src/poe2_engine/combat_mechanics.json) supplies stat keys, the discovery logs supply observations, and sensitivity runs supply ranking experiments. None is a second checklist. Keep the existing IDs when updating a rule. Search aliases, producer and consumer endpoints before adding a distinct hypothesis. A missing exact skill name is a triage lead.
+
+Before any engine, PoB, trainer, exporter, optimizer, website, inspector, Combat Lab or preview change, record the starting engine SHA and affected rule IDs. Check the current report, read the evidence and identify downstream users. On completion update the records in the same change, rerun affected tests, regenerate the views and attach the change check. A nonmechanical change or unchanged coverage needs an explicit reason. A handoff to an integrator stays open until reconciled. Update these instructions whenever the contract, commands or evidence workflow change.
+
+### Coverage on each interaction
+
+- `coverage.priority` is 1 (first), 2 or 3. Use `next` for a specific test and controls. Open verified rules require it. Hypotheses already have `verification_questions`. Optional `depends_on` lists prerequisite rule IDs. Optional `blocker` pauses the whole task until the evidence or dependency is available. Keep temporary attempts and owner names in the private batch folder.
+- `coverage.systems` is sparse. Missing means **unassessed**. Record `state` and a scope-specific `note`. Use `missing` only after checking, `partial` for estimates or incomplete behaviour, `implemented` for an implementation awaiting regression proof, `tested` for the current patch with a passing named regression and controls, `blocked` with the missing prerequisite, or `not_applicable` with the reason. Downgrade stale cells and reopen dependent rules when versions or assumptions change. Never infer completion from a socket, file name, exported value, green unrelated test, or a different system's result.
+- `tested` requires `patch` equal to the registry patch and `test` such as `tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds`. For external systems use `external:<named scenario and revision>` with a reproducible trace in the private handoff. The validator checks local test names, not pass results or private code. Run the tests. Keep private paths, source, builds and data out of public notes.
+- Check all nine systems. **engine** covers shared rules, state, costs, trigger limits and geometry. **pob2** covers Preview witnesses plus positive and negative XML controls. **trainer** covers paid boss and pack outcomes, uptime and score eligibility. **optimizer** covers candidate discovery, constraints, reprice and import round trip, including parallel parity. **website** covers exports, filters, selected variant and visible values. **combat_lab** covers manual and AI actions, targets, movement, procs, buffs and cooldowns. **inspector** covers visible inputs, sources, timing, rejection reasons and event order. **visuals** covers timing, range, impact and effects. **card_preview** covers the matching compact, uncluttered replay. Reuse shared rules and witnesses. Track presentation separately from gameplay.
+- Only the evidence tier determines eligibility for scoring. Coverage is descriptive. A tested negative control cannot enable a disproved or hypothetical claim. A verified rule with open cells still needs implementation review. Disproved rules stay excluded with regression guards. Do not equate complete registry rows with complete game coverage.
+
+### Agent commands
+
+Run from the intended engine checkout in its virtual environment. Save the base before editing. The coordinator supplies a shared absolute private batch path to all worktrees. Never use an active campaign as the output directory.
+
+~~~powershell
+$base = git rev-parse HEAD
+$tool = "scripts/mechanics_coverage.py"
+python $tool check
+python $tool report
+python $tool claim --run $batch --agent $agent --kind research
+python $tool check --base $base --rule $id
+python $tool finish --run $batch --agent $agent --rule $id --outcome handoff --note $handoff
+~~~
+
+For a verified implementation use `--kind implementation`. Use `--system combat_lab` or `--rule <ID>` to narrow a claim. Use a unique agent name. Claim files are exclusive across worktrees. Read `work` from the returned JSON, then load the full record. Set `$id` to the ticket ID. Include test commands, outcomes, revision, remaining gaps and the next discriminating test in `$handoff`. If blocked use `--outcome blocked`, record failed routes and continue. Both outcomes reserve the ID for that batch. Never steal an existing ticket. The coordinator reviews abandoned assignments and starts a fresh batch after reconciling handoffs. A null ticket means no compatible unclaimed task. Switch disciplines, check unregistered leads, revisit blockers with new evidence or report exhaustion. Do not create duplicates to keep busy.
+
+Repeat `--rule` on the change check for every affected ID. Use `--unchanged "specific reason and checks"` for reviewed cells needing no edit or for nonmechanical work. Keep the output with the handoff. The checker compares the working registry with the engine base. Humans and agents identify the affected IDs, including those from sibling projects.
+
+The generated [coverage tool](../../scripts/mechanics_coverage.py) writes a filterable HTML table, CSV and machine-readable JSON under `build/mechanics-coverage`. Never edit or commit these views. Pass the same optional `--review <review.json>` and `--sensitivity <comet-sensitivity.json>` to report and claim. Regenerate stale reviews from the original frozen logs. Compare only identical cohorts within one mode and lane. Replays without all counterfactuals stay unranked. Explicitly disabled training assumptions already contribute zero. Prioritise observed winner, top-ten and pair changes, then priority, distinct exposed arms and attempts. A blank is unknown. Historical experiments guide research only. Confirm current impact with fresh matched controls.
+
+### Parallel overnight handoff
+
+Freeze training and its inputs before starting research. One integrator owns the merged registry. Research agents use separate working copies or submit proposed edits keyed by ID. Start a gameplay, a calculation and a cross-system audit in parallel. Claim distinct IDs from the same batch, including independent high-impact work when another investigation is blocked. Inspect completed hourly checkpoints, separate replay from hybrid logs, and retain every failed attempt. Rebuild the private review with each stable window and reconcile outstanding tickets before rotating batches. Keep unverified assumptions, experimental patches and estimates out of the running trainer and publication pipeline. After each accepted change recheck affected winners on isolated copies, including one unaffected control. No automatic publication.
+
 Use the [single-family operator guide](discovery-method.md) for experiments and [blind benchmark](discovery-benchmark.md) for transfer tests. Keep one family in active blind evaluation at a time. Independent agents can investigate distinct claims in parallel. A fixed-build audit and a new blind discovery run answer different questions.
 
 ## Shortest path to a dependable release

@@ -24,6 +24,37 @@
   "interactions": [
     {
       "id": "shield_wall_slam_shatter",
+      "coverage": {
+        "priority": 1,
+        "next": "Compare one shatter on slam, warcry and Shield Charge against a non-detonator. Replay the same paid sequence through the trainer, optimizer and Lab.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Sunder one-hit and mana controls. Other detonators still need separate checks.",
+            "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Paid pack weights only. Trigger timing and encounter replay still need comparison.",
+            "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Partner selection regression only. Check XML and WASM against the paid sequence.",
+            "test": "tests/test_pob_optimizer_geometry.py::test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verified_upgrades"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Pilot shatter events and resource bounds. Player timing still needs replay.",
+            "test": "external:Melee pilot against boss, warded target and pack"
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Local practice only. Check the event order and cooldown display on manual input.",
+            "test": "external:Melee inspector primary costs and shatter events"
+          }
+        }
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -69,6 +100,17 @@
     },
     {
       "id": "tempest_bell_strike_shockwave",
+      "coverage": {
+        "priority": 2,
+        "next": "Compare two strikes inside and outside the cooldown, then check the hit limit with and without the unique.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Proxy cooldown and hit-cap control. Check actual spatial contact separately.",
+            "test": "tests/test_mechanic_primitives.py::test_tier1_tempest_bell_respects_300ms_cd_hit_limit_and_akos_answer"
+          }
+        }
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -111,6 +153,10 @@
     },
     {
       "id": "molten_forge_anvil_strike",
+      "coverage": {
+        "priority": 2,
+        "next": "Compare anvil strikes inside and outside the trigger cooldown and at the final allowed hit."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -152,6 +198,17 @@
     },
     {
       "id": "hollow_focus_bell_strike",
+      "coverage": {
+        "priority": 2,
+        "next": "Replay a single bell, concurrent bells and a hit after expiry against the spawn limit.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Periodic proxy spawn bound only.",
+            "test": "tests/test_mechanic_primitives.py::test_tier1_hollow_focus_periodic_spawn_rate_bound"
+          }
+        }
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -192,6 +249,10 @@
     },
     {
       "id": "frost_wall_explicit_crystal_destroyer",
+      "coverage": {
+        "priority": 2,
+        "next": "Compare an explicit crystal destroyer and an ordinary hit on the same Frost Wall."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -230,6 +291,10 @@
     },
     {
       "id": "lightning_rod_chain_burst",
+      "coverage": {
+        "priority": 2,
+        "next": "Measure chain consumption on one and two rods, then compare a non-chaining hit."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -267,6 +332,10 @@
     },
     {
       "id": "earthshatter_warcry_shatter",
+      "coverage": {
+        "priority": 2,
+        "next": "Replay a warcry inside and outside spike range with the same spike count."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -302,6 +371,10 @@
     },
     {
       "id": "orb_of_storms_cast_trigger",
+      "coverage": {
+        "priority": 2,
+        "next": "Compare interval-only damage to a nearby cast, a distant cast and an exhausted orb."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -340,6 +413,10 @@
     },
     {
       "id": "blade_vortex_herald_of_chayula_decay",
+      "coverage": {
+        "priority": 2,
+        "next": "Compare a qualifying direct hit and Herald-only damage, then isolate Decay extraction."
+      },
       "status": "verified",
       "producer": {
         "kind": "skill",
@@ -376,6 +453,9 @@
     },
     {
       "id": "frost_wall_friendly_hit_herald_of_chayula_decay",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -418,6 +498,9 @@
     },
     {
       "id": "frost_wall_multi_segment_overlap",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -460,6 +543,9 @@
     },
     {
       "id": "frost_wall_overkill_trampletoe_herald_of_ash",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -500,6 +586,9 @@
     },
     {
       "id": "herald_of_chayula_decay_to_soulrend_extraction",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -539,6 +628,9 @@
     },
     {
       "id": "tempest_bell_elemental_sundering_ailment_proxy",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -580,6 +672,9 @@
     },
     {
       "id": "hollow_focus_cull_and_boneshatter_boss_proxy",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -622,6 +717,9 @@
     },
     {
       "id": "projectile_chain_fork_off_destructible_objects",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -663,6 +761,9 @@
     },
     {
       "id": "living_bomb_friendly_object_attachment",
+      "coverage": {
+        "priority": 3
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -702,6 +803,17 @@
     },
     {
       "id": "shield_wall_multi_segment_shotgun",
+      "coverage": {
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Regression prevents extra explosion hits on the same enemy for this wall.",
+            "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
+          }
+        }
+      },
       "status": "disproved",
       "producer": {
         "kind": "skill",
@@ -738,6 +850,16 @@
     },
     {
       "id": "ice_bite_linked_freeze_buff",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Linked trigger and expiry modeled. Check actual freeze ownership.",
+            "test": "external:Linked Living Bomb freeze versus unlinked support"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "support",
@@ -768,6 +890,16 @@
     },
     {
       "id": "unbound_cross_ailments",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Simulated ailment window. Check actual cross-ailment eligibility.",
+            "test": "external:Eye of Winter inside and outside the buff window"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -800,6 +932,16 @@
     },
     {
       "id": "rupture_cursed_kill_chain",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Initial explosion modeled. Recursion remains an independent question.",
+            "test": "external:Rupture adjacency on cursed kills"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "passive",
@@ -830,6 +972,16 @@
     },
     {
       "id": "living_bomb_fire_pickup",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Diagnostic pickup only. Normal training excludes it.",
+            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -864,6 +1016,21 @@
     },
     {
       "id": "siphon_fire_pickup",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Diagnostic pickup only. Normal training excludes it.",
+            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Routing controls alone cannot prove fire pickup uptime.",
+            "test": "external:Non-fire routing for freeze and shock"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -894,6 +1061,21 @@
     },
     {
       "id": "mana_remnants_boss_collection",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Creation and cooldown have a control. Actual pickup frequency is unresolved.",
+            "test": "tests/test_combat_mechanics.py::test_mana_remnants_need_prior_ailment_and_critical_hit"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Resource handling exists. Boss collection frequency remains open.",
+            "test": "external:Remnant overflow and regeneration"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -926,6 +1108,21 @@
     },
     {
       "id": "arbiter_repeat_contact_timing",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Shared profile parameters are tested. Actual boss timing remains estimated.",
+            "test": "tests/test_arbiter.py::test_arbiter_shared_contract"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Move scripts exist. Contact windows still need footage.",
+            "test": "external:Arbiter move lists and shared downtime"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {"kind": "primitive", "name": "DemonClawBossStandalone"},
       "consumer": {"kind": "state", "name": "arbiter_repeat_contact_timing"},
@@ -945,6 +1142,21 @@
     },
     {
       "id": "waystone_adjacent_pack_exposure",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Diagnostic adjacency guard only. No proof of pack separation.",
+            "test": "tests/test_spatial_contacts.py::test_adjacent_pack_probe_never_bridges_a_rare"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Pack scheduling exists. Adjacent contact remains an estimate.",
+            "test": "external:Map excerpt counts, shields and timing"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {"kind": "state", "name": "waystone_pack_layout"},
       "consumer": {"kind": "state", "name": "adjacent_pack_contact"},
@@ -964,6 +1176,21 @@
     },
     {
       "id": "recovery_flask_charge_income",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "pob2": {
+            "state": "partial",
+            "note": "Flask values and equipped slots only. Charge income still needs measurement.",
+            "test": "tests/test_flask_witness.py::test_preview_local_flask_values_slots_and_removal"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Initial charges and healing tested. Kill-based charge income remains open.",
+            "test": "external:Equipped flask uses and recovery"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {"kind": "state", "name": "monster_kill"},
       "consumer": {"kind": "state", "name": "flask_charge_income"},
@@ -983,6 +1210,31 @@
     },
     {
       "id": "sunder_cascade_contact",
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Geometric bounds only. Actual overlap still needs evidence.",
+            "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Weighted coverage uses the paid shares. Exact contact count is unresolved.",
+            "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Shape contract checked. Confirm hit counts on moving targets.",
+            "test": "external:Wave count, shockwave cap and source exclusions"
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Local practice only. Fissure rendering exists. Check wave timing and feedback against contact ticks.",
+            "test": "external:Fissure effect renderer inspection"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {"kind": "skill", "name": "Sunder"},
       "consumer": {"kind": "state", "name": "cascade_contact"},
@@ -1002,6 +1254,31 @@
     },
     {
       "id": "shield_wall_blast_shape",
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Geometric bounds only. Actual overlap still needs evidence.",
+            "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Weighted coverage uses the paid shares. Exact contact count is unresolved.",
+            "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Directional samples exist. Gameplay blast shape is unresolved.",
+            "test": "external:Directional wall front and rear hit boundaries"
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Local practice only. Slabs are rendered. Compare the drawn area and actual collision boundary.",
+            "test": "external:Wall segment renderer inspection"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {"kind": "skill", "name": "Shield Wall"},
       "consumer": {"kind": "state", "name": "directional_blast"},
@@ -1020,6 +1297,21 @@
     },
     {
       "id": "comet_close_cast_control",
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Jump distance and fall time are extracted. Movement unlock is unresolved.",
+            "test": "tests/test_combat_mechanics.py::test_comet_parameters_keep_zero_and_merge_secondary_stats"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "The practice model permits movement after landing during the same cast. Verify against patch-matched footage.",
+            "test": "external:Comet near cast, held movement after landing and locked impact target"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1049,6 +1341,16 @@
     },
     {
       "id": "comet_repeat_immobilisation",
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "The practice model separates control buildup and release. Repeat thresholds and recovery need gameplay evidence.",
+            "test": "external:Guardian control buildup, interruption, drain and release"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1075,6 +1377,9 @@
     },
     {
       "id": "comet_simultaneous_buffs",
+      "coverage": {
+        "priority": 1
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1101,6 +1406,9 @@
     },
     {
       "id": "comet_charged_payoffs",
+      "coverage": {
+        "priority": 1
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1127,6 +1435,9 @@
     },
     {
       "id": "kelari_command_hits",
+      "coverage": {
+        "priority": 2
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1153,6 +1464,9 @@
     },
     {
       "id": "kelari_beetle_supply",
+      "coverage": {
+        "priority": 2
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1179,6 +1493,16 @@
     },
     {
       "id": "demon_form_weapon_transition",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Local practice only. Payment guard only. Weapon transition and snapshot rules remain open.",
+            "test": "external:Reject unpaid transition on one-life builds"
+          }
+        }
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1205,6 +1529,9 @@
     },
     {
       "id": "breach_flame_uptime",
+      "coverage": {
+        "priority": 2
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1231,6 +1558,9 @@
     },
     {
       "id": "visage_overlap",
+      "coverage": {
+        "priority": 2
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
@@ -1257,6 +1587,9 @@
     },
     {
       "id": "eye_winter_exposure",
+      "coverage": {
+        "priority": 2
+      },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",

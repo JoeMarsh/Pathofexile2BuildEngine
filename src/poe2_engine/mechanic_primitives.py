@@ -189,6 +189,8 @@ class VerifiedInteraction:
     pricing_constraints: PricingConstraints
     evidence: dict[str, Any] = field(default_factory=dict)
     verification_questions: tuple[str, ...] = ()
+    # Audit metadata only. Never include it in tier resolution or pricing.
+    coverage: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def tier(self) -> int:
@@ -226,6 +228,7 @@ class VerifiedInteraction:
             pricing_constraints=PricingConstraints.from_dict(data.get("pricing_constraints") or {}),
             evidence=dict(data.get("evidence") or {}),
             verification_questions=tuple(str(q) for q in (data.get("verification_questions") or ()) if str(q).strip()),
+            coverage=dict(data.get("coverage") or {}),
         )
 
 
