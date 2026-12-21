@@ -57,9 +57,12 @@ def test_heavy_followup_dodge_costs_damage_time_and_cannot_prevent_opener(rare):
 
 def test_convalescence_starts_after_cast_consumes_mana_and_prevents_interrupts(rare):
     st = _stats(life=8000, phys_max_hit=14000, active_buffs=["Convalescence"], es_recharge_rate=800, cannot_dodge_roll=True)
-    enabled, active = rare(st, seconds=2.5, burst=3500)
+    probe = sim.ConvalescenceProbe(20, 2, 3.95, 30, legal_reservation=True, enabled_action=True)
+    enabled, active = rare(st, seconds=2.5, burst=3500, _convalescence_probe=probe)
     disabled, passive = rare(replace(st, active_buffs=[]), seconds=2.5, burst=3500)
     assert enabled.pack_clear_seconds - disabled.pack_clear_seconds == pytest.approx(0.5)
+    _, named = rare(st, seconds=2.5, burst=3500)
+    assert named == passive
     assert active["mana"] == 480
     assert active["conv_cd"] == 30
     assert active["conv_uninterruptible"] == pytest.approx(3.95 - (3 - 1.26))
@@ -93,3 +96,17 @@ def test_rare_skill_replaces_pack_range_and_dodge_commitment(monkeypatch, rare):
     rare(st, main_gem=main, clear_gem=pack, rare_stats=replace(st, effective_dps=40_000))
     rare(st, main_gem=main, clear_gem=pack, rare_stats=replace(st, effective_dps=500))
     assert observed == [main, pack]
+
+
+def test_convalescence_rare_requires_effective_cost_and_carries_only_paid_protection(rare):
+    st = _stats(life=8000, phys_max_hit=14000, active_buffs=["Convalescence"], es_recharge_rate=800,
+                cannot_dodge_roll=True, mana=24, mana_unreserved=24)
+    probe = sim.ConvalescenceProbe(24, 2, 6.039, 30.03, legal_reservation=True, enabled_action=True)
+    _, paid = rare(st, seconds=2.5, burst=3500, _convalescence_probe=probe)
+    assert paid["mana"] == 0
+    assert paid["conv_cd"] == 30.03
+    assert paid["conv_uninterruptible"] == pytest.approx(6.039 - (3 - 1.26))
+    for stats, action in ((replace(st, mana_unreserved=23), probe),
+                          (st, replace(probe, enabled_action=False)), (st, None)):
+        _, denied = rare(stats, seconds=2.5, burst=3500, _convalescence_probe=action)
+        assert denied["conv_cd"] == denied["conv_uninterruptible"] == 0

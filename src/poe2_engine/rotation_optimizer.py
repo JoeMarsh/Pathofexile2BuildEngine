@@ -74,6 +74,13 @@ def barricade_overlap_factor(
     return 1.0
 
 
+def requires_wall_shatter(gem, geometry=None) -> bool:
+    """Placement alone does not demonstrate damage. Keep other wall producers independent."""
+    return (getattr(gem, "granted_effect_id", "") == "ShieldWallPlayer"
+            or getattr(geometry, "granted_effect_id", "") == "ShieldWallPlayer"
+            or str(getattr(gem, "name", "")).strip().lower() == "shield wall")
+
+
 def _is_barricade(gem, stats, gd):
     if getattr(stats, "wall_limit", 0) > 0:
         return True
@@ -449,6 +456,27 @@ def paid_debuff_cycle(
     )
 
 
+def charge_totem_capacity(gem, stats):
+    """None for unrelated skills, zero for an unsupported placement.
+
+    Only the effective reservation from this active socket and the charge
+    waiver currently establish a sustained placement. Preview has already
+    subtracted it. Socketed generators do not constitute a charge timeline.
+    """
+    if not {"totem", "conditional"}.issubset(getattr(gem, "tags", None) or ()):
+        return None
+    data = getattr(stats, "totem_reservation", None) or {}
+    if not data or data.get("name") != gem.name:
+        return 0
+    count = int(data.get("count") or 0)
+    paid = float(data.get("reserved") or 0)
+    free = float(stats.spirit_unreserved)
+    if count <= 0 or paid <= 0 or not math.isfinite(paid) or not math.isfinite(free):
+        return 0
+    available = math.floor((free + paid) * count / paid + 1e-8)
+    return max(0, min(available, int(stats.active_totem_limit)))
+
+
 def evaluate_paid_boss_cycle(
     main_gem: GemInfo,
     main_supports: list[str] | list[GemInfo],
@@ -459,6 +487,14 @@ def evaluate_paid_boss_cycle(
     unfrozen_fallback_dps: float | None = None,
 ) -> PaidBossRotationMetrics:
     """Compute PoB2-witnessed paid Pinnacle boss DPS and duty-cycle multiplier with zero named skill rules."""
+    capacity = charge_totem_capacity(main_gem, stats)
+    if capacity is not None and (not capacity or capacity < stats.totem_reservation["count"]):
+        return PaidBossRotationMetrics(duty_cycle_mult=0.)
+    if requires_wall_shatter(main_gem):
+        wall = next((w for w in group_witnesses or () if w.index == 1), None)
+        if (one_button or not wall or wall.gem_name != main_gem.name or stats.speed <= 0
+                or wall.is_meta or wall.trigger_rate or wall.is_reservation):
+            return PaidBossRotationMetrics(duty_cycle_mult=0.)
     is_consume_payoff = bool(stats.consumes_freeze)
     if not is_consume_payoff and game_data is not None:
         is_consume_payoff = game_data.gem_consumes_freeze(main_gem, main_supports)
@@ -486,7 +522,10 @@ def evaluate_paid_boss_cycle(
     )
     def _gw_shatter_kind(gw: GroupWitness) -> str:
         """Only witnessed manual actions or an independently timed proxy."""
-        if gw.index == 1 or gw.is_meta or gw.is_reservation or gw.is_minion or gw.trigger_rate:
+        if gw.index <= 1 or gw.is_meta or gw.is_reservation or gw.is_minion or gw.trigger_rate:
+            return ""
+        if (requires_wall_shatter(main_gem) and wall.weapon_set and gw.weapon_set
+                and gw.weapon_set != wall.weapon_set):
             return ""
         gn_l = str(gw.gem_name or "").strip().lower()
         lbl_l = str(gw.label or "").strip().lower()
@@ -505,11 +544,12 @@ def evaluate_paid_boss_cycle(
                         return ""
                     return "totem" if gw.totem_duration and gw.totem_attack_speed and gw.totem_placement_time else ""
                 if "slam" in gt_l or gn_l == "shield charge":
-                    return "attack"
-        if gn_l.endswith(" cry") or "warcry" in lbl_l:
+                    return "attack" if gw.speed > 0 else ""
+                return ""
+        if gn_l.endswith(" cry") and gw.warcry_cast_time and gw.cooldown:
             return "warcry"
-        if gn_l in ("shield charge", "sunder", "rolling slam", "earthquake", "earthshatter", "stampede", "leap slam", "supercharged slam") or "wall_shatter" in lbl_l:
-            return "attack"
+        if gn_l in ("shield charge", "sunder", "rolling slam", "earthquake", "earthshatter", "stampede", "leap slam", "supercharged slam"):
+            return "attack" if gw.speed > 0 else ""
         return ""
 
     shatter_gws: list[tuple[GroupWitness, str]] = (
@@ -713,29 +753,6 @@ def evaluate_paid_boss_cycle(
             serpents_per_sec = 1.0 / max(2.0, 3.0 / eff_spd)
             proc_part_mult = min(0.60, max(0.24, (serpents_per_sec * 1.85) / eff_spd))
 
-        # Charge-gated meta totems (e.g. Spell Totem / Ancestral Warrior Totem: 3 Power/Endurance Charges per totem, 8s base duration):
-        # When relying on Lingering Illusion (~1 charge per boss-destroyed dodge-roll illusion) instead of a repeatable boss charge engine
-        # or Ancestral Bond (75 Spirit/totem), throttle uptime to actual single-target charge replenishment.
-        totem_charge_mult = 1.0
-        if "totem" in main_tags and "conditional" in main_tags:
-            gw_names = {
-                str(gw.gem_name or "").strip().lower()
-                for gw in (group_witnesses or ())
-                if gw.index != 1
-            }
-            accepts_pow = "power" in dlow_m
-            accepts_end = "endurance" in dlow_m
-            has_rep_totem_charge = (
-                (accepts_pow and (
-                    "siphoning strike" in gw_names
-                    or (bool(getattr(stats, "resonance_keystone", False)) and bool(gw_names & {"combat frenzy", "sniper's mark"}))
-                ))
-                or (accepts_end and ("enduring cry" in gw_names or "boneshatter" in gw_names))
-                or (float(getattr(stats, "spirit_unreserved", 0.0) or 0.0) >= 75.0)
-            )
-            if not has_rep_totem_charge:
-                totem_charge_mult = 0.58 if ("lingering illusion" in gw_names) else 0.18
-
         # Per-cast Elemental Infusion-consuming statSet uptime blending:
         # When PoB2 evaluates a repeatable non-storm spell on its Infused statSet (e.g. Fire-Infused Comet),
         # each cast consumes 1 Infusion Remnant, whereas Living Bomb / Frost Bomb / Orb of Storms / Siphon Elements
@@ -852,6 +869,9 @@ def evaluate_paid_boss_cycle(
                     eta_mana_solo = eta
                     delayed_hit, delayed_rate, delayed_fraction = extra, extra / cycle, fraction
 
+        if requires_wall_shatter(main_gem) and shatter_alt_base_dps is None:
+            # No paid trigger. Enemy destruction and replacement are not proven sources.
+            return PaidBossRotationMetrics(duty_cycle_mult=0.)
         if shatter_alt_base_dps is not None:
             # The cycle already pays for the detonation action.
             base_pre_throttle = shatter_alt_base_dps * overlap_main
@@ -866,7 +886,6 @@ def evaluate_paid_boss_cycle(
             * eff_partner_mult
             * fuel_mult
             * proc_part_mult
-            * totem_charge_mult
             * infusion_mult
         )
         proxy_rule_id = ""
@@ -1164,7 +1183,7 @@ def score_pack_clear_capability(
     geometry: Any | None = None,
 ) -> float:
     """Data-driven pack-clear throughput score (`Normal/Rare` target DPS x geometric coverage x Mana sustainability)."""
-    if not ev.ok or ev.stats.effective_dps <= 1.0:
+    if requires_wall_shatter(gem, geometry) or not ev.ok or ev.stats.effective_dps <= 1.0:
         return 0.0
     st = ev.stats
     tags = {t.lower() for t in gem.tags}
@@ -1328,6 +1347,8 @@ def optimize_clear_rotation(
     best_score = score_pack_clear_capability(main_gem, ev_main_pack, game_data)
     best_gem: GemInfo | None = None
     best_eval: EvaluationResult | None = ev_main_pack if ev_main_pack.ok else tree_sol.ws2_evaluation
+    if requires_wall_shatter(main_gem):
+        best_eval = None
 
     # A solo cloud and a detonated cloud use different PoB stat sets. Compare
     # both on the same pack tree, retaining only an equipped, verified trigger.

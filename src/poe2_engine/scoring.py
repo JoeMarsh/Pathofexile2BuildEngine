@@ -11,6 +11,18 @@ from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import EvaluationResult
 
 
+def delivery_buffs(stats) -> set[str]:
+    """Only automate a linked, reserved curse selected by the active PoB calculation."""
+    buffs = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or ())}
+    if "blasphemy" in buffs and (
+        getattr(stats, "cannot_apply_curses", False)
+        or getattr(stats, "spirit_unreserved", 0) < 0
+        or not any(name.lower() in buffs for name in getattr(stats, "blasphemy_curses", ()))
+    ):
+        buffs.discard("blasphemy")
+    return buffs
+
+
 PLAYSTYLE_ALIASES: dict[str, str] = {
     "sc": "softcore",
     "softcore": "softcore",
@@ -366,7 +378,7 @@ def score_evaluation(
 
     # Defensive Curses (Enfeeble & Temporal Chains): verified 0.0% native PoB2 credit in TotalEHP / MaxHitTaken!
     # Credit honestly scaled by delivery reliability (100% Blasphemy aura, 75% Hand of Chayula dash, 45% manual delayed cast).
-    buffs_low_sc = {str(b).lower() for b in (getattr(s, "active_buffs", None) or [])}
+    buffs_low_sc = delivery_buffs(s)
     if not getattr(s, "cannot_apply_curses", False):
         def_curse_up = (
             1.0
@@ -548,10 +560,10 @@ def score_evaluation(
         "despair", "elemental weakness", "vulnerability", "flammability",
         "conductivity", "hypothermia", "temporal chains", "enfeeble",
     }
-    n_equipped_curses = len(buffs_low_sc & _known_curses_sc)
+    n_equipped_curses = 0 if s.cannot_apply_curses else len(buffs_low_sc & _known_curses_sc)
     automation_qol_bonus = 0.0
     if "blasphemy" in buffs_low_sc and n_equipped_curses >= 1:
-        automation_qol_bonus += 7.5 if n_equipped_curses >= 2 else 5.5
+        automation_qol_bonus += 7.5 if len(set(s.blasphemy_curses)) >= 2 else 5.5
     elif "hand of chayula" in buffs_low_sc:
         automation_qol_bonus += 4.5
     elif n_equipped_curses >= 1:

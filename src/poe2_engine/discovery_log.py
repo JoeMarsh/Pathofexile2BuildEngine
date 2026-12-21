@@ -55,6 +55,9 @@ class RunLog:
                  status=status,
                  reasons=trace.get("reasons", []), error=result.get("error"),
                  verified=bool(entry and entry.verified), fitness=entry.fitness if entry else None,
+                 experimental_search=bool(task.get("experimental_search")),
+                 experimental_fitness=getattr(entry, "experimental_fitness", None),
+                 experimental_rules=getattr(entry, "experimental_rules", []),
                  partner=entry.combo_partner if entry else None,
                  violations=entry.verification_violations if entry else [],
                  observations=observations)

@@ -15,6 +15,10 @@ from .rage_pricing import RageCurve
 EPS = 1e-8
 
 
+class UnaffordableAction(ValueError):
+    """One action or its reserve exceeds an available pool."""
+
+
 class _Pool:
     """One balance, with timed leeches competing instead of stacking."""
 
@@ -356,7 +360,7 @@ def replay_samples(gd, gem, supports, neutral, sample, *, trials=16, seconds=60,
         trace = simulate_payments(off.ev.stats, wall, slam, off.paid.utility_overhead_frac,
                                   seconds=seconds, active_window=active_window, gap=gap, seed=seed, curse=curse)
         if trace["blocked"]:
-            raise ValueError("An action exceeds the unreserved pool")
+            raise UnaffordableAction("An action exceeds the unreserved pool")
         price = price_armour(on, off, events=trace["events"], gaps=trace["gaps"],
                              seconds=seconds, trials=1, seed=11683+seed, overlap_hits=overlap_hits)
         if not price:

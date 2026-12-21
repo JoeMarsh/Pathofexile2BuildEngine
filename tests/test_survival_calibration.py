@@ -76,10 +76,50 @@ def test_boss_convalescence_takes_time_and_requires_resources():
     st = _stats(energy_shield=5000, active_buffs=["Convalescence"], es_recharge_rate=800)
     profile = replace(sim.BOSS_PROFILES["campaign_boss"], hp=1, hit_interval=10, slam_interval=10)
 
-    def elapsed(mana, **changes):
+    probe = sim.ConvalescenceProbe(20, 2, 3.95, 30, legal_reservation=True, enabled_action=True)
+
+    def elapsed(mana, action=probe, **changes):
         run = sim.simulate_boss_encounter(replace(st, **changes), profile, runs=1,
-            initial_state={"es": 0, "mana": mana, "es_recharge_delay": 4})
+            _convalescence_probe=action, initial_state={"es": 0, "mana": mana, "es_recharge_delay": 4})
         return run.elapsed_combat_seconds
 
     assert elapsed(20) == elapsed(19) + 0.5
+    assert elapsed(20, None) == elapsed(19)
+    assert elapsed(20, active_buffs=[]) == elapsed(19)
+    assert elapsed(20, spirit_unreserved=-1) == elapsed(19)
+    for invalid in (replace(probe, enabled_action=False), replace(probe, legal_reservation=False),
+                    replace(probe, life_cost=1), replace(probe, es_cost=1),
+                    replace(probe, cast_rate=0), replace(probe, cooldown=float("nan"))):
+        assert elapsed(20, invalid) == elapsed(19)
+    supported = replace(probe, mana_cost=26, cast_rate=4, cooldown=21.45, duration=4.455)
+    assert elapsed(25, supported) == elapsed(19)
+    assert elapsed(26, supported) == elapsed(19) + 0.25
     assert elapsed(20, es_recharge_rate=0) == elapsed(19)
+
+
+@pytest.mark.parametrize("evasion", [0, 5_000, 15_000, 35_000])
+def test_ghost_dance_is_not_continuous_stress_recovery(evasion):
+    # No hit history or lost shroud in this sustained recovery check.
+    st = _stats(life=1, chaos_immune=True, energy_shield=20_000, evasion=evasion,
+                phys_max_hit=50_000, min_ele_max_hit=50_000, fire_res=75,
+                cold_res=75, lightning_res=75)
+    for regen in (0, 150, 160):
+        steady = replace(st, es_regen=regen)
+        without = sim.run_deterministic_hc_stress_test(steady)
+        with_gem = sim.run_deterministic_hc_stress_test(replace(steady, active_buffs=["Ghost Dance"]))
+        assert with_gem == without
+        assert with_gem.details["reduced_recovery_ps"] == pytest.approx(regen * .62)
+        assert with_gem.passed == (regen * .62 >= 95)
+
+
+def test_convalescence_name_does_not_buy_stress_recovery_or_a_followup_cast():
+    st = _stats(life=1, chaos_immune=True, energy_shield=10_000, mana_unreserved=200,
+                phys_max_hit=10_001, min_ele_max_hit=40_004, fire_res=75, cold_res=75,
+                lightning_res=75, es_recharge_rate=1_500, es_recharge_delay=6)
+    for regen in (0, 160):
+        steady = replace(st, es_regen=regen)
+        without = sim.run_deterministic_hc_stress_test(steady)
+        named = sim.run_deterministic_hc_stress_test(replace(steady, active_buffs=["Convalescence"]))
+        assert named == without
+        assert named.details["reduced_recovery_ps"] == pytest.approx(regen * .62)
+        assert named.passed == (regen > 0)

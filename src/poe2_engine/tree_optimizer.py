@@ -1188,14 +1188,9 @@ def optimize_ascendancy_nodes_live(
                 elif "integrated efficiency" in nlow:
                     bonus += 5.0
 
-            # Acolyte of Chayula: credit Waking Dream (Into the Breach Purple Flames!) + Lucid Dreaming (+50% Remnant Effect)
-            # whose purpleFlameStacks config is enabled post-tree by infer_earned_config!
+            # Do not reward unmeasured Purple Flame pickup in the search prior.
             if asc_low == "acolyte of chayula" and not is_minion:
-                if "waking dream" in nlow:
-                    bonus += 12.0
-                elif "lucid dreaming" in nlow:
-                    bonus += 9.5
-                elif "chayula's gift" in nlow and zero_live_impact:
+                if "chayula's gift" in nlow and zero_live_impact:
                     bonus += 4.5
                 elif "sap of nightmares" in nlow and zero_live_impact and "attack" in main_tags and offense_profile != "chaos_dot":
                     bonus += 4.0
@@ -1541,11 +1536,7 @@ def optimize_ascendancy_nodes_live(
                         elif any(g_k in nlow for g_k in ("mhacha's gift", "primal bounty", "vivid stampede", "mórrigan", "morrigan", "sacred unity")):
                             adj_v += 2.0
                 elif asc_low_cmp == "acolyte of chayula" and not is_minion:
-                    if "waking dream" in nlow:
-                        adj_v += 12.0
-                    elif "lucid dreaming" in nlow:
-                        adj_v += 9.5
-                    elif "chayula's gift" in nlow:
+                    if "chayula's gift" in nlow:
                         adj_v += 4.5
                     elif "sap of nightmares" in nlow and "attack" in main_tags:
                         adj_v += 4.0

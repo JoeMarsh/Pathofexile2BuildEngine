@@ -96,7 +96,7 @@ def test_e19_hc_stress_covenant_es_degen_and_convalescence_gate():
     assert "standing_es_degen" in rep_cov.failed_checks
 
     # Burst Convalescence alone (0 continuous recovery, es_delay > 2.5s) must NOT unlock natural ES recharge
-    # (1000 * 0.11466 * 0.62 = 71.1 < 95.0; if natural were unlocked it would be ~177.0 >= 95.0)
+    # Neither a protected window nor passive recharge can be inferred from the name.
     ci_conv = _mk_stats(
         life=1.0,
         energy_shield=10000.0,

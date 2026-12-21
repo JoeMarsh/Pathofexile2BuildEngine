@@ -140,6 +140,12 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
         worker, gd, spec_clean, fg, tier=tier, run_partner_ablation=True, inspect_roundtrip_xml=True
     )
     assert rep_clean.valid, f"Clean Fragmentation Rounds failed verification: {rep_clean.hard_violations}"
+    # Preview silently prunes the stale Greatsword branch before emitting XML.
+    # A clean reimport alone must not certify those requested passives.
+    stale = dict(spec_clean, nodes=[*spec_clean["nodes"], 37084, 10048, 24912])
+    stale_report = verify_build_spec(worker, gd, stale, fg, tier=tier, inspect_roundtrip_xml=True)
+    assert not stale_report.xml_roundtrip_ok and not stale_report.valid
+    assert {37084, 10048, 24912} <= set(stale_report.dropped_nodes)
     assert rep_clean.witnessed_config.get("conditionEnemyFrozen") is True
     assert rep_clean.freeze_duty_cycle.can_freeze_pinnacle is True
     assert rep_clean.freeze_duty_cycle.is_consume_payoff is True

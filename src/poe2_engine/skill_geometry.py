@@ -513,7 +513,7 @@ class BaseSkillGeometry:
     added_time_by_dist_s: float = 0.0
     travel: str = ""
     lunge_m: float = 0.0
-    backflip_m: float = 0.0
+    backflip_m: float = 0.0  # Legacy name for the conditional aim threshold, not travel.
     charge_speed_mps: float = 0.0
     extra_dist_m: float = 0.0
     air_time_s: float = 0.0
@@ -941,7 +941,7 @@ class ResolvedSkillGeometry:
 
     travel: str = ""
     lunge_m: float = 0.0
-    backflip_m: float = 0.0
+    backflip_m: float = 0.0  # Legacy name for the conditional aim threshold, not travel.
     charge_speed_mps: float = 0.0
     extra_dist_m: float = 0.0
     air_time_s: float = 0.0
@@ -960,6 +960,22 @@ class ResolvedSkillGeometry:
     # Internal unscaled references for `effective_action_time_s(move_speed_mod, engage_dist_m)`
     _base_charge_speed_mps: float = 0.0
     _attack_time_override_s: float = 0.0
+
+    # Absent measurement is distinct from a measured zero displacement.
+    backflip_displacement_m: float | None = None
+
+    @property
+    def backflip_trigger_m(self) -> float:
+        return self.backflip_m
+
+    def _backflip_preview(self) -> dict[str, float]:
+        fields = {}
+        if self.backflip_trigger_m > 0.0:
+            # Existing Lab and card clients read backflipM as the trigger.
+            fields["backflipM"] = fields["backflipTriggerM"] = round(self.backflip_trigger_m, 2)
+        if self.backflip_displacement_m is not None:
+            fields["backflipDisplacementM"] = round(self.backflip_displacement_m, 2)
+        return fields
 
     def effective_action_time_s(
         self,
@@ -1069,8 +1085,7 @@ class ResolvedSkillGeometry:
             out["travel"] = self.travel
         if self.lunge_m > 0.0:
             out["lungeM"] = round(self.lunge_m, 2)
-        if self.backflip_m > 0.0:
-            out["backflipM"] = round(self.backflip_m, 2)
+        out.update(self._backflip_preview())
         if self.charge_speed_mps > 0.0:
             out["chargeSpeedMps"] = round(self.charge_speed_mps, 1)
         if self.extra_dist_m > 0.0:
@@ -1132,6 +1147,7 @@ class ResolvedSkillGeometry:
                 p_dict["fallDelayS"] = round(partner.fall_delay_s, 2)
             if partner.fuse_s > 0.0:
                 p_dict["fuseS"] = round(partner.fuse_s, 2)
+            p_dict.update(partner._backflip_preview())
             if partner.travel:
                 p_dict["travel"] = partner.travel
             if include_pattern and spatial_pattern(partner):

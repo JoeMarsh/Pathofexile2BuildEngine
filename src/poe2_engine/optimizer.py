@@ -2479,7 +2479,7 @@ def _pick_mark_name(main_gem: GemInfo, offense_profile: str) -> str:
 
 
 def snipers_mark_procs(crit_chance_pct: float, hits_per_sec: float) -> bool:
-    """True if crits consume Sniper's Mark (4s) often enough to count as a steady Frenzy Charge source."""
+    """Legacy four-second crit heuristic for diagnostics only. Never funds charges."""
     return _probabilistic_uptime(crit_chance_pct, hits_per_sec, 4.0) >= SNIPERS_MARK_MIN_UPTIME
 
 
@@ -2594,11 +2594,11 @@ def infer_earned_config(
     cfg = {
         k: v
         for k, v in (base_config or HONEST_BOSS_CONFIG).items()
-        if k in ("enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction")
+        if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction")
     }
     cfg.setdefault("enemyIsBoss", "Pinnacle")
     cfg.setdefault("enemyLevel", 82)
-    # Explicitly default purpleFlameStacks to 0 so Acolyte of Chayula never inherits PoB2's hidden default of 10!
+    # breach_flame_uptime is unverified. Preview assumes ten if the XML omits this value.
     cfg["purpleFlameStacks"] = 0
     if campaign_mode:
         return cfg
@@ -2614,6 +2614,10 @@ def infer_earned_config(
     for sg in spirit_gems:
         equipped_names.add(sg.name.lower())
     for grp in (utility_groups or []):
+        # The evaluated active_buffs below carries eligible aura payloads.
+        # Socketed names alone would re-enable an inactive weapon-set curse.
+        if (grp.get("gems") or [{}])[0].get("name") == "Blasphemy":
+            continue
         if grp.get("enabled") is False:
             continue
         for g in grp.get("gems", []):
@@ -2787,12 +2791,9 @@ def infer_earned_config(
     # NEVER count a secondary skill (Lightning Rod, Orb of Storms, etc.) as an ailment enabler when
     # that secondary socket group ITSELF has Elemental Focus / Elemental Armament III linked!
     # Also NEVER treat Voltaic Mark as an unconditional Shock grantor (applies Electrocution buildup in PoE2 0.5).
-    spirit_names_low = {sg.name.lower() for sg in (spirit_gems or ())}
     non_main_shock = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_SHOCK_ENABLERS)
-    non_main_chill = (
-        ((not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS))
-        or ("arctic armour" in spirit_names_low)
-    )
+    # A reactive reservation alone cannot establish that the boss was hit or chilled.
+    non_main_chill = not one_button and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)
     non_main_ignite = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_IGNITE_ENABLERS)
 
     hit_speed = max(0.25, float(getattr(eval_stats, "speed", 0.0) or 1.5)) if eval_stats else 1.5
@@ -2937,12 +2938,11 @@ def infer_earned_config(
         or bool(eval_stats and float(getattr(eval_stats, "pin_buildup_avg", 0.0) or 0.0) >= 5.0)
     )
     can_proc_combat_frenzy = "combat frenzy" in equipped_names and (can_freeze or can_electrocute or can_pin)
-    can_proc_snipers_mark = "sniper's mark" in equipped_names and bool(
-        eval_stats and snipers_mark_procs(getattr(eval_stats, "crit_chance", 0.0), hit_speed)
-    )
+    # snipers_mark_activation_reward has no witnessed sustained charge budget.
+    # Preserve Mark discovery and Charged Mark activation independently.
     # Engage consumes Parried to grant charges. Its follow-up cannot also
     # count the consumed debuff as a permanent damage multiplier.
-    gen_frenzy = can_proc_snipers_mark or can_proc_combat_frenzy
+    gen_frenzy = can_proc_combat_frenzy
     if mname == "eviscerate":
         # Eviscerate needs a charge to start and cannot generate one during use.
         gen_frenzy = not one_button and "engage" in equipped_names and getattr(eval_stats, "can_parry", False)
@@ -3103,8 +3103,6 @@ def infer_earned_config(
             cfg["multiplierTailwind"] = 6
         if "quicksand hourglass" in asc_notables:
             cfg["buffQuicksandHourglass"] = True
-        if "waking dream" in asc_notables or "into the breach" in equipped_names:
-            cfg["purpleFlameStacks"] = 10 if ("lucid dreaming" in asc_notables or "choice of power" in asc_notables) else 6
         if "refracted infusion" in asc_notables and bool(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):
@@ -3181,7 +3179,7 @@ def _build_spec_dict(
     clear_skill: str = "",
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
-    spec_cfg.setdefault("purpleFlameStacks", 0)
+    spec_cfg["purpleFlameStacks"] = 0
     # Gear swaps and replayed archives can bypass the initial Spirit picker.
     # Filter before allocating links, estimating spare Spirit or wrapping Comet.
     spirit_gems = [
@@ -3875,7 +3873,9 @@ def _build_spec_dict(
         if one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_SHOCK_ENABLERS):
             spec_cfg.pop("conditionEnemyShocked", None)
             spec_cfg.pop("ShockStacks", None)
-        if (one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_CHILL_ENABLERS)) and not _has_unblocked_ailment_enabler(sec_groups, frozenset({"arctic armour", "herald of ice"})):
+        if (one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_CHILL_ENABLERS)) and not (
+            _has_unblocked_ailment_enabler(sec_groups, frozenset({"herald of ice"}))
+        ):
             spec_cfg.pop("conditionEnemyChilled", None)
             spec_cfg.pop("conditionEnemyFrozen", None)
         if one_button or not _has_unblocked_ailment_enabler(sec_groups, _SECONDARY_IGNITE_ENABLERS):
@@ -4890,7 +4890,7 @@ def optimize_support_gems(
                 existing_names.add(sg.name)
 
     _partner_owns_shock = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_SHOCK_ENABLERS)
-    _partner_owns_chill = ((not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)) or ("arctic armour" in _sp_low_for_ef)
+    _partner_owns_chill = not one_button and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)
     _partner_owns_freeze = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_FREEZE_ENABLERS)
     _partner_owns_ignite = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_IGNITE_ENABLERS)
     _blocks_no_ele_ailments = (

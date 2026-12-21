@@ -56,6 +56,11 @@ def retain_tradeoffs(frontier, entry, concept, limit=8):
 class DiscoveryScheduler:
     """Keep independent parents, concept attempts and measured worker time across slices."""
 
+    def _parent_score(self, key):
+        parent = self.parents[key]
+        estimate = parent.get("experimental_fitness") if self.archive.experimental_search else None
+        return parent["fitness"] if estimate is None else estimate
+
     def __init__(self, archive, candidates, proposals, policy, seed):
         self.archive = archive
         self.keys = list(dict.fromkeys(candidates))
@@ -132,12 +137,12 @@ class DiscoveryScheduler:
         elif lane == "coverage":
             key = min(missing, key=lambda k: (depth(k), self.order[k]))
         elif lane == "refine":
-            key = max(viable, key=lambda k: self.archive.archetypes[k].fitness - 2 * self.attempts[k])
+            key = max(viable, key=lambda k: self.archive.selection(self.archive.archetypes[k]) - 2 * self.attempts[k])
         else:
             # Independent parent pool. No package ranking, filters or parent leakage.
             breed = [k for k in candidates if k in self.parents]
             if breed and (not untried or self.rng.random() < 0.35):
-                key = max(self.rng.sample(breed, min(3, len(breed))), key=lambda k: self.parents[k]["fitness"])
+                key = max(self.rng.sample(breed, min(3, len(breed))), key=lambda k: self._parent_score(k))
             else:
                 key = self.rng.choice([k for k in candidates if k in untried] or candidates)
         self.pending[seq] = (key, lane, (bp or {}).get("id"))
@@ -155,7 +160,7 @@ class DiscoveryScheduler:
         if entry is not None and entry.verified:
             retain_tradeoffs(self.frontier, entry, cid if retained else None)
         if lane == "evolution" and entry is not None and entry.verified:
-            if key not in self.parents or entry.fitness > self.parents[key]["fitness"]:
+            if key not in self.parents or self.archive.selection(entry) > self._parent_score(key):
                 self.parents[key] = entry.to_dict()
         self.state.update(seconds=dict(self.cost), attempts=dict(self.attempts),
                           concepts=dict(self.concepts), deficits=self.coverage())

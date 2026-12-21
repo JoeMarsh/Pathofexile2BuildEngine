@@ -64,10 +64,10 @@ def test_e11_optimizer_exploit_weakness_and_choice_of_power_stacks():
         {}, gem, [], [], eval_stats=st_ew, supports=[ew],
     )
     assert not cfg_opt.get("conditionEnemyArmourBroken")
-    assert cfg_opt.get("purpleFlameStacks") == 10
+    assert cfg_opt.get("purpleFlameStacks") == 0
     cfg_ver, _ = witness_earned_config({}, gem, [], [], st_ew, supports=[ew], game_data=gd)
     assert not cfg_ver.get("conditionEnemyArmourBroken")
-    assert cfg_ver.get("purpleFlameStacks") == 10
+    assert cfg_ver.get("purpleFlameStacks") == 0
 
 
 def test_e12_aberrant_sledge_is_two_hand_mace():

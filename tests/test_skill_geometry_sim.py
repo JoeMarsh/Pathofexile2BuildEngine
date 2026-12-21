@@ -135,7 +135,7 @@ def test_pack_clear_option_selects_best_of_main_partner_combo_for_trash():
     assert rep.selected_pack_mode == "partner"
     assert rep.selected_pack_skill == "Sunder"
 
-    # Compare against main-only: 1-button Sunder partner must clear packs noticeably faster
+    # No automatic shatter when a wall is the only action.
     rep_main_only = simulate_map_run(
         st_main_solo,
         main_gem=sw,
@@ -145,14 +145,15 @@ def test_pack_clear_option_selects_best_of_main_partner_combo_for_trash():
         seed=123,
         playstyle="softcore",
     )
-    assert rep.pack_clear_seconds < rep_main_only.pack_clear_seconds
+    assert rep.pack_clear_seconds > 0
+    assert rep_main_only.map_score == rep_main_only.completion_rate == 0
 
     # 2. Delayed partner (e.g. Earthquake with high action_delay_s and lower hit DPS) loses to strong main/combo
     st_eq_slow = _base_stats(effective_dps=120_000, speed=1.4)
     opts_delayed = [
         PackClearOption(mode="main", gem=sw, stats=_base_stats(effective_dps=450_000, speed=1.5)),
         PackClearOption(mode="partner", gem=eq, stats=st_eq_slow, action_delay_s=1.5),
-        PackClearOption(mode="combo", gem=sw, stats=st_combo, combo_rotation_mult=0.55),
+        PackClearOption(mode="combo", gem=sw, stats=st_combo, combo_rotation_mult=0.55, shatter_group_index=2),
     ]
     chosen_d = _select_best_pack_clear_option(opts_delayed, MAP_PROFILES["waystone_t15_juiced"], None, "softcore")
     assert chosen_d is not None and chosen_d.mode != "partner"
@@ -199,11 +200,11 @@ def test_build_pack_clear_options_extracts_equipped_partner_witness():
     opts_no_map = _build_pack_clear_options(sw, ev_boss, None, combo_rotation_mult=0.55, combo_pair=pair, game_data=gd)
     assert {o.mode for o in opts_no_map} == {"partner", "combo"}
 
-    # With an honest solo main_eval (e.g. unslammed Shield Wall), all 3 options compete cleanly.
+    # Raw wall placement does not earn an independent pack option.
     ev_main_solo = replace(ev_boss, stats=_base_stats(effective_dps=140_000, speed=1.35))
     opts = _build_pack_clear_options(sw, ev_boss, ev_main_solo, combo_rotation_mult=0.55, combo_pair=pair, game_data=gd)
     modes = {o.mode: o for o in opts}
-    assert set(modes.keys()) == {"main", "partner", "combo"}
+    assert set(modes.keys()) == {"partner", "combo"}
     assert modes["partner"].gem.name == "Sunder"
     assert modes["partner"].stats.effective_dps == pytest.approx(440_000.0)
     assert modes["partner"].stats.area_of_effect_mod == pytest.approx(1.4)
@@ -366,14 +367,13 @@ def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
     dp_flicker_fb, _ = _build_telegraph_dodge_profile(st, flicker, geometry=None)
     assert dp_flicker_fb <= dp_strike_fb
 
-    # 3. Evasive mobility (Comet 3.0m backflip & Blink buff) DOES earn evasive dodge credit
+    # 3. Conditional aim thresholds do not grant dodge credit. Blink remains independent.
     assert geo_comet is not None and geo_comet.backflip_m >= 2.5
     dp_comet, pause_comet = _build_telegraph_dodge_profile(st, comet, geometry=geo_comet)
     dp_comet_nobf, pause_comet_nobf = _build_telegraph_dodge_profile(
         st, comet, geometry=replace(geo_comet, travel="", backflip_m=0.0)
     )
-    assert dp_comet > dp_comet_nobf + 0.03
-    assert pause_comet < pause_comet_nobf
+    assert (dp_comet, pause_comet) == (dp_comet_nobf, pause_comet_nobf)
 
     dp_arc, _ = _build_telegraph_dodge_profile(st, arc, geometry=geo_arc)
     dp_arc_blink, _ = _build_telegraph_dodge_profile(st_blink, arc, geometry=geo_arc)
@@ -761,3 +761,23 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
     assert results["Earthquake"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"]
     assert average("Earthquake", lambda r: r.bosser_sim_score) > average("Stampede", lambda r: r.bosser_sim_score)
     assert all(r.t15_map.selected_pack_mode != "partner" for r in results["Earthquake"]["suite"])
+
+@pytest.mark.parametrize("skill", ["Comet", "Lightning Conduit", "Toxic Growth"])
+def test_conditional_backflip_is_not_a_defensive_witness(skill):
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    from poe2_engine.sim import _compute_exposure_profile, _single_skill_dodge_profile
+
+    stats = _base_stats()
+    geo = resolve_skill_geometry(skill, eval_stats=stats)
+    assert geo.backflip_trigger_m == (4.6 if skill == "Toxic Growth" else 3.0)
+    assert geo.backflip_displacement_m is None
+    doc = geo.to_preview_dict(partner=geo)
+    for row in (doc, doc["partner"]):
+        assert row["backflipM"] == row["backflipTriggerM"] == geo.backflip_trigger_m
+        assert "backflipDisplacementM" not in row
+    neutral = replace(geo, travel="", backflip_m=0.0)
+    for distance in (2., 3., 5.5):
+        assert geo.effective_action_time_s(engage_dist_m=distance) == neutral.effective_action_time_s(engage_dist_m=distance)
+    for candidate in (geo, replace(geo, backflip_displacement_m=2.0)):
+        assert _single_skill_dodge_profile(stats, None, geometry=candidate) == _single_skill_dodge_profile(stats, None, geometry=neutral)
+        assert _compute_exposure_profile(stats, None, 1, geometry=candidate) == _compute_exposure_profile(stats, None, 1, geometry=neutral)

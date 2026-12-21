@@ -7,6 +7,30 @@ from poe2_engine.mechanic_primitives import load_verified_interactions
 from poe2_engine.partner_screen import _eligible, _measure, payment_pressure, repair_priority, weakest_slot
 
 
+def test_repair_shortlist_keeps_runner_up_ahead_of_unfunded_probes():
+    from poe2_engine.partner_screen import repair_finalists
+
+    # A low-cost alternative can lose after paying for its sustain link.
+    ranked = {"blocked": (0., 0.), "second": repair_priority(97_339, 43.21, 97_339),
+              "first": repair_priority(221_741, 25.76, 221_741),
+              "third": repair_priority(77_133, 41.06, 77_133)}
+    assert repair_finalists(ranked, key=ranked.get) == ["first", "second"]
+
+
+@pytest.mark.parametrize("bad", [dict(cycles=None), dict(stalled_fraction=None),
+                                 dict(cycles=float("nan")), dict(stalled_fraction=-0.1)])
+def test_incomplete_measurement_cannot_request_repair(monkeypatch, bad):
+    from poe2_engine import rotation_payments
+
+    rule = load_verified_interactions().get("shield_wall_slam_shatter")
+    payment = dict(partner="Sunder", dps=1000, cycles=2, stalled_fraction=0)
+    payment.update(bad)
+    monkeypatch.setattr(rotation_payments, "replay_rotation", lambda *args, **kwargs: payment)
+    diagnostic = {}
+    assert _measure(None, None, {}, None, "Sunder", rule, diagnostic=diagnostic) is None
+    assert diagnostic == {"rejected": "missing_schedule"}
+
+
 def test_pressure_only_proposes_repairs_for_the_limiting_pool():
     assert payment_pressure({"waiting": 5}) == (5, False, False)
     assert payment_pressure({"waiting": 11}) == (11, True, False)

@@ -1,5 +1,50 @@
 # Mechanics audit across build families
 
+## What the evidence covers
+
+The Game Data Index (`game.sqlite`) contains extracted game data. The Mechanics Registry
+(`verified_interactions.json`) records specific claims. It is intentionally sparse.
+Neither the number of registered claims nor the number of matching names measures
+how much of a build works in play. PoB2 is the reference calculator for supported
+outputs given explicit inputs. Verify configuration, active weapon set, trigger,
+payment and uptime independently. For example, an area radius does not give a hit
+count. A legal XML round trip does not demonstrate a rotation.
+
+Use **Official baseline** for the standard engine result. It includes encounter
+estimates and has no whole-build verification guarantee. A build's internal
+`verified` flag records passage through the build verifier. Only a registry
+claim can have the evidence tier **verified**. Keep **Experimental** comparisons
+separate from official ranking and do not infer a benefit from an unmatched name.
+
+### Search and replay
+
+1. Freeze a cohort with `scripts/reprice_cohort.py collect`. Include the current
+   archive cache, historical checkpoints and matching catalogue index. Run
+   `scripts/reprice_archives.py --paired` on its entries with pinned Preview and
+   equal seeds and budgets. Reject missing XML, unresolved exceptions and
+   changed inputs. Use `scripts/reprice_cohort.py merge` to rebuild both archives.
+2. Select `scripts/prepare_refresh.py --repriced <rebuilt> --search experimental`
+   for exploratory evolution with a second archive retaining baseline winners
+   from the same attempts. Use `--search split` for two independent populations
+   of ten workers each, or `--search official` for baseline only. Run the
+   prepared supervisor with `--check` and `--smoke` before an authorised start.
+   The exploratory population can miss a family that baseline selection would
+   retain. Compare independent searches at equal worker time before changing
+   long-term allocation. Hourly checkpoints preserve the populations separately.
+3. Use `scripts/training_review.py` on checkpoint discovery logs. Review
+   `configured_inputs`, `unmatched_sources`, inferred inventories, failed probes
+   and discarded alternatives alongside registry hits. Replay an example with
+   the logged seed. Trace the configured input through Preview and the simulator.
+   Group aliases, eliminate ordinary direct calculations, and register distinct
+   unresolved claims with controls and a next test. Report joint scenario
+   changes as joint effects. Isolate one assumption at a time before attributing
+   a score difference. Regenerate coverage with the review and sensitivity data.
+4. The research simulator checks each scenario against the current hypothesis
+   tier. Missing or changed tiers require a fresh replay. When no scenario applies,
+   keep the estimate empty. Pass a separate `--experimental-cache-dir` to the
+   site export and compare corresponding original variants. Never substitute
+   the research score into official fields, public rankings or adjusted variants.
+
 ## Required coverage workflow for every change
 
 The [interaction registry](../../src/poe2_engine/verified_interactions.json) owns each claim, its evidence, questions and implementation coverage. A rule has one ID. The [parameter map](../../src/poe2_engine/combat_mechanics.json) supplies stat keys, the discovery logs supply observations, and sensitivity runs supply ranking experiments. None is a second checklist. Keep the existing IDs when updating a rule. Search aliases, producer and consumer endpoints before adding a distinct hypothesis. A missing exact skill name is a triage lead.

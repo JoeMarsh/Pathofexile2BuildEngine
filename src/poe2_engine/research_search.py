@@ -1,0 +1,64 @@
+"""Isolated paired sensitivity trials. No changes to the caller's official stats."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from .mechanic_primitives import load_verified_interactions
+
+ASSUMPTIONS = {
+    "waystone_adjacent_pack_exposure": "Adjacent packs align with the aim line at unchanged travel distance.",
+    "sunder_cascade_contact": "Sunder area centres are evenly spaced across the wave's reach.",
+    "shield_wall_blast_shape": "Shield Wall segments form a straight line at the same length and count.",
+    "ghost_dance_shroud_recovery": "Start encounters with zero shrouds, then recover at the base interval.",
+}
+_active = ContextVar("research_scenario", default=None)
+
+
+@contextmanager
+def experiment(enabled=None):
+    """Record only scenarios reached by the simulation. Fail closed on tier changes."""
+    requested = frozenset(ASSUMPTIONS if enabled is None else enabled)
+    registry = load_verified_interactions()
+    if any(key not in ASSUMPTIONS or not (rule := registry.get(key)) or rule.tier != 2
+           for key in requested):
+        raise ValueError("Invalid or stale research assumption")
+    applied = set()
+    token = _active.set((requested, applied))
+    try:
+        yield applied
+    finally:
+        _active.reset(token)
+
+
+def applying(key):
+    active = _active.get()
+    if active is None or key not in active[0]:
+        return False
+    active[1].add(key)
+    return True
+
+
+def pack_pattern(geometry, scale=1.0):
+    from .skill_geometry import spatial_pattern
+    pattern = spatial_pattern(geometry, scale)
+    if not pattern or _active.get() is None:
+        return pattern
+    if (geometry.granted_effect_id == "SunderPlayer" and pattern["kind"] == "cascade"
+            and applying("sunder_cascade_contact")):
+        waves = pattern["waves"]
+        step = geometry.range_m * scale / len(waves)
+        return dict(pattern, waves=[[(i + .5) * step, r] for i, (_, r) in enumerate(waves)])
+    if (geometry.granted_effect_id == "ShieldWallPlayer" and pattern["kind"] == "wall"
+            and applying("shield_wall_blast_shape")):
+        cells = pattern["segments"]
+        width = geometry.wall_length_m / len(cells)
+        return dict(pattern, segments=[[0., (i - (len(cells)-1)/2) * width, delay]
+                                       for i, (_, _, delay) in enumerate(cells)])
+    return pattern
+
+
+def paired_score(encounter, calculation, *, seed, boss_runs, map_runs):
+    from .scoring import joint_fitness
+    with experiment() as applied:
+        report = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+    if not applied:
+        return None, []
+    return joint_fitness(calculation, report.combined_sim_score, valid=True), sorted(applied)

@@ -216,6 +216,8 @@ class ArchiveEntry:
     charge_setup: dict[str, Any] | None = None
     rare_tier: str = ""
     verified_utilities: dict[str, Any] | None = None
+    experimental_fitness: float | None = None
+    experimental_rules: list[str] = field(default_factory=list)
 
     @property
     def partner_was_pruned(self) -> bool:
@@ -273,13 +275,20 @@ class MAPElitesArchive:
         self.total_episodes: int = 0
         self.tournament_status: dict[str, Any] | None = None
         self.discovery_state = {}
+        self.experimental_search = False
         self.load()
+
+    def selection(self, entry):
+        if not self.experimental_search:
+            return entry.fitness
+        return entry.experimental_fitness if entry.experimental_fitness is not None else entry.fitness
 
     def load(self) -> None:
         if not self.path.exists():
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+            self.experimental_search = raw.get("experimental_search") is True
             self.discovery_state = raw.get("discovery_state", {})
             self.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
             self.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
@@ -300,6 +309,7 @@ class MAPElitesArchive:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            **({"experimental_search": True} if self.experimental_search else {}),
             **({"discovery_state": self.discovery_state} if self.discovery_state else {}),
             "total_episodes": self.total_episodes,
             "arm_pulls": self.arm_pulls,
@@ -485,7 +495,8 @@ class MAPElitesArchive:
         self.total_episodes += 1
         k = entry.archetype_key
         self.arm_pulls[k] = self.arm_pulls.get(k, 0) + 1
-        self.arm_reward_sum[k] = self.arm_reward_sum.get(k, 0.0) + entry.fitness
+        merit = self.selection(entry)
+        self.arm_reward_sum[k] = self.arm_reward_sum.get(k, 0.0) + merit
 
         # Hard Mechanical Verifier Gate: unverified candidates with hard violations can NEVER
         # enter MAP-Elites cells or overwrite verified archetype elites!
@@ -503,7 +514,7 @@ class MAPElitesArchive:
             if (entry.playstyle == incumbent.playstyle == "hardcore"
                     and entry.hc_stress_passed != incumbent.hc_stress_passed):
                 return entry.hc_stress_passed
-            return entry.fitness > incumbent.fitness + threshold
+            return merit > self.selection(incumbent) + threshold
 
         improved_cell = False
         existing_cell = self.cells.get(entry.behavior_cell)
@@ -526,8 +537,8 @@ class MAPElitesArchive:
 
         sk = entry.main_skill
         prev_sk_best = self.skill_best_fitness.get(sk)
-        if prev_sk_best is None or entry.fitness > prev_sk_best + 0.15:
-            self.skill_best_fitness[sk] = max(prev_sk_best or -1e9, entry.fitness)
+        if prev_sk_best is None or merit > prev_sk_best + 0.15:
+            self.skill_best_fitness[sk] = max(prev_sk_best or -1e9, merit)
             self.skill_stale_pulls[sk] = 0
         else:
             self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
@@ -891,53 +902,14 @@ def resolve_totem_limit(
 ) -> int:
     """Resolve honest active totem count from live PoB2 stats (shared by trainer & site exporter)."""
     tot_lim = max(1, int(round(getattr(eval_stats, "active_totem_limit", 1.0) or 1.0)))
-    # Charge-gated meta totems (e.g. Ancestral Warrior Totem / Spell Totem: 3 Power/Endurance Charges per totem, 8s base duration)
-    # require 9 charges every ~8-9.6s to sustain 3 totems, OR Ancestral Bond (which removes the charge cost at 75 Spirit per totem,
-    # unreserved dynamically in-game and not subtracted from PoB2's static SpiritUnreserved).
-    if "conditional" in gem.tags:
-        has_ab = any(
-            str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "ancestral bond"
-            for nid in all_nodes
-        )
-        if has_ab:
-            unres_sp = max(0.0, float(getattr(eval_stats, "spirit_unreserved", 0.0) or 0.0))
-            sp_totems = max(1, int(unres_sp // 75.0))
-            return min(tot_lim, 3, sp_totems)
+    from .rotation_optimizer import charge_totem_capacity
 
-        desc_low = (gem.description or "").lower()
-        accepts_power = "power" in desc_low
-        accepts_endurance = "endurance" in desc_low
-        equipped_gems = {sg.name.lower() for sg in spirit_gems} | {
-            str(g.get("name", "")).lower()
-            for grp in (utility_groups or ())
-            for g in grp.get("gems", ())
-        }
-        raw_items_low = " ".join(
-            str(it.get("raw", "") if isinstance(it, dict) else it).lower()
-            for it in (items or ())
-        )
-        crit_pct = float(getattr(eval_stats, "crit_chance", 0.0) or 0.0)
-        has_resonance = bool(getattr(eval_stats, "resonance_keystone", False)) or any(
-            str(game_data.nodes.get(nid, {}).get("name", "")).lower() == "resonance"
-            for nid in all_nodes
-        )
-        has_repeatable_power = accepts_power and (
-            ("voll's protector" in raw_items_low and crit_pct >= 15.0)
-            or ("redflare conduit" in raw_items_low)
-            or ("siphoning strike" in equipped_gems)
-            or (has_resonance and bool(equipped_gems & {"combat frenzy", "sniper's mark"}))
-        )
-        has_repeatable_endurance = accepts_endurance and (
-            ("hateforge" in raw_items_low)
-            or ("redflare conduit" in raw_items_low)
-            or ("enduring cry" in equipped_gems)
-        )
-        # Note: Lingering Illusion (~1 charge per boss-hit dodge-roll illusion) and Profane Ritual (requires corpses)
-        # cannot sustain 9 charges every 8s on a single-target Pinnacle boss -> cap to 1 sustained totem!
-        tot_lim = min(tot_lim, 3 if (has_repeatable_power or has_repeatable_endurance) else 1)
-    else:
-        tot_lim = min(tot_lim, 6)
-    return tot_lim
+    capacity = charge_totem_capacity(gem, eval_stats)
+    if capacity is not None:
+        # Keep a single proposal for tree search. The verifier rejects it
+        # until the build can actually fund placement.
+        return max(1, min(3, capacity))
+    return min(tot_lim, 6)
 
 
 def solve_companion_minion_army_count(
@@ -1241,6 +1213,8 @@ def _build_pack_clear_options(
         except Exception:
             return None
 
+    from .rotation_optimizer import evaluate_paid_boss_cycle, requires_wall_shatter
+
     options: list[PackClearOption] = []
     if map_eval is not None and getattr(map_eval, "ok", False):
         if active_clear_gem is not None and active_clear_gem.name != main_gem.name:
@@ -1294,6 +1268,9 @@ def _build_pack_clear_options(
                 (
                     gw for gw in (getattr(boss_eval, "group_witnesses", None) or ())
                     if gw.index != 1 and gw.gem_name.lower() == partner_gem.name.lower()
+                    and (not requires_wall_shatter(main_gem) or (
+                        gw.weapon_set in (0, getattr(boss_eval, "active_weapon_set", 1) or 1)
+                        and not (gw.is_meta or gw.trigger_rate or gw.is_reservation or gw.is_minion)))
                 ),
                 None,
             )
@@ -1365,10 +1342,20 @@ def _build_pack_clear_options(
                         action_delay_s=min(1.5, det_delay * 0.25) if det_delay > 1.5 and p_gw.detonation_damage > p_gw.average_damage else 0.0,
                     ))
 
+        shatter_index = 0
+        if requires_wall_shatter(main_gem):
+            # A requested pairing is not evidence that the partner can trigger the wall.
+            active = getattr(boss_eval, "active_weapon_set", 1) or 1
+            groups = [w for w in boss_eval.group_witnesses if w.weapon_set in (0, active)]
+            paid = evaluate_paid_boss_cycle(main_gem, [], boss_eval.stats, groups, game_data)
+            if (paid.realized_paid_dps > 0 and paid.shatter_group_index > 1
+                    and any(w.index == paid.shatter_group_index and w.gem_name == partner_name for w in groups)):
+                shatter_index = paid.shatter_group_index
         # Also offer the full 2-button combo rotation on packs so builds whose combo out-clears
         # standalone skills still pick combo cleanly.
         options.append(PackClearOption(
             mode="combo",
+            shatter_group_index=shatter_index,
             gem=main_gem,
             stats=boss_eval.stats,
             combo_rotation_mult=combo_rotation_mult,
@@ -1378,7 +1365,7 @@ def _build_pack_clear_options(
                                  lambda w: _geo_for(partner_gem, None, w)),
         ))
 
-    return options
+    return [opt for opt in options if opt.eligible_for_clear()]
 
 
 def _partner_rotation_starvation(ver_rep: Any) -> tuple[bool, bool, bool]:
@@ -1627,6 +1614,31 @@ def _tune_starved_partner_supports(
     return best_res
 
 
+def _partner_seeds(seed, *, paid):
+    """Use common samples for payment-backed swaps, without consuming search RNG."""
+    return tuple(seed + i * 1_000_003 for i in range(5 if paid else 1))
+
+
+def _partner_sample_summary(samples, calculation, *, valid):
+    """Use the ordinary selection objective on each sample before averaging."""
+    from .scoring import joint_fitness
+
+    scores = [joint_fitness(calculation, sample.combined_sim_score, valid=valid)
+              for sample in samples]
+    mean_mph = sum(sample.t15_map.maps_per_hour for sample in samples) / len(samples)
+    return round(sum(scores) / len(scores), 2), scores, round(mean_mph, 2)
+
+
+def _paid_partner(report, name):
+    """Reject missing, stalled, unmatched or zero-cycle alternate payments."""
+    import math
+    payment = report.rage_price.get("payment") or {}
+    dps = float(report.witnessed_effective_dps or 0)
+    return (report.valid and payment.get("partner") == name
+            and payment.get("stalled_fraction") == 0 and payment.get("cycles", 0) > 0
+            and math.isfinite(dps) and dps > 0)
+
+
 def _verify_best_combo_partner_swap(
     worker: PoBWorker,
     game_data: GameData,
@@ -1677,7 +1689,12 @@ def _verify_best_combo_partner_swap(
     challengers = [
         c for c in combo_cands
         if c.mechanic == inc_mech and c.partner_skill.strip().lower() != inc_name_low
-    ][: max(0, int(max_candidates))]
+    ]
+    cap = max(0, int(max_candidates))
+    skipped = challengers[cap:]
+    challengers = challengers[:cap]
+    for pair in skipped:
+        trace.append(dict(partner=pair.partner_skill, role="skipped", reason="candidate_limit"))
     if not challengers:
         return {"swapped": False, "trace": trace}
 
@@ -1685,12 +1702,30 @@ def _verify_best_combo_partner_swap(
     inc_lineage_cost = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, final_spec, economy)
     base_gear_divines = max(0.0, float(gear.estimated_divines) - inc_lineage_cost)
 
+    # Give payment-backed partners common independent samples. This is a
+    # local search decision, never an exported or archived score.
+    paid = ver_rep.rage_price.get("payment")
+    seeds = _partner_seeds(seed, paid=bool(paid))
+    if paid:
+        from .partner_screen import _eligible
+        from .mechanic_primitives import load_verified_interactions
+        registry = load_verified_interactions()
+
+        def eligible(pair):
+            other = game_data.find_gem(pair.partner_skill)
+            return other is not None and _eligible(gem, other, registry) is not None
+
+        if not eligible(combo_pair) or not _paid_partner(ver_rep, combo_pair.partner_skill):
+            trace.append(dict(partner=combo_pair.partner_skill, role="incumbent",
+                              valid=False, reason="unverified_or_unpaid"))
+            return {"swapped": False, "trace": trace}
+
     def _eval_partner_fitness(
         cand_pair: Any,
         cand_ver: Any,
         cand_ev: Any,
         cand_divines: float,
-    ) -> tuple[float, Any, Any]:
+    ) -> tuple[float, list[float], float, Any]:
         eff_mult = float(cand_ver.freeze_duty_cycle.duty_cycle_mult)
         boss_ev = cand_ev
         wit = float(cand_ver.witnessed_effective_dps or 0.0)
@@ -1729,31 +1764,36 @@ def _verify_best_combo_partner_swap(
                 partner_geo = eff_geo_resolver(p_gem_c, None, p_gw_c)
         except Exception:
             pass
-        sim_r = simulate_build_suite(
-            boss_ev,
-            rare_stats=rare_st,
-            main_gem=gem,
-            boss_runs=10,
-            map_runs=14,
-            seed=seed,
-            combo_rotation_mult=eff_mult,
-            playstyle=playstyle,
-            tier_name=tier.name,
-            main_geometry=main_geo,
-            partner_geometry=partner_geo,
-            pack_clear_options=pack_opts,
-        )
-        fit = round(0.45 * pob_sc.overall + 0.55 * sim_r.combined_sim_score, 2)
-        return fit, pob_sc, sim_r
 
-    inc_fit, inc_pob, inc_sim = _eval_partner_fitness(combo_pair, ver_rep, ev_fin, gear.estimated_divines)
+        def simulate(sample_seed):
+            return simulate_build_suite(
+                boss_ev,
+                rare_stats=rare_st,
+                main_gem=gem,
+                boss_runs=10,
+                map_runs=14,
+                seed=sample_seed,
+                combo_rotation_mult=eff_mult,
+                playstyle=playstyle,
+                tier_name=tier.name,
+                main_geometry=main_geo,
+                partner_geometry=partner_geo,
+                pack_clear_options=pack_opts,
+            )
+
+        samples = [simulate(n) for n in seeds]
+        summary = _partner_sample_summary(samples, pob_sc.overall, valid=cand_ver.valid)
+        return (*summary, samples[0])
+
+    inc_fit, inc_scores, inc_mph, inc_sim = _eval_partner_fitness(combo_pair, ver_rep, ev_fin, gear.estimated_divines)
     trace.append({
         "partner": combo_pair.partner_skill,
         "role": "incumbent",
         "valid": True,
-        "fitness": inc_fit,
+        "fitness": inc_fit, "seeds": list(seeds), "scores": inc_scores,
+        "links": list(partner_supports_opt or ()), "divines": gear.estimated_divines,
         "witnessed_dps": float(ver_rep.witnessed_effective_dps or 0.0),
-        "maps_per_hour": inc_sim.t15_map.maps_per_hour,
+        "maps_per_hour": inc_mph,
         "pack_mode": inc_sim.t15_map.selected_pack_mode,
         "pack_skill": inc_sim.t15_map.selected_pack_skill,
     })
@@ -1776,6 +1816,9 @@ def _verify_best_combo_partner_swap(
     spirit_cap = int(getattr(ev_fin.stats, "spirit", 100) or 100)
 
     for cand_cp in challengers:
+        if paid and not eligible(cand_cp):
+            trace.append(dict(partner=cand_cp.partner_skill, valid=False, reason="unverified_interaction"))
+            continue
         try:
             fresh_utils = _pick_utility_skill_groups(
                 game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
@@ -1791,6 +1834,7 @@ def _verify_best_combo_partner_swap(
                 None,
             )
             if cand_grp is None:
+                trace.append(dict(partner=cand_cp.partner_skill, valid=False, reason="unavailable_group"))
                 continue
             cand_utils = [*copy.deepcopy(non_partner_utils), copy.deepcopy(cand_grp)]
             cand_cfg = infer_earned_config(
@@ -1843,6 +1887,7 @@ def _verify_best_combo_partner_swap(
             sync_main_skill_stat_set(cand_spec, gem, gear.offense_profile, game_data=game_data)
             cand_ev = worker.evaluate_spec(cand_spec)
             if not cand_ev.ok or cand_ev.stats.spirit_unreserved < -1e-4:
+                trace.append(dict(partner=cand_cp.partner_skill, valid=False, reason="invalid_or_unreserved_spirit"))
                 continue
             sust_tuned = _tune_starved_partner_supports(
                 worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
@@ -1859,15 +1904,19 @@ def _verify_best_combo_partner_swap(
                 cand_cfg_w = sust_tuned["earned_cfg"]
                 cand_ev = sust_tuned["eval_result"]
                 cand_divines = sust_tuned["divines"]
-            cand_fit, cand_pob, cand_sim = _eval_partner_fitness(cand_cp, cand_ver, cand_ev, cand_divines)
+            if paid and not _paid_partner(cand_ver, cand_cp.partner_skill):
+                trace.append(dict(partner=cand_cp.partner_skill, valid=False, reason="missing_paid_partner"))
+                continue
+            cand_fit, cand_scores, cand_mph, cand_sim = _eval_partner_fitness(cand_cp, cand_ver, cand_ev, cand_divines)
             cand_dps = float(cand_ver.witnessed_effective_dps or 0.0)
             trace.append({
                 "partner": cand_cp.partner_skill,
                 "role": "challenger",
                 "valid": True,
-                "fitness": cand_fit,
+                "fitness": cand_fit, "seeds": list(seeds), "scores": cand_scores,
+                "links": list(cand_p_sups or ()), "divines": cand_divines,
                 "witnessed_dps": cand_dps,
-                "maps_per_hour": cand_sim.t15_map.maps_per_hour,
+                "maps_per_hour": cand_mph,
                 "pack_mode": cand_sim.t15_map.selected_pack_mode,
                 "pack_skill": cand_sim.t15_map.selected_pack_skill,
             })
@@ -1889,6 +1938,7 @@ def _verify_best_combo_partner_swap(
             trace.append({"partner": cand_cp.partner_skill, "valid": False, "reason": str(exc)})
 
     if best_win is None:
+        trace.append(dict(partner=combo_pair.partner_skill, role="retained"))
         return {"swapped": False, "trace": trace}
 
     # Full XML round-trip verification gate on the winning partner swap before adoption.
@@ -1897,7 +1947,8 @@ def _verify_best_combo_partner_swap(
         worker, game_data, win_spec, gem, tier=tier, one_button=one_button,
         run_partner_ablation=True, inspect_roundtrip_xml=True,
     )
-    if not (win_ver.valid and win_ver.xml_roundtrip_ok):
+    if not (win_ver.valid and win_ver.xml_roundtrip_ok
+            and (not paid or _paid_partner(win_ver, best_win["combo_pair"].partner_skill))):
         trace.append({
             "partner": best_win["combo_pair"].partner_skill,
             "role": "roundtrip_rejected",
@@ -1910,9 +1961,12 @@ def _verify_best_combo_partner_swap(
     win_spec["includeGroupWitness"] = True
     sync_main_skill_stat_set(win_spec, gem, gear.offense_profile, game_data=game_data)
     win_ev = worker.evaluate_spec(win_spec)
-    if not win_ev.ok:
+    if not win_ev.ok or win_ev.stats.spirit_unreserved < -1e-4:
+        trace.append(dict(partner=best_win["combo_pair"].partner_skill, valid=False, reason="invalid_final"))
         return {"swapped": False, "trace": trace}
 
+    trace.append(dict(partner=best_win["combo_pair"].partner_skill, role="adopted",
+                      witnessed_dps=win_ver.witnessed_effective_dps))
     return {
         "swapped": True,
         "combo_pair": best_win["combo_pair"],
@@ -1979,7 +2033,8 @@ def _compare_loadouts(worker: PoBWorker, game_data: GameData, task: dict[str, An
         if task.get("audit_map_runs"):
             report = result["sim"]["t15_map"]
             return legal, stress, report["deathless_rate"], report["completion_rate"], entry["pinnacle_deathless_rate"]
-        return legal, stress, entry["fitness"]
+        estimate = entry.get("experimental_fitness") if task.get("experimental_search") else None
+        return legal, stress, entry["fitness"] if estimate is None else estimate
 
     winner = other if rank(other) > rank(chosen) else chosen
     if winner is other and funded_refresh(other):
@@ -2019,6 +2074,264 @@ def preserve_verified_loadout(entry, spec):
     else:
         entry.charge_setup = dict(entry.charge_setup, verified_level=spec["level"],
                                   verified_groups=copy.deepcopy(spec["skills"][1:]))
+
+
+@dataclass
+class PricedEncounter:
+    """Paid rotation and spatial inputs shared by training and archive replay."""
+
+    boss_for_sim: Any
+    map_eval_for_sim: Any
+    active_clear_gem: GemInfo | None
+    rare_stats: Any
+    eff_combo_mult: float
+    rotation_notes: str
+    main_gem: GemInfo
+    playstyle: str
+    budget_name: str
+    main_geometry: Any
+    clear_geometry: Any
+    partner_geometry: Any
+    pack_clear_options: list[PackClearOption]
+
+    def simulate(self, *, seed: int, boss_runs: int, map_runs: int) -> SimSuiteReport:
+        return simulate_build_suite(
+            self.boss_for_sim,
+            rare_stats=self.rare_stats,
+            main_gem=self.main_gem,
+            boss_runs=boss_runs,
+            map_runs=map_runs,
+            seed=seed,
+            map_evaluation=self.map_eval_for_sim,
+            combo_rotation_mult=self.eff_combo_mult,
+            clear_gem=self.active_clear_gem,
+            playstyle=self.playstyle,
+            tier_name=self.budget_name,
+            main_geometry=self.main_geometry,
+            clear_geometry=self.clear_geometry,
+            partner_geometry=self.partner_geometry,
+            pack_clear_options=self.pack_clear_options,
+        )
+
+
+def price_encounter(
+    worker: PoBWorker, game_data: GameData, cls: ClassInfo, asc: AscendancyInfo,
+    tier: Any, gem: GemInfo, supports: list[GemInfo], spirit_gems: list[GemInfo],
+    gear: GearPlan, tree_sol: Any, earned_cfg: dict[str, Any], *,
+    one_button: bool, enable_weapon_sets: bool, combo_pair: Any,
+    pruned_partner_name: str, ver_rep: Any, final_spec: dict[str, Any],
+    has_melee_setup: bool, eff_combo_mult: float, playstyle: str, budget_name: str,
+    is_stage1_screen: bool = False,
+) -> PricedEncounter:
+    """Price boss and pack actions once, independent of the simulation budget."""
+    from poe2_engine.rotation_optimizer import optimize_clear_rotation
+
+    # 5b. Independent Pack-Clear Sequence Optimizer (Set 2 / fast same-weapon or kept primer clear setup)
+    cand_partner_for_clear = game_data.gems_by_name.get(
+        combo_pair.partner_skill if combo_pair is not None else pruned_partner_name
+    )
+    active_clear_gem, map_eval_for_sim = (
+        optimize_clear_rotation(
+            worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
+            earned_cfg, one_button=one_button, enable_weapon_sets=enable_weapon_sets,
+            kept_partner_gem=cand_partner_for_clear,
+            verified_spec=final_spec if ver_rep.valid else None,
+        )
+        if not is_stage1_screen
+        else (None, tree_sol.ws2_evaluation)
+    )
+
+    def price_routes(tree, report, spec, mult, solo):
+        return _price_routes(
+            worker, game_data, gem, supports, tree, report, spec, one_button, combo_pair, has_melee_setup,
+            mult, playstyle, budget_name, active_clear_gem, solo, is_stage1_screen,
+        )
+
+    encounter = price_routes(tree_sol, ver_rep, final_spec, eff_combo_mult, map_eval_for_sim)
+    # The independent solo calculation already omits manual utilities.
+    # Only the alternatives built from the boss snapshot need a new witness.
+    if one_button or combo_pair is None or not ver_rep.valid or is_stage1_screen:
+        return encounter
+    trial = _manual_curse_pack_spec(final_spec)
+    if trial is None:
+        return encounter
+    solo = map_eval_for_sim
+    if (solo is None or not solo.ok or solo is tree_sol.ws2_evaluation
+            or "Elemental Weakness" in solo.stats.active_buffs):
+        solo = None
+    witness = {}
+    report = verify_build_spec(worker, game_data, trial, gem, tier=tier, one_button=False,
+                               run_partner_ablation=False, inspect_roundtrip_xml=False,
+                               rotation_witness=witness)
+    if report.valid and witness and "Elemental Weakness" not in witness["evaluation"].stats.active_buffs:
+        trial_tree = replace(tree_sol, evaluation=witness["evaluation"])
+        paid = price_routes(trial_tree, report, witness["spec"],
+                            report.freeze_duty_cycle.duty_cycle_mult, solo)
+        encounter.pack_clear_options = paid.pack_clear_options
+        if solo is None:
+            encounter.map_eval_for_sim = paid.boss_for_sim
+            encounter.active_clear_gem = None
+    else:
+        # Never restore a boss-derived alternative if its independent
+        # comparison fails. Retain the already priced solo clear if available.
+        encounter.pack_clear_options = _build_pack_clear_options(
+            gem, None, solo, active_clear_gem=active_clear_gem,
+            game_data=game_data, geometry_resolver=_resolve_geo,
+        )
+        if solo is None:
+            raw = encounter.boss_for_sim
+            encounter.map_eval_for_sim = replace(raw, stats=replace(raw.stats, effective_dps=0.0))
+            encounter.active_clear_gem = None
+    return encounter
+
+
+def _manual_curse_pack_spec(spec, *, imported=False):
+    """Clone one standalone utility. Imported XML may omit the trainer label."""
+    indices = []
+    for i, group in enumerate(spec.get("skills", ())):
+        if not group.get("enabled", True):
+            continue
+        gems = [g for g in group.get("gems", ()) if g.get("enabled", True)]
+        if not gems:
+            continue
+        if (i + 1 != int(spec.get("mainSocketGroup") or 1)
+                and (imported or group.get("label") == "Curse (Elemental Weakness)")
+                and gems[0].get("name") == "Elemental Weakness"
+                and all(g.get("name") in {"Heightened Curse", "Focused Curse"} for g in gems[1:])
+                and not (group.get("grantNode") or group.get("grantSlot") or group.get("trigger")
+                         or group.get("source"))):
+            indices.append(i)
+        elif any(g.get("name") in {"Elemental Weakness", "Enfeeble", "Temporal Chains", "Despair",
+                                   "Vulnerability", "Blasphemy", "Hand of Chayula"} for g in gems):
+            return None
+    if len(indices) != 1:
+        return None
+    trial = copy.deepcopy(spec)
+    for i in indices:
+        trial["skills"][i]["enabled"] = False
+    # Re-witness all conditions and the affected stat sets without this curse.
+    trial["config"] = {k: v for k, v in (trial.get("config") or {}).items()
+                       if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")}
+    return trial
+
+
+def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spec, one_button,
+                  combo_pair, has_melee_setup, eff_combo_mult, playstyle, budget_name,
+                  active_clear_gem, map_eval_for_sim, is_stage1_screen):
+    from poe2_engine.rotation_optimizer import rare_rotation_stats
+
+    from poe2_engine.trigger_rotation import apply_granted_rotation
+
+    boss_for_sim, rotation_notes = tree_sol.evaluation, ""
+    if ver_rep.valid and not is_stage1_screen:
+        boss_for_sim, rotation_notes = apply_granted_rotation(
+            worker, game_data, gem, final_spec, tree_sol.evaluation, one_button=one_button,
+        )
+        if "melee" in gem.tags and not rotation_notes:
+            from poe2_engine.melee_cadence import spec_attack
+            boss_for_sim, rotation_notes = spec_attack(
+                worker, final_spec, boss_for_sim, gem, supports,
+                allow_consumer=not (one_button or has_melee_setup),
+            )
+    witnessed = ver_rep.witnessed_effective_dps
+    if rotation_notes and witnessed > 0 and tree_sol.evaluation.stats.effective_dps > 0:
+        witnessed *= boss_for_sim.stats.effective_dps / tree_sol.evaluation.stats.effective_dps
+    elif rotation_notes:
+        witnessed = 0.0  # Let rare_rotation_stats use the paid rotation directly.
+    if ver_rep.valid and ver_rep.detonation_cycle:
+        cycle = ver_rep.detonation_cycle
+        eff_combo_mult *= boss_for_sim.stats.speed / cycle.speed
+        boss_for_sim = replace(boss_for_sim, stats=cycle)
+        rotation_notes = ver_rep.detonation_note
+    if has_melee_setup and ver_rep.valid and not one_button:
+        from poe2_engine.melee_discovery import armour_opener, witnessed_stance
+        from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, melee_setup_costs
+
+        groups = [w for w in boss_for_sim.group_witnesses if w.weapon_set in (0, boss_for_sim.active_weapon_set)]
+        fracture = armour_opener(gem, groups)
+        opener, uses = fracture or (witnessed_stance(game_data, gem, groups), 1)
+        if opener:
+            paid = evaluate_paid_boss_cycle(gem, supports, boss_for_sim.stats, groups, game_data)
+            uptime, costed = melee_setup_costs(boss_for_sim.stats, gem, opener, uses, fully_broken=bool(fracture))
+            # The simulator spends mana and life every tick. Apply action time
+            # once, leaving the original PoB totals available for export.
+            boss_for_sim = replace(boss_for_sim, stats=costed)
+            eff_combo_mult = uptime * (1 - paid.utility_overhead_frac)
+            witnessed = 0.0
+            rotation_notes = ", ".join(filter(None, (
+                f"{uses}x {opener.gem_name}, {uptime:.1%} attack uptime", rotation_notes,
+            )))
+    if ver_rep.valid and ver_rep.charge_payment:
+        from .charge_cycle import encounter_stats
+        witnessed = ver_rep.witnessed_effective_dps
+        encounter = encounter_stats(tree_sol.evaluation.stats, ver_rep.charge_payment, witnessed)
+        boss_for_sim = replace(tree_sol.evaluation, stats=encounter)
+        eff_combo_mult = 1.0
+        rotation_notes = f'Charge setup plus attack every {ver_rep.charge_payment["period"]:.2f}s'
+    elif ver_rep.valid and ver_rep.rage_price.get("payment"):
+        from .rotation_payments import _encounter_stats
+        # The replay already includes utility seconds, mana waits, landed hits
+        # and both uses. Let the encounter handle incoming hits and life costs.
+        payment = ver_rep.rage_price["payment"]
+        witnessed = ver_rep.witnessed_effective_dps
+        encounter = _encounter_stats(boss_for_sim.stats, dict(payment, dps=witnessed))
+        boss_for_sim = replace(boss_for_sim, stats=encounter)
+        eff_combo_mult = 1.0
+        rotation_notes = f'{payment["partner"]}, {payment["waiting"]:.1f}s mana wait per minute'
+    elif ver_rep.valid and ver_rep.rage_price:
+        # Witnessed rare DPS is already integrated. Boss simulation and any
+        # recomposed melee payoff still use the raw snapshot as their base.
+        rp = ver_rep.rage_price
+        raw = boss_for_sim.stats
+        boss_for_sim = replace(boss_for_sim, stats=replace(raw, effective_dps=raw.effective_dps * rp["factor"]))
+        rotation_notes = ", ".join(filter(None, (rotation_notes, f'{rp["mean"]:.1f} mean pre-use Rage')))
+    # Map and boss encounters debit channel costs against live pools each
+    # tick. Only the steady-state scorer needs the long-horizon mana penalty.
+    if ver_rep.valid and getattr(ver_rep.freeze_duty_cycle, "priced_infusion", False):
+        from .combat_mechanics import infusion_encounter
+        encounter, eff_combo_mult, witnessed = infusion_encounter(
+            boss_for_sim.stats, ver_rep.freeze_duty_cycle, eff_combo_mult, witnessed,
+        )
+        boss_for_sim = replace(boss_for_sim, stats=encounter)
+    elif ver_rep.valid and boss_for_sim.stats.skill_flags.get("channel") and not has_melee_setup:
+        eta = ver_rep.freeze_duty_cycle.mana_throttle_mult
+        if 0 < eta < 1 and not boss_for_sim.stats.mana_cost:
+            eff_combo_mult = min(1.0, eff_combo_mult / eta)
+            witnessed /= eta
+    rare_stats = rare_rotation_stats(
+        boss_for_sim.stats, gem, eff_combo_mult, witnessed,
+    ) if ver_rep.valid else None
+    pack_clear_options = _build_pack_clear_options(
+        gem,
+        boss_for_sim,
+        map_eval_for_sim,
+        combo_rotation_mult=eff_combo_mult,
+        active_clear_gem=active_clear_gem,
+        combo_pair=combo_pair,
+        game_data=game_data,
+        one_button=one_button,
+        geometry_resolver=_resolve_geo,
+    )
+    main_geo_sim = _resolve_geo(gem, boss_for_sim.stats)
+    clear_geo_sim = _resolve_geo(
+        active_clear_gem,
+        map_eval_for_sim.stats if (map_eval_for_sim is not None and getattr(map_eval_for_sim, "ok", False)) else None,
+    )
+    partner_geo_sim = None
+    if not one_button and combo_pair is not None:
+        _p_name_sim = str(getattr(combo_pair, "partner_skill", "") or "").strip()
+        _p_gem_sim = game_data.gems_by_name.get(_p_name_sim) if _p_name_sim else None
+        _p_gw_sim = next(
+            (w for w in (getattr(boss_for_sim, "group_witnesses", None) or ()) if w.index != 1 and w.gem_name.lower() == _p_name_sim.lower()),
+            None,
+        ) if _p_name_sim else None
+        if _p_gem_sim is not None:
+            partner_geo_sim = _resolve_geo(_p_gem_sim, None, _p_gw_sim)
+    return PricedEncounter(
+        boss_for_sim, map_eval_for_sim, active_clear_gem, rare_stats, eff_combo_mult,
+        rotation_notes, gem, playstyle, budget_name, main_geo_sim, clear_geo_sim,
+        partner_geo_sim, pack_clear_options,
+    )
 
 
 def _run_loadout(
@@ -3978,8 +4291,6 @@ def _run_loadout(
 
     # 5a-ii. Authoritative PoB2-Witnessed Mechanical Verification, Partner Ablation & XML Round-Trip Gate
     from poe2_engine.rotation_optimizer import (
-        optimize_clear_rotation,
-        rare_rotation_stats,
         rescore_main_supports_for_witnessed_state,
     )
 
@@ -4736,8 +5047,8 @@ def _run_loadout(
             enable_weapon_sets=enable_weapon_sets, seed=70_000 + ep_idx,
             geometry_resolver=_resolve_geo,
         )
-        if selection is not None and swap_res.get("trace"):
-            selection["partner_swap"] = swap_res["trace"]
+        if swap_res.get("trace"):
+            partner_screen_trace["partner_swap"] = swap_res["trace"]
         if swap_res.get("swapped"):
             combo_pair = swap_res["combo_pair"]
             partner_supports_opt = swap_res["partner_supports"]
@@ -4762,173 +5073,39 @@ def _run_loadout(
         if raw_fin and (raw_fin != base_synth_slot_raws.get(sl_fin, "") or (explore_offhand and sl_fin == "Weapon 2")):
             saved_custom_rare_items[sl_fin] = raw_fin
 
-    # 5b. Independent Pack-Clear Sequence Optimizer (Set 2 / fast same-weapon or kept primer clear setup)
-    cand_partner_for_clear = game_data.gems_by_name.get(
-        combo_pair.partner_skill if combo_pair is not None else pruned_partner_name
+    encounter = price_encounter(
+        worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol, earned_cfg,
+        one_button=one_button, enable_weapon_sets=enable_weapon_sets, combo_pair=combo_pair,
+        pruned_partner_name=pruned_partner_name, ver_rep=ver_rep, final_spec=final_spec,
+        has_melee_setup=has_melee_setup, eff_combo_mult=eff_combo_mult, playstyle=playstyle,
+        budget_name=budget_name, is_stage1_screen=is_stage1_screen,
     )
-    active_clear_gem, map_eval_for_sim = (
-        optimize_clear_rotation(
-            worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
-            earned_cfg, one_button=one_button, enable_weapon_sets=enable_weapon_sets,
-            kept_partner_gem=cand_partner_for_clear,
-            verified_spec=final_spec if ver_rep.valid else None,
-        )
-        if not is_stage1_screen
-        else (None, tree_sol.ws2_evaluation)
-    )
-
-    # 6. Progressive Combat Simulation:
-    #    - Fast screen (6 maps / 10 bosses) for rapid discovery & junk rejection
-    #    - Automatically escalate promising verified candidates to 24m/24b (and 80m/80b on Finals)
-    #      so low-sample RNG luck cannot crown a fragile build!
-    from poe2_engine.trigger_rotation import apply_granted_rotation
-
-    boss_for_sim, rotation_notes = tree_sol.evaluation, ""
-    if ver_rep.valid and not is_stage1_screen:
-        boss_for_sim, rotation_notes = apply_granted_rotation(
-            worker, game_data, gem, final_spec, tree_sol.evaluation, one_button=one_button,
-        )
-        if "melee" in gem.tags and not rotation_notes:
-            from poe2_engine.melee_cadence import spec_attack
-            boss_for_sim, rotation_notes = spec_attack(
-                worker, final_spec, boss_for_sim, gem, supports,
-                allow_consumer=not (one_button or has_melee_setup),
-            )
-    witnessed = ver_rep.witnessed_effective_dps
-    if rotation_notes and witnessed > 0 and tree_sol.evaluation.stats.effective_dps > 0:
-        witnessed *= boss_for_sim.stats.effective_dps / tree_sol.evaluation.stats.effective_dps
-    elif rotation_notes:
-        witnessed = 0.0  # Let rare_rotation_stats use the paid rotation directly.
-    if ver_rep.valid and ver_rep.detonation_cycle:
-        cycle = ver_rep.detonation_cycle
-        eff_combo_mult *= boss_for_sim.stats.speed / cycle.speed
-        boss_for_sim = replace(boss_for_sim, stats=cycle)
-        rotation_notes = ver_rep.detonation_note
-    if has_melee_setup and ver_rep.valid and not one_button:
-        from poe2_engine.melee_discovery import armour_opener, witnessed_stance
-        from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, melee_setup_costs
-
-        groups = [w for w in boss_for_sim.group_witnesses if w.weapon_set in (0, boss_for_sim.active_weapon_set)]
-        fracture = armour_opener(gem, groups)
-        opener, uses = fracture or (witnessed_stance(game_data, gem, groups), 1)
-        if opener:
-            paid = evaluate_paid_boss_cycle(gem, supports, boss_for_sim.stats, groups, game_data)
-            uptime, costed = melee_setup_costs(boss_for_sim.stats, gem, opener, uses, fully_broken=bool(fracture))
-            # The simulator spends mana and life every tick. Apply action time
-            # once, leaving the original PoB totals available for export.
-            boss_for_sim = replace(boss_for_sim, stats=costed)
-            eff_combo_mult = uptime * (1 - paid.utility_overhead_frac)
-            witnessed = 0.0
-            rotation_notes = ", ".join(filter(None, (
-                f"{uses}x {opener.gem_name}, {uptime:.1%} attack uptime", rotation_notes,
-            )))
-    if ver_rep.valid and ver_rep.charge_payment:
-        from .charge_cycle import encounter_stats
-        witnessed = ver_rep.witnessed_effective_dps
-        encounter = encounter_stats(tree_sol.evaluation.stats, ver_rep.charge_payment, witnessed)
-        boss_for_sim = replace(tree_sol.evaluation, stats=encounter)
-        eff_combo_mult = 1.0
-        rotation_notes = f'Charge setup plus attack every {ver_rep.charge_payment["period"]:.2f}s'
-    elif ver_rep.valid and ver_rep.rage_price.get("payment"):
-        from .rotation_payments import _encounter_stats
-        # The replay already includes utility seconds, mana waits, landed hits
-        # and both uses. Let the encounter handle incoming hits and life costs.
-        payment = ver_rep.rage_price["payment"]
-        witnessed = ver_rep.witnessed_effective_dps
-        encounter = _encounter_stats(boss_for_sim.stats, dict(payment, dps=witnessed))
-        boss_for_sim = replace(boss_for_sim, stats=encounter)
-        eff_combo_mult = 1.0
-        rotation_notes = f'{payment["partner"]}, {payment["waiting"]:.1f}s mana wait per minute'
-    elif ver_rep.valid and ver_rep.rage_price:
-        # Witnessed rare DPS is already integrated. Boss simulation and any
-        # recomposed melee payoff still use the raw snapshot as their base.
-        rp = ver_rep.rage_price
-        raw = boss_for_sim.stats
-        boss_for_sim = replace(boss_for_sim, stats=replace(raw, effective_dps=raw.effective_dps * rp["factor"]))
-        rotation_notes = ", ".join(filter(None, (rotation_notes, f'{rp["mean"]:.1f} mean pre-use Rage')))
-    # Map and boss encounters debit channel costs against live pools each
-    # tick. Only the steady-state scorer needs the long-horizon mana penalty.
-    if ver_rep.valid and getattr(ver_rep.freeze_duty_cycle, "priced_infusion", False):
-        from .combat_mechanics import infusion_encounter
-        encounter, eff_combo_mult, witnessed = infusion_encounter(
-            boss_for_sim.stats, ver_rep.freeze_duty_cycle, eff_combo_mult, witnessed,
-        )
-        boss_for_sim = replace(boss_for_sim, stats=encounter)
-    elif ver_rep.valid and boss_for_sim.stats.skill_flags.get("channel") and not has_melee_setup:
-        eta = ver_rep.freeze_duty_cycle.mana_throttle_mult
-        if 0 < eta < 1 and not boss_for_sim.stats.mana_cost:
-            eff_combo_mult = min(1.0, eff_combo_mult / eta)
-            witnessed /= eta
-    rare_stats = rare_rotation_stats(
-        boss_for_sim.stats, gem, eff_combo_mult, witnessed,
-    ) if ver_rep.valid else None
-    pack_clear_options = _build_pack_clear_options(
-        gem,
-        boss_for_sim,
-        map_eval_for_sim,
-        combo_rotation_mult=eff_combo_mult,
-        active_clear_gem=active_clear_gem,
-        combo_pair=combo_pair,
-        game_data=game_data,
-        one_button=one_button,
-        geometry_resolver=_resolve_geo,
-    )
-    main_geo_sim = _resolve_geo(gem, boss_for_sim.stats)
-    clear_geo_sim = _resolve_geo(
-        active_clear_gem,
-        map_eval_for_sim.stats if (map_eval_for_sim is not None and getattr(map_eval_for_sim, "ok", False)) else None,
-    )
-    partner_geo_sim = None
-    if not one_button and combo_pair is not None:
-        _p_name_sim = str(getattr(combo_pair, "partner_skill", "") or "").strip()
-        _p_gem_sim = game_data.gems_by_name.get(_p_name_sim) if _p_name_sim else None
-        _p_gw_sim = next(
-            (w for w in (getattr(boss_for_sim, "group_witnesses", None) or ()) if w.index != 1 and w.gem_name.lower() == _p_name_sim.lower()),
-            None,
-        ) if _p_name_sim else None
-        if _p_gem_sim is not None:
-            partner_geo_sim = _resolve_geo(_p_gem_sim, None, _p_gw_sim)
-    sim_rep = simulate_build_suite(
-        boss_for_sim,
-        rare_stats=rare_stats,
-        main_gem=gem,
-        boss_runs=10,
-        map_runs=6,
-        seed=1000 + ep_idx,
-        map_evaluation=map_eval_for_sim,
-        combo_rotation_mult=eff_combo_mult,
-        clear_gem=active_clear_gem,
-        playstyle=playstyle,
-        tier_name=budget_name,
-        main_geometry=main_geo_sim,
-        clear_geometry=clear_geo_sim,
-        partner_geometry=partner_geo_sim,
-        pack_clear_options=pack_clear_options,
-    )
+    active_clear_gem = encounter.active_clear_gem
+    eff_combo_mult = encounter.eff_combo_mult
+    boss_for_sim = encounter.boss_for_sim
+    map_eval_for_sim = encounter.map_eval_for_sim
+    rare_stats = encounter.rare_stats
+    rotation_notes = encounter.rotation_notes
+    # Screen cheaply and promote promising verified candidates to larger budgets.
+    sim_rep = encounter.simulate(boss_runs=10, map_runs=6, seed=1000 + ep_idx)
     audit_runs = int(task.get("audit_map_runs", 0))
     screen = sim_rep.to_dict() if audit_runs else None
-    if audit_runs or ((not is_stage1_screen) and ver_rep.valid and sim_rep.combined_sim_score >= 42.0):
+    screen_promoted = ver_rep.valid and sim_rep.combined_sim_score >= 42.0
+    if audit_runs or (not is_stage1_screen and screen_promoted):
         prom_m, prom_b = (80, 80) if bool(task.get("is_finals", False)) else (24, 24)
-        sim_rep = simulate_build_suite(
-            boss_for_sim,
-            rare_stats=rare_stats,
-            main_gem=gem,
-            boss_runs=prom_b,
-            map_runs=audit_runs or prom_m,
-            seed=50_000 + ep_idx * 17,
-            map_evaluation=map_eval_for_sim,
-            combo_rotation_mult=eff_combo_mult,
-            clear_gem=active_clear_gem,
-            playstyle=playstyle,
-            tier_name=budget_name,
-            main_geometry=main_geo_sim,
-            clear_geometry=clear_geo_sim,
-            partner_geometry=partner_geo_sim,
-            pack_clear_options=pack_clear_options,
+        sim_rep = encounter.simulate(
+            boss_runs=prom_b, map_runs=audit_runs or prom_m, seed=50_000 + ep_idx * 17,
         )
 
     from .scoring import joint_fitness as selection_fitness
     joint_fitness = selection_fitness(tree_sol.score.overall, sim_rep.combined_sim_score, valid=ver_rep.valid)
+    experiment_score, assumptions = None, []
+    if task.get("experimental_search") and ver_rep.valid:
+        from .research_search import paired_score
+        promoted = audit_runs or (not is_stage1_screen and screen_promoted)
+        experiment_score, assumptions = paired_score(
+            encounter, tree_sol.score.overall, seed=50_000 + ep_idx * 17 if promoted else 1000 + ep_idx,
+            boss_runs=prom_b if promoted else 10, map_runs=(audit_runs or prom_m) if promoted else 6)
     cell = _behavior_cell(sim_rep)
     st = tree_sol.evaluation.stats
     ks_names = [
@@ -5030,7 +5207,7 @@ def _run_loadout(
         pinnacle_kill_rate=sim_rep.pinnacle_boss.kill_rate,
         maps_per_hour=sim_rep.t15_map.maps_per_hour,
         map_survival_rate=sim_rep.t15_map.survival_rate,
-        fitness=joint_fitness,
+        fitness=joint_fitness, experimental_fitness=experiment_score, experimental_rules=assumptions,
         equipped_uniques=list(gear.equipped_uniques),
         weapon_set1_nodes=list(tree_sol.weapon_set1_nodes),
         weapon_set2_nodes=list(tree_sol.weapon_set2_nodes),
@@ -5114,12 +5291,19 @@ def _run_loadout(
         game_data, final_spec, getattr(ev_fin2, "group_witnesses", ()) or (),
         entry.equipped_uniques, entry.ascendancy_name, pruned_partner_name,
     )
+    # Log the exact conditional inputs independently of whether a claim exists.
+    # A configured value is not proof of uptime or of server-side activation.
+    observed["conditions"] = {k: v for k, v in (final_spec.get("config") or {}).items()
+                              if isinstance(v, (int, float, bool, str)) and v}
+    observed["xml_checked"] = bool(ver_rep.xml_roundtrip_checked)
+    observed["xml_ok"] = bool(ver_rep.xml_roundtrip_ok)
     if selection is not None:
         selection["witnessed_dps"] = ver_rep.witnessed_effective_dps
     bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
     return {
         "observed_loadout": observed,
         "partner_screen": partner_screen_trace.get("partner_screen", []),
+        "partner_swap": partner_screen_trace.get("partner_swap", []),
         **({"package_trace": package_trace} if package_trace else {}),
         **({"discovery": {"screens": support_screens or [], "dependencies": dependency_log, "selection":selection}}
            if support_screens is not None or dependency_log else {}),
@@ -5728,6 +5912,7 @@ def train_on_simulator(
     rng_seed: int | None = None,
     discovery_only: bool = False,
     candidate_cb: Any = None,
+    experimental_search: bool = False,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
     from .discovery_scheduler import DiscoveryScheduler, POLICIES
@@ -5760,10 +5945,15 @@ def train_on_simulator(
         if archive_path is not None
         else archive_path_for_budget(budget_name, cache_dir, one_button=one_button, playstyle=ps)
     )
+    if experimental_search and archive_path is None:
+        resolved_archive = resolved_archive.parent / "experimental" / resolved_archive.name
+    archive = MAPElitesArchive(path=resolved_archive)
+    if resolved_archive.exists() and archive.experimental_search != experimental_search:
+        raise ValueError("Official and experimental searches require separate archives")
     if reset_archive and resolved_archive.exists():
         resolved_archive.unlink()
-
-    archive = MAPElitesArchive(path=resolved_archive)
+        archive = MAPElitesArchive(path=resolved_archive)
+    archive.experimental_search = experimental_search
     archetypes = enumerate_archetypes(
         game_data,
         class_filter=class_filter,
@@ -5982,7 +6172,7 @@ def train_on_simulator(
         ]
         if not donors:
             return None
-        donors.sort(key=lambda e: e.fitness, reverse=True)
+        donors.sort(key=archive.selection, reverse=True)
         chosen_donor = rng.choice(donors[: min(5, len(donors))])
         return list(chosen_donor.main_nodes)
 
@@ -5998,6 +6188,7 @@ def train_on_simulator(
         parent = archive.archetypes.get(arm_key)
         return {
             "ep_idx": ep_num,
+            "experimental_search": experimental_search,
             **({"capture_candidate": True} if candidate_cb is not None else {}),
             **({"discovery_base_source": False} if search_policy == "evolution" else {}),
             "arm_key": arm_key,

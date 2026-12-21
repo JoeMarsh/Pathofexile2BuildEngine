@@ -4,6 +4,24 @@ from __future__ import annotations
 import math
 
 
+def repair_finalists(repairs, *, key):
+    """Keep two measured alternatives as replacing a link can reverse their order."""
+    return sorted(repairs, key=key, reverse=True)[:2]
+
+
+def payment_failure(payment, partner):
+    """Only a measured stall or a zero-cycle replay permits a payment retry."""
+    if not payment:
+        return "missing_schedule"
+    if not partner or payment.get("partner") != partner:
+        return "different_partner"
+    cycles, stall = payment.get("cycles"), payment.get("stalled_fraction")
+    if (cycles is None or stall is None or not math.isfinite(cycles) or cycles < 0
+            or not 0 <= stall <= 1):
+        return "missing_schedule"
+    return "stalled" if stall else "zero_cycles" if cycles == 0 else None
+
+
 def payment_pressure(payment):
     """Identify the pool to repair from the common 60-second payment replay."""
     wait = float(payment.get("waiting") or 0.0)
@@ -28,14 +46,20 @@ def weakest_slot(probes, default):
     return slot
 
 
-def _measure(worker, gd, spec, main, partner, rule):
+def _measure(worker, gd, spec, main, partner, rule, *, diagnostic=None):
     from .rotation_optimizer import evaluate_tier1_proxy_rotation
     from .rotation_payments import replay_rotation
 
     if rule.id == "shield_wall_slam_shatter":
         # Native and imported builds share replay_samples. Never count segment overlap.
         payment = replay_rotation(worker, gd, spec, trials=4, overlap_hits=1)
-        if not payment or payment["partner"] != partner or payment["stalled_fraction"] or not payment["cycles"]:
+        failure = payment_failure(payment, partner)
+        if failure:
+            if diagnostic is not None:
+                diagnostic["rejected"] = failure
+                if failure in ("stalled", "zero_cycles"):
+                    _, mana, life = payment_pressure(payment)
+                    diagnostic.update(retry_mana=mana or not life, retry_life=life)
             return None
         return payment
 
@@ -64,7 +88,7 @@ def _eligible(main, other, registry):
 
 def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, incumbent,
                    candidates, main_count, *, fixed_partner=False, trace=None):
-    """Compare up to three partners and two repairs on the same provisional equipment.
+    """Compare up to three partners and retry two links each on the top two groups.
 
     Probes are alternatives to try before tree allocation. A later full evaluation
     rechecks attributes, budget, support legality, active conditions and rotation.
@@ -76,6 +100,7 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
     from .optimizer import infer_earned_config
     from .progression_skills import _available, _fits, _skill_group, _weapon_types
     from .rotation_optimizer import candidate_partner_sustain_supports
+    from .rotation_payments import UnaffordableAction
 
     def find_group(groups, name):
         return next((i for i, g in enumerate(groups) if g.get("enabled", True)
@@ -104,8 +129,13 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
     best = None
     best_dps = 0.0
 
-    def probe(pair, rule, group):
+    def probe(pair, rule, group, *, retry=False):
         nonlocal best, best_dps
+        links = [x["name"] for x in group["gems"][1:]]
+        record = dict(partner=pair.partner_skill, links=links, rule=rule.id)
+        if retry:
+            record["sustain_retry"] = True
+        probes.append(record)
         updated = list(utilities)
         updated[util_slot] = group
         skills = list(spec["skills"])
@@ -117,21 +147,21 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
             observed = worker.evaluate_spec(dict(spec, skills=skills, config=dict(HONEST_BOSS_CONFIG),
                                                  includeGroupWitness=True, includeExports=False))
             if not observed.ok or observed.main_skill_name != main.name:
+                record["rejected"] = "invalid_main"
                 return None
         config = infer_earned_config(HONEST_BOSS_CONFIG, main, spirit, updated, eval_stats=observed.stats,
                                      main_count=main_count, one_button=False, combo_pair=pair,
                                      supports=supports, gear=gear, group_witnesses=observed.group_witnesses)
         trial = dict(spec, skills=skills, config=config)
-        links = [x["name"] for x in group["gems"][1:]]
-        record = dict(partner=pair.partner_skill, links=links, rule=rule.id)
-        probes.append(record)
         try:
-            result = _measure(worker, gd, trial, main, pair.partner_skill, rule)
+            result = _measure(worker, gd, trial, main, pair.partner_skill, rule, diagnostic=record)
         except ValueError as exc:
             record["rejected"] = str(exc)
+            if isinstance(exc, UnaffordableAction):
+                record.update(retry_mana=True, retry_life=True)
             return None
         if not result or not math.isfinite(result["dps"]) or result["dps"] <= 0:
-            record["rejected"] = "no paid partner witness"
+            record.setdefault("rejected", "no paid partner witness")
             return None
         record.update(dps=result["dps"], waiting=result["waiting"])
         if result["dps"] > best_dps:
@@ -154,6 +184,8 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
                 continue
             links = []
             for link in old["gems"][1:]:
+                if not link.get("enabled", True):
+                    continue
                 support = gd.find_gem(link["name"])
                 if support and _fits(gd, partner, support, links, level):
                     links.append(support)
@@ -173,8 +205,15 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
                 repairs.append((repair_priority(payment["dps"], wait, payment["dps"]), pair, partner,
                                 rule, group, mana, life))
 
-    if repairs:
-        _, pair, partner, rule, group, mana, life = max(repairs, key=lambda r: r[0])
+        elif not payment and len(group["gems"]) > 1:
+            # Failed attempts never get DPS. Only a fresh paid replay can
+            # compete. Prefer a measured bottleneck when the retry cap binds.
+            failed = probes[-1]
+            if failed.get("retry_mana") or failed.get("retry_life"):
+                repairs.append(((0., 0.), pair, partner, rule, group,
+                                failed["retry_mana"], failed["retry_life"]))
+
+    for _, pair, partner, rule, group, mana, life in repair_finalists(repairs, key=lambda r: r[0]):
         attached = [gd.find_gem(g["name"]) for g in group["gems"][1:]]
         if all(attached):
             families = {f for s in attached for f in support_family_keys(s)}
@@ -187,7 +226,7 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
             if alternatives:
                 worker.evaluate_spec(dict(spec, includeExports=False))
                 for index, link in enumerate(attached):
-                    if link.is_lineage:
+                    if link.is_lineage or not group["gems"][index + 1].get("enabled", True):
                         continue
                     skills = list(spec["skills"])
                     gems = [g for j, g in enumerate(group["gems"]) if j != index + 1]
@@ -202,7 +241,7 @@ def screen_partner(worker, gd, spec, main, supports, spirit, gear, utilities, in
                         continue
                     gems = list(group["gems"])
                     gems[drop + 1] = dict(name=replacement.name, id=replacement.id, level=1, quality=0)
-                    probe(pair, rule, dict(group, gems=gems))
+                    probe(pair, rule, dict(group, gems=gems), retry=True)
     if best is None or best[1] == utilities:
         return None
     ev = worker.evaluate_spec(best[3])

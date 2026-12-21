@@ -1593,6 +1593,8 @@ def promote_tiers(
 @app.command("export-site")
 def export_site(
     out_dir: Path = typer.Option(Path("site"), "--out-dir", help="Target showcase static site directory."),
+    experimental_cache_dir: Path | None = typer.Option(None, "--experimental-cache-dir",
+        help="Separate research archive directory for unranked, paired scenarios."),
     top: int = typer.Option(20, "--top", help="Top builds exported per tier/playstyle view (both Unique Skills & All Ascendancies)."),
     no_pob: bool = typer.Option(False, "--no-pob", help="Use verified cached builds only. Stop if any build needs a new PoB2 evaluation."),
     promote: bool = typer.Option(False, "--promote/--no-promote", help="Run legacy upward tier promotion before exporting."),
@@ -1615,6 +1617,7 @@ def export_site(
         res = export_static_site(
             out_dir=out_dir,
             cache_dir=CACHE_DIR,
+            experimental_cache_dir=experimental_cache_dir,
             top_per_view=top,
             enrich_pob=not no_pob,
             max_new_evals=max_new_evals,

@@ -175,6 +175,7 @@ def _load_archive_resilient(path: Path) -> MAPElitesArchive:
     raw = _safe_read_json(path)
     arch = MAPElitesArchive.__new__(MAPElitesArchive)
     arch.path = path
+    arch.experimental_search = raw.get("experimental_search", False)
     arch.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
     arch.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
     arch.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
@@ -688,6 +689,7 @@ def _reconstruct_spec_and_gear(
     eval_stats: Any = None,
     include_exports: bool = True,
     max_spirit: int | None = None,
+    preserve_saved_split: bool = False,
 ) -> tuple[dict[str, Any], GearPlan, list[dict[str, Any]], list[dict[str, Any]]]:
     """Reconstruct exact PoB2 spec, GearPlan, resolved skill groups, and item summaries."""
     tier_cfg = _resolve_tier_with_level(
@@ -700,14 +702,15 @@ def _reconstruct_spec_and_gear(
     sup_gems = [gd.gems_by_name[n] for n in entry.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in entry.spirit_gems if n in gd.gems_by_name]
 
+    single_set = (is_1b or entry.one_button) and not preserve_saved_split
     ws_clean_m, ws_clean_w1, ws_clean_w2 = sanitize_ci_es_bypass_nodes(
         gd,
         cls.start_node_id,
         asc.name,
         entry.ascendancy_nodes,
         entry.main_nodes,
-        [] if (is_1b or entry.one_button) else entry.weapon_set1_nodes,
-        [] if (is_1b or entry.one_button) else entry.weapon_set2_nodes,
+        [] if single_set else entry.weapon_set1_nodes,
+        [] if single_set else entry.weapon_set2_nodes,
     )
     # Strip Wildsurge Incantation leaf keystone on sustained duration storms (75% less duration collapses multi-storm overlap)
     if "storm" in gem.tags and "duration" in gem.tags:
@@ -872,7 +875,7 @@ def _reconstruct_spec_and_gear(
 
     sm_id = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
     if sm_id and is_unviable_sustained_captured_minion(gd.captured_minions_by_id.get(sm_id)):
-        def_cm_fb = default_captured_minion(gd, main_gem, asc.name)
+        def_cm_fb = default_captured_minion(gd, gem, asc.name)
         sm_id = def_cm_fb.id if def_cm_fb is not None else ""
     if sm_id:
         gear.skill_minion_id = sm_id
@@ -3606,6 +3609,63 @@ def _add_mechanic_evidence(
     return True
 
 
+def _experimental_candidates(root: Path, limit: int):
+    """Keep research winners in their trained lane, outside all official selection."""
+    from .research_search import ASSUMPTIONS
+    from .mechanic_primitives import load_verified_interactions
+
+    registry = load_verified_interactions()
+    if not root.is_dir():
+        raise ValueError(f"Missing experimental archive directory: {root}")
+    for tier in (*SITE_EXPORT_TIERS, "endgame_ssf"):
+        for ps in ("softcore", "hardcore"):
+            for one_button in (False, True):
+                path = archive_path_for_budget(tier, root, one_button=one_button, playstyle=ps)
+                if not path.exists():
+                    continue
+                archive = _load_archive_resilient(path)
+                if archive.experimental_search is not True:
+                    raise ValueError(f"Expected an experimental archive: {path}")
+                rows = []
+                for key, entry in archive.archetypes.items():
+                    score = entry.experimental_fitness
+                    if not entry.verified or entry.effective_dps <= 1 or score is None or not entry.experimental_rules:
+                        continue
+                    if (entry.budget_tier != tier or entry.playstyle != ps
+                            or (one_button and not entry.one_button)):
+                        raise ValueError(f"Experimental archive lane mismatch for {key}")
+                    ids = sorted(set(entry.experimental_rules))
+                    if (not math.isfinite(score) or not math.isfinite(entry.fitness)
+                            or any(r not in ASSUMPTIONS or not (rule := registry.get(r))
+                                   or rule.tier != 2 for r in ids)):
+                        raise ValueError(f"Invalid or stale experimental score for {key}")
+                    bid = _slugify(f"experiment_{tier}_{ps}_{'1b' if one_button else 'std'}_{key}")
+                    evidence = {
+                        "status": "experimental",
+                        "officialScore": entry.fitness,
+                        "experimentalScore": score,
+                        "rules": [{"id": r, "reason": ASSUMPTIONS[r]} for r in ids],
+                        "scope": f"Paired training results for the original {ps} {tier.replace('_', ' ')} build. "
+                                 "Guide adjustments and other stages were not tested in this pair.",
+                    }
+                    rows.append((bid, (entry, tier, ps, one_button), evidence))
+                yield from sorted(rows, key=lambda row: (-row[2]["experimentalScore"], row[0]))[:limit]
+
+
+def _attach_evidence(build, payload, evidence, playstyle):
+    build["evidence"] = payload["evidence"] = evidence
+    for ps, variant in payload["variants"].items():
+        if not isinstance(variant, dict):
+            continue
+        scoped = evidence
+        if evidence["status"] == "experimental" and ("softcore" if ps == "balanced" else ps) != playstyle:
+            scoped = {"status": "experimental", "rules": [],
+                      "scope": "Derived from an experimental build. No paired test for this playstyle."}
+        variant["evidence"] = scoped
+        if ps in build["variantsSummary"]:
+            build["variantsSummary"][ps]["evidence"] = scoped
+
+
 def export_static_site(
     out_dir: Path = PROJECT_ROOT / "site",
     cache_dir: Path = CACHE_DIR,
@@ -3615,6 +3675,7 @@ def export_static_site(
     progress_cb: Callable[[int, int, str], None] | None = None,
     workers: int = 0,
     loadout_depth: int = 1,
+    experimental_cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Export all trained MAP-Elites archives & PoE2 0_5 tree topology to `site/data/`."""
     t0 = time.perf_counter()
@@ -3651,6 +3712,8 @@ def export_static_site(
                 ap = archive_path_for_budget(tier_name, cache_dir, one_button=is_1b, playstyle=ps)
                 if ap.exists():
                     arch = _load_archive_resilient(ap)
+                    if arch.experimental_search:
+                        raise ValueError(f"Experimental archive in official cache: {ap}")
                     if arch.archetypes:
                         for _ak_s, _ent_s in arch.archetypes.items():
                             _cls_s = gd.classes_by_name.get(_ent_s.class_name)
@@ -3850,6 +3913,14 @@ def export_static_site(
                 legacy_aliases[_slugify(f"{lt}_{lps}_1b_{akey}")] = bid_1b
                 if std_bid not in unique_builds:
                     legacy_aliases[_slugify(f"{lt}_{lps}_std_{akey}")] = bid_1b
+
+    experiments = {}
+    if experimental_cache_dir is not None:
+        for bid, row, evidence in _experimental_candidates(Path(experimental_cache_dir), top_per_view):
+            if bid in unique_builds:
+                raise ValueError(f"Conflicting experimental build ID: {bid}")
+            experiments[bid] = evidence
+            unique_builds[bid] = row
 
     # 4. Cached lightweight single-worker PoB2 enrichment (strict signature validation)
     eval_cache_path = cache_dir / "site_eval_cache.json"
@@ -4985,9 +5056,15 @@ def export_static_site(
         builds_out, exports_by_bid, cache_dir, econ, workers, enrich_pob, progress_cb, loadout_depth,
     )
     # Normalize cross-catalog 7-stage Power Curves (Lv 14 -> Lv 95 BiS) and write per-build export JSONs
-    normalize_catalog_power_curves(builds_out, exports_by_bid)
+    for experimental in (False, True):
+        subset = {k: v for k, v in exports_by_bid.items() if (k in experiments) == experimental}
+        if subset:
+            normalize_catalog_power_curves({k: builds_out[k] for k in subset}, subset)
     from .hc_requirements import explain_hc
     for bid, export_payload in exports_by_bid.items():
+        _attach_evidence(builds_out[bid], export_payload, experiments.get(bid, {
+            "status": "official", "rules": [],
+        }), unique_builds[bid][2])
         builds_out[bid]["hcChecks"] = explain_hc(builds_out[bid], export_payload)
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
@@ -4999,10 +5076,11 @@ def export_static_site(
             old_f.unlink()
 
     # Assemble all 24 Checkpoint x Playstyle x Button-Mode lens views over the unified build catalog
-    std_bids_by_akey = {b["archetypeKey"]: bid for bid, b in builds_out.items() if not bid.startswith("1b_")}
+    std_bids_by_akey = {b["archetypeKey"]: bid for bid, b in builds_out.items()
+                        if bid not in experiments and not bid.startswith("1b_")}
     ob_bids_by_akey: dict[str, str] = {}
     for bid, b in builds_out.items():
-        if not b.get("oneButton"):
+        if bid in experiments or not b.get("oneButton"):
             continue
         g_ob = gd.gems_by_name.get(b["mainSkill"])
         if not (g_ob and is_one_button_skill(g_ob)[0] and b["mainSkill"].lower() != "twister"):
@@ -5097,6 +5175,22 @@ def export_static_site(
                     for bid_c, _b_c, vs, _rd in scored_lens
                 ]
                 view_key = f"{tier_lens}__{ps}__{'1b' if is_1b else 'all'}"
+                unranked = []
+                for bid in experiments:
+                    entry, source_tier, source_ps, dedicated = unique_builds[bid]
+                    b = builds_out[bid]
+                    if (tier_lens != ("ssf" if source_tier == "endgame_ssf" else source_tier)
+                            or ("softcore" if ps == "balanced" else ps) != source_ps
+                            or (is_1b and not b.get("oneButton"))
+                            or (ps == "hardcore" and not b.get("hcViable"))
+                            or (tier_lens in ("league_start", "ssf") and (
+                                not b.get("starterViable") or (ps == "hardcore" and not b.get("starterHcViable"))))
+                            or (tier_lens == "mid_game" and (
+                                not b.get("midViable") or (ps == "hardcore" and not b.get("midHcViable"))))):
+                        continue
+                    variant = b["variantsSummary"].get(source_ps) or {}
+                    unranked.append({"id": bid, "viewScore": variant.get("score", entry.fitness),
+                                     "isDedicated1b": dedicated})
                 views_out[view_key] = {
                     "tier": tier_lens,
                     "playstyle": ps,
@@ -5105,6 +5199,7 @@ def export_static_site(
                     "episodes": src_arch_canonical.total_episodes if src_arch_canonical else 0,
                     "archetypes": len(view_entries),
                     "entries": view_entries,
+                    "experimentalEntries": unranked,
                 }
 
     # 6. Write compact catalog.json (referenced gems + active gem base geometry fallback, uniques, combos)
@@ -5207,6 +5302,7 @@ def export_static_site(
         "totalArchiveEpisodes": total_episodes,
         "totalArchiveEntries": total_archetypes,
         "exportedBuildsCount": len(builds_out),
+        "experimentalBuildsCount": len(experiments),
         "pobEnrichedCount": sum(1 for b in builds_out.values() if b["pobVerified"]),
         "tiers": [
             {

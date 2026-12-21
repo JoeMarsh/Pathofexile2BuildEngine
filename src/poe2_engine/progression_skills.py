@@ -174,8 +174,9 @@ def _environment(spec, level):
     # stage's damage, Rage, broken armour or full-pool leech assumptions back.
     cfg = {k: v for k, v in spec.get("config", {}).items() if k.startswith("quest") or k in (
         "enemyIsBoss", "enemyLevel", "resistancePenalty", "enemyDistance", "enemyPhysicalReduction",
-        "purpleFlameStacks", "conditionMoving",
+        "conditionMoving",
     )}
+    cfg["purpleFlameStacks"] = 0
     cfg.setdefault("enemyIsBoss", "Boss" if level < 80 else "Pinnacle")
     cfg.setdefault("enemyLevel", min(level, 82))
     return cfg

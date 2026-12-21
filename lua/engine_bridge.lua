@@ -1070,6 +1070,50 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	})
 end
 
+-- Match the reservation and applied curse on the same socket group. The
+-- active skill list can contain skills evaluated for another weapon set.
+local function blasphemyPayload(env, group, out)
+	local result = {}
+	if not env or not env.player or safeNum(out.SpiritUnreserved) < 0
+		or env.modDB:Flag(nil, "CannotApplyCurses") then return result end
+	local reserved = false
+	for _, skill in ipairs(env.player.activeSkillList or {}) do
+		if skill.socketGroup == group and skill.actor == env.player then
+			if skill.skillTypes[SkillType.IsBlasphemy] then
+				reserved = safeNum(skill.skillData.SpiritReservedBase) > 0
+			elseif skill.skillTypes[SkillType.Aura] and skill.skillTypes[SkillType.AppliesCurse] then
+				local ge = skill.activeEffect.grantedEffect
+				for _, slot in ipairs(env.curseSlots or {}) do
+					if slot.fromPlayer and not slot.isMark and slot.name == ge.name then
+						result[ge.name] = true
+					end
+				end
+			end
+		end
+	end
+	return reserved and result or {}
+end
+
+-- Read effective Spirit already reserved by this specific active totem.
+-- The charge waiver cannot be inferred from free Spirit or a socket label.
+local function activeTotemReservation(env)
+    if not env or not env.player or not env.modDB:Flag(nil, "AncestralBond") then return end
+    local grp = build.skillsTab.socketGroupList[tonumber(build.mainSocketGroup) or 1]
+    if not grp or grp.enabled == false then return end
+    for _, skill in ipairs(env.player.activeSkillList or {}) do
+        if skill.actor == env.player and skill.socketGroup == grp and not skill.disableReason
+            and skill.skillTypes[SkillType.SummonsTotem] and skill.skillTypes[SkillType.RequiresCharges] then
+            local paid = safeNum(skill.skillData.SpiritReservedBase)
+            local ge = skill.activeEffect.grantedEffect
+            for _, gem in ipairs(grp.gemList or {}) do
+                if paid > 0 and gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect == ge then
+                    return { name = ge.name, reserved = paid, count = tonumber(gem.count) or 1 }
+                end
+            end
+        end
+    end
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -1158,15 +1202,22 @@ local function collectBuildMetrics(includeExports, exportMeta)
 
 	-- The simulator consumes linked gems as well as defensive reservations.
 	-- Groups restricted to another weapon set cannot grant either on this set.
-	local activeBuffs = {}
+	local activeBuffs, blasphemyCurses = {}, {}
 	local seenBuffs = {}
 	if build.skillsTab and build.skillsTab.socketGroupList then
 		for _, grp in ipairs(build.skillsTab.socketGroupList) do
 			if grp.enabled ~= false and grp["set" .. activeWs] ~= false then
+				local first = grp.gemList and grp.gemList[1]
+				local aura = first and first.enabled ~= false and first.gemData and first.gemData.grantedEffectId == "BlasphemyPlayer"
+				local payload = aura and blasphemyPayload(build.calcsTab.mainEnv, grp, out)
 				for _, g in ipairs(grp.gemList or {}) do
 					if g.enabled ~= false then
 						local gname = g.nameSpec or (g.gemData and g.gemData.name)
-						if gname and not seenBuffs[gname] then
+						if payload and payload[gname] then
+							table.insert(blasphemyCurses, gname)
+						end
+						if gname and not seenBuffs[gname] and (not payload or (next(payload) and
+							(g == first or payload[gname] or (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support)))) then
 							seenBuffs[gname] = true
 							table.insert(activeBuffs, gname)
 						end
@@ -1640,6 +1691,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			pierceCount = safeNum(out.PierceCount),
 			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
+			blasphemyCurses = blasphemyCurses,
 			shockChance = safeNum(out.ShockChance),
 			igniteChance = (out.IgniteChancePerHit ~= nil) and safeNum(out.IgniteChancePerHit) or safeNum(out.IgniteChance),
 			igniteChancePerHit = safeNum(out.IgniteChancePerHit),
@@ -1707,6 +1759,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			dealNoCold = hasSkillOrGlobalFlag("DealNoCold"),
 			dealNoLightning = hasSkillOrGlobalFlag("DealNoLightning"),
 			activeTotemLimit = activeTotemLim,
+			totemReservation = activeTotemReservation(build.calcsTab.mainEnv),
 			bleedDPS = safeNum(out.BleedDPS),
 			bleedDuration = safeNum(out.BleedDuration),
 			cullMultiplier = safeNum(out.CullMultiplier or 1),

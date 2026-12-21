@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import math
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -131,6 +132,7 @@ class FreezeDutyCycle:
     duty_cycle_mult: float = 1.0
     infusion_mana_per_use: float = 0.0
     priced_infusion: bool = False
+    shatter_group_index: int = 0
 
 
 @dataclass
@@ -199,6 +201,7 @@ def compute_freeze_duty_cycle(
         burst_payoff_hit=paid.burst_payoff_hit,
         duty_cycle_mult=paid.duty_cycle_mult,
         priced_infusion=paid.priced_infusion,
+        shatter_group_index=paid.shatter_group_index,
         infusion_mana_per_use=paid.infusion_mana_per_use,
     )
 
@@ -369,11 +372,12 @@ def witness_earned_config(
     cfg: dict[str, Any] = {
         k: v
         for k, v in (base_config or HONEST_BOSS_CONFIG).items()
-        if k in ("enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction")
+        if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction")
     }
     cfg.setdefault("enemyIsBoss", "Pinnacle")
     cfg.setdefault("enemyLevel", 82)
-    cfg.setdefault("purpleFlameStacks", 0)
+    # Allocation and colour restrictions do not establish collection.
+    cfg["purpleFlameStacks"] = 0
     # Price repeated hits after the opening guarantee has been consumed.
     # Ordinary deflection remains active. Never inherit a user's recent-event flag.
     if getattr(stats, "conditional_deflect", False):
@@ -400,6 +404,9 @@ def witness_earned_config(
     if not one_button:
         for grp in (utility_groups or ()):
             if grp.get("enabled", True) is False:
+                continue
+            if (grp.get("gems") or [{}])[0].get("name") == "Blasphemy":
+                util_gem_names.update(n.lower() for n in stats.blasphemy_curses)
                 continue
             grp_lbl_low = str(grp.get("label") or "").strip().lower()
             if grp_lbl_low.startswith(("clear", "set-2 clear")):
@@ -444,9 +451,11 @@ def witness_earned_config(
         cfg["conditionEnemyChilled"] = True
     else:
         # Chill does not require 100% Poise buildup; earned by Cold hit damage when Cold can chill, or Chilling areas
+        # Arctic Armour can retaliate against a melee attacker. A reservation
+        # supplies neither a contact on this enemy nor sustained chill.
         has_chill_area = any(
             n in (spirit_names | util_gem_names | ({mlow} if "elemental focus" not in sup_set else set()))
-            for n in ("arctic armour", "frost bomb", "chilling ground", "ice nova")
+            for n in ("frost bomb", "chilling ground", "ice nova")
         )
         can_hit_chill = (
             not stats.cold_cannot_freeze
@@ -544,8 +553,8 @@ def witness_earned_config(
     can_pin = best_pin_rate >= MIN_PINNACLE_PIN_RATE_PCT_PER_SEC
     can_proc_cf = "combat frenzy" in equipped_names and (freeze_dc.can_freeze_pinnacle or can_electrocute or can_pin)
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
-    can_proc_snipers = "sniper's mark" in equipped_names and crit_up_4s >= 0.65
-    gen_frenzy = can_proc_cf or can_proc_snipers
+    # snipers_mark_activation_reward cannot prove sustained charge supply.
+    gen_frenzy = can_proc_cf
     from .charge_cycle import independent_source, needs_frenzy
     if needs_frenzy(game_data, main_gem):
         from .charge_discovery import charge_producers
@@ -689,8 +698,6 @@ def witness_earned_config(
         cfg["multiplierTailwind"] = 6
     if "quicksand hourglass" in asc_notables:
         cfg["buffQuicksandHourglass"] = True
-    if "waking dream" in asc_notables or "into the breach" in equipped_names:
-        cfg["purpleFlameStacks"] = 10 if ("lucid dreaming" in asc_notables or "choice of power" in asc_notables) else 6
     if "refracted infusion" in asc_notables and bool(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):
@@ -718,21 +725,8 @@ def witness_earned_config(
         or "splinter" in equipped_names
     ):
         cfg["multiplierUruksSmeltingStacks"] = 4
-    _has_slam_or_warcry = (
-        any(n.endswith(" cry") for n in equipped_names)
-        or "shield charge" in equipped_names
-        or any(
-            n != mlow
-            and (
-                (game_data is not None and (g_sh := game_data.gems_by_name.get(g_raw)) is not None and bool({"slam", "warcry"} & {t.lower() for t in (g_sh.tags or ())}))
-                or n in ("sunder", "rolling slam", "earthquake", "earthshatter", "stampede", "leap slam", "supercharged slam", "forge hammer")
-            )
-            for grp in (utility_groups or ())
-            for g in (grp.get("gems") or ())
-            if (g_raw := str(g.get("name", "") or "").strip()) and (n := g_raw.lower())
-        )
-    )
-    if not one_button and mlow == "shield wall" and _has_slam_or_warcry:
+    from .rotation_optimizer import requires_wall_shatter
+    if requires_wall_shatter(main_gem) and freeze_dc.shatter_group_index > 1:
         cfg["conditionShieldWallSlammed"] = True
     if mlow == "incendiary shot":
         cfg["incendiaryShotFragmentsHit"] = max(
@@ -747,6 +741,39 @@ def witness_earned_config(
     return cfg, freeze_dc
 
 
+def missing_passive_allocations(game_data, requested, actual_nodes, actual_sets):
+    """Compare paid allocations, leaving special connection rules to PoB."""
+    nodes = set(map(int, actual_nodes))
+    sets = {int(n): int(ws) for n, ws in actual_sets.items()}
+    wanted = {int(n): int(ws) for n, ws in (requested.get("weaponSets") or {}).items()}
+    missing = set()
+    for n in set(map(int, requested.get("nodes") or ())) | wanted.keys():
+        node = game_data.nodes.get(n, {})
+        if (node.get("isClassStart") or node.get("isAscendancyStart")
+                or node.get("type") in ("ClassStart", "AscendClassStart")
+                or (node.get("isFreeAllocate") and node.get("isGrantedPassive"))):
+            continue
+        if n not in nodes or sets.get(n, 0) != wanted.get(n, 0):
+            missing.add(n)
+    return missing
+
+
+def _missing_xml_allocations(game_data, spec, xml):
+    """Preview can prune an invalid branch *before* emitting an otherwise valid XML."""
+    tree = ET.fromstring(xml).find("Tree")
+    if tree is None:
+        raise ValueError("Missing passive tree")
+    index = int(tree.get("activeSpec", "1")) - 1
+    specs = tree.findall("Spec")
+    if not 0 <= index < len(specs):
+        raise ValueError("Missing active passive tree")
+    active = specs[index]
+    nodes = [int(n) for n in active.attrib["nodes"].split(",") if n]
+    sets = {int(n): ws for ws in (1, 2, 3) for group in active.findall(f"WeaponSet{ws}")
+            for n in group.get("nodes", "").split(",") if n}
+    return missing_passive_allocations(game_data, spec, nodes, sets)
+
+
 def verify_build_spec(
     worker: PoBWorker,
     game_data: GameData,
@@ -757,10 +784,13 @@ def verify_build_spec(
     run_partner_ablation: bool = False,
     inspect_roundtrip_xml: bool = False,
     inspection_evidence: dict | None = None,
+    rotation_witness: dict | None = None,
 ) -> VerificationReport:
     """Run full PoB2-witnessed mechanical verification, duty-cycle scoring, optional ablation & XML round-trip."""
     import re
 
+    if rotation_witness is not None:
+        rotation_witness.clear()
     if inspection_evidence is not None:
         inspection_evidence.clear()
 
@@ -772,8 +802,9 @@ def verify_build_spec(
     neutral_cfg = {
         k: v
         for k, v in (work_spec.get("config") or HONEST_BOSS_CONFIG).items()
-        if k in ("enemyIsBoss", "enemyLevel", "purpleFlameStacks", "enemyPhysicalReduction", "enemyDistance")
+        if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")
     }
+    neutral_cfg["purpleFlameStacks"] = 0
     neutral_cfg.setdefault("enemyIsBoss", "Pinnacle")
     neutral_cfg.setdefault("enemyLevel", 82)
     work_spec["config"] = neutral_cfg
@@ -1328,7 +1359,14 @@ def verify_build_spec(
             if inspection_evidence is not None:
                 inspection_evidence.update(xml=ev.pob_xml, inspection=insp, stats=insp_res.get("stats") or {})
             dropped_slots = [str(s) for s in (insp.get("droppedSlots") or [])]
-            dropped_nodes = [int(n) for n in (insp.get("droppedNodes") or [])]
+            dropped = {int(n) for n in (insp.get("droppedNodes") or [])}
+            if work_spec.get("nodes") or work_spec.get("weaponSets"):
+                try:
+                    dropped.update(_missing_xml_allocations(game_data, work_spec, ev.pob_xml))
+                except (ET.ParseError, KeyError, ValueError):
+                    xml_ok = False
+                    _add_violation("xml_missing_passive_tree", "rebuild_xml")
+            dropped_nodes = sorted(dropped)
             dis_xml = [str(s) for s in (insp.get("disabledItemSlots") or [])]
             if dropped_slots:
                 xml_ok = False
@@ -1351,6 +1389,21 @@ def verify_build_spec(
                 if rel_drift > 0.02:
                     warnings.append(f"xml_roundtrip_dps_drift:{rel_drift*100:.2f}%")
 
+    from .rotation_optimizer import charge_totem_capacity, requires_wall_shatter
+    capacity = charge_totem_capacity(main_gem, st)
+    if capacity is not None:
+        requested = max([1] + [int(g.get("count") or 1) for g in main_grp.get("gems", ())
+                               if g.get("enabled", True)])
+        reserved_count = int(st.totem_reservation.get("count") or 0)
+        if requested > min(capacity, reserved_count):
+            _add_violation("missing_paid_totem_placement", "verify_charge_or_reservation_budget")
+            witnessed_dps = 0.
+    if requires_wall_shatter(main_gem) and not freeze_dc.shatter_group_index:
+        _add_violation("missing_paid_wall_shatter", "equip_and_pay_for_a_wall_trigger")
+        witnessed_dps = 0.
+
+    if rotation_witness is not None and not violations:
+        rotation_witness.update(evaluation=ev, spec=work_spec)
     return VerificationReport(
         valid=(len(violations) == 0),
         hard_violations=violations,

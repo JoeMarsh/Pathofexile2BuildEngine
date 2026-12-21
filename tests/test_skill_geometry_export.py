@@ -774,6 +774,62 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
     assert support_gems, "Expected referenced support gems in catalog.json"
     assert all("geo" not in g for g in support_gems)
 
+    # A higher hypothetical score may coexist with the same archetype but never
+    # change the official view, rank, variant stats or power curve.
+    research = tmp_path / "experimental"
+    research.mkdir()
+    trial = MAPElitesArchive(path=archive_path_for_budget("endgame", research))
+    trial.experimental_search = True
+    candidate = _mk_entry("Warrior", "Smith of Kitava", "Shield Wall",
+                          combo_partner="Sunder", experimental_fitness=99.5,
+                          experimental_rules=["shield_wall_blast_shape", "sunder_cascade_contact"])
+    trial.archetypes[candidate.archetype_key] = candidate
+    trial.archetypes[entries[0].archetype_key] = entries[0]  # no scenario reached
+    trial.save()
+    exp_id = "experiment_endgame_softcore_std_smith_of_kitava_shield_wall"
+    eval_cache[exp_id] = eval_cache["smith_of_kitava_shield_wall"]
+    (cache_dir / "site_eval_cache.json").write_text(json.dumps(eval_cache), encoding="utf-8")
+    site_exporter.export_static_site(out_dir=out_dir, cache_dir=cache_dir, enrich_pob=False,
+                                     workers=1, loadout_depth=0, experimental_cache_dir=research)
+    mixed = json.loads((data_dir / "builds_index.json").read_text(encoding="utf-8"))
+    assert mixed["builds"].keys() - builds_index["builds"].keys() == {exp_id}
+    for key, original in builds_index["builds"].items():
+        assert original["evidence"]["status"] == "official"
+        assert original == mixed["builds"][key]
+    for key, view in mixed["views"].items():
+        assert view["entries"] == builds_index["views"][key]["entries"]
+        rows = view["experimentalEntries"]
+        if key in ("endgame__softcore__all", "endgame__balanced__all"):
+            assert [r["id"] for r in rows] == [exp_id]
+            assert rows[0]["viewScore"] != 99.5
+        else:
+            assert not rows
+    record = mixed["builds"][exp_id]
+    data = json.loads((data_dir / "exports" / f"{exp_id}.json").read_text(encoding="utf-8"))
+    pair = record["evidence"]
+    assert pair == data["evidence"] == record["variantsSummary"]["softcore"]["evidence"]
+    assert pair == data["variants"]["softcore"]["evidence"]
+    assert pair["experimentalScore"] == 99.5 and pair["officialScore"] == candidate.fitness
+    assert [r["id"] for r in pair["rules"]] == candidate.experimental_rules
+    assert "experimentalScore" not in data["variants"]["hardcore"]["evidence"]
+    with pytest.raises(ValueError, match="Expected an experimental"):
+        list(site_exporter._experimental_candidates(cache_dir, 20))
+    candidate.experimental_rules = ["unknown_rule"]
+    trial.save()
+    with pytest.raises(ValueError, match="Invalid or stale"):
+        list(site_exporter._experimental_candidates(research, 20))
+
+    # Previously the Spectre fallback referenced the nonexistent main_gem.
+    from poe2_engine.economy import load_economy_snapshot
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
+    spectre = _mk_entry("Witch", "Infernalist", "Summon Spectre",
+                        skill_minion_id="Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptreAmbush__")
+    if gd.resolve_captured_minion_id(spectre.skill_minion_id):
+        _, gear, *_ = site_exporter._reconstruct_spec_and_gear(
+            gd, load_economy_snapshot(allow_network=False), spectre, "endgame", False, include_exports=False)
+        assert gear.skill_minion_id != spectre.skill_minion_id
+        assert not is_unviable_sustained_captured_minion(gd.captured_minions_by_id[gear.skill_minion_id])
+
 
 def test_leveling_roadmap_stage2_keeps_unlocked_sunder_without_duplicate_earthquake():
     from poe2_engine.data_extractor import load_game_data

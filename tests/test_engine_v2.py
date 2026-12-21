@@ -599,6 +599,7 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
         **{
             **st_self.__dict__,
             "active_buffs": ["Essence Drain", "Withering Presence", "Blasphemy", "Despair", "Temporal Chains"],
+            "blasphemy_curses": ["Despair", "Temporal Chains"],
         }
     )
     def _mk_ev(st: BuildStats) -> EvaluationResult:
@@ -1463,12 +1464,12 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     eta_high, _ = mana_sustainability_factor(320.0, 2.5, 1.0, False, dummy_st)
     assert eta_high < 0.70
 
-    # 3. Spell Totem capped to 1 active totem with Lingering Illusion alone; unlocks 3 with Voll's Protector / Siphoning Strike
+    # 3. Spell Totem capped to 1 active totem with Lingering Illusion alone; item and gem names alone do not prove charge supply
     li_gem = gd.find_gem("Lingering Illusion")
     assert resolve_totem_limit(gd, st_gem, dummy_st, [], [li_gem], []) == 1
     assert resolve_totem_limit(
         gd, st_gem, dummy_st, [], [li_gem], [], items=[{"slot": "Body Armour", "raw": "Voll's Protector\nIron Cuirass"}]
-    ) == 3
+    ) == 1
 
     # 4. Per-cast Fire-Infused Comet blends infused + uninfused damage by Living Bomb supply rate
     comet_st = BuildStats(**{**dummy_st.__dict__, "effective_dps": 3_000_000.0, "speed": 0.85, "has_infernal_flame": False})
@@ -1719,7 +1720,7 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     st_chayula = BuildStats.from_dict({"allocatedAscNotables": ["Waking Dream", "Lucid Dreaming"]})
     cfg_ch = infer_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], eval_stats=st_chayula)
     wcfg_ch, _ = witness_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], st_chayula, game_data=gd)
-    assert cfg_ch["purpleFlameStacks"] == 10 and wcfg_ch["purpleFlameStacks"] == 10
+    assert cfg_ch["purpleFlameStacks"] == 0 and wcfg_ch["purpleFlameStacks"] == 0
 
     st_no_ch = BuildStats.from_dict({"allocatedAscNotables": ["Gathering Winds"]})
     cfg_no_ch = infer_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], eval_stats=st_no_ch)
@@ -1767,7 +1768,7 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     cfg_sw = infer_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, eval_stats=st_sw)
     wcfg_sw, _ = witness_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, st_sw, game_data=gd)
     assert cfg_sw.get("conditionShieldWallSlammed") is True
-    assert wcfg_sw.get("conditionShieldWallSlammed") is True
+    assert not wcfg_sw.get("conditionShieldWallSlammed")
     assert not infer_earned_config(HONEST_BOSS_CONFIG, sw_gem, [], sw_grps, eval_stats=st_sw, one_button=True).get("conditionShieldWallSlammed")
 
     ov_conc = barricade_overlap_factor(sw_gem, area_of_effect_mod=0.60, shattered=True)
@@ -2233,7 +2234,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     sunder_grp = [{"label": "Co-DPS (Sunder [wall_shatter])", "enabled": True, "gems": [{"name": "Sunder"}]}]
     st_sw_s = BuildStats.from_dict({"effectiveDPS": 300_000.0, "speed": 1.5, "areaOfEffectMod": 1.6})
     assert infer_earned_config(HONEST_BOSS_CONFIG, sw, [], sunder_grp, eval_stats=st_sw_s, combo_pair=sunder_cp).get("conditionShieldWallSlammed") is True
-    assert witness_earned_config(HONEST_BOSS_CONFIG, sw, [], sunder_grp, st_sw_s, game_data=gd)[0].get("conditionShieldWallSlammed") is True
+    assert not witness_earned_config(HONEST_BOSS_CONFIG, sw, [], sunder_grp, st_sw_s, game_data=gd)[0].get("conditionShieldWallSlammed")
 
     # Cooldown-gated Warcry (0.12/s) vs zero-cooldown Slam (0.75/s) shatter cadence physics
     gw_main = GroupWitness(index=1, label="Main", gem_name="Shield Wall", own_dps=300_000.0, speed=1.5)

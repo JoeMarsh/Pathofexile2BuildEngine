@@ -121,6 +121,7 @@ class BuildStats:
     pierce_count: float = 0.0
     fork_count: float = 0.0
     active_buffs: list[str] = field(default_factory=list)
+    blasphemy_curses: list[str] = field(default_factory=list)
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
     ignite_chance_per_hit: float = 0.0
@@ -242,6 +243,7 @@ class BuildStats:
     trigger_max_energy: float = 0.0
     trigger_source: str = ""
     allocated_keystones: list[str] = field(default_factory=list)
+    totem_reservation: dict = field(default_factory=dict)
     disabled_item_slots: list[str] = field(default_factory=list)
     has_equipped_weapon: bool = True
     equipped_weapon1_type: str = ""
@@ -431,6 +433,7 @@ class BuildStats:
             pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
             active_buffs=[str(b) for b in buffs],
+            blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
             shock_chance=float(d.get("shockChance", 0.0)),
             ignite_chance=float(d.get("igniteChance", d.get("igniteChancePerHit", 0.0))),
             ignite_chance_per_hit=float(d.get("igniteChancePerHit", d.get("igniteChance", 0.0))),
@@ -550,6 +553,7 @@ class BuildStats:
             trigger_max_energy=max(0.0, float(d.get("triggerMaxEnergy") or 0)),
             trigger_source=str(d.get("triggerSource") or ""),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
+            totem_reservation=dict(d.get("totemReservation") or {}),
             allocated_keystones=[str(x) for x in (d.get("allocatedKeystones") or [])],
             disabled_item_slots=[str(x) for x in (d.get("disabledItemSlots") or [])],
             has_equipped_weapon=bool(d.get("hasEquippedWeapon", True)),

@@ -104,6 +104,8 @@ def observe_attempt(gd, task, result):
     observations = [inventory]
     if result.get("partner_screen"):
         inventory["partner_screen"] = result["partner_screen"]
+    if result.get("partner_swap"):
+        inventory["partner_swap"] = result["partner_swap"]
     for owner in (task, result):
         for item in owner.get("observations") or ():
             if item.get("rule_id"):

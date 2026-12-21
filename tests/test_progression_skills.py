@@ -69,7 +69,9 @@ def test_campaign_does_not_inherit_endgame_toggles():
     spec = dict(config=dict(questAct1=True, resistancePenalty=-10, multiplierRage=30,
                             conditionEnemyArmourFullyBroken=True, conditionLeeching=True))
     assert _environment(spec, 45) == dict(questAct1=True, resistancePenalty=-10,
-                                          enemyLevel=45, enemyIsBoss="Boss")
+                                          enemyLevel=45, enemyIsBoss="Boss", purpleFlameStacks=0)
+    spec["config"]["purpleFlameStacks"] = 10
+    assert _environment(spec, 45)["purpleFlameStacks"] == 0
 
 
 def test_trial_checks_resources_and_attributes():

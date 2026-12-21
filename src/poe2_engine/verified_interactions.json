@@ -12,7 +12,7 @@
       "tier": 2,
       "training_credit": false,
       "export_credit": false,
-      "description": "Client-hinted interaction with unconfirmed server edge cases. Strictly 0 DPS credit in normal training and exports; surfaced only by scripts/combo_hypotheses.py."
+      "description": "Unresolved claim. No official training, ranking or export credit. An explicitly modelled scenario may be compared separately for research."
     },
     "disproved": {
       "tier": 3,
@@ -26,21 +26,21 @@
       "id": "shield_wall_slam_shatter",
       "coverage": {
         "priority": 1,
-        "next": "Retest self and enemy destruction around 500 ms across rotation, optimizer, Lab and card. Preserve failed probe reasons and paid final swap traces. Compare matched final clear and boss seeds after sustain repair.",
+        "next": "Replay paid partner timing before and after 500 ms in trainer, optimizer and Lab. Compare remaining capped routes across attempts and final-gear support refinement under identical budgets. Separate witnessed one-button map clear from paid boss shatter. Test insufficient resources at acceptance, enemy break timing and overlap separately.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Sunder, Infernal Cry and Shield Charge matched one blast each. A generic attack did not. The dedicated paid rotation needs the same timing controls.",
-            "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
+            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Verify timing and independent trigger rates in play.",
+            "test": "tests/test_wall_clear_credit.py::test_witness_config_rejects_forced_or_socket_only_flags"
           },
           "trainer": {
             "state": "partial",
-            "note": "An exact Kitava replay lacked the two-handed shield prerequisite in early screening. Sunder still reached final verification, then lost a single-seed swap to Earthquake. Five matched samples selected Sunder in 18 of 20 trials versus 10 with one. Check prerequisites before retrying sustain.",
-            "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
+            "note": "The swap trace records seeds, links and skipped partners. Stalled proposals require a fresh payment and matched candidates use common samples. Trigger timing and final-clear parity still need controls. A Kitava replay selected Sunder in 18 of 20 matched five-sample trials versus 10 with one.",
+            "test": "tests/test_partner_retry.py::test_unpaid_proposal_only_has_value_after_earned_retry"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Partner selection regression only. Check XML and WASM against the paid sequence.",
+            "note": "Paid finalists use the trainer's five matched samples and require a witnessed rotation. Recheck exported XML and browser execution for each release. Archived solo wall XML can report positive raw Preview damage but zero paid damage. Disabling the sole shatter partner removed paid damage in all six sampled partner types. Validate full affordability and variant identity before display.",
             "test": "tests/test_pob_optimizer_geometry.py::test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verified_upgrades"
           },
           "combat_lab": {
@@ -1406,11 +1406,11 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Explosion export checks base node 23352. Verify option 390 resolution and secondary kill attribution."
+            "note": "Secondary skill extraction recovers both variants through XML. The synthetic EnemyExplode group is absent from ordinary gem inventories. Neither source proves a cursed kill."
           },
           "pob2": {
             "state": "partial",
-            "note": "Tree distinguishes physical and chaos variants. Neither node proves a chain."
+            "note": "Both variants allocate 23352 in Preview. Option 390 changes the passive for Abyssal Lich. Preview emits a conditional explosion and omits the synthetic skill from build JSON."
           },
           "trainer": {
             "state": "partial",
@@ -1422,16 +1422,16 @@
             "note": "The proc log reports rolls and estimated damage without proving the original killer."
           }
         },
-        "next": "Compare Abyssal Lich physical and Lich chaos XML options, then count third-target hits outside the first blast with and without a cursed middle victim."
+        "next": "Test cursed middle victims with and without a third target outside the first blast. Separate player, nearby ally and secondary kills, multiple sources and coverage at death."
       },
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "passive",
-        "name": "Rupture the Flesh",
+        "name": "Rupture the Flesh|Rupture the Soul",
         "primitive": "ExplodeMod"
       },
       "consumer": {
-        "kind": "skill",
+        "kind": "state",
         "name": "On Kill Monster Explosion"
       },
       "summary": "Preview measures an explosion conditional on a cursed kill. Pack overlap and chain attribution require server evidence.",
@@ -1439,14 +1439,18 @@
         "interaction_mode": "on_kill"
       },
       "evidence": {
-        "source": "Local Preview PoB2 conditional probes",
-        "url": "",
+        "source": "1.0 PassiveSkills 6890 and 6898, Preview 1_0 tree and CalcSetup.lua, ENGINE_EXPLOSION_RULE",
+        "url": "https://poe2db.tw/us/Rupture_the_Soul",
         "stat_ids": [
-          "ExplodeMod"
+          "ExplodeMod",
+          "explode_cursed_enemies_for_25%_life_as_chaos_on_kill_chance_%",
+          "allies_in_presence_have_explode_cursed_enemies_for_25%_life_as_chaos_on_kill_chance_%",
+          "explode_cursed_enemies_for_25%_life_as_physical_on_kill_chance_%",
+          "allies_in_presence_have_explode_cursed_enemies_for_25%_life_as_physical_on_kill_chance_%"
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "L20 Q0 Comet and Elemental Weakness, linked tree 62797 to 23352. Direct spec and XML returned 33% chance and 25% life as chaos for Lich or physical for Abyssal Lich. No curse, no allocation, disconnected node and direct 390 failed. Inventory detects a source only."
       },
       "verification_questions": [
         "Can a secondary explosion trigger another explosion from a cursed victim?"
@@ -1667,15 +1671,28 @@
         "next": "Compare threshold crossing one tick before and after a windup and freeze at phase exit. Capture solo repeat-level footage with level, defences and per-hit losses visible."
       },
       "status": "unverified_hypothesis",
-      "producer": {"kind": "primitive", "name": "DemonClawBossStandalone"},
-      "consumer": {"kind": "state", "name": "arbiter_repeat_contact_timing"},
+      "producer": {
+        "kind": "primitive",
+        "name": "DemonClawBossStandalone"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "arbiter_repeat_contact_timing"
+      },
       "summary": "The repeat encounter's damage taper, contact count per volley, phase timing and vulnerability windows are unresolved. No build earns extra hits, debuff uptime or proc credit from this hypothesis.",
-      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
       "evidence": {
         "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets. See docs/research/arbiter.md. Quest-scale footage at 00:24 and 00:33 cannot validate the level 82 repeat fight.",
         "url": "https://www.youtube.com/watch?v=DC-3FuWkxV0&t=24s",
         "patch": "poe2_1.0",
-        "stat_ids": ["active_skill_base_physical_damage_%_to_convert_to_fire", "number_of_additional_projectiles", "spell_minimum_base_fire_damage", "spell_maximum_base_fire_damage"],
+        "stat_ids": [
+          "active_skill_base_physical_damage_%_to_convert_to_fire",
+          "number_of_additional_projectiles",
+          "spell_minimum_base_fire_damage",
+          "spell_maximum_base_fire_damage"
+        ],
         "validation": "Verified skill records include GADemonClawBossChasmSlam, MPSDemonClawBossPulsingBall and GSDemonClawBossFlameSeedDonutNuke. The encounter schedule is a synthetic benchmark only."
       },
       "verification_questions": [
@@ -1690,7 +1707,7 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Fast routes add pressure and capped collateral damage. Grouped interleaved routes are sequential. Removing pressure changed screening more often than removing collateral in paired historical trials.",
+            "note": "Fast routes add pressure and capped collateral damage. Grouped interleaved routes are sequential. Removing pressure changed screening more often than removing collateral in paired historical trials. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
             "test": "tests/test_spatial_contacts.py::test_adjacent_pack_probe_never_bridges_a_rare"
           },
           "combat_lab": {
@@ -1700,22 +1717,43 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Device pool controls cover modifiers. Two state endpoints match even an empty inventory and do not establish observed contact.",
+            "note": "Device pool controls cover modifiers. Two state endpoints match even an empty inventory and do not establish observed contact. Isolated sensitivity replay only. Adjacent packs align with the aim line at unchanged travel distance. Validate against measured encounter data before changing the baseline.",
             "test": "tests/test_map_device.py::test_city_rare_tablets_and_no_unearned_slot"
+          },
+          "website": {
+            "state": "partial",
+            "note": "Experimental catalogue shows both archive scores and assumptions for the matching variant only. Compare exact exported gear before drawing conclusions about adjusted guides.",
+            "test": "tests/test_skill_geometry_export.py::test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Opt-in paired simulation uses the same research scenario. Validate constrained and full searches against the trainer on each release. The pack experiment can list its assumption even when paid main damage and maps per hour are zero. Require a legal action and realized contacts before attributing sensitivity.",
+            "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
         "next": "Distinguish contextual inventory matches from actual neighbour pressure and carried damage. Replay identical routes with contact-specific RNG. Measure first aggro, lateral offset, occlusion and City rounding separately."
       },
       "status": "unverified_hypothesis",
-      "producer": {"kind": "state", "name": "waystone_pack_layout"},
-      "consumer": {"kind": "state", "name": "adjacent_pack_contact"},
+      "producer": {
+        "kind": "state",
+        "name": "waystone_pack_layout"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "adjacent_pack_contact"
+      },
       "summary": "T15 affix and tablet tags are available in the client. The joint distribution of gap, lateral offset, occlusion, magic packs and aggro timing has not been measured. Encounter schedules are estimates. No extra triggered skill hit or damage multiplier is granted.",
-      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
       "evidence": {
         "source": "Steam 27491293 BaseItemTypes Waystone (Tier 15), Mods domain 6 and 36, Tags map_key_high. See docs/research/waystone-device.md.",
         "url": "https://poe2db.tw/Waystones",
         "patch": "poe2_1.0",
-        "stat_ids": ["map_pack_size_+%_final_from_map", "map_pack_size_+%"],
+        "stat_ids": [
+          "map_pack_size_+%_final_from_map",
+          "map_pack_size_+%"
+        ],
         "validation": "Synthetic route populations are not server measurements. No inferred shockwave, detonation or repeat hit credit."
       },
       "verification_questions": [
@@ -1754,15 +1792,26 @@
         "next": "Measure both equipped flask counters after known-Power kills at neutral and reduced gain. Test fractional carry and cap overflow, then isolate passive income with no kills."
       },
       "status": "unverified_hypothesis",
-      "producer": {"kind": "state", "name": "monster_kill"},
-      "consumer": {"kind": "state", "name": "flask_charge_income"},
+      "producer": {
+        "kind": "state",
+        "name": "monster_kill"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "flask_charge_income"
+      },
       "summary": "Client Ultimate flask capacity 75 and local cost 10 are distinct from realised refill rates, overflow and unique effects. No unique effect is inferred from a base.",
-      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
       "evidence": {
         "source": "Steam 27491293 ComponentCharges FourFlaskLife9 and FourFlaskMana9, Flasks, Mods FlaskIncreasedRecoveryAmount8, Preview Item.lua",
         "url": "https://poe2db.tw/us/Ultimate_Life_Flask",
         "patch": "poe2_1.0",
-        "stat_ids": ["local_flask_amount_to_recover_+%", "map_player_charges_gained_+%"],
+        "stat_ids": [
+          "local_flask_amount_to_recover_+%",
+          "map_player_charges_gained_+%"
+        ],
         "validation": "Preview 0% and 78% local recovery controls and empty slots tested. Kill income is an encounter assumption."
       },
       "verification_questions": [
@@ -1777,12 +1826,12 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Geometric bounds only. Actual overlap still needs evidence.",
+            "note": "Geometric bounds only. Actual overlap still needs evidence. Isolated sensitivity replay only. Sunder area centres are evenly spaced across the wave's reach. Validate against measured encounter data before changing the baseline.",
             "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
           },
           "trainer": {
             "state": "partial",
-            "note": "Weighted coverage uses the paid shares. Exact contact count is unresolved.",
+            "note": "Weighted coverage uses the paid shares. Exact contact count is unresolved. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
             "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
           },
           "combat_lab": {
@@ -1802,20 +1851,45 @@
           "inspector": {
             "state": "partial",
             "note": "Displays radius, range, steps and cap without wave centres or prior victim contacts."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Experimental catalogue shows both archive scores and assumptions for the matching variant only. Compare exact exported gear before drawing conclusions about adjusted guides.",
+            "test": "tests/test_skill_geometry_export.py::test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Opt-in paired simulation uses the same research scenario. Validate constrained and full searches against the trainer on each release.",
+            "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
         "next": "Measure post-lunge contacts at area multipliers 1 and 1.44. Compare an isolated boss, moving wave-two entrant and eight emitters. Log each victim and shockwave separately."
       },
       "status": "unverified_hypothesis",
-      "producer": {"kind": "skill", "name": "Sunder"},
-      "consumer": {"kind": "state", "name": "cascade_contact"},
+      "producer": {
+        "kind": "skill",
+        "name": "Sunder"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "cascade_contact"
+      },
       "summary": "SunderPlayer has five areas, 0.9 m base radius and 0.2 m growth. At most seven enemies per area emit shockwaves against other enemies. SunderShockwavePlayer has a 1.2 m radius. Exact centre spacing and repeated hits remain unresolved.",
-      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
       "evidence": {
         "source": "1.0 game.sqlite SunderPlayer and SunderShockwavePlayer, Preview act_str.lua Wave and Shockwave, skill description",
         "url": "https://poe2db.tw/us/Sunder",
         "patch": "poe2_1.0",
-        "stat_ids": ["sunder_wave_max_steps", "sunder_wave_radius_+_per_step", "sunder_shockwave_limit_per_cascade", "active_skill_base_area_of_effect_radius", "active_skill_base_secondary_area_of_effect_radius", "cascade_aftershock_spacing_area_%_override"],
+        "stat_ids": [
+          "sunder_wave_max_steps",
+          "sunder_wave_radius_+_per_step",
+          "sunder_shockwave_limit_per_cascade",
+          "active_skill_base_area_of_effect_radius",
+          "active_skill_base_secondary_area_of_effect_radius",
+          "cascade_aftershock_spacing_area_%_override"
+        ],
         "validation": "The aftershock spacing stat does not prove wave centre positions. No automatic secondary hits or additional boss multipliers."
       },
       "verification_questions": [
@@ -1830,13 +1904,13 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Geometric bounds only. Actual overlap still needs evidence.",
+            "note": "Geometric bounds only. Actual overlap still needs evidence. Isolated sensitivity replay only. Shield Wall segments form a straight line at the same length and count. Validate against measured encounter data before changing the baseline.",
             "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
           },
           "trainer": {
             "state": "partial",
-            "note": "Pack scoring samples point targets against every segment without formation time. A solo wall option won 240 of 240 map decisions without demonstrated shatter supply. Check eligibility before geometry.",
-            "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
+            "note": "Raw placement previously won 240 of 240 pack decisions. Requiring a paid trigger switched these to the combo. Point targets and all segments still ignore formation time. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
+            "test": "tests/test_wall_clear_credit.py::test_no_wall_placement_credit_or_implicit_fallback"
           },
           "combat_lab": {
             "state": "partial",
@@ -1855,20 +1929,43 @@
           "inspector": {
             "state": "partial",
             "note": "One shatter radius is displayed without the secondary bound or active subset at shatter."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Experimental catalogue shows both archive scores and assumptions for the matching variant only. Compare exact exported gear before drawing conclusions about adjusted guides.",
+            "test": "tests/test_skill_geometry_export.py::test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Opt-in paired simulation uses the same research scenario. Validate constrained and full searches against the trainer on each release.",
+            "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
         "next": "Separate Sunder damage. Compare small and large targets either side of the assumed front edge before and after 120 ms of expansion. Vary area."
       },
       "status": "unverified_hypothesis",
-      "producer": {"kind": "skill", "name": "Shield Wall"},
-      "consumer": {"kind": "state", "name": "directional_blast"},
+      "producer": {
+        "kind": "skill",
+        "name": "Shield Wall"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "directional_blast"
+      },
       "summary": "The client supplies two radii. The exact front angle, proximity boundary, curvature, spacing and contact at partial expansion require a controlled replay.",
-      "pricing_constraints": {"interaction_mode": "conditional_state"},
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
       "evidence": {
         "source": "ShieldWallPlayer in 1.0 game.sqlite and Preview, GGG 0.3.0 directional and proximity wording",
         "url": "https://www.pathofexile.com/forum/view-thread/3826682",
         "patch": "poe2_1.0",
-        "stat_ids": ["wall_maximum_length", "wall_expand_delay_ms", "active_skill_base_area_of_effect_radius", "active_skill_base_secondary_area_of_effect_radius"]
+        "stat_ids": [
+          "wall_maximum_length",
+          "wall_expand_delay_ms",
+          "active_skill_base_area_of_effect_radius",
+          "active_skill_base_secondary_area_of_effect_radius"
+        ]
       },
       "verification_questions": [
         "Compare targets ahead, behind and beside a wall at increasing distances. Record the segment count and explosion boundary at base and increased area.",
@@ -1882,7 +1979,7 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Stat 16935 gives a close-target condition of 30 units. Geometry treats this as travel length. Stat 17283 gives a 550 ms fall delay only.",
+            "note": "Stat 16935 gives a 30-unit trigger threshold, exported as backflipTriggerM and legacy backflipM. No measured displacement. Stat 17283 gives a 550 ms fall delay only.",
             "test": "tests/test_combat_mechanics.py::test_comet_parameters_keep_zero_and_merge_secondary_stats"
           },
           "combat_lab": {
@@ -1892,8 +1989,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Generic dodge and standoff adjustments apply even at 5.5 m. Removing them reduced mean screening scores across three builds and 64 seeds each. Most of the difference came from standoff. Same-cast walking is not directly simulated.",
-            "test": "tests/test_skill_geometry_sim.py::test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel"
+            "note": "Conditional jumps earn no aggregate dodge, kite or standoff benefit without a measured cast event. Three 64-seed screens showed lower means, mainly from standoff. Same-cast walking remains unresolved.",
+            "test": "tests/test_skill_geometry_sim.py::test_conditional_backflip_is_not_a_defensive_witness"
           },
           "pob2": {
             "state": "partial",
@@ -2085,11 +2182,15 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Command cost mapping does not resolve minion hit sequences by command variant."
+            "note": "Kelari has a separate player Command cost. Removing Deception eliminated the selected minion hit in both controls. Command cost mapping does not resolve hits per paid command."
           },
           "pob2": {
             "state": "partial",
             "note": "Command and minion stat sets are separate. Aggregate damage cannot establish target overlap or hits per paid command."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Other groups retained damage in one of two missing-grant controls. Isolate the selected minion hit and prove command affordability before attributing aggregate damage."
           },
           "combat_lab": {
             "state": "partial",
@@ -2100,7 +2201,7 @@
             "note": "Costs, windups and estimated amounts appear in six variants. Individual minion hits need a verified trace."
           }
         },
-        "next": "Identify the equipped command, compare idle and paid casts, record knife and eruption hits separately, test clone recast and one versus four channel stages. Include interrupted commands."
+        "next": "Isolate the equipped command. Compare absent grant, insufficient mana, idle, interrupted and paid casts. Record knife and eruption hits separately, test clone recast and one versus four channel stages."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2120,7 +2221,7 @@
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "PoE2 1.0 ExplosiveTeleportSandDjinn 8889 sets 8728/8729. Removing grant 23265 in two Preview imports removed minion hit DPS in both but left aggregate damage in one. This does not measure frequency or overlap."
       },
       "verification_questions": [
         "Compare idle and commanded attacks on a stationary target. Log timestamps, target count and hits per paid command."
@@ -2228,23 +2329,31 @@
       "id": "breach_flame_uptime",
       "coverage": {
         "priority": 1,
-        "next": "Audit inferred and carried stack inputs with Life, Mana, Power and no source. Compare zero-stack controls before publication. Log spawn, pickup and expiry over 60 seconds with and without movement.",
+        "next": "Measure flame spawn, pickup and expiry over 60 seconds standing still and moving, with mixed and single-colour branches. Reprice older archives before publication.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Verifier assumes six or ten stacks, even six for Life-only or Mana-only branches. Stat set 8993 describes spawning and ground lifetime without proving collection."
+            "note": "Stat set 8993 describes spawning and ground lifetime without proving collection. Neutral and witnessed configurations explicitly suppress stale stacks, including Life or Mana branches.",
+            "test": "tests/test_breach_credit.py::test_breach_presence_is_not_collection"
           },
           "pob2": {
             "state": "partial",
-            "note": "A forced stack count affects Comet up to ten. An exported XML round trip preserved the default ten by omission. Explicit zero removed the benefit. This does not establish pickup uptime."
+            "note": "Preview defaults to ten by omission. Explicit zero survives XML round trip while a manual positive control increases damage.",
+            "test": "tests/test_breach_credit.py::test_breach_research_override_and_zero_xml_roundtrip"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Earned config assumes six or ten stacks from allocation or skill presence. Test explicit zero and stale imported stacks."
+            "note": "Official imports clear implicit and stale active-set stacks before baseline scoring. Manual Preview probes remain available.",
+            "test": "tests/test_breach_credit.py::test_import_neutralizes_active_set_before_baseline"
           },
           "trainer": {
             "state": "partial",
-            "note": "Both inferred and explicit zero stacks passed verification in 29 paired reconstructions. Removing stacks reduced DPS in 28. Only seven reconstructed baselines matched archived DPS within one point. Reprice affected entries before publication."
+            "note": "Scoring excludes assumed stacks. Earlier paired reconstructions showed 28 of 29 lower at zero. Only seven reconstructed baselines matched archived DPS within one point. Reprice existing archives."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Stale enriched snapshots are re-evaluated before the site export fast path. No browser validation.",
+            "test": "tests/test_breach_credit.py::test_site_rechecks_stale_export_before_early_return"
           }
         }
       },
@@ -2257,7 +2366,7 @@
         "kind": "state",
         "name": "purple flames"
       },
-      "summary": "Preview supports fixed stacks. Existing configuration heuristics assume six or ten stacks. Those assumptions do not measure uptime.",
+      "summary": "Preview supports fixed stacks. The old six- or ten-stack estimates did not demonstrate pickup uptime. Scored paths now require zero assumed stacks.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -2469,7 +2578,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Encounter clocks assume three initial stocks and a fixed 10.1 seconds. Hardcore stress credits 1.2% of evasion per second without loss events. Paired removal reversed stress passes."
+            "note": "The sustained stress check no longer infers recovery from an equipped gem. Removing this assumption reversed 23 of 76 exposed Hardcore passes. Timed encounters still assume three opening shrouds and a fixed 10.1-second interval. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
+            "test": "tests/test_survival_calibration.py::test_ghost_dance_is_not_continuous_stress_recovery"
           },
           "combat_lab": {
             "state": "partial",
@@ -2477,7 +2587,7 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Rare contact replay refreshes one timed regen effect. Evade and full block preserve stocks, partial block consumes them. Server ordering and cooldown scaling remain open.",
+            "note": "Rare contact replay refreshes one timed regen effect. Evade and full block preserve stocks, partial block consumes them. Server ordering and cooldown scaling remain open. Isolated sensitivity replay only. Start encounters with zero shrouds, then recover at the base interval. Validate against measured encounter data before changing the baseline.",
             "test": "tests/test_rare_calibration.py::test_ghost_dance_is_timed_and_refreshes_instead_of_stacking"
           },
           "pob2": {
@@ -2486,7 +2596,8 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Checks evasion and shield thresholds and selects links. No demonstrated shroud uptime. The old 5% heal comment conflicts with current regeneration."
+            "note": "Checks evasion and shield thresholds and selects links. No demonstrated shroud uptime. The old 5% heal comment conflicts with current regeneration. Opt-in paired simulation uses the same research scenario. Validate constrained and full searches against the trainer on each release.",
+            "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           },
           "inspector": {
             "state": "partial",
@@ -2495,9 +2606,14 @@
           "card_preview": {
             "state": "partial",
             "note": "The ten-second preview resets before the first 10.1-second gain on an empty start."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Experimental catalogue shows both archive scores and assumptions for the matching variant only. Compare exact exported gear before drawing conclusions about adjusted guides.",
+            "test": "tests/test_skill_geometry_export.py::test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo"
           }
         },
-        "next": "Remove unconditional Hardcore recovery credit. Compare full and partial block, evade, hit and repeated loss with and without cooldown recovery. Check initial stocks, cap timing, swaps and map-to-boss carry."
+        "next": "Compare full and partial block, evade, hit and repeated loss with and without cooldown recovery. Check initial stocks, cap timing, swaps and map-to-boss carry."
       }
     },
     {
@@ -2534,12 +2650,13 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Boss clears protection at full shield but spends 20 mana even for supported costs of 24 and 26. Removing assumed recovery reversed 45 stress passes among 126 exposed Hardcore builds. Retest alongside Ghost Dance.",
-            "test": "tests/test_survival_calibration.py::test_boss_convalescence_takes_time_and_requires_resources"
+            "note": "Scored encounters and stress no longer infer protected recharge. Removing assumptions reversed 45 of 126 exposed Hardcore passes alone, or 68 after removing Ghost Dance stress credit. Diagnostic probes now use effective costs.",
+            "test": "tests/test_survival_calibration.py::test_convalescence_name_does_not_buy_stress_recovery_or_a_followup_cast"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Eight Comet profiles used modified actions and ended protection at full shield or expiry. Injected disabled rows still cast and missing rows allow free legacy activation."
+            "note": "Eight Comet profiles used modified actions and ended protection at full shield or expiry. Practice rejects disabled or missing payment data.",
+            "test": "external:Convalescence cannot activate with disabled or missing payment data"
           },
           "pob2": {
             "state": "partial",
@@ -2547,10 +2664,15 @@
           },
           "inspector": {
             "state": "partial",
-            "note": "Practice HUD omitted the blocked reason for an injected disabled Convalescence action."
+            "note": "The practice HUD now reports disabled recovery and missing cost records. Verify the reason on each affected profile."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Mana-only probes reject underfunded or disabled actions. Measure interrupted casts, timing at full shield and swap ordering before enabling scored actions.",
+            "test": "tests/test_rare_calibration.py::test_convalescence_rare_requires_effective_cost_and_carries_only_paid_protection"
           }
         },
-        "next": "Measure full shield and hits during casting, cancellation and weapon swaps in 1.0. Share effective action parameters with legal reservation checks across encounters and block disabled Lab actions."
+        "next": "Verify interruption, swapping and reaching full shield during release. Obtain legal active action witnesses before enabling scoring. Block disabled and missing Lab actions."
       }
     },
     {
@@ -2614,6 +2736,113 @@
       }
     },
     {
+      "id": "manual_curse_pack_delivery",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Elemental Weakness"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "White pack damage depends on whether the manual curse was paid and active before the hit."
+      },
+      "summary": "White pack damage depends on whether the manual curse was paid and active before the hit.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 ElementalWeaknessPlayer set 75, SupportFocusedCursePlayer set 499, SupportCurseEffectPlayer set 8851, Preview and paired map controls.",
+        "url": "https://poe2db.tw/us/Elemental_Weakness",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "curse_delay_duration_ms",
+          "base_skill_buff_all_elements_resistance_%_to_apply",
+          "curse_effect_+%",
+          "support_focus_curse_curse_delay_+%_final"
+        ],
+        "validation": "L20 Q0 gives 1.5 s delay, nine seconds and -59% elemental resistance. Preview with Focused Curse halved the tick-aligned delay from 1.518 to 0.759 s. Heightened Curse grants 25% increased magnitude. None proves a cast on each pack."
+      },
+      "verification_questions": [
+        "With zero manual casts, does an otherwise identical uncursed pack match the counterfactual? Control for aura, triggered curse, both sets and curse immunity.",
+        "When deliberately casting, measure time, cost, activation delay, priority and remaining duration on the same target."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Measure paid cast activation on moving targets, revisit manual boss overhead and compare mixed curses, alternate weapon sets and imported triggers.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Witnessed pack options remove unpaid manual Elemental Weakness before selection. Raw snapshots without a counterfactual still use fixed discounts in grouped and interleaved maps. Other curses remain estimates.",
+            "test": "tests/test_manual_curse_pack.py::test_unpaid_spec_preserves_input"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Paired Comet calculations match the disabled curse to uncursed damage. Focused Curse halved observed delay but does not establish a paid activation.",
+            "test": "tests/test_manual_curse_pack.py::test_unpaid_matches_uncursed_preview"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Final trainer and archive pack alternatives use a fresh uncursed Preview witness for standalone manual Elemental Weakness. A failed trial cannot retain the boss-derived combo. Solo clear, paid boss and rare inputs stay separate. Search screens remain unassessed. Five matched Firestorm and Orb of Storms seeds changed mean maps per hour from 20.12 to 15.78 with identical boss scores.",
+            "test": "tests/test_manual_curse_pack.py::test_only_packs_use_verified_witness"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The imported solo, partner and combo pack calculations reprice standalone manual Elemental Weakness separately from the paid boss view in both comparisons. Multi-curse and triggered paths still require separate evidence. Paid rare damage is now supplied independently of the manual pack comparison. Test more triggered setups before attributing changes to curse timing.",
+            "test": "tests/test_pob_optimizer_curse.py::test_import_uses_paid_rare_rotation_independently_of_manual_pack_ablation"
+          }
+        }
+      }
+    },
+    {
+      "id": "elemental_conflux_active_set",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Elemental Conflux"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Elemental Conflux requires an active reservation and its random element need not match a particular hit."
+      },
+      "summary": "Elemental Conflux requires an active reservation and its random element need not match a particular hit.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 ElementalConfluxPlayer set 525, ProlongedDurationSupportPlayerTwo set 1206 and Preview ConfigOptions average and single element settings.",
+        "url": "https://poe2db.tw/Elemental_Conflux",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_elemental_conflux_active_element_damage_+%_final",
+          "base_skill_effect_duration",
+          "support_more_duration_skill_effect_duration_+%_final"
+        ],
+        "validation": "L20 Q0 gives 59% more damage to the selected element and an eight second base interval. Prolonged Duration II gives 35% more duration. The Preview average did not increase with this link. Realized short-fight uptime remains unresolved."
+      },
+      "verification_questions": [
+        "Compare both weapon-set directions against disabled and fully reserved controls, including imports and switching while a roll is active.",
+        "Measure element draws and duration with and without Prolonged Duration II. Can an inactive reservation retain the buff after a swap?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Gate the buff on the active reservation and repeat live, XML and swap controls before assigning any off-set benefit.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Boss and both map paths inherit Preview damage even when the off-set buff is absent from the active names."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "In both weapon-set directions and XML, L20 Q20 Conflux increased Comet from 231.65 to 284.97 DPS even with zero Spirit reserved on the current set. Disabling the group restored baseline."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Search can attach Prolonged Duration II. The default PoB average is an estimate, not guaranteed burst damage."
+          }
+        }
+      }
+    },
+    {
       "id": "blasphemy_aura_exit",
       "status": "unverified_hypothesis",
       "producer": {
@@ -2646,7 +2875,7 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Name-based automation affects paired scores. An empty aura increased simulated utility at identical DPS."
+            "note": "Paired checks removed empty automation credit and preserved 51 linked benchmark scores. Actual movement coverage remains estimated."
           },
           "combat_lab": {
             "state": "partial",
@@ -2654,22 +2883,79 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Verifier accepted a set-two-only aura while pricing set one. Empty containers also passed the isolated controls."
+            "note": "The manual pack counterfactual excludes linked aura groups. Empty and inactive aura controls still match disabled paid DPS. A separate manual defensive curse can inherit an unrelated aura delivery rate.",
+            "test": "tests/test_manual_curse_pack.py::test_unpaid_protects_other_sources"
           },
           "pob2": {
             "state": "partial",
-            "note": "Two set-two-only probes released Spirit on set one but retained cursed damage. XML reload reproduced one. Link order affected priority at a one-curse limit."
+            "note": "Local Preview excluded wrong-set curse auras in both set directions and preserved separate manual curses. Confirm integration and live ordering."
           },
           "optimizer": {
             "state": "partial",
-            "note": "Immediate aura activation is priced without measuring coverage as targets move."
+            "note": "Local share-code, XML and fast swap checks preserved set restrictions and cleared empty links. Recheck bundled runtime after integration."
           },
           "inspector": {
             "state": "partial",
             "note": "Melee aura display is limited to Elemental Weakness and does not identify all active curse links."
           }
         },
-        "next": "Check Preview and engine guards together. Isolated controls removed inactive damage and preserved 51 linked benchmark scores. Verify XML, weapon switches, empty links, aura exit and curse replacement in 1.0."
+        "next": "Measure curse entry, exit and priority at the curse limit. Confirm imported weapon swaps after bundling."
+      }
+    },
+    {
+      "id": "conditional_totem_placement_budget",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Spell Totem|Ancestral Warrior Totem"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "sustained charge or Spirit funded totem placements"
+      },
+      "summary": "The initial placement cost does not establish repeatable boss placement. Charge supply, expiry, consumption and the effective reservation under Ancestral Bond need a shared time and resource budget.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 active gem descriptions and Preview act_str.lua AncestralWarriorTotemPlayer and SummonMetaTotemSpellTotemPlayer, tree 1_0 node 45202, CalcDefence.lua reservation branch",
+        "url": "https://poe2db.tw/Ancestral_Bond",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_requires_X_endurance_charges",
+          "active_skill_requires_X_power_or_endurance_charges",
+          "base_totem_duration"
+        ],
+        "validation": "1.0 stat sets 150 and 152 require three Endurance or three combined Power and Endurance charges respectively. Both have eight second base duration. At level 20 quality 0, Preview with connected Ancestral Bond reserved 75 Spirit per totem and waived charge cost. Two required 150, failing at 149. Without the waiver, spare Spirit and source names do not prove charge generation or sustained placement."
+      },
+      "verification_questions": [
+        "From zero, two and three appropriate charges, compare first placement and a second after expiry with no replenishment, then with measured generation. Include inactive and disabled generators.",
+        "With and without Ancestral Bond compare otherwise identical setups around 75 and 150 available Spirit. Record per-socket effective reservation, count, charge spend, limit and release at expiry. Repeat with reservation modifiers."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Measure charge generation, consumption, expiry and paid replacements in game. Compare effective reservation modifiers, both weapon sets and imported payload-selected groups. Do not credit socket names or unused Spirit as charge supply.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Names and spare Spirit cannot increase proposed count. A single unfunded search candidate receives no final placement credit. Repeat charge income is unresolved.",
+            "test": "tests/test_mark_charge_budget.py::test_mark_does_not_pay_for_conditional_totems"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The paid boss cycle and final verifier reject unfunded conditional main totems. Requested payload count cannot exceed the active reservation. Charge-only builds are conservatively excluded pending a shared ledger.",
+            "test": "tests/test_mark_charge_budget.py::test_conditional_totem_reservation_preview"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge reads the active Ancestral Bond reservation. Preview tests cover both conditional totems with and without the waiver, the second placement threshold and stale payload count. Raw PoB DPS alone can include unfunded placements.",
+            "test": "tests/test_mark_charge_budget.py::test_conditional_totem_reservation_preview"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The native imported-build optimizer uses the shared count helper. Compare charge and reservation witnesses on both weapon sets."
+          }
+        }
       }
     },
     {
@@ -2688,15 +2974,17 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked SnipersMarkPlayer 47 sets 53. Preview act_dex.lua:7532",
+        "source": "PoE2 1.0.0 patch notes, SnipersMarkPlayer 47 set 53 L20 Q0/Q20, Eternal Mark 1442 set 9430, Charged Mark 1446 set 1672 and TriggeredChargedMarkPlayer 1447 set 1673",
         "url": "https://poe2db.tw/us/Snipers_Mark",
         "patch": "poe2_1.0",
         "stat_ids": [
           "number_of_marks_allowed_per_type",
           "base_skill_effect_duration",
-          "enemy_additional_critical_strike_multiplier_against_self"
+          "enemy_additional_critical_strike_multiplier_against_self",
+          "marks_avoid_consumption_when_first_activated",
+          "chance_to_trigger_shocked_ground_on_mark_activated_%"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "One, two or three Frenzy charges by rarity on consumption. Eternal Mark preserves the first activation. Charged Mark specifies six seconds of ground. Neither preserved reward nor target contact and sustained stacks are established. Preview enabled charge conditions do not establish funding."
       },
       "verification_questions": [
         "At zero charges, compare non-critical and critical hits with and without Eternal Mark on normal, rare and unique enemies. Does a preserved first activation grant Frenzy?"
@@ -2706,30 +2994,34 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Mark and ground state weights separate hit order. Verifier allows Frenzy at zero attack accuracy while rejecting ground."
+            "note": "A mark alone cannot establish sustained Frenzy or converted Power even at capped critical chance. Activation and ground are modeled separately. The actual consumption reward remains unverified.",
+            "test": "tests/test_mark_charge_budget.py::test_mark_alone_never_proves_full_charges"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Rare pays one instead of two. A preserved activation pays immediately. One binary Frenzy modifier covers all positive counts."
+            "note": "Practice awards one, two or three on consumption by rarity. A preserved activation still triggers ground but earns no speculative Frenzy. One binary modifier covers all positive counts.",
+            "test": "external:Mark pays by rarity on consumption only"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview uses maximum Frenzy for the enabled condition without an override. The condition cannot establish actual stacks."
+            "note": "Preview uses maximum Frenzy for the enabled condition without an override. The condition cannot establish actual stacks. Setting a charge condition cannot establish stacks. A global-off Mark witness can report weapon attack speed and zero cooldown or cost. Use the enabled witness for action timing."
           },
           "trainer": {
             "state": "partial",
-            "note": "Resonance and a disabled mark raised a synthetic conditional totem cap from one to three at zero crit."
+            "note": "Mark alone cannot pay for conditional totems. Saved Sniper choices weight intermittent states. Generic direct groups can retain full mark damage after utility costs. Compare paid rates, cooldown and actual proxy hits. Mark alone cannot pay for conditional totems. Combo labels add a second time penalty to manual Marks. Turning off the global effect can substitute weapon speed during weighted pricing. Generic groups can retain full coverage. Proxy hits and spending remain unresolved.",
+            "test": "tests/test_mark_charge_budget.py::test_mark_does_not_pay_for_conditional_totems"
           },
           "optimizer": {
             "state": "partial",
-            "note": "The four-second crit threshold differs from verifier and ignores misses, consumption and spending."
+            "note": "Inferred config denies maximum charges for Mark alone. A disabled gem in an enabled group can still satisfy a source heuristic. Audit surplus and spending separately.",
+            "test": "tests/test_mark_charge_budget.py::test_mark_alone_never_proves_full_charges"
           },
           "inspector": {
             "state": "partial",
-            "note": "Mark uses and Frenzy counters appear in the HUD. The rare count and preserved reward need controls."
+            "note": "Activation and consumption have separate messages. Measure preserved reward and expiry against actual play."
           }
         },
-        "next": "Record first and second critical hits with Eternal Mark at zero charges per rarity. Separate ground activation from consumption, then test paid casts and charge spending."
+        "next": "Observe first and second critical hits at zero charges by rarity with and without Eternal Mark. Measure recast, expiry, proxy hits, ground contact and spending before unifying paid and generic paths. Hold cast identity fixed across damage states. Test label and weapon speed invariance, single payment, cooldown and swap. Measure exact proxy hits, recipient and first versus preserved consumption by rarity."
       }
     },
     {
@@ -2771,7 +3063,8 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Verifier treats Arctic Armour as chilled ground even with no cold damage or inactive weapon set. Removing that assumption reduced DPS and score in ten of twenty reconstructions. Preserve independent sources."
+            "note": "Verifier excludes reservation-only chill, including inactive sets and blocked cold damage. Independent cold hits still qualify.",
+            "test": "tests/test_arctic_armour_chill.py::test_fireball_does_not_inherit_reactive_chill"
           },
           "pob2": {
             "state": "partial",
@@ -2779,18 +3072,25 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Removing only the gem-name chill assumption cleared 19 of 20 reconstructed archetypes and lowered DPS and isolated joint score for 10. No stage or melee contact timeline."
+            "note": "Removing automatic chill cleared the condition on 19 of 20 reconstructed archetypes. Ten lost DPS and joint score. No reactive contact timeline.",
+            "test": "tests/test_arctic_armour_chill.py::test_arctic_armour_reservation_never_proves_chill"
           },
           "optimizer": {
             "state": "partial",
-            "note": "One-button and ordinary candidate inference both set enemy chilled for the gem even when cold damage is disabled."
+            "note": "Reservation no longer sets automatic chill or preserves stale Elemental Focus flags. Manual XML settings remain available.",
+            "test": "tests/test_arctic_armour_chill.py::test_manual_xml_chill_is_preserved_when_no_auto_chill_is_earned"
           },
           "inspector": {
             "state": "partial",
             "note": "HUD describes stillness and general hits despite movement-independent gain and bite-only practice response."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Export audit rejects a reactive reservation as sole chill evidence on Elemental Focus exports, including trigger-labelled groups.",
+            "test": "tests/test_arctic_armour_chill.py::test_export_audit_checks_secondary_source"
           }
         },
-        "next": "Remove automatic chill from Arctic Armour in candidate inference, audits and verification while retaining independent sources. Recheck inactive sets and Elemental Focus. Measure stage use, eligible melee tags and chill uptime on the actual attacker."
+        "next": "Measure actual melee contact, stage payment and chill duration on the attacker, including blocked hits and rapid repeats. Route eligible reactions through shared Lab encounters."
       }
     },
     {
@@ -3082,6 +3382,156 @@
         "Does each equipped standard flask accrue independently, and when do fractional charges become usable?",
         "Do local gain, map gain and weapon swaps apply to continuous charge generation or reset partial progress?"
       ]
+    },
+    {
+      "id": "passive_allocation_integrity",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Greatsword|Lay Siege"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "retained passive tree allocation"
+      },
+      "summary": "Current Preview can discard nodes before writing a PoB export. Require the selected paid nodes and weapon-set assignments to survive both the initial build and reimport. Special allocation permissions must be tested separately.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 PassiveSkills 6477, graph node 10048 duelist52. Patch 1.0.0c corrected the skipped Greatsword wheel allocations. Preview PassiveSpec.lua Save and orphan pruning.",
+        "url": "https://poe2db.tw/us/Greatsword",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "two_handed_melee_critical_strike_multiplier_+",
+          "melee_range_+_with_two_handed"
+        ],
+        "validation": "The historical link 58815 to 37084 is absent from the current tree. Preview discarded 37084, 10048 and socket 24912 even after clearing jewels or weapon-set labels. Adding 29997, 30636 and 57292 restored the branch in a shared-tree control. Removing 57292 lost the branch again. No repair or points are inferred from this diagnostic."
+      },
+      "verification_questions": [
+        "Do all supported granted, alternate-start and radius allocations survive actual game import and weapon swap under the same conditions as Preview?",
+        "Can any imported guide with stale tree data survive activation while silently losing a socket or changing the weapon-set scope?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Compare current and historical trees using a legal paid branch, one missing connector, a legal radius allocation, a disabled provider and a weapon-split branch. Check requested IDs against both emission and reimport.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Round-trip verification compares requested nodes and weapon-set assignments to the active XML tree before checking Preview reimport. Implicit starts are exempt.",
+            "test": "tests/test_reprice_archives.py::test_preview_drops_passives_before_saving_xml"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Archive replay additionally compares the saved tree with reconstructed allocations. Only generated one-button variants discard inherited weapon splits.",
+            "test": "tests/test_reprice_archives.py::test_reprice_cannot_restore_an_unverified_source_branch"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prunes disconnected allocations during initial application. Importing the resulting clean XML alone cannot reveal which paid nodes were lost."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Legacy guide codes may contain disconnected nodes. Check each exported variant independently after rebuilding the topology."
+          }
+        }
+      }
+    },
+    {
+      "id": "sacred_flow_empty_charm_spirit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Sacred Flow"
+      },
+      "consumer": {
+        "kind": "resource",
+        "name": "Spirit from empty charm slots"
+      },
+      "summary": "Sacred Flow supplies base Spirit per genuinely empty charm slot. A selected node alone cannot establish the equipped slot count, the final modified Spirit or legal reservations across weapon sets.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 PassiveSkills 7239 AscendancyDruid2Notable7, node 16204, stat 24065 value 40. Preview CalcPerform.lua EmptyCharms and ModParser.lua per-stat calculation.",
+        "url": "https://poe2db.tw/us/Sacred_Flow",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "spirit_+_per_empty_charm_slot",
+          "virtual_num_empty_charm_slots"
+        ],
+        "validation": "Preview Shaman Comet on weapon set 1 with Sacred Flow and three occupied slots yielded 220 Spirit, 21 short. Emptying one, two and three slots produced 260, 300 and 340. With all empty and Sacred Flow removed it returned to 220. Another build with a Spirit modifier gained 125 across three slots. Never apply the base amount again on top of Preview."
+      },
+      "verification_questions": [
+        "Confirm actual available Spirit after charm and weapon swaps with one, two and three unlocked slots. Does a disabled or unusable charm count as equipped?",
+        "Which activations remain legal when changing belts removes a slot or the active weapon changes the Spirit multiplier?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Check the displayed Spirit and reserved skills on both weapon sets against the actual equipped belt and charms. Preserve the player's supplied items when auditing imports.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Generated loadouts leave charm slots empty when allocating Sacred Flow. No flat Spirit amount is added outside Preview.",
+            "test": "tests/test_sacred_flow_items.py::test_sacred_flow_only_clears_generated_charms_on_allocated_node"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Positive, negative and incremental empty-slot controls match Preview. Belt capacity, disabled slots and weapon transitions still need live confirmation."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Fresh Shaman Comet guide variants exported empty slots and matched total and free Spirit on reimport. Recheck old variants that still carry charms."
+          }
+        }
+      }
+    },
+    {
+      "id": "trap_weapon_eligibility",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "tag",
+        "name": "trap"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "eligible active Trap weapon"
+      },
+      "summary": "A trap weapon requirement must hold independently of aggregate payload damage. Test swap-only tools, granted skills and triggering containers separately.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "patch": "poe2_1.0",
+        "source": "1.0 throw and triggered effects. Poison 717/718, Fire 719/720, Freezing 725/726, Null 762/761. Preview weapon controls.",
+        "url": "https://poe2db.tw/us/Null_Trap",
+        "stat_ids": [
+          "base_deal_no_damage",
+          "is_hazard"
+        ],
+        "validation": "Four direct skills require a Trap weapon. Dagger gave zero action rates but Null Trap could inherit FullDPS. Changing the active weapon to a basic Trap restored valid action rates. No trigger cadence inferred."
+      },
+      "verification_questions": [
+        "Which granted or triggered variants bypass a direct throw, and when must the compatible weapon remain active?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "The verifier rejects incompatible active weapons. Check swaps and final gear enrichment."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Import can score Null Trap aggregate damage even when direct action speed is zero with Dagger."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Isolate aggregate FullDPS fallback using Null Trap with and without a compatible weapon."
+          }
+        },
+        "next": "Constrain compatible direct actions at import and after gear changes. Test inactive sets, granted secondary hits and trigger containers independently."
+      }
     }
   ]
 }

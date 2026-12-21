@@ -538,7 +538,15 @@ def test_poe2_05_sim_evade_block_chaos_es_mom_and_ghost_dance() -> None:
 
     # 5. PoE2 0.5 Ghost Dance: 3 max stacks, 10.1s shroud interval, 2% evasion/s ES regen over 4s (not instant burst / 3s)
     sim_src = inspect.getsource(sim)
-    assert "ghost_shrouds = 3 if has_ghost_dance else 0" in sim_src
+    from poe2_engine.research_search import experiment
+    assert sim._opening_shrouds(True) == 3
+    assert sim._opening_shrouds(False) == 0
+    with experiment() as applied:
+        assert sim._opening_shrouds(True, {"ghost_shrouds": 2}) == 2
+        assert not applied
+        assert sim._opening_shrouds(True) == 0
+        assert applied == {"ghost_dance_shroud_recovery"}
+    assert sim._opening_shrouds(True) == 3
     assert "ghost_shroud_timer >= 10.1" in sim_src
     assert "min(3, ghost_shrouds + 1)" in sim_src
     assert "stats.evasion * 0.02" in sim_src

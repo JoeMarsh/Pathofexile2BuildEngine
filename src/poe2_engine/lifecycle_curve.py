@@ -62,6 +62,10 @@ def recheck_site_conditions(
 ) -> EvaluationResult:
     """Recheck the final kit without letting a Mark's reward enable its own trigger."""
     cfg = spec["config"]
+    if ev.ok and cfg.get("purpleFlameStacks", 0) != 0:
+        # Re-evaluate stale snapshots before the fast path can return their XML.
+        cfg["purpleFlameStacks"] = 0
+        ev = worker.evaluate_spec(spec)
     if not ev.ok:
         return ev
 

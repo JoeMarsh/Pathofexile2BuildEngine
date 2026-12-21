@@ -1120,7 +1120,10 @@ def is_one_button_skill(gem: GemInfo, game_data: GameData | None = None) -> tupl
     auto-trigger Meta skills (Cast on Critical / Cast on Elemental Ailment).
     """
     from poe2_engine.data_extractor import requires_mana_fuel_spending, requires_runic_ward_pool
+    from poe2_engine.rotation_optimizer import requires_wall_shatter
 
+    if requires_wall_shatter(gem):
+        return False, "requires a witnessed shatter for repeatable clear"
     name_low = gem.name.lower()
     tags = set(gem.tags)
     desc_low = (gem.description or "").lower()

@@ -18,7 +18,6 @@ from poe2_engine.optimizer import (
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
-    snipers_mark_procs,
 )
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import load_xml_or_code
@@ -413,9 +412,7 @@ def run_engine_mechanical_audit(
         checks.append(AuditCheck(
             "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
             "PASS" if (
-                bool(cfg_ma.get("useFrenzyCharges")) == (
-                    has_snipers_mark and snipers_mark_procs(ev_ma.stats.crit_chance, ev_ma.stats.speed)
-                )
+                not cfg_ma.get("useFrenzyCharges")
                 and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
             ) else "PARTIAL",
             f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))} | "
@@ -553,13 +550,7 @@ def audit_reference_pob(
     }
     equipped_gems_low.add(skill_name.lower())
     has_resonance = bool(stats.get("resonanceKeystone", False))
-    gen_frenzy = (
-        "combat frenzy" in equipped_gems_low
-        or (
-            "sniper's mark" in equipped_gems_low
-            and snipers_mark_procs(float(stats.get("critChance", 0.0) or 0.0), float(stats.get("speed", 0.0) or 0.0))
-        )
-    )
+    gen_frenzy = "combat frenzy" in equipped_gems_low
     if skill_name.lower() == "eviscerate":
         gen_frenzy = "engage" in equipped_gems_low and stats.get("canParry", False)
     gen_power = any(k in equipped_gems_low for k in ("lingering illusion", "profane ritual", "siphoning strike"))
@@ -960,6 +951,7 @@ def audit_site_exports(
                 lbl.lower().startswith((
                     "combo", "co-dps", "muster minion", "minion army", "trigger", "exposure", "amplifier", "boss payoff",
                 ))
+                and gs[0].lower() != "arctic armour"
                 and not ({x.lower() for x in gs} & _NO_ELE_AILMENT_SUPPORTS)
                 for lbl, gs in sec_labeled
             )
@@ -974,7 +966,6 @@ def audit_site_exports(
                 bad_ef.append("Ignited")
             if cfg.get("conditionEnemyChilled") is True and not (
                 _has_sec(_SECONDARY_CHILL_ENABLERS)
-                or any("arctic armour" in {x.lower() for x in gs} for gs in sec_groups)
                 or has_active_non_ef_partner
             ):
                 bad_ef.append("Chilled")
@@ -1315,7 +1306,7 @@ def audit_site_exports(
                         or "hateforge" in raw_items_aud
                         or "siphoning strike" in all_gems
                         or "enduring cry" in all_gems
-                        or (has_res_aud and bool(all_gems & {"combat frenzy", "sniper's mark"}))
+                        or (has_res_aud and "combat frenzy" in all_gems)
                     )
                     if not has_rep_engine:
                         violations["unearned_charge_totem_count"].append(

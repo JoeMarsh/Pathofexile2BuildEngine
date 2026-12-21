@@ -20,6 +20,15 @@ LANES = (("endgame", "softcore", False, 8), ("endgame", "hardcore", False, 6),
          ("endgame_ssf", "softcore", False, 4), ("endgame", "softcore", True, 2))
 
 
+def allocation(mode):
+    """Keep the original playstyle proportions in each independent search."""
+    if mode not in ("official", "split", "experimental"):
+        raise ValueError("Invalid search allocation")
+    for budget, playstyle, single, workers in LANES:
+        for experimental in ((False, True) if mode == "split" else (mode == "experimental",)):
+            yield budget, playstyle, single, workers // 2 if mode == "split" else workers, experimental
+
+
 def digest(path):
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
@@ -36,6 +45,10 @@ def fingerprint(root):
     for lane in sorted((root / "lanes").iterdir()):
         h.update(lane.name.encode())
         h.update(digest(lane / "candidates.jsonl").encode())
+        if (lane / "initial.json").exists():
+            h.update(digest(lane / "initial.json").encode())
+        if (lane / "baseline.json").exists():
+            h.update(digest(lane / "baseline.json").encode())
         for src in (root / "data/cache").glob("*.json"):
             if digest(lane / "cache" / src.name) != digest(src):
                 raise ValueError(f"Changed lane input: {lane.name}/{src.name}")
@@ -46,10 +59,10 @@ def check(root):
     meta = json.loads((root / "campaign.json").read_bytes())
     if meta["python"] != sys.version or meta["inputs"] != fingerprint(root):
         raise ValueError("Frozen environment or input changed. Prepare a new campaign.")
-    expected = {(budget, mode, single, workers) for budget, mode, single, workers in LANES}
-    actual = {(lane["budget"], lane["playstyle"], lane["one_button"], lane["workers"])
+    expected = set(allocation(meta.get("allocation", "official")))
+    actual = {(lane["budget"], lane["playstyle"], lane["one_button"], lane["workers"], lane.get("experimental_search", False))
               for lane in meta["lanes"].values()}
-    if (expected != actual or len(meta["lanes"]) != len(LANES)
+    if (expected != actual or len(meta["lanes"]) != len(expected)
             or set(meta["lanes"]) != {p.name for p in (root / "lanes").iterdir()}):
         raise ValueError("Invalid lane layout")
     return meta
@@ -132,6 +145,18 @@ def launch_limit(requested, free):
     return max(0, int((free - 6) // 2))
 
 
+def seed_lane(lane, path, info):
+    """Copy the verified starting archive only once. Never reset a resumed lane."""
+    if not info.get("repriced") or path.exists():
+        return
+    initial = lane / "initial.json"
+    temp = path.with_suffix(".seed.tmp")
+    shutil.copyfile(initial, temp)
+    if digest(temp) != info["source_sha256"]:
+        raise ValueError("Starting archive checksum mismatch")
+    temp.replace(path)
+
+
 def run_lane(name, info, start, end, iterations, cap=None):
     from poe2_engine.data_extractor import load_game_data
     from poe2_engine.economy import load_economy_snapshot
@@ -139,17 +164,29 @@ def run_lane(name, info, start, end, iterations, cap=None):
     from refresh_candidates import run_refresh_slice
     lane = ROOT / "lanes" / name
     cache = lane / "cache"
-    path = cache / (name + ".json")
+    path = cache / (name.removeprefix("experimental_") + ".json")
     hybrid = lane / "hybrid.started"
     workers = info["workers"] if cap is None else cap
     if not 1 <= workers <= info["workers"]:
         raise ValueError("Invalid worker count")
+    seed_lane(lane, path, info)
     if path.exists():
         previous = json.loads(path.read_bytes())
         if MAPElitesArchive(path=path).total_episodes != previous["total_episodes"]:
             raise ValueError("Unreadable archive")
+    shadow = None
+    if info.get("baseline_sha256"):
+        baseline = lane / "baseline" / path.name
+        baseline.parent.mkdir(exist_ok=True)
+        if not baseline.exists():
+            if digest(lane / "baseline.json") != info["baseline_sha256"]:
+                raise ValueError("Incorrect baseline seed")
+            shutil.copyfile(lane / "baseline.json", baseline)
+        shadow = MAPElitesArchive(path=baseline)
+        if shadow.experimental_search or not shadow.total_episodes:
+            raise ValueError("Invalid baseline archive")
     gd = load_game_data(cache, auto_extract=False)
-    if not hybrid.exists() and time.time() < start + 3600:
+    if not info.get("repriced") and not hybrid.exists() and time.time() < start + 3600:
         log("replay", **run_refresh_slice(
             lane / "candidates.jsonl", cache, info["budget"], info["playstyle"],
             info["one_button"], workers, start + 3600, cancel_event=Deadline(start + 3600),
@@ -168,8 +205,12 @@ def run_lane(name, info, start, end, iterations, cap=None):
     economy = load_economy_snapshot(cache_dir=cache, allow_network=False)
 
     def report(i, total, entry, cell, improved, archive):
+        if shadow is not None:
+            shadow.record(entry)
         if i == 1 or i % 5 == 0:
             archive.save()
+            if shadow is not None:
+                shadow.save()
             log("progress", episodes=archive.total_episodes, archetypes=len(archive.archetypes))
 
     while not deadline.is_set():
@@ -178,7 +219,10 @@ def run_lane(name, info, start, end, iterations, cap=None):
             budget_name=info["budget"], playstyle=info["playstyle"], one_button=info["one_button"],
             all_skills=True, search_policy="hybrid", reset_archive=False, cache_dir=cache,
             archive_path=path, experience_path=cache / "sim_experience.jsonl", out_dir=lane / "output",
+            experimental_search=info.get("experimental_search", False),
             cancel_event=deadline, episode_cb=report)
+        if shadow is not None:
+            shadow.save()
         log("saved", completed=result.episodes_run)
         if not result.episodes_run:
             break
@@ -242,9 +286,13 @@ def supervise(meta, session):
             target = ROOT / "checkpoints" / ("stopped-" + str(int(time.time())) if stopped else f"hour-{hour:02d}")
             failures = []
             for name in meta["lanes"]:
-                file = ROOT / "lanes" / name / "cache" / (name + ".json")
+                file = ROOT / "lanes" / name / "cache" / (name.removeprefix("experimental_") + ".json")
                 try:
                     log("snapshot", hour=hour, **snapshot(file, target / name, session["revision"]))
+                    if meta["lanes"][name].get("baseline_sha256"):
+                        baseline = file.parent.parent / "baseline" / file.name
+                        log("baseline_snapshot", hour=hour, **snapshot(
+                            baseline, target / file.stem, session["revision"]))
                     if end is None:
                         for audit in file.parent.glob("*.discovery.jsonl"):
                             shutil.copyfile(audit, target / name / audit.name)
