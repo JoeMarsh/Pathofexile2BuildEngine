@@ -26,11 +26,11 @@
       "id": "shield_wall_slam_shatter",
       "coverage": {
         "priority": 1,
-        "next": "Compare one shatter on slam, warcry and Shield Charge against a non-detonator. Replay the same paid sequence through the trainer, optimizer and Lab.",
+        "next": "Compare self and enemy destruction just before and after 500 ms. Trace the same paid sequence through the dedicated wall rotation, imported optimizer, manual Lab and card.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Sunder one-hit and mana controls. Other detonators still need separate checks.",
+            "note": "Sunder, Infernal Cry and Shield Charge matched one blast each. A generic attack did not. The dedicated paid rotation needs the same timing controls.",
             "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
           },
           "trainer": {
@@ -52,6 +52,22 @@
             "state": "partial",
             "note": "Local practice only. Check the event order and cooldown display on manual input.",
             "test": "external:Melee inspector primary costs and shatter events"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Base self bonus and early enemy penalty are present in Preview. Compare weapon quality and enemy timing on matched builds."
+          },
+          "website": {
+            "state": "partial",
+            "note": "The development endgame card routes the selected playstyle to a melee profile. Check exact exported variant identity."
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Wall segments and shatter effects use live simulation events. Compare placement and disappearance frames."
+          },
+          "card_preview": {
+            "state": "partial",
+            "note": "Endgame melee previews reuse the simulator and renderer. Pack and boss playback need a browser check."
           }
         }
       },
@@ -102,12 +118,46 @@
       "id": "tempest_bell_strike_shockwave",
       "coverage": {
         "priority": 2,
-        "next": "Compare two strikes inside and outside the cooldown, then check the hit limit with and without the unique.",
+        "next": "Reject bell and anvil damage exclusions, then test four successful combo hits per placement, one and several bells, the unlimited-hit unique and elemental ailments.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Proxy cooldown and hit-cap control. Check actual spatial contact separately.",
+            "note": "The proxy enforces the cooldown and nominal hit cap but accepts Molten Forge despite its bell damage exclusion. Check combo payment for each placement.",
             "test": "tests/test_mechanic_primitives.py::test_tier1_tempest_bell_respects_300ms_cd_hit_limit_and_akos_answer"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview and game data separate the bell and shockwave. Check unique and ailment flags in the live witness."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Ice Strike earned bounded proxy credit. Three placements can share a single combo window and the hook does not pass the unlimited-hit flag.",
+            "test": "tests/test_skill_geometry_sim.py::test_tier1_proxy_rotation_hook_enforces_strict_tier_gate"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Ice Strike pairing is discoverable. Check whether each candidate can actually build the required combo.",
+            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           }
         }
       },
@@ -155,7 +205,41 @@
       "id": "molten_forge_anvil_strike",
       "coverage": {
         "priority": 2,
-        "next": "Compare anvil strikes inside and outside the trigger cooldown and at the final allowed hit."
+        "next": "Reject hits marked unable to damage bells or anvils. Compare Ice Strike and a non-strike projectile, cooldown boundaries, final hit, ignite and Forged in Flame stacks.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The strike or attack match accepts a Tempest Bell witness carrying the explicit bell and anvil damage exclusion. Contact and ignition need separate guards."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exposes anvil hit limit and quality scaling. Compare the falling hit, anvil and shockwave witnesses independently."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The synthetic hook paid six shockwaves for Ice Strike and also for Tempest Bell. Check eligibility before granting any proxy damage."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -200,12 +284,40 @@
       "id": "hollow_focus_bell_strike",
       "coverage": {
         "priority": 2,
-        "next": "Replay a single bell, concurrent bells and a hit after expiry against the spawn limit.",
+        "next": "Capture a real reserved Hollow Focus witness and compare attack, damaging spell and non-hit use. Test stored bells, expiry and critical hits against the bell.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Periodic proxy spawn bound only.",
+            "note": "Periodic rate is bounded by the spawn interval. Stored bells, guaranteed critical hits and primed stun need controls.",
             "test": "tests/test_mechanic_primitives.py::test_tier1_hollow_focus_periodic_spawn_rate_bound"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview contains the single-hit limit. Verify reservation and hit classification on an active exported setup."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The hook excluded the same synthetic Hollow Focus witness when marked reserved. Check real export flags before assuming passive credit."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           }
         }
       },
@@ -251,7 +363,46 @@
       "id": "frost_wall_explicit_crystal_destroyer",
       "coverage": {
         "priority": 2,
-        "next": "Compare an explicit crystal destroyer and an ordinary hit on the same Frost Wall."
+        "next": "Compare the same warcry with and without the linked crystal-destroying support. Include Fragmentation Rounds and ordinary hits, one capped blast and an out-of-range target.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Fragmentation Rounds matched the destroy stat and one capped blast. The consumer lookup reads base skill stats, leaving support-granted shatter unresolved."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview lists separate direct and warcry-support destroy stats. Confirm the linked support reaches the consumer witness."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Paid boss rotation credited Fragmentation Rounds and rejected the unverified Herald pairing. Check supported warcries separately.",
+            "test": "tests/test_skill_geometry_sim.py::test_tier1_proxy_rotation_hook_enforces_strict_tier_gate"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Frost Wall is available as defensive utility. A matched destroyer and support-link round trip need comparison."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -293,7 +444,46 @@
       "id": "lightning_rod_chain_burst",
       "coverage": {
         "priority": 2,
-        "next": "Measure chain consumption on one and two rods, then compare a non-chaining hit."
+        "next": "Compare one and two paid rods, zero and nonzero available chains, and Lightning Arrow versus Arc. Track landing, delay, expiration and final burst separately.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The chain proxy defaults to two chains when none are supplied. It can start from the maximum rod count and lacks the Lightning Arrow timing override."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exposes eight chains per rod and a 100 ms Lightning Arrow override. Check the actual chain count passed by the witness."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The synthetic Lightning Arrow hook produced eighty bursts across ten rods. Verify actual placement count, chain supply and delay."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Partner discovery selected Lightning Rod for Lightning Arrow. Rotation timing and support-dependent counts remain open.",
+            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -334,7 +524,46 @@
       "id": "earthshatter_warcry_shatter",
       "coverage": {
         "priority": 2,
-        "next": "Replay a warcry inside and outside spike range with the same spike count."
+        "next": "Measure an isolated pillar and several paid placements before a warcry. Compare expiry and out-of-range controls. Derive overlap from live pillars instead of the maximum.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The extracted nine-spike cap becomes the default spawned count. The current proxy can pay three overlaps after one placement."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview separates the fissure and pillar stat sets. The maximum spike count does not establish active pillars."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The warcry hook accepted three overlaps in an 8.50 second synthetic cycle with an eight-second duration. Check expiry before damage."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Partner discovery selects a warcry. Paid placement count and overlap need an imported build comparison.",
+            "test": "tests/test_engine.py::test_wave4_synergies_non_linear_armour_and_cc_window"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -373,7 +602,46 @@
       "id": "orb_of_storms_cast_trigger",
       "coverage": {
         "priority": 2,
-        "next": "Compare interval-only damage to a nearby cast, a distant cast and an exhausted orb."
+        "next": "Test a nearby non-lightning spell against a lightning attack and a distant spell. Count four-second interval bolts separately and stop at six bolts or twelve seconds.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The selector accepts lightning attacks despite the nearby spell requirement. Chain pricing lacks an independent four-second interval and proximity check."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview describes nearby spell casts and exposes the four-second interval. Compare passive bolts and paid spell casts separately."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The synthetic hook paid six bolts for Lightning Arrow, Comet and Arc alike. Attack-only eligibility and interval-only output need separate controls."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Arc pairing is discoverable. Verify that a lightning attack alone cannot grant the additional cast trigger.",
+            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -415,7 +683,38 @@
       "id": "blade_vortex_herald_of_chayula_decay",
       "coverage": {
         "priority": 2,
-        "next": "Compare a qualifying direct hit and Herald-only damage, then isolate Decay extraction."
+        "next": "Compare a paid direct hit with a Herald-only hit, then vary Impale supply, enemy survival and manual extraction cost on matched weapon sets.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Manual Decay pricing accounts for hit chance, payment and weapon swaps. Check Herald-only hits and actual blade contacts.",
+            "test": "tests/test_trigger_rotation.py::test_decay_requires_payment_and_hit_chance"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview accepts Decay consumed per explosion. A forced amount does not establish attack contacts or supply."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The manual rotation rejects one-button and negative Spirit controls. Check actual pack kills separately from surviving boss extraction."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No dedicated practice route for this interaction in the current melee and Comet pilot."
+          },
+          "inspector": {
+            "state": "missing",
+            "note": "No dedicated practice action or trigger trace for this interaction."
+          },
+          "visuals": {
+            "state": "missing",
+            "note": "The current pilot renderer has no dedicated replay for this interaction."
+          },
+          "card_preview": {
+            "state": "missing",
+            "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          }
+        }
       },
       "status": "verified",
       "producer": {
@@ -454,7 +753,24 @@
     {
       "id": "frost_wall_friendly_hit_herald_of_chayula_decay",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Crystal Decay is priced only in the isolated hypothesis path. Friendly eligibility remains unresolved.",
+            "test": "tests/test_mechanic_primitives.py::test_tier2_frost_wall_herald_of_chayula_gets_zero_credit_in_normal_mode"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Application stats exist. A player attack stat does not prove a friendly crystal can receive Decay."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The default proxy excludes Herald bonus damage. No server proof of crystal killing blows.",
+            "test": "tests/test_mechanic_primitives.py::test_tier2_frost_wall_herald_of_chayula_gets_zero_credit_in_normal_mode"
+          }
+        },
+        "next": "Compare Herald off and on with a weak non-Herald attack against one crystal. Test Dreamer's Wrath before destruction separately from a killing blow."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -499,7 +815,19 @@
     {
       "id": "frost_wall_multi_segment_overlap",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Geometric bounds respect rule caps. Segment spacing and overlapping hits remain estimates.",
+            "test": "tests/test_mechanic_primitives.py::test_spatial_overlap_scales_with_blast_radius_and_respects_rule_cap"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The explicit crystal destroyer rule limits overlapping credit to one. Multi-segment hit counts remain unverified."
+          }
+        },
+        "next": "Count fully formed segments for each producer. Compare one crystal with simultaneous and staggered destruction without Herald or Lightning Infusion."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -544,7 +872,22 @@
     {
       "id": "frost_wall_overkill_trampletoe_herald_of_ash",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Patch history explicitly excludes ice crystal on-kill effects. The exploratory generic 30% splash does not distinguish Herald ignite from Trampletoe."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Frost Wall with either payoff earned zero bonus in normal proxy pricing controls."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Trampletoe item text describes a nearby enemy payoff. It does not establish that an ice crystal is an enemy kill."
+          }
+        },
+        "next": "Check every producer is an ice crystal before excluding this pair from exploration. Compare one crystal and one real enemy using separate Herald and Trampletoe controls."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -587,7 +930,22 @@
     {
       "id": "herald_of_chayula_decay_to_soulrend_extraction",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "State edges identify attack supply and DoT removal. Exploratory debuff pricing uses a generic hit proxy without a shared depletion ledger."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Normal proxy controls returned zero bonus for both consumers. Paid attack supply into both DoTs is unresolved."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Attack Decay on hit is separate from calculated per-second supply. Raw level coefficients are not final drain rates."
+          }
+        },
+        "next": "Compare a paid Herald attack, missed attack, Herald off and Essence Drain control. Measure residual Decay and extra DoT over time for each consumer separately, then together."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -629,7 +987,22 @@
     {
       "id": "tempest_bell_elemental_sundering_ailment_proxy",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The cap is 20 ailments. The bell has a per-ailment bonus and the anvil has a distinct ignite bonus. Object consumption is unresolved."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The pulse names enemies, allies and corpses. No direct object consumption witness."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Normal bell proxy pricing returned zero bonus. Exploratory overlap does not establish object persistence or status consumption."
+          }
+        },
+        "next": "First verify the object survives the spear swap. Compare one ignited anvil, one ignited bell and a real ignited enemy. Measure removal and secondary explosions separately with an unailmented control."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -673,7 +1046,22 @@
     {
       "id": "hollow_focus_cull_and_boneshatter_boss_proxy",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Verified periodic bell bounds do not establish cull rewards or a second shockwave. Current player reports favour Killing Palm only."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Killing Palm, Cull the Weak and Boneshatter each returned zero normal proxy bonus in gating controls."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Bell text permits cull and primed interactions. Targetability defaults off and charge payoffs use monster rarity."
+          }
+        },
+        "next": "Directly cull one targetable bell from zero charges with no Charged Staff, compare spear and palm separately. For Boneshatter subtract the bell's own shockwave and check Endurance gain. Repeat with targetability off and adjacent bells."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -718,7 +1106,22 @@
     {
       "id": "projectile_chain_fork_off_destructible_objects",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Primary Lightning Arrow cannot chain, secondary beams have two chains. Geometry labels Exsanguinate as utility despite two chains. Cross-object repeats remain unproven."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Frost Wall with chain primitives gave zero additional proxy damage in normal mode. This does not test secondary hit attribution."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Lightning Arrow text describes separate beams on enemy or wall impact. Object targeting and repeat contact need controls."
+          }
+        },
+        "next": "Distinguish terrain, targetable object and enemy. Test Lightning Arrow primary versus beams and compare Arc, Exsanguinate and Fork one projectile at a time. Log same-group hit exclusion separately from secondary explosions."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -762,7 +1165,30 @@
     {
       "id": "living_bomb_friendly_object_attachment",
       "coverage": {
-        "priority": 3
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Friendly attachment is an unverified proxy. Living Bomb and physical Untether have different thresholds and infusion behaviour."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Living Bomb names an enemy and grants a remnant. No object attachment witness."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Normal proxy checks for Tempest Bell with either spell gave zero bonus."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "The practice seed looks up a foe by ID and tracks one per enemy. No object attachment path was found there."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Seed events identify the enemy. Object rejection and attachment are unresolved."
+          }
+        },
+        "next": "Try planting on a single isolated crystal and targetable bell, then break before expiry. Compare enemy and empty ground with no Spell Cascade. Trace a fire remnant only for Living Bomb."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -855,10 +1281,24 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Linked trigger and expiry modeled. Check actual freeze ownership.",
+            "note": "Linked Living Bomb freeze grants a timed buff in practice. Check repeat refresh and triggered skill ownership.",
             "test": "external:Linked Living Bomb freeze versus unlinked support"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The paired probe disables the support to isolate a forced buff. Actual freeze ownership and refresh remain open.",
+            "test": "tests/test_conditional_skill_states.py::test_ice_bite_isolates_the_link_from_other_freeze_conditions"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "A linked Living Bomb with FrozenEnemyRecently raised Comet DPS. Removing the support restored baseline. Uptimes remain unknown."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The registry excludes the hypothesis. Research estimates depend on paid bomb uses and positive freeze buildup."
           }
-        }
+        },
+        "next": "Measure Living Bomb self-cast and triggered freeze versus unlinked and unrelated freezes. Test a later Comet, unique versus normal duration and refresh just before expiry."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -897,8 +1337,32 @@
             "state": "partial",
             "note": "Local practice only. Simulated ailment window. Check actual cross-ailment eligibility.",
             "test": "external:Eye of Winter inside and outside the buff window"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Conditional state isolation is covered. This does not establish Fury generation.",
+            "test": "tests/test_conditional_skill_states.py::test_unbound_does_not_leak_between_target_or_stat_sets"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Unbound condition enables cross-element contributions subject to restrictions. Fury supply is external."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Grant alone does not force the active state for Comet.",
+            "test": "tests/test_comet_eligibility.py::test_allocated_grants_and_generators_do_not_prove_activation"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Eligibility excludes unverified supply. No measured activation frequency.",
+            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Practice logs simulated Fury increments, without validating per-hit limits."
           }
-        }
+        },
+        "next": "Trace Fury increments per hit and per ailment on one boss, including simultaneous types, repeated applications, Elemental Focus and the active buff."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -937,10 +1401,28 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Initial explosion modeled. Recursion remains an independent question.",
+            "note": "Practice queues another roll on a cursed explosion death. Recursive eligibility is assumed.",
             "test": "external:Rupture adjacency on cursed kills"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Explosion export checks base node 23352. Verify option 390 resolution and secondary kill attribution."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Tree distinguishes physical and chaos variants. Neither node proves a chain."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The eligibility guard excludes recursive credit. Pack attribution remains unresolved.",
+            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "The proc log reports rolls and estimated damage without proving the original killer."
           }
-        }
+        },
+        "next": "Compare Abyssal Lich physical and Lich chaos XML options, then count third-target hits outside the first blast with and without a cursed middle victim."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -977,10 +1459,23 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Diagnostic pickup only. Normal training excludes it.",
+            "note": "Ordinary scoring excludes the pickup. Research estimates a next-cast supply from the paid seed and threshold.",
             "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The parameter map supplies limit, threshold and automatic pickup. Detonation, interval and same-tick order need validation."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Per-target seeds accumulate hits and detonate on death or threshold. Practice collects on a later tick and falls back to a fraction of life when threshold data is absent."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Seed and detonation events identify practice actions. Check collection order on death and replacement."
           }
-        }
+        },
+        "next": "Compare two targets with a seed each. Test below and above threshold, killing hit, expiry, first eligible Comet after automatic collection and very distant despawn on 1.0.0c."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1028,8 +1523,30 @@
             "state": "partial",
             "note": "Local practice only. Routing controls alone cannot prove fire pickup uptime.",
             "test": "external:Non-fire routing for freeze and shock"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Fire supply is diagnostic. Application eligibility and pickup delay remain unknown."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Standard quality scales the fire roll by 0.1 percentage points per quality. No pickup timing witness."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Comet discards stale infusion credit from an equipped generator alone.",
+            "test": "tests/test_comet_eligibility.py::test_allocated_grants_and_generators_do_not_prove_activation"
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Spawn logs include element and target. Independent roll timing remains assumed."
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Practice draws remnant events without proof of actual collection range."
           }
-        }
+        },
+        "next": "Count remnant spawns on fresh and repeated ignites separately, then time first eligible Comet consumption against a shock-only control."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1066,15 +1583,28 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Creation and cooldown have a control. Actual pickup frequency is unresolved.",
+            "note": "The creation guard assumes a prior ailment. Same-hit ordering and collection remain open.",
             "test": "tests/test_combat_mechanics.py::test_mana_remnants_need_prior_ailment_and_critical_hit"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Resource handling exists. Boss collection frequency remains open.",
+            "note": "Practice uses prior ailments, a proximity check and overflow. Actual boss collection radius and same-hit eligibility need controls.",
             "test": "external:Remnant overflow and regeneration"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The boss simulator clears unverified Mana Remnants recovery. Offline sensitivity uses a rate cap that cannot prove pickup."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Candidate selection checks resource conflicts with Blood Magic and Infernal Flame. It does not show collection frequency."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Pickup and cooldown events exist. Record failed collections and same-hit eligibility separately."
           }
-        }
+        },
+        "next": "With a single boss compare an unafflicted critical hit that applies an ailment against a prior ailment. Test two-second boundaries and stationary versus moving pickup before eight-second expiry."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1113,15 +1643,28 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Shared profile parameters are tested. Actual boss timing remains estimated.",
-            "test": "tests/test_arbiter.py::test_arbiter_shared_contract"
+            "note": "Contact timing and downtime affect survival and kill time. Calibration remains open.",
+            "test": "tests/test_arbiter.py::test_arbiter_fire_defences_and_scripted_downtime"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Move scripts exist. Contact windows still need footage.",
+            "note": "Pending moves reset at the phase transition. Compare the trace with the trainer.",
             "test": "external:Arbiter move lists and shared downtime"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Quest area data do not establish repeat encounter timings."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Transition and cast notes do not prove contacts."
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "Pulsing ball uses a single telegraph despite the nova emission data."
           }
-        }
+        },
+        "next": "Compare threshold crossing one tick before and after a windup and freeze at phase exit. Capture solo repeat-level footage with level, defences and per-hit losses visible."
       },
       "status": "unverified_hypothesis",
       "producer": {"kind": "primitive", "name": "DemonClawBossStandalone"},
@@ -1147,15 +1690,21 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Diagnostic adjacency guard only. No proof of pack separation.",
+            "note": "Fast routes add pressure and capped collateral damage. Grouped interleaved routes are sequential. Removing pressure changed screening more often than removing collateral in paired historical trials.",
             "test": "tests/test_spatial_contacts.py::test_adjacent_pack_probe_never_bridges_a_rare"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Pack scheduling exists. Adjacent contact remains an estimate.",
+            "note": "Practice receives three contiguous groups. Gap controls spawn timing, while rotating centres ignore the planned lateral offset. Overlap depends on live enemies.",
             "test": "external:Map excerpt counts, shields and timing"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Device pool controls cover modifiers. Two state endpoints match even an empty inventory and do not establish observed contact.",
+            "test": "tests/test_map_device.py::test_city_rare_tablets_and_no_unearned_slot"
           }
-        }
+        },
+        "next": "Distinguish contextual inventory matches from actual neighbour pressure and carried damage. Replay identical routes with contact-specific RNG. Measure first aggro, lateral offset, occlusion and City rounding separately."
       },
       "status": "unverified_hypothesis",
       "producer": {"kind": "state", "name": "waystone_pack_layout"},
@@ -1186,10 +1735,23 @@
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Initial charges and healing tested. Kill-based charge income remains open.",
+            "note": "Practice applies a device factor but groups magic and normal kills. Passive gains are batched. Validate source timing separately.",
             "test": "external:Equipped flask uses and recovery"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Charge cost and capacity have slot controls. Rarity-only estimates lack encounter Power, rounding and modifier-stacking evidence."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The grouped route ignores the reduced charge-gain scenario modifier. The fast route applies it but uses one pack estimate for normal and magic. Boss Boon income still uses the older rate."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Whole uses are visible. Verify individual charge deltas, source and fractional carry."
           }
-        }
+        },
+        "next": "Measure both equipped flask counters after known-Power kills at neutral and reduced gain. Test fractional carry and cap overflow, then isolate passive income with no kills."
       },
       "status": "unverified_hypothesis",
       "producer": {"kind": "state", "name": "monster_kill"},
@@ -1225,15 +1787,24 @@
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Shape contract checked. Confirm hit counts on moving targets.",
+            "note": "Schedules five waves four ticks apart and deduplicates primary contacts. One centred 4 m control reached the boss before the wall. The rotation currently combines impacts. Do not equate delayed contact with additional action lock.",
             "test": "external:Wave count, shockwave cap and source exclusions"
           },
           "visuals": {
             "state": "partial",
             "note": "Local practice only. Fissure rendering exists. Check wave timing and feedback against contact ticks.",
             "test": "external:Fissure effect renderer inspection"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Separate Wave and Shockwave stat sets lack a server contact timeline."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Displays radius, range, steps and cap without wave centres or prior victim contacts."
           }
-        }
+        },
+        "next": "Measure post-lunge contacts at area multipliers 1 and 1.44. Compare an isolated boss, moving wave-two entrant and eight emitters. Log each victim and shockwave separately."
       },
       "status": "unverified_hypothesis",
       "producer": {"kind": "skill", "name": "Sunder"},
@@ -1264,20 +1835,29 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Weighted coverage uses the paid shares. Exact contact count is unresolved.",
+            "note": "Pack scoring samples point targets against every segment without formation time. A solo wall option won 240 of 240 map decisions without demonstrated shatter supply. Check eligibility before geometry.",
             "test": "tests/test_spatial_contacts.py::test_combo_weights_only_paid_hits"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Directional samples exist. Gameplay blast shape is unresolved.",
+            "note": "The practice model includes foe radius and active segments only. The directional half-disc is an estimate.",
             "test": "external:Directional wall front and rear hit boundaries"
           },
           "visuals": {
             "state": "partial",
             "note": "Local practice only. Slabs are rendered. Compare the drawn area and actual collision boundary.",
             "test": "external:Wall segment renderer inspection"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Both base radii are present. Target collision and front angle remain unresolved."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "One shatter radius is displayed without the secondary bound or active subset at shatter."
           }
-        }
+        },
+        "next": "Separate Sunder damage. Compare small and large targets either side of the assumed front edge before and after 120 ms of expansion. Vary area."
       },
       "status": "unverified_hypothesis",
       "producer": {"kind": "skill", "name": "Shield Wall"},
@@ -1302,15 +1882,29 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Jump distance and fall time are extracted. Movement unlock is unresolved.",
+            "note": "Stat 16935 gives a close-target condition of 30 units. Geometry treats this as travel length. Stat 17283 gives a 550 ms fall delay only.",
             "test": "tests/test_combat_mechanics.py::test_comet_parameters_keep_zero_and_merge_secondary_stats"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "The practice model permits movement after landing during the same cast. Verify against patch-matched footage.",
+            "note": "Walking stays locked from jump through cast release, then resumes during the fall. The jump duration and distance remain estimates.",
             "test": "external:Comet near cast, held movement after landing and locked impact target"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Generic dodge and standoff adjustments apply even at 5.5 m. Removing them reduced mean screening scores across three builds and 64 seeds each. Most of the difference came from standoff. Same-cast walking is not directly simulated.",
+            "test": "tests/test_skill_geometry_sim.py::test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Base cast and close-target jump are described. No server movement-unlock time."
+          },
+          "visuals": {
+            "state": "partial",
+            "note": "The practice overlay shows an assumed threshold. Travel distance remains unmeasured."
           }
-        }
+        },
+        "next": "Compare casts either side of 3 m with and without lateral input at two cast speeds, zero quality, no dodge or repeats. Measure displacement, landing, movement unlock and impact separately."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1333,10 +1927,10 @@
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Player reported in-game that walking remains locked after the jump while the same Comet cast finishes. Exact patch, cast speed and unlock frame were not captured. Do not extrapolate to casts without a jump."
       },
       "verification_questions": [
-        "Record single near and far casts with movement held. Compare the first movable frame with cast completion and impact. Repeat without dodge."
+        "Record single near and far casts with movement held. Confirm the first movable frame relative to release and impact. Repeat without dodge."
       ]
     },
     {
@@ -1346,10 +1940,19 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "The practice model separates control buildup and release. Repeat thresholds and recovery need gameplay evidence.",
+            "note": "Separate pools use constant thresholds. Stun duration differs from the trainer.",
             "test": "external:Guardian control buildup, interruption, drain and release"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The bridge aliases average freeze buildup to freeze chance. Heavy stun buildup needs a distinct field."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "A cold tag can grant buildup independent of hit size. Freeze and stun share a repeat threshold in the boss model."
           }
-        }
+        },
+        "next": "Measure repeated tiny and large cold hits and alternating stun and freeze on the same boss. Capture separate buildup, duration and recovery for each cycle."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1378,7 +1981,30 @@
     {
       "id": "comet_simultaneous_buffs",
       "coverage": {
-        "priority": 1
+        "priority": 1,
+        "next": "Repeat the four-state test with same-bucket additive modifiers and an ineligible freeze source. Compare typed hit damage, crit, costs and overlap against actual activation events.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Individual probes exist. Summing isolated gains understated the joint result for Exposure and Ice Bite on one Stormweaver."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Matched four-state and support-removal controls reproduced a joint effect for one build. Typed cold ratios matched that pair only."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Broad eligibility checks need linked freeze and support-removal controls."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Static conditions cannot demonstrate simultaneous uptime."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Per-condition effects need a joint hit control and overlapping windows."
+          }
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1407,7 +2033,26 @@
     {
       "id": "comet_charged_payoffs",
       "coverage": {
-        "priority": 1
+        "priority": 1,
+        "next": "Compare the grant present and absent with zero and one actual power charge. Cast twice without replenishment. Count spends and separate clone hits. Exclude triggered, cooldown and power-consuming spells.",
+        "systems": {
+          "pob2": {
+            "state": "partial",
+            "note": "Granted stat set 676 describes a separate diminished clone cast. A charge toggle without the grant did not change an isolated Comet."
+          },
+          "engine": {
+            "state": "missing",
+            "note": "No specific charge ledger for Abyssal Apparition located. Do not infer a repeat from the grant."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Reports an unsupplied grant without a dynamic charge check."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Static grant warning only."
+          }
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1436,7 +2081,26 @@
     {
       "id": "kelari_command_hits",
       "coverage": {
-        "priority": 2
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Command cost mapping does not resolve minion hit sequences by command variant."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Command and minion stat sets are separate. Aggregate damage cannot establish target overlap or hits per paid command."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice prices one second of minion DPS per command against a single target. Variant hit timing remains estimated."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Costs, windups and estimated amounts appear in six variants. Individual minion hits need a verified trace."
+          }
+        },
+        "next": "Identify the equipped command, compare idle and paid casts, record knife and eruption hits separately, test clone recast and one versus four channel stages. Include interrupted commands."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1465,7 +2129,27 @@
     {
       "id": "kelari_beetle_supply",
       "coverage": {
-        "priority": 2
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Beetle command rate and cost are mapped. The parameter map has the cap but lacks beetles per corpse and the separate consumption interval.",
+            "test": "tests/test_combat_mechanics.py::test_measured_commands_and_percent_costs"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The skill-specific stat description gives two beetles per corpse. Command cost alone cannot determine spawn frequency."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice adds one beetle on a kill without checking a consumable corpse in Presence. The skill grants two per corpse. Burst uses estimated damage."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Inventory, command cost and estimated burst are visible. Display the consumption interval separately from command cooldown."
+          }
+        },
+        "next": "Test zero, one and two consumable corpses in Presence, two beetles per corpse up to cap, recovery speed versus duration, then paid command with moving targets."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1498,10 +2182,23 @@
         "systems": {
           "combat_lab": {
             "state": "partial",
-            "note": "Local practice only. Payment guard only. Weapon transition and snapshot rules remain open.",
+            "note": "One-life entry is rejected. Practice applies ten capped stacks and multiplies speed, which needs comparison with increased cast speed on geared builds.",
             "test": "external:Reject unpaid transition on one-life builds"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The parameter map supplies speed, loss and damage per stack. Weapon retention and exit timing need controls."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "A forced ten-stack state increased Comet damage and cast speed on an unarmed control. This cannot prove legal entry or weapon retention."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "One-life rejection is visible. Weapon state and stack transitions need a legal example."
           }
-        }
+        },
+        "next": "Compare an eligible caster with identifiable weapon and offhand spell bonuses before, during and after transformation. Test non-spell exit, one-life rejection and uncapped stacks."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1530,7 +2227,26 @@
     {
       "id": "breach_flame_uptime",
       "coverage": {
-        "priority": 2
+        "priority": 1,
+        "next": "Audit inferred and carried stack inputs with Life, Mana, Power and no source. Compare zero-stack controls before publication. Log spawn, pickup and expiry over 60 seconds with and without movement.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Verifier assumes six or ten stacks, even six for Life-only or Mana-only branches. Stat set 8993 describes spawning and ground lifetime without proving collection."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "A forced stack count affects Comet up to ten. An exported XML round trip preserved the default ten by omission. Explicit zero removed the benefit. This does not establish pickup uptime."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Earned config assumes six or ten stacks from allocation or skill presence. Test explicit zero and stale imported stacks."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Both inferred and explicit zero stacks passed verification in 29 paired reconstructions. Removing stacks reduced DPS in 28. Only seven reconstructed baselines matched archived DPS within one point. Reprice affected entries before publication."
+          }
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1559,7 +2275,26 @@
     {
       "id": "visage_overlap",
       "coverage": {
-        "priority": 2
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Direct skill probes do not resolve visage placement or redirection."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The share stat and quality are present. They do not prove a second hit."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice places the visage on the target using stun or freeze buildup and fixed durations. Only falling hits use the share."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "The visage event identifies the target but does not independently attribute redirected hits."
+          }
+        },
+        "next": "Compare primed Stun, Freeze and Electrocution against unprimed targets, recording visage offset, duration and original damage when only the visage is hit."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1588,7 +2323,30 @@
     {
       "id": "eye_winter_exposure",
       "coverage": {
-        "priority": 2
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The bridge shim checks enemy Frozen, which alone cannot identify the freezing skill."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Forcing enemy Frozen with a linked Eye did not change Comet DPS in a minimal probe. Test actual exposure separately."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "A Cold Exposure pairing is seeded for Eye. This does not establish a qualifying shard freeze."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "A linked freeze opens an eight-second window. Shard trajectories and freeze ownership need gameplay comparison."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "The event names the freezing source and duration. Confirm the final shard and expiry against a trace."
+          }
+        },
+        "next": "Compare linked and unlinked damaging shards on a primed target. Include an unrelated freeze, a cold crit without freeze and expiry 8 seconds after the last qualifying freeze."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1612,6 +2370,589 @@
       },
       "verification_questions": [
         "Against the same target compare linked and unlinked Eye of Winter, with and without priming. Verify freeze source, exposure application and expiry."
+      ]
+    },
+    {
+      "id": "wind_dancer_stage_loss",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Wind Dancer"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Gale Force"
+      },
+      "summary": "Wind Dancer gains up to three stages and triggers Gale Force on stage loss. A full opening stack does not establish sustained evasion.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked WindDancerPlayer 389 sets 490, TriggeredWindDancerPlayer 390 sets 491. Preview act_dex.lua:11033, act_dex.lua:11171",
+        "url": "https://poe2db.tw/us/Wind_Dancer",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "wind_dancer_stages_gained_every_x_ms",
+          "wind_dancer_maximum_number_of_stages",
+          "wind_dancer_evasion_rating_+%_final_per_stage",
+          "chance_to_trigger_wind_dancer_on_taken_hit_%",
+          "attack_is_not_melee_override"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Which blocked, evaded or absorbed hits remove stages and trigger Gale Force? Compare zero and three stages on an eligible weapon, record Evasion Rating and time to rebuild."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "optimizer": {
+            "state": "partial",
+            "note": "Equipped skill can set three stacks in the calculation."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice scales evade chance and resets stages on damaging hits. Rating conversion and trigger ordering need controls."
+          }
+        }
+      }
+    },
+    {
+      "id": "ghost_dance_shroud_recovery",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Ghost Dance"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "shroud regeneration and recharge"
+      },
+      "summary": "The base shroud interval is 10.1 seconds with a three-shroud cap. Recovery modifiers and carry across encounters need validation.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked GhostDancePlayer 314 sets 383. Preview act_int.lua:11349",
+        "url": "https://poe2db.tw/us/Ghost_Dance",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "ghost_dance_max_stacks",
+          "base_cooldown_modifiable_repeat_interval_ms",
+          "skill_base_ghost_dance_grants_%_evasion_as_es_regeneration_per_minute_if_have_lost_ghost_dance_shroud_recently"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare successive hits, block and miss at zero and positive cooldown recovery. Does the timer persist at cap, through swaps and on boss entry?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Rare controls cover refresh and non-stacking. Boss uses a fixed replenishment interval."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice consumes shrouds on damaging hits and applies timed regeneration."
+          }
+        }
+      }
+    },
+    {
+      "id": "convalescence_recharge_end",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Convalescence"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "protected recharge termination"
+      },
+      "summary": "Reservation grants a separate recharge skill. Its cooldown pauses during the buff, but early termination needs controls.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked ConvalescencePlayer 486 sets 621, ConvalescenceActivePlayer 487 sets 622. Preview act_int.lua:4084, act_int.lua:4194",
+        "url": "https://poe2db.tw/us/Convalescence",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "display_skill_reserves_in_all_weapon_sets",
+          "display_this_skill_cooldown_does_not_recover_during_buff",
+          "base_skill_effect_duration"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare partial and full energy shield, a hit during casting and a weapon swap. Does protection end early and when does cooldown recovery begin?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Boss clears protection at full shield and pauses cooldown. Supported costs 24 and 26 still cast at 20 mana. Rare uses fixed parameters, grouped handling lacks activation and stress assumes uptime.",
+            "test": "tests/test_survival_calibration.py::test_boss_convalescence_takes_time_and_requires_resources"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Eight Comet profiles used modified actions and ended protection at full shield or expiry. Injected disabled rows still cast and missing rows allow free legacy activation."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview reserves 30 Spirit and reports modified action cost, duration and cooldown. Invalid Spirit and attributes still return action numbers."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Practice HUD omitted the blocked reason for an injected disabled Convalescence action."
+          }
+        },
+        "next": "Measure full shield and hits during casting, cancellation and weapon swaps in 1.0. Share effective action parameters with legal reservation checks across encounters and block disabled Lab actions."
+      }
+    },
+    {
+      "id": "blink_roll_availability",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Blink"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "dodge replacement availability"
+      },
+      "summary": "Blink replaces dodge roll and requires reservation in both weapon sets. Its 4.9 metre travel and cooldown do not establish continuous avoidance.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked BlinkPlayer 427 sets 536, BlinkReservationPlayer 9009 sets 8870. Preview act_int.lua:1193, act_int.lua:1303",
+        "url": "https://poe2db.tw/us/Blink",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "display_skill_reserves_in_all_weapon_sets",
+          "blink_travel_distance",
+          "blink_valid_placement_search_radius"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "A buff-based avoidance adjustment does not track individual uses."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice checks a timer and can cancel a windup before teleporting."
+          }
+        }
+      }
+    },
+    {
+      "id": "blasphemy_aura_exit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Blasphemy"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "curse aura coverage"
+      },
+      "summary": "Socketed curses reserve Spirit and apply in an aura. Sustained curse coverage depends on target movement and curse limits.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked BlasphemyPlayer 9000 sets 8861. Preview act_int.lua:950",
+        "url": "https://poe2db.tw/us/Blasphemy",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "curse_apply_as_aura",
+          "blasphemy_base_spirit_reservation_per_socketed_curse"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Measure onset and expiry while crossing the aura edge with one or two curses. Does a manual curse supersede the aura at the limit? Include an immune control."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "The pack model can assume full curse coverage."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice uses a radius test and short refresh for Elemental Weakness."
+          }
+        }
+      }
+    },
+    {
+      "id": "snipers_mark_activation_reward",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Sniper's Mark"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "mark consumption frenzy reward"
+      },
+      "summary": "The 1.0 consumption reward depends on rarity. A preserved activation may differ from actual mark consumption.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked SnipersMarkPlayer 47 sets 53. Preview act_dex.lua:7532",
+        "url": "https://poe2db.tw/us/Snipers_Mark",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "number_of_marks_allowed_per_type",
+          "base_skill_effect_duration",
+          "enemy_additional_critical_strike_multiplier_against_self"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "At zero charges, compare non-critical and critical hits with and without Eternal Mark on normal, rare and unique enemies. Does a preserved first activation grant Frenzy?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Mark and ground state weights separate hit order. Verifier allows Frenzy at zero attack accuracy while rejecting ground."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Rare pays one instead of two. A preserved activation pays immediately. One binary Frenzy modifier covers all positive counts."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview uses maximum Frenzy for the enabled condition without an override. The condition cannot establish actual stacks."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Resonance and a disabled mark raised a synthetic conditional totem cap from one to three at zero crit."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The four-second crit threshold differs from verifier and ignores misses, consumption and spending."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "Mark uses and Frenzy counters appear in the HUD. The rare count and preserved reward need controls."
+          }
+        },
+        "next": "Record first and second critical hits with Eternal Mark at zero charges per rarity. Separate ground activation from consumption, then test paid casts and charge spending."
+      }
+    },
+    {
+      "id": "arctic_armour_hit_response",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Arctic Armour"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "reactive stage consumption"
+      },
+      "summary": "The barrier has five stages at level 20. The 1.0 burst no longer scales cold damage per stage.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked ArcticArmourPlayer 62 sets 70. Preview act_int.lua:288",
+        "url": "https://poe2db.tw/us/Arctic_Armour",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_active_skill_buff_stack_gain_frequency_ms",
+          "maximum_number_of_arctic_armour_stationary_stacks",
+          "active_skill_hit_damage_freeze_multiplier_+%_final",
+          "active_skill_chill_effect_+%_final"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare moving and stationary stage gain, then one and five stages against blocked melee, slam, rapid attacks and a projectile. Which contacts consume a stage and pay a burst?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice checks a bite event and can fall back to base cold damage."
+          }
+        }
+      }
+    },
+    {
+      "id": "elemental_storm_trigger_budget",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Elemental Storm"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "storm trigger and contact budget"
+      },
+      "summary": "The stationary storm has three elemental damage sets. A five-second duration and 250 ms interval do not guarantee all ticks land.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked ElementalStormPlayer 405 sets 508/509/510/511. Preview other.lua:5115",
+        "url": "https://poe2db.tw/us/Elemental_Storm",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "is_triggered_elemental_storm",
+          "tornado_base_damage_interval_ms",
+          "base_skill_effect_duration",
+          "active_skill_base_area_of_effect_radius",
+          "global_cannot_crit"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Which direct and triggered critical hits start a storm? Compare tied elements, no crit, insufficient mana and target exit, then count paid overlapping ticks."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice selects the strongest hit element and spends mana. Check trigger eligibility and ties."
+          }
+        }
+      }
+    },
+    {
+      "id": "covenant_zone_and_tribute",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Covenant of Beidat"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "zone and tribute persistence"
+      },
+      "summary": "The ten-second Covenant zone and 24-second Tribute have separate durations. Sacrifice and pinned-target requirements affect the payoff.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked CovenantOfBeidatPlayer 691 sets 889. Preview other.lua:24675",
+        "url": "https://poe2db.tw/us/Covenant_of_Beidat",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_effect_duration",
+          "base_secondary_skill_effect_duration",
+          "skill_buff_grants_spell_damage_+%_final",
+          "skill_buff_grants_recover_%_maximum_mana_on_kill",
+          "skill_buff_grants_non_skill_base_all_damage_%_to_gain_as_physical_against_pinned_enemies_per_undead_minion_sacrificed"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare zero and one undead sacrifice, pinned and unpinned enemies, inside and outside the zone. What persists after mana exhaustion or recasting?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Percentage-cost tests do not establish Tribute uptime."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice checks zone presence and mana drain. Sacrifice benefits need independent controls."
+          }
+        }
+      }
+    },
+    {
+      "id": "meditate_overflow_interrupt",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Meditate"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "channel overflow interruption"
+      },
+      "summary": "Meditate channels recharge into overflow. Damage interruptions and post-channel overflow duration affect realised defence.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked MeditatePlayer 9063 sets 8957. Preview other.lua:11052",
+        "url": "https://poe2db.tw/us/Meditate",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "meditate_energy_shield_recharge_rate_+%_final",
+          "can_perform_skill_while_moving"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare blocked, absorbed and damaging contacts during a paid channel at partial and full shield. When does recharge stop and how long does overflow persist?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice tracks channel state and a shield ceiling. Interruption and retention require measurement."
+          }
+        }
+      }
+    },
+    {
+      "id": "time_freeze_resistance_window",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Time Freeze"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "repeat time stop resistance"
+      },
+      "summary": "Time Freeze has its own three-second duration and 30-second resistance window, separate from cold freeze.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked TimeFreezePlayer 9079 sets 8980. Preview other.lua:19181",
+        "url": "https://poe2db.tw/us/Time_Freeze",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_effect_duration",
+          "time_freeze_resistance_duration_ms",
+          "active_skill_base_area_of_effect_radius"
+        ],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare normal and boss targets just before and after the resistance window using a legal cooldown reset. Do already emitted attacks and phase timers pause?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice halves repeat duration and removes pending threats. Check projectile and phase behaviour."
+          }
+        }
+      }
+    },
+    {
+      "id": "time_snap_reset_scope",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Time Snap"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "cooldown reset eligibility"
+      },
+      "summary": "Time Snap describes a reset of other skills. Its own 32.4 second cooldown does not identify all eligible timers.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 L20 Q0 unlinked TimeSnapPlayer 9076 sets 8977 (GrantedEffectsPerLevel.Cooldown, no reset stat in set). Preview other.lua:19300",
+        "url": "https://poe2db.tw/us/Time_Snap",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+      },
+      "verification_questions": [
+        "Compare ordinary roll, spent Blink, triggered storm, paused Convalescence and a skill with multiple stored uses. Which timers reset, and is Time Snap itself excluded?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "pob2": {
+            "state": "partial",
+            "note": "Skill wording identifies other skills but does not enumerate timer classes."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice resets generic cooldowns and several separate timers including AI readiness."
+          }
+        }
+      }
+    },
+    {
+      "id": "alchemists_boon_passive_charge_income",
+      "coverage": {
+        "priority": 2,
+        "next": "Record both equipped flask counters from empty without kills at levels 4 and 20, quality 0 and 20. Compare disabled, wrong weapon set, partial charge carry, full caps and reduced charge gain.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Combat parameters map the per-minute stat. The active gem name alone does not establish an enabled, paid reservation."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview matched the rate at levels 4 and 20. Its global charge sum survived an inactive weapon set, insufficient Dexterity and over-reservation."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Boss ticks use a fixed 14 charges per minute from the gem name. The map loops lack matching elapsed-time generation."
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "Practice batches ten charges and substitutes 40 per minute when the measured parameter is missing. Verify source and timing before crediting recovery."
+          },
+          "inspector": {
+            "state": "partial",
+            "note": "The aura and periodic use count are visible. Confirm per-slot charge deltas, eligibility and overflow."
+          }
+        }
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Alchemist's Boon"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "passive flask charge generation"
+      },
+      "summary": "Active Alchemist's Boon supplies 24 to 40 charges per minute at levels 4 to 20, plus six at 20 standard quality. Slot eligibility, timing, carry and modifier interactions require separate controls.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 ActiveSkills 925, GrantedEffects 433, stat set 542, quality 238 and Preview charge-generation controls",
+        "url": "https://poe2db.tw/us/Alchemists_Boon",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_alchemists_boon_generate_x_charges_for_any_flask_per_minute"
+        ],
+        "validation": "Preview reported 0.4 and 0.5 charges per second at level 4, and 40/60 and 46/60 at level 20, for standard quality 0 and 20. The configured modifier does not prove actual charge delivery."
+      },
+      "verification_questions": [
+        "Does each equipped standard flask accrue independently, and when do fractional charges become usable?",
+        "Do local gain, map gain and weapon swaps apply to continuous charge generation or reset partial progress?"
       ]
     }
   ]
