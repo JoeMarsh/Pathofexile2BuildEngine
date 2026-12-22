@@ -630,6 +630,32 @@ def test_a_pack_dies_after_whole_uses():
     assert _whole_uses(.4, 1., 29e3, 28e3, 1.) == 1.4
 
 
+def test_monsters_walk_up_and_hit_as_in_the_client():
+    from poe2_engine import sim
+    assert sim._closing_seconds(1.0) == 0, "nobody has to walk to a melee fighter"
+    assert sim._closing_seconds(5.0) == pytest.approx(3.5 / 3.2)
+    assert sim._closing_seconds(30.0) == sim._closing_seconds(10.5) == pytest.approx(9 / 3.2), "they notice at 10.5 m"
+    assert sim._pack_attacks(8, 1., 1.) == pytest.approx(8 * .8 / 1.56)
+    assert sim._pack_attacks(32, 1., 0.) == pytest.approx(2 * sim._pack_attacks(8, 1., 0.)), "not all find room"
+    t15 = sim.MAP_PROFILES["waystone_t15"]
+    mean = t15.pack_hit * 1.025 * (sim.PHYSICAL_SHARE + sim.ELEMENTAL_SHARE * sim.ELEMENTAL_HIT + .02)
+    assert mean == pytest.approx(471, rel=.02)
+    boss = t15.boss_profile
+    assert 562 <= boss.base_phys_hit <= boss.base_ele_hit <= 1_700 and 1_764 <= boss.slam_phys <= boss.slam_ele <= 4_290
+
+
+def test_an_ordinary_life_build_survives_t15_and_a_fragile_one_does_not(gd):
+    """A filmed 1.0 player with 3,006 life farms T15 maps. With the old hits such a build died in 97 of 100."""
+    from poe2_engine.sim import simulate_map_suite
+    alive = {}
+    for life in (1_000., 3_000.):
+        st = replace(stats(), effective_dps=3e5, physical_dps=3e5, life=life, life_regen=.02 * life, energy_shield=0.,
+                     fire_res=75., cold_res=75., lightning_res=75., phys_max_hit=life, min_ele_max_hit=4 * life,
+                     fire_max_hit=4 * life, cold_max_hit=4 * life, lightning_max_hit=4 * life, chaos_max_hit=life)
+        alive[life] = simulate_map_suite(st, main_gem=gd.find_gem("Sunder"), profile="waystone_t15", runs=140, seed=7).deathless_rate
+    assert alive[3_000.] > .9 and alive[1_000.] < .4, alive
+
+
 def test_dead_monsters_stop_attacking():
     from poe2_engine.sim import _attackers_left
     assert _attackers_left(.3, 3., 1.) == 1.0, "a skill that reaches all of them kills them all at the end"
@@ -662,8 +688,8 @@ def test_an_orb_fires_every_four_seconds_however_fast_it_is_cast(gd):
 def test_maps_charge_a_skill_that_is_paid_with_energy_shield(gd):
     from poe2_engine.sim import simulate_map_run
     gem = gd.find_gem("Soul Extraction")
-    st = replace(stats(speed=3.0), effective_dps=3e5, life=2000., energy_shield=5000., es_recharge_rate=700., es_recharge_delay=2.,
-                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=9000., min_ele_max_hit=15000.)
+    st = replace(stats(speed=3.0), effective_dps=3e5, life=800., energy_shield=2000., es_recharge_rate=700., es_recharge_delay=2.,
+                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=2800., min_ele_max_hit=11200.)
     run = lambda s: simulate_map_run(s, main_gem=gem, runs=200, seed=3)
     free, paid = run(st), run(replace(st, es_per_second_cost=200.0))
     assert paid.deathless_rate < free.deathless_rate - .2, "a shield that is paid out and not recharged protects less"

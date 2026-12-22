@@ -28,7 +28,7 @@ def _stats(**changes):
 
 def _profile(**changes):
     base = MAP_PROFILES["waystone_t15_juiced"]
-    quiet = replace(base, pack_dps_incoming=0, num_packs=10, num_rares=1,
+    quiet = replace(base, pack_hit=0, num_packs=10, num_rares=1,
                     boss_profile=replace(base.boss_profile, hp=1))
     return replace(quiet, **changes)
 

@@ -34,7 +34,7 @@ def rare(monkeypatch):
     def simulate(stats, *, seconds=3, burst=1_000, **kwargs):
         # Midpoint of rare HP roll is 1.05. No travel/recovery after kill.
         profile = replace(sim.MAP_PROFILES["waystone_t15_juiced"], num_packs=10,
-                          distance_between_packs=0, pack_dps_incoming=0,
+                          distance_between_packs=0, pack_hit=0,
                           num_rares=1, rare_hp=stats.effective_dps * seconds / 1.05,
                           rare_burst_hit=burst)
         state.clear()

@@ -29,7 +29,7 @@ def _map(monkeypatch, stats, *, rare=None, rare_hp=1, burst=0):
     monkeypatch.setattr(sim, "simulate_boss_encounter", boss)
     scenario = sim.MapScenario("control", "control", 1, "", ground_hazard_p=0, ambush_p=0)
     profile = replace(sim.MAP_PROFILES["waystone_t15_juiced"], num_packs=10,
-                      distance_between_packs=0, pack_dps_incoming=0, mob_hp=1,
+                      distance_between_packs=0, pack_hit=0, mob_hp=1,
                       num_rares=1, rare_hp=rare_hp / 1.05, rare_burst_hit=burst)
     report = sim.simulate_map_run(stats, profile=profile, scenario=scenario, runs=1,
                                   playstyle="hardcore", rare_stats=rare)

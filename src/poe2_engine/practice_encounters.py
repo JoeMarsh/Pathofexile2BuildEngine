@@ -15,6 +15,6 @@ def practice_encounters(repeats=4):
             key = f"{plan['preset']}-{plan['seed']}"
             plans[key] = dict(plan, packs=packs[start:start+3], first=start, totalPacks=len(packs),
                               area=sc.route_area, mobHP=profile.mob_hp, rareHP=profile.rare_hp * sc.rare_hp_mult,
-                              packHit=profile.pack_dps_incoming * .52, rareHit=profile.rare_burst_hit,
+                              packHit=profile.pack_hit, rareHit=profile.rare_burst_hit,
                               shockChance=sc.shock_ground_p, hazardChance=sc.ground_hazard_p)
     return dict(version=VERSION, maps=plans)

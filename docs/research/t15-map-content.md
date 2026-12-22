@@ -4,6 +4,8 @@ This note answers two questions for the T15 map model. How many bosses and extra
 
 "The file states" means a client record says it. "I infer" means I worked it out. Files show what can happen, not how often.
 
+One part has been applied since. Speed, attack time and damage of ordinary monsters, rares and map bosses in the simulator now come from the same client tables (rule `map_monster_contact`). Each skill's damage was read with `scripts/client_files.mjs` and weighted by the packs of 148 maps. The number of packs in a map, the time monsters wait between attacks and the extra uniques below are still assumptions or missing.
+
 ## Short answers
 
 - **Bosses.** 98 ordinary maps are placed on the 1.0 Atlas. 94 list one map boss and 4 list two. Two more, Mausoleum and Ghetto, list one boss that summons a second unique with its own life bar.

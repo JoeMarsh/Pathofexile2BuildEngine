@@ -19,7 +19,7 @@ from poe2_engine.melee_discovery import armour_opener, witnessed_stance
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 
 MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC = 2.20
-CROSSBOW_AMMO_SWITCH_SECONDS = 0.12
+CROSSBOW_AMMO_SWITCH_SECONDS = 0.36  # change_ammo.atl: the new bolt is ready, the player is free after 0.58
 WEAPON_OR_SKILL_SWAP_SECONDS = 0.18
 SUSTAINED_BOSS_HORIZON_SECONDS = 60.0
 

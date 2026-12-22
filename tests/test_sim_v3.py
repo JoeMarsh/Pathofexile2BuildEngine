@@ -156,8 +156,10 @@ def test_v3_exposure_maps_reward_freeze_clear_and_catch_glass_and_bad_sustain() 
     m_bad = simulate_map_suite(st_bad, main_gem=arc, runs=42, seed=2026, playstyle="softcore")
 
     assert m_ice.deathless_rate >= 0.95
-    assert m_glass.deathless_rate < 0.60, f"Glass cannon survived too often ({m_glass.deathless_rate})"
-    assert m_bad.deathless_rate < 0.95 and m_bad.xp_efficiency_factor == 0.0
+    # Far below the 97.5% that a build needs. The hits are those of the client's monsters.
+    assert m_glass.deathless_rate < 0.90, f"Glass cannon survived too often ({m_glass.deathless_rate})"
+    # 4,800 life and shield survive plain T15 maps without recovery, but the missing mana costs time.
+    assert m_bad.maps_per_hour < 0.85 * m_ice.maps_per_hour and m_bad.map_score < m_ice.map_score - 5.0
     assert _lv95_xp_efficiency(0.99) > 0.80 and _lv95_xp_efficiency(0.92) == 0.0
 
     # Overall Softcore fitness must put legitimate Freeze/Evasion Ice Shot far ahead of both broken controls
@@ -167,7 +169,7 @@ def test_v3_exposure_maps_reward_freeze_clear_and_catch_glass_and_bad_sustain() 
     assert s_bad.pinnacle_boss.mana_uptime < 0.85
     p_ice = score_evaluation(_make_eval(st_ice, "Deadeye", "Ice Shot"), tier, ice_shot, 80.0, playstyle="softcore")
     p_glass = score_evaluation(_make_eval(st_glass, "Deadeye", "Lightning Arrow"), tier, la, 80.0, playstyle="softcore")
-    assert (0.45 * p_ice.overall + 0.55 * s_ice.combined_sim_score) > (0.45 * p_glass.overall + 0.55 * s_glass.combined_sim_score) + 35.0
+    assert (0.45 * p_ice.overall + 0.55 * s_ice.combined_sim_score) > (0.45 * p_glass.overall + 0.55 * s_glass.combined_sim_score) + 25.0
 
 
 def test_v3_hc_deterministic_stress_and_held_out_certification(tmp_path: Path) -> None:

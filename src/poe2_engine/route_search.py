@@ -22,7 +22,7 @@ def _profile_route():
                                    "attack_test_min": attack * .65, "attack_test_max": attack}]})
 
     for i in range(mp.num_packs):
-        step("pack", mp.mobs_per_pack, mp.mob_hp, mp.pack_dps_incoming / 2)
+        step("pack", mp.mobs_per_pack, mp.mob_hp, mp.pack_hit)
         if (i + 1) % (mp.num_packs // mp.num_rares) == 0:
             step("rare", 1, mp.rare_hp, mp.rare_burst_hit / 3)
     step("boss", 1, mp.boss_profile.hp, mp.boss_profile.base_phys_hit)

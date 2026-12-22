@@ -6379,6 +6379,51 @@
         },
         "next": "Choose Snap's stat set in the search from the Ailment that is supplied."
       }
+    },
+    {
+      "id": "map_monster_contact",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "monster",
+        "name": "Ordinary, magic and rare monsters and bosses of maps"
+      },
+      "consumer": {
+        "kind": "defence",
+        "name": "Hits a build takes in maps"
+      },
+      "summary": "Melee monsters walk up at 3.2 m/s once they notice the player at 10.5 m, so a ranged build has up to 2.8 seconds before they strike. A monster in contact attacks every 1.56 seconds with a fifth of the time spent waiting. Rarity adds life but no damage.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: MonsterVarieties (MovementSpeed, AttackSpeed, MinAgroRange, MaximumAttackDistance, DamageMultiplier), DefaultMonsterStats, GrantedEffectStatSets, Mods MonsterRare5 and MonsterMagic2, weighted by EndgameMaps.MonsterPacks of 148 maps. Read with scripts/client_files.mjs.",
+        "url": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "monster_life_+%_final_from_rarity"
+        ],
+        "validation": "At level 79 a monster's skill hits for 471 on average, 85% of them physical, 13% elemental, 2% chaos. The largest skill averages 642, a tenth exceed 1,260. Of 94 map bosses the median skill hits for 709 and the median largest for 1,764. The engine had 675 for a normal hit, 4,300 for a rare, 1,600 to 8,500 for a boss, and let monsters close in within 0.62 seconds. With those numbers a character with 3,000 life and 75% resistances finished 3 to 58% of T15 maps without a death. Now it is 92 to 99%, and 85% in the juiced profile at high damage. The linked 1.0 film shows a T15 map with 3,006 life. Twelve captured leaders move by -0.5 to +5.9 points."
+      },
+      "verification_questions": [
+        "What share of the time does a monster in reach of the player attack, and how many of a pack find room at once?",
+        "How many packs does a T15 map hold? A pack has 5.1 monsters in the client and 8 in the engine, with 50 packs."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count packs and hits taken per map on 1.0 footage of a build without shield.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player and the number of packs are assumptions.",
+            "test": "tests/test_audited_prices.py::test_monsters_walk_up_and_hit_as_in_the_client"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Maps no longer reject ordinary life builds.",
+            "test": "tests/test_audited_prices.py::test_an_ordinary_life_build_survives_t15_and_a_fragile_one_does_not"
+          }
+        }
+      }
     }
   ]
 }

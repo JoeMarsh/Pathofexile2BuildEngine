@@ -273,8 +273,8 @@ class MapProfile:
     num_rares: int
     rare_hp: float
     distance_between_packs: float  # meters between packs; PoE2 base moveSpeedMod 1.0 = 3.7 m/s
-    pack_dps_incoming: float
-    rare_burst_hit: float
+    pack_hit: float  # a physical hit of an ordinary monster
+    rare_burst_hit: float  # the largest skill of a rare monster, or the burst of one of its modifiers
     boss_profile: BossProfile
 
 
@@ -303,13 +303,13 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         name="T10 Waystone Boss",
         hp=950_000.0,
         hit_interval=1.35,
-        base_phys_hit=1_150.0,
-        base_ele_hit=1_850.0,
-        base_chaos_hit=500.0,
+        base_phys_hit=460.0,
+        base_ele_hit=740.0,
+        base_chaos_hit=200.0,
         slam_interval=6.2,
-        slam_phys=3_100.0,
-        slam_ele=6_200.0,
-        slam_chaos=1_250.0,
+        slam_phys=1_240.0,
+        slam_ele=2_480.0,
+        slam_chaos=500.0,
         timeout_seconds=90.0,
         phases=1,
         enemy_accuracy=_monster_accuracy(74, 1580.0),
@@ -322,14 +322,15 @@ BOSS_PROFILES: dict[str, BossProfile] = {
     "map_boss_t15": BossProfile(
         name="T15 Waystone Boss",
         hp=1_800_000.0,
+        # Client, 94 map bosses at level 79: the median skill hits for 709, the largest for 1,764 (median) to 4,290 (mean).
         hit_interval=1.25,
-        base_phys_hit=1_600.0,
-        base_ele_hit=2_400.0,
-        base_chaos_hit=700.0,
+        base_phys_hit=640.0,
+        base_ele_hit=960.0,
+        base_chaos_hit=280.0,
         slam_interval=6.0,
-        slam_phys=4_500.0,
-        slam_ele=8_500.0,
-        slam_chaos=1_800.0,
+        slam_phys=1_800.0,
+        slam_ele=3_400.0,
+        slam_chaos=720.0,
         timeout_seconds=90.0,
         phases=2,
         phase_thresholds=(0.50,),
@@ -426,6 +427,14 @@ LADDER_TIMEOUT_SECONDS = 300.0
 # kill of a long fight is not worth less than a fast kill of a short one at the same damage.
 LADDER_REFERENCE_DAMAGE = 7_350_000.0
 
+# Monsters of 148 maps in the client, weighted by their packs. Rarity adds life and no damage.
+MONSTER_SPEED, MONSTER_NOTICES, MONSTER_REACH = 3.2, 10.5, 1.5  # metres per second, and metres
+MELEE_SHARE, PHYSICAL_SHARE, ELEMENTAL_SHARE = 0.64, 0.85, 0.13  # of the monsters, of their skills
+ELEMENTAL_HIT = 1.84  # against a physical one at level 79
+MAGIC_LIFE = 2.48
+# One attack takes 1.56 seconds. How long monsters wait in between is not in the client, a fifth is an assumption.
+MONSTER_ATTACKS = 0.8 / 1.56
+
 MAP_PROFILES: dict[str, MapProfile] = {
     "waystone_t1": MapProfile(
         name="T1 Early Waystone",
@@ -435,19 +444,19 @@ MAP_PROFILES: dict[str, MapProfile] = {
         num_rares=3,
         rare_hp=75_000.0,
         distance_between_packs=13.0,
-        pack_dps_incoming=450.0,
-        rare_burst_hit=2_200.0,
+        pack_hit=235.0,
+        rare_burst_hit=800.0,
         boss_profile=BossProfile(
             name="T1 Map Boss",
             hp=320_000.0,
             hit_interval=1.4,
-            base_phys_hit=900.0,
-            base_ele_hit=1_400.0,
-            base_chaos_hit=400.0,
+            base_phys_hit=360.0,
+            base_ele_hit=560.0,
+            base_chaos_hit=160.0,
             slam_interval=6.5,
-            slam_phys=2_400.0,
-            slam_ele=4_500.0,
-            slam_chaos=900.0,
+            slam_phys=960.0,
+            slam_ele=1_800.0,
+            slam_chaos=360.0,
             timeout_seconds=90.0,
             phases=1,
             enemy_accuracy=_monster_accuracy(65, 1114.0),
@@ -462,8 +471,8 @@ MAP_PROFILES: dict[str, MapProfile] = {
         num_rares=4,
         rare_hp=175_000.0,
         distance_between_packs=13.0,
-        pack_dps_incoming=880.0,
-        rare_burst_hit=3_400.0,
+        pack_hit=340.0,
+        rare_burst_hit=1_050.0,
         boss_profile=BOSS_PROFILES["map_boss_t10"],
     ),
     "waystone_t15": MapProfile(
@@ -474,8 +483,8 @@ MAP_PROFILES: dict[str, MapProfile] = {
         num_rares=5,
         rare_hp=260_000.0,
         distance_between_packs=13.0,
-        pack_dps_incoming=1_180.0,
-        rare_burst_hit=4_300.0,
+        pack_hit=415.0,
+        rare_burst_hit=1_300.0,
         boss_profile=BOSS_PROFILES["map_boss_t15"],
     ),
     "waystone_t15_juiced": MapProfile(
@@ -486,8 +495,8 @@ MAP_PROFILES: dict[str, MapProfile] = {
         num_rares=6,
         rare_hp=340_000.0,
         distance_between_packs=13.0,
-        pack_dps_incoming=1_450.0,
-        rare_burst_hit=5_200.0,
+        pack_hit=510.0,
+        rare_burst_hit=1_570.0,
         boss_profile=BOSS_PROFILES["map_boss_t15"],
     ),
 }
@@ -3570,7 +3579,7 @@ def _compute_exposure_profile(
     - `first_hit_s`: time from pack engagement to first damaging hit (windup + charge/delay + projectile travel).
     - `init_cov_frac`: fraction of pack covered by the initial volley / explosion.
     - `cc_pack_frac` / `cc_rare_frac`: early neutralization from Freeze, Electrocute, Heavy Stun, and Minion/Totem aggro.
-    - `range_buffer_s`: engagement-distance time buffer before melee mobs close in (compressed in tight corridors).
+    - `range_buffer_s`: time until melee monsters have closed in (compressed in tight corridors).
     """
     tags = set(pack_gem.tags) if pack_gem is not None else set()
     mlow = pack_gem.name.lower() if pack_gem is not None else ""
@@ -3669,16 +3678,16 @@ def _compute_exposure_profile(
             standoff_m = max(0.0, g_range - g_lunge + g_backflip * 0.85)
             if g_arch in ("minion_pack", "totem_summon"):
                 standoff_m = max(standoff_m, 9.0)
-            range_buffer_s = max(0.0, min(0.62, (standoff_m - 2.0) / 14.5))
+            range_buffer_s = _closing_seconds(standoff_m)
     else:
         is_long_range = bool(tags & {"projectile", "chaining", "minion", "totem"}) or (
             "spell" in tags and "area" in tags and "melee" not in tags
         )
         is_medium_range = ("area" in tags or "slam" in tags or "nova" in tags or "travel" in tags) and not is_long_range
         if is_long_range:
-            range_buffer_s = 0.48
+            range_buffer_s = _closing_seconds(9.0)
         elif is_medium_range:
-            range_buffer_s = 0.20
+            range_buffer_s = _closing_seconds(5.0)
         else:
             range_buffer_s = 0.0
 
@@ -3721,6 +3730,16 @@ def _whole_uses(first: float, use: float, life: float, hit: float, reaches: floa
     """Shortest time to clear a pack with whole uses. What a use does beyond a monster's life is lost, and each use
     reaches only a part of the pack, 1 / `reaches`."""
     return first + (max(1.0, reaches) * math.ceil(life / hit - 1e-6) - 1.0) * use if life > 0 else first
+
+
+def _closing_seconds(standoff_m: float) -> float:
+    """Until monsters that fight in melee reach a player who attacks from this distance."""
+    return max(0.0, min(standoff_m, MONSTER_NOTICES) - MONSTER_REACH) / MONSTER_SPEED
+
+
+def _pack_attacks(monsters: float, melee_s: float, ranged_s: float) -> float:
+    """Attacks of a pack in these seconds of contact. In a large pack not all find room, so it grows with the root."""
+    return math.sqrt(8.0 * monsters) * MONSTER_ATTACKS * (MELEE_SHARE * melee_s + (1.0 - MELEE_SHARE) * ranged_s)
 
 
 def _attackers_left(first_hit: float, seconds: float, reaches: float) -> float:
@@ -3841,12 +3860,12 @@ def _select_best_pack_clear_option(
                 est_clear = est_clear / max(0.28, m_avail / max(1e-6, m_need))
 
         first_hit = exp["first_hit_s"] + max(0.0, float(opt.action_delay_s or 0.0)) * 0.5
-        range_buf = exp["range_buffer_s"] * sc_range_comp
+        range_buf = exp["range_buffer_s"] * sc_range_comp / sc_mspd
         neutralize = first_hit + (1.0 - exp["init_cov_frac"]) * 0.45 * est_clear
         melee_w = max(0.0, min(est_clear, neutralize) - range_buf) + max(0.0, est_clear - max(neutralize, range_buf)) * (
             1.0 - exp["cc_pack_frac"] * 0.86)
         ranged_w = max(0.0, min(est_clear, neutralize * 0.75)) + max(0.0, est_clear - neutralize) * (1.0 - exp["cc_pack_frac"] * 0.73)
-        exp_hits = (melee_w * 2.1 + ranged_w * 0.95) * sc_mspd * _attackers_left(
+        exp_hits = _pack_attacks(mp.mobs_per_pack, melee_w, ranged_w) * sc_mspd * _attackers_left(
             first_hit, est_clear, mp.mobs_per_pack / cov)
         cost = est_clear + risk_w * exp_hits
         if cost < best_cost:
@@ -4254,7 +4273,7 @@ def simulate_map_run(
         cc_pack_frac /= 1 + max(device["threshold"], device["stunThreshold"])
         if has_off_curse_map:
             pack_curse_factor *= 1 - .15 * device["curseLoss"]
-    eff_range_buf = exp_prof["range_buffer_s"] * sc_range_comp
+    eff_range_buf = exp_prof["range_buffer_s"] * sc_range_comp / sc_mspd
 
     # Scale map DPS by scenario extra ele res
     eff_dps = max(1.0, eff_dps * ele_res_dps_mult)
@@ -4358,7 +4377,7 @@ def simulate_map_run(
         chaos_extra = add_chaos + .18 * device["poison"]
     travel_scale = 13 * move_mps
     neutralize_rate = (1.0 - init_cov_frac) * 0.45
-    single_mob_raw = mp.pack_dps_incoming * 0.52 * pack_inc_dmg_mult * sc_mdmg
+    single_mob_raw = mp.pack_hit * pack_inc_dmg_mult * sc_mdmg
     pack_base_dps = eff_dps * pack_curse_factor
     pack_use_s = _use_seconds(pack_gem, stats, sk_up_pack * pack_rot)
     pack_use_hit = pack_base_dps * pack_use_s
@@ -4503,9 +4522,9 @@ def simulate_map_run(
                 q = packs[idx]
                 mobs = q["count"]
                 step_travel = eff_pack_dist * q["gap"] / travel_scale
-                quality = 1.55 if q["magic"] else 1.
+                quality = MAGIC_LIFE if q["magic"] else 1.
                 flask_gain = flask_mult * FLASK_CHARGES["magic" if q["magic"] else "normal"]
-                pressure = (mobs / 8)**.5 * (1.25 if q["magic"] else 1)
+                pressure = 1.25 if q["magic"] else 1.
                 pressure *= pressure_mult
                 if idx + 1 < len(packs):
                     nxt = packs[idx+1]
@@ -4554,7 +4573,7 @@ def simulate_map_run(
                 # Only collateral damage during paid attacks. Cap by the exposed
                 # share of the next pack. Award kills and recovery on arrival once.
                 carry = contact * nxt["count"] * min(
-                    mp.mob_hp * (.85 if not nxt["magic"] else 1.55 * .85),
+                    mp.mob_hp * (.85 if not nxt["magic"] else MAGIC_LIFE * .85),
                     est_clear * eff_dps * pack_curse_factor)
             # Pay the opening cast before any leech or on-kill recovery.
             # A life cost alone cannot kill. Price further uses over the
@@ -4580,7 +4599,7 @@ def simulate_map_run(
             ranged_win = (ranged_start if ranged_start > 0.0 else 0.0) + tail * (1.0 - cc_active_p * 0.85)
 
             # Expected discrete pack attacks during exposure
-            exp_hits = (melee_win * 2.1 + ranged_win * 0.95) * sc_mspd * pressure
+            exp_hits = _pack_attacks(mobs, melee_win, ranged_win) * sc_mspd * pressure
             if mobs > coverage:
                 exp_hits *= _attackers_left(first_hit_s, t_clear, mobs / coverage)
             n_hits = int(exp_hits)
@@ -4591,15 +4610,15 @@ def simulate_map_run(
                 n_hits += 1  # stray projectile in flight
             if roll() < sc_ambush_p:
                 n_hits += 1 + (1 if roll() < 0.35 else 0)  # corridor / flank ambush
-            if n_hits > 6:
-                n_hits = 6
+            if n_hits > 9:
+                n_hits = 9
 
             for _h in range(n_hits):
                 hroll = roll()
-                is_p = hroll < 0.50
-                is_e = 0.50 <= hroll < 0.88
-                is_c = hroll >= 0.88
-                raw_h = single_mob_raw * (1.28 if is_e else (0.72 if is_c else 1.0)) * (.75 + (1.30 - .75) * roll())
+                is_p = hroll < PHYSICAL_SHARE
+                is_e = PHYSICAL_SHARE <= hroll < PHYSICAL_SHARE + ELEMENTAL_SHARE
+                is_c = hroll >= PHYSICAL_SHARE + ELEMENTAL_SHARE
+                raw_h = single_mob_raw * (ELEMENTAL_HIT if is_e else 1.0) * (.75 + (1.30 - .75) * roll())
                 es, mana, life, ghost_shrouds, es_recharge_delay = _apply_discrete_hit(
                     raw_h, is_p, is_e, is_c, es, mana, life, ghost_shrouds, es_recharge_delay, shock_m
                 )
@@ -4611,7 +4630,7 @@ def simulate_map_run(
 
             # Residual ground effect / on-death hazard (tests actual recovery even on 1-shot clearers!)
             if roll() < sc_ground_p:
-                g_raw = (mp.pack_dps_incoming * 0.42) * sc_mdmg * shock_m * (0.65 * ele_res_mult + 0.35 * chaos_res_mult) * 1.35
+                g_raw = (mp.pack_hit * 1.2) * sc_mdmg * shock_m * (0.65 * ele_res_mult + 0.35 * chaos_res_mult) * 1.35
                 if g_raw > 0.0:
                     es_recharge_delay = es_delay_cfg
                     es, mana, life, _ = _apply_hit_damage(
@@ -4804,7 +4823,7 @@ def simulate_map_run(
                         atk_t += rng.uniform(1.15, 1.75) / sc_mspd
                         swing_idx += 1
                         continue
-                    hit_scale = (1.0 if is_heavy else 0.55) * (1.20 if is_e else (0.68 if is_c else 1.0))
+                    hit_scale = (1.0 if is_heavy else 0.4) * (1.20 if is_e else (0.68 if is_c else 1.0))
                     raw_r = mp.rare_burst_hit * hit_scale * rare_inc_dmg_mult * sc_mdmg * rng.uniform(0.82, 1.18)
                     es, mana, life, ghost_shrouds, es_recharge_delay = _apply_discrete_hit(
                         raw_r, is_p, is_e, is_c, es, mana, life, ghost_shrouds, es_recharge_delay, shock_r
