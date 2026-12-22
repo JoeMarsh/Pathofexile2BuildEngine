@@ -26,10 +26,17 @@ LANES = (("endgame", "softcore", False, 6), ("endgame", "hardcore", False, 6),
 
 
 def allocation(mode):
-    """Keep the original playstyle proportions in each independent search."""
-    if mode not in ("official", "split", "experimental"):
+    """Keep the original playstyle proportions in each independent search.
+
+    Two "half" campaigns fit side by side and compare two search policies in the same hours: five equal lanes of two
+    workers. A lane of one worker would run without the pool that survives a crash, so the middle budget waits."""
+    if mode not in ("official", "half", "split", "experimental"):
         raise ValueError("Invalid search allocation")
     for budget, playstyle, single, workers in LANES:
+        if mode == "half":
+            if budget == "mid_game":
+                continue
+            workers = 2
         for experimental in ((False, True) if mode == "split" else (mode == "experimental",)):
             yield budget, playstyle, single, workers // 2 if mode == "split" else workers, experimental
 

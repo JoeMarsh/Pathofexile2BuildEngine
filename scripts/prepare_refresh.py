@@ -64,9 +64,10 @@ def prepare(dest, previous, preview, economy, *, repriced=None, search='official
         if original["python"] != sys.version or original["preview"] != git(preview, "rev-parse", "HEAD"):
             raise ValueError("Select the original Preview revision and Python version")
         economy = replay_source / "data/cache/economy_Standard.json"
-    if repriced and previous and search != 'official':
+    research = search in ("split", "experimental")
+    if repriced and previous and research:
         raise ValueError("Experimental lanes do not take hints from old campaigns")
-    if search != 'official' and not repriced:
+    if research and not repriced:
         raise ValueError('Experimental training requires a paired replay')
     if dest.exists():
         raise FileExistsError(dest)
@@ -133,7 +134,7 @@ def prepare(dest, previous, preview, economy, *, repriced=None, search='official
             (frozen / "economy_Standard.json").write_text(json.dumps(priced, indent=2), encoding="utf-8")
         if repriced:
             check_replay_inputs(stage, report["replay"])
-            if search != "official" and not report["replay"].get("paired"):
+            if research and not report["replay"].get("paired"):
                 raise ValueError("Missing paired results")
         hint_sources = {}
         for budget, playstyle, single, workers, experimental in allocation(search):
@@ -201,7 +202,7 @@ def prepare(dest, previous, preview, economy, *, repriced=None, search='official
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay-source", type=Path, help="Reuse a frozen engine with matching replay hashes")
-    parser.add_argument("--search", choices=("official", "split", "experimental"), default="official")
+    parser.add_argument("--search", choices=("official", "half", "split", "experimental"), default="official")
     parser.add_argument("--policy", choices=("hybrid", "evolution"), default="hybrid",
                         help="evolution is plain training without the discovery search. Use it as the control")
     parser.add_argument("--dest", type=Path, required=True)

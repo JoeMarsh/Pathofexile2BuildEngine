@@ -15,6 +15,7 @@ from typing import Any
 
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
+from poe2_engine.gas_rotation import pustules_kept
 from poe2_engine.melee_discovery import armour_opener, witnessed_stance
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 
@@ -1104,6 +1105,7 @@ def _paid_boss_cycle(
             * fuel_mult
             * proc_part_mult
             * infusion_mult
+            * pustules_kept(main_gem, stats, group_witnesses)
         )
         proxy_rule_id = ""
         proxy_tier = 0
@@ -1505,7 +1507,7 @@ def _solo_pack_config(earned_cfg, level, main_skill):
     """A fresh pack has not paid for a boss opener or a wall trigger."""
     cfg = dict(earned_cfg or HONEST_BOSS_CONFIG)
     for key in ("conditionEnemyFrozen", "ascDetonatedByDetonator", "conditionShieldWallSlammed",
-                "conditionEnemySunderedArmour"):
+                "conditionEnemySunderedArmour", "pustuleDamageTaken"):
         cfg.pop(key, None)
     if main_skill in ("Shield Wall", "Sunder"):
         cfg.pop("conditionEnemyArmourBroken", None)

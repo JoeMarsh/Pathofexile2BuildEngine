@@ -69,14 +69,23 @@ def test_partial_setup_preserves_rolls_and_only_buys_missing_hand(gd):
     assert len(spec["items"]) == 2 and preserved in spec["items"]
 
 
-def test_single_hand_needs_witness_and_lower_budget(gd):
+def test_an_imported_generator_is_bound_to_the_set_that_holds_the_pair(gd):
+    from poe2_engine.charge_discovery import bind_worn_pair
+    sword = "Rarity: UNIQUE\nGreentusk\nSanctuary Sword"
     spec = original()
-    assert not find(gd, spec, .99)
-    assert not find(gd, spec, 1, consumption=False)
-    proposal, = find(gd, spec, 1)
-    assert proposal["hands"] == (1,)
-    assert equip_charge_setup(gd, spec, proposal)
-    assert [it["slot"] for it in spec["items"]] == ["Weapon 1 Set 3"]
+    spec["skills"][1].update(set1=True, set2=True)
+    spec["items"] = [{"slot": "Weapon 1 Swap", "raw": sword}]
+    bind_worn_pair(gd, spec, gd.find_gem("Eviscerate"))
+    assert spec["skills"][1]["set1"], "one sword is no pair"
+    spec["items"].append({"slot": "Weapon 2 Swap", "raw": sword})
+    bind_worn_pair(gd, spec, gd.find_gem("Eviscerate"))
+    assert [spec["skills"][1][f"set{k}"] for k in (1, 2, 3)] == [False, True, False]
+
+
+def test_one_sword_of_the_pair_is_never_enough(gd):
+    assert not find(gd, original(), 1)
+    assert not find(gd, original(), 2, consumption=False)
+    assert find(gd, original(), 2)
 
 
 def test_joint_repair_obeys_socket_and_weapon_constraints(gd):

@@ -29,12 +29,17 @@ def charge_regulation_interval_s(skills_or_gems) -> float:
 
 
 def independent_source(groups):
-    # Counting consumption is sufficient. Never infer two triggers from dual wield,
-    # or assume a target starts Parried or that a reaction is always available.
-    return next((g for g in groups or () if g.frenzy_on_parried_consumption > 0
-                 and g.counts_as_consuming_parried and g.hit_chance > 0 and g.speed > 0
-                 and not (g.is_minion or g.is_meta or g.is_reservation or g.trigger_rate)
-                 and not g.label.lower().startswith(("clear", "set-2 clear"))), None)
+    """A hit that itself applies the debuff and counts as consuming it, as Engage does with a pair of Greentusks.
+    Never infer two triggers from dual wield, or assume a target starts Parried or that a parry is available."""
+    from .official_credit import allowed
+
+    source = next((g for g in groups or () if g.frenzy_on_parried_consumption > 0 and g.applies_parried_on_hit
+                   and g.counts_as_consuming_parried and g.hit_chance > 0 and g.speed > 0
+                   and not (g.is_minion or g.is_meta or g.is_reservation or g.trigger_rate)
+                   and not g.label.lower().startswith(("clear", "set-2 clear"))), None)
+    return source if source and allowed(
+        "greentusk_pair_refill", "refill", actor=source.gem_name, action="Frenzy Charges",
+        amount=source.frenzy_on_parried_consumption, unit="charges", source="charge_cycle") else None
 
 
 @dataclass(frozen=True)
@@ -180,7 +185,9 @@ def encounter_stats(stats, payment, dps):
         # ordinary on-hit gains. Only its earned surplus can cross full.
         recovered = payment["life_recovered"]
         fraction = min(1., payment.get("life_overflow", 0.) / recovered) if recovered > 0 else 0.
+    # The period already holds the setup, both swaps and the recovery of the resources.
     return replace(stats, effective_dps=dps, speed=rate, average_burst_hits=1.,
+                   skill_flags=dict(stats.skill_flags, paid_contact_cycle=True),
                    paid_overflow_fraction=fraction,
                    mana_cost=payment["mana"] * rate / max(.2, rate), mana_per_second_cost=0.,
                    life_cost=payment["life"] * rate / max(.2, rate), life_per_second_cost=0.,

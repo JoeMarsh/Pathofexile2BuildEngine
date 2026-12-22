@@ -44,6 +44,35 @@ def has_direct_cloud(gd: GameData, gem: GemInfo) -> bool:
                 and not needs_poisoned_target(gem))
 
 
+PUSTULES_ALIVE = 12
+PUSTULE_SECONDS = 1.6  # until the Poison of a gas cloud has set one off
+
+
+def pustules_grow(gd: GameData, main: GemInfo, witnesses) -> bool:
+    """A gas cloud cast by hand poisons Toxic Pustules, which then grow and burst. Its time and mana are paid as a
+    partner's. Clouds of a mirage or of the other weapon set are not assumed to lie under them."""
+    from .official_credit import allowed
+
+    if main.name != "Toxic Growth":
+        return False
+    own = next((w for w in witnesses or () if w.index == 1), None)
+    source = own and next((
+        w for w in witnesses if w.index != 1 and w.weapon_set == own.weapon_set and w.speed > 0
+        and w.label.lower().startswith("combo (") and w.gem_name in gd.gems_by_name
+        and has_direct_cloud(gd, gd.gems_by_name[w.gem_name])), None)
+    return bool(source and allowed("toxic_growth_outside_poison", "growth", actor=source.gem_name, action=main.name,
+                                   source="gas_rotation"))
+
+
+def pustules_kept(main: GemInfo, stats: BuildStats, witnesses) -> float:
+    """Share of the pustules that burst before newer ones take their place."""
+    if main.name != "Toxic Growth" or not any(w.index == 1 and w.stat_set == 2 for w in witnesses or ()):
+        return 1.0
+    own = next(w for w in witnesses if w.index == 1)
+    alive = stats.speed * max(1.0, own.projectile_count, stats.projectile_count) * PUSTULE_SECONDS
+    return min(1.0, PUSTULES_ALIVE / alive) if alive > 0 else 1.0
+
+
 def paid_ground_stats(
     gd: GameData, gem: GemInfo, base_ev: EvaluationResult, cloud_ev: EvaluationResult,
     blast_ev: EvaluationResult, *, pack: bool = False,

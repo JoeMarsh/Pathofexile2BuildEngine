@@ -51,7 +51,7 @@ def test_archive_preserves_verified_swap_and_bound_utility(gd):
     from poe2_engine.charge_discovery import equip_charge_setup
     from poe2_engine.trainer import preserve_verified_loadout
     entry = _verified_entry(custom_rare_items={},
-                            charge_setup=dict(item="Greentusk", skill="Engage", weapon_set=3, hands=[1]))
+                            charge_setup=dict(item="Greentusk", skill="Engage", weapon_set=3))
     swap = dict(slot="Weapon 1 Swap", raw="Rarity: RARE\nChanged\nGreatsword")
     main = dict(gems=[dict(name="Eviscerate")])
     curse = dict(gems=[dict(name="Blasphemy"), dict(name="Vulnerability")])
@@ -62,7 +62,7 @@ def test_archive_preserves_verified_swap_and_bound_utility(gd):
     after = dict(level=95, skills=[main, producer, dict(gems=[dict(name="Vulnerability")])], items=[swap])
     assert equip_charge_setup(gd, after, entry.charge_setup)
     assert after["skills"][2] == curse
-    assert [g["slot"] for g in after["items"]] == ["Weapon 1 Swap", "Weapon 1 Set 3"]
+    assert [g["slot"] for g in after["items"]] == ["Weapon 1 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3"]
     after["skills"][2]["gems"].pop()
     assert entry.charge_setup["verified_groups"][1] == curse
 

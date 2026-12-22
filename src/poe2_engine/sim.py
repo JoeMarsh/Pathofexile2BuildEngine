@@ -3373,6 +3373,10 @@ def _simulate_interleaved_waystone_route(
                         mana = min(max_mana, max(0.0, mana_avail - mana_need))
                 else:
                     duration = est_dur
+                if duration > 90.0:  # the time limit of its boss
+                    clock_s += 90.0
+                    dead = True
+                    break
 
                 step_overlap = eff_overlap * min(walk_s, duration)
                 run_travel_s += walk_s
@@ -4485,6 +4489,14 @@ def simulate_map_run(
             map_portals_left = map_plan["revives"]
         portal_penalty_t = 0.0
 
+        def _give_up() -> float:
+            """A build that needs longer for one pack or rare than it has for the boss fails the map there."""
+            nonlocal dead
+            dead = True
+            if not had_death:
+                first_failures["boss_timeout"] += 1
+            return mp.boss_profile.timeout_seconds
+
         def _handle_map_death(cause: str) -> bool:
             """Return True if run continues via portal retry, False if run is dead."""
             nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana
@@ -4569,6 +4581,9 @@ def simulate_map_run(
                 else:
                     mana = min(max_mana, max(0.0, mana_avail - mana_need))
 
+            if t_clear > mp.boss_profile.timeout_seconds:
+                pack_t += _give_up()
+                break
             if contact:
                 # Only collateral damage during paid attacks. Cap by the exposed
                 # share of the next pack. Award kills and recovery on arrival once.
@@ -4733,6 +4748,9 @@ def simulate_map_run(
                     if need > available + 1e-6:
                         total_mana_starved += 1
                         t_rare = est_rare / max(0.28, available / need)
+                if t_rare > mp.boss_profile.timeout_seconds:
+                    pack_t += _give_up()
+                    break
 
                 # Long fights can span several recharge delays. Apply recovery only
                 # for elapsed time between swings, never after a lethal hit.

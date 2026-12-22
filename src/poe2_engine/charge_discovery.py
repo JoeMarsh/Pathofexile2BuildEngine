@@ -19,7 +19,9 @@ class ChargeSetup:
     seconds: float
     attribute_changes: tuple[tuple[str, int], ...] = ()
     producer_group: dict | None = None
-    hands: tuple[int, ...] = (1, 2)
+
+
+SET_SUFFIX = {2: " Swap", 3: " Set 3"}
 
 
 def charge_producers(gd, consumer):
@@ -93,20 +95,48 @@ def _repair_travel(worker, gd, probe, deficit):
     return tuple(changes.items()), worker.evaluate_spec(trial)
 
 
-def _missing_hands(items, name):
-    """Reject occupied, incompatible or duplicate slots. Keep exact existing rolls."""
-    missing = {1, 2}
-    for item in items:
-        slot = item["slot"]
-        if not slot.endswith(" Set 3"):
+def _missing_hands(items, name, weapon_set):
+    """Reject occupied or incompatible slots. Keep exact existing rolls. A second set that only repeats the
+    weapons of the first is free."""
+    worn = {item["slot"]: item.get("raw", "") for item in items}
+    missing = []
+    for hand in (1, 2):
+        raw = worn.get(f"Weapon {hand}{SET_SUFFIX[weapon_set]}")
+        if raw is None or (weapon_set == 2 and raw and raw == worn.get(f"Weapon {hand}")):
+            missing.append(hand)
             continue
-        hand = next((h for h in missing if slot == f"Weapon {h} Set 3"), None)
-        lines = item.get("raw", "").strip().splitlines()
-        if (hand is None or len(lines) < 2 or lines[0].casefold() != "rarity: unique"
-                or lines[1] != name):
+        lines = raw.strip().splitlines()
+        if len(lines) < 2 or lines[0].casefold() != "rarity: unique" or lines[1] != name:
             return None
-        missing.remove(hand)
-    return sorted(missing)
+    return missing
+
+
+def _wear(items, weapon_set, missing, raw):
+    slots = [f"Weapon {hand}{SET_SUFFIX[weapon_set]}" for hand in missing]
+    return [*(it for it in items if it["slot"] not in slots), *(dict(slot=slot, raw=raw) for slot in slots)]
+
+
+def _bind(group, weapon_set):
+    group.update({f"set{k}": k == weapon_set for k in (1, 2, 3)})
+
+
+def bind_worn_pair(gd, spec, consumer):
+    """Players often leave the generator enabled in every set. It refills only in the set that holds the pair."""
+    worn = {i["slot"]: (*i.get("raw", "").strip().splitlines(), "", "")[1] for i in spec["items"]}
+    for i, producer, _ in _producer_groups(gd, spec, consumer, None):
+        for name in hand_candidates(gd, producer):
+            for weapon_set, suffix in SET_SUFFIX.items():
+                if all(worn.get(f"Weapon {hand}{suffix}") == name for hand in (1, 2)):
+                    _bind(spec["skills"][i], weapon_set)
+                    return
+
+
+def free_set(gd, spec):
+    """The third set needs its passive. Otherwise the second one can hold the weapons of the setup."""
+    if any("gain an additional weapon set" in str(line).lower()
+           for nid in spec["nodes"] for line in gd.nodes.get(int(nid), {}).get("stats", ())):
+        return None if 3 in spec.get("weaponSets", {}).values() else 3
+    return 2 if spec.get("activeWeaponSet", 1) == 1 else None
 
 
 def _producer_groups(gd, spec, consumer, tier):
@@ -130,9 +160,9 @@ def _producer_groups(gd, spec, consumer, tier):
         if (g.from_item or g.is_spirit or g.unlock_level > spec["level"]
                 or gd.gem_has_skill_type(g, "HasReservation")):
             continue
-        group = dict(label=f"Combo ({name} [frenzy_charge])", enabled=True, set1=False, set2=False,
-                     set3=True, includeInFullDPS=False, gems=[dict(name=name, id=g.id,
-                     level=min(tier.gem_level, g.natural_max_level), quality=tier.gem_quality)])
+        group = dict(label=f"Combo ({name} [frenzy_charge])", enabled=True, includeInFullDPS=False,
+                     gems=[dict(name=name, id=g.id, level=min(tier.gem_level, g.natural_max_level),
+                                quality=tier.gem_quality)])
         yield len(spec["skills"]), g, group
 
 
@@ -140,27 +170,17 @@ def discover_charge_setup(worker, gd, spec, consumer, economy, remaining, *, tie
     """Probe a free or partially assembled set, paying for only missing weapons."""
     from .uniques import format_unique_for_pob
 
-    if spec.get("one_button") or not any(
-        "gain an additional weapon set" in str(line).lower()
-        for nid in spec["nodes"] for line in gd.nodes.get(int(nid), {}).get("stats", ())
-    ):
-        return
-    if 3 in spec.get("weaponSets", {}).values():
+    weapon_set = None if spec.get("one_button") else free_set(gd, spec)
+    if weapon_set is None:
         return
     for i, producer, added in _producer_groups(gd, spec, consumer, tier):
         for name in hand_candidates(gd, producer):
-            missing = _missing_hands(spec["items"], name)
+            missing = _missing_hands(spec["items"], name, weapon_set)
             if missing is None or (not missing and added is None):
                 continue
-            hands = (1, 2)
             price = economy.price_of_unique(name) if missing else 0.
             if missing and price <= 0:
                 continue
-            # A hit which counts as consuming the debuff does not require
-            # applying it first. Probe that weaker fallback in a tight budget.
-            if tier and len(missing) * price > remaining and 2 in missing:
-                hands = (1,)
-                missing.remove(2)
             cost = len(missing) * price
             if cost > remaining or (not missing and added is None):
                 continue
@@ -168,13 +188,12 @@ def discover_charge_setup(worker, gd, spec, consumer, economy, remaining, *, tie
             if added:
                 probe["skills"].append(copy.deepcopy(added))
             raw = format_unique_for_pob(gd.uniques_by_name[name]["raw"])
-            for hand in missing:
-                probe["items"].append(dict(slot=f"Weapon {hand} Set 3", raw=raw))
-            probe["skills"][i].update(set1=False, set2=False, set3=True)
-            probe.update(mainSocketGroup=i + 1, activeWeaponSet=3, includeGroupWitness=True,
+            probe["items"] = _wear(probe["items"], weapon_set, missing, raw)
+            _bind(probe["skills"][i], weapon_set)
+            probe.update(mainSocketGroup=i + 1, activeWeaponSet=weapon_set, includeGroupWitness=True,
                          config={"enemyIsBoss": "Pinnacle", "enemyLevel": 82})
             ev = worker.evaluate_spec(probe)
-            if not ev.ok or ev.active_weapon_set != 3:
+            if not ev.ok or ev.active_weapon_set != weapon_set:
                 continue
             changes = ()
             if min(_margins(ev.stats).values()) < 0:
@@ -182,33 +201,33 @@ def discover_charge_setup(worker, gd, spec, consumer, economy, remaining, *, tie
                 if not repaired:
                     continue
                 changes, ev = repaired
-                if not ev.ok or ev.active_weapon_set != 3:
+                if not ev.ok or ev.active_weapon_set != weapon_set:
                     continue
             s = ev.stats
             if (s.disabled_item_slots or s.spirit_unreserved < 0
                     or any(getattr(s, k + "_val") < getattr(s, "req_" + k) for k in ("str", "dex", "int"))):
                 continue
             for hit in ev.group_witnesses:
-                if (hit.index != i + 1 or hit.gem_name != producer.name or hit.weapon_set != 3
-                        or (2 in hands and not hit.applies_parried_on_hit) or not hit.counts_as_consuming_parried
+                if (hit.index != i + 1 or hit.gem_name != producer.name or hit.weapon_set != weapon_set
+                        or not hit.applies_parried_on_hit or not hit.counts_as_consuming_parried
                         or not hit.preserves_parried_on_hit or hit.frenzy_on_parried_consumption <= 0
                         or hit.hit_chance <= 0 or hit.speed <= 0 or hit.life_cost >= s.life
                         or hit.mana_cost > getattr(s, "mana_unreserved", s.mana)):
                     continue
-                yield ChargeSetup(producer.name, name, 3, cost, hit.frenzy_on_parried_consumption,
-                                  hit.hit_chance, hit.life_cost, hit.mana_cost, 1 / hit.speed, changes, added, hands)
+                yield ChargeSetup(producer.name, name, weapon_set, cost, hit.frenzy_on_parried_consumption,
+                                  hit.hit_chance, hit.life_cost, hit.mana_cost, 1 / hit.speed, changes, added)
 
 
 def equip_charge_setup(gd, spec, setup):
     """Persist the tested weapon binding. Never overwrite another loadout."""
     from .uniques import format_unique_for_pob
 
-    if not setup or spec.get("one_button") or setup["item"] not in gd.uniques_by_name or setup["weapon_set"] != 3:
+    if not setup or spec.get("one_button") or setup["item"] not in gd.uniques_by_name or setup["weapon_set"] not in SET_SUFFIX:
         return False
-    missing = _missing_hands(spec["items"], setup["item"])
+    weapon_set = setup["weapon_set"]
+    missing = _missing_hands(spec["items"], setup["item"], weapon_set)
     if missing is None:
         return False
-    missing = [hand for hand in missing if hand in setup.get("hands", (1, 2))]
     if (setup.get("verified_groups") and setup.get("verified_level") == spec.get("level")
             and spec.get("mainSocketGroup", 1) == 1):
         # A saved aura link must not be rebuilt as an unpriced manual cast.
@@ -222,11 +241,11 @@ def equip_charge_setup(gd, spec, setup):
             return False
         spec["skills"].append(group)
     raw = format_unique_for_pob(gd.uniques_by_name[setup["item"]]["raw"])
-    spec["items"] = [*spec["items"], *(dict(slot=f"Weapon {hand} Set 3", raw=raw) for hand in missing)]
+    spec["items"] = _wear(spec["items"], weapon_set, missing, raw)
     if setup.get("attribute_changes"):
         spec.setdefault("attributeChoices", {}).update(dict(setup["attribute_changes"]))
-    group.update(set1=False, set2=False, set3=True)
-    spec["skills"][spec.get("mainSocketGroup", 1) - 1]["set3"] = False
+    _bind(group, weapon_set)
+    spec["skills"][spec.get("mainSocketGroup", 1) - 1][f"set{weapon_set}"] = False
     if setup.get("recovery_group"):
         if setup.get("replaced_group"):
             spec["skills"] = [g for g in spec["skills"] if g.get("label") != setup["replaced_group"]]

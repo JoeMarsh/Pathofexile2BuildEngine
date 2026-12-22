@@ -74,6 +74,8 @@ None of these has a PR yet. The first group has clear game data. The second need
 
 | Change | What is missing | Rule |
 |---|---|---|
+| "Skills that have consumed a Frenzy Charge Gain 15% of Damage as Extra Cold, Fire or Lightning Damage": neither version reads the three passives | All three lines have no result in `ModCache.lua`. Tie them to skills with `SkillConsumesFrenzyChargesOnUse` and a charge to spend, or to an option | none yet |
+| Parried enemies take 50% more attack damage. Both versions show size and duration but do not apply it | Client stat `parry_buff_attack_damage_taken_+%_final`. An option for the enemy, off by default. Uptime on a boss is under review | none yet |
 | The burst of Poisonburst Arrow rolls no critical hit. Both versions let it, although gas clouds with the same flag never do | Stat `display_skill_poisons_without_hit` on both parts. The 1.0 panel of Gas Arrow's cloud shows no critical section, a panel of the burst is missing. Kept damage of our leaders 0.41 to 0.56 | `poison_top_rolls` |
 | Incinerate: Ignites compound and the newest replaces the last | Whether they can be critical. The bridge prices them without. The stat `active_skill_compounding_ignites` is not mapped in official | `incinerate_ground_and_compounding` |
 | Shattering Palm: one explosion for two strikes, with the strike's attack speed | A 1.0 source for one explosion per two strikes, so far only a 0.2.0 note. [#2772](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2772) does not cover it. One explosion per strike can go in now: add `ShatteringPalmExplosionPlayer` to `configTable` in `CalcTriggers.lua`. Both versions price 1.33 | `shattering_palm_explosion_rate` |

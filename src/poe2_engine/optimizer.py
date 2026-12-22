@@ -2258,6 +2258,7 @@ def resolve_stat_set_conditions_from_groups(
         "has_ready_stance": has_stance and bool(cfg.get("conditionUsedSkillFromReadyStanceRecently")),
         "has_poison_enabler": bool(cfg.get("conditionEnemyPoisoned")),
         "has_detonator": has_det,
+        "has_grown_pustules": bool(cfg.get("pustuleDamageTaken")),
         "has_infusion": has_infusion,
     }
 
@@ -2278,6 +2279,7 @@ def _default_stat_set_for_gem(
     has_parried: bool = False,
     has_poison_enabler: bool = False,
     has_ready_stance: bool = False,
+    has_grown_pustules: bool = False,
 ) -> int | None:
     """Pick the primary damaging statSet index for PoE2 multi-statSet skills strictly from earned combat conditions."""
     ss = gem.stat_sets or []
@@ -2299,10 +2301,8 @@ def _default_stat_set_for_gem(
             ):
                 return idx
     if low == "falling thunder":
-        for idx, lbl in labels:
-            if "projectile" in lbl:
-                return idx
-        return 2
+        # Without Power Charges it fires no projectile at all.
+        return next((idx for idx, lbl in labels if ("projectile" if has_power_charges else "melee") in lbl), 1)
     if low == "oil barrage":
         if has_power_charges:
             for idx, lbl in labels:
@@ -2326,7 +2326,7 @@ def _default_stat_set_for_gem(
     if gas and gem.tier > 0 and "payoff" not in gem.tags:
         return gas[1] if has_detonator and offense_profile != "poison" else gas[0]
     if low == "toxic growth":
-        if has_detonator and offense_profile != "poison":
+        if has_grown_pustules or (has_detonator and offense_profile != "poison"):
             for idx, lbl in labels:
                 if "explosion" in lbl:
                     return idx
@@ -2365,9 +2365,11 @@ def _default_stat_set_for_gem(
             if want in lbl:
                 return idx
         return 2 if has_detonator else 1
-    if low in ("siege ballista", "shockwave totem"):
+    if low == "shockwave totem":
+        return 1  # Its slam makes Jagged Ground erupt but cannot create any.
+    if low == "siege ballista":
         for idx, lbl in labels:
-            if "explosion" in lbl or "eruption" in lbl:
+            if "explosion" in lbl:
                 return idx
     if low in ("galvanic rounds",):
         for idx, lbl in labels:
@@ -3846,7 +3848,8 @@ def _build_spec_dict(
         mlow_spec = main_gem.name.lower()
         if mlow_spec in ("stormblast bolts", "poison trap", "gas arrow", "gas grenade", "toxic growth"):
             has_det = (not one_button) and _has_socketed_detonator(skills[1:], game_data)
-            sb_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_detonator=has_det)
+            sb_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_detonator=has_det,
+                                              has_grown_pustules=bool(spec_cfg.get("pustuleDamageTaken")))
             if sb_ss:
                 skills[0]["gems"][0]["statSet"] = sb_ss
         elif mlow_spec == "oil barrage":

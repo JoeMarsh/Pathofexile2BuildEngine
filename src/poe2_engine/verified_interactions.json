@@ -5367,7 +5367,7 @@
         "kind": "state",
         "name": "Frenzy Charges per use"
       },
-      "summary": "Every use spends all Frenzy Charges and none can be gained during it. Engage grants them only from a Parried enemy. Without a counted source the skill earns nothing.",
+      "summary": "Every use spends all Frenzy Charges and none can be gained during it. Engage grants them only from a Parried enemy. Without a counted source the skill earns nothing. The common source is not a parry but a pair of Greentusks, rule greentusk_pair_refill.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -5397,7 +5397,7 @@
             "note": "Preview prices each strike at full charges."
           }
         },
-        "next": "Count parries in 1.0 footage of a buckler build."
+        "next": "Count parries in 1.0 footage of a buckler build. Low value: 97% of the players use the pair of swords."
       }
     },
     {
@@ -6428,6 +6428,152 @@
             "state": "partial",
             "note": "Maps no longer reject ordinary life builds.",
             "test": "tests/test_audited_prices.py::test_an_ordinary_life_build_survives_t15_and_a_fragile_one_does_not"
+          }
+        }
+      }
+    },
+    {
+      "id": "toxic_growth_outside_poison",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Another skill that poisons the ground, such as Gas Arrow"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Toxic Growth"
+      },
+      "summary": "A Toxic Pustule grows with the Poison damage it takes from another skill: up to 300% more damage and 1.5 m more radius, and it detonates sooner. Once verified, the engine pays the grown explosion for a gas cloud cast by hand with the same weapon set. Until then only the impact is paid.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: gem text \"They can also be Poisoned, causing them to Detonate faster and more violently\", stat sets of ToxicGrowthPlayer, object poisonbloom.ot (always an enemy, cannot evade or die, not immune to Poison).",
+        "url": "https://www.youtube.com/watch?v=GzepA2PgSMc",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus",
+          "toxic_pustule_max_burst_damage_+%_final_from_stored_poison"
+        ],
+        "validation": "Level 20 needs 2,071 Poison damage for the full bonus. A cloud of Gas Arrow deals about 9,100 per second to a pustule, one impact about 3,000, so any real source gives all of it, worth 4.1 times the damage. Alone a pustule waits out its fuse and gets nothing. The linked fight shows about 583,000 damage per second where the engine pays 3,605. With growth and one pustule on the boss the same character is priced at 78,956, before mana. The best saved build with a cloud it casts itself goes from 48,330 to 362,312 paid damage per second and from 13.9 to 52.7 points, still below the film. 98% of the Pathfinders with Poisonburst Arrow socket this skill."
+      },
+      "verification_questions": [
+        "How many of the pustules of one use reach a lone boss, and does a cloud placed by a mirage cover them? One pustule is the safe count.",
+        "Do the pustules of one use poison each other? Nothing in the client says so, and it earns nothing."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Decide on the status. Then let the search add a cloud to Toxic Growth builds.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Written and closed. The gate opens with the status verified. One pustule on the boss, at most 12 alive, time and mana of the cloud paid. A mirage's cloud, the other weapon set and one-button builds get nothing.",
+            "test": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has the option pustuleDamageTaken. It is typed in and needs no source."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Map packs are priced without growth.",
+            "test": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most"
+          }
+        }
+      }
+    },
+    {
+      "id": "own_second_part",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "First hit of a skill, such as Earthquake's Impact"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Second hit of the same use, such as Earthquake's Aftershock"
+      },
+      "summary": "One use of some skills hits the same enemy twice, the second time after a delay: Earthquake, Stormcaller Arrow, Explosive Spear, Siege Cascade. The engine pays one part of a skill. Until this is verified the second hit earns nothing. A part that needs something the build does not have is not paid either.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: gem texts and stat sets of 173 skills with more than one damaging part, sorted by hand. In 30 of them the parts belong to one use and one enemy.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_detonation_time",
+          "zero_projectiles_if_no_power_charges",
+          "cannot_create_jagged_ground"
+        ],
+        "validation": "Best saved builds, damage per second paid and with both parts: Earthquake 141,798 and 596,000, Stormcaller Arrow 12,448 and 99,700, Siege Cascade 174,303 and 805,000, Explosive Spear 216,386 and 496,000. Preview counts the Aftershocks of Supercharged Slam already, so adding them would count twice. Falling Thunder was paid for projectiles that Preview reports as zero without Power Charges, and Shockwave Totem for an eruption of ground it cannot create. Both now get their slam."
+      },
+      "verification_questions": [
+        "Does a boss still stand in the patch when Earthquake's Aftershock goes off, up to 6.8 seconds after the slam? A 1.0 fight would show it.",
+        "Does the arrow of Stormcaller Arrow and its bolt hit the same boss, and how many stuck Explosive Spears go off per second?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Find a 1.0 film of Earthquake on a boss. Then add the second part in the paid cycle, which caps a skill at one part today.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "One part per use. Falling Thunder and Shockwave Totem get the part they can use.",
+            "test": "tests/test_audited_prices.py::test_a_part_of_a_skill_is_paid_only_with_what_it_needs"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview shows each part on its own. The bridge returns the delayed hit for skills like Earthquake, and only partners are paid for it."
+          }
+        }
+      }
+    },
+    {
+      "id": "greentusk_pair_refill",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "Greentusk in each hand with Engage"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Eviscerate and other skills that spend all Frenzy Charges"
+      },
+      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. Once verified, the engine pays Eviscerate for one Engage, two weapon swaps and the mana before every use. One sword of the pair, real parries and one-button builds earn nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 item text: \"Engage applies Parried on Hit while in Off-hand\", \"All Hits count as Consuming the Parried Debuff while in your Main Hand\". Client stats for the refill and the virtual consumption. poe.ninja, 22 December 2026: 22,239 of 22,959 Masters at Arms with Eviscerate carry the sword.",
+        "url": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "consume_parry_debuff_on_hit_to_gain_X_frenzy_charges",
+          "virtual_hits_count_as_consuming_parry",
+          "local_unique_greentusk"
+        ],
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second and kills the filmed boss in 3.0 seconds, on film it took 3.9. Its T15 map takes 186 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second."
+      },
+      "verification_questions": [
+        "Why does the first use on a fresh boss deal about half of the later ones? The engine pays every use in full.",
+        "Does a single Greentusk in the main hand refill as well? The text allows it, no film shows it, and it earns nothing."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Decide on the status.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Written and closed. The search tries the pair in the third weapon set, or in the second one if that only repeats the main weapons.",
+            "test": "tests/test_charge_discovery.py::test_charge_proposal_needs_actual_hit_eligibility"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The paid cycle holds setup, swaps and mana. The simulator no longer takes a second share off for conditional skills.",
+            "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview reports the effects of both swords per hand. It prices strikes at full charges."
           }
         }
       }

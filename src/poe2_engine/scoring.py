@@ -316,6 +316,8 @@ def score_evaluation(
         )
     ):
         raw_skill_cycle = 1.0
+    if s.skill_flags.get("paid_contact_cycle"):
+        raw_skill_cycle = sg_overlap = 1.0  # as in the simulator, the measured cycle holds both
     dot_dps_score = max(0.0, min(s.effective_dps, max(0.0, float(getattr(s, "total_dot_dps", 0.0) or 0.0))))
     hit_dps_score = max(0.0, s.effective_dps - dot_dps_score)
     shotgun_adjusted_dps = hit_dps_score * sg_overlap + dot_dps_score

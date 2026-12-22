@@ -43,7 +43,7 @@ def test_paired_patterns_preserve_hit_limits_and_baseline():
     assert (pack_pattern(wave), pack_pattern(wall)) == original
 
 
-@pytest.mark.parametrize("mode, totals", [("official", (20, 0)), ("split", (10, 10)),
+@pytest.mark.parametrize("mode, totals", [("official", (20, 0)), ("half", (10, 0)), ("split", (10, 10)),
                                          ("experimental", (0, 20))])
 def test_search_allocation(mode, totals):
     counts = Counter()

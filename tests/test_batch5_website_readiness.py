@@ -73,6 +73,8 @@ def test_e20_boss_timeout_reports_zero_deathless_and_preserves_map_survival():
 
     from poe2_engine.sim import MAP_PROFILES
     mp = replace(MAP_PROFILES["waystone_t15_juiced"], num_rares=0, boss_profile=tiny_timeout)
+    # Enough damage for the packs, or the run ends there and not at the boss.
+    tank = replace(tank, effective_dps=1e6)
     m_rep = simulate_map_run(tank, profile=mp, runs=2, seed=7)
     assert m_rep.completion_rate == 0.0
     assert m_rep.survival_rate == 1.0

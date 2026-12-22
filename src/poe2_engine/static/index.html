@@ -763,7 +763,7 @@
                     <th class="num">PoB DPS</th>
                     <th class="num">EHP</th>
                     <th class="num">Boss</th>
-                    <th class="num">Maps/h</th>
+                    <th class="num" title="Direct run to the boss. Looting, league content and side areas are not counted.">Maps/h</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -847,7 +847,7 @@
                 <th class="num">PoB DPS</th>
                 <th class="num">EHP</th>
                 <th class="num">Boss Kill / TTK</th>
-                <th class="num">T15 Maps/h</th>
+                <th class="num" title="Direct run to the boss. Looting, league content and side areas are not counted.">T15 Maps/h</th>
                 <th class="num">Est. Div</th>
                 <th>Actions</th>
               </tr>
@@ -2142,7 +2142,7 @@
           <div class="stat-tile"><span>Life / ES</span><strong>${fmtNum(st.life)} / ${fmtNum(st.es)}</strong></div>
           <div class="stat-tile"><span>Phys / Ele Max Hit</span><strong>${fmtNum(st.phys_max_hit)} / ${fmtNum(st.ele_max_hit)}</strong></div>
           <div class="stat-tile"><span>Pinnacle Boss</span><strong style="color:var(--gold-bright);">${Math.round((boss.kill_rate || 0) * 100)}% (${Number(boss.avg_ttk_s ?? boss.avg_ttk ?? 0).toFixed(1)}s)</strong></div>
-          <div class="stat-tile"><span>T15 Maps / hr</span><strong style="color:var(--cyan);">${Number(map.maps_per_hour || 0).toFixed(1)}</strong></div>
+          <div class="stat-tile" title="Direct run to the boss. Looting, league content and side areas are not counted."><span>T15 Maps / hr</span><strong style="color:var(--cyan);">${Number(map.maps_per_hour || 0).toFixed(1)}</strong></div>
           <div class="stat-tile"><span>Resists (F/C/L/Ch)</span><strong>${st.fire_res}/${st.cold_res}/${st.lightning_res}/${st.chaos_res}</strong></div>
           <div class="stat-tile"><span>Evade / Deflect</span><strong>${st.evade}% / ${st.deflect}%</strong></div>
         </div>

@@ -506,6 +506,52 @@ def test_a_part_that_poisons_without_a_hit_is_never_critical(worker):
     assert hits[1].crit_chance > 30 and hits[1].average_damage > 1.2 * hits[0].average_damage, "the arrow hits"
 
 
+def test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule(gd, worker, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.verifier import verify_build_spec
+    bow = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Bow\nWarmonger Bow\n--------\nImplicits: 0\n"
+                                      "Adds 100 to 300 Physical Damage\n"}
+
+    def check(*others, **extra):
+        spec = {"classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [bow], "mainSocketGroup": 1,
+                "offenseProfile": "poison", "config": {"enemyIsBoss": "Pinnacle"},
+                "skills": [{**group("Toxic Growth"), "label": "Main"}, *others], **extra}
+        r = verify_build_spec(worker, gd, spec, gd.find_gem("Toxic Growth"), one_button=bool(extra.get("one_button")))
+        return r.witnessed_config.get("pustuleDamageTaken"), r.raw_pob_dps, r.freeze_duty_cycle.duty_cycle_mult
+    cloud = {**group("Gas Arrow"), "label": "Combo (Gas Arrow)"}
+    closed = check(cloud)
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == "toxic_growth_outside_poison" or real(rule, *a, **k))
+    grown, alone = check(cloud), check()
+    assert closed[0] is None and grown[0] == 100 and grown[1] > 4 * closed[1], "an unverified rule earns nothing"
+    assert grown[2] < .9 * alone[2], "the cloud costs time and mana"
+    spare = {**bow, "slot": "Weapon 1 Swap"}
+    main = {**group("Toxic Growth"), "label": "Main", "set1": True, "set2": False}
+    other_set = check(items=[bow, spare], activeWeaponSet=1, skills=[main, {**cloud, "set1": False, "set2": True}])
+    assert other_set[0] is None, "a cloud of the other weapon set is not assumed under the pustules"
+    for idle in (alone, check({**cloud, "enabled": False}), check(cloud, one_button=True),
+                 check({**cloud, "label": "Spirit (Gas Arrow)"})):
+        assert idle[0] is None and idle[1] < closed[1] * 1.01
+
+
+def test_a_part_of_a_skill_is_paid_only_with_what_it_needs(gd):
+    from poe2_engine.optimizer import _default_stat_set_for_gem
+    part = lambda name, **k: _default_stat_set_for_gem(gd.find_gem(name), "lightning", **k)
+    assert part("Falling Thunder") == 1, "it fires no projectile without Power Charges"
+    assert part("Falling Thunder", has_power_charges=True) == 2
+    assert part("Shockwave Totem") == 1, "the totem cannot create the Jagged Ground that would erupt"
+    assert part("Siege Ballista") == 2
+
+
+def test_twelve_pustules_are_alive_at_most(gd):
+    from poe2_engine.gas_rotation import pustules_kept
+    gem, burst = gd.find_gem("Toxic Growth"), GroupWitness(index=1, label="Main", gem_name="Toxic Growth", stat_set=2)
+    kept = lambda speed, count, main=burst: pustules_kept(
+        gem, replace(stats(), speed=speed, projectile_count=1.), [replace(main, projectile_count=count)])
+    assert kept(1., 4.) == 1 and kept(5., 6.) == pytest.approx(12 / 48)
+    assert kept(5., 6., replace(burst, stat_set=1)) == 1, "the impact needs no fuse"
+
+
 def test_shield_recharges_from_the_last_hit_and_not_only_on_the_way(gd):
     """A pack that dies without hitting back gives the shield time. A shield paid out by the skill gets none."""
     from poe2_engine.sim import simulate_map_run
@@ -717,6 +763,18 @@ def test_maps_charge_a_skill_that_is_paid_with_energy_shield(gd):
     run = lambda s: simulate_map_run(s, main_gem=gem, runs=200, seed=3)
     free, paid = run(st), run(replace(st, es_per_second_cost=200.0))
     assert paid.deathless_rate < free.deathless_rate - .2, "a shield that is paid out and not recharged protects less"
+
+
+def test_a_build_without_damage_gives_up_instead_of_fighting_for_days(gd):
+    import time
+    from poe2_engine.sim import simulate_map_run
+    gem = gd.find_gem("Eviscerate")
+    st = replace(stats(speed=3.0), effective_dps=1., life=2500., energy_shield=9000., evasion=30000., life_regen=900.,
+                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=2800., min_ele_max_hit=11200.)
+    begin = time.perf_counter()
+    rep = simulate_map_run(st, main_gem=gem, runs=40, seed=3)
+    assert time.perf_counter() - begin < 5
+    assert rep.completion_rate == rep.deathless_rate == 0 and rep.first_failure_counts["boss_timeout"] == 40
 
 
 def partner(name, **extra):

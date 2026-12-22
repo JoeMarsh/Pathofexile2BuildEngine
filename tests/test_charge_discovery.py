@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import pytest
@@ -52,7 +53,7 @@ def test_charge_proposal_needs_actual_hit_eligibility(gd):
     original = {"nodes": [50042], "items": [], "skills": [{"gems": [{"name": "Engage"}]}]}
     snapshot = deepcopy(original)
     economy = EconomySnapshot("Test", 0, unique_prices_divine={"Greentusk": 1})
-    hit = GroupWitness(index=1, label="", gem_name="Engage", weapon_set=3,
+    hit = GroupWitness(index=1, label="", gem_name="Engage", weapon_set=2,
                        applies_parried_on_hit=True, preserves_parried_on_hit=True,
                        counts_as_consuming_parried=True, frenzy_on_parried_consumption=3,
                        speed=2, hit_chance=92, life_cost=5)
@@ -60,18 +61,24 @@ def test_charge_proposal_needs_actual_hit_eligibility(gd):
                dex_val=10, int_val=10, req_str=10, req_dex=10, req_int=10)
 
     def evaluate(spec):
-        assert spec["activeWeaponSet"] == 3 and spec["mainSocketGroup"] == 1
-        assert len(spec["items"]) == 2 and not spec["config"].get("useFrenzyCharges")
-        return NS(ok=True, stats=stats, active_weapon_set=3, group_witnesses=[hit])
+        active = spec["activeWeaponSet"]
+        assert spec["mainSocketGroup"] == 1 and not spec["config"].get("useFrenzyCharges")
+        assert [i["slot"] for i in spec["items"] if "Greentusk" in i["raw"]] == [
+            f"Weapon {hand}{' Swap' if active == 2 else ' Set 3'}" for hand in (1, 2)]
+        return NS(ok=True, stats=stats, active_weapon_set=active,
+                  group_witnesses=[replace(hit, weapon_set=active if hit.weapon_set == 2 else 1)])
 
     def search(spec=original, budget=2):
         return list(discover_charge_setup(NS(evaluate_spec=evaluate), gd, spec,
                                           gd.find_gem("Eviscerate"), economy, budget))
 
-    assert search()[0].charges_per_trigger == 3
+    assert search()[0].charges_per_trigger == 3 and search()[0].weapon_set == 3
+    repeated = [{"slot": "Weapon 1", "raw": "Own Axe"}, {"slot": "Weapon 1 Swap", "raw": "Own Axe"}]
+    assert search(dict(original, nodes=[], items=repeated))[0].weapon_set == 2, "it only repeats the first set"
+    assert not search(dict(original, nodes=[], items=[*repeated[:1], {"slot": "Weapon 1 Swap", "raw": "A Wand"}]))
+    assert not search(dict(original, nodes=[], activeWeaponSet=2))
     assert not search(budget=1.99)
     assert not search(dict(original, one_button=True))
-    assert not search(dict(original, nodes=[]))
     assert not search(dict(original, items=[{"slot": "Weapon 1 Set 3"}]))
     assert not search(dict(original, weaponSets={"5": 3}))
     for obj, attr, value in [(hit, "weapon_set", 1), (hit, "life_cost", 10),

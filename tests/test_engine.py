@@ -1504,7 +1504,8 @@ def test_wave2_ascendancies_weapons_totems_and_dot() -> None:
         w.close()
 
     assert ev_ed.used_ascendancy == 8 and ev_ed.stats.total_dot_dps > 5000
-    assert ev_swt.stats.effective_dps > 3000 and ev_swt.stats.active_totem_limit >= 1.0
+    # The slam alone. Nobody creates the Jagged Ground here that would erupt under it.
+    assert ev_swt.stats.effective_dps > 1500 and ev_swt.stats.active_totem_limit >= 1.0
     assert ev_awt.stats.effective_dps > 10_000
     assert ev_sc.stats.effective_dps > 400
 

@@ -99,6 +99,10 @@ def _seed(gd, doc, *, enemy_level=82, enemy_is_boss="Pinnacle"):
         for g in skills[1:]
     ):
         config["conditionShieldWallSlammed"] = True
+    from .charge_cycle import needs_frenzy
+    from .charge_discovery import bind_worn_pair
+    if needs_frenzy(gd, primary):
+        bind_worn_pair(gd, dict(items=gear, skills=skills), primary)
     return dict(level=int(build.get("level")), classId=int(tree.get("classId")),
                 ascendancyId=int(tree.get("ascendClassId")), nodes=nodes,
                 attributeChoices=choices, weaponSets=weapon_sets, items=gear, skills=skills,

@@ -380,6 +380,10 @@ def witness_earned_config(
     # Ordinary deflection remains active. Never inherit a user's recent-event flag.
     if getattr(stats, "conditional_deflect", False):
         cfg["ascDeflectedRecently"] = True
+    from .gas_rotation import pustules_grow
+
+    if not one_button and game_data is not None and pustules_grow(game_data, main_gem, group_witnesses):
+        cfg["pustuleDamageTaken"] = 100
 
     tags = set(main_gem.tags)
     from .armour_cycle import sustained_minion_break
