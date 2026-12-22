@@ -1752,7 +1752,7 @@ def simulate_boss_encounter(
         )
     ):
         sk_up_boss = 1.0
-    cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
+    cadence = sk_up_boss * max(0.0, min(1.0, float(combo_rotation_mult)))
     if stats.skill_flags.get("paid_contact_cycle"):
         # A replay priced every launch and eligible hit. Keep encounter
         # movement and boss invulnerability, but don't apply overlap twice.
@@ -2212,11 +2212,13 @@ def simulate_boss_encounter(
                 else:
                     ratio = mana / max(1e-6, mana_needed)
                     mana = 0.0
-                    dmg = damage_tick * 0.65 * ratio * dodge_dps_scale * ramp
+                    # Too little mana for every cast never pays more than enough of it would.
+                    uptime = min(0.65, base_uptime) * ratio * dodge_dps_scale
+                    dmg = damage_tick * uptime * ramp
                     boss_hp -= dmg
                     damage_dealt += dmg
                     life = _recover_life(stats, life, max_life,
-                                         life_gain_tick * 0.65 * ratio, leech_tick * 0.65 * ratio)
+                                         life_gain_tick * uptime, leech_tick * uptime)
 
                 # Advance boss CC buildup
                 if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0 and dodge_dps_scale > 0.0:
@@ -3099,7 +3101,7 @@ def _simulate_interleaved_waystone_route(
     ))
     sk_up_boss = _skill_boss_uptime_factor(main_gem, b_stats)
     meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats)
-    boss_cadence = sk_up_boss * max(0.02, min(1.0, float(combo_rotation_mult)))
+    boss_cadence = sk_up_boss * max(0.0, min(1.0, float(combo_rotation_mult)))
     delivered_boss_dps = max(1.0, b_stats.effective_dps * sg_boss * meta_dps_boss * boss_cadence * boss_res_mult)
     if rotation_accounted or stats.skill_flags.get("paid_contact_cycle"):
         # Candidate probes already paid for setup and single-target projectile overlap.

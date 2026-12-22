@@ -6,14 +6,6 @@ from poe2_engine.charge_cycle import cycle, encounter_stats, independent_source,
 from poe2_engine.pob_runtime import BuildStats, GroupWitness
 
 
-@pytest.fixture
-def verified(monkeypatch):
-    from poe2_engine import official_credit
-    real = official_credit.allowed
-    monkeypatch.setattr(official_credit, "allowed",
-                        lambda rule, *a, **k: rule == "greentusk_pair_refill" or real(rule, *a, **k))
-
-
 def stats(**changes):
     original = replace(BuildStats.from_dict({}), life=1000, life_regen=100, mana_unreserved=200,
                        mana_regen=20, speed=6, hit_chance=100, average_burst_hits=12,
@@ -28,13 +20,13 @@ def source(**changes):
     return replace(original, **changes)
 
 
-def test_the_pair_earns_nothing_before_its_rule_is_verified(monkeypatch):
+def test_the_pair_earns_nothing_without_a_verified_rule(monkeypatch):
     from poe2_engine import official_credit
     monkeypatch.setattr(official_credit, "allowed", lambda *a, **k: False)
     assert independent_source([source()]) is None
 
 
-def test_trigger_requires_an_independent_contact(verified):
+def test_trigger_requires_an_independent_contact():
     assert independent_source([source()]) == source()
     for change in (dict(hit_chance=0), dict(speed=0), dict(trigger_rate=1),
                    dict(counts_as_consuming_parried=False), dict(applies_parried_on_hit=False), dict(is_minion=True),

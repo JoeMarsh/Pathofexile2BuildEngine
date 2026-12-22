@@ -544,10 +544,11 @@ def test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule(gd, worker, monk
         r = verify_build_spec(worker, gd, spec, gd.find_gem("Toxic Growth"), one_button=bool(extra.get("one_button")))
         return r.witnessed_config.get("pustuleDamageTaken"), r.raw_pob_dps, r.freeze_duty_cycle.duty_cycle_mult
     cloud = {**group("Gas Arrow"), "label": "Combo (Gas Arrow)"}
-    closed = check(cloud)
-    real = official_credit.allowed
-    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == "toxic_growth_outside_poison" or real(rule, *a, **k))
     grown, alone = check(cloud), check()
+    real = official_credit.allowed
+    with monkeypatch.context() as m:
+        m.setattr(official_credit, "allowed", lambda rule, *a, **k: rule != "toxic_growth_outside_poison" and real(rule, *a, **k))
+        closed = check(cloud)
     assert closed[0] is None and grown[0] == 100 and grown[1] > 4 * closed[1], "an unverified rule earns nothing"
     assert grown[2] < .9 * alone[2], "the cloud costs time and mana"
     spare = {**bow, "slot": "Weapon 1 Swap"}
@@ -936,3 +937,31 @@ def test_maps_do_not_multiply_the_burn_of_overlapping_projectiles(gd):
     damage = lambda s: _prepare_clear_option(PackClearOption(gem=gd.find_gem("Fragmentation Rounds"), stats=s, geometry=None, mode="main"))[1]
     assert damage(replace(st, ignite_dps=1e6)) == pytest.approx(damage(replace(st, projectile_count=1.)))
     assert damage(replace(st, ignite_dps=5e5)) < damage(st)
+
+
+def test_a_rotation_that_cannot_be_paid_kills_nothing(gd):
+    """The factor had a minimum of 2%. With 12 million damage per second that alone killed bosses."""
+    from poe2_engine.optimizer import BUDGET_TIERS
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+    from poe2_engine.sim import simulate_boss_encounter
+    from test_sim_v3 import _make_stats
+    gem, st = gd.find_gem("Eviscerate"), replace(_make_stats(), effective_dps=12e6, total_dps=12e6)
+    fight = lambda share: simulate_boss_encounter(st, main_gem=gem, combo_rotation_mult=share, runs=40, seed=5)
+    assert fight(1.).kill_rate > .5 and fight(0.).kill_rate == 0
+    ev = EvaluationResult(ok=True, main_skill_name=gem.name, character_level=95, class_name="Duelist",
+                          ascendancy_name="Master at Arms", used_passives=119, used_ascendancy=8, stats=st)
+    score = lambda share: score_evaluation(ev, BUDGET_TIERS["endgame"], gem, 50., combo_rotation_mult=share)
+    assert any("Very low DPS 0 " in v for v in score(0.).violations) and score(0.).overall < score(.02).overall < score(1.).overall
+
+
+def test_empty_mana_never_pays_more_than_the_paid_rotation(gd):
+    """Without mana for a cast the simulator dealt 65% of what the mana covered, whatever share the rotation was paid."""
+    from poe2_engine.sim import simulate_boss_encounter
+    from test_sim_v3 import _make_stats
+    gem = gd.find_gem("Comet")
+    rich = replace(_make_stats(), effective_dps=1.5e6, total_dps=1.5e6, mana_cost=0., life=9000., energy_shield=9000.)
+    poor = replace(rich, mana_cost=400., mana_regen=60., mana_unreserved=300.)
+    time = lambda st, share: simulate_boss_encounter(st, main_gem=gem, combo_rotation_mult=share, runs=40, seed=5)
+    assert time(poor, 0.).kill_rate == 0, "an unpaid rotation deals nothing with empty mana either"
+    assert time(poor, .3).avg_ttk_seconds > time(rich, .3).avg_ttk_seconds

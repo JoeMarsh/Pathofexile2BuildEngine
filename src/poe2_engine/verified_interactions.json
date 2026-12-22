@@ -6437,7 +6437,7 @@
     },
     {
       "id": "toxic_growth_outside_poison",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Another skill that poisons the ground, such as Gas Arrow"
@@ -6446,7 +6446,7 @@
         "kind": "skill",
         "name": "Toxic Growth"
       },
-      "summary": "A Toxic Pustule grows with the Poison damage it takes from another skill: up to 300% more damage and 1.5 m more radius, and it detonates sooner. Once verified, the engine pays the grown explosion for a gas cloud cast by hand with the same weapon set. Until then only the impact is paid.",
+      "summary": "A Toxic Pustule grows with the Poison damage it takes from another skill: up to 300% more damage and 1.5 m more radius, and it detonates sooner. The engine pays the grown explosion for a gas cloud cast by hand with the same weapon set, for one pustule on a lone boss. Without such a cloud only the impact is paid.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6458,7 +6458,105 @@
           "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus",
           "toxic_pustule_max_burst_damage_+%_final_from_stored_poison"
         ],
-        "validation": "Level 20 needs 2,071 Poison damage for the full bonus. A cloud of Gas Arrow deals about 9,100 per second to a pustule, one impact about 3,000, so any real source gives all of it, worth 4.1 times the damage. Alone a pustule waits out its fuse and gets nothing. The linked fight shows about 583,000 damage per second where the engine pays 3,605. With growth and one pustule on the boss the same character is priced at 78,956, before mana. The best saved build with a cloud it casts itself goes from 48,330 to 362,312 paid damage per second and from 13.9 to 52.7 points, still below the film. 98% of the Pathfinders with Poisonburst Arrow socket this skill."
+        "validation": "Level 20 needs 2,071 Poison damage for the full bonus. A cloud of Gas Arrow deals about 9,100 per second to a pustule, one impact about 3,000, so any real source gives all of it, worth 4.1 times the damage. Alone a pustule waits out its fuse and gets nothing. The linked fight shows about 583,000 damage per second where the engine pays 3,605. With growth and one pustule on the boss the same character is priced at 78,956, before mana. The best saved build with a cloud it casts itself goes from 48,330 to 362,312 paid damage per second and from 13.9 to 52.7 points, still below the film. 98% of the Pathfinders with Poisonburst Arrow socket this skill. Status set by the project owner on 22 December 2026 on this evidence."
+      },
+      "parts": {
+        "growth_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Poison damage for the full bonus, more damage and radius, read from the gem at its level.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "ToxicGrowthPlayer",
+              "ids": [
+                "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus",
+                "toxic_pustule_max_burst_damage_+%_final_from_stored_poison"
+              ]
+            }
+          ],
+          "control": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule"
+        },
+        "growth": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A gas cloud cast by hand with the same weapon set. Its Poison passes the threshold several times over.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "ToxicGrowthPlayer",
+              "ids": [
+                "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=GzepA2PgSMc",
+              "conditions": "1.0 film of a boss fight at about 583,000 damage per second. Without growth the same character is priced at 3,605."
+            }
+          ],
+          "control": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule"
+        },
+        "cloud_payment": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "The cloud is paid as a partner, with its time and mana. At most 12 pustules are alive.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "ToxicGrowthPlayer",
+              "ids": [
+                "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus"
+              ]
+            }
+          ],
+          "control": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most",
+          "depends_on": [
+            "growth"
+          ]
+        },
+        "one_pustule": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "One grown pustule of each use on a lone boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=GzepA2PgSMc",
+              "conditions": "The filmed character is priced at 78,956 before mana, a seventh of the film."
+            }
+          ],
+          "control": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule",
+          "depends_on": [
+            "growth",
+            "cloud_payment"
+          ]
+        },
+        "more_pustules": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "More than one pustule of a use on a lone boss, and growth on packs. Not paid.",
+          "evidence": [],
+          "next": "Count the bursts per use on a lone boss in a 1.0 film."
+        },
+        "mirage_cloud": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "A cloud placed by a mirage or with the other weapon set. Not paid.",
+          "evidence": [],
+          "next": "See on film whether a mirage's cloud lies under the pustules."
+        }
       },
       "verification_questions": [
         "How many of the pustules of one use reach a lone boss, and does a cloud placed by a mirage cover them? One pustule is the safe count.",
@@ -6466,21 +6564,23 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Decide on the status. Then let the search add a cloud to Toxic Growth builds.",
+        "next": "Let the search add a cloud to Toxic Growth builds.",
         "systems": {
           "trainer": {
-            "state": "partial",
-            "note": "Written and closed. The gate opens with the status verified. One pustule on the boss, at most 12 alive, time and mana of the cloud paid. A mirage's cloud, the other weapon set and one-button builds get nothing.",
-            "test": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule"
+            "state": "tested",
+            "note": "One pustule on the boss, at most 12 alive, time and mana of the cloud paid. A mirage's cloud, the other weapon set and one-button builds get nothing.",
+            "test": "tests/test_audited_prices.py::test_pustules_grow_only_on_a_paid_cloud_and_a_verified_rule",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
             "note": "Preview has the option pustuleDamageTaken. It is typed in and needs no source."
           },
           "engine": {
-            "state": "partial",
+            "state": "tested",
             "note": "Map packs are priced without growth.",
-            "test": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most"
+            "test": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most",
+            "patch": "poe2_1.0"
           }
         }
       }
@@ -6532,7 +6632,7 @@
     },
     {
       "id": "greentusk_pair_refill",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "item",
         "name": "Greentusk in each hand with Engage"
@@ -6541,7 +6641,7 @@
         "kind": "skill",
         "name": "Eviscerate and other skills that spend all Frenzy Charges"
       },
-      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. Once verified, the engine pays Eviscerate for one Engage, two weapon swaps and the mana before every use. One sword of the pair, real parries and one-button builds earn nothing.",
+      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage, two weapon swaps and the mana before every use. One sword of the pair, real parries and one-button builds earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -6554,7 +6654,100 @@
           "virtual_hits_count_as_consuming_parry",
           "local_unique_greentusk"
         ],
-        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second."
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence."
+      },
+      "parts": {
+        "charge_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Frenzy Charges per Engage that consumes Parried, read from the gem at its level.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "EngagePlayer",
+              "ids": [
+                "consume_parry_debuff_on_hit_to_gain_X_frenzy_charges"
+              ]
+            }
+          ],
+          "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter"
+        },
+        "refill": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A Greentusk in each hand and an Engage used by hand that hits. The off-hand sword applies Parried, the main-hand sword counts as consuming it.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "ids": [
+                "virtual_hits_count_as_consuming_parry",
+                "local_unique_greentusk"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+              "conditions": "Two refills in 2.5 seconds on a boss that attacks every 2 seconds, 1.0 film, no parry in between."
+            }
+          ],
+          "control": "tests/test_charge_cycle.py::test_trigger_requires_an_independent_contact"
+        },
+        "engage_rate": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Each use of the spender pays for its Engages, two weapon swaps and the mana of both skills.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+              "conditions": "One refill per 2.4 seconds on bosses over five refills. The engine's cycle takes 2.18 seconds."
+            }
+          ],
+          "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
+          "depends_on": [
+            "refill"
+          ]
+        },
+        "charged_use": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Damage of the spender at the charges it was paid.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+              "conditions": "Public build of the film: boss 4.7 seconds against 3.9 filmed, T15 map 188 seconds against 199."
+            }
+          ],
+          "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
+          "depends_on": [
+            "refill",
+            "engage_rate"
+          ]
+        },
+        "parried_bonus": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "50% more attack damage taken while Parried. Not paid.",
+          "evidence": [],
+          "next": "Find out why Eviscerate would then cost 1.8 times what the film shows."
+        },
+        "single_sword": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "One Greentusk with another sword. Not paid.",
+          "evidence": [],
+          "next": "Find a 1.0 film with a readable tooltip of both swords."
+        }
       },
       "verification_questions": [
         "With the Parried bonus the price would be 1.8 times the film. Which part of the damage does not arrive on the boss? The bonus is not paid.",
@@ -6562,17 +6755,19 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Decide on the status.",
+        "next": "Pay Spiral Volley and other skills that may spend Frenzy Charges from the same cycle.",
         "systems": {
           "trainer": {
-            "state": "partial",
-            "note": "Written and closed. The search tries the pair in the third weapon set, or in the second one if that only repeats the main weapons.",
-            "test": "tests/test_charge_discovery.py::test_charge_proposal_needs_actual_hit_eligibility"
+            "state": "tested",
+            "note": "The search tries the pair in the third weapon set, or in the second one if that only repeats the main weapons.",
+            "test": "tests/test_charge_discovery.py::test_charge_proposal_needs_actual_hit_eligibility",
+            "patch": "poe2_1.0"
           },
           "engine": {
-            "state": "partial",
+            "state": "tested",
             "note": "The paid cycle holds setup, swaps and mana. The simulator no longer takes a second share off for conditional skills.",
-            "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter"
+            "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",

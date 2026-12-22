@@ -323,7 +323,7 @@ def score_evaluation(
     shotgun_adjusted_dps = hit_dps_score * sg_overlap + dot_dps_score
     cycle_mult = (
         raw_skill_cycle
-        * max(0.02, min(1.0, float(combo_rotation_mult)))
+        * max(0.0, min(1.0, float(combo_rotation_mult)))
         * honest_meta_dps_multiplier(main_gem, s)
     )
     realized_dps = shotgun_adjusted_dps * cycle_mult
