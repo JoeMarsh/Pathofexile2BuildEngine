@@ -115,6 +115,17 @@ def test_flameblast_crits_once_per_release(gd):
     assert earned["conditionCritRecently"]
 
 
+def test_a_skill_that_shows_its_hit_is_paid_by_the_second(worker):
+    # The client marks these skills to show the damage of one Hit. That is no rate.
+    mace = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Maul\nOak Greathammer\n--------\nImplicits: 0\nAdds 100 to 200 Physical Damage\n"}
+    slam = price(worker, group("Sunder"), items=[mace], class_id=6).stats
+    whirl = price(worker, group("Whirling Assault"), items=[STAFF]).stats
+    for s in (slam, whirl):
+        assert 0.1 < s.speed < 0.9, "slower than one use a second"
+        assert s.total_dps == pytest.approx(s.average_damage * s.speed, rel=.02)
+        assert s.effective_dps == pytest.approx(s.total_dps + s.total_dot_dps, rel=.01) and s.effective_dps < s.average_damage
+
+
 def test_shattering_palm_explodes_once_for_two_strikes(worker):
     palm = price(worker, group("Shattering Palm"), items=[STAFF])
     strike = next(g for g in worker.witness_groups() if g.index == 1)

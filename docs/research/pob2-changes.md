@@ -102,6 +102,8 @@ These are assumptions of our engine about a fight: Mana Tempest for three quarte
 
 Several gems share a name, such as Ember Fusillade and the one a unique staff triggers. The bridge took a random one when it was given a name without an id. It now takes the player's gem. PoB2 itself always uses ids, so there is nothing to send.
 
+The client marks 167 skills to show the damage of one Hit in place of damage per second (`base_skill_show_average_damage_instead_of_dps`). PoB2 then puts that Hit into `CombinedDPS`, which is right for its own display. The bridge read it as a rate. It now drops the mark (22 December). Of the 63 skills in saved builds it changes Flameblast without a large Ignite (0.42 to 0.60), Whirling Assault (0.39), Sunder (0.68), Thunderous Leap (0.86) and Skewer (1.11, all its Impales count). Rule `flameblast_release_time`. Not for PoB2.
+
 ### Errors in Preview that official does not have
 
 | Error | Evidence | Fix |

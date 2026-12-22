@@ -153,7 +153,7 @@ def test_hollow_palm_martial_artist_optimizes_full_supports() -> None:
             config=dict(HONEST_BOSS_CONFIG),
         )
         assert len(sups) == 5, f"Expected 5 Hollow Palm supports, got {[s.name for s in sups]}"
-        assert ev.ok and ev.stats.effective_dps > 1_500
+        assert ev.ok and ev.stats.average_damage > 1_500 and ev.stats.effective_dps > 0
     finally:
         w.close()
 

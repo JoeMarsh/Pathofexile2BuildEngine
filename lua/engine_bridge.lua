@@ -543,6 +543,12 @@ function ENGINE_INIT()
 			div = 4 / 3,
 		}
 	end)
+	-- A display choice of the client: Path of Building then shows one Hit in place of damage per second. This engine reads
+	-- the combined value as a rate, so a skill used less than once a second got a whole Hit for every second, and one used
+	-- more often lost the Impales of all Hits but one.
+	pcall(function()
+		data.skillStatMap["base_skill_show_average_damage_instead_of_dps"] = { }
+	end)
 	-- The stat is more spell damage. Preview gives it to every hit, so attacks of supported Minions got it too.
 	pcall(function()
 		data.skills["SupportControlledDestructionPlayer"].statSets[1].statMap["support_controlled_destruction_spell_damage_+%_final"] = {

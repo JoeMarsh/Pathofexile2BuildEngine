@@ -5634,12 +5634,14 @@
         "url": "https://poe2db.tw/us/Flameblast",
         "patch": "poe2_1.0",
         "stat_ids": [
-          "channel_skill_end_animation_duration_override_ms"
+          "channel_skill_end_animation_duration_override_ms",
+          "base_skill_show_average_damage_instead_of_dps"
         ],
-        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits."
+        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits. The client also marks the skill to show the damage of one blast in place of damage per second. The bridge read that as a rate until 22 December, so blasts without a large Ignite were paid 1.67 to 2.38 times too much."
       },
       "verification_questions": [
-        "Does the release animation get shorter with cast speed?"
+        "Does the release animation get shorter with cast speed?",
+        "How often does a player lose a charge while dodging? The boss fight pays an even stream. Paid per blast from an empty start, leaders lose 0.5 to 1.8 points."
       ],
       "coverage": {
         "priority": 2,
@@ -5652,7 +5654,9 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview does not map the animation stat."
+            "note": "Preview does not map the animation stat. The display of one blast no longer replaces the rate.",
+            "test": "tests/test_audited_prices.py::test_a_skill_that_shows_its_hit_is_paid_by_the_second",
+            "patch": "poe2_1.0"
           },
           "engine": {
             "state": "partial",
@@ -5660,7 +5664,7 @@
             "test": "tests/test_audited_prices.py::test_a_burn_outlasts_the_release_of_flameblast"
           }
         },
-        "next": "Find two releases in a row at another known cast speed."
+        "next": "Pay the boss fight per blast (prototype of 22 December), then find two releases in a row at another known cast speed."
       }
     },
     {

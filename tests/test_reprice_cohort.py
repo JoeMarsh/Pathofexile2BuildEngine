@@ -3,6 +3,7 @@ import json
 import pytest
 
 from poe2_engine.trainer import ArchiveEntry
+from poe2_engine.qualification import is_official
 from reprice_cohort import SIM_VERSION, collect, digest, identity, reduce_results
 from run_refresh import seed_lane
 
@@ -97,6 +98,10 @@ def test_paired_reduction_keeps_independent_winners_and_baseline(tmp_path):
     trial = json.loads((output / "experimental" / name).read_bytes())
     assert not base.get("experimental_search")
     assert base["cells"]["test"]["fitness"] == 80
+    # The scenario leaves no mark on the official entry, which would keep it out of every official list.
+    assert base["cells"]["test"]["experimental_rules"] == [] and base["cells"]["test"]["experimental_fitness"] is None
+    assert is_official(ArchiveEntry.from_dict(base["cells"]["test"]))
+    assert not is_official(ArchiveEntry.from_dict(trial["cells"]["test"]))
     assert trial["experimental_search"] is True
     assert trial["cells"]["test"]["fitness"] == 55
     assert trial["cells"]["test"]["experimental_fitness"] == 90
@@ -104,3 +109,24 @@ def test_paired_reduction_keeps_independent_winners_and_baseline(tmp_path):
     results.write_text("\n".join(map(json.dumps, rows)))
     with pytest.raises(ValueError, match="Untraceable"):
         reduce_results(cohort, results, tmp_path / "bad")
+
+
+def test_a_build_from_an_experimental_search_keeps_its_mark(tmp_path):
+    cohort, name, rows = setup_queue(tmp_path)
+    lines = [json.loads(line) for line in (cohort / "entries.jsonl").read_text().splitlines()]
+    for line in lines:
+        line["entry"].update(experimental_fitness=90., experimental_rules=["waystone_adjacent_pack_exposure"])
+    raw = "\n".join(map(json.dumps, lines)).encode()
+    (cohort / "entries.jsonl").write_bytes(raw)
+    meta = dict(json.loads((cohort / "sources.json").read_bytes()), sha256=digest(raw))
+    (cohort / "sources.json").write_text(json.dumps(meta))
+    pin = tmp_path / "manifest.json"
+    pin.write_text(json.dumps(dict(json.loads(pin.read_bytes()), paired=True, inputs=[dict(sha256=digest(raw))])))
+    for row in rows:
+        row["entry"].update(hc_stress_passed=True, experimental_fitness=90.,
+                            experimental_rules=["waystone_adjacent_pack_exposure"])
+    results = tmp_path / "results.jsonl"
+    results.write_text("\n".join(map(json.dumps, rows)))
+    reduce_results(cohort, results, tmp_path / "marked")
+    base = json.loads((tmp_path / "marked" / name).read_bytes())
+    assert not is_official(ArchiveEntry.from_dict(base["cells"]["test"]))

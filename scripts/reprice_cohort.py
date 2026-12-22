@@ -1,6 +1,7 @@
 """Freeze a union of existing archives, then reduce only newly verified replay results."""
 import argparse
 from collections import Counter
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -117,7 +118,8 @@ def reduce_results(cohort, results, dest):
     for line in raw.splitlines():
         row = json.loads(line)
         obj = ArchiveEntry.from_dict(row["entry"])
-        expected[row["id"]] = (lane(obj), obj.archetype_key)
+        researched = bool(obj.experimental_rules) or obj.experimental_fitness is not None
+        expected[row["id"]] = (lane(obj), obj.archetype_key, researched)
     if len(expected) != meta["entries"]:
         raise ValueError("Invalid cohort size")
     outcomes = Counter()
@@ -134,7 +136,7 @@ def reduce_results(cohort, results, dest):
                     raise ValueError(f"Different comparison budget for {uid}")
                 if uid not in expected:
                     raise ValueError(f"Unexpected or duplicate result {uid}")
-                name, key = expected.pop(uid)
+                name, key, researched = expected.pop(uid)
                 outcomes[status] += 1
                 if status == "rejected" and row.get("reasons") and not row.get("entry"):
                     continue
@@ -150,7 +152,9 @@ def reduce_results(cohort, results, dest):
                 new.playstyle = normalize_playstyle(new.playstyle)
                 if name not in archives:
                     archives[name] = MAPElitesArchive(stage / name)
-                archives[name].record(new)
+                # The official score never uses the scenario, so the scenario stays in its own archive. A build that
+                # already came from a search with unproven rules keeps its mark and stays out of official lists.
+                archives[name].record(new if researched else replace(new, experimental_fitness=None, experimental_rules=[]))
                 if replay.get("paired"):
                     from poe2_engine.research_search import ASSUMPTIONS
                     if ((new.experimental_fitness is None) != (not new.experimental_rules)
