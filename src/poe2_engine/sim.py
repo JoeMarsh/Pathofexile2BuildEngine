@@ -278,6 +278,11 @@ class MapProfile:
     boss_profile: BossProfile
 
 
+# Ladder bosses start 17 to 19 attacks a minute on 1.0 film, slams included, and one filmed map boss at most 18. With this
+# interval the engine's map boss does the same. Four filmed map bosses hit the player 5 times in 185 seconds.
+MAP_BOSS_HIT_SECONDS = 4.3
+
+
 BOSS_PROFILES: dict[str, BossProfile] = {
     "campaign_boss": BossProfile(
         name="Campaign Act Boss",
@@ -302,7 +307,7 @@ BOSS_PROFILES: dict[str, BossProfile] = {
     "map_boss_t10": BossProfile(
         name="T10 Waystone Boss",
         hp=950_000.0,
-        hit_interval=1.35,
+        hit_interval=MAP_BOSS_HIT_SECONDS,
         base_phys_hit=460.0,
         base_ele_hit=740.0,
         base_chaos_hit=200.0,
@@ -323,7 +328,7 @@ BOSS_PROFILES: dict[str, BossProfile] = {
         name="T15 Waystone Boss",
         hp=1_800_000.0,
         # Client, 94 map bosses at level 79: the median skill hits for 709, the largest for 1,764 (median) to 4,290 (mean).
-        hit_interval=1.25,
+        hit_interval=MAP_BOSS_HIT_SECONDS,
         base_phys_hit=640.0,
         base_ele_hit=960.0,
         base_chaos_hit=280.0,
@@ -3215,7 +3220,7 @@ def _simulate_interleaved_waystone_route(
                 paid_seconds = 0.0
                 paid_mana = paid_life = 0.0
                 b_timeout = 90.0
-                b_hit_interval = max(0.75, 1.35 / monster_speed_mult)
+                b_hit_interval = max(0.75, MAP_BOSS_HIT_SECONDS / monster_speed_mult)
                 b_slam_interval = max(3.5, 6.0 / monster_speed_mult)
                 next_b_hit = b_hit_interval
                 next_b_slam = b_slam_interval
@@ -3924,12 +3929,16 @@ def _next_pack_fraction(geometry, gap, lateral):
     return 0.
 
 
+IRRADIATED_LIFE = 31_065 / 24_852
+
+
 def _device_profile(plan, scenario):
     e = plan["effects"]
     base = MAP_PROFILES["waystone_t15"]
     # Encounter estimates, independent of player damage. Potency is a proxy
     # for durability, never a blanket multiplier on player rewards.
-    hp = e["life"] * e["potency"] * (1 + .06 * plan["irradiated"])
+    # Irradiated means one monster level more, once. Level 80 has 25% more life than level 79.
+    hp = e["life"] * e["potency"] * (IRRADIATED_LIFE if plan["irradiated"] else 1)
     boss = replace(base.boss_profile, hp=base.boss_profile.hp * hp *
                    (1 + .12 * plan["overseers"] + .08 * e["bossMods"]))
     mp = replace(base, name="T15 " + plan["preset"], num_packs=len(plan["packs"]),

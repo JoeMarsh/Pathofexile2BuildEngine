@@ -3784,6 +3784,20 @@ local function newBuildWithDefaults()
 	end
 end
 
+-- Mean resistances of the five ladder bosses in the 1.0 client: Hask 75 fire, Xesht 15 to all three elements,
+-- Divinity -15 fire and 45 lightning, Ash 45 fire and -15 cold, Sevira none. The preset assumes 50 to all three.
+local LADDER_BOSS_RESISTS = { enemyFireResist = 24, enemyColdResist = 0, enemyLightningResist = 12, enemyChaosResist = 0 }
+local function useLadderBossResists(input)
+	if (input.enemyIsBoss or "Pinnacle") ~= "Pinnacle" then
+		return
+	end
+	for k, v in pairs(LADDER_BOSS_RESISTS) do
+		if input[k] == nil then
+			input[k] = v
+		end
+	end
+end
+
 -- Both choices of the Act 2 reward "Medallion" give a charm slot. Preview starts with neither, so a character past
 -- that act would lack a slot it always has. Belts give one or two. The choice travels in the exported file.
 -- Call this before a build's own settings are applied, so an explicit choice wins.
@@ -3900,6 +3914,7 @@ local function applyBuildSpec(spec)
 	if not (spec.config and spec.config.purpleFlameStacks ~= nil) then
 		build.configTab.input.purpleFlameStacks = 0
 	end
+	useLadderBossResists(build.configTab.input)
 	build.configTab:BuildModList()
 
 	-- Pre-build calcs modDB from passive tree + config so slot-unlocking keystones
@@ -4162,6 +4177,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			if patch.config.purpleFlameStacks == nil then
 				cfgInput.purpleFlameStacks = 0
 			end
+			useLadderBossResists(cfgInput)
 			build.configTab.input = cfgInput
 			build.configTab:BuildModList()
 		end

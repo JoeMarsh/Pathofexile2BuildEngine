@@ -492,7 +492,8 @@ def test_embers_wait_until_the_player_stops_casting(worker):
     plain = price(worker, group("Ember Fusillade")).stats
     better = price(worker, {"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 20}]}).stats
     assert plain.speed == pytest.approx(1.613, abs=.002), "2.5 casts per second without the pause"
-    assert plain.average_damage == pytest.approx(130.54 * (1 + .05 * 9 / 2), rel=.01)
+    # 261.08 before resistance. The ladder bosses average 24% to fire.
+    assert plain.average_damage == pytest.approx(261.08 * .76 * (1 + .05 * 9 / 2), rel=.01)
     assert better.speed == plain.speed and better.average_damage > 1.05 * plain.average_damage
 
 
@@ -784,8 +785,8 @@ def test_an_orb_fires_every_four_seconds_however_fast_it_is_cast(gd):
 def test_maps_charge_a_skill_that_is_paid_with_energy_shield(gd):
     from poe2_engine.sim import simulate_map_run
     gem = gd.find_gem("Soul Extraction")
-    st = replace(stats(speed=3.0), effective_dps=3e5, life=800., energy_shield=2000., es_recharge_rate=700., es_recharge_delay=2.,
-                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=2800., min_ele_max_hit=11200.)
+    st = replace(stats(speed=3.0), effective_dps=3e5, life=500., energy_shield=1500., es_recharge_rate=700., es_recharge_delay=2.,
+                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=2000., min_ele_max_hit=8000.)
     run = lambda s: simulate_map_run(s, main_gem=gem, runs=200, seed=3)
     free, paid = run(st), run(replace(st, es_per_second_cost=200.0))
     assert paid.deathless_rate < free.deathless_rate - .2, "a shield that is paid out and not recharged protects less"
@@ -965,3 +966,77 @@ def test_empty_mana_never_pays_more_than_the_paid_rotation(gd):
     time = lambda st, share: simulate_boss_encounter(st, main_gem=gem, combo_rotation_mult=share, runs=40, seed=5)
     assert time(poor, 0.).kill_rate == 0, "an unpaid rotation deals nothing with empty mana either"
     assert time(poor, .3).avg_ttk_seconds > time(rich, .3).avg_ttk_seconds
+
+
+def test_ladder_bosses_resist_what_the_client_gives_them(worker):
+    """The Pinnacle preset assumed 50% to every element. The five bosses average 24 fire, 0 cold and 12 lightning."""
+    def dps(skill, **config):
+        spec = {"classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "mainSocketGroup": 1, "skills": [group(skill)],
+                "items": [{"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Staff\nChiming Staff\n--------\nImplicits: 0\n"}],
+                "config": {"enemyLevel": 82, **config}}
+        r = worker.evaluate_spec(spec)
+        assert r.ok, r.error
+        return r.stats.total_dps
+    ask = dict(enemyIsBoss="Pinnacle")
+    assert dps("Comet", **ask) == pytest.approx(2 * dps("Comet", **ask, enemyColdResist=50), rel=.02)
+    assert dps("Fireball", **ask) == pytest.approx(.76 / .5 * dps("Fireball", **ask, enemyFireResist=50), rel=.02)
+    assert dps("Arc", **ask) == pytest.approx(.88 / .5 * dps("Arc", **ask, enemyLightningResist=50), rel=.02)
+    pack = dps("Fireball", enemyIsBoss="None")
+    assert pack == pytest.approx(dps("Fireball", enemyIsBoss="None", enemyFireResist=0), rel=1e-6), "nothing leaks into packs"
+
+
+def test_an_instant_skill_takes_no_time_from_the_rotation(gd):
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    main = GroupWitness(index=1, label="Main", gem_name="Rapid Shot", speed=10.)
+    share = lambda *names: evaluate_paid_boss_cycle(
+        gd.find_gem("Rapid Shot"), [], stats(speed=10.), [main, *(GroupWitness(index=i + 2, label="Utility", gem_name=n, speed=1.)
+                                                                for i, n in enumerate(names))], gd).utility_overhead_frac
+    assert share("Emergency Reload") == share() == 0
+    assert share("Flame Wall") == share("Flame Wall", "Emergency Reload") > .04
+
+
+def test_an_irradiated_map_is_one_level_higher_once():
+    from poe2_engine.sim import T15_MAP_SCENARIOS, _device_profile
+    effects = dict.fromkeys(("life", "potency", "pack", "speed", "damage", "recovery"), 1.) | dict.fromkeys(
+        ("bossMods", "rarity", "resistance", "shock", "burn"), 0)
+    life = lambda tablets: _device_profile(dict(effects=effects, irradiated=tablets, overseers=0, preset="", packs=[1] * 50, rares=5),
+                                           T15_MAP_SCENARIOS[0])[0].boss_profile.hp
+    assert life(1) / life(0) == pytest.approx(1.25, abs=.001) and life(3) == life(1)
+
+
+def test_a_strong_life_flask_helps_to_pay_life_costs():
+    from poe2_engine.verifier import has_unfunded_life_cost_drain
+    blood = replace(stats(), speed=1., life_cost=650., life_regen=0., life_leech_rate=0., life_on_hit_rate=0.)
+    flask = lambda amount, cost: replace(blood, recovery_flasks={"life": dict(capacity=75, cost=cost, duration=3., amount=amount, gain=1)})
+    assert not has_unfunded_life_cost_drain(flask(2175, 6))
+    assert has_unfunded_life_cost_drain(flask(1104, 10)) and has_unfunded_life_cost_drain(blood)
+
+
+def test_burgeon_counts_the_full_seconds_of_a_release(gd):
+    """The search assumed three seconds and the verifier dropped them, so the support paid nothing."""
+    burgeon = gd.find_gem("Burgeon II")
+
+    def seconds(skill, speed, stages, supports=(burgeon,)):
+        main = GroupWitness(index=1, label="Main", gem_name=skill, speed=speed, max_stages=stages)
+        earned, _ = witness_earned_config({"multiplierChannelling": 3}, gd.find_gem(skill), [], [], stats(speed=speed),
+                                          group_witnesses=[main], supports=list(supports), game_data=gd)
+        return earned.get("multiplierChannelling")
+    assert seconds("Flameblast", 4.44, 10) == 2 and seconds("Flameblast", 8.8, 10) == 1
+    assert seconds("Flameblast", 11., 10) == 0, "released before the first second is over"
+    assert seconds("Flameblast", 4.44, 10, ()) is None and seconds("Fireball", 1., 0) is None
+
+
+def test_burgeon_raises_the_damage_of_a_paid_channel(worker, gd):
+    burgeon = gd.find_gem("Burgeon II")
+    link = {"name": burgeon.name, "id": burgeon.id, "gemId": burgeon.id, "level": 1, "quality": 0}
+
+    def dps(channel, support=True):
+        skill = group("Flameblast")
+        skill["gems"] = [*skill["gems"], *([link] if support else [])]
+        spec = {"classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "mainSocketGroup": 1, "skills": [skill],
+                "items": [], "config": {"enemyLevel": 82, "enemyIsBoss": "Pinnacle", "multiplierChannelling": channel}}
+        r = worker.evaluate_spec(spec)
+        assert r.ok, r.error
+        return r.stats.total_dps
+    assert dps(1) / dps(0) == pytest.approx(1.2, rel=.01) and dps(2) / dps(0) == pytest.approx(1.4, rel=.01) == dps(5) / dps(0)
+    assert dps(2, support=False) == pytest.approx(dps(0, support=False))

@@ -261,6 +261,9 @@ def has_unfunded_life_cost_drain(stats: Any) -> bool:
         + max(0.0, float(getattr(stats, "life_leech_rate", 0.0) or 0.0))
         + max(0.0, float(getattr(stats, "life_on_hit_rate", 0.0) or 0.0))
     )
+    from .scoring import life_flask_rate
+
+    eff_life_rec += life_flask_rate(stats)
     return eff_life_drain > 5.0 and eff_life_rec < 0.5 * eff_life_drain
 
 
@@ -541,11 +544,14 @@ def witness_earned_config(
         cfg["multiplierCorrosionStackCount"] = 4
 
     from .spell_delivery import above_ninety_mana
-    from .rotation_optimizer import release_period
+    from .rotation_optimizer import burgeon_seconds, release_period
     main_group = next((gw for gw in active_witnesses if gw.index == 1), None)
     # A charged channel hits once per release. PoB's speed counts its stages.
     release = release_period(main_gem, main_group, stats.speed)
     hit_speed = 1 / release if release else max(0.25, stats.speed)
+    channelled = burgeon_seconds(sup_names, release)
+    if channelled is not None:
+        cfg["multiplierChannelling"] = channelled
     if above_ninety_mana(stats, tags, supports, active_witnesses, utility_groups):
         cfg["conditionAbove90Mana"] = True
 

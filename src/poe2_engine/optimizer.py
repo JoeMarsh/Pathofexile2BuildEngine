@@ -2814,9 +2814,12 @@ def infer_earned_config(
 
     hit_speed = max(0.25, float(getattr(eval_stats, "speed", 0.0) or 1.5)) if eval_stats else 1.5
     if eval_stats and group_witnesses:
-        from .rotation_optimizer import release_period
+        from .rotation_optimizer import burgeon_seconds, release_period
         release = release_period(main_gem, next((g for g in group_witnesses if g.index == 1), None), eval_stats.speed)
         hit_speed = 1 / release if release else hit_speed  # one hit per release, not per stage
+        channelled = burgeon_seconds(support_names | equipped_names, release)
+        if channelled is not None:
+            cfg["multiplierChannelling"] = channelled
     if _is_meta_trigger(main_gem) and not main_has_ele_focus:
         cfg["conditionEnemyShocked"] = True
         cfg["conditionEnemyChilled"] = True

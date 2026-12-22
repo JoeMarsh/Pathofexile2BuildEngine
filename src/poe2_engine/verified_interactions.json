@@ -2164,7 +2164,7 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Charges per kill, Alchemist's Boon and the end at full resources follow the client since v3.10. Fractions carry and every monster has base Power 1.",
+            "note": "Charges per kill, Alchemist's Boon and the end at full resources follow the client since v3.10. Fractions carry and every monster has base Power 1. A strong life flask also counts when a build pays its skills with life.",
             "test": "tests/test_flask_witness.py::test_kill_charges_follow_the_client_text"
           },
           "trainer": {
@@ -4850,18 +4850,18 @@
           "maximum_number_of_crossbow_heat_stacks",
           "base_number_of_crossbow_bolts"
         ],
-        "validation": "Saved leaders fell from 72 to 86 points to 11 to 58 once every bolt paid. That one bolt is one use is an inference. A 15 December 2026 post announces lower costs for fast-firing crossbow skills, with no numbers yet."
+        "validation": "Saved leaders fell from 72 to 86 points to 11 to 58 once every bolt paid. Two 1.0 films show one payment per bolt: life falls in steps of 24, Preview's cost for that build, 39 bolts in 1.5 s (https://www.youtube.com/watch?v=2SeqjhqeLYE, 204 s), and mana falls by 14 a bolt over 26 bolts (https://www.youtube.com/watch?v=TmUiMz1GQZs, 38 s). A 15 December 2026 post announces lower costs for fast-firing crossbow skills, with no numbers yet."
       },
       "verification_questions": [
-        "Does the mana globe drop by the listed cost for each bolt of Rapid Shot, or once per trigger pull?"
+        "Which cost per bolt does the announced reduction for fast-firing crossbow skills bring?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Read the mana counter during one clip of Rapid Shot in 1.0 footage. Refresh the costs when the announced reduction ships.",
+        "next": "The payment per bolt is settled by film. Refresh the costs when the announced reduction ships. The rule can go to the owner for verification.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Mana, life and energy shield cost per second count every bolt since v3.10.",
+            "note": "Mana, life and energy shield cost per second count every bolt since v3.10. The equipped life flask now helps to pay life costs, spread over one minute without new charges.",
             "test": "tests/test_paid_triggers.py::test_every_crossbow_bolt_pays_the_skill_cost"
           },
           "pob2": {
@@ -6401,7 +6401,7 @@
         "kind": "defence",
         "name": "Hits a build takes in maps"
       },
-      "summary": "Melee monsters walk up at 3.2 m/s once they notice the player at 10.5 m, so a ranged build has up to 2.8 seconds before they strike. A monster in contact attacks every 1.56 seconds with a fifth of the time spent waiting. Rarity adds life but no damage. A build waits for its shield only when shield and life together fall under 45%.",
+      "summary": "Melee monsters walk up at 3.2 m/s once they notice the player at 10.5 m, so a ranged build has up to 2.8 seconds before they strike. A monster in contact attacks every 1.56 seconds with a fifth of the time spent waiting. Rarity adds life but no damage. A map boss attacks every 4.3 seconds between its slams. A build waits for its shield only when shield and life together fall under 45%.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6412,10 +6412,10 @@
         "stat_ids": [
           "monster_life_+%_final_from_rarity"
         ],
-        "validation": "At level 79 a monster's skill hits for 471 on average, 85% of them physical, 13% elemental, 2% chaos. The largest skill averages 642, a tenth exceed 1,260. Of 94 map bosses the median skill hits for 709 and the median largest for 1,764. The engine had 675 for a normal hit, 4,300 for a rare, 1,600 to 8,500 for a boss, and let monsters close in within 0.62 seconds. With those numbers a character with 3,000 life and 75% resistances finished 3 to 58% of T15 maps without a death. Now it is 92 to 99%, and 85% in the juiced profile at high damage. The linked 1.0 film shows a T15 map with 3,006 life. Twelve captured leaders move by -0.5 to +5.9 points. Eight filmed players never stand still for their shield in 61 minutes, for example with 9,192 shield (https://www.youtube.com/watch?v=Xj3ueb5Dzb8, 24 to 420 s) and with 2,324 shield and life (https://www.youtube.com/watch?v=vkcC6SCj-zk, 1100 to 1900 s). The recharge runs on until the next loss, also in a fight, and damage to life with an empty shield restarts the delay. Seven saved builds gain 0 to 1.1 points."
+        "validation": "At level 79 a monster's skill hits for 471 on average, 85% of them physical, 13% elemental, 2% chaos. The largest skill averages 642, a tenth exceed 1,260. Of 94 map bosses the median skill hits for 709 and the median largest for 1,764. The engine had 675 for a normal hit, 4,300 for a rare, 1,600 to 8,500 for a boss, and let monsters close in within 0.62 seconds. With those numbers a character with 3,000 life and 75% resistances finished 3 to 58% of T15 maps without a death. Now it is 92 to 99%, and 85% in the juiced profile at high damage. The linked 1.0 film shows a T15 map with 3,006 life. Twelve captured leaders move by -0.5 to +5.9 points. Eight filmed players never stand still for their shield in 61 minutes, for example with 9,192 shield (https://www.youtube.com/watch?v=Xj3ueb5Dzb8, 24 to 420 s) and with 2,324 shield and life (https://www.youtube.com/watch?v=vkcC6SCj-zk, 1100 to 1900 s). The recharge runs on until the next loss, also in a fight, and damage to life with an empty shield restarts the delay. Seven saved builds gain 0 to 1.1 points. Map bosses struck every 1.25 to 1.35 seconds before, faster than the basic attack of any of the 94 client map bosses (1.5 s at best). Ladder bosses start 17 to 19 attacks a minute on 1.0 film and one filmed map boss at most 18. With 4.3 seconds the engine's map boss starts 17 to 18. Four filmed map bosses hit the player 5 times in 185 seconds, the engine did so 11 to 24 times a minute. Leaders move by at most 0.2 points, fragile builds gain up to 4. An irradiated map is one level higher, which is 1.25 times monster life, and more tablets do not add levels."
       },
       "verification_questions": [
-        "What share of the time does a monster in reach of the player attack, and how many of a pack find room at once?",
+        "How many attacks a minute does a 1.0 map boss start? 4.3 seconds between them rests on ladder bosses and one map boss.",
         "How many packs does a T15 map hold? A pack has 5.1 monsters in the client and 8 in the engine, with 50 packs."
       ],
       "coverage": {
@@ -6424,7 +6424,7 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player, the number of packs and the 45% at which a build waits for its shield are assumptions.",
+            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player, the number of packs and the 45% at which a build waits for its shield are assumptions. The interval of map bosses rests mostly on ladder boss film.",
             "test": "tests/test_audited_prices.py::test_life_counts_before_a_build_waits_for_its_shield"
           },
           "trainer": {
@@ -6862,6 +6862,107 @@
           "pob2": {
             "state": "partial",
             "note": "Preview pays 2 for every part with the damage penalty. See docs/research/pob2-changes.md."
+          }
+        }
+      }
+    },
+    {
+      "id": "ladder_boss_resistances",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "Pinnacle boss preset"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "damage against bosses"
+      },
+      "summary": "Preview's Pinnacle preset gives a boss 50% resistance to fire, cold and lightning. The five ladder bosses average 24% fire, 0% cold, 12% lightning and 0% chaos, so the bridge uses those values unless a build sets its own.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: MonsterVarieties and the endgame column of MonsterResistances. Fire/cold/lightning/chaos: Hask 75/0/0/0, Sevira 0/0/0/0, Xesht 15/15/15/0, Divinity -15/0/45/0, Ash 45/-15/0/0. PoE2DB gives the same for Hask and Ash.",
+        "url": "https://poe2db.tw/us/The_Arbiter_of_Ash",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The resistance icons under the life bar agree on 1.0 film: Divinity shows red fire, no cold icon and gold lightning (https://www.youtube.com/watch?v=lkltD39W0GM, 467 s). Icons give a class, not a percentage. In the calculator Comet deals 2.00 times, Arc 1.76 times and Fireball 1.52 times the old damage without penetration or exposure. Leaders have both, gain 0 to 47% damage and 0 to 2.6 points. Physical and chaos builds stay the same."
+      },
+      "verification_questions": [
+        "Does the choice of one mean value change the order of builds against pricing each boss with its own resistance? A first run moved leaders by at most 0.4 points."
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Price each ladder boss with its own resistance once the bridge reports penetration and exposure separately. Do the same for map bosses, which average 15.5 fire, 15.9 cold and 11.2 lightning.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The mean applies to every evaluation against the Pinnacle preset. Packs and typed values are untouched.",
+            "test": "tests/test_audited_prices.py::test_ladder_bosses_resist_what_the_client_gives_them"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Set by the bridge while it runs. Preview's own window still assumes 50% and shows less damage for the same build unless the exported values are kept."
+          },
+          "website": {
+            "state": "missing",
+            "note": "The published optimiser still uses 50%."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab was not told of the new resistances."
+          }
+        }
+      }
+    },
+    {
+      "id": "burgeon_channel_seconds",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Burgeon II"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "damage of a channelled skill at its release"
+      },
+      "summary": "Burgeon gives a channelled skill 10% (I) or 20% (II) more damage for each second it was channelled, at most 40%. A skill with a release, such as Flameblast, is paid for the full seconds its stages take. Skills that hit all the time, such as Incinerate, are paid nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: support text and stats of SupportBurgeonPlayer and SupportBurgeonPlayerTwo. PoB counts whole seconds.",
+        "url": "https://poe2db.tw/us/Burgeon_II",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_chanelling_damage_+%_final_per_second_channelling",
+          "support_channelling_damage_cap"
+        ],
+        "validation": "The search assumed three seconds and the verifier dropped them, so the support paid nothing. 67% of 1,271 real Flameblast players use it, none of 47 saved builds did. In the calculator one second gives 1.20 and two give 1.40 times the damage. In place of another support three leaders keep 0.96, 0.96 and 0.83 of their damage, because their channel takes 1.0 to 1.7 seconds. It pays more than those supports from two seconds on."
+      },
+      "verification_questions": [
+        "Does the game count whole seconds, or does the bonus grow continuously during the channel?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Read the damage of two Flameblasts of 1.0 and 1.9 seconds with Burgeon on 1.0 film. Then price skills that hit during the channel, where the first second earns nothing.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The verifier derives the seconds from stages and stage rate.",
+            "test": "tests/test_audited_prices.py::test_burgeon_counts_the_full_seconds_of_a_release"
+          },
+          "pob2": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Preview has the option for the seconds and the engine fills it in.",
+            "test": "tests/test_audited_prices.py::test_burgeon_raises_the_damage_of_a_paid_channel"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The search uses the same seconds once a first evaluation has shown the stage rate, before that three."
           }
         }
       }

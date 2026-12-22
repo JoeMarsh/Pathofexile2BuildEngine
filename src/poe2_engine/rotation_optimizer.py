@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -411,6 +412,12 @@ def evaluate_tier1_proxy_rotation(
     return best_res
 
 
+def is_instant(gd: GameData | None, name: str) -> bool:
+    """A skill without an action, such as Emergency Reload, takes no time away from the rotation."""
+    gem = gd.gems_by_name.get(name) if gd else None
+    return bool(gem and gem.cast_time <= 0 and gd.gem_has_skill_type(gem, "Instant"))
+
+
 def release_period(gem: GemInfo | None, witness: GroupWitness | None, speed: float) -> float:
     """Seconds per charged release. PoB's Speed can be the rate of stages."""
     if not witness or speed <= 0 or not (witness.channel_time or witness.max_stages):
@@ -418,6 +425,11 @@ def release_period(gem: GemInfo | None, witness: GroupWitness | None, speed: flo
     if gem and ("channelling" not in gem.tags or "sustained" in gem.tags):
         return 0.0
     return max(witness.channel_time, max(1, witness.max_stages) / speed)
+
+
+def burgeon_seconds(names: Iterable[str], release: float) -> int | None:
+    """Full seconds of the channel when it is released, for the bonus of Burgeon. None if the skill has no use for them."""
+    return int(release + 1e-6) if release > 0 and any("burgeon" in n.lower() for n in names) else None
 
 
 def channel_cost(upfront: float, drain: float, speed: float, period: float) -> float:
@@ -780,7 +792,7 @@ def _paid_boss_cycle(
             n_manual_curses += 1
         elif gw.is_mark:
             n_manual_marks += 1
-        elif not lbl_low.startswith("combo ("):
+        elif not lbl_low.startswith("combo (") and not is_instant(game_data, gw.gem_name):
             other_manual_utils.add(gw.index)
     curse_per_btn = 0.095 if n_manual_curses >= 2 else 0.068
     raw_util_overhead = (

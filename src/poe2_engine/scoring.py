@@ -216,6 +216,16 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
     return mult
 
 
+def life_flask_rate(stats: Any) -> float:
+    """Life per second of the worn flask over a fight of a minute, without new charges."""
+    if getattr(stats, "recovery_flasks", None) is None:
+        return 0.0
+    from .sim import _recovery_flask
+
+    flask = _recovery_flask(stats, "life")
+    return min(flask.amount / flask.duration, flask.amount * flask.capacity / flask.cost / 60.0)
+
+
 def score_evaluation(
     result: EvaluationResult,
     tier: BudgetTier,
@@ -554,6 +564,7 @@ def score_evaluation(
                 max(0.0, s.life_regen)
                 + max(0.0, s.life_leech_rate)
                 + max(0.0, s.life_on_hit_rate)
+                + life_flask_rate(s)
             )
             net_life_drain = life_burn - life_rec
             if life_burn > 5.0 and life_rec < 0.5 * life_burn:
