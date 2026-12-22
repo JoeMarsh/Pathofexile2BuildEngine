@@ -4613,6 +4613,7 @@ def simulate_map_run(
             if n_hits > 9:
                 n_hits = 9
 
+            waiting, es_recharge_delay = es_recharge_delay, -1.0  # stays negative if no hit lands
             for _h in range(n_hits):
                 hroll = roll()
                 is_p = hroll < PHYSICAL_SHARE
@@ -4627,12 +4628,16 @@ def simulate_map_run(
                         break
             if dead:
                 break
+            # The recharge delay runs from the last hit, also while the rest of the pack dies. Hits are spread evenly.
+            quiet = t_clear / (n_hits + 1)
+            if es_recharge_delay < 0.0:
+                es_recharge_delay, quiet = waiting, t_clear
 
             # Residual ground effect / on-death hazard (tests actual recovery even on 1-shot clearers!)
             if roll() < sc_ground_p:
                 g_raw = (mp.pack_hit * 1.2) * sc_mdmg * shock_m * (0.65 * ele_res_mult + 0.35 * chaos_res_mult) * 1.35
                 if g_raw > 0.0:
-                    es_recharge_delay = es_delay_cfg
+                    es_recharge_delay, quiet = es_delay_cfg, 0.0
                     es, mana, life, _ = _apply_hit_damage(
                         g_raw, es, mana, life, mom_frac=mom_frac, chaos_immune=chaos_immune, eternal_life=eternal_life
                     )
@@ -4645,7 +4650,7 @@ def simulate_map_run(
             if pack_es_drain > 0.0 and max_es > 0.0:
                 es = max(0.0, es - pack_es_drain * est_clear)
                 if stats.es_cost > 0 or stats.es_per_second_cost > 0:
-                    es_recharge_delay = es_delay_cfg
+                    es_recharge_delay, quiet = es_delay_cfg, 0.0
 
             # ONLY AFTER SURVIVING CONTACT: honest active + between-pack travel recovery!
             dt_step = t_clear + step_travel
@@ -4668,12 +4673,8 @@ def simulate_map_run(
             if conv_cd_map > 0.0:
                 conv_cd_map = max(0.0, conv_cd_map - dt_step)
 
-            if step_travel > es_recharge_delay:
-                rech_win_step = step_travel - es_recharge_delay
-                es_recharge_delay = 0.0
-            else:
-                rech_win_step = 0.0
-                es_recharge_delay -= step_travel
+            rech_win_step = max(0.0, quiet + step_travel - es_recharge_delay)
+            es_recharge_delay = max(0.0, es_recharge_delay - quiet - step_travel)
 
             if not chaos_immune:
                 life_gain = (

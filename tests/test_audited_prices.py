@@ -472,26 +472,50 @@ def test_embers_wait_until_the_player_stops_casting(worker):
 
 
 def test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one(worker):
-    """One Poison counts, and four or five shots are active. Preview's own estimate shows with a typed stack count."""
+    """One Poison counts, and four or five shots are active, of which one in five misses. Preview's own estimate shows with a typed stack count."""
     import random
-    burst = group("Poisonburst Arrow")
-    burst["gems"][0]["statSet"] = 2
+    shot = group("Lightning Arrow")
     bow = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Bow\nWarmonger Bow\n--------\nImplicits: 0\n"
-           "Adds 50 to 450 Physical Damage\n+30% to Critical Hit Chance\n"}
+           "Adds 50 to 450 Physical Damage\n+30% to Critical Hit Chance\n100% chance to Poison on Hit\n"}
 
     def poison(count=0):
-        s = price(worker, burst, items=[bow], config={"multiplierPoisonOnEnemy": count} if count else {}).stats
+        s = price(worker, shot, items=[bow], config={"multiplierPoisonOnEnemy": count} if count else {}).stats
         return s.poison_dps, s
     exact, s = poison()
     crit, active = s.crit_chance / 100, s.speed * 4
-    assert crit == pytest.approx(.35) and active == pytest.approx(4.8)
+    assert crit == pytest.approx(.28) and active == pytest.approx(4.8) and s.hit_chance == 80
     # Preview: middle roll for one Poison, 6/7 of the range for the best of six, each with its share of double damage.
     middle, high = poison(1)[0] / (1 + crit), poison(6)[0] / (2 - (1 - crit) ** 6)
     width = (high - middle) / (6 / 7 - 1 / 2)
     r = random.Random(1)
     one = lambda: (middle + width * (r.random() - .5)) * (2 if r.random() < crit else 1)
-    best = [max(one() for _ in range(5 if r.random() < .8 else 4)) for _ in range(60_000)]
+    best = [max((one() for _ in range(5 if r.random() < .8 else 4) if r.random() < .8), default=0) for _ in range(60_000)]
     assert exact == pytest.approx(sum(best) / len(best), rel=.01)
+
+
+def test_a_part_that_poisons_without_a_hit_is_never_critical(worker):
+    """The burst of Poisonburst Arrow carries the same flag as gas clouds, whose panel shows no critical section."""
+    bow = lambda crit: {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Bow\nWarmonger Bow\n--------\nImplicits: 0\n"
+                        f"Adds 50 to 450 Physical Damage\n+{crit}% to Critical Hit Chance\n"}
+    burst, arrow = group("Poisonburst Arrow"), group("Poisonburst Arrow")
+    burst["gems"][0]["statSet"] = 2
+    cloudy = [price(worker, burst, items=[bow(c)]).stats for c in (1, 40)]
+    assert cloudy[0].poison_dps > 0 and cloudy[0].poison_dps == pytest.approx(cloudy[1].poison_dps)
+    assert cloudy[1].crit_chance == 0
+    hits = [price(worker, arrow, items=[bow(c)]).stats for c in (1, 40)]
+    assert hits[1].crit_chance > 30 and hits[1].average_damage > 1.2 * hits[0].average_damage, "the arrow hits"
+
+
+def test_shield_recharges_from_the_last_hit_and_not_only_on_the_way(gd):
+    """A pack that dies without hitting back gives the shield time. A shield paid out by the skill gets none."""
+    from poe2_engine.sim import simulate_map_run
+    gem = gd.find_gem("Flameblast")
+    st = replace(stats(speed=1.0), effective_dps=3e5, life=800., energy_shield=6000., es_recharge_rate=900., es_recharge_delay=3.,
+                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=6800., min_ele_max_hit=27200.)
+    run = lambda s: simulate_map_run(s, main_gem=gem, runs=120, seed=3)
+    free, paid, never = run(st), run(replace(st, es_per_second_cost=300.0)), run(replace(st, es_recharge_rate=0.))
+    assert free.travel_seconds < .9 * paid.travel_seconds, "no pause on the way for a shield that refills in the fight"
+    assert free.deathless_rate > .95 and never.deathless_rate < .5
 
 
 def test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge():

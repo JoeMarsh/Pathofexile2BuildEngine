@@ -252,6 +252,12 @@ local function compoundIgnites()
 			local effect = activeSkill.activeEffect
 			spreadRain(activeSkill)
 			holdEmbers(env, activeSkill)
+			-- A part that poisons without a Hit (gas clouds, Poisonburst Arrow's burst) rolls no critical hit. The panel of
+			-- Gas Arrow's cloud shows no critical section (registry rule poison_top_rolls).
+			local part = effect and effect.statSet and effect.statSet.statSet
+			if part and isValueInArray(part.stats or {}, "display_skill_poisons_without_hit") then
+				mods:ReplaceMod("NeverCrit", "FLAG", true, "No Hit")
+			end
 			if not mods:Flag(cfg, "CompoundingIgnites") then
 				offence(env, actor, activeSkill)
 				-- "Channelling ends after one group of Projectiles", so the ordinary barrage pays its cost for each group.

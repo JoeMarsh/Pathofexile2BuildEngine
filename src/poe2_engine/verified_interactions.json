@@ -5720,18 +5720,20 @@
         "kind": "state",
         "name": "Strongest active poisons"
       },
-      "summary": "The strongest Poisons, Bleeds and Ignites count. Preview raised their damage roll and their critical chance separately, as if one application had both. The engine now takes the exact joint average.",
+      "summary": "The strongest Poisons, Bleeds and Ignites count. Preview raised their damage roll and their critical chance separately, as if one application had both. The engine now takes the exact joint average. A part that poisons without a Hit is paid without critical hits.",
       "pricing_constraints": {
         "interaction_mode": "ailment_consume"
       },
       "evidence": {
         "source": "Preview CalcOffence.lua against a simulation of the top three of 9 to 12 poisons.",
         "patch": "poe2_1.0",
-        "stat_ids": [],
-        "validation": "The mean of the strongest N of K applications is an integral over the binomial number above each damage value. Lua, Python and a simulation agree within 0.5%. Poisonburst Arrow leaders keep 0.83 to 0.98 of their Poison, Viper Strike 0.85 to 1.00. It is arithmetic, not a game source, and belongs in PoB2. The client gives the burst of Poisonburst Arrow no flag that forbids critical hits, and its critical chance of 0 means the same as the arrow. A 1.0 panel of Gas Arrow shows no critical section for its cloud. One guide says the burst can be critical, another that only the Hit can."
+        "stat_ids": [
+          "display_skill_poisons_without_hit"
+        ],
+        "validation": "The mean of the strongest N of K applications is an integral over the binomial number above each damage value. Lua, Python and a simulation agree within 0.5%. Poisonburst Arrow leaders keep 0.83 to 0.98 of their Poison, Viper Strike 0.85 to 1.00. It is arithmetic, not a game source, and belongs in PoB2. The client gives the burst of Poisonburst Arrow no flag that forbids critical hits, and its critical chance of 0 means the same as the arrow. A 1.0 panel of Gas Arrow shows no critical section for its cloud. Both parts carry the flag display_skill_poisons_without_hit. One guide says the burst can be critical, another that only the Hit can. None of 18 public 1.0 characters with Poisonburst Arrow has more than 7% critical chance, the value of the bow, while the engine's leaders carried 16.6 to 18.4%. The credit is withheld until a source shows it, which leaves the leaders 41 to 56% of their damage and costs them 4 to 6 points."
       },
       "verification_questions": [
-        "Can the burst of Poisonburst Arrow be a critical hit, since it does not Hit? Without that its builds keep 0.27 to 0.50."
+        "Can the burst of Poisonburst Arrow be a critical hit, since it does not Hit? A 1.0 panel of the burst with its critical section, or damage numbers of a character with a high critical chance, would show it."
       ],
       "coverage": {
         "priority": 2,
@@ -5746,9 +5748,14 @@
             "state": "partial",
             "note": "Every Poison, Bleed and Ignite of the search and of rescoring uses the corrected average.",
             "test": "tests/test_audited_prices.py::test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "No critical hit for parts that poison without a Hit.",
+            "test": "tests/test_audited_prices.py::test_a_part_that_poisons_without_a_hit_is_never_critical"
           }
         },
-        "next": "Offer the joint average to PoB2. Compare the boss times of real critical and non-critical Poisonburst builds with the engine."
+        "next": "Offer the joint average to PoB2. Read a 1.0 panel of the burst."
       }
     },
     {
