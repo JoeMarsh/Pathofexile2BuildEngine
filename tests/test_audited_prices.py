@@ -803,6 +803,25 @@ def test_a_boss_takes_little_damage_when_the_fight_begins():
     assert plain < slow, "a long fight loses about two seconds"
 
 
+@pytest.mark.parametrize("skill, part, hits", [
+    ("Eviscerate", 1, 2), ("Perforate", 1, 1.5), ("Perforate", 2, 2), ("Haemorrhage", 1, 1.5), ("Haemorrhage", 2, 2),
+    ("Haemorrhage", 3, 1), ("Charged Slash", 1, 2), ("Charged Slash", 2, 5 / 3)])
+def test_both_weapons_hit_only_where_the_client_says_so(worker, gd, skill, part, hits):
+    """Client: "Second and third Attack Hit separately with both weapons", "Performs 2 additional Hits while Dual Wielding"."""
+    sword = "Rarity: RARE\nTest\nMesser\nQuality: 20\nLevelReq: 0\nImplicits: 0"
+    shield = "Rarity: RARE\nTest\nBlacksteel Tower Shield\nQuality: 0\nLevelReq: 0\nImplicits: 0"
+
+    def per_use(second):
+        gem = gd.find_gem(skill)
+        r = worker.evaluate_spec(dict(
+            classId=2, level=95, nodes=[], mainSocketGroup=1, config=dict(enemyIsBoss="None", enemyDistance=100),
+            items=[dict(slot="Weapon 1", raw=sword), dict(slot="Weapon 2", raw=second)],
+            skills=[dict(enabled=True, includeInFullDPS=True, gems=[dict(id=gem.id, name=gem.name, level=20, statSet=part)])]))
+        assert r.ok, r.error
+        return r.stats.total_dps / r.stats.average_damage / r.stats.speed
+    assert per_use(sword) / per_use(shield) == pytest.approx(hits, rel=.02)
+
+
 def test_life_counts_before_a_build_waits_for_its_shield(gd):
     """No filmed player stands still for the shield, and those with life run on when it is empty."""
     from poe2_engine.sim import simulate_map_run

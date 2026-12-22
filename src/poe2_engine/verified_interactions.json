@@ -5224,7 +5224,7 @@
         "kind": "state",
         "name": "Minion army uptime"
       },
-      "summary": "Minions never die in the simulator. A boss hit can kill part of an army. The first death starts a shared 7.5 second timer, 15 for companions, and all come back together.",
+      "summary": "Minions never die in the simulator. Client hits against the life of fifteen saved armies show that this overpays three hardcore builds by 3 to 6% at ladder bosses and the others by less than 2%. The first death starts a shared 7.5 second timer, 15 for companions, and all come back together.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5232,17 +5232,17 @@
         "source": "PoE2 1.0 client, Steam 27491293: BuffDefinitions 2348 and 3486. Boss hits from src/poe2_engine/pinnacle.py against minion life from Preview for twelve saved leaders. Footage of six 1.0 fights.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Four Spectres stood 87% of the time against the Arbiter of Divinity (https://www.youtube.com/watch?v=cEZX8kBqRc4, 0:34 to 3:36) and hardly died to Sevira, Xesht and the quest Arbiter of Ash. A pool per minion with half of all hits landing gives the twelve leaders 0.73 to 1.00 of their damage. The chance that a hit reaches the army is a guess and decides the result, so no price was changed. A filmed Brute has 47,801 life and 9,895 recovery per second (https://www.youtube.com/watch?v=simovQndX4U, 5:44), saved ones 7,515 to 18,266 and none. The same player's Brutes lose nobody in two phases of the Arbiter of Divinity (https://www.youtube.com/watch?v=simovQndX4U, 0:00 to 0:16). Melee Minions that have to walk after the boss may lose 4 to 13% of their hits, an estimate from assumed distances. In another fight with the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) a fire beam killed about five of 14 minions at once, and 0.92 of the army stood over the fight. Eight searches found no long ladder boss fight of Skeletons with known life."
+        "validation": "Four Spectres stood 87% of the time against the Arbiter of Divinity (https://www.youtube.com/watch?v=cEZX8kBqRc4, 0:34 to 3:36) and hardly died to Sevira, Xesht and the quest Arbiter of Ash. A pool per minion with half of all hits landing gives the twelve leaders 0.73 to 1.00 of their damage. The chance that a hit reaches the army is a guess and decides the result, so no price was changed. A filmed Brute has 47,801 life and 9,895 recovery per second (https://www.youtube.com/watch?v=simovQndX4U, 5:44), saved ones 7,515 to 18,266 and none. The same player's Brutes lose nobody in two phases of the Arbiter of Divinity (https://www.youtube.com/watch?v=simovQndX4U, 0:00 to 0:16). Melee Minions that have to walk after the boss may lose 4 to 13% of their hits, an estimate from assumed distances. In another fight with the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) a fire beam killed about five of 14 minions at once, and 0.92 of the army stood over the fight. Eight searches found no long ladder boss fight of Skeletons with known life. Eleven of fifteen saved armies keep at least 0.98 of their Minions at every ladder boss if each boss attack hits a tenth of them. Four more 1.0 films (two T15 maps with 159 and 69 samples, https://www.youtube.com/watch?v=LpA7IMMdG_U and https://www.youtube.com/watch?v=KNQ2_l0TU3E) show full armies apart from the Warriors an Offering uses up."
       },
       "verification_questions": [
         "How often does each ladder boss hit an army that stands around it? The client data has no attack radii."
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "systems": {
           "trainer": {
-            "state": "missing",
-            "note": "Minion builds are favoured by an unknown amount in every boss fight."
+            "state": "partial",
+            "note": "No price for deaths, at most 6% on the weakest hardcore armies. Revisit if Minions under about 4,000 life lead a table. The attacks an army draws away from the player are set by hand and earn more than the deaths cost."
           },
           "combat_lab": {
             "state": "missing",
@@ -5253,7 +5253,7 @@
             "note": "Preview gives minion life and resistances."
           }
         },
-        "next": "Find a 1.0 ladder boss fight of Skeletons with 7,000 to 18,000 life. Then give the simulator a pool per minion, a shared revival timer and the walk of melee Minions after the boss."
+        "next": "Source the share of attacks an army draws away from the player. A lone Companion in hardcore maps is open."
       }
     },
     {
@@ -6554,10 +6554,10 @@
           "virtual_hits_count_as_consuming_parry",
           "local_unique_greentusk"
         ],
-        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second and kills the filmed boss in 3.0 seconds, on film it took 3.9. Its T15 map takes 186 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second."
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second."
       },
       "verification_questions": [
-        "Why does the first use on a fresh boss deal about half of the later ones? The engine pays every use in full.",
+        "With the Parried bonus the price would be 1.8 times the film. Which part of the damage does not arrive on the boss? The bonus is not paid.",
         "Does a single Greentusk in the main hand refill as well? The text allows it, no film shows it, and it earns nothing."
       ],
       "coverage": {
@@ -6620,6 +6620,53 @@
           "combat_lab": {
             "state": "missing",
             "note": "Combat Lab does not know the reduction."
+          }
+        }
+      }
+    },
+    {
+      "id": "dual_wield_hits_per_attack",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "a weapon in each hand"
+      },
+      "consumer": {
+        "kind": "tag",
+        "name": "attack"
+      },
+      "summary": "Hits per attack with two weapons follow the text of each part. Both weapons on every attack: 2, for example Eviscerate. On some attacks: Perforate and Haemorrhage strikes 1.5, Charged Slash's Readied Spin 1.67, Shadow Assault 1.67. The explosion of Haemorrhage has no such text and counts once.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293, stat texts of the four skills and the animation file of Eviscerate, which holds a hit for each hand on every strike.",
+        "url": "https://www.youtube.com/watch?v=dbE8x8u_7Us&t=435",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "display_attack_X_hits_with_both_weapons_while_dual_wielding",
+          "display_hits_X_additional_times_while_dual_wielding",
+          "display_skill_hits_with_both_weapons_when_dual_wielding"
+        ],
+        "validation": "On the linked film every strike of Eviscerate adds two Impale stacks, on all ten strikes read. No saved build uses Perforate or Haemorrhage with two weapons. Five use Shadow Assault."
+      },
+      "verification_questions": [
+        "Does the explosion of Haemorrhage hit once or once per weapon?",
+        "Do Shadow Extraction and Bloodied Blade hit twice with one weapon, as their animations suggest?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Read a hit counter such as Impale on Shadow Extraction and Bloodied Blade.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Override in lua/engine_bridge.lua.",
+            "test": "tests/test_audited_prices.py::test_both_weapons_hit_only_where_the_client_says_so"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview pays 2 for every part with the damage penalty. See docs/research/pob2-changes.md."
           }
         }
       }

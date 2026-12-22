@@ -570,6 +570,27 @@ function ENGINE_INIT()
 			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
 		end
 	end)
+	-- Preview lets every strike hit with both weapons if the skill only has the dual wield damage penalty. The client says
+	-- it per part: "Both weapons Hit separately", "First Attack Hits separately with both weapons", "2 additional Hits".
+	pcall(function()
+		local map, both = data.skillStatMap, "doubleHitsWhenDualWielding"
+		local penalty = map["active_skill_damage_+%_final_while_dual_wielding"]
+		for i = #penalty, 1, -1 do
+			if type(penalty[i].value) == "table" and penalty[i].value.key == both then table.remove(penalty, i) end
+		end
+		local function average(id, set, stat, more)
+			data.skills[id].statSets[set].statMap[stat] = {
+				modLib.createMod("DPS", "MORE", nil, "", 0, 0, { type = "Condition", var = "DualWielding" }), value = more }
+		end
+		local some = "display_attack_X_hits_with_both_weapons_while_dual_wielding"
+		average("PerforatePlayer", 1, some, 50) -- the second of two strikes, the Drill is the third
+		average("HaemorrhagePlayer", 1, some, 50) -- the first of two
+		average("ShadowAssaultPlayer", 1, some, 200 / 3) -- the first and third of three
+		average("ChargedSlashPlayer", 2, "display_hits_X_additional_times_while_dual_wielding", 200 / 3) -- five hits, not three
+		local drill = data.skills["PerforatePlayer"].statSets[2]
+		drill.baseMods = drill.baseMods or { }
+		table.insert(drill.baseMods, modLib.createMod("SkillData", "LIST", { key = both, value = true }, "", 0, 0))
+	end)
 	pcall(ENGINE_ADJUST_PARTIAL_CONDITIONS)
 	-- Runtime shim for upstream PoB2 CrossbowAmmoSkill ManaCost wipe (`CalcOffence.lua:402 + 1435`):
 	-- In PoE2 1.0 skill data, `Load*` CrossbowAmmoSkill entries have `cost = nil` while the paired damaging
