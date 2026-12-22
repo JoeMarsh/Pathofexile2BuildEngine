@@ -1027,7 +1027,7 @@ def audit_site_exports(
         # 11. Per-swing / per-volley charge-draining skills must never assume 100% max-charge boss uptime
         if mlow in ("falling thunder", "flicker strike", "bonestorm") and cfg.get("usePowerCharges") is True:
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with usePowerCharges=True")
-        if mlow in ("spiral volley",) and cfg.get("useFrenzyCharges") is True:
+        if mlow in ("spiral volley",) and cfg.get("useFrenzyCharges") is True and not cfg.get("overrideFrenzyCharges"):
             violations["unearned_per_use_charges"].append(f"{bid}: {main_name} with useFrenzyCharges=True")
 
         # 12. Belt Charm Slots cap, Chaos Inoculation + ES-Bypass lethality, Sigil of Power without Chiming Staff,

@@ -2091,7 +2091,14 @@ def synthesize_rare_jewel(
             ]
 
     title = "Engine Jewel" if v_idx == 0 else f"Engine Jewel {_JEWEL_ROMANS[v_idx] if v_idx < len(_JEWEL_ROMANS) else v_idx + 1}"
-    return _make_raw_item(title, base, prefixes[:2] + suffixes[:2], quality=0)
+    lines = prefixes[:2] + suffixes[:2]
+    if is_1_0_j:
+        from .rare_legality import fitted_jewel
+
+        if base == "Sapphire":  # no attack speed on this base
+            lines = [re.sub(r"^\d+% increased Attack Speed$", "12% increased Mana Regeneration Rate", x) for x in lines]
+        lines = fitted_jewel(base, lines)
+    return _make_raw_item(title, base, lines, quality=0)
 
 
 def synthesize_rare_jewel_pool(
@@ -2281,8 +2288,22 @@ def _weapon_flat_ele_range(element: str, weapon_type: str, t: dict[str, Any]) ->
     return _legal_range(key, large, _LOCAL_TARGETS[key, large][idx])
 
 
+def _one_tier(low: int, high: int, damage: str) -> tuple[int, int]:
+    """Move a target like 20 to 32 onto the nearest pair that a single tier holds. Between two tiers there is none."""
+    if not (POB_SRC / "Data" / "ModItem.lua").exists():
+        return low, high
+    from .rare_legality import closest
+
+    found = re.findall(r"\d+", closest(f"Adds {low} to {high} {damage} Damage to Attacks", "ring", "Ring"))
+    return int(found[0]), int(found[1])
+
+
 def _attack_flat_ele_range(element: str, t: dict[str, Any]) -> tuple[int, int]:
     """Legal ModItem.lua flat Elemental Damage to Attacks roll on Quiver / Gloves / Rings."""
+    return _one_tier(*_flat_ele_target(element, t), element if element in ("Lightning", "Cold") else "Fire")
+
+
+def _flat_ele_target(element: str, t: dict[str, Any]) -> tuple[int, int]:
     sc = float(t.get("scale", 0.78))
     if element == "Lightning":
         return (_clamp_int(3 * sc, 1, 4), _clamp_int(64 * sc, 8, 71))
@@ -2295,7 +2316,7 @@ def _attack_flat_ele_range(element: str, t: dict[str, Any]) -> tuple[int, int]:
 def _attack_flat_phys_range(t: dict[str, Any]) -> tuple[int, int]:
     """Legal ModItem.lua flat Physical Damage to Attacks roll on Quiver / Gloves / Rings (<= 19-32)."""
     sc = float(t.get("scale", 0.78))
-    return (_clamp_int(17 * sc, 2, 19), _clamp_int(29 * sc, 4, 32))
+    return _one_tier(_clamp_int(17 * sc, 2, 19), _clamp_int(29 * sc, 4, 32), "Physical")
 
 
 def _base_defense_kind(game_data: GameData, base_name: str, base_type: str) -> str:

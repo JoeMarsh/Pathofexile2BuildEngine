@@ -127,6 +127,7 @@ class FreezeDutyCycle:
     switch_seconds: float = 0.0
     payoff_seconds: float = 0.0
     mana_throttle_mult: float = 1.0
+    own_mana_only: bool = False
     shotgun_overlap: float = 1.0
     realized_paid_dps: float = 0.0
     burst_payoff_hit: float = 0.0
@@ -197,6 +198,7 @@ def compute_freeze_duty_cycle(
         switch_seconds=paid.switch_seconds,
         payoff_seconds=paid.payoff_seconds,
         mana_throttle_mult=paid.mana_throttle_mult,
+        own_mana_only=paid.own_mana_only,
         shotgun_overlap=paid.shotgun_overlap,
         realized_paid_dps=paid.realized_paid_dps,
         burst_payoff_hit=paid.burst_payoff_hit,
@@ -570,7 +572,13 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     # snipers_mark_activation_reward cannot prove sustained charge supply.
     gen_frenzy = can_proc_cf
-    from .charge_cycle import independent_source, needs_frenzy
+    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy
+    if may_spend_frenzy(game_data, main_gem):
+        source = None if one_button or stats.resonance_keystone else independent_source(witnesses)
+        if source and stats.frenzy_capacity > 0:
+            # Every use waits for its own refill. Without the pair the skill keeps its price without charges.
+            cfg["useFrenzyCharges"] = True
+            cfg["overrideFrenzyCharges"] = min(stats.frenzy_capacity, source.frenzy_on_parried_consumption)
     if needs_frenzy(game_data, main_gem):
         from .charge_discovery import charge_producers
         source = independent_source(witnesses)
@@ -1281,7 +1289,7 @@ def verify_build_spec(
         else (st.effective_dps * freeze_dc.duty_cycle_mult)
     )
     charge_payment = {}
-    if needs_frenzy(game_data, main_gem) and witnessed_cfg.get("overrideFrenzyCharges"):
+    if witnessed_cfg.get("overrideFrenzyCharges"):
         from dataclasses import asdict
         plan = evaluate_paid_boss_cycle(main_gem, main_sup_gems, st, groups, game_data, one_button=one_button).charge_cycle
         if plan is None or plan.error or st.removable_frenzy != witnessed_cfg["overrideFrenzyCharges"]:

@@ -1780,7 +1780,8 @@ def simulate_boss_encounter(
         es_pause = max(1.0, energy_shield_plan(stats)[1])
     base_uptime = min(0.97, base_up) * cadence * mob_up
     life_spend_ps = stats.effective_life_drain_per_sec(eff_cast_spd)
-    dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps)))
+    from poe2_engine.rotation_optimizer import merged_ignite
+    dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps - merged_ignite(stats))))
     hit_dps_boss = max(0.0, stats.effective_dps - dot_dps_boss)
     delivered_dps_base = max(0.0, (hit_dps_boss * sg_boss + dot_dps_boss) * meta_dps_mult)
 
@@ -3256,7 +3257,7 @@ def _simulate_interleaved_waystone_route(
                         total_mana_starved += 1
                         act_ratio = max(0.15, mana / max(1e-6, cost_dt))
                         mana = 0.0
-                        dmg_tick = delivered_boss_dps * dt * 0.60 * act_ratio
+                        dmg_tick = delivered_boss_dps * dt * 0.88 * act_ratio  # act_ratio already is the paid share
 
                     dmg_tick *= _fresh_boss(b_elapsed)
                     boss_hp -= dmg_tick

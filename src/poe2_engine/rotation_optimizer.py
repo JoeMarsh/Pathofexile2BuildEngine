@@ -271,6 +271,7 @@ class PaidBossRotationMetrics:
     switch_seconds: float = 0.0
     payoff_seconds: float = 0.0
     mana_throttle_mult: float = 1.0
+    own_mana_only: bool = False  # the throttle waits for nothing but the main skill's own cost
     utility_overhead_frac: float = 0.0
     shotgun_overlap: float = 1.0
     realized_paid_dps: float = 0.0
@@ -646,9 +647,14 @@ def evaluate_paid_boss_cycle(
     return paid
 
 
+def merged_ignite(stats: BuildStats) -> float:
+    """The Ignite that grows with the overlap. Fragments that merge are one Hit, and that Hit sizes the Ignite."""
+    return max(0.0, stats.ignite_dps) if stats.skill_flags.get("merging") else 0.0
+
+
 def overlapped_dps(stats: BuildStats, overlap: float) -> float:
-    """Damage per second of a use whose projectiles hit together. They multiply the hit. Only the strongest Ignite burns."""
-    burn = min(stats.effective_dps, max(0.0, stats.ignite_dps))
+    """Damage per second of a use whose projectiles hit together. Separate hits leave only their strongest Ignite burning."""
+    burn = min(stats.effective_dps, max(0.0, stats.ignite_dps - merged_ignite(stats)))
     return (stats.effective_dps - burn) * overlap + burn
 
 
@@ -863,7 +869,7 @@ def _paid_boss_cycle(
         stats,
     )
 
-    from .charge_cycle import cycle as charge_cycle, independent_source, needs_frenzy
+    from .charge_cycle import cycle as charge_cycle, independent_source, may_spend_frenzy, needs_frenzy
     if main_gem.name == "Living Bomb":
         fill = living_bomb_cycle(stats, group_witnesses, one_button)
         if fill is None:
@@ -894,7 +900,8 @@ def _paid_boss_cycle(
     if needs_frenzy(game_data, main_gem) and (one_button or not independent_source(group_witnesses)):
         # Every use spends all charges. Without a counted source there is nothing to spend.
         return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)
-    if not one_button and stats.removable_frenzy and needs_frenzy(game_data, main_gem):
+    if not one_button and stats.removable_frenzy and (
+            needs_frenzy(game_data, main_gem) or may_spend_frenzy(game_data, main_gem)):
         source = independent_source(group_witnesses)
         if source:
             main = next((g for g in group_witnesses if g.index == 1 and g.gem_name == main_gem.name), None)
@@ -1159,6 +1166,7 @@ def _paid_boss_cycle(
             primer_buildup_rate_pct_per_sec=round(best_rate, 3),
             setup_uses=max(1, math.ceil(100.0 / max(0.1, best_b_use))) if can_freeze else 0,
             mana_throttle_mult=round(eta_mana_solo, 4),
+            own_mana_only=not (activator or opener or extra_mana or shatter_group_index or proxy_rule_id),
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
             realized_paid_dps=round(realized, 2),
@@ -1281,6 +1289,7 @@ def _paid_boss_cycle(
             is_consume_payoff=True,
             primer_buildup_rate_pct_per_sec=round(best_rate, 3),
             mana_throttle_mult=round(eta_mana_solo, 4),
+            own_mana_only=not activator,
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
             realized_paid_dps=round(realized_fb, 2),

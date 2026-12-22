@@ -1,4 +1,5 @@
 """Price a mandatory charge spender and a separately witnessed charge source."""
+import re
 from dataclasses import dataclass
 from math import ceil, floor
 
@@ -6,6 +7,14 @@ from math import ceil, floor
 def needs_frenzy(gd, gem):
     return bool(gd and gem and gd.gem_has_skill_type(gem, "RequiresCharges")
                 and gd.gem_has_skill_type(gem, "SkillConsumesFrenzyChargesOnUse"))
+
+
+def may_spend_frenzy(gd, gem):
+    """An attack that works without Frenzy Charges but spends all it finds for more damage, such as Spiral Volley.
+    Skills that take a single charge for another effect have their own price."""
+    return bool(gd and gem and not needs_frenzy(gd, gem) and gd.gem_has_skill_type(gem, "SkillConsumesFrenzyChargesOnUse")
+                and gd.gem_has_skill_type(gem, "Attack")
+                and re.search(r"\bconsumes? (?:all |your )?frenzy charges\b", gem.description or "", re.I))
 
 
 def charge_regulation_interval_s(skills_or_gems) -> float:

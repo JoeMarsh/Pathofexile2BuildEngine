@@ -76,3 +76,20 @@ def test_alternate_payoff_requires_legal_weapon_both_swaps_and_ailment_uptime():
     assert paid.poison_dps == pytest.approx(80 / cycle)
     assert paid.effective_dps == pytest.approx(430 / cycle)
     assert paid.effective_mana_drain_per_sec() == pytest.approx(25 / cycle)
+
+
+def test_added_attack_damage_does_not_cancel_the_decay_payoff():
+    """Damage added by a ring gives the explosion a price of its own. The Decay on top is still unpaid."""
+    stats = BuildStats.from_dict({"effectiveDPS": 10, "speed": 2, "manaCost": 10})
+    main = GroupWitness(1, "", "source", speed=2, hit_chance=100, decay_on_hit=30)
+    grant = GroupWitness(2, "", "payoff", average_damage=50)
+    ev = SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=[main, grant])
+
+    def probe(config, active, full=False):
+        group = replace(grant, speed=1, average_damage=50 if active else 350, included_in_full_dps=full)
+        return SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=[group])
+
+    paid, note = decay_rotation(None, ev, main, grant, probe, False, [])
+    assert paid.effective_dps > 10 and "60 Decay" in note
+    counted = lambda config, active: probe(config, active, full=True)
+    assert decay_rotation(None, ev, main, grant, counted, False, []) == (stats, ""), "Full DPS already holds it"

@@ -304,7 +304,7 @@ def score_evaluation(
         attr_base_gate = 45.0 if campaign_mode else 110.0
         penalty += attr_base_gate + attr_slope_pen
 
-    from poe2_engine.rotation_optimizer import shotgun_overlap_factor
+    from poe2_engine.rotation_optimizer import merged_ignite, shotgun_overlap_factor
 
     sg_overlap = shotgun_overlap_factor(
         s.projectile_count,
@@ -328,7 +328,7 @@ def score_evaluation(
         raw_skill_cycle = 1.0
     if s.skill_flags.get("paid_contact_cycle"):
         raw_skill_cycle = sg_overlap = 1.0  # as in the simulator, the measured cycle holds both
-    dot_dps_score = max(0.0, min(s.effective_dps, max(0.0, float(getattr(s, "total_dot_dps", 0.0) or 0.0))))
+    dot_dps_score = max(0.0, min(s.effective_dps, max(0.0, float(getattr(s, "total_dot_dps", 0.0) or 0.0) - merged_ignite(s))))
     hit_dps_score = max(0.0, s.effective_dps - dot_dps_score)
     shotgun_adjusted_dps = hit_dps_score * sg_overlap + dot_dps_score
     cycle_mult = (

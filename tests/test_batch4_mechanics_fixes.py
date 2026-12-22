@@ -33,11 +33,9 @@ def test_e17_mod_runes_lua_rules_and_focus_legality():
 
 def test_e17_rare_jewel_caps_match_poe2_1_0():
     prefixes, suffixes = _scaled_jewel_pools("endgame")
-    pmap = dict(prefixes)
-    smap = dict(suffixes)
-    assert pmap["chaos_dmg"].startswith("12%")
-    assert pmap["spell_dmg"].startswith("12%")
-    assert "6%" in smap["ailment_fast"]
+    assert "12% increased Chaos Damage" in [line for _, line in prefixes]
+    assert "12% increased Spell Damage" in [line for _, line in prefixes]
+    assert "Damaging Ailments deal damage 6% faster" in [line for _, line in suffixes]
 
 
 def _mk_stats(**overrides) -> BuildStats:

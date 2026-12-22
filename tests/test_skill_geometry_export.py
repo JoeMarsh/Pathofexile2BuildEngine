@@ -776,6 +776,37 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
     assert support_gems, "Expected referenced support gems in catalog.json"
     assert all("geo" not in g for g in support_gems)
 
+    # Builds trained for league start get a page in that lens, with their own numbers. Endgame builds step back there,
+    # because their early stage is measured on easier content. The one of the same pair is linked as the next step.
+    low = MAPElitesArchive(path=archive_path_for_budget("league_start", cache_dir))
+    only = _mk_entry("Ranger", "Deadeye", "Lightning Arrow", budget_tier="league_start", fitness=71.0, character_level=88)
+    shared = _mk_entry("Ranger", "Deadeye", "Ice Shot", budget_tier="league_start", fitness=99.0)
+    low.archetypes = {e.archetype_key: e for e in (only, shared)}
+    low.save()
+    low_id, twin_id = "league_start_deadeye_lightning_arrow", "league_start_deadeye_ice_shot"
+    eval_cache[low_id] = eval_cache[twin_id] = eval_cache["deadeye_ice_shot"]
+    (cache_dir / "site_eval_cache.json").write_text(json.dumps(eval_cache), encoding="utf-8")
+    site_exporter.export_static_site(out_dir=tmp_path / "low", cache_dir=cache_dir, enrich_pob=False, workers=1, loadout_depth=0)
+    budget = json.loads((tmp_path / "low" / "data" / "builds_index.json").read_text(encoding="utf-8"))
+    assert budget["builds"].keys() - builds_index["builds"].keys() == {low_id, twin_id}
+    row = budget["builds"][low_id]
+    assert (row["budgetOnly"], row["budgetTier"], row["charLevel"], row["scalesToEndgame"]) == ("league_start", "league_start", 88, False)
+    assert row["checkpoints"]["starter"]["score"] == row["variantsSummary"]["balanced"]["score"]
+    assert (row["endgameBuildId"], row["endgameDps"]) == (None, None)
+    twin = budget["builds"][twin_id]
+    assert (twin["endgameBuildId"], twin["endgameDps"]) == ("deadeye_ice_shot", budget["builds"]["deadeye_ice_shot"]["dps"])
+    listed = {key: [r["id"] for r in view["entries"]] for key, view in budget["views"].items()}
+    assert {key for key, ids in listed.items() if {low_id, twin_id} & set(ids)} == {
+        "league_start__balanced__all", "league_start__softcore__all"}
+    assert set(listed["league_start__softcore__all"]) == {low_id, twin_id}
+    assert listed["league_start__hardcore__all"] == [r["id"] for r in builds_index["views"]["league_start__hardcore__all"]["entries"]]
+    for key, view in budget["views"].items():
+        if key.startswith("endgame__"):
+            assert view["entries"] == builds_index["views"][key]["entries"]
+    last = json.loads((tmp_path / "low" / "data" / "exports" / f"{low_id}.json").read_text(encoding="utf-8"))["levelingStages"][-1]
+    assert (last["level"], last["budgetKey"]) == (88, "starter")
+    low.path.unlink()
+
     # A higher hypothetical score may coexist with the same archetype but never
     # change the official view, rank, variant stats or power curve.
     research = tmp_path / "experimental"

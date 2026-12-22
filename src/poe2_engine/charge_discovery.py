@@ -311,13 +311,31 @@ def _setup_buffs(gd, skill, tier, level):
             yield support
 
 
+def _clear_the_way(gd, spec, gem):
+    """Charge Regulation and Barrage would spend the same charges. A Mark gives up its slot if none is free."""
+    spec = copy.deepcopy(spec)
+    main = spec["skills"][spec.get("mainSocketGroup", 1) - 1]
+    lead = lambda group: group["gems"][0]["name"] if group.get("gems") else ""
+    spec["skills"] = [g for g in spec["skills"] if g is main or lead(g) not in ("Charge Regulation", "Barrage")]
+    if len(spec["skills"]) >= 9 and not set(charge_producers(gd, gem)) & set(map(lead, spec["skills"])):
+        mark = next((g for g in spec["skills"] if g is not main and g.get("label", "").startswith("Mark (")), None)
+        if mark is not None:
+            spec["skills"].remove(mark)
+    spec["mainSocketGroup"] = next(i for i, g in enumerate(spec["skills"], 1) if g is main)
+    return spec
+
+
 def try_charge_setup(worker, gd, spec, gem, tier, economy, remaining, *, allow_recovery=True):
     from dataclasses import asdict
-    from .charge_cycle import needs_frenzy
+    from .charge_cycle import may_spend_frenzy, needs_frenzy
     from .verifier import verify_build_spec
 
-    if not needs_frenzy(gd, gem) or tier.is_ssf or not tier.allow_uniques or remaining < 0:
+    optional = may_spend_frenzy(gd, gem)
+    if not (needs_frenzy(gd, gem) or optional) or tier.is_ssf or not tier.allow_uniques or remaining < 0:
         return
+    plain, original = None, spec
+    if optional:
+        spec = _clear_the_way(gd, spec, gem)
     for proposal in discover_charge_setup(worker, gd, spec, gem, economy, remaining, tier=tier):
         candidate = copy.deepcopy(spec)
         setup = asdict(proposal)
@@ -362,6 +380,11 @@ def try_charge_setup(worker, gd, spec, gem, tier, economy, remaining, *, allow_r
                     trial["config"] = report.witnessed_config
                     best = trial, report, dict(details, producer_group=group,
                                                funded_charges=report.witnessed_config["overrideFrenzyCharges"])
+        if best and optional:
+            if plain is None:
+                plain = verify_build_spec(worker, gd, copy.deepcopy(original), gem, tier=tier, inspect_roundtrip_xml=False)
+            if plain.valid and plain.witnessed_effective_dps >= best[1].witnessed_effective_dps:
+                continue  # the refill takes longer than the charges are worth
         if best:
             return best
 

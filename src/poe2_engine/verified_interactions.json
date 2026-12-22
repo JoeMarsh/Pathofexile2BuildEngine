@@ -1071,8 +1071,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Manual Decay pricing accounts for hit chance, payment and weapon swaps. Check Herald-only hits and actual blade contacts.",
-            "test": "tests/test_trigger_rotation.py::test_decay_requires_payment_and_hit_chance"
+            "note": "Manual Decay pricing accounts for hit chance, payment and weapon swaps. Added attack damage on rings or gloves no longer cancels the payoff. The cycle and the blade contacts on moving packs are not compared with a film.",
+            "test": "tests/test_blade_rotation.py::test_added_attack_damage_does_not_cancel_the_decay_payoff"
           },
           "pob2": {
             "state": "partial",
@@ -4714,8 +4714,9 @@
             "test": "tests/test_boss_ladder.py::test_sevira_attacks_as_often_as_on_footage"
           },
           "combat_lab": {
-            "state": "missing",
-            "note": "Only the Arbiter of Ash has a shared practice contract. The other four rungs are not playable."
+            "state": "partial",
+            "note": "The engine exports life, resistances and attacks of all five ladder bosses for the Lab (practice_bosses). The Lab itself does not use them yet.",
+            "test": "tests/test_arbiter.py::test_practice_bosses_are_the_simulators_own_fights"
           },
           "pob2": {
             "state": "partial",
@@ -6316,27 +6317,28 @@
         "kind": "state",
         "name": "Ignite"
       },
-      "summary": "Fragments that hit one monster together multiply the damage of the hit. Only the strongest Ignite deals damage, so the burn is paid once.",
+      "summary": "Projectiles that hit one monster together multiply the damage of the hit, but only the strongest Ignite burns, so the burn is paid once. Fragments that merge are one Hit, and its Ignite grows with every fragment that landed.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293, KeywordPopups row Debuff: \"Unless otherwise stated, Debuffs of the same type do not stack — only the copy with the strongest effect applies.\"",
+        "source": "PoE2 1.0 client, Steam 27491293, KeywordPopups row Debuff: \"Unless otherwise stated, Debuffs of the same type do not stack — only the copy with the strongest effect applies.\" Row Merging: \"Merging Crossbow bolts have fragments that can hit the same target at the same time to combine their damage into a single Hit.\" Row Ignite: its magnitude is 20% of the Fire damage of the Hit that inflicted it.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "number_of_additional_ignites_allowed"
         ],
-        "validation": "The price multiplied hit and burn by the overlap of the fragments. The best Incendiary Shot build deals 63% of its damage as Ignite at an overlap of 6.6 and falls from 44.4 to 26.3. The client has a stat that allows more Ignites, but no modifier, passive or gem in the index grants it."
+        "validation": "Before the first fix the price multiplied hit and burn by the overlap of every projectile. After it the burn of merged fragments was paid for one fragment only. Merging skills pay both again since rules v3.17: Incendiary Shot leaders rise from 46.6 to 62.0 and from 44.9 to 60.4 points. A filmed 1.0 crossbow character takes 0.3 to 0.75 million a second from a T15 boss (https://www.youtube.com/watch?v=3LyR1r8Qao4, 158 to 164 s), between the price with one fragment and with all of them."
       },
       "verification_questions": [
+        "How many fragments of one Incendiary Shot hit a boss from normal range? The price uses the overlap that Preview's geometry gives.",
         "Does a later patch give players number_of_additional_ignites_allowed, and does one shot then fill the extra places?"
       ],
       "coverage": {
         "priority": 2,
         "systems": {
           "engine": {
-            "note": "Boss price and maps multiply the hit only.",
-            "test": "tests/test_audited_prices.py::test_maps_do_not_multiply_the_burn_of_overlapping_projectiles",
+            "note": "Boss price, simulator and score multiply the burn only for skills that merge.",
+            "test": "tests/test_audited_prices.py::test_merged_fragments_are_one_hit_with_one_large_ignite",
             "state": "partial"
           },
           "trainer": {
@@ -6345,7 +6347,7 @@
             "state": "partial"
           }
         },
-        "next": "Check the sources of number_of_additional_ignites_allowed when a saved build uses one."
+        "next": "Count the fragments that reach a boss on film."
       }
     },
     {
@@ -6654,7 +6656,7 @@
           "virtual_hits_count_as_consuming_parry",
           "local_unique_greentusk"
         ],
-        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence."
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence. Spiral Volley uses the same cycle since rules v3.17. It also works without charges, so it takes the pair only when the paid cycle is stronger. The best saved Deadeye goes from 183,000 to 477,000 damage per second."
       },
       "parts": {
         "charge_values": {
@@ -6726,6 +6728,12 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
               "conditions": "Public build of the film: boss 4.7 seconds against 3.9 filmed, T15 map 188 seconds against 199."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0RVKJt0RekY",
+              "conditions": "Spiral Volley, 936 to 944 s: Engage brings 0 to 3 charges in one use, a charged volley hits 4.6 to 7.2 times as hard as one without. The calculator gives 5.7 at two charges. A second player does the same at https://www.youtube.com/watch?v=aTNZHd8zgyM, 347 s."
             }
           ],
           "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
@@ -6755,7 +6763,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Pay Spiral Volley and other skills that may spend Frenzy Charges from the same cycle.",
+        "next": "Price Rain of Arrows and Spiral Volley as one rotation: one charge makes a rain fall 2.5 times as long, and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -6765,7 +6773,7 @@
           },
           "engine": {
             "state": "tested",
-            "note": "The paid cycle holds setup, swaps and mana. The simulator no longer takes a second share off for conditional skills.",
+            "note": "The paid cycle holds setup, swaps and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use.",
             "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
             "patch": "poe2_1.0"
           },
@@ -6910,8 +6918,9 @@
             "note": "The published optimiser still uses 50%."
           },
           "combat_lab": {
-            "state": "missing",
-            "note": "Combat Lab was not told of the new resistances."
+            "state": "partial",
+            "note": "The engine exports life, resistances and attacks of all five ladder bosses for the Lab (practice_bosses). The Lab itself does not use them yet.",
+            "test": "tests/test_arbiter.py::test_practice_bosses_are_the_simulators_own_fights"
           }
         }
       }
@@ -6963,6 +6972,47 @@
           "optimizer": {
             "state": "partial",
             "note": "The search uses the same seconds once a first evaluation has shown the stage rate, before that three."
+          }
+        }
+      }
+    },
+    {
+      "id": "herald_of_chayula_decay_any_attack",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Herald of Chayula"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dreamer's Wrath"
+      },
+      "summary": "Herald of Chayula adds Decay to every attack hit that is not its own, so a volley such as Ethereal Knives feeds the payoff too. The engine pays the Decay rotation for sustained attacks only.",
+      "pricing_constraints": {
+        "interaction_mode": "decay_detonation"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client text of Herald of Chayula: makes your non-Herald Attack Hits inflict Decay.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks"
+        ],
+        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound."
+      },
+      "verification_questions": [
+        "How many knives of one Ethereal Knives volley hit a lone boss, and does each add its own Decay?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Count knife hits per volley on 1.0 film, then price the rotation behind the gate.",
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "granted_synergies.py accepts attacks with the sustained tag only. No credit."
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "Dagger builds with other attacks are rated without the payoff."
           }
         }
       }

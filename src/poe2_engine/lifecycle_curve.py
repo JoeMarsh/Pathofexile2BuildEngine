@@ -610,22 +610,23 @@ def evaluate_playstyle_variants(
     format_skills_fn: Any,
     alt_entries: dict[str, ArchiveEntry] | None = None,
     base_search: dict[str, Any] | None = None,
-    base_is_priced: bool = False,
+    base_build: Any = None,
     priced_fn: Any = None,
 ) -> dict[str, Any]:
     """Evaluate canonical Softcore and Hardcore Endgame variants + honest hcViable status (v3.0).
 
-    A role trained for its own entry is published as that entry was priced (`base_is_priced` for the base,
+    A role trained for its own entry is published as that entry was priced (`base_build` for the base,
     `priced_fn` for the alternates). Only a role without such a build is derived here by re-tuning another one.
     """
+    own_tier = BUDGET_TIERS.get(base_entry.budget_tier, BUDGET_TIERS["endgame"])  # judged by the rules it was trained for
     st_bal = base_ev.stats
     base_ev_paid = _ev_with_paid_dps(base_ev, base_paid_dps)
     clear_gem_bal = gd.gems_by_name.get(base_entry.clear_skill) if (base_entry.clear_skill and not s1b) else None
     sim_bal = simulate_build_suite(
-        base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="softcore", tier_name="endgame", clear_gem=clear_gem_bal
+        base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="softcore", tier_name=own_tier.name, clear_gem=clear_gem_bal
     )
     sc_bal = score_evaluation(
-        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
+        base_ev_paid, own_tier, gem, estimated_divines=base_entry.estimated_divines, playstyle="softcore"
     )
     bal_pob_code = encode_pob_code(base_ev.pob_xml) if base_ev.pob_xml else ""
     bal_skills_ui = format_skills_fn(gd, base_spec.get("skills") or [], base_entry)
@@ -974,10 +975,10 @@ def evaluate_playstyle_variants(
         paid_v = _paid_loadout_dps(worker, gd, c_spec, ev_fin, gem, sup_objs, s1b, search)
         ev_fin_paid = _ev_with_paid_dps(ev_fin, paid_v)
         sim_v = simulate_build_suite(
-            ev_fin_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=ps, tier_name="endgame", clear_gem=clear_gem_bal
+            ev_fin_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=ps, tier_name=own_tier.name, clear_gem=clear_gem_bal
         )
         sc_v = score_evaluation(
-            ev_fin_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=cand_entry.estimated_divines, playstyle=ps
+            ev_fin_paid, own_tier, gem, estimated_divines=cand_entry.estimated_divines, playstyle=ps
         )
         return _pack_variant(
             ev_fin,
@@ -997,10 +998,10 @@ def evaluate_playstyle_variants(
 
     def _priced_variant(role: str) -> dict[str, Any] | None:
         """This role's own trained build, exactly as it was priced, or None when no entry saves one."""
-        own = base_is_priced and role == base_role
+        own = base_build is not None and role == base_role
         alt = None if own else (alt_entries or {}).get(role)
         if own:
-            entry, spec_p, ev_p, paid_p = base_entry, base_spec, base_ev, base_paid_dps
+            entry, spec_p, ev_p, paid_p, build = base_entry, base_spec, base_ev, base_paid_dps, base_build
         elif alt is not None and priced_fn is not None and alt.playstyle == role:
             build = priced_fn(worker, gd, econ, alt, alt.budget_tier, s1b)
             if build is None:
@@ -1009,14 +1010,9 @@ def evaluate_playstyle_variants(
             paid_p = build.report.witnessed_effective_dps or ev_p.stats.effective_dps
         else:
             return None
-        ev_paid = _ev_with_paid_dps(ev_p, paid_p)
-        clear = gd.gems_by_name.get(entry.clear_skill) if (entry.clear_skill and not s1b) else None
-        sim_p = simulate_build_suite(ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=role,
-                                     tier_name="endgame", clear_gem=clear)
-        score_p = score_evaluation(ev_paid, BUDGET_TIERS["endgame"], gem,
-                                   estimated_divines=entry.estimated_divines, playstyle=role)
+        # The fight as training priced it. A second model here would show other numbers for the same build.
         return _pack_variant(
-            ev_p, paid_p, sim_p, score_p.overall, encode_pob_code(ev_p.pob_xml),
+            ev_p, paid_p, build.sim, build.score.overall, encode_pob_code(ev_p.pob_xml),
             format_skills_fn(gd, spec_p.get("skills") or [], entry), [int(n) for n in (spec_p.get("nodes") or ())],
             cand_e=entry, raw_items_v=list(spec_p.get("items") or ()), variant_spec=spec_p,
         )
@@ -1038,10 +1034,10 @@ def evaluate_playstyle_variants(
     if best_hc is None:
         # Hardcore: evaluate base under HC rules, defensively re-tuned base, and optional dedicated HC fork entry
         sim_bal_hc = simulate_build_suite(
-            base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
+            base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="hardcore", tier_name=own_tier.name, clear_gem=clear_gem_bal
         )
         sc_bal_hc = score_evaluation(
-            base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
+            base_ev_paid, own_tier, gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
         )
         best_hc = _pack_variant(
             base_ev, base_paid_dps, sim_bal_hc, sc_bal_hc.overall, bal_pob_code, bal_skills_ui,

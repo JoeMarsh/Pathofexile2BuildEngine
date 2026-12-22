@@ -862,6 +862,38 @@ def test_projectiles_that_overlap_do_not_multiply_the_ignite(gd):
     assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == pytest.approx(hits.realized_paid_dps / hits.shotgun_overlap, rel=1e-3)
 
 
+def test_merged_fragments_are_one_hit_with_one_large_ignite(gd):
+    """Merging bolts combine their damage into a single Hit, and an Ignite takes its size from the Hit."""
+    from poe2_engine.sim import PackClearOption, _prepare_clear_option, simulate_boss_encounter
+    from test_sim_v3 import _make_stats
+    gem = gd.find_gem("Incendiary Shot")
+    apart = stats(canShotgun=True, projectileCount=6, igniteDPS=5e5, totalDotDPS=5e5)
+    merged = replace(apart, skill_flags={**apart.skill_flags, "merging": True})
+    pay = lambda s: evaluate_paid_boss_cycle(gem, [], s, [], gd)
+    assert pay(apart).realized_paid_dps < pay(merged).realized_paid_dps
+    assert pay(merged).realized_paid_dps == pytest.approx(pay(replace(merged, ignite_dps=0.)).realized_paid_dps)
+    damage = lambda s: _prepare_clear_option(PackClearOption(gem=gem, stats=s, geometry=None, mode="main"))[1]
+    assert damage(apart) < damage(merged)
+    boss = lambda flags: simulate_boss_encounter(
+        replace(_make_stats(), effective_dps=5e5, total_dot_dps=4e5, ignite_dps=4e5, can_shotgun=True, projectile_count=6,
+                skill_flags=flags), main_gem=gem, runs=30, seed=5).avg_ttk_seconds
+    assert boss({"merging": True}) < boss({})
+
+
+def test_only_the_skills_own_mana_leaves_the_throttle(gd):
+    """The encounter pays the main skill's mana from the live pool. It charges no partner, so that throttle has to stay."""
+    st = stats(mana=300., manaRegen=20., manaCost=400.)
+    pay = lambda name, *g, **kw: evaluate_paid_boss_cycle(gd.find_gem(name), [], st, list(g), gd, **kw)
+    alone = pay("Comet", GroupWitness(index=1, label="Main", gem_name="Comet", speed=2.))
+    assert alone.mana_throttle_mult < 1 and alone.own_mana_only
+    activator = GroupWitness(index=2, label="Trigger activator (Spark)", gem_name="Spark", speed=2., mana_cost=400.)
+    triggered = pay("Comet", activator)
+    assert triggered.mana_throttle_mult < 1 and not triggered.own_mana_only
+    supplied = pay("Snap", GroupWitness(index=1, label="Main", gem_name="Snap", speed=2.),
+                   partner("Ball Lightning", shock_chance=100., mana_cost=400.))
+    assert supplied.mana_throttle_mult < 1 and not supplied.own_mana_only
+
+
 def test_a_partner_costs_the_time_of_its_action_and_not_its_cooldown(gd):
     gem = gd.find_gem("Rolling Slam")
     pay = lambda *g: evaluate_paid_boss_cycle(gem, [], stats(), [GroupWitness(index=1, label="Main", gem_name=gem.name, speed=2.), *g], gd).realized_paid_dps

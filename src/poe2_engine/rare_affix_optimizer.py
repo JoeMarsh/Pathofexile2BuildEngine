@@ -9,6 +9,7 @@ enforcing `3P / 3S` (and `2P / 2S` jewel) caps, resistance caps, and live PoB2 v
 from __future__ import annotations
 
 import copy
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +18,9 @@ from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import GemInfo
 from poe2_engine.gear import GearPlan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
+from poe2_engine.rare_legality import JEWEL_TAGS, closest, fitted, is_legal, jewel_pool, join, parse
 from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation
+from poe2_engine.spatial_jewels import current_radius
 
 
 @dataclass
@@ -33,6 +36,8 @@ class RareAffixResult:
     score_ms: int = 0
 
 
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
 # Tier roll scale factors (strictly within legal PoE2 ModItem.lua caps!)
 _TIER_SCALE: dict[str, float] = {
     "endgame": 1.00,
@@ -44,51 +49,23 @@ _TIER_SCALE: dict[str, float] = {
 }
 
 
-def _scaled_jewel_pools(tier_name: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Legal PoE2 2P/2S Rare Jewel prefix & suffix candidate pools (`(family_key, mod_line)`)."""
-    s = _TIER_SCALE.get(tier_name.lower(), 0.85)
-    iv = lambda hi: max(2, int(round(hi * s)))
-    prefixes = [
-        ("es_pct", f"{iv(20)}% increased maximum Energy Shield"),
-        ("ev_pct", f"{iv(20)}% increased Evasion Rating"),
-        ("arm_pct", f"{iv(20)}% increased Armour"),
-        ("block", f"{iv(6)}% increased Block chance"),
-        ("spell_dmg", f"{iv(12)}% increased Spell Damage"),
-        ("atk_dmg", f"{iv(12)}% increased Attack Damage"),
-        ("ele_dmg", f"{iv(12)}% increased Elemental Damage"),
-        ("phys_dmg", f"{iv(12)}% increased Physical Damage"),
-        ("chaos_dmg", f"{iv(12)}% increased Chaos Damage"),
-        ("proj_dmg", f"{iv(15)}% increased Projectile Damage"),
-        ("area_dmg", f"{iv(15)}% increased Area Damage"),
-        ("minion_dmg", f"{iv(15)}% increased Minion Damage"),
-        ("totem_dmg", f"{iv(18)}% increased Totem Damage"),
-        ("ignite_mag", f"{iv(15)}% increased Ignite Magnitude"),
-        ("bleed_mag", f"{iv(15)}% increased Magnitude of Bleeding you inflict"),
-        ("poison_mag", f"{iv(15)}% increased Magnitude of Poison you inflict"),
-        ("ailment_mag", f"{iv(15)}% increased Magnitude of Damaging Ailments you inflict"),
-    ]
-    suffixes = [
-        ("crit_chance", f"{iv(15)}% increased Critical Hit Chance"),
-        ("crit_dmg", f"{iv(18)}% increased Critical Damage Bonus"),
-        ("atk_spd", f"{iv(6)}% increased Attack Speed"),
-        ("cast_spd", f"{iv(6)}% increased Cast Speed"),
-        ("minion_spd", f"{iv(8)}% increased Minion Attack and Cast Speed"),
-        ("minion_crit", f"{iv(20)}% increased Minion Critical Damage Bonus"),
-        ("mana_regen", f"{iv(15)}% increased Mana Regeneration Rate"),
-        ("ailment_fast", f"Damaging Ailments deal damage {iv(6)}% faster"),
-        ("ele_pen", f"Damage Penetrates {iv(4)}% Elemental Resistances"),
-        ("aoe", f"{iv(10)}% increased Area of Effect"),
-        ("es_rech", f"{iv(18)}% increased Energy Shield Recharge Rate"),
-        ("deflect", f"Gain Deflection Rating equal to {iv(6)}% of Evasion Rating"),
-    ]
-    return prefixes, suffixes
+def _scaled_jewel_pools(tier_name: str, base: str = "") -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Prefixes and suffixes `(family, line)` a rare jewel can roll in this patch, on one base or on any of the three."""
+    scale = _TIER_SCALE.get(tier_name.lower(), 0.85)
+    pools = [jewel_pool(name, scale) for name in ([base] if base else JEWEL_TAGS)]
+    return tuple(list(dict.fromkeys(row for pool in pools for row in pool[side])) for side in (0, 1))
+
+
+def _in_tiers(pool: list[tuple[str, str]], base_type: str) -> list[tuple[str, str]]:
+    """The hand-made targets below, moved onto the nearest roll that one tier really has."""
+    return [(family, closest(line, base_type.lower(), base_type)) for family, line in pool]
 
 
 def _scaled_ring_prefix_pool(tier_name: str) -> list[tuple[str, str]]:
     """Legal PoE2 Ring offensive/utility prefix pool (capped to ModItem.lua T1 rolls)."""
     s = _TIER_SCALE.get(tier_name.lower(), 0.85)
     iv = lambda hi: max(2, int(round(hi * s)))
-    return [
+    return _in_tiers([
         ("flat_phys", f"Adds {iv(14)} to {iv(26)} Physical Damage to Attacks"),
         ("flat_fire", f"Adds {iv(26)} to {iv(41)} Fire Damage to Attacks"),
         ("flat_cold", f"Adds {iv(22)} to {iv(34)} Cold Damage to Attacks"),
@@ -100,14 +77,14 @@ def _scaled_ring_prefix_pool(tier_name: str) -> list[tuple[str, str]]:
         ("life", f"+{iv(115)} to maximum Life"),
         ("mana", f"+{iv(150)} to maximum Mana"),
         ("evasion", f"+{iv(220)} to Evasion Rating"),
-    ]
+    ], "Ring")
 
 
 def _scaled_ring_suffix_pool(tier_name: str) -> list[tuple[str, str]]:
     """Legal PoE2 Ring non-resist offensive/attribute suffix pool."""
     s = _TIER_SCALE.get(tier_name.lower(), 0.85)
     iv = lambda hi: max(2, int(round(hi * s)))
-    return [
+    return _in_tiers([
         ("cast_spd", f"{iv(14)}% increased Cast Speed"),
         ("str", f"+{iv(29)} to Strength"),
         ("dex", f"+{iv(29)} to Dexterity"),
@@ -115,7 +92,7 @@ def _scaled_ring_suffix_pool(tier_name: str) -> list[tuple[str, str]]:
         ("all_attr", f"+{iv(16)} to all Attributes"),
         ("mana_regen", f"{iv(45)}% increased Mana Regeneration Rate"),
         ("accuracy", f"+{iv(290)} to Accuracy Rating"),
-    ]
+    ], "Ring")
 
 
 def _scaled_amulet_pools(tier_name: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -141,7 +118,37 @@ def _scaled_amulet_pools(tier_name: str) -> tuple[list[tuple[str, str]], list[tu
         ("int", f"+{iv(29)} to Intelligence"),
         ("mana_regen", f"{iv(50)}% increased Mana Regeneration Rate"),
     ]
-    return prefixes, suffixes
+    return _in_tiers(prefixes, "Amulet"), _in_tiers(suffixes, "Amulet")
+
+
+def _bases(game_data=None) -> dict[str, dict[str, Any]]:
+    if game_data is None:
+        from poe2_engine.data_extractor import load_game_data
+        game_data = load_game_data(auto_extract=False)
+    return {b["name"]: b for b in game_data.bases if not b.get("hidden")}
+
+
+def _filled(base: dict[str, Any] | None, kept: list[str], wanted: list[str], size: int) -> list[str]:
+    """`kept` plus the first of `wanted` that still fit on one real item: three prefixes, three suffixes, no group twice."""
+    lines = list(kept)
+    for line in wanted:
+        if len(lines) >= size:
+            break
+        if line not in lines and base is not None and is_legal(base, [*lines, line]):
+            lines.append(line)
+    return lines
+
+
+def _best_jewels(tier_name, pick, value) -> list[tuple[float, str]]:
+    """The best jewel of each base with what its lines are worth, best first."""
+    out = []
+    for base in JEWEL_TAGS:
+        prefixes, suffixes = _scaled_jewel_pools(tier_name, base)
+        lines = pick(prefixes, 2) + pick(suffixes, 2)
+        if lines:
+            out.append((sum(value[line] for line in lines), "\n".join(
+                ["Rarity: RARE", "Engine Jewel", base, "Quality: 0", "LevelReq: 0", "Implicits: 0", *lines])))
+    return sorted(out, reverse=True)
 
 
 def _is_protected_line(line: str, protect_attrs: bool = True) -> bool:
@@ -230,6 +237,7 @@ def optimize_rare_affixes_live(
     playstyle: str = "balanced",
     combo_rotation_mult: float = 1.0,
     gear_plan: GearPlan | None = None,
+    game_data: Any = None,
 ) -> RareAffixResult:
     """Optimize rare Jewel, Ring, and Amulet non-resist affixes directly against live PoB2 math.
 
@@ -328,31 +336,12 @@ def optimize_rare_affixes_live(
             return True
         return False
 
-    # 1. Optimize Rare Jewel (exact 2P / 2S live-PoB2 optimal!)
+    # 1. Rare jewel: the best two prefixes and two suffixes that one base can roll together.
     jewel_key = "jewelTemplate" if "jewelTemplate" in best_spec else "jewelRaw"
     if best_spec.get(jewel_key) and "rarity: rare" in str(best_spec[jewel_key]).lower():
-        top_jp = _pick_top(j_pre, 2)
-        top_js = _pick_top(j_suf, 2)
-        if len(top_jp) >= 1 and len(top_js) >= 1:
-            j_lines = top_jp + top_js
-            j_base = "Sapphire"
-            if any("armour" in x.lower() or "bleed" in x.lower() or "block" in x.lower() for x in j_lines):
-                j_base = "Ruby"
-            elif any("evasion" in x.lower() or "projectile" in x.lower() or "deflect" in x.lower() for x in j_lines):
-                j_base = "Emerald"
-            new_jewel = "\n".join([
-                "Rarity: RARE",
-                "Engine Jewel",
-                j_base,
-                "Quality: 0",
-                "LevelReq: 0",
-                "Implicits: 0",
-                *j_lines,
-            ])
+        for _, new_jewel in _best_jewels(t_name, _pick_top, mod_val)[:2]:
             if new_jewel != best_spec[jewel_key]:
-                cand_j = copy.deepcopy(best_spec)
-                cand_j[jewel_key] = new_jewel
-                _accept_if_better(cand_j, ["Jewel"])
+                _accept_if_better(dict(copy.deepcopy(best_spec), **{jewel_key: new_jewel}), ["Jewel"])
 
     # 2. Optimize Rare Rings & Amulet (preserving resists, +Skill Levels, and tight attributes!)
     top_rp = _pick_top(r_pre, 3)
@@ -362,6 +351,7 @@ def optimize_rare_affixes_live(
 
     cand_acc = copy.deepcopy(best_spec)
     acc_changed: list[str] = []
+    bases = _bases(game_data)
     for it in cand_acc.get("items", []):
         slot = str(it.get("slot", ""))
         raw = str(it.get("raw", ""))
@@ -371,22 +361,16 @@ def optimize_rare_affixes_live(
         header, explicits = parsed
         if slot in ("Ring 1", "Ring 2", "Ring 3") and (top_rp or top_rs):
             kept = [ln for ln in explicits if _is_protected_line(ln, protect_attrs=tight_attrs)]
-            free_slots = max(0, min(6, len(explicits)) - len(kept))
-            if free_slots > 0:
-                cand_pool = [m for m in (top_rp[:3] + top_rs[:2]) if m.lower() not in {k.lower() for k in kept}]
-                new_exp = kept + cand_pool[:free_slots]
-                if len(new_exp) == len(explicits) and set(new_exp) != set(explicits):
-                    it["raw"] = "\n".join(header + new_exp)
-                    acc_changed.append(slot)
+            new_exp = _filled(bases.get(header[2]), kept, [*top_rp[:3], *top_rs[:2], *explicits], min(6, len(explicits)))
+            if len(new_exp) == len(explicits) and set(new_exp) != set(explicits):
+                it["raw"] = "\n".join(header + new_exp)
+                acc_changed.append(slot)
         elif slot == "Amulet" and (top_ap or top_as):
             kept = [ln for ln in explicits if _is_protected_line(ln, protect_attrs=tight_attrs)]
-            free_slots = max(0, min(6, len(explicits)) - len(kept))
-            if free_slots > 0:
-                cand_pool = [m for m in (top_as[:2] + top_ap[:2]) if m.lower() not in {k.lower() for k in kept}]
-                new_exp = kept + cand_pool[:free_slots]
-                if len(new_exp) == len(explicits) and set(new_exp) != set(explicits):
-                    it["raw"] = "\n".join(header + new_exp)
-                    acc_changed.append(slot)
+            new_exp = _filled(bases.get(header[2]), kept, [*top_as[:2], *top_ap[:2], *explicits], min(6, len(explicits)))
+            if len(new_exp) == len(explicits) and set(new_exp) != set(explicits):
+                it["raw"] = "\n".join(header + new_exp)
+                acc_changed.append(slot)
     if acc_changed:
         _accept_if_better(cand_acc, acc_changed)
 
@@ -407,3 +391,79 @@ def optimize_rare_affixes_live(
         elapsed_seconds=round(time.perf_counter() - t0, 3),
         score_ms=int(scored.get("elapsedMs", 0)),
     )
+
+
+def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem) -> tuple[dict[str, Any], list[str]]:
+    """Make every generated item of a saved loadout one that can exist, and use the lines this frees.
+
+    Until rules v3.17 the search put four or five prefixes on rings and rolls on jewels that the patch does not have.
+    Returns the loadout and the slots that changed. A loadout without such an item comes back as it is.
+    """
+    bases = _bases(game_data)
+    out = dict(spec, items=[dict(item) for item in spec["items"]])
+    size: dict[str, int] = {}
+    for item in out["items"]:
+        parsed = parse(item.get("raw"))
+        base = bases.get(parsed[0][2]) if parsed else None
+        if base and not is_legal(base, parsed[1]):
+            size[item["slot"]] = len(parsed[1])
+            item["raw"] = join(parsed[0], fitted(base, parsed[1]))
+    parsed = parse(out.get("jewelTemplate"))
+    jewel = bool(parsed) and not is_legal(bases[parsed[0][2]], parsed[1])
+    if jewel:
+        out["jewelTemplate"] = join(parsed[0], fitted(bases[parsed[0][2]], parsed[1]))
+    unique = out.get("uniqueJewel") or ""
+    out_of_date = current_radius(unique) != unique
+    if out_of_date:
+        out["uniqueJewel"] = current_radius(unique)
+    changed = [*size, *(["Jewel"] if jewel else []), *(["Unique Jewel"] if out_of_date else [])]
+    if not changed:
+        return spec, []
+
+    ev = worker.evaluate_spec(out)
+    if not ev.ok:
+        return out, changed  # the caller's own check reports the failure
+    name, st = tier.rare_tier, ev.stats
+    pools = {"Ring": (_scaled_ring_prefix_pool(name), _scaled_ring_suffix_pool(name)), "Amulet": _scaled_amulet_pools(name)}
+    lines = {line for pool in (*pools.values(), *(_scaled_jewel_pools(name, base) for base in JEWEL_TAGS))
+             for side in pool for _, line in side}
+    vectors = worker.score_candidate_mods(sorted(lines)).get("scores") or {}
+    value = {line: _scalar_mod_score(vec, ev, tier, playstyle) for line, vec in vectors.items()
+             if isinstance(vec, list) and len(vec) >= 6}
+
+    def pick(pool, count):
+        ranked = sorted((row for row in pool if value.get(row[1], 0) > .0005), key=lambda row: -value[row[1]])
+        return [line for _, line in ranked[:count]]
+
+    short = {"Strength": st.req_str - st.str_val, "Dexterity": st.req_dex - st.dex_val,
+             "Intelligence": st.req_int - st.int_val}
+    for item in out["items"]:
+        slot = item["slot"]
+        kind = slot.split()[0]
+        if slot not in size or kind not in pools:
+            continue
+        header, kept = parse(item["raw"])
+        prefixes, suffixes = pools[kind]
+        needed = [line for name_ in sorted(short, key=short.get, reverse=True) if short[name_] > 0
+                  for _, line in suffixes if line.endswith(" to " + name_)]
+        # A free slot is a prefix or a suffix. Trying the best of both in order of value settles which.
+        ranked = sorted({*pick(prefixes, 6), *pick(suffixes, 6)}, key=lambda line: (-value[line], line))
+        new = _filled(bases[header[2]], kept, [*needed, *ranked], size[slot])
+        for line in new[len(kept):]:
+            for name_ in short:
+                if line.endswith(" to " + name_):
+                    short[name_] -= float(NUMBER.search(line)[0])
+        item["raw"] = join(header, new)
+    if jewel:
+        best = _best_jewels(name, pick, value)
+        if best:
+            out["jewelTemplate"] = best[0][1]
+    if out_of_date and out.get("jewelTemplate"):
+        # Its socket may now hold too few notables. Then an ordinary jewel is worth more there.
+        plain = {k: v for k, v in out.items() if k not in ("uniqueJewel", "uniqueJewelSocketNodeId")}
+        priced = [worker.evaluate_spec(trial) for trial in (out, plain)]
+        kept, swapped = (score_evaluation(e, tier, main_gem, 0.0, playstyle=playstyle).overall if e.ok else float("-inf")
+                         for e in priced)
+        if swapped > kept:
+            out = plain
+    return out, changed

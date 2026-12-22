@@ -2586,24 +2586,29 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         raw = boss_for_sim.stats
         boss_for_sim = replace(boss_for_sim, stats=replace(raw, effective_dps=raw.effective_dps * rp["factor"]))
         rotation_notes = ", ".join(filter(None, (rotation_notes, f'{rp["mean"]:.1f} mean pre-use Rage')))
-    # Map and boss encounters debit channel costs against live pools each
+    # Map and boss encounters pay the skill's own mana from live pools each
     # tick. Only the steady-state scorer needs the long-horizon mana penalty.
+    # They don't charge a partner's mana, so a rotation with one keeps it.
+    pool_pays = False
     if ver_rep.valid and getattr(ver_rep.freeze_duty_cycle, "priced_infusion", False):
         from .combat_mechanics import infusion_encounter
         encounter, eff_combo_mult, witnessed = infusion_encounter(
             boss_for_sim.stats, ver_rep.freeze_duty_cycle, eff_combo_mult, witnessed,
         )
         boss_for_sim = replace(boss_for_sim, stats=encounter)
-    elif ver_rep.valid and boss_for_sim.stats.skill_flags.get("channel") and not has_melee_setup:
+    elif (ver_rep.valid and ver_rep.freeze_duty_cycle.own_mana_only and not has_melee_setup
+            and not ver_rep.rage_price.get("payment") and not boss_for_sim.stats.has_infernal_flame):
         eta = ver_rep.freeze_duty_cycle.mana_throttle_mult
-        if 0 < eta < 1 and not boss_for_sim.stats.mana_cost:
+        if 0 < eta < 1:
             eff_combo_mult = min(1.0, eff_combo_mult / eta)
             witnessed /= eta
+            pool_pays = True
     if not ver_rep.rage_price.get("payment"):  # that replay already pays them
         from .rotation_optimizer import energy_shield_share, utility_upkeep
         boss_for_sim = replace(boss_for_sim, stats=replace(
             boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button),
-            es_share=energy_shield_share(boss_for_sim.stats, ver_rep.freeze_duty_cycle.mana_throttle_mult)))
+            es_share=energy_shield_share(
+                boss_for_sim.stats, 1.0 if pool_pays else ver_rep.freeze_duty_cycle.mana_throttle_mult)))
     rare_stats = rare_rotation_stats(
         boss_for_sim.stats, gem, eff_combo_mult, witnessed,
     ) if ver_rep.valid else None
@@ -4322,6 +4327,7 @@ def _run_loadout(
                 playstyle=playstyle,
                 combo_rotation_mult=combo_rot_mult,
                 gear_plan=gear,
+                game_data=game_data,
             )
             if ra_res.improved and ra_res.evaluation.ok:
                 tree_sol.evaluation = ra_res.evaluation
@@ -5043,6 +5049,8 @@ def _run_loadout(
                                    eff_max_div - gear.estimated_divines - equipped_lineage_cost(game_data, final_spec, economy))
         if charged:
             final_spec, ver_rep, charge_setup = charged
+            kept = {g["gems"][0]["name"] for g in final_spec["skills"] if g.get("gems")}
+            spirit_gems = [s for s in spirit_gems if s.name != "Charge Regulation" or s.name in kept]
             gear.estimated_divines += charge_setup["additional_divines"]
             tree_sol.attribute_choices = dict(final_spec["attributeChoices"])
 

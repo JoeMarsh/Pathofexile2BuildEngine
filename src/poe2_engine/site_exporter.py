@@ -129,6 +129,8 @@ CLASS_COLORS: dict[str, str] = {
 }
 
 SITE_EXPORT_TIERS: tuple[str, ...] = ("league_start", "mid_game", "endgame", "ssf")
+PAGE_SEED = 1225  # fights of the published pages, not used in training
+BUDGET_PAGES = 100  # best builds of each smaller budget that get a page of their own
 
 TIER_META: dict[str, dict[str, Any]] = {
     "league_start": {"label": "League Start", "short": "First maps", "order": 1, "mode": "trade"},
@@ -1824,7 +1826,7 @@ def _build_leveling_roadmap(
     for idx, cp in enumerate(checkpoints):
         is_final = idx == len(checkpoints) - 1
         if is_final:
-            stage_lvl = max(cp.level, tier_cfg.character_level)
+            stage_lvl = tier_cfg.character_level  # the level this build was priced at
             stage_label = cp.label if len(checkpoints) >= 7 else f"Endgame ({TIER_META.get(budget_name, {}).get('label', budget_name)})"
             stage_gear_tier = tier_cfg.rare_tier
             main_nodes = list(clean_target_m)
@@ -3004,12 +3006,15 @@ def _priced_site_build(worker, gd, econ, e, budget_name, one_button):
     A guide must describe the build that was tested. Re-tuning gems, Spirit or passives here would publish a
     build nobody priced. Older entries, another budget and another control scheme still need re-tuning.
     """
-    from .archive_reprice import PricedBuild, Rejected, _check_eval, restore_priced_build, saves_exact_loadout
+    from .archive_reprice import (
+        PricedBuild, Rejected, _check_eval, restore_priced_build, saves_exact_loadout, simulate_restored,
+    )
 
     if not saves_exact_loadout(e, budget_name, one_button):
         return None
     try:
-        build: PricedBuild = restore_priced_build(worker, gd, econ, e)
+        build: PricedBuild = simulate_restored(worker, gd, e, restore_priced_build(worker, gd, econ, e),
+                                               seed=PAGE_SEED, boss_runs=60, map_runs=50)
         build.spec["includeExports"] = True
         build.evaluation = worker.evaluate_spec(build.spec)
         _check_eval(build.evaluation)
@@ -3485,7 +3490,7 @@ def _enrich_single_build_entry(
         _format_skill_groups,
         alt_entries=alt_entries,
         base_search=mark_search,
-        base_is_priced=priced is not None,
+        base_build=priced,
         priced_fn=_priced_site_build,
     )
     lifecycle_data = evaluate_lifecycle_stages_in_pob(
@@ -4034,6 +4039,21 @@ def _export_static_site(
                 legacy_aliases[_slugify(f"{lt}_{lps}_1b_{akey}")] = bid_1b
                 if std_bid not in unique_builds:
                     legacy_aliases[_slugify(f"{lt}_{lps}_std_{akey}")] = bid_1b
+
+    # The best builds trained for a smaller budget get their own page, listed under that budget alone. An endgame
+    # build with weaker gear is another build, and usually a worse one.
+    budget_only: dict[str, str] = {}
+    for low_t, lens in (("league_start", "league_start"), ("mid_game", "mid_game"), ("ssf", "ssf"), ("endgame_ssf", "ssf")):
+        low_arch = raw_archives.get((low_t, "softcore", False))
+        if low_t == canonical_tier or low_arch is None:
+            continue
+        rows_low = sorted((e for e in low_arch.archetypes.values() if e.effective_dps > 1.0),
+                          key=lambda x: (x.fitness, x.effective_dps), reverse=True)
+        for e_low in rows_low[:BUDGET_PAGES]:
+            bid = _slugify(f"{lens}_{e_low.archetype_key}")
+            if bid not in unique_builds:
+                budget_only[bid] = lens
+                unique_builds[bid] = (e_low, low_t, "balanced", False)
 
     experiments = {}
     if experimental_cache_dir is not None:
@@ -4650,6 +4670,11 @@ def _export_static_site(
                 skill_minion_name=cap_minion_name,
             ).min_level
         )
+        if bid in budget_only and len(leveling_stages) >= 3:
+            # The build itself is the last stage of this budget. Stages with other gear would only stand in its way.
+            leveling_stages = [*leveling_stages[:-3], leveling_stages[-1]]
+            leveling_stages[-1].update(label=f"{TIER_META[budget_only[bid]]['label']} (final gear)",
+                                       budgetKey="mid_game" if budget_only[bid] == "mid_game" else "starter")
         pivot_count = sum(1 for stg in leveling_stages if stg.get("pivotedFrom"))
         start_skill = str(leveling_stages[0].get("skill") or e.main_skill) if leveling_stages else e.main_skill
         same_skill_start_to_end = bool(
@@ -4980,6 +5005,15 @@ def _export_static_site(
                 "divines": round(min(22.0, float(e.estimated_divines or 8.0)), 1),
             }
         )
+        if bid in budget_only:
+            own_sum = {"viable": True, "dps": bal_v["dps"], "ehp": bal_v["ehp"], "score": bal_v["score"],
+                       "divines": round(e.estimated_divines, 1), "uniquesCount": base_uniq_cnt,
+                       **{k: bal_v.get(k) for k in ("physMaxHit", "eleMaxHit", "bossKillPct", "bossTtk", "mapsPerHour",
+                                                    "mapSurvivalPct")}}
+            if budget_only[bid] == "mid_game":
+                mid_sum = own_sum
+            else:
+                starter_sum = own_sum
         starter_sum.setdefault("uniquesCount", 0)
         if "uniquesCount" not in mid_sum or mid_sum["uniquesCount"] is None:
             mid_stg_obj = leveling_stages[-2] if len(leveling_stages) >= 2 else {}
@@ -5011,7 +5045,7 @@ def _export_static_site(
             "className": e.class_name,
             "ascendancy": e.ascendancy_name,
             "mainSkill": e.main_skill,
-            "budgetTier": "endgame",
+            "budgetTier": budget_only.get(bid, "endgame"),
             "charLevel": char_lvl,
             "unlockLevel": target_unlock_lvl,
             "startSkill": start_skill,
@@ -5247,12 +5281,17 @@ def _export_static_site(
         if old_f.name not in active_export_files:
             old_f.unlink()
 
+    for bid, lens in budget_only.items():  # The same pair trained for endgame is the next step, when there is one.
+        twin = builds_out.get(_slugify(builds_out[bid]["archetypeKey"])) or {}
+        builds_out[bid].update(budgetOnly=lens, scalesToEndgame=bool(twin), endgameBuildId=twin.get("id"),
+                               endgameDps=twin.get("dps"), endgameEhp=twin.get("ehp"), endgameScore=twin.get("fitness"))
+
     # Assemble all 24 Checkpoint x Playstyle x Button-Mode lens views over the unified build catalog
     std_bids_by_akey = {b["archetypeKey"]: bid for bid, b in builds_out.items()
-                        if bid not in experiments and not bid.startswith("1b_")}
+                        if bid not in experiments and bid not in budget_only and not bid.startswith("1b_")}
     ob_bids_by_akey: dict[str, str] = {}
     for bid, b in builds_out.items():
-        if bid in experiments or not b.get("oneButton"):
+        if bid in experiments or bid in budget_only or not b.get("oneButton"):
             continue
         g_ob = gd.gems_by_name.get(b["mainSkill"])
         if not (g_ob and is_one_button_skill(g_ob)[0] and b["mainSkill"].lower() != "twister"):
@@ -5267,6 +5306,11 @@ def _export_static_site(
         for ps in ("balanced", "softcore", "hardcore"):
             for is_1b in (False, True):
                 base_id_pool = list(ob_bids_by_akey.values()) if is_1b else list(std_bids_by_akey.values())
+                own_ids = [bid for bid, lens in budget_only.items() if lens == tier_lens]
+                if own_ids and not is_1b and ps != "hardcore":
+                    # Trained and tested for this budget. An endgame build's early stage is measured on easier content,
+                    # so the two scores do not belong in one list.
+                    base_id_pool = own_ids
                 # Filter strictly by stage-matched HC viability on Hardcore lenses & Starter/Mid viability on budget lenses
                 filtered_ids = [
                     bid_c for bid_c in base_id_pool

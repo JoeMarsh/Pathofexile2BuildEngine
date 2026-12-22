@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import mark_search, trainer
 from .config import BUDGET_TIERS, HONEST_BOSS_CONFIG
 from .scoring import joint_fitness, score_evaluation
-from .site_exporter import _reconstruct_spec_and_gear
+from .rare_affix_optimizer import repair_saved_rares
+from .site_exporter import _parse_item_summary, _reconstruct_spec_and_gear
 from .synergy import get_synergy_graph
 from .tree_optimizer import TreeSolution
 from .verifier import missing_passive_allocations, verify_build_spec
@@ -159,6 +160,8 @@ class PricedBuild:
     combo: Any
     pricing: str
     cleared_conditions: list
+    repaired: list = field(default_factory=list)  # slots whose saved rare could not exist and was corrected
+    score: Any = None  # the calculator part of the fitness
     encounter: Any = None  # set once the build was priced for the simulator
     sim: Any = None  # the report of that pricing
 
@@ -194,6 +197,17 @@ def restore_priced_build(worker, gd, economy, a):
     spirits = [gd.gems_by_name[n] for n in a.spirit_gems]
     spec, gear, _, gear_slots = _reconstruct_spec_and_gear(
         gd, economy, a, a.budget_tier, a.one_button, include_exports=False, preserve_saved_split=True)
+    spec, repaired = repair_saved_rares(worker, gd, spec, tier, a.playstyle, gem)
+    if repaired:
+        gear.items, gear.jewel_raw = deepcopy(spec["items"]), spec.get("jewelTemplate") or ""
+        gear.unique_jewel_raw = spec.get("uniqueJewel") or ""
+        raws = {i["slot"]: i["raw"] for i in gear.items}
+        gear_slots = [_parse_item_summary(raws[g["slot"]], g["slot"]) if g["slot"] in raws else g
+                      for g in gear_slots if g["slot"] not in ("Jewel", "Unique Jewel")]
+        if gear.unique_jewel_raw:
+            gear_slots.append(_parse_item_summary(gear.unique_jewel_raw, "Unique Jewel"))
+        elif gear.jewel_raw:
+            gear_slots.append(_parse_item_summary(gear.jewel_raw, "Jewel"))
     combo = None
     if a.combo_partner:
         combo = get_synergy_graph(gd).resolve_combo_partner(
@@ -248,7 +262,37 @@ def restore_priced_build(worker, gd, economy, a):
     if combo and combo.mechanic == "freeze" and report.freeze_duty_cycle.primer_skill_name != combo.partner_skill:
         raise Rejected("unwitnessed_freeze_partner")
     return PricedBuild(cls, asc, tier, gem, supports, spirits, gear, gear_slots, spec, ev, report, mult, combo,
-                       "socket" if choice is not None else "verifier", cleared_conditions)
+                       "socket" if choice is not None else "verifier", cleared_conditions, repaired)
+
+
+def _priced_encounter(worker, gd, a, b):
+    """Score a restored build and price it for the simulator as the trainer does. Returns (evaluation, set two, tree)."""
+    spec, ev, mult = b.spec, b.evaluation, b.mult
+    ws2 = None
+    if (a.one_button or "minion" in b.gem.tags) and a.weapon_set2_nodes:
+        ws2 = _set_two_clear(worker, spec)
+        ev = worker.evaluate_spec(spec)
+        _check_eval(ev)
+    b.score = score_evaluation(ev, b.tier, b.gem, a.estimated_divines, combo_rotation_mult=mult, playstyle=a.playstyle)
+    tree = TreeSolution(a.main_nodes, a.ascendancy_nodes, a.attribute_choices, ev, b.score,
+                        a.weapon_set1_nodes, a.weapon_set2_nodes, ws2)
+    cfg = spec["config"]
+    b.encounter = trainer.price_encounter(
+        worker, gd, b.cls, b.asc, b.tier, b.gem, b.supports, b.spirits, b.gear, tree, cfg,
+        one_button=a.one_button, enable_weapon_sets=True, combo_pair=b.combo,
+        pruned_partner_name=a.pruned_partner, ver_rep=b.report, final_spec=spec,
+        has_melee_setup=bool(cfg.get("conditionUsedSkillFromReadyStanceRecently")
+                             or cfg.get("conditionEnemySunderedArmour")),
+        eff_combo_mult=mult, playstyle=a.playstyle, budget_name=a.budget_tier,
+    )
+    return ev, ws2
+
+
+def simulate_restored(worker, gd, a, b, *, seed, boss_runs, map_runs):
+    """Fill in the score, encounter and simulation of a restored build, so a guide shows what training measured."""
+    _priced_encounter(worker, gd, a, b)
+    b.sim = b.encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+    return b
 
 
 def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired=False, derived_one_button=False,
@@ -265,27 +309,17 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
         raise Rejected("source_unverified")
     a = _single_set_source(a, derived_one_button)
     b = restored or restore_priced_build(worker, gd, economy, a)
-    cls, asc, tier, gem, supports, spirits, gear = b.cls, b.asc, b.tier, b.gem, b.supports, b.spirits, b.gear
-    spec, ev, report, mult, combo = b.spec, b.evaluation, b.report, b.mult, b.combo
-    ws2 = None
-    if (a.one_button or "minion" in gem.tags) and a.weapon_set2_nodes:
-        ws2 = _set_two_clear(worker, spec)
-        ev = worker.evaluate_spec(spec)
-        _check_eval(ev)
-    score = score_evaluation(ev, tier, gem, a.estimated_divines, combo_rotation_mult=mult, playstyle=a.playstyle)
-    tree = TreeSolution(a.main_nodes, a.ascendancy_nodes, a.attribute_choices, ev, score,
-                        a.weapon_set1_nodes, a.weapon_set2_nodes, ws2)
-    cfg = spec["config"]
-    encounter = trainer.price_encounter(
-        worker, gd, cls, asc, tier, gem, supports, spirits, gear, tree, cfg,
-        one_button=a.one_button, enable_weapon_sets=True, combo_pair=combo,
-        pruned_partner_name=a.pruned_partner, ver_rep=report, final_spec=spec,
-        has_melee_setup=bool(cfg.get("conditionUsedSkillFromReadyStanceRecently")
-                             or cfg.get("conditionEnemySunderedArmour")),
-        eff_combo_mult=mult, playstyle=a.playstyle, budget_name=a.budget_tier,
-    )
-    sim = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
-    b.encounter, b.sim = encounter, sim
+    if b.repaired:
+        raws = {i["slot"]: i["raw"] for i in b.spec["items"] if i["slot"] in b.repaired}
+        a = replace(a, custom_rare_items={**(a.custom_rare_items or {}), **raws},
+                    custom_jewel_raw=b.spec["jewelTemplate"] if "Jewel" in b.repaired else a.custom_jewel_raw)
+        if "Unique Jewel" in b.repaired:
+            a = replace(a, spatial_jewel_raw=b.spec.get("uniqueJewel") or "",
+                        spatial_jewel_socket=a.spatial_jewel_socket if b.spec.get("uniqueJewel") else None)
+    spec, report = b.spec, b.report
+    ev, ws2 = _priced_encounter(worker, gd, a, b)
+    score, encounter = b.score, b.encounter
+    b.sim = sim = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
     result = _repriced_entry(a, report, ev, spec, score, encounter, sim)
     result.experimental_fitness, result.experimental_rules = None, []
     done = {"boss": int(sim.pinnacle_boss.runs), "map": int(sim.t15_map.runs)}
@@ -312,6 +346,7 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
         "xml_roundtrip_ok": report.xml_roundtrip_ok,
         "pricing": b.pricing,
         "cleared_conditions": b.cleared_conditions,
+        "repaired_rares": b.repaired,
         "warnings": report.warnings, "weapon_set_2": ws2 is not None,
         "fitness_delta": round(result.fitness - a.fitness, 2),
     }

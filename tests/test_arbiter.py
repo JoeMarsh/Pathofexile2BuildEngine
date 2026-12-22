@@ -154,3 +154,22 @@ def test_prepared_fire_mitigation_matches_original_hit_order(monkeypatch):
     scale = 4321. / (12345.6 * (1. - pdr(12345.6)))
     for raw in (0., 1., 312.71, 3820.123, 12345.6, 26789.55):
         assert taken(raw) == raw * (1. - pdr(raw)) * scale
+
+
+def test_practice_bosses_are_the_simulators_own_fights():
+    from poe2_engine.practice_encounters import practice_bosses
+    from poe2_engine.sim import BOSS_PROFILES, PINNACLE_SUITE_KEYS
+
+    bosses = json.loads(json.dumps(practice_bosses()))
+    assert list(bosses) == list(PINNACLE_SUITE_KEYS)
+    for key, row in bosses.items():
+        profile = BOSS_PROFILES[key]
+        assert (row["hp"], row["level"], row["revives"]) == (profile.hp, profile.enemy_level, profile.retries_allowed)
+        assert tuple(row["thresholds"]) == profile.phase_thresholds and row["refill"] == (profile.phases == 2)
+        assert {a["phase"] for a in row["attacks"]} == set(range(1, profile.phases + 1))
+        assert row["damageToKill"] >= row["hp"]
+    means = [sum(b["resistances"][e] for b in bosses.values()) / 5 for e in ("fire", "cold", "lightning", "chaos")]
+    assert means == [24, 0, 12, 0]  # what the bridge gives the calculator
+    # The older contract stays as it was, so a Lab that only knows the Arbiter of Ash keeps working.
+    old = json.loads(json.dumps(pinnacle.arbiter_profile()))
+    assert {k: bosses["pinnacle_arbiter"][k] for k in old} == old

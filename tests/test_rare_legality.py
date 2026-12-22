@@ -1,0 +1,136 @@
+"""Generated rares and jewels must be items that can drop in the current patch."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from poe2_engine import rare_affix_optimizer as opt
+from poe2_engine.config import BUDGET_TIERS, POB_SRC
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.gear import _attack_flat_ele_range, _attack_flat_phys_range, synthesize_rare_jewel, TIER_MODS
+from poe2_engine.rare_legality import JEWEL_TAGS, closest, fitted, is_legal, join, parse
+from poe2_engine.spatial_jewels import current_radius
+
+pytestmark = pytest.mark.skipif(not (POB_SRC / "Data" / "ModJewel.lua").exists(), reason="needs PoB's modifier tables")
+
+RING = ["+131 to maximum Life", "+42% to Cold Resistance", "+26% to Chaos Resistance", "Adds 3 to 64 Lightning Damage to Attacks",
+        "Adds 26 to 41 Fire Damage to Attacks", "Adds 22 to 34 Cold Damage to Attacks"]
+HEAD = ["Rarity: RARE", "Engine Ring I", "Prismatic Ring", "Quality: 0", "Implicits: 1", "+10% to all Elemental Resistances"]
+JEWEL = ["Rarity: RARE", "Engine Jewel", "Emerald", "Quality: 0", "LevelReq: 0", "Implicits: 0"]
+OLD_JEWEL = ["15% increased Projectile Damage", "15% increased Area Damage", "6% increased Attack Speed",
+             "15% increased Critical Hit Chance"]
+
+
+@pytest.fixture(scope="module")
+def gd():
+    return load_game_data(auto_extract=False)
+
+
+@pytest.fixture(scope="module")
+def bases(gd):
+    return {b["name"]: b for b in gd.bases if not b.get("hidden")}
+
+
+def test_a_jewel_keeps_only_rolls_this_patch_has(bases):
+    emerald = bases["Emerald"]
+    good = ["12% increased Projectile Damage", "18% increased Evasion Rating", "4% increased Attack Speed",
+            "18% increased Critical Damage Bonus"]
+    assert is_legal(emerald, good) and fitted(emerald, good) == good
+    assert fitted(emerald, OLD_JEWEL) == ["12% increased Projectile Damage", "4% increased Attack Speed"], \
+        "no critical hit chance on jewels since 1.0, and area damage belongs to no Emerald"
+    assert not is_legal(bases["Sapphire"], ["4% increased Attack Speed"])
+
+
+def test_a_ring_never_carries_more_than_three_prefixes(bases):
+    ring = bases["Prismatic Ring"]
+    assert not is_legal(ring, RING), "life and three kinds of added damage are four prefixes"
+    assert fitted(ring, RING) == RING[:5]
+    assert is_legal(ring, RING[:5]) and fitted(ring, RING[:5]) == RING[:5]
+
+
+def test_a_roll_between_two_tiers_moves_to_one_of_them(bases):
+    ring = bases["Prismatic Ring"]
+    line = "Adds 20 to 32 Fire Damage to Attacks"
+    assert not is_legal(ring, [line]) and is_legal(ring, [closest(line, "ring", "Ring")])
+    for tier in TIER_MODS.values():
+        for element in ("Fire", "Cold", "Lightning"):
+            low, high = _attack_flat_ele_range(element, tier)
+            assert is_legal(ring, [f"Adds {low} to {high} {element} Damage to Attacks"])
+        low, high = _attack_flat_phys_range(tier)
+        assert is_legal(ring, [f"Adds {low} to {high} Physical Damage to Attacks"])
+
+
+@pytest.mark.parametrize("tier", ["endgame", "mid", "ssf", "starter"])
+def test_the_search_only_offers_rolls_that_exist(bases, tier):
+    for name in JEWEL_TAGS:
+        lines = [line for side in opt._scaled_jewel_pools(tier, name) for _, line in side]
+        assert len(lines) > 30 and all(is_legal(bases[name], [line]) for line in lines)
+        assert not any("Critical Hit Chance" in line for line in lines)
+    ring = [*opt._scaled_ring_prefix_pool(tier), *opt._scaled_ring_suffix_pool(tier)]
+    assert [line for _, line in ring if not is_legal(bases["Prismatic Ring"], [line])] == []
+    amulet = [row for side in opt._scaled_amulet_pools(tier) for row in side]
+    assert [line for _, line in amulet if not is_legal(bases["Solar Amulet"], [line])] == []
+
+
+def test_the_first_jewel_of_a_build_can_drop(gd, bases):
+    for skill in ("Rapid Shot", "Comet", "Shield Wall", "Essence Drain"):
+        for tier in ("endgame", "mid", "ssf"):
+            for profile in ("hit_crit", "poison", "ignite", "bleed", "minion_spirit"):
+                raw = synthesize_rare_jewel(gd.find_gem(skill), "life_evasion", tier, offense_profile=profile)
+                if raw:
+                    header, lines = parse(raw)
+                    assert lines and is_legal(bases[header[2]], lines), (skill, tier, profile, lines)
+
+
+def test_a_free_place_is_filled_without_breaking_the_item(bases):
+    ring = bases["Prismatic Ring"]
+    kept = ["+131 to maximum Life", "+42% to Cold Resistance"]
+    wanted = [RING[3], RING[4], RING[5], "+33 to Dexterity"]
+    lines = opt._filled(ring, kept, wanted, 6)
+    assert lines == [*kept, RING[3], RING[4], "+33 to Dexterity"], "the fourth prefix is skipped, the suffix still fits"
+
+
+class Calculator:
+    """Counts the calls and likes added damage best."""
+    def __init__(self, stats):
+        self.stats, self.calls = stats, 0
+
+    def evaluate_spec(self, spec):
+        self.calls += 1
+        return SimpleNamespace(ok=True, stats=self.stats, spec=spec)
+
+    def score_candidate_mods(self, lines):
+        self.calls += 1
+        return {"scores": {x: [.2 if "Damage" in x else .01, 0, 0, 0, 0, 0] for x in lines}}
+
+
+def test_saved_builds_are_repaired_and_sound_ones_left_alone(gd, bases):
+    from test_sim_v3 import _make_stats
+    calc = Calculator(replace(_make_stats(), req_dex=150., dex_val=130.))
+    tier, gem = BUDGET_TIERS["endgame"], gd.find_gem("Rapid Shot")
+    fix = lambda spec: opt.repair_saved_rares(calc, gd, spec, tier, "softcore", gem)
+    unique = {"slot": "Belt", "raw": "Rarity: UNIQUE\nHeadhunter\nHeavy Belt\nImplicits: 0\n+999 to maximum Life"}
+    sound = {"items": [{"slot": "Ring 1", "raw": join(HEAD, RING[:5])}, unique], "jewelTemplate": ""}
+    assert fix(sound) == (sound, []) and calc.calls == 0
+
+    saved = {"items": [{"slot": "Ring 1", "raw": join(HEAD, RING)}, unique], "jewelTemplate": join(JEWEL, OLD_JEWEL)}
+    before = saved["items"][0]["raw"]
+    out, changed = fix(saved)
+    assert changed == ["Ring 1", "Jewel"] and saved["items"][0]["raw"] == before, "the saved loadout itself stays"
+    header, lines = parse(out["items"][0]["raw"])
+    assert header == HEAD and lines[:5] == RING[:5] and is_legal(bases["Prismatic Ring"], lines)
+    assert len(lines) == 6 and lines[5].endswith("to Dexterity"), "the free suffix covers the missing attribute first"
+    header, lines = parse(out["jewelTemplate"])
+    assert len(lines) == 4 and is_legal(bases[header[2]], lines)
+    assert out["items"][1] == unique
+
+
+def test_against_the_darkness_has_a_small_radius():
+    old = "Rarity: UNIQUE\nAgainst the Darkness\nTime-Lost Diamond\nRadius: Large\nImplicits: 0\n" \
+          "Notable Passive Skills in Radius also grant +12 to Spirit"
+    new = current_radius(old)
+    assert "Radius: Small" in new and "+8 to Spirit" in new and "Large" not in new
+    assert current_radius(new) == new
+    other = old.replace("Against the Darkness", "From Nothing")
+    assert current_radius(other) == other

@@ -25,15 +25,10 @@ def search_revision(cache_dir, economy, *, guide=False):
     except (OSError, subprocess.CalledProcessError):
         rev = str(POB_ROOT).encode()
     h = hashlib.sha256(rev)
-    common = ("mark_search", "rotation_optimizer", "verifier", "synergy", "sim",
-                 "uniques", "combo_discovery", "data_extractor", "config", "trainer", "optimizer",
-                 "pob_runtime", "skill_profiles", "economy", "scoring",
-                 "rage", "rage_pricing", "rage_actions",
-                 "melee_cadence", "melee_discovery", "herald_chains", "site_mechanics", "loadout_catalog")
-    extra = (("site_exporter", "lifecycle_curve", "gear", "campaign_boss_benchmark") if guide else
-             ("loadout_search", "route_search", "waystone_map_benchmark", "pob_optimizer"))
-    for name in (*common, *extra):
-        h.update(Path(__file__).with_name(name + ".py").read_bytes().replace(b"\r\n", b"\n"))
+    # Every engine module and the registry. A list of names missed the ones that new prices moved to.
+    here = Path(__file__).parent
+    for source in (*sorted(here.glob("*.py")), here / "verified_interactions.json"):
+        h.update(source.name.encode() + source.read_bytes().replace(b"\r\n", b"\n"))
     for source in (LUA_BRIDGE_PATH, *(cache_dir / f"{n}.json" for n in
                                     ("gems", "uniques", "tree", "bases", "beasts_spectres", "constants"))):
         if source.exists():

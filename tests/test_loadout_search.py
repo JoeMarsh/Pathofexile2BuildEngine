@@ -265,3 +265,17 @@ def test_offline_export_requires_both_playstyles_and_keeps_codes_out_of_index(tm
     path.write_text("{")
     with pytest.raises(RuntimeError, match="missing 1"):
         loadout_catalog.enrich_loadouts(*args)
+
+
+def test_a_changed_rule_or_price_makes_saved_pages_stale(tmp_path, monkeypatch):
+    package = tmp_path / "engine"
+    package.mkdir()
+    for name in ("loadout_catalog.py", "charge_cycle.py", "verified_interactions.json"):
+        (package / name).write_text("1", encoding="utf-8")
+    monkeypatch.setattr(loadout_catalog, "__file__", str(package / "loadout_catalog.py"))
+    econ = SimpleNamespace(unique_prices_divine={})
+    seen = {loadout_catalog.search_revision(tmp_path, econ, guide=True)}
+    for name in ("charge_cycle.py", "verified_interactions.json"):
+        (package / name).write_text("2", encoding="utf-8")
+        seen.add(loadout_catalog.search_revision(tmp_path, econ, guide=True))
+    assert len(seen) == 3

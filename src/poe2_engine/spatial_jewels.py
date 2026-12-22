@@ -4,7 +4,7 @@ Uses PoB2's exact precomputed `socket.nodesInRadius` and `keystone.nodesInRadius
 (queried once per worker via `worker.get_radius_map()` — 0.00px exact and 100% patch-agnostic)
 combined with live PoB2 node-power scoring to evaluate Endgame spatial jewels in ~0.35-0.6s:
 
-1. **Against the Darkness** (`Time-Lost Diamond`, `Radius: Large`):
+1. **Against the Darkness** (`Time-Lost Diamond`, `Radius: Small`):
    Finds the highest-notable-density allocated Jewel Socket on the tree and probes the top
    dual-variant combinations (Extra Cold/Lightning/Fire/Chaos Damage, +Spirit, %STR/DEX/INT).
 2. **From Nothing** (`Diamond`, `Radius: Small`, `Variant: <Keystone>`):
@@ -61,13 +61,13 @@ class SpatialJewelResult:
     elapsed_seconds: float = 0.0
 
 
-# Legal Endgame mid-to-high rolls for Against the Darkness (Time-Lost Diamond, Large radius)
+# Legal Endgame mid-to-high rolls for Against the Darkness (Time-Lost Diamond). Patch 1.0 gives it a Small radius.
 _ATD_NOTABLE_MODS: list[tuple[str, str]] = [
     ("extra_light", "Notable Passive Skills in Radius also grant Gain 4% of Damage as Extra Lightning Damage"),
     ("extra_cold", "Notable Passive Skills in Radius also grant Gain 4% of Damage as Extra Cold Damage"),
     ("extra_fire", "Notable Passive Skills in Radius also grant Gain 4% of Damage as Extra Fire Damage"),
     ("extra_chaos", "Notable Passive Skills in Radius also grant Gain 4% of Damage as Extra Chaos Damage"),
-    ("spirit", "Notable Passive Skills in Radius also grant +12 to Spirit"),
+    ("spirit", "Notable Passive Skills in Radius also grant +8 to Spirit"),
     ("int_pct", "Notable Passive Skills in Radius also grant 3% increased Intelligence"),
     ("str_pct", "Notable Passive Skills in Radius also grant 3% increased Strength"),
     ("dex_pct", "Notable Passive Skills in Radius also grant 3% increased Dexterity"),
@@ -92,11 +92,18 @@ def _build_atd_raw(mod1: str, mod2: str) -> str:
         "Time-Lost Diamond",
         "LevelReq: 0",
         "Limited to: 1",
-        "Radius: Large",
+        "Radius: Small",
         "Implicits: 0",
         mod1,
         mod2,
     ])
+
+
+def current_radius(raw: str) -> str:
+    """A saved Against the Darkness as patch 1.0 has it. Until rules v3.17 the search used the Large radius of old copies."""
+    if "\nAgainst the Darkness\n" not in raw:
+        return raw
+    return raw.replace("Radius: Large", "Radius: Small").replace("also grant +12 to Spirit", "also grant +8 to Spirit")
 
 
 def _build_from_nothing_raw(keystone_name: str) -> str:
@@ -259,17 +266,17 @@ def optimize_spatial_radius_jewel(
             improved = True
 
     # ------------------------------------------------------------------
-    # 1. Against the Darkness (Time-Lost Diamond, Radius: Large = '3')
+    # 1. Against the Darkness (Time-Lost Diamond, Radius: Small = '1')
     # ------------------------------------------------------------------
     # Check both already-allocated sockets AND nearby sockets within <=3 hops of the tree
-    # (often a 1-2 point detour to a central socket unlocks 5-8 allocated notables in Large radius!)
+    # (often a 1-2 point detour to a central socket unlocks 5-8 allocated notables inside its radius!)
     prot_base = set(protected_nodes or set()) | {cls.start_node_id}
     atd_socket_cands: list[tuple[int, int, list[int]]] = []  # (notable_count, socket_id, path_nodes_to_add)
     for sid_s, s_radii in sockets_map.items():
         sid = int(sid_s)
         if game_data.nodes.get(sid, {}).get("containJewelSocket"):
             continue
-        not_cnt = sum(1 for nid in (s_radii.get("3") or []) if nid in alloc_set)
+        not_cnt = sum(1 for nid in (s_radii.get("1") or []) if nid in alloc_set)
         if not_cnt < 3:
             continue
         if sid in alloc_set:

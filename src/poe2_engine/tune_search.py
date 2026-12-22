@@ -139,14 +139,16 @@ def _family(line):
     return NUMBER.sub("#", line.strip().casefold())
 
 
-def _affix_edits(worker, spec, tier):
+def _affix_edits(worker, gd, spec, tier):
     """Another prefix for a prefix or suffix for a suffix on the rare jewel, rings and amulet, from training's own pools."""
     from .rare_affix_optimizer import _parse_rare_item_sections, _scaled_amulet_pools, _scaled_jewel_pools
-    from .rare_affix_optimizer import _scaled_ring_prefix_pool, _scaled_ring_suffix_pool
+    from .rare_affix_optimizer import _bases, _scaled_ring_prefix_pool, _scaled_ring_suffix_pool
+    from .rare_legality import JEWEL_TAGS, is_legal
 
-    name = tier.rare_tier
+    name, bases = tier.rare_tier, _bases(gd)
     ring = (_scaled_ring_prefix_pool(name), _scaled_ring_suffix_pool(name))
-    pools = {"Ring 1": ring, "Ring 2": ring, "Ring 3": ring, "Amulet": _scaled_amulet_pools(name), "Jewel": _scaled_jewel_pools(name)}
+    pools = {"Ring 1": ring, "Ring 2": ring, "Ring 3": ring, "Amulet": _scaled_amulet_pools(name),
+             **{base: _scaled_jewel_pools(name, base) for base in JEWEL_TAGS}}
     pieces = [(i["slot"], i["raw"]) for i in spec["items"] if i["slot"] in pools]
     if spec.get("jewelTemplate"):
         pieces.append(("Jewel", spec["jewelTemplate"]))
@@ -159,14 +161,19 @@ def _affix_edits(worker, spec, tier):
             if parsed is None:
                 continue
             header, mods = parsed
+            base = bases.get(header[2])
+            if base is None:
+                continue
             present = {_family(m) for m in mods}
-            for side in pools[slot]:
+            for side in pools.get(header[2] if slot == "Jewel" else slot, ()):
                 known = {_family(line): line for _, line in side}
                 for k, old in enumerate(mods):
                     if _family(old) not in known:
                         continue
                     for _, new in side:
                         if _family(new) in present or value.get(new, 0.0) <= 0:
+                            continue
+                        if not is_legal(base, [*mods[:k], new, *mods[k + 1:]]):
                             continue
                         changed = "\n".join([*header, *mods[:k], new, *mods[k + 1:]])
                         if slot == "Jewel":
@@ -256,7 +263,7 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             if passes > 1:
                 worker.evaluate_spec(dict(spec, includeExports=False))  # The calls below score the loaded build.
             if family == "numbers":
-                edits = [*_affix_edits(worker, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier), *_tree_edits(worker, gd, spec)]
+                edits = [*_affix_edits(worker, gd, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier), *_tree_edits(worker, gd, spec)]
             else:
                 edits = [*_support_edits(worker, gd, b, spec, ev, economy, ceiling - spent, locks)]
             queue, seen = [], set()

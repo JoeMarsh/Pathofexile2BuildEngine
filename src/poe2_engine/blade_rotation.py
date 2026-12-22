@@ -88,8 +88,6 @@ def _one(ev, name, weapon):
 def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
     """Compare affordable manual explosions on witnessed weapon sets."""
     st = ev.stats
-    if grant.average_damage > 0:
-        return st, ""
     primer = None
     contacts = born = spent = 0.0
     channel = 1.0
@@ -108,7 +106,7 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
     best, note = st, ""
     for weapon, probe in [(ev.active_weapon_set, evaluate), *payoff_probes]:
         action = _one(probe({}, grant.gem_name), grant.gem_name, weapon)
-        if not action or _rate(action) <= 0 or action.average_damage > 0:
+        if not action or _rate(action) <= 0:
             continue
         cycle = channel + 1 / _rate(action) + (1 / _rate(primer) if primer else 0)
         if weapon != ev.active_weapon_set:
