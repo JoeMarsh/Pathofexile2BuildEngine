@@ -6270,7 +6270,7 @@
         "kind": "state",
         "name": "map pack"
       },
-      "summary": "One use of a skill damages as many monsters of a pack as its shape covers. The damage of Minions is already the sum of the army, so only the reach of a single Minion attack counts on top. A plain bolt, arrow or strike hits one monster.",
+      "summary": "One use of a skill damages as many monsters of a pack as its shape covers. The damage of Minions is already the sum of the army, so only the reach of a single Minion attack counts on top. A plain bolt, arrow or strike hits one monster. Frostbolt and Plasma Blast pierce a line and explode only on terrain, so the size of that explosion adds nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6282,7 +6282,7 @@
           "active_skill_cone_angle",
           "burst_shot_cone_angle"
         ],
-        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2."
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact."
       },
       "verification_questions": [
         "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
@@ -6307,7 +6307,7 @@
             "state": "partial"
           }
         },
-        "next": "Count the flat Herald and Strike Splash bonus the same way. Then the shockwave of a Skeletal Brute, which needs a Heavy Stun that map monsters may suffer."
+        "next": "Price the explosion part of Fireball and Explosive Shot on packs, so that area supports change their reach. Then look for packs at the moment of the first hit on 1.0 footage."
       }
     },
     {
@@ -7017,6 +7017,57 @@
           "trainer": {
             "state": "missing",
             "note": "Dagger builds with other attacks are rated without the payoff."
+          }
+        }
+      }
+    },
+    {
+      "id": "burn_time_on_fresh_packs",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "Ignite, Poison or Bleeding from one use"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "time to clear a map pack"
+      },
+      "summary": "A monster that has just been hit burns with the Ignite of that hit, not with the strongest of many overlapping ones, and it needs time to die from it. Monsters that burn together lose life together. On map packs the engine pays Hits when they land and burning by the second, and it charges mana only while the player attacks.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293, KeywordPopups row Debuff: \"Unless otherwise stated, Debuffs of the same type do not stack — only the copy with the strongest effect applies.\" Preview 41e35bb3, CalcOffence.lua: IgniteDPS is the strongest of all Ignites that overlap in steady use, IgniteUnmitigatedDamage is one application.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "ignite_duration_+%",
+          "active_skill_ignite_duration_+%_final"
+        ],
+        "validation": "37 leading builds of five searches, each priced with and without the rule on the same map seeds: the four that cleared packs with Flame Wall or the burn of Fireball lose 2.4 to 3.9 points, all others 0.5 or less. Preview counts 8 to 14 overlapping Ignites for Flame Wall, and one of them averages 34 to 41% of the strongest. Three searches found no 1.0 footage of a pack that dies in a Flame Wall."
+      },
+      "verification_questions": [
+        "How often does one Flame Wall ignite a monster that stands in it? The price takes one Ignite for each cast.",
+        "How many seconds pass on 1.0 footage between the first Ignite on a T10 pack and the death of its last monster?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Find 1.0 footage of a build that clears packs with an Ignite and time five packs.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Map runs and the choice of the clear skill use the same model. Rares and bosses keep the steady burn.",
+            "test": "tests/test_audited_prices.py::test_a_burn_needs_its_time_on_a_fresh_pack"
+          },
+          "pob2": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The bridge exports the Ignite, Poison and Bleeding of one use beside the steady value.",
+            "test": "tests/test_audited_prices.py::test_the_first_ignite_is_weaker_than_the_strongest_of_many"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab does not use the model."
           }
         }
       }

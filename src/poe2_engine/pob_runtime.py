@@ -193,6 +193,9 @@ class BuildStats:
     storm_seconds: float = 0.0  # one use of a falling storm lasts this long, shared by the storms allowed at once
     final_combo_part: int = 0
     pulse_seconds: float = 0.0
+    ailment_dps: float = 0.0  # Ignite, Poison and Bleeding of steady use, where the strongest of many burns
+    first_ailment_dps: float = 0.0  # the same after one use, critical or not
+    ailment_seconds: float = 0.0
     ignite_dps: float = 0.0
     poison_dps: float = 0.0
     impale_dps: float = 0.0
@@ -523,6 +526,9 @@ class BuildStats:
             storm_seconds=max(0.0, float(d.get("stormSeconds") or 0)),
             final_combo_part=int(d.get("finalComboPart") or 0),
             pulse_seconds=max(0.0, float(d.get("pulseSeconds") or 0)),
+            ailment_dps=max(0.0, float(d.get("ailmentDPS") or 0)),
+            first_ailment_dps=max(0.0, float(d.get("firstAilmentDPS") or 0)),
+            ailment_seconds=max(0.0, float(d.get("ailmentSeconds") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
             impale_dps=max(0.0, float(d.get("impaleDPS", 0.0) or 0.0)),

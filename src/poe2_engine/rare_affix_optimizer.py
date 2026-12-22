@@ -12,6 +12,7 @@ import copy
 import re
 import time
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 from poe2_engine.config import BudgetTier
@@ -149,6 +150,19 @@ def _best_jewels(tier_name, pick, value) -> list[tuple[float, str]]:
             out.append((sum(value[line] for line in lines), "\n".join(
                 ["Rarity: RARE", "Engine Jewel", base, "Quality: 0", "LevelReq: 0", "Implicits: 0", *lines])))
     return sorted(out, reverse=True)
+
+
+def _jewels_that_keep(base, raw, pick, tier_name) -> list[str]:
+    """Every jewel that keeps as many lines of `raw` as one jewel can carry, with the best others in the free places."""
+    header, lines = parse(raw)
+    lines = [fit for line in lines for fit in fitted(base, [line])]
+    prefixes, suffixes = _scaled_jewel_pools(tier_name, header[2])
+    wanted = pick(prefixes, 6) + pick(suffixes, 6)
+    for drop in range(len(lines)):
+        kept = [k for k in combinations(lines, len(lines) - drop) if is_legal(base, k)]
+        if kept:
+            return [join(header, _filled(base, list(k), wanted, 4)) for k in kept]
+    return []
 
 
 def _is_protected_line(line: str, protect_attrs: bool = True) -> bool:
@@ -393,11 +407,12 @@ def optimize_rare_affixes_live(
     )
 
 
-def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem) -> tuple[dict[str, Any], list[str]]:
+def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem, keep_jewel=False) -> tuple[dict[str, Any], list[str]]:
     """Make every generated item of a saved loadout one that can exist, and use the lines this frees.
 
     Until rules v3.17 the search put four or five prefixes on rings and rolls on jewels that the patch does not have.
-    Returns the loadout and the slots that changed. A loadout without such an item comes back as it is.
+    Returns the loadout and the slots that changed. A loadout without such an item comes back as it is. The jewel is the
+    best new one, or with `keep_jewel` one that keeps as many of its lines as it can.
     """
     bases = _bases(game_data)
     out = dict(spec, items=[dict(item) for item in spec["items"]])
@@ -455,9 +470,22 @@ def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem) -> tu
                     short[name_] -= float(NUMBER.search(line)[0])
         item["raw"] = join(header, new)
     if jewel:
-        best = _best_jewels(name, pick, value)
-        if best:
-            out["jewelTemplate"] = best[0][1]
+        # The value of a line knows nothing of a threshold such as the recovery that a hardcore build must reach.
+        from poe2_engine.sim import run_deterministic_hc_stress_test
+
+        def worth(raw):
+            trial = worker.evaluate_spec({**out, "jewelTemplate": raw})
+            if not trial.ok:
+                return False, float("-inf")
+            safe = playstyle != "hardcore" or run_deterministic_hc_stress_test(trial.stats, main_gem, tier_name=tier.name).passed
+            return safe, score_evaluation(trial, tier, main_gem, 0.0, playstyle=playstyle).overall
+
+        if keep_jewel:
+            choices = _jewels_that_keep(bases[parsed[0][2]], join(*parsed), pick, name)
+        else:
+            choices = [raw for _, raw in _best_jewels(name, pick, value)[:1]]
+        if choices:
+            out["jewelTemplate"] = max(choices, key=worth) if len(choices) > 1 else choices[0]
     if out_of_date and out.get("jewelTemplate"):
         # Its socket may now hold too few notables. Then an ordinary jewel is worth more there.
         plain = {k: v for k, v in out.items() if k not in ("uniqueJewel", "uniqueJewelSocketNodeId")}

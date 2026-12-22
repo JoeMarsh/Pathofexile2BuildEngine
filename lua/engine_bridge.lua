@@ -318,6 +318,23 @@ local function compoundIgnites()
 	end
 end
 
+-- All Ignite, Poison and Bleeding of a skill, what its first use causes, and how long the largest lasts. Preview's DPS is
+-- the strongest of many overlapping ones, which a monster that has just been hit does not have yet.
+local function ailmentsOfOneUse(out)
+	local total, first, largest, seconds = 0, 0, 0, 0
+	for _, name in ipairs({ "Ignite", "Poison", "Bleed" }) do
+		local dps, lasts = safeNum(out[name .. "DPS"]), safeNum(out[name .. "Duration"])
+		if dps > 0 and lasts > 0 then
+			local one = math.min(dps, safeNum(out[name .. "UnmitigatedDamage"]) / lasts * (tonumber(out[name .. "EffMult"]) or 1))
+			total, first = total + dps, first + one
+			if one > largest then
+				largest, seconds = one, lasts
+			end
+		end
+	end
+	return total, first, seconds
+end
+
 -- Since patch 1.0 crossbow ammo skills "pay their costs on skill use (previously on reload)". Preview still bills one
 -- cost for each clip. `Speed` counts bolts and includes the reload.
 local function costPerSecond(out, resource)
@@ -1612,6 +1629,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
+	local ailmentDps, firstAilmentDps, ailmentSeconds = ailmentsOfOneUse(out)
 	local armourTarget = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
 	local minCombDps = (out.Minion and safeNum(out.Minion.CombinedDPS)) or 0
 	local playerEffDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
@@ -2265,6 +2283,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			stormSeconds = stormSeconds(mainSkill, out),
 			finalComboPart = thirdPart == 1 and finalPart > 1 and finalPart or 0,
 			pulseSeconds = pulseMs / 1000,
+			ailmentDPS = ailmentDps,
+			firstAilmentDPS = firstAilmentDps,
+			ailmentSeconds = ailmentSeconds,
 			igniteDPS = safeNum(out.IgniteDPS),
 			poisonDPS = safeNum(out.PoisonDPS),
 			impaleDPS = safeNum(out.ImpaleDPS),

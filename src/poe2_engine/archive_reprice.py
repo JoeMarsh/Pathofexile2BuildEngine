@@ -185,7 +185,7 @@ def saves_exact_loadout(a, budget_name, one_button):
             and trainer.saved_priced_spec(a) is not None)
 
 
-def restore_priced_build(worker, gd, economy, a):
+def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
     """Rebuild, verify and price one saved entry exactly as training did. Replay and export both start here."""
     gem = gd.find_gem(a.main_skill)
     cls = gd.find_class(a.class_id)
@@ -197,7 +197,7 @@ def restore_priced_build(worker, gd, economy, a):
     spirits = [gd.gems_by_name[n] for n in a.spirit_gems]
     spec, gear, _, gear_slots = _reconstruct_spec_and_gear(
         gd, economy, a, a.budget_tier, a.one_button, include_exports=False, preserve_saved_split=True)
-    spec, repaired = repair_saved_rares(worker, gd, spec, tier, a.playstyle, gem)
+    spec, repaired = repair_saved_rares(worker, gd, spec, tier, a.playstyle, gem, keep_jewel)
     if repaired:
         gear.items, gear.jewel_raw = deepcopy(spec["items"]), spec.get("jewelTemplate") or ""
         gear.unique_jewel_raw = spec.get("uniqueJewel") or ""
@@ -295,6 +295,25 @@ def simulate_restored(worker, gd, a, b, *, seed, boss_runs, map_runs):
     return b
 
 
+def _with_the_better_jewel(worker, gd, economy, a, b, seed):
+    """A jewel that could not exist is replaced by the best new one or by one that keeps most of its lines. A sheet
+    cannot tell which suits the build, because it knows neither maps nor the hardcore test, so short fights decide."""
+    priced = [(b, *_priced_encounter(worker, gd, a, b))]
+    try:
+        other = restore_priced_build(worker, gd, economy, a, keep_jewel=True)
+        if other.spec["jewelTemplate"] != b.spec["jewelTemplate"]:
+            priced.append((other, *_priced_encounter(worker, gd, a, other)))
+    except Rejected:
+        pass
+    if len(priced) == 1:
+        return priced[0]
+
+    def fitness(row):
+        sim = row[0].encounter.simulate(seed=seed + 1, boss_runs=60, map_runs=120)
+        return joint_fitness(row[0].score.overall, sim.combined_sim_score, valid=row[0].report.valid)
+    return max(priced, key=fitness)
+
+
 def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired=False, derived_one_button=False,
                   qualify=False, inputs=None, qualification_cache=None, qualification_stage=None, restored=None):
     """Verify and reprice one saved loadout with the trainer's own verifier and encounter pricing.
@@ -308,7 +327,9 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
     if not a.verified:
         raise Rejected("source_unverified")
     a = _single_set_source(a, derived_one_button)
-    b = restored or restore_priced_build(worker, gd, economy, a)
+    b, priced = restored or restore_priced_build(worker, gd, economy, a), None
+    if restored is None and "Jewel" in b.repaired:
+        b, *priced = _with_the_better_jewel(worker, gd, economy, a, b, seed)
     if b.repaired:
         raws = {i["slot"]: i["raw"] for i in b.spec["items"] if i["slot"] in b.repaired}
         a = replace(a, custom_rare_items={**(a.custom_rare_items or {}), **raws},
@@ -317,7 +338,7 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
             a = replace(a, spatial_jewel_raw=b.spec.get("uniqueJewel") or "",
                         spatial_jewel_socket=a.spatial_jewel_socket if b.spec.get("uniqueJewel") else None)
     spec, report = b.spec, b.report
-    ev, ws2 = _priced_encounter(worker, gd, a, b)
+    ev, ws2 = priced or _priced_encounter(worker, gd, a, b)
     score, encounter = b.score, b.encounter
     b.sim = sim = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
     result = _repriced_entry(a, report, ev, spec, score, encounter, sim)

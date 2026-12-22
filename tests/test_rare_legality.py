@@ -126,6 +126,46 @@ def test_saved_builds_are_repaired_and_sound_ones_left_alone(gd, bases):
     assert out["items"][1] == unique
 
 
+def test_a_hardcore_build_keeps_the_jewel_line_it_survives_with(gd, bases, monkeypatch):
+    from test_sim_v3 import _make_stats
+    from poe2_engine import sim
+    faster = "14% faster start of Energy Shield Recharge"
+    lines = ["18% increased maximum Energy Shield", faster, "12% increased Spell Damage", "18% increased Critical Damage Bonus"]
+    assert not is_legal(bases["Sapphire"], lines) and all(is_legal(bases["Sapphire"], [line]) for line in lines), "three prefixes"
+    calc = Calculator(_make_stats())
+    calc.evaluate_spec = lambda spec: SimpleNamespace(
+        ok=True, spec=spec, stats=replace(calc.stats, es_recharge_delay=3. if faster in spec["jewelTemplate"] else 5.))
+    monkeypatch.setattr(sim, "run_deterministic_hc_stress_test", lambda st, *a, **k: SimpleNamespace(passed=st.es_recharge_delay < 4))
+    monkeypatch.setattr(opt, "score_evaluation", lambda ev, *a, **k: SimpleNamespace(overall=ev.stats.es_recharge_delay))
+    spec = {"items": [], "jewelTemplate": join(["Rarity: RARE", "Engine Jewel", "Sapphire", "Implicits: 0"], lines)}
+    for playstyle in ("hardcore", "softcore"):
+        out, changed = opt.repair_saved_rares(calc, gd, spec, BUDGET_TIERS["endgame"], playstyle, gd.find_gem("Rapid Shot"), keep_jewel=True)
+        header, new = parse(out["jewelTemplate"])
+        assert changed == ["Jewel"] and is_legal(bases[header[2]], new) and len(new) == 4
+        assert (faster in new) == (playstyle == "hardcore"), "elsewhere the score decides"
+
+
+@pytest.mark.parametrize("fits", (True, False))
+def test_short_fights_choose_between_the_best_jewel_and_the_old_one(monkeypatch, fits):
+    from poe2_engine import archive_reprice as reprice
+
+    def build(jewel, fights):
+        sim = SimpleNamespace(combined_sim_score=fights)
+        return SimpleNamespace(spec={"jewelTemplate": jewel}, score=SimpleNamespace(overall=70.), report=SimpleNamespace(valid=True),
+                               encounter=SimpleNamespace(simulate=lambda **_: sim))
+
+    def restore(*_, keep_jewel):
+        if not fits:
+            raise reprice.Rejected("invalid")
+        return build("old", 80.)
+
+    monkeypatch.setattr(reprice, "restore_priced_build", restore)
+    monkeypatch.setattr(reprice, "_priced_encounter", lambda *a: ("priced", a[-1].spec["jewelTemplate"]))
+    choose = lambda first: reprice._with_the_better_jewel(None, None, None, None, first, 1)
+    assert choose(build("new", 60.))[2] == ("old" if fits else "new")
+    assert choose(build("new", 90.))[2] == "new"
+
+
 def test_against_the_darkness_has_a_small_radius():
     old = "Rarity: UNIQUE\nAgainst the Darkness\nTime-Lost Diamond\nRadius: Large\nImplicits: 0\n" \
           "Notable Passive Skills in Radius also grant +12 to Spirit"

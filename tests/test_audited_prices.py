@@ -738,6 +738,53 @@ def test_a_pack_dies_after_whole_uses():
     assert _whole_uses(.4, 1., 29e3, 28e3, 1.) == 1.4
 
 
+def test_a_burn_needs_its_time_on_a_fresh_pack():
+    from poe2_engine.sim import _fresh_burn, _hit_and_burn, _whole_uses
+    wall = stats(effectiveDPS=30e3, ailmentDPS=30e3, firstAilmentDPS=12e3, ailmentSeconds=5., critChance=5., critMultiplier=9.)
+    hit, burns = _fresh_burn(wall, 1.)
+    assert hit == 0 and burns[0] * 30e3 == pytest.approx(12e3 / 1.4 / (.95 + .05 / 9), rel=1e-3), "few Ignites are critical"
+    assert burns == sorted(burns) and burns[-1] <= 1, "more uses give the strongest of more Ignites"
+    assert _fresh_burn(stats(), 1.) is None and _fresh_burn(replace(wall, burn=object()), 1.) is None
+    assert _fresh_burn(replace(wall, effective_dps=60e3), 2.)[0] == .75, "projectiles that overlap leave one Ignite"
+
+    flat = [10e3] * 40
+    assert _hit_and_burn(.4, .7, 20e3, 0., flat, 5., 1.) == (2.4, .4), "one use, then two seconds of burning"
+    assert _hit_and_burn(.4, .7, 20e3, 0., flat, 5., 2.) == (pytest.approx(3.1), pytest.approx(1.1)), "both halves burn at once"
+    assert _hit_and_burn(.4, .7, 20e3, 1e6, flat, 5., 2.)[0] == _whole_uses(.4, .7, 20e3, 1e6, 2.), "the Hit kills"
+    assert _hit_and_burn(.4, .1, 20e3, 9e3, flat, 5., 1.) == (pytest.approx(.6), pytest.approx(.5)), "a fast skill hits again"
+    assert _hit_and_burn(.4, .7, 60e3, 0., flat, 2., 1.)[1] > .4 + 4 * .7, "an Ignite that runs out has to be renewed"
+    assert _hit_and_burn(.4, .1, 1e6, 1e3, [1.] * 40, 5., 1.)[0] == pytest.approx(_whole_uses(.4, .1, 1e6, 1e3, 1.)), "a trace of burning"
+    assert _hit_and_burn(.4, 2., 20e3, 21e3, [1.] * 40, 5., 1., 1.9) == (1.9, 1.9), "and it does not shorten a slow attack"
+
+
+def test_a_burning_pack_takes_longer_than_a_struck_one(gd):
+    from poe2_engine.sim import MAP_PROFILES, PackClearOption, _select_best_pack_clear_option, simulate_map_run
+    gem = gd.find_gem("Fireball")
+    struck = replace(stats(effectiveDPS=60e3, totalDPS=60e3), life=1e6, phys_max_hit=1e6, min_ele_max_hit=1e6, chaos_res=60.,
+                     fire_res=75., cold_res=75., lightning_res=75.)
+    burning = replace(struck, total_dps=0., total_dot_dps=60e3, ignite_dps=60e3, ailment_dps=60e3, first_ailment_dps=25e3, ailment_seconds=5.)
+    seconds = lambda s: simulate_map_run(s, main_gem=gem, profile="waystone_t10", runs=60, seed=3).pack_clear_seconds
+    assert seconds(burning) > 1.2 * seconds(struck)
+    best = _select_best_pack_clear_option([PackClearOption(gem=gem, stats=s, geometry=None, mode="main") for s in (burning, struck)],
+                                          MAP_PROFILES["waystone_t10"], None, "softcore")
+    assert best.stats is struck
+
+
+def test_the_first_ignite_is_weaker_than_the_strongest_of_many(worker):
+    s = price(worker, group("Flame Wall"), config={"conditionEnemyIgnited": True}).stats
+    assert 0 < s.first_ailment_dps <= s.ailment_dps == pytest.approx(s.ignite_dps, rel=.01) and s.ailment_seconds >= 4
+
+
+def test_a_bolt_that_bursts_on_terrain_does_not_burst_in_a_pack(gd):
+    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    piercing = stats(pierceCount=100)
+    reach = lambda name, s: _skill_coverage_factor(gd.find_gem(name), 1., s, resolve_skill_geometry(name, eval_stats=s))
+    assert reach("Frostbolt", piercing) == reach("Plasma Blast", piercing) == pytest.approx(2.2)
+    assert reach("Frostbolt", stats(pierceCount=100, projectileCount=3)) > 2.2, "more bolts reach more"
+    assert reach("Fireball", stats()) == pytest.approx(_burst_reach(1.7)), "Fireball explodes on impact"
+
+
 def test_monsters_walk_up_and_hit_as_in_the_client():
     from poe2_engine import sim
     assert sim._closing_seconds(1.0) == 0, "nobody has to walk to a melee fighter"

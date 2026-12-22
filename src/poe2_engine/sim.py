@@ -1038,6 +1038,11 @@ def _burst_reach(radius_m: float, angle: float = 360.0) -> float:
     return 1.0 + 1.25 * radius_m * math.sqrt(angle / 360.0)
 
 
+# These bolts pierce a pack and explode only when they hit terrain. A wide one meets about two monsters of eight, counted
+# on the same packs.
+_BURSTS_ON_TERRAIN = {"FrostboltPlayer", "PlasmaBlastPlayer", "PlasmaBlastAmmoPlayer"}
+PIERCED_IN_A_PACK = 2.2
+
 PACK_LIFE, POISON_SECONDS = 29_000.0, 2.0  # an ordinary monster of a T15 map, and the base duration of Poison
 
 
@@ -1166,12 +1171,18 @@ def _skill_coverage_factor(
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
             effect = getattr(geometry, "granted_effect_id", "")
-            base = 1.0 if kind == "split_bolts" else _burst_reach(max(rad, sec_rad), _CONE_DEG.get(effect, 360.0))
+            if effect in _BURSTS_ON_TERRAIN:
+                base = PIERCED_IN_A_PACK
+            elif kind == "split_bolts":
+                base = 1.0
+            else:
+                base = _burst_reach(max(rad, sec_rad), _CONE_DEG.get(effect, 360.0))
             if proj > 1:
                 base += min(3.4, (proj - 1) * 0.72)
             if chain > 0:
                 base += min(5.5, chain * 0.85)
-            if pierce > 0 and effect != "FallingThunderPlayer":  # its bolts need Power Charges, the slam does not pierce
+            # Falling Thunder's bolts need Power Charges, and its slam does not pierce.
+            if pierce > 0 and effect != "FallingThunderPlayer" and effect not in _BURSTS_ON_TERRAIN:
                 base += 0.5
             if fork:
                 base += 1.2
@@ -3759,6 +3770,53 @@ def _whole_uses(first: float, use: float, life: float, hit: float, reaches: floa
     return first + (max(1.0, reaches) * math.ceil(life / hit - 1e-6) - 1.0) * use if life > 0 else first
 
 
+FRESH_USES = 40
+
+
+def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] | None:
+    """How a skill kills a monster that does not burn yet: the share of its damage that Hits deal, and what its Ignite,
+    Poison or Bleeding deals after 1, 2, ... uses, as a share of the whole damage per second. None without any.
+
+    Only the strongest burns, so each further use is another chance of a critical one. A monster waits longer for an
+    ordinary burn than it saves with a critical one, so the mean is that of the waiting times."""
+    total, first = stats.ailment_dps, stats.first_ailment_dps
+    if min(total, first, stats.effective_dps, stats.ailment_seconds) <= 0 or stats.burn is not None:
+        return None
+    share = min(1.0, total / stats.effective_dps / (1.0 if stats.skill_flags.get("merging") else max(0.01, overlap)))
+    crit, bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier)
+    ordinary = first / (1.0 + crit * (bonus - 1.0)) / total * share
+    none = [(1.0 - crit) ** uses for uses in range(1, FRESH_USES + 1)]
+    return 1.0 - share, [min(share, ordinary / (miss + (1.0 - miss) / bonus)) for miss in none]
+
+
+def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list[float], lasts: float,
+                  reaches: float, least: float = 0.0) -> tuple[float, float]:
+    """Like `_whole_uses` for a skill that also sets monsters alight. The Hits count when they land, the burn needs its
+    time, but all monsters burn at once. The attacks take at least `least`. Returns the time until the last monster is
+    dead and the time spent attacking."""
+    if life <= 0:
+        return max(first, least), max(first, least)
+    best = attack = math.inf
+    reaches, top = max(1.0, reaches), burns[-1]
+    # Fewer uses cannot kill, not even with the strongest burn.
+    uses = max(1, math.ceil((life - top * (lasts - use)) / (hit + top * use) - 1e-6))
+    while uses <= len(burns):
+        busy = first + (reaches * uses - 1.0) * use
+        if busy >= best:
+            break
+        burn, hitting = burns[uses - 1], (uses - 1) * use
+        wait = max(0.0, life - uses * hit) / burn
+        if wait <= hitting + lasts:
+            end = busy + max(0.0, wait - hitting)
+            if end >= best:
+                break
+            best, attack = end, busy
+        uses += 1
+    if best == math.inf:
+        best = attack = _whole_uses(first, use, life, hit + top * use, reaches)
+    return max(best, least), min(max(best, least), max(attack, least))
+
+
 def _closing_seconds(standoff_m: float) -> float:
     """Until monsters that fight in melee reach a player who attacks from this distance."""
     return max(0.0, min(standoff_m, MONSTER_NOTICES) - MONSTER_REACH) / MONSTER_SPEED
@@ -3828,7 +3886,7 @@ def _prepare_clear_option(opt):
         # A two-button combo pays an explicit per-pack setup+trigger floor unless already baked into speed.
         min_s = max(min_s, 0.75)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
-    return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot)
+    return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot), _fresh_burn(st, sg), sk_up * rot
 
 
 def _select_best_pack_clear_option(
@@ -3865,7 +3923,7 @@ def _select_best_pack_clear_option(
             prepared = _prepare_clear_option(opt)
             if setup:
                 setup.options[id(opt)] = prepared
-        cov, dps, curse_f, min_s, exp, use_s = prepared
+        cov, dps, curse_f, min_s, exp, use_s, fresh, used = prepared
         if sc_extra_res > 0.0:
             ele = st.fire_dps + st.cold_dps + st.lightning_dps
             tot = st.physical_dps + ele + st.chaos_dps
@@ -3875,13 +3933,19 @@ def _select_best_pack_clear_option(
         eff_pack_dps = max(1.0, dps * curse_f * min(mp.mobs_per_pack, cov))
 
         est_clear = max(min_s, pack_hp / eff_pack_dps)
-        if use_s:
+        attack_s = None
+        if use_s and fresh:
+            rate = dps * curse_f
+            est_clear, attack_s = _hit_and_burn(min_s, use_s, mp.mob_hp, rate * use_s * fresh[0],
+                                                [rate / used * share for share in fresh[1]], st.ailment_seconds,
+                                                mp.mobs_per_pack / cov, est_clear * fresh[0])
+        elif use_s:
             est_clear = max(est_clear, _whole_uses(min_s, use_s, mp.mob_hp, dps * curse_f * use_s, mp.mobs_per_pack / cov))
 
         # Account for mana starvation throttle on the pack contact
         unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
         if unres_mana > 0.0 and not getattr(st, "blood_magic", False) and not getattr(st, "has_infernal_flame", False):
-            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed), every_use=True) * est_clear
+            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed), every_use=True) * (attack_s or est_clear)
             m_avail = unres_mana * 0.5 + (max(0.0, st.mana_regen) + max(0.0, st.mana_leech_rate) + max(0.0, st.mana_on_hit_rate)) * est_clear
             if m_need > m_avail + 1e-6:
                 est_clear = est_clear / max(0.28, m_avail / max(1e-6, m_need))
@@ -4415,6 +4479,10 @@ def simulate_map_run(
     pack_use_s = _use_seconds(pack_gem, stats, sk_up_pack * pack_rot)
     pack_use_hit = pack_base_dps * pack_use_s
     pack_burn = _map_burn(clear_gem or main_gem, stats, boss_stats)
+    pack_fresh = _fresh_burn(stats, sg_pack) if pack_use_s and pack_burn is None else None
+    if pack_fresh:
+        fresh_hit = pack_use_hit * pack_fresh[0]
+        fresh_burns = [pack_base_dps / (sk_up_pack * pack_rot) * share for share in pack_fresh[1]]
     rare_burn = _map_burn(main_gem if rare_stats else clear_gem or main_gem, boss_stats, stats)
     uses_mana = max_mana > 0.0 and not blood_magic and not has_infernal_flame
     mana_regen = max(0.0, stats.mana_regen)
@@ -4595,15 +4663,21 @@ def simulate_map_run(
                 if pack_burn is not None:
                     clear_s = pack_burn.fresh_target(clear_s)
             est_clear = clear_s if clear_s > pack_min_clear_s else pack_min_clear_s
-            if pack_use_s:
+            attack_s = None
+            if pack_fresh:
+                est_clear, attack_s = _hit_and_burn(pack_min_clear_s, pack_use_s, pack_hp / mobs, fresh_hit, fresh_burns,
+                                                    stats.ailment_seconds, mobs / coverage, est_clear * pack_fresh[0])
+            elif pack_use_s:
                 whole = _whole_uses(pack_min_clear_s, pack_use_s, pack_hp / mobs, pack_use_hit, mobs / coverage)
                 if whole > est_clear:
                     est_clear = whole
+            if attack_s is None:
+                attack_s = est_clear
 
             # Mana sustain check BEFORE completing pack kills (mana-starved builds slow down & stay exposed!)
             t_clear = est_clear
             if uses_mana:
-                mana_need = mana_drain_ps_map * est_clear
+                mana_need = mana_drain_ps_map * attack_s
                 # Cap stored mana, not the cumulative recovery spent while attacking.
                 mana_avail = mana + pack_mana_income * est_clear
                 if mana_need > mana_avail and mana_flask_charges >= mf.cost:
@@ -4625,13 +4699,13 @@ def simulate_map_run(
                 # share of the next pack. Award kills and recovery on arrival once.
                 carry = contact * nxt["count"] * min(
                     mp.mob_hp * (.85 if not nxt["magic"] else MAGIC_LIFE * .85),
-                    est_clear * eff_dps * pack_curse_factor)
+                    attack_s * eff_dps * pack_curse_factor)
             # Pay the opening cast before any leech or on-kill recovery.
             # A life cost alone cannot kill. Price further uses over the
             # active portion, excluding movement and mana downtime.
             if pack_upfront or life < 1.0:
                 life = max(1.0, life - pack_upfront)
-            extra_spend = max(0.0, pack_life_drain * est_clear - pack_upfront) if pack_life_drain else 0.0
+            extra_spend = max(0.0, pack_life_drain * attack_s - pack_upfront) if pack_life_drain else 0.0
             pack_t += t_clear
             shock_m = 1.20 if (sc_shock_p > 0.0 and roll() < sc_shock_p) else 1.0
 
@@ -4707,7 +4781,7 @@ def simulate_map_run(
                 break
 
             if pack_es_drain > 0.0 and max_es > 0.0:
-                es = max(0.0, es - pack_es_drain * est_clear)
+                es = max(0.0, es - pack_es_drain * attack_s)
                 if pack_pays_es:
                     es_recharge_delay, quiet = es_delay_cfg, 0.0
 
@@ -4738,12 +4812,12 @@ def simulate_map_run(
             if not chaos_immune:
                 life_gain = (
                     passive_life_regen * (t_clear + step_travel * 0.65)
-                    + pack_life_income * est_clear
+                    + pack_life_income * attack_s
                     + life_kill * mobs
                     + life_recharge_map_ps * rech_win_step
                 ) * sc_rec
                 life = max(1., _recover_life(stats, life, max_life, life_gain - extra_spend,
-                                                stats.life_leech_rate * est_clear * sc_rec))
+                                                stats.life_leech_rate * attack_s * sc_rec))
                 if not stats.no_life_flask_recovery:
                     if life_flask_charges < lf.capacity or life_charge_loss:
                         life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * mobs * flask_gain + lf.regen * dt_step)
@@ -4759,7 +4833,7 @@ def simulate_map_run(
                 es_gain = (
                     stats.evasion * 0.02 * min(dt_step, ghost_regen_timer)
                     + es_regen * dt_step
-                    + es_leech * est_clear
+                    + es_leech * attack_s
                     + es_kill * mobs
                     + es_recharge_map_ps * rech_win_step
                 ) * sc_rec
