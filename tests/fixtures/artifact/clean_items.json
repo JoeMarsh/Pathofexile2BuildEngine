@@ -1,0 +1,72 @@
+{
+ "items": [
+  {
+   "slot": "Weapon 1",
+   "raw": "Rarity: RARE\nEngine Weapon\nFanatic Bow\nQuality: 20\nSockets: S S\nRune: Farrul's Rune of the Hunt\nRune: Soul Core of Ticaba\nImplicits: 0\n174% increased Physical Damage\nAdds 35 to 62 Physical Damage\nAdds 9 to 210 Lightning Damage\n18% increased Attack Speed\n+4 to Level of all Projectile Skills\n64% increased Critical Hit Chance"
+  },
+  {
+   "slot": "Weapon 1 Swap",
+   "raw": "Rarity: RARE\nEngine Weapon\nFanatic Bow\nQuality: 20\nSockets: S S\nRune: Farrul's Rune of the Hunt\nRune: Soul Core of Ticaba\nImplicits: 0\n174% increased Physical Damage\nAdds 35 to 62 Physical Damage\nAdds 9 to 210 Lightning Damage\n18% increased Attack Speed\n+4 to Level of all Projectile Skills\n64% increased Critical Hit Chance"
+  },
+  {
+   "slot": "Weapon 2",
+   "raw": "Rarity: RARE\nEngine Quiver\nVisceral Quiver\nQuality: 0\nImplicits: 1\n28% increased Critical Hit Chance for Attacks\nAdds 17 to 29 Physical Damage to Attacks\n44% increased Damage with Bow Skills\n38% increased Projectile Speed\n15% increased Attack Speed\n36% increased Critical Hit Chance for Attacks\n37% increased Critical Damage Bonus for Attack Damage"
+  },
+  {
+   "slot": "Weapon 2 Swap",
+   "raw": "Rarity: RARE\nEngine Quiver\nVisceral Quiver\nQuality: 0\nImplicits: 1\n28% increased Critical Hit Chance for Attacks\nAdds 17 to 29 Physical Damage to Attacks\n44% increased Damage with Bow Skills\n38% increased Projectile Speed\n15% increased Attack Speed\n36% increased Critical Hit Chance for Attacks\n37% increased Critical Damage Bonus for Attack Damage"
+  },
+  {
+   "slot": "Body Armour",
+   "raw": "Rarity: RARE\nEngine Chest\nSlipstrike Vest\nQuality: 20\nSockets: S S\nRune: Soul Core of Jiquani\nRune: Greater Iron Rune\nImplicits: 0\n+185 to maximum Life\n+282 to Evasion Rating\n106% increased Evasion Rating\n+42% to Fire Resistance\n+42% to Cold Resistance\n+42% to Lightning Resistance"
+  },
+  {
+   "slot": "Helmet",
+   "raw": "Rarity: RARE\nEngine Helm\nFreebooter Cap\nQuality: 20\nSockets: S\nRune: Soul Core of Citaqualotl\nImplicits: 0\n+158 to maximum Life\n+195 to Evasion Rating\n96% increased Evasion Rating\n+42% to Fire Resistance\n+42% to Cold Resistance\n34% increased Critical Hit Chance"
+  },
+  {
+   "slot": "Gloves",
+   "raw": "Rarity: RARE\nEngine Gloves\nPolished Bracers\nQuality: 20\nSockets: S\nRune: Soul Core of Citaqualotl\nImplicits: 0\n+138 to maximum Life\nAdds 17 to 29 Physical Damage to Attacks\nAdds 3 to 64 Lightning Damage to Attacks\n+42% to Lightning Resistance\n+42% to Cold Resistance\n16% increased Attack Speed"
+  },
+  {
+   "slot": "Boots",
+   "raw": "Rarity: RARE\nEngine Boots\nDrakeskin Boots\nQuality: 20\nSockets: S\nRune: Soul Core of Tacati\nImplicits: 0\n35% increased Movement Speed\n+138 to maximum Life\n96% increased Evasion Rating\n+42% to Fire Resistance\n+42% to Lightning Resistance\nGain Deflection Rating equal to 23% of Evasion Rating"
+  },
+  {
+   "slot": "Amulet",
+   "raw": "Rarity: RARE\nEngine Amulet\nPearlescent Amulet\nQuality: 0\nCatalyst: Adaptive\nCatalystQuality: 20\nImplicits: 2\n{enchant}Allocates Power Shots\n+10% to all Elemental Resistances\n+138 to maximum Life\n+48 to Spirit\n46% increased Evasion Rating\n+23 to all Attributes\n+3 to Level of all Projectile Skills\n37% increased Critical Damage Bonus"
+  },
+  {
+   "slot": "Belt",
+   "raw": "Rarity: RARE\nEngine Belt\nFine Belt\nQuality: 0\nImplicits: 2\nHas 3 Charm Slots\nFlasks gain 0.32 charges per Second\n+162 to maximum Life\n+114 to maximum Mana\n+320 to Armour\n+42% to Fire Resistance\n+42% to Cold Resistance\n+26% to Chaos Resistance"
+  },
+  {
+   "slot": "Ring 1",
+   "raw": "Rarity: RARE\nEngine Ring I\nPrismatic Ring\nQuality: 0\nCatalyst: Reaver\nCatalystQuality: 20\nImplicits: 1\n+10% to all Elemental Resistances\n+131 to maximum Life\nAdds 17 to 29 Physical Damage to Attacks\nAdds 3 to 64 Lightning Damage to Attacks\n+42% to Fire Resistance\n+42% to Lightning Resistance\nLeech 7.5% of Physical Attack Damage as Life"
+  },
+  {
+   "slot": "Ring 2",
+   "raw": "Rarity: RARE\nEngine Ring II\nPrismatic Ring\nQuality: 0\nCatalyst: Flesh\nCatalystQuality: 20\nImplicits: 1\n+10% to all Elemental Resistances\n+131 to maximum Life\nAdds 3 to 64 Lightning Damage to Attacks\n+215 to Evasion Rating\n+42% to Cold Resistance\nLeech 6.5% of Physical Attack Damage as Mana\n+26% to Chaos Resistance"
+  },
+  {
+   "slot": "Flask 1",
+   "raw": "Rarity: MAGIC\nSaturated Ultimate Life Flask\nUltimate Life Flask\nQuality: 20\nImplicits: 0\n78% increased Amount Recovered"
+  },
+  {
+   "slot": "Flask 2",
+   "raw": "Rarity: MAGIC\nSaturated Ultimate Mana Flask\nUltimate Mana Flask\nQuality: 20\nImplicits: 0\n78% increased Amount Recovered"
+  },
+  {
+   "slot": "Charm 1",
+   "raw": "Rarity: MAGIC\nExperimenter's Thawing Charm of the Brewer\nThawing Charm\nImplicits: 1\nUsed when you become Frozen\n38% increased Duration\n28% reduced Charges per use"
+  },
+  {
+   "slot": "Charm 2",
+   "raw": "Rarity: MAGIC\nExperimenter's Stone Charm of the Brewer\nStone Charm\nImplicits: 1\nUsed when you become Stunned\n38% increased Duration\n28% reduced Charges per use"
+  },
+  {
+   "slot": "Charm 3",
+   "raw": "Rarity: MAGIC\nExperimenter's Staunching Charm of the Brewer\nStaunching Charm\nImplicits: 1\nUsed when you start Bleeding\n38% increased Duration\n28% reduced Charges per use"
+  }
+ ]
+}

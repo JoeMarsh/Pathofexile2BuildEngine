@@ -14,10 +14,10 @@ def test_channel_pays_active_rate_even_with_no_upfront_cost():
                  skill_flags={"channel": True})
     assert st.effective_mana_drain_per_sec() == 180
     assert st.effective_life_drain_per_sec() == 20
-    assert mana_sustainability_factor(0, 4, 1, False, st) == pytest.approx((0.5, 180))
+    assert mana_sustainability_factor(0, 4, st) == pytest.approx((0.5, 180))
     # Alternate manual attack costs must not borrow the main action's drain.
-    assert mana_sustainability_factor(10, 4, 1, False, st) == pytest.approx((1, 40))
-    assert mana_sustainability_factor(0, 4, 1, False, replace(st, blood_magic=True)) == (1, 0)
+    assert mana_sustainability_factor(10, 4, st) == pytest.approx((1, 40))
+    assert mana_sustainability_factor(0, 4, replace(st, blood_magic=True)) == (1, 0)
 
 
 @pytest.mark.parametrize("displaced,legal,stress,other_rate,keep", [

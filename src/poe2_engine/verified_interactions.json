@@ -35,7 +35,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The swap trace records seeds, links and skipped partners. Stalled proposals require a fresh payment and matched candidates use common samples. Trigger timing and final-clear parity still need controls. A Kitava replay selected Sunder in 18 of 20 matched five-sample trials versus 10 with one.",
+            "note": "The swap trace records seeds, links and skipped partners. Stalled proposals require a fresh payment and matched candidates use common samples. Trigger timing and final-clear parity still need controls. A Kitava replay selected Sunder in 18 of 20 matched five-sample trials versus 10 with one. Checked on 22 December 2026: eight builds of 57.8 to 77.6 reprice within 0.01%, and a 60 second replay pays every wall and slam.",
             "test": "tests/test_partner_retry.py::test_unpaid_proposal_only_has_value_after_earned_retry"
           },
           "optimizer": {
@@ -118,12 +118,13 @@
       "id": "tempest_bell_strike_shockwave",
       "coverage": {
         "priority": 2,
-        "next": "Reject bell and anvil damage exclusions, then test four successful combo hits per placement, one and several bells, the unlimited-hit unique and elemental ailments.",
+        "next": "Count shockwaves with one and three bells on a single target in footage. Pass the unlimited-hit flag from a real Ako's Answer witness. Check the combo weapon restriction.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The proxy enforces the cooldown and nominal hit cap but accepts Molten Forge despite its bell damage exclusion. Check combo payment for each placement.",
-            "test": "tests/test_mechanic_primitives.py::test_tier1_tempest_bell_respects_300ms_cd_hit_limit_and_akos_answer"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The shared resolver rejects any consumer carrying cannot_damage_bell_or_anvil, also when the rule is named directly. The pricer charges four combo hits per placement and keeps the 300 ms cooldown and ten-hit cap. Multi-bell overlap on one target stays unresolved.",
+            "test": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable"
           },
           "pob2": {
             "state": "partial",
@@ -131,13 +132,13 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Ice Strike earned bounded proxy credit. Three placements can share a single combo window and the hook does not pass the unlimited-hit flag.",
-            "test": "tests/test_skill_geometry_sim.py::test_tier1_proxy_rotation_hook_enforces_strict_tier_gate"
+            "note": "The paid boss cycle rejects Molten Forge on a bell at any damage and keeps the denial trace. Ice Strike keeps bounded credit with a combo payment per placement. The hook does not pass the unlimited-hit flag. Full trainer scoring on a bell finalist is not replayed yet.",
+            "test": "tests/test_bell_forge_exclusions.py::test_paid_cycle_rejects_both_directions_at_any_damage"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Ice Strike pairing is discoverable. Check whether each candidate can actually build the required combo.",
-            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+            "note": "Partner screening uses the shared resolver and no longer pairs Tempest Bell with Molten Forge. Ice Strike pairing stays discoverable. Check whether each candidate's weapon can build the combo.",
+            "test": "tests/test_bell_forge_exclusions.py::test_selection_paths_do_not_pair_bell_with_forge"
           },
           "combat_lab": {
             "state": "missing",
@@ -187,29 +188,179 @@
         "shockwave_cd_ms_stat": "bell_shockwave_cooldown_ms"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite TempestBellPlayer + Ako's Answer unique",
-        "url": "",
+        "source": "PoE2 1.0 game.sqlite TempestBellPlayer effect 351, sets 427 to 429, level 20, quality 0, no supports. Ako's Answer unique for the unlimited-hit variant.",
+        "url": "https://poe2db.tw/us/Tempest_Bell",
         "stat_ids": [
-          "is_bell_skill",
+          "active_skill_required_number_of_combo_stacks",
           "base_number_of_tempest_bells_allowed",
+          "base_skill_effect_duration",
           "bell_hit_limit",
           "bell_shockwave_cooldown_ms",
-          "active_skill_required_number_of_combo_stacks",
+          "cannot_damage_bell_or_anvil",
+          "is_bell_skill",
           "spawned_object_ailment_threshold",
           "tempest_bell_physical_damage_%_as_elemental_per_ailment"
+        ],
+        "patch": "poe2_1.0",
+        "validation": "Client set 427 gives active_skill_required_number_of_combo_stacks 4, bell_hit_limit 10, base_skill_effect_duration 6000 and base_number_of_tempest_bells_allowed 3 at level 20. Set 429 gives bell_shockwave_cooldown_ms 300 and a 2.6 m radius. The placement cooldown is 500 ms. Set 427 and MoltenForgeFallPlayer set 430 carry cannot_damage_bell_or_anvil."
+      },
+      "verification_questions": [
+        "Does one strike trigger every bell in range, and do all shockwaves hit the same target?",
+        "Does a strike that misses the enemy but hits the bell still trigger the shockwave?",
+        "Can the Tempest Bell shockwave (set 429) itself damage an anvil?"
+      ],
+      "eligibility": {
+        "consumer_excludes_stats": [
+          "cannot_damage_bell_or_anvil"
         ]
       },
-      "verification_questions": []
+      "parts": {
+        "shockwave_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "TempestBellPlayer sets 427 and 429, level 20, quality 0, no supports",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 427,
+              "ids": [
+                "bell_hit_limit",
+                "active_skill_required_number_of_combo_stacks",
+                "base_skill_effect_duration",
+                "base_number_of_tempest_bells_allowed"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 429,
+              "ids": [
+                "bell_shockwave_cooldown_ms"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_client_action_sets_carry_the_exclusion",
+          "next": "Alternate quality raises bell_hit_limit. Re-resolve for any quality above zero."
+        },
+        "damage_exclusion": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "An action whose stat set carries cannot_damage_bell_or_anvil never triggers a bell or anvil shockwave. This covers TempestBellPlayer set 427 and MoltenForgeFallPlayer set 430 in both directions.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 427,
+              "ids": [
+                "cannot_damage_bell_or_anvil"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "MoltenForgeFallPlayer",
+              "stat_set": 430,
+              "ids": [
+                "cannot_damage_bell_or_anvil"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable",
+          "assumptions": "The primitive index unions stat sets under one display name. A skill is excluded when any of its sets carries the flag.",
+          "next": "Resolve the exclusion per acting stat set once eligibility uses exact effect and set identifiers."
+        },
+        "combo_payment": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Each placement spends four combo. The priced cycle contains four consumer hits for every bell placed.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 427,
+              "ids": [
+                "active_skill_required_number_of_combo_stacks",
+                "combo_only_stacks_from_hits_with_weapon_restriction"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_each_placement_pays_its_own_combo",
+          "assumptions": "Every consumer hit builds combo. The weapon restriction on combo hits is not checked against the consumer's weapon.",
+          "next": "Check the consumer's weapon against combo_only_stacks_from_hits_with_weapon_restriction."
+        },
+        "shockwave_rate": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "At most one shockwave per 300 ms per bell and ten per bell.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 429,
+              "ids": [
+                "bell_shockwave_cooldown_ms"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_shockwave_cooldown_boundary_and_hit_cap",
+          "next": "Confirm from footage that every strike within range triggers a shockwave."
+        },
+        "multi_bell_overlap": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Whether one strike triggers several bells and whether their shockwaves all hit one target.",
+          "evidence": [],
+          "next": "EV1 question. Count shockwaves on a single boss with one and three bells in continuous footage."
+        }
+      }
     },
     {
       "id": "molten_forge_anvil_strike",
       "coverage": {
         "priority": 2,
-        "next": "Reject hits marked unable to damage bells or anvils. Compare Ice Strike and a non-strike projectile, cooldown boundaries, final hit, ignite and Forged in Flame stacks.",
+        "next": "Compare Ice Strike and a non-strike projectile on the anvil in footage. Measure ignite uptime and Forged in Flame stacks before pricing either.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The strike or attack match accepts a Tempest Bell witness carrying the explicit bell and anvil damage exclusion. Contact and ignition need separate guards."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The shared resolver rejects any consumer carrying cannot_damage_bell_or_anvil, also when the rule is named directly. Eligible strikes keep the 300 ms cooldown and six-hit cap. Contact, ignition and Forged in Flame are not priced.",
+            "test": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable"
           },
           "pob2": {
             "state": "partial",
@@ -217,7 +368,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The synthetic hook paid six shockwaves for Ice Strike and also for Tempest Bell. Check eligibility before granting any proxy damage."
+            "note": "The paid boss cycle rejects Tempest Bell on an anvil at any damage and keeps the denial trace. Ice Strike keeps bounded credit. Full trainer scoring on a Forge finalist is not replayed yet.",
+            "test": "tests/test_bell_forge_exclusions.py::test_paid_cycle_rejects_both_directions_at_any_damage"
           },
           "combat_lab": {
             "state": "missing",
@@ -238,6 +390,11 @@
           "website": {
             "state": "missing",
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Partner screening uses the shared resolver and no longer pairs Molten Forge with Tempest Bell. Reprice and import round trip are unassessed.",
+            "test": "tests/test_bell_forge_exclusions.py::test_selection_paths_do_not_pair_bell_with_forge"
           }
         }
       },
@@ -267,24 +424,129 @@
         "shockwave_cd_ms_stat": "anvil_shockwave_cooldown_ms"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite MoltenForgeAnvilPlayer",
-        "url": "",
+        "source": "PoE2 1.0 game.sqlite MoltenForgeAnvilPlayer and MoltenForgeFallPlayer effect 352, set 430, level 20, quality 0, no supports",
+        "url": "https://poe2db.tw/us/Molten_Forge",
         "stat_ids": [
-          "base_number_of_anvils_allowed",
-          "anvil_hit_limit",
-          "anvil_shockwave_cooldown_ms",
-          "anvil_physical_damage_%_as_fire_if_ignited",
           "anvil_grants_X_forged_in_flame_on_strike_hit",
+          "anvil_hit_limit",
+          "anvil_physical_damage_%_as_fire_if_ignited",
+          "anvil_shockwave_cooldown_ms",
+          "base_number_of_anvils_allowed",
+          "cannot_damage_bell_or_anvil",
           "spawned_object_ailment_threshold"
+        ],
+        "patch": "poe2_1.0",
+        "validation": "The anvil effect gives anvil_hit_limit 6, anvil_shockwave_cooldown_ms 300 and a ten-second duration. MoltenForgeFallPlayer set 430 and TempestBellPlayer set 427 carry cannot_damage_bell_or_anvil. The placement cooldown is 6000 ms."
+      },
+      "verification_questions": [
+        "Which attacks count as a strike hit on the anvil?",
+        "How often is the anvil ignited in a sustained rotation?"
+      ],
+      "eligibility": {
+        "consumer_excludes_stats": [
+          "cannot_damage_bell_or_anvil"
         ]
       },
-      "verification_questions": []
+      "parts": {
+        "shockwave_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "MoltenForgeAnvilPlayer, level 20, quality 0, no supports",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "MoltenForgeAnvilPlayer",
+              "ids": [
+                "anvil_hit_limit",
+                "anvil_shockwave_cooldown_ms",
+                "base_number_of_anvils_allowed"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_client_action_sets_carry_the_exclusion",
+          "next": "Record the anvil stat set identifier from the index alongside the effect."
+        },
+        "damage_exclusion": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "An action whose stat set carries cannot_damage_bell_or_anvil never triggers a bell or anvil shockwave. This covers TempestBellPlayer set 427 and MoltenForgeFallPlayer set 430 in both directions.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "TempestBellPlayer",
+              "stat_set": 427,
+              "ids": [
+                "cannot_damage_bell_or_anvil"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "MoltenForgeFallPlayer",
+              "stat_set": 430,
+              "ids": [
+                "cannot_damage_bell_or_anvil"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable",
+          "assumptions": "The primitive index unions stat sets under one display name. A skill is excluded when any of its sets carries the flag.",
+          "next": "Resolve the exclusion per acting stat set once eligibility uses exact effect and set identifiers."
+        },
+        "shockwave_rate": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "At most one shockwave per 300 ms and six per anvil.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "MoltenForgeAnvilPlayer",
+              "ids": [
+                "anvil_shockwave_cooldown_ms",
+                "anvil_hit_limit"
+              ]
+            }
+          ],
+          "control": "tests/test_bell_forge_exclusions.py::test_eligible_strike_still_earns_shockwaves",
+          "next": "Confirm from footage which hits count as strikes on the anvil."
+        },
+        "ignite_and_stacks": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Extra fire damage while the anvil is ignited and the benefit of Forged in Flame stacks.",
+          "evidence": [],
+          "next": "Compare an ignited and a cold anvil on matched hits. Neither is priced today."
+        }
+      }
     },
     {
       "id": "hollow_focus_bell_strike",
       "coverage": {
         "priority": 2,
-        "next": "Capture a real reserved Hollow Focus witness and compare attack, damaging spell and non-hit use. Test stored bells, expiry and critical hits against the bell.",
+        "next": "Declare parts so fixed values, eligibility, frequency and benefit are evidenced separately. Capture a real reserved Hollow Focus witness and compare attack, damaging spell and non-hit use. Test stored bells, expiry and critical hits against the bell.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -348,14 +610,17 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite HollowFocusPlayer (Martial Artist node 19370)",
-        "url": "",
         "stat_ids": [
           "is_bell_skill",
           "is_spectral_bell_shockwave",
           "spectral_bells_maximum_active_bells",
           "bell_hit_limit",
-          "base_cooldown_modifiable_repeat_interval_ms"
-        ]
+          "base_cooldown_modifiable_repeat_interval_ms",
+          "bell_shockwave_cooldown_ms"
+        ],
+        "patch": "poe2_1.0",
+        "scope": "Client build 27491293. HollowFocusPlayer effect 9183, stat sets 9095 and 9096, level 20, quality 0, no supports: three bells, hit limit 1, 2,050 ms repeat interval, 300 ms shockwave cooldown.",
+        "validation": "Client parameter resolution only. Which strikes are eligible, the realised shockwave rate and the damage share are not separately evidenced."
       },
       "verification_questions": []
     },
@@ -363,7 +628,7 @@
       "id": "frost_wall_explicit_crystal_destroyer",
       "coverage": {
         "priority": 2,
-        "next": "Compare the same warcry with and without the linked crystal-destroying support. Include Fragmentation Rounds and ordinary hits, one capped blast and an out-of-range target.",
+        "next": "The only matching saved build (36.9) gains nothing from the rule. At most 1.4%, so other rules come first.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -430,13 +695,15 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite destroy_frost_wall_segment_on_hit & SupportVruunsAftermath",
-        "url": "",
         "stat_ids": [
           "is_ice_crystal_explosion",
           "frost_wall_maximum_life",
           "destroy_frost_wall_segment_on_hit",
           "support_warcries_explode_ice_crystals"
-        ]
+        ],
+        "patch": "poe2_1.0",
+        "scope": "Client build 27491293. FrostWallPlayer set 48 (crystal life 12,714 at level 20), FangsOfAgnarDividePlayer set 781 (destroy_frost_wall_segment_on_hit), SupportVruunsAftermath set 9587 (support_warcries_explode_ice_crystals), quality 0.",
+        "validation": "Client parameter resolution only. Explicit destroyer stats are present on the named effects. Segment contact counts and realised explosion damage are not separately evidenced."
       },
       "verification_questions": []
     },
@@ -444,7 +711,7 @@
       "id": "lightning_rod_chain_burst",
       "coverage": {
         "priority": 2,
-        "next": "Compare one and two paid rods, zero and nonzero available chains, and Lightning Arrow versus Arc. Track landing, delay, expiration and final burst separately.",
+        "next": "Find how many rods one Lightning Arrow chains to beside a lone boss. With one burst the best build keeps 0.75, without rods 0.63. Then declare parts for fixed values, eligibility, frequency and benefit.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -456,7 +723,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The synthetic Lightning Arrow hook produced eighty bursts across ten rods. Verify actual placement count, chain supply and delay."
+            "note": "Until 22 December 2026 the rods were added at their full attack rate on top of Lightning Arrow, and this rule was never used. Now the paid cycle counts bursts and charges the time. Two bursts per use is a fallback without a source. Verify actual placement count, chain supply and delay.",
+            "test": "tests/test_audited_prices.py::test_a_partner_that_needs_the_same_hands_adds_no_full_rate_damage"
           },
           "optimizer": {
             "state": "partial",
@@ -493,7 +761,7 @@
       },
       "consumer": {
         "kind": "skill",
-        "name": "Lightning Arrow|Arc|Orb of Storms|Shockchain Arrow|Voltaic Beam",
+        "name": "Lightning Arrow|Arc|Orb of Storms|Voltaic Beam",
         "primitive": "chain_fork_split"
       },
       "summary": "Chaining Lightning skills chain into planted Lightning Rods (max 10 active, 8 chains per rod, 2.0m AoE burst); Lightning Arrow overrides burst delay to 100ms.",
@@ -511,12 +779,14 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite LightningRodPlayer & LightningArrowPlayer",
-        "url": "",
         "stat_ids": [
           "number_of_lightning_rods_allowed",
           "lightning_rod_number_of_chains_allowed",
           "skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod"
-        ]
+        ],
+        "patch": "poe2_1.0",
+        "scope": "Client build 27491293. LightningRodPlayer set 448 (ten rods, eight chains) and LightningArrowPlayer set 62 (100 ms burst delay override), level 20, quality 0, no supports.",
+        "validation": "Client parameter resolution only. Chain targeting between rods and the realised burst count per cast are not separately evidenced. Shockchain Arrow was removed on 2026-12-22 because it lacks the client flag is_source_of_chaining_lightning_damage that the other four carry. Players confirm Arc, Orb of Storms and Lightning Arrow."
       },
       "verification_questions": []
     },
@@ -524,7 +794,7 @@
       "id": "earthshatter_warcry_shatter",
       "coverage": {
         "priority": 2,
-        "next": "Measure an isolated pillar and several paid placements before a warcry. Compare expiry and out-of-range controls. Derive overlap from live pillars instead of the maximum.",
+        "next": "The price never beats plain slamming, so the rule earns nothing. It assumes three pillars from one slam, although each slam makes one, and uses the slam's hit instead of the explosion, which is 3.9 to 4.3 times larger. Use the explosion's stat set in proxy_rotation.py and find how many pillars reach a boss.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -590,11 +860,13 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite EarthshatterPlayer / EarthshatterSpikePlayer",
-        "url": "",
         "stat_ids": [
           "spike_slam_max_spikes",
           "active_skill_base_area_of_effect_radius"
-        ]
+        ],
+        "patch": "poe2_1.0",
+        "scope": "Client build 27491293. EarthshatterPlayer sets 141 and 8788, level 20, quality 0, no supports: nine spikes, base radius 10.",
+        "validation": "Client parameter resolution only. The cited stats fix spike count and radius. They do not by themselves show that a warcry shatters every spike, and the realised hit count is not separately evidenced."
       },
       "verification_questions": []
     },
@@ -602,24 +874,28 @@
       "id": "orb_of_storms_cast_trigger",
       "coverage": {
         "priority": 2,
-        "next": "Test a nearby non-lightning spell against a lightning attack and a distant spell. Count four-second interval bolts separately and stop at six bolts or twelve seconds.",
+        "next": "Find continuous patch-matched footage that shows casts and bolts at two distances. Until then keep cast-triggered bolts at zero in official scoring. Add an inspector and Lab trace before marking any consumer tested.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The selector accepts lightning attacks despite the nearby spell requirement. Chain pricing lacks an independent four-second interval and proximity check."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The shared resolver requires the spell tag and rejects attacks. The pricer credits interval bolts within duration and the six-bolt limit. A cast-triggered bolt needs observed proximity, an active orb and a paid cast. Proximity radius and per-cast rate stay unresolved.",
+            "test": "tests/test_orb_of_storms.py::test_attack_never_matches_cast_trigger"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview describes nearby spell casts and exposes the four-second interval. Compare passive bolts and paid spell casts separately."
+            "note": "Preview states the four-second interval and the nearby Spell condition. Its group DPS multiplies the bolt by the 0.8 s cast rate, which exceeds the interval. Real headless fixtures for Arc, Fireball, Lightning Arrow and Ice Strike return zero paid proxy bonus after the change.",
+            "test": "tests/test_orb_of_storms.py::test_preview_fixture_grants_no_attack_bonus"
           },
           "trainer": {
             "state": "partial",
-            "note": "The synthetic hook paid six bolts for Lightning Arrow, Comet and Arc alike. Attack-only eligibility and interval-only output need separate controls."
+            "note": "The paid boss cycle keeps the denial trace. Lightning Arrow, Ice Strike and the strong synthetic orb earn zero. Arc and Fireball earn interval bolts only. Full trainer scoring on an Orb finalist is not replayed yet. As a main skill and as a clear skill the Orb now earns one bolt every four seconds. It had earned one per cast, 1.6 to 3.3 a second.",
+            "test": "tests/test_orb_of_storms.py::test_paid_cycle_controls"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Arc pairing is discoverable. Verify that a lightning attack alone cannot grant the additional cast trigger.",
-            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+            "note": "Partner screening and package search use the same resolver, so a Lightning attack is no longer a rule match. Reprice and import round trip of an Orb build are unassessed. The clear skill search no longer picks the Orb for its cast rate (3 of 25 sampled builds had it).",
+            "test": "tests/test_audited_prices.py::test_an_orb_fires_every_four_seconds_however_fast_it_is_cast"
           },
           "combat_lab": {
             "state": "missing",
@@ -651,10 +927,10 @@
       },
       "consumer": {
         "kind": "tag",
-        "name": "lightning|spell",
+        "name": "spell",
         "primitive": "per_target_aoe_payoff"
       },
-      "summary": "Orb of Storms (max 1 orb, 6 hits max, 5 chains, 12s duration) fires chaining lightning bolts on interval and on nearby Lightning casts, leaving a Lightning Infusion Remnant on expiry.",
+      "summary": "Orb of Storms (one orb, twelve seconds, at most six bolts, five chains at level 20) fires a chaining bolt every four seconds and when the player casts a Spell near the Orb. An attack never triggers the extra bolt. Interval bolts and cast-triggered bolts share the six-bolt limit. Official scoring credits interval bolts only. A cast-triggered bolt needs an observed, paid, nearby cast while the orb is active.",
       "pricing_constraints": {
         "interaction_mode": "chain_burst",
         "friendly_hit_allowed": false,
@@ -668,22 +944,130 @@
         "hit_limit_stat": "orb_of_storms_maximum_number_of_hits"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite OrbOfStormsPlayer",
-        "url": "",
+        "source": "PoE2 1.0 game.sqlite OrbOfStormsPlayer effect 87, stat set 100, level 20, quality 0, no supports",
+        "url": "https://poe2db.tw/us/Orb_of_Storms",
         "stat_ids": [
           "orb_of_storms_base_maximum_number_of_orbs",
           "orb_of_storms_maximum_number_of_hits",
           "orb_of_storms_base_bolt_frequency_ms",
+          "base_skill_effect_duration",
           "number_of_chains"
+        ],
+        "patch": "poe2_1.0",
+        "validation": "Client set 100 gives orb_of_storms_base_bolt_frequency_ms 4000, orb_of_storms_maximum_number_of_hits 6, base_skill_effect_duration 12000, orb_of_storms_base_maximum_number_of_orbs 1 and number_of_chains 5 at level 20. Preview stat description 253 reads 'Fires a bolt every {0} seconds, and when you cast a Spell near the Orb'. The channelling variant (description 254) is absent from set 100. Quality adds chains and alternate quality adds hits, so re-resolve the limit for any quality above zero."
+      },
+      "verification_questions": [
+        "How close must the caster or the cast location be for a Spell to count as near the Orb?",
+        "Does every nearby Spell cast fire exactly one bolt, or is there an internal cooldown?",
+        "Does the first interval bolt fire at placement or after four seconds?",
+        "Do triggered, totem or minion Spell casts count?"
+      ],
+      "eligibility": {
+        "consumer_requires_tags": [
+          "spell"
+        ],
+        "consumer_excludes_tags": [
+          "attack"
         ]
       },
-      "verification_questions": []
+      "parts": {
+        "bolt_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "OrbOfStormsPlayer set 100, level 20, quality 0, no supports",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "OrbOfStormsPlayer",
+              "stat_set": 100,
+              "ids": [
+                "orb_of_storms_base_bolt_frequency_ms",
+                "orb_of_storms_maximum_number_of_hits",
+                "base_skill_effect_duration",
+                "orb_of_storms_base_maximum_number_of_orbs"
+              ]
+            }
+          ],
+          "control": "tests/test_orb_of_storms.py::test_client_values_match_registry",
+          "assumptions": "The six-hit limit is an upper bound on bolts per orb.",
+          "next": "Re-resolve on any client build, level or quality change."
+        },
+        "cast_trigger_eligibility": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Player Spell casts only. Attacks, including Lightning attacks, are excluded.",
+          "evidence": [
+            {
+              "kind": "preview_description",
+              "namespace": "preview",
+              "revision": "41e35bb347da548efd7398d31b14945ab56e0cc5",
+              "ids": [
+                "orb_of_storms_base_bolt_frequency_ms"
+              ],
+              "text": "Fires a bolt every {0} seconds, and when you cast a Spell near the Orb"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://poe2db.tw/us/Orb_of_Storms"
+            }
+          ],
+          "control": "tests/test_orb_of_storms.py::test_attack_never_matches_cast_trigger",
+          "next": "Check whether triggered, totem or minion spells count as a cast by the player."
+        },
+        "interval_bolts": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "One bolt per full four-second interval inside the twelve-second duration, capped by the hit limit. No bolt is assumed at placement.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "OrbOfStormsPlayer",
+              "stat_set": 100,
+              "ids": [
+                "orb_of_storms_base_bolt_frequency_ms",
+                "base_skill_effect_duration"
+              ]
+            }
+          ],
+          "control": "tests/test_orb_of_storms.py::test_interval_only_bolts_respect_duration_and_limit",
+          "assumptions": "An enemy is within the orb's 5.6 m radius for the whole window.",
+          "next": "Confirm from footage whether the first bolt fires at placement or after the first interval."
+        },
+        "cast_trigger_frequency": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How near a cast must be, whether every cast fires a bolt and whether an internal cooldown applies.",
+          "evidence": [],
+          "control": "tests/test_orb_of_storms.py::test_official_paths_withhold_cast_trigger_without_observed_proximity",
+          "next": "EV1 question. Record casts and bolts in continuous patch-matched footage at two distances with a visible bolt counter or orb expiry."
+        },
+        "realised_benefit": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Damage actually landed by chained bolts on the priced target.",
+          "evidence": [],
+          "next": "Compare bolt hits on a single boss against the Preview per-bolt value. Chains need additional targets."
+        }
+      }
     },
     {
       "id": "blade_vortex_herald_of_chayula_decay",
       "coverage": {
         "priority": 2,
-        "next": "Compare a paid direct hit with a Herald-only hit, then vary Impale supply, enemy survival and manual extraction cost on matched weapon sets.",
+        "next": "Declare parts so fixed values, eligibility, frequency and benefit are evidenced separately. Compare a paid direct hit with a Herald-only hit, then vary Impale supply, enemy survival and manual extraction cost on matched weapon sets.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -741,12 +1125,14 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite HeraldOfChayulaPlayer / HeraldOfChayulaActivePlayer + blade_rotation.py",
-        "url": "",
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
           "skill_deal_X_chaos_damage_per_decay_consumed",
           "herald_of_chayula_active_maximum_proliferation_depth"
-        ]
+        ],
+        "patch": "poe2_1.0",
+        "scope": "Client build 27491293. HeraldOfChayulaPlayer sets 559 and 562, HeraldOfChayulaActivePlayer set 561, level 20, quality 0: one decay per non-herald attack hit, one chaos damage unit per decay consumed, proliferation depth 20.",
+        "validation": "Client parameter resolution only. Decay application rate and consumption timing are priced by blade_rotation.py and are not separately evidenced."
       },
       "verification_questions": []
     },
@@ -1188,7 +1574,7 @@
             "note": "Seed events identify the enemy. Object rejection and attachment are unresolved."
           }
         },
-        "next": "Try planting on a single isolated crystal and targetable bell, then break before expiry. Compare enemy and empty ground with no Spell Cascade. Trace a fire remnant only for Living Bomb."
+        "next": "Look for a 1.0 clip or player report of Living Bomb or Untether on a Tempest Bell or Ice Crystal. Both texts speak of enemies only, so it stays off until one is found."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1201,7 +1587,7 @@
         "name": "Living Bomb|Untether",
         "primitive": "per_target_aoe_payoff"
       },
-      "summary": "Living Bomb (2.5m explosion, Fire Infusion on detonation) and Untether (max 5) detonate after threshold damage or kill. Whether Living Bomb can be planted on a friendly Tempest Bell or Ice Crystal for on-demand boss Infusion/AoE pops is unconfirmed.",
+      "summary": "Living Bomb (2.5m explosion, Fire Infusion on detonation) and Untether (max 5, physical, no infusion) detonate after threshold damage or kill. Both texts speak of enemies only. Whether either can be planted on a friendly Tempest Bell or Ice Crystal is unconfirmed, and no player report of it was found.",
       "pricing_constraints": {
         "interaction_mode": "ailment_consume",
         "friendly_hit_allowed": true,
@@ -1463,8 +1849,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Ordinary scoring excludes the pickup. Research estimates a next-cast supply from the paid seed and threshold.",
-            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+            "note": "Ordinary scoring excludes the pickup. As a main skill the bomb is paid once per plant and the partner's hits that fill it. Without a hitting partner it earns nothing. Damage over time is not counted, since no source says that it fills the seed.",
+            "test": "tests/test_audited_prices.py::test_a_living_bomb_needs_another_hit_that_sets_it_off"
           },
           "engine": {
             "state": "partial",
@@ -1491,7 +1877,7 @@
         "kind": "skill",
         "name": "Comet"
       },
-      "summary": "LivingBombPlayer has one seed, a 15 s base duration, infinite infusion pickup range and a damage threshold of 200% of the target ailment threshold. Detonation cadence remains unverified.",
+      "summary": "LivingBombPlayer has one seed, a 15 s base duration, infinite infusion pickup range and a damage threshold of 200% of the target ailment threshold, 142,606 at level 82. Another Hit has to fill it.",
       "pricing_constraints": {
         "interaction_mode": "remnant_pickup"
       },
@@ -1608,7 +1994,7 @@
             "note": "Pickup and cooldown events exist. Record failed collections and same-hit eligibility separately."
           }
         },
-        "next": "With a single boss compare an unafflicted critical hit that applies an ailment against a prior ailment. Test two-second boundaries and stationary versus moving pickup before eight-second expiry."
+        "next": "Find a 1.0 boss fight that shows Remnants spawning and being picked up, and count the share collected. At most one spawns every two seconds and each lasts eight seconds."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1634,7 +2020,7 @@
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Client and PoE2DB agree on 321 mana at quality 20, at most one Remnant every two seconds, eight seconds of life. Nine of ten saved builds that reserve it link Elemental Focus and could never spawn one on a boss, so the search no longer offers it to them. Seven of ten would not change even at the maximum. No long 1.0 boss fight with it was found."
       },
       "verification_questions": [
         "What fraction of spawned remnants is collected in a boss fight, and can the triggering hit itself apply the prerequisite ailment?"
@@ -1647,13 +2033,13 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Contact timing and downtime affect survival and kill time. Calibration remains open.",
-            "test": "tests/test_arbiter.py::test_arbiter_fire_defences_and_scripted_downtime"
+            "note": "Life, refill, phase change, arena-wide attacks, boss absence and full-life retries follow 1.0 footage. Cooldowns and animation lengths are client records. The odds of each attack, contact counts and beam damage stay estimates.",
+            "test": "tests/test_arbiter.py::test_a_barrage_lands_while_the_boss_is_immune"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Pending moves reset at the phase transition. Compare the trace with the trainer.",
-            "test": "external:Arbiter move lists and shared downtime"
+            "note": "The shared contract carries the refill, opening beam, corridor, seed chain and absence. It still plays a fixed list. The simulator picks at random since v3.10.",
+            "test": "external:Arbiter opens with the beam, switches move lists and respects the shared downtime"
           },
           "pob2": {
             "state": "partial",
@@ -1668,7 +2054,7 @@
             "note": "Pulsing ball uses a single telegraph despite the nova emission data."
           }
         },
-        "next": "Compare threshold crossing one tick before and after a windup and freeze at phase exit. Capture solo repeat-level footage with level, defences and per-hit losses visible."
+        "next": "Find a repeat-level fight longer than 60 seconds with life and defences visible. Read the threshold, how often the corridor and seed chain run, sword contacts, and whether a death resets the boss at level 82."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1679,13 +2065,13 @@
         "kind": "state",
         "name": "arbiter_repeat_contact_timing"
       },
-      "summary": "The repeat encounter's damage taper, contact count per volley, phase timing and vulnerability windows are unresolved. No build earns extra hits, debuff uptime or proc credit from this hypothesis.",
+      "summary": "How often the repeat encounter uses its arena-wide attacks, the odds of each attack, the exact phase threshold and the damage of the opening beam are unresolved. The benchmark picks at random among attacks that are off cooldown and changes phase at 37% life. No build earns extra hits, debuff uptime or proc credit from this hypothesis.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets. See docs/research/arbiter.md. Quest-scale footage at 00:24 and 00:33 cannot validate the level 82 repeat fight.",
-        "url": "https://www.youtube.com/watch?v=DC-3FuWkxV0&t=24s",
+        "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets, plus seven attempts in six 1.0.0 videos listed in docs/research/arbiter.md. Two of them are repeat fights and show 9.39 to 9.41 million life, a refill to full after the phase change and no death from damage past the threshold.",
+        "url": "https://www.youtube.com/watch?v=og-6SiNDKxo",
         "patch": "poe2_1.0",
         "stat_ids": [
           "active_skill_base_physical_damage_%_to_convert_to_fire",
@@ -1693,11 +2079,11 @@
           "spell_minimum_base_fire_damage",
           "spell_maximum_base_fire_damage"
         ],
-        "validation": "Verified skill records include GADemonClawBossChasmSlam, MPSDemonClawBossPulsingBall and GSDemonClawBossFlameSeedDonutNuke. The encounter schedule is a synthetic benchmark only."
+        "validation": "I read the repeat boss's bar and damage counter in the linked video at 0:05 to 0:37: 9.37 million at 0.5 percent life, the refill, then 9.15 million at 3 percent. Client records GADemonClawBossChasmSlam, MPSDemonClawBossPulsingBall, GSDemonClawBossFlameSeedDonutNuke and GSDemonClawBossBulletHellDamageHigh give the damage ratios. The rest of the schedule is a benchmark."
       },
       "verification_questions": [
-        "Record solo repeat area level, damage totals, health pixels, first untargetable frame and first damaging frame after transformation for multiple kills.",
-        "Measure chasm slam and single-projectile damage against known armour and fire resistance with avoidance disabled. Compare two fire resistances and check for overlapping contacts."
+        "Watch repeat fights longer than 60 seconds. Count fights with a fire corridor and with a seed chain, note when each starts, and record the boss life at the first untargetable frame.",
+        "Measure chasm slam, single-projectile and opening beam damage against known armour and fire resistance with avoidance disabled. Compare two fire resistances and check for overlapping contacts."
       ]
     },
     {
@@ -1768,8 +2154,8 @@
         "systems": {
           "pob2": {
             "state": "partial",
-            "note": "Flask values and equipped slots only. Charge income still needs measurement.",
-            "test": "tests/test_flask_witness.py::test_preview_local_flask_values_slots_and_removal"
+            "note": "Flask values, equipped slots and the flag that keeps an effect at full resources reach the simulator.",
+            "test": "tests/test_flask_witness.py::test_a_full_resource_ends_a_flask_unless_an_effect_keeps_it"
           },
           "combat_lab": {
             "state": "partial",
@@ -1778,18 +2164,20 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Charge cost and capacity have slot controls. Rarity-only estimates lack encounter Power, rounding and modifier-stacking evidence."
+            "note": "Charges per kill, Alchemist's Boon and the end at full resources follow the client since v3.10. Fractions carry and every monster has base Power 1.",
+            "test": "tests/test_flask_witness.py::test_kill_charges_follow_the_client_text"
           },
           "trainer": {
             "state": "partial",
-            "note": "The grouped route ignores the reduced charge-gain scenario modifier. The fast route applies it but uses one pack estimate for normal and magic. Boss Boon income still uses the older rate."
+            "note": "Belt and passive charges per second refill flasks, and the hardcore check uses the equipped flask. The damage figure over one minute now counts the whole uses of the equipped mana flask, as the simulated fight did, and both charge curses, Marks and Offerings. Map fights do not charge those casts yet. Magic and normal packs give different charges on planned routes. The witnessed map benchmark still ignores the reduced charge-gain modifier. Hits on bosses give no charges.",
+            "test": "tests/test_audited_prices.py::test_curses_and_offerings_pay_mana_from_the_same_budget_as_the_main_skill"
           },
           "inspector": {
             "state": "partial",
             "note": "Whole uses are visible. Verify individual charge deltas, source and fractional carry."
           }
         },
-        "next": "Measure both equipped flask counters after known-Power kills at neutral and reduced gain. Test fractional carry and cap overflow, then isolate passive income with no kills."
+        "next": "Settle carried fractions and reduced gain from footage that shows the flask counters. Kill income is not the limit in saved builds: 21 of them scored the same with the old and the new charges."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1800,7 +2188,7 @@
         "kind": "state",
         "name": "flask_charge_income"
       },
-      "summary": "Client Ultimate flask capacity 75 and local cost 10 are distinct from realised refill rates, overflow and unique effects. No unique effect is inferred from a base.",
+      "summary": "A kill gives 0.5 flask charges for a normal monster, 2 for magic, 10 for rare and 40 for unique at base Power 1. An ordinary flask stops when its resource is full. Capacity is 75 and cost 10 for Ultimate flasks.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -1812,12 +2200,105 @@
           "local_flask_amount_to_recover_+%",
           "map_player_charges_gained_+%"
         ],
-        "validation": "Preview 0% and 78% local recovery controls and empty slots tested. Kill income is an encounter assumption."
+        "validation": "Preview 0% and 78% local recovery controls and empty slots tested. Kill income is an encounter assumption. On 72 leaders curses, Marks and Offerings cost up to 68 mana per second and a flask gives 83 to 104. With both counted 71 can pay for everything. Before, 20 of them were cut to between 0.43 and 0.95 because the flask was left out."
       },
       "verification_questions": [
-        "Record charge changes across single normal, magic and rare kills with and without reduced charges gained. Does rounding carry across kills?",
-        "Measure flask termination at full resources and verify passive and unique exceptions independently."
-      ]
+        "Do half charges carry between kills, and does reduced charge gain multiply with other modifiers?",
+        "Does recovery resume after a small hit just after a flask filled life, with and without Enduring Elixirs?"
+      ],
+      "parts": {
+        "charges_per_kill": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Half the monster's Power for a normal kill, all of it for magic, twice for rare and unique. Power is the base (1 on average) times 1, 2 or 5 by rarity, and always 20 for uniques.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 84",
+              "text": "Power by monster rarity"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 132",
+              "text": "Flasks gain charges from kills based on monster Power"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "Mods 6130, 6144 and 6160",
+              "stat_set": 0,
+              "ids": [
+                "monster_base_flask_charges_percent_of_monster_power"
+              ]
+            }
+          ]
+        },
+        "alchemists_boon": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "40 charges per minute for each flask at gem level 20, 24 at level 4",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "AlchemistsBoonPlayer 433",
+              "stat_set": 542,
+              "ids": [
+                "skill_alchemists_boon_generate_x_charges_for_any_flask_per_minute"
+              ],
+              "level": 20,
+              "quality": 0
+            }
+          ]
+        },
+        "ends_when_full": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "An ordinary flask effect is removed when unreserved life or mana is full. Enduring Elixirs, The Cup Runneth Over and three unique flask mods are the exceptions. Inferred from the wording of the exceptions.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "PassiveSkills 7431 and 1903",
+              "stat_set": 0,
+              "ids": [
+                "life_flask_effects_are_not_removed_at_full_life",
+                "mana_flask_effects_not_removed_at_full_mana_if_used_while_on_low_mana"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "PassiveSkills 7431",
+              "text": "Life Flask Effects are not removed when Unreserved Life is Filled"
+            }
+          ]
+        },
+        "fractions_and_reduced_gain": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Whether half charges carry between kills, how reduced charge gain combines with other modifiers, and the base Power of single monsters",
+          "assumptions": [
+            "Fractions carry",
+            "Every monster has base Power 1"
+          ],
+          "next": "Read both flask counters across single normal kills, then repeat on a map with reduced charges gained."
+        }
+      }
     },
     {
       "id": "sunder_cascade_contact",
@@ -1863,7 +2344,7 @@
             "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
-        "next": "Measure post-lunge contacts at area multipliers 1 and 1.44. Compare an isolated boss, moving wave-two entrant and eight emitters. Log each victim and shockwave separately."
+        "next": "Measure the distance between shockwaves of Sunder in 1.0 footage with two enemies. The client gives their radii and not their spacing."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1890,7 +2371,7 @@
           "active_skill_base_secondary_area_of_effect_radius",
           "cascade_aftershock_spacing_area_%_override"
         ],
-        "validation": "The aftershock spacing stat does not prove wave centre positions. No automatic secondary hits or additional boss multipliers."
+        "validation": "The aftershock spacing stat does not prove wave centre positions. No automatic secondary hits or additional boss multipliers. The client gives five radii from 0.9 to 1.7 m and no spacing or delay for the first wave. Its 90% spacing and 60 degree angle belong to the aftershock. A shockwave needs a second enemy, so a lone boss takes none."
       },
       "verification_questions": [
         "Measure centres, first contact and inter-wave times at two AoE modifiers with fixed origin and no aftershocks.",
@@ -2248,6 +2729,11 @@
           "inspector": {
             "state": "partial",
             "note": "Inventory, command cost and estimated burst are visible. Display the consumption interval separately from command cooldown."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Earns nothing on a boss, because new beetles need Corpses. See corpse_skills_need_corpses.",
+            "test": "tests/test_audited_prices.py::test_a_lone_boss_leaves_no_corpse"
           }
         },
         "next": "Test zero, one and two consumable corpses in Presence, two beetles per corpse up to cap, recovery speed versus duration, then paid command with moving targets."
@@ -2492,7 +2978,7 @@
         "kind": "state",
         "name": "Gale Force"
       },
-      "summary": "Wind Dancer gains up to three stages and triggers Gale Force on stage loss. A full opening stack does not establish sustained evasion.",
+      "summary": "Wind Dancer gains a stage every 1.12 seconds at level 20, up to three. Any hit by an enemy removes all of them and triggers Gale Force. A full opening stack does not establish sustained evasion.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -2507,7 +2993,7 @@
           "chance_to_trigger_wind_dancer_on_taken_hit_%",
           "attack_is_not_melee_override"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "Parameter and implementation review only. No measured activation or sustained benefit. The engine credits no stages in maps or boss fights. With one or three stages for the whole time, eight of ten test runs with five leaders change by less than one point, so the open question decides little."
       },
       "verification_questions": [
         "Which blocked, evaded or absorbed hits remove stages and trigger Gale Force? Compare zero and three stages on an eligible weapon, record Evasion Rating and time to rebuild."
@@ -2517,8 +3003,8 @@
         "systems": {
           "optimizer": {
             "state": "partial",
-            "note": "Equipped Wind Dancer infers three stages in ordinary and one-button candidate comparisons. Weapon conflicts are rejected on verification.",
-            "test": "tests/test_comet_eligibility.py::test_verifier_flags_active_weapon_conflicts_and_unusable_form"
+            "note": "Candidate comparisons no longer assume three stages. They used to add 30% more Evasion Rating that the final check removed. Weapon conflicts are rejected on verification.",
+            "test": "tests/test_official_credit.py::test_wind_dancer_brings_no_free_evasion_stages_to_candidates"
           },
           "combat_lab": {
             "state": "partial",
@@ -2541,7 +3027,87 @@
             "note": "HUD shows enabled stages. The knockback event does not establish a damaging Gale Force attack."
           }
         },
-        "next": "Remove automatic three-stack assumptions from candidate comparisons. Measure stage loss on blocked and ES-only hits, timer continuity and Gale Force contacts. Use per-stage rating witnesses across shared encounters."
+        "next": "Derive the stages from the simulated hit timeline as an experiment. Confirm passive shield blocks and Gale Force contacts from footage."
+      },
+      "parts": {
+        "loss_eligibility": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Any enemy Hit removes every stage, at any range and also when Energy Shield absorbs it. Evaded attacks and damage over time are not Hits. Passive shield blocks are inferred from Parry and stay open.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "WindDancerPlayer",
+              "stat_set": 490,
+              "ids": [
+                "wind_dancer_maximum_number_of_stages",
+                "wind_dancer_evasion_rating_+%_final_per_stage"
+              ],
+              "level": 20,
+              "quality": 0
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 821",
+              "text": "Lose all stages when Hit by an Enemy to Trigger Gale Force"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 88 and 101",
+              "text": "Evaded attacks do not Hit. Any damage that isn't damage over time is Hit damage"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://www.pathofexile.com/forum/view-thread/3754387",
+              "note": "Players report that parried hits remove the stages. April 2025."
+            }
+          ]
+        },
+        "rebuild_timer": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One stage per 1.12 s at level 20. Hits do not interrupt the timer, so all three return 2.24 to 3.36 s after a loss.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "WindDancerPlayer",
+              "stat_set": 490,
+              "ids": [
+                "wind_dancer_stages_gained_every_x_ms"
+              ],
+              "level": 20,
+              "quality": 0
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://www.pathofexile.com/forum/view-thread/3740562",
+              "note": "Official 0.2.0 notes: the timer is no longer interrupted by hits. No later change found."
+            }
+          ]
+        },
+        "average_stages": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Stages held when an attack arrives",
+          "assumptions": [
+            "None. Official pricing uses zero stages."
+          ],
+          "next": "Derive the stages from the hits that land in the simulated encounter and compare them with footage that shows the buff counter."
+        }
       }
     },
     {
@@ -2555,7 +3121,7 @@
         "kind": "state",
         "name": "shroud regeneration and recharge"
       },
-      "summary": "The base shroud interval is 10.1 seconds with a three-shroud cap. Recovery modifiers and carry across encounters need validation.",
+      "summary": "The shroud interval is 10.1 seconds at gem level 20 with a three-shroud cap. It depends on gem level and cooldown recovery. Carry across encounters needs validation.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -2568,7 +3134,7 @@
           "base_cooldown_modifiable_repeat_interval_ms",
           "skill_base_ghost_dance_grants_%_evasion_as_es_regeneration_per_minute_if_have_lost_ghost_dance_shroud_recently"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "The interval of 10.1 seconds is right for all eight saved builds of 60 points or more, which have level 20 and no cooldown support. Fights start without a Shroud. Starting with three would change at most 0.4 points."
       },
       "verification_questions": [
         "Compare successive hits, block and miss at zero and positive cooldown recovery. Does the timer persist at cap, through swaps and on boss entry?"
@@ -2587,8 +3153,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Rare contact replay refreshes one timed regen effect. Evade and full block preserve stocks, partial block consumes them. Server ordering and cooldown scaling remain open. Isolated sensitivity replay only. Start encounters with zero shrouds, then recover at the base interval. Validate against measured encounter data before changing the baseline.",
-            "test": "tests/test_rare_calibration.py::test_ghost_dance_is_timed_and_refreshes_instead_of_stacking"
+            "note": "Without carried state, official encounters start with zero shrouds and earn them at the level 20 interval. Other gem levels and cooldown recovery are not applied. A paired experiment may start at three.",
+            "test": "tests/test_official_credit.py::test_ghost_dance_opens_empty_officially_and_full_only_in_experiment",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -2613,7 +3180,48 @@
             "test": "tests/test_skill_geometry_export.py::test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo"
           }
         },
-        "next": "Compare full and partial block, evade, hit and repeated loss with and without cooldown recovery. Check initial stocks, cap timing, swaps and map-to-boss carry."
+        "next": "Use the gem level and cooldown recovery for the interval, including the map modifier for less recovery. Then settle blocks, the timer at the cap and swaps from footage."
+      },
+      "parts": {
+        "interval_and_cap": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "GhostDancePlayer 314 set 383: three shrouds. Base interval by gem level: 11.7 s at 4, 10.3 at 18, 10.1 at 20, 9.9 at 22, 9.6 at 25. Cooldown recovery applies to it.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "GhostDancePlayer",
+              "stat_set": 383,
+              "ids": [
+                "ghost_dance_max_stacks",
+                "base_cooldown_modifiable_repeat_interval_ms",
+                "cooldown_recovery_modifiers_also_apply_to_repeat_interval"
+              ]
+            }
+          ]
+        },
+        "opening_stock": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Shrouds held when an encounter starts without carried state",
+          "assumptions": [
+            "Full stock on entry"
+          ],
+          "next": "Compare successive hits, block and miss at zero and positive cooldown recovery. Does the timer persist at cap, through swaps and on boss entry?"
+        },
+        "loss_and_timer": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Whether a blocked hit costs a shroud, whether the timer runs on at three shrouds and what a weapon swap does",
+          "assumptions": [
+            "The timer keeps running at the cap",
+            "Only a hit that deals damage costs a shroud"
+          ],
+          "next": "Find a 1.0 clip with a readable shroud counter that shows a blocked hit, a loss after a long time at three shrouds and a weapon swap. The PoE2 wiki says that blocks cost none, a developer said in 2020 about PoE1 that blocked hits are hits."
+        }
       }
     },
     {
@@ -2627,7 +3235,7 @@
         "kind": "state",
         "name": "protected recharge termination"
       },
-      "summary": "Reservation grants a separate recharge skill. Its cooldown pauses during the buff, but early termination needs controls.",
+      "summary": "Reservation grants a separate recharge skill. Protection ends at maximum Energy Shield, hits do not delay recharge during it and the cooldown pauses while it lasts.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -2640,10 +3248,10 @@
           "display_this_skill_cooldown_does_not_recover_during_buff",
           "base_skill_effect_duration"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "1.0 footage (https://www.youtube.com/watch?v=XzJ48I2ZVy8, 462.6 to 468.8 s) shows the shield rise through two hits. It lasts 3.95 seconds at level 20, 6.01 with quality 20 and Prolonged Duration II, or until the shield is full. Builds earn nothing. With the later cooldown start two builds would gain about 2 points and four of six top builds nothing."
       },
       "verification_questions": [
-        "Compare partial and full energy shield, a hit during casting and a weapon swap. Does protection end early and when does cooldown recovery begin?"
+        "Does the cooldown start again when the protection ends early at a full shield?"
       ],
       "coverage": {
         "priority": 2,
@@ -2672,7 +3280,47 @@
             "test": "tests/test_rare_calibration.py::test_convalescence_rare_requires_effective_cost_and_carries_only_paid_protection"
           }
         },
-        "next": "Verify interruption, swapping and reaching full shield during release. Obtain legal active action witnesses before enabling scoring. Block disabled and missing Lab actions."
+        "next": "Price a paid cast in scored encounters with the later cooldown start, which is the unfavourable reading, and compare it against no credit. Block disabled and missing Lab actions."
+      },
+      "parts": {
+        "protection": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Recharge cannot be interrupted while the buff lasts. The buff ends at maximum Energy Shield, and its cooldown does not recover meanwhile. The skill cannot be used at full Energy Shield.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "ConvalescenceActivePlayer",
+              "stat_set": 622,
+              "ids": [
+                "base_skill_effect_duration",
+                "display_this_skill_cooldown_does_not_recover_during_buff"
+              ],
+              "level": 20,
+              "quality": 0
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "BuffDefinitions 2713",
+              "text": "Energy Shield Recharge cannot be interrupted. This Buff is removed at maximum Energy Shield."
+            }
+          ]
+        },
+        "cooldown_after_early_end": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "When the cooldown resumes after protection ends early, and what a weapon swap does to it",
+          "assumptions": [
+            "The cooldown resumes at once"
+          ],
+          "next": "Find a 1.0 clip that shows the cooldown number when protection ends early. A hidden buff (BuffDefinitions 2718) also pauses it, so up to 3.95 s of a 30 s cooldown are at stake."
+        }
       }
     },
     {
@@ -2699,7 +3347,7 @@
           "blink_travel_distance",
           "blink_valid_placement_search_radius"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "The client types Blink as a dodge replacement with one use and a cooldown of 4.5 to 3.5 seconds. 0.3.0 states that it is no dodge roll. Four player accounts from 0.1 say no roll is possible while it recharges, and no account with a test disagrees. No 1.0 test was found. Whether the 0.7 second cast avoids a hit like the roll is open. If it never did, the best builds would lose up to 1.7 points."
       },
       "verification_questions": [
         "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
@@ -2709,15 +3357,18 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Blink gives static dodge adjustment and 1.22 map movement multiplier without spending uses. Muting the name moved paired scores at fixed reservation."
+            "note": "Blink earns nothing. Since v3.10 a used Blink cannot avoid a second heavy attack until it has recharged, now with the gem's own level and cooldown recovery (2.3 to 3.5 seconds). Lingering Illusion pays no Power Charge while Blink replaces the roll.",
+            "test": "tests/test_paid_triggers.py::test_a_second_slam_inside_blinks_cooldown_is_not_dodged"
           },
           "combat_lab": {
             "state": "partial",
             "note": "A ready Blink cancelled a windup. A second attempt during cooldown did not. Melee profiles lacked measured secondary costs."
           },
           "engine": {
-            "state": "partial",
-            "note": "Enabled gem names do not witness movement, cast cancellation or protection during cooldown."
+            "state": "tested",
+            "note": "sim.py asks official_credit at each Blink site. Official runs get no movement, dodge or evasive-travel credit from the name. A paired experiment may apply them.",
+            "test": "tests/test_official_credit.py::test_blink_name_gives_no_official_map_or_dodge_credit",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -2725,7 +3376,8 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Spirit candidate search admits Blink. The scoring adjustment ignores the measured cooldown."
+            "note": "Spirit candidate search admits Blink. It counts no Power Charges from Lingering Illusion beside it.",
+            "test": "tests/test_paid_triggers.py::test_blink_replaces_the_roll_that_lingering_illusion_needs"
           },
           "inspector": {
             "state": "partial",
@@ -2733,6 +3385,42 @@
           }
         },
         "next": "Record two roll inputs during and after Blink cooldown, with a pending cast, both-set Spirit failure and plain roll controls. Compare linked and bare timers before pricing travel."
+      },
+      "parts": {
+        "reservation_and_travel": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "BlinkPlayer 427 set 536, BlinkReservationPlayer 9009 set 8870, level 20, quality 0, unlinked",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "map_move_speed": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "1.22 map movement multiplier from the gem name",
+          "assumptions": [
+            "Blink is used on cooldown for travel"
+          ],
+          "next": "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
+        },
+        "dodge_adjustment": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "+0.03 dodge adjustment from the gem name",
+          "next": "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
+        },
+        "evasive_travel": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Treats any build with Blink enabled as having evasive travel",
+          "next": "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
+        }
       }
     },
     {
@@ -2817,15 +3505,14 @@
           "base_skill_effect_duration",
           "support_more_duration_skill_effect_duration_+%_final"
         ],
-        "validation": "L20 Q0 gives 59% more damage to the selected element and an eight second base interval. Prolonged Duration II gives 35% more duration. The Preview average did not increase with this link. Realized short-fight uptime remains unresolved."
+        "validation": "L20 Q0 gives 59% more damage to the selected element, 69% at quality 20, and rerolls every eight seconds. The three rolls average 0.98 to 1.00 of the price, and random rolls cost at most 0.2 points. Prolonged Duration II gives 35% more duration, which changes nothing on average. None of 586 saved builds reserves it in one weapon set only."
       },
       "verification_questions": [
-        "Compare both weapon-set directions against disabled and fully reserved controls, including imports and switching while a roll is active.",
-        "Measure element draws and duration with and without Prolonged Duration II. Can an inactive reservation retain the buff after a swap?"
+        "Can an inactive reservation keep the buff after a weapon swap?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Gate the buff on the active reservation and repeat live, XML and swap controls before assigning any off-set benefit.",
+        "next": "Only the swap question is left, and no saved build depends on it.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -2837,7 +3524,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Search can attach Prolonged Duration II. The default PoB average is an estimate, not guaranteed burst damage."
+            "note": "All 93 saved builds with Conflux reserve it on both weapon sets, so none of them gains the bonus from an unused set. Search can attach Prolonged Duration II. The PoB average is an estimate, not guaranteed burst damage."
           }
         }
       }
@@ -3035,7 +3722,7 @@
         "kind": "state",
         "name": "reactive stage consumption"
       },
-      "summary": "The barrier has five stages at level 20. The 1.0 burst no longer scales cold damage per stage.",
+      "summary": "The barrier has five stages at level 20 and gains them while moving too. Each melee hit removes one stage and bursts the attacker only. The 1.0 burst no longer scales with stages.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -3090,7 +3777,53 @@
             "test": "tests/test_arctic_armour_chill.py::test_export_audit_checks_secondary_source"
           }
         },
-        "next": "Measure actual melee contact, stage payment and chill duration on the attacker, including blocked hits and rapid repeats. Route eligible reactions through shared Lab encounters."
+        "next": "Settle blocked and rapid melee hits from footage. Route eligible reactions through shared Lab encounters."
+      },
+      "parts": {
+        "melee_only": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Only melee attack Hits, including slams, remove a stage. Projectiles and spells do not. Only the attacker is hit by the burst.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "ArcticArmourPlayer",
+              "stat_set": 70,
+              "ids": [
+                "maximum_number_of_arctic_armour_stationary_stacks",
+                "base_active_skill_buff_stack_gain_frequency_ms"
+              ],
+              "level": 20,
+              "quality": 0
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 640",
+              "text": "Melee Attacks that hit you will remove a stage to cause a burst of ice that deals Cold Spell damage to the attacker"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://poe2db.tw/us/Arctic_Armour",
+              "note": "Matching description"
+            }
+          ]
+        },
+        "blocked_and_rapid_hits": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Blocked melee hits, and further hits within the 0.25 s cooldown",
+          "assumptions": [
+            "None. Official pricing gives no burst."
+          ],
+          "next": "Find a 1.0 clip with several melee attackers and a readable stage counter."
+        }
       }
     },
     {
@@ -3460,7 +4193,7 @@
           "spirit_+_per_empty_charm_slot",
           "virtual_num_empty_charm_slots"
         ],
-        "validation": "Preview Shaman Comet on weapon set 1 with Sacred Flow and three occupied slots yielded 220 Spirit, 21 short. Emptying one, two and three slots produced 260, 300 and 340. With all empty and Sacred Flow removed it returned to 220. Another build with a Spirit modifier gained 125 across three slots. Never apply the base amount again on top of Preview."
+        "validation": "Preview Shaman Comet on weapon set 1 with Sacred Flow and three occupied slots yielded 220 Spirit, 21 short. Emptying one, two and three slots produced 260, 300 and 340. With all empty and Sacred Flow removed it returned to 220. Another build with a Spirit modifier gained 125 across three slots. Never apply the base amount again on top of Preview. The client counts slots without a charm in them, so an unusable charm still fills its slot. 1.0 allows six slots, 240 base Spirit. Preview stops at three."
       },
       "verification_questions": [
         "Confirm actual available Spirit after charm and weapon swaps with one, two and three unlocked slots. Does a disabled or unusable charm count as equipped?",
@@ -3477,7 +4210,7 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Positive, negative and incremental empty-slot controls match Preview. Belt capacity, disabled slots and weapon transitions still need live confirmation."
+            "note": "Positive, negative and incremental empty-slot controls match Preview. Preview caps charm slots at three, so builds with more slots get up to 120 base Spirit too little and never too much. Official dev has six slots."
           },
           "website": {
             "state": "partial",
@@ -3531,6 +4264,2120 @@
           }
         },
         "next": "Constrain compatible direct actions at import and after gear changes. Test inactive sets, granted secondary hits and trigger containers independently."
+      }
+    },
+    {
+      "id": "mirage_archer_uptime_credit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Mirage Archer|Projected Mirage"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss damage uptime"
+      },
+      "summary": "A fixed 1.28 boss damage multiplier was applied whenever Mirage Archer or Projected Mirage was enabled. Duration over dodge cooldown is an estimate. No paid activation or damage share is established.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 MetaMirageArcherPlayer effect 454 set 568, SupportMirageArcherPlayer 455, MirageArcherSpawnPlayer 456. Engine scoring.py honest_meta_dps_multiplier.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured. A Detonator inside the mirage no longer counts as setting off every Stormblast Bolt. The mirage needs a dodge and has a 10 second cooldown. Saved builds that relied on it keep 0.16 to 0.18 of their boss damage, builds with their own Detonator keep all of it."
+      },
+      "parts": {
+        "client_record": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0 MetaMirageArcherPlayer effect 454 set 568, SupportMirageArcherPlayer 455, MirageArcherSpawnPlayer 456. Engine scoring.py honest_meta_dps_multiplier.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "uptime_multiplier": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "1.28x applied to boss damage whenever the gem is enabled",
+          "assumptions": [
+            "The effect is active for the stated share of the fight",
+            "Preview excludes the skill from full DPS"
+          ],
+          "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
+        }
+      },
+      "verification_questions": [
+        "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
+            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "rotation_optimizer.py line 1159 uses the same gated helper. A Detonator inside the mirage no longer counts as setting off every Stormblast Bolt. The mirage needs a dodge and has a 10 second cooldown.",
+            "test": "tests/test_paid_triggers.py::test_a_detonator_in_a_mirage_does_not_set_off_every_bolt"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+          }
+        },
+        "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
+      }
+    },
+    {
+      "id": "mirage_deadeye_uptime_credit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Mirage Deadeye"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss damage uptime"
+      },
+      "summary": "A fixed 1.25 boss damage multiplier was applied whenever Mirage Deadeye was enabled, from five seconds of duration over a ten second cooldown at half damage. Activation and targeting were not measured.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 MetaMirageDeadeyePlayer effect 451 set 565. Engine scoring.py honest_meta_dps_multiplier.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_desired_amount_override"
+        ],
+        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured."
+      },
+      "parts": {
+        "client_record": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0 MetaMirageDeadeyePlayer effect 451 set 565. Engine scoring.py honest_meta_dps_multiplier.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "uptime_multiplier": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "1.25x applied to boss damage whenever the gem is enabled",
+          "assumptions": [
+            "The effect is active for the stated share of the fight",
+            "Preview excludes the skill from full DPS"
+          ],
+          "next": "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+        }
+      },
+      "verification_questions": [
+        "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
+            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "rotation_optimizer.py line 1159 uses the same gated helper."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+          }
+        },
+        "next": "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+      }
+    },
+    {
+      "id": "fire_spell_on_hit_trigger_credit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Fire Spell on Hit"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss damage uptime"
+      },
+      "summary": "A fixed 1.15 boss damage multiplier was applied whenever Fire Spell on Hit was enabled. Energy gain per hit and the socketed spell's cost determine the trigger rate, and neither was priced.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 MetaCastFireSpellOnHitPlayer effect 9266 set 9177, level 20, quality 0: 300 centienergy per monster power on hit, +57% energy generated, triggers at maximum energy of socketed skills.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "cast_fire_spell_on_hit_gain_X_centienergy_per_monster_power_on_hit",
+          "energy_generated_+%",
+          "generic_ongoing_trigger_triggers_at_maximum_energy"
+        ],
+        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured."
+      },
+      "parts": {
+        "client_record": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0 MetaCastFireSpellOnHitPlayer effect 9266 set 9177, level 20, quality 0: 300 centienergy per monster power on hit, +57% energy generated, triggers at maximum energy of socketed skills.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "uptime_multiplier": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "1.15x applied to boss damage whenever the gem is enabled",
+          "assumptions": [
+            "The effect is active for the stated share of the fight",
+            "Preview excludes the skill from full DPS"
+          ],
+          "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
+        }
+      },
+      "verification_questions": [
+        "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
+            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "rotation_optimizer.py line 1159 uses the same gated helper."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+          }
+        },
+        "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
+      }
+    },
+    {
+      "id": "shard_scavenger_reload_lift",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Shard Scavenger"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss damage uptime"
+      },
+      "summary": "Crossbow builds with an ailment-consuming payoff received up to 0.55 x 65% extra damage for removed reload time whenever Shard Scavenger was enabled. The six second buff's uptime depends on consumption timing that was not priced.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 ShardScavengerPlayer effect 431 set 540, level 20, quality 0: buff duration 6,050 ms, skill effect duration 3,000 ms.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_secondary_skill_effect_duration",
+          "base_skill_effect_duration"
+        ],
+        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured. Rapid Shot and Plasma Blast consume none of the states it needs, so zero is right for eight saved builds. The name alone still earned 2.5 comfort points until 22 December 2026."
+      },
+      "parts": {
+        "client_record": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0 ShardScavengerPlayer effect 431 set 540, level 20, quality 0: buff duration 6,050 ms, skill effect duration 3,000 ms.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "uptime_multiplier": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "up to 1.36x applied to boss damage whenever the gem is enabled",
+          "assumptions": [
+            "The effect is active for the stated share of the fight",
+            "Preview excludes the skill from full DPS"
+          ],
+          "next": "How often is an ailment consumed in a boss rotation, does the buff refresh or stack, and what reload share does it actually remove?"
+        }
+      },
+      "verification_questions": [
+        "How often is an ailment consumed in a boss rotation, does the buff refresh or stack, and what reload share does it actually remove?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
+            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "rotation_optimizer.py line 1159 uses the same gated helper."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+          }
+        },
+        "next": "How often is an ailment consumed in a boss rotation, does the buff refresh or stack, and what reload share does it actually remove?"
+      }
+    },
+    {
+      "id": "infusion_remnant_supply_rates",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Siphon Elements|Orb of Storms|Frost Bomb|Snap"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "infused cast share"
+      },
+      "summary": "Fixed remnant supply rates per second (Orb of Storms 0.35, Snap 0.32, Frost Bomb 0.28, Siphon Elements 0.08 to 0.32) were assigned by gem name and raised the share of casts priced on the infused stat set. No creation or pickup count was measured.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Engine rotation_optimizer.py infusion blending. No client stat fixes a remnant rate against a single boss.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Implementation review only. The rates are estimates. Related pickup questions are tracked by siphon_fire_pickup and living_bomb_fire_pickup."
+      },
+      "parts": {
+        "supply_rate": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Remnants per second credited to a named supplier on one boss",
+          "assumptions": [
+            "Every created remnant is collected before the next cast"
+          ],
+          "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+        }
+      },
+      "verification_questions": [
+        "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "optimizer": {
+            "state": "tested",
+            "note": "Without a verified supply the search selects the uninfused part of Ice Nova, Spark, Fireball, Firestorm and Ball Lightning.",
+            "test": "tests/test_audited_prices.py::test_infused_parts_need_a_verified_supply_of_infusions",
+            "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The paid cycle no longer cuts an uninfused part a second time. The fire path keeps its own cycle. A paid fixture for cold and lightning suppliers is still needed.",
+            "test": "tests/test_audited_prices.py::test_an_uninfused_part_is_not_cut_a_second_time"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches fitness through the paid boss cycle. No trainer-level replay yet."
+          }
+        },
+        "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+      }
+    },
+    {
+      "id": "unique_monster_damage_cut",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "MonsterUnique5"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss_hit_damage"
+      },
+      "summary": "The client gives unique monsters 35% less final damage. Boss scripts apply it to every hit except the measured Arbiter beam. It lowers boss damage for all builds alike and gives no build an interaction credit.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Steam 27491293 Mods MonsterUnique5, monster_rarity_damage_+%_final -35, in the same rarity set as MonsterUnique2, monster life +2800%.",
+        "url": "https://poe2db.tw/us/The_Arbiter_of_Ash",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "monster_rarity_damage_+%_final"
+        ],
+        "validation": "MonsterUnique2 reproduces the life of five ladder bosses within 1% of damage counters on 1.0 footage, which supports the shared rarity set. Losses read from one Sevira fight fit the cut and also fit full damage with other plausible armour, so they decide nothing."
+      },
+      "verification_questions": [
+        "Find footage of one unavoided Hask or Sevira attack against a visible armour value and life pool. Does the life lost match 65% or 100% of the client damage?",
+        "Does the cut also apply to spells and to damage converted to an element?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "All five ladder bosses apply the cut. The generic single-boss profile and maps do not.",
+            "test": "tests/test_boss_ladder.py::test_rungs_carry_client_life_and_the_unique_damage_cut"
+          },
+          "combat_lab": {
+            "state": "partial",
+            "note": "The shared Arbiter contract carries the reduced hits. Hit values on other practice bosses were not checked."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview reports the player's side only. Its enemy damage settings do not name this modifier."
+          }
+        },
+        "next": "Read one unavoided physical hit with the character sheet visible. Armour, damage reduction and energy shield must be known, because they moved the last reading more than the cut itself."
+      }
+    },
+    {
+      "id": "ladder_boss_attack_timing",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Boss ladder scripts"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "ladder_boss_attack_timing"
+      },
+      "summary": "Life, damage, damage types, cooldowns, animation lengths and most contact times of Hask, Sevira, Xesht and the Arbiter of Divinity are client records. After a fixed opener a boss picks at random among attacks that are off cooldown. The even odds are an estimate from three fights of two bosses. No build earns extra hits, uptime or proc credit from them.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Steam 27491293 MonsterVarieties 427, 3151, 2201 and 2211 with their GrantedEffectStatSets, cooldowns and animation events, plus eight 1.0 videos listed in docs/research/boss-ladder.md.",
+        "url": "https://www.youtube.com/watch?v=JljflOf3qU4",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_base_physical_damage_%_to_convert_to_fire"
+        ],
+        "validation": "Life matched damage counters on 1.0 footage for all four. In 58 seconds of Sevira's second bar 22 attacks were timed frame by frame. An even random pick among ready attacks fits the 22 choices. A fixed list and a fixed priority do not. In 16 of 20 cases the next attack started within 0.3 seconds. Hask was checked through Azarian, who shares his animations, skills and cooldowns: 70 choices in two close fights fit an even pick, with 27 plain swings against 21 expected (15 to 27). No fixed order or cycle beats shuffled data. At range he never swings and walks about a second between attacks. The other bosses were not timed."
+      },
+      "verification_questions": [
+        "Time 60 seconds of Divinity the same way. Does an even random pick among ready attacks fit there too?",
+        "How long is Divinity out of reach at the refill, and how often do clones hit in phase two?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Bosses pick at random among ready attacks. The rate of attacks, swings and contacts matches the timed Sevira fight.",
+            "test": "tests/test_boss_ladder.py::test_sevira_attacks_as_often_as_on_footage"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Only the Arbiter of Ash has a shared practice contract. The other four rungs are not playable."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prices the player's hits against a generic boss. Fight timing is outside it."
+          }
+        },
+        "next": "Model range: no melee swings out of reach and about one second of walking between attacks. Then time Divinity."
+      }
+    },
+    {
+      "id": "charm_slots_and_use",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "equipped charms"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "charm_uptime"
+      },
+      "summary": "Patch 1.0 raises the maximum from three charm slots to six and cuts belts to one or two. The rest come from an Act 2 quest, passives and socketables. Generated builds use two belt slots and the quest slot, which is the three that Preview allows. The simulator gives charms no effect.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Steam 27491293 ComponentCharges for charms, 40 charges and 20 to 40 per use. Preview ItemsTab.lua and CalcPerform.lua limit of three.",
+        "url": "https://www.poe-vault.com/poe2/news/path-of-exile-2-1-0-doubles-charm-slots-to-6-and-reworks-flasks",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "virtual_num_empty_charm_slots"
+        ],
+        "validation": "Counted on 1,029 saved builds. The six slot limit comes from a web report and was not checked in game."
+      },
+      "verification_questions": [
+        "Does a charm's effect cover the hit or ailment that triggered it?",
+        "Does a 1.0 character sheet show six slots with the five known sources?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Builds past Act 2 have the belt's one or two slots plus the quest slot. The other sources are not used yet.",
+            "test": "tests/test_flask_witness.py::test_charm_slots_come_from_the_belt_and_the_act_2_quest"
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "Charms have no effect in the simulator, so none can be credited or compared."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge grants the quest slot, which Preview leaves unset, and the exported file keeps it. Preview caps slots at three. Official raised that to six in e663f30b7.",
+            "test": "tests/test_flask_witness.py::test_charm_slots_come_from_the_belt_and_the_act_2_quest"
+          }
+        },
+        "next": "Raise the limit in Preview, as Official did in commit e663f30b7, then let search use the passive and socketable sources."
+      },
+      "parts": {
+        "slot_sources": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Up to six in 1.0: belt 1 to 2, Act 2 quest 1, Hunter's Talisman 1, Rune of Liberation 1, Idol of Maxarius 1. The client's own help text still says three, which looks out of date.",
+          "evidence": [
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://vaal.tools/patch-notes/1.0.0/",
+              "note": "Mirror of the 1.0.0 notes: maximum six, belts one to two"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://www.poe2.dev/news/patch-notes/content-update-100-path-of-exile-2-full-release",
+              "note": "Second mirror of the same notes"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 306",
+              "text": "Conflicting text: the maximum is capped at 3"
+            }
+          ]
+        },
+        "charges_and_duration": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "0.5, 1, 2.5 and 10 charges for a normal, magic, rare and unique kill at base Power 1. Ordinary charms last 3 to 4 seconds.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 84",
+              "text": "Charms gain charges equal to half the monster's Power"
+            }
+          ]
+        },
+        "covers_the_trigger": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Whether the effect covers the hit or ailment that triggered it",
+          "assumptions": [
+            "None. Charms have no effect in the simulator."
+          ],
+          "next": "Take the same known elemental hit with a full and an empty Ruby Charm and compare the damage."
+        }
+      }
+    },
+    {
+      "id": "crossbow_cost_per_bolt",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Rapid Shot"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Mana or life per bolt"
+      },
+      "summary": "Since 1.0 crossbow ammunition skills pay their cost on use, not on reload. Each bolt is read as one use, so Rapid Shot at 17 bolts per second and 15 mana drains about 263 mana per second.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 GrantedEffects 216 RapidShotPlayer and 222 Galvanic Rounds, where the cost sits on the firing effect. Official 1.0.0 notes: Crossbow Ammo Skills now pay their costs on skill use (previously on reload).",
+        "url": "https://www.poe2.dev/news/patch-notes/content-update-100-path-of-exile-2-full-release",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "maximum_number_of_crossbow_heat_stacks",
+          "base_number_of_crossbow_bolts"
+        ],
+        "validation": "Saved leaders fell from 72 to 86 points to 11 to 58 once every bolt paid. That one bolt is one use is an inference. A 15 December 2026 post announces lower costs for fast-firing crossbow skills, with no numbers yet."
+      },
+      "verification_questions": [
+        "Does the mana globe drop by the listed cost for each bolt of Rapid Shot, or once per trigger pull?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Read the mana counter during one clip of Rapid Shot in 1.0 footage. Refresh the costs when the announced reduction ships.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Mana, life and energy shield cost per second count every bolt since v3.10.",
+            "test": "tests/test_paid_triggers.py::test_every_crossbow_bolt_pays_the_skill_cost"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview charges one cost per clip. The bridge adds the rest without changing Preview."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Generated and saved builds pay per bolt in the calculator score and in the simulator."
+          }
+        }
+      }
+    },
+    {
+      "id": "gas_cloud_detonation",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Gas Arrow"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Gas cloud explosion"
+      },
+      "summary": "A gas cloud explodes only when a Detonator skill hits it. The Detonator must work with the held weapon. Pestilent Volley and Acidic Concoction leave a cloud only on an enemy that is already poisoned.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 ActiveSkills 721 and 1351 descriptions, StatSet 965 cannot_poison, RollingMagmaPlayer weapon types.",
+        "url": "https://poe2db.tw/us/Gas_Arrow",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "cannot_poison"
+        ],
+        "validation": "Skeletal Sniper builds held a sceptre and could not use Rolling Magma. Without the explosion they fell from 65 to 83 points to 35 to 57. Two Pestilent Volley builds had no poison source and fell from 79 and 64 to 16 and 32. The ordinary bomb of a Skeletal Arsonist (ActiveSkills 711) has no Detonator type, Explosive Demise (725) has it, and the 1.0 notes name only that Command. The summoning gem carries the type as well, and the bridge took it for a Detonator. No saved Sniper build had one. One explosion set off by Explosive Demise equals 4.5 to 6.6 seconds of one Sniper's shots. Every four seconds that adds 7 to 13% before the Arsonist, the dying spares and 178 mana are paid, so the search does not need it."
+      },
+      "verification_questions": [
+        "Do several gas clouds on one enemy each explode under one Explosive Demise?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Only stacking clouds would make the cycle with Explosive Demise worth pricing.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The explosion needs a usable Detonator and, for Pestilent Volley, a poisoned enemy.",
+            "test": "tests/test_paid_triggers.py::test_gas_arrow_explodes_only_with_a_detonator_the_weapon_allows"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview offers the explosion as a stat set and does not check for a Detonator. The bridge does, and refuses the Arsonist gem.",
+            "test": "tests/test_audited_prices.py::test_bombs_of_a_skeletal_arsonist_do_not_explode_gas_clouds"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Verification and pricing now use the same test for a Detonator. Detonate Dead, Detonate Minion and Skeletal Arsonist are not assumed on a boss.",
+            "test": "tests/test_paid_triggers.py::test_pestilent_volley_gas_needs_a_poisoned_enemy"
+          }
+        }
+      }
+    },
+    {
+      "id": "oil_barrage_empowered_supply",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Oil Barrage"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Empowered barrage"
+      },
+      "summary": "The Empowered barrage consumes one Power Charge every 1.5 seconds and no Power Charge can be gained during it. No source in saved builds supplies 0.67 charges per second.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffects 490, StatSets 626 and 628, timelines/spit.atl and the wyvern attack rig.",
+        "url": "https://poe2db.tw/us/Oil_Barrage",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "electric_spit_empowered_channel_consume_power_charge_per_X_ms",
+          "cannot_gain_power_charges_during_skill",
+          "display_attack_time_+%",
+          "channel_start_duration_as_%_of_use_time",
+          "channel_end_duration_as_%_of_use_time"
+        ],
+        "validation": "The base barrage deals 0.85 of the Empowered damage. Saved builds were priced as permanently Empowered and now use the base barrage. Lingering Illusion was estimated at 0.3 charges per second. \"Channelling ends after one group of Projectiles\", so the base barrage pays its cost once for each group, in mana and in Rage. The cost per second belongs to the Empowered one. The engine used to spread the Rage of one use over the whole fight, which kept Rageforged II free. Those builds keep 0.70 to 0.74. A group takes at least 5.5 attack times: 3.5 for the start and the first 19.8% of an end animation that lasts 10. So the engine credits three shots in 5.5 attack times, 0.82 of the 4.5 used before. A 1.0 test (https://www.youtube.com/watch?v=4YCmOwkOL8A) with 1.37 seconds on the tooltip shows the player turn away 1.60 seconds after a payment and pay again after 1.91 to 2.19 seconds. The GGG 1.0.0 notes say that a channelled skill which ends by itself needs a new press. A player as fast as in that test keeps 0.86 to 0.95 of the new rate in boss fights."
+      },
+      "verification_questions": [
+        "Does the next barrage start as soon as the lock of the end animation is over? A clip with visible key presses would settle it."
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Look for footage with visible key presses at a known attack speed.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The Empowered part earns nothing. Every group of three projectiles is a use of its own for Rage.",
+            "test": "tests/test_audited_prices.py::test_the_ordinary_oil_barrage_pays_for_every_group"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has the Empowered stat set but no charge budget. The bridge charges the base barrage per group.",
+            "test": "tests/test_audited_prices.py::test_the_ordinary_oil_barrage_pays_for_every_group"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Search no longer treats a Power Charge source as permanent for this skill."
+          }
+        }
+      }
+    },
+    {
+      "id": "incinerate_ground_and_compounding",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Incinerate"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Ignited Ground and compounding ignites"
+      },
+      "summary": "Ignited Ground needs a Fire Infusion and earns nothing without a verified supply. Ignites from one use of the flame compound. Each new one replaces the last, even a stronger one, and multiplies its magnitude by the number compounded. The flame ignites from 50% Flammability. Fuel lasts 5 seconds and comes only from mana spent on other skills, 7 milliseconds per mana at gem level 10 and 2 from level 20.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 847, StatSet 126, KeywordPopups 25, 265 and 674, GameConstants NonHitFlammabilityPermyriadThresholdToIgnite and IgniteNonHitFlammabilityModifier. Three map bosses in a 1.0 video, https://www.youtube.com/watch?v=5sg3xBanwjY at 3:54, 4:18 and 4:22.",
+        "url": "https://poe2db.tw/us/Incinerate",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_compounding_ignites",
+          "incinerate_fuel_gain_per_mana_spent"
+        ],
+        "validation": "On film the total damage grows with the square of the channel time, falls when a weaker Ignite replaces a stronger one, and stays level after the channel. One channel passed 41 Ignites without a cap. The Ignite icon appears with the first Flammability reading over 50%. The engine now uses the average Ignite, a 5 second tank and one burn model for the price and the boss fights. Ten saved leaders keep 0.20 to 0.48 of their damage. In maps every pack and rare starts without Ignites, so the flame ramps up on each one. The ten leaders clear 3 to 48% fewer maps per hour than at the average rate. No footage of a pack was timed. Not in the price: a mana flask as fuel, and Ignites that keep burning after the player walks on. Critical Ignites are not paid. The client text allows them, but 82 filmed Ignites show no roll of their own, and one block of 13 at 2.07 times the level also fits another cause. With them the ten leaders would keep 0.38 to 0.86. A second character confirms the ramp in pinnacle fights: Xesht dies after 5.2 seconds of flame, https://www.youtube.com/watch?v=sBpEfAupllQ, and Ignites go on compounding past 60. Searing Flame's less Damage with Hits lowers these Ignites, which GGG confirmed to a Path of Building author in issue 1068."
+      },
+      "verification_questions": [
+        "Can the Ignites of the flame be critical? They would raise the ten leaders from 0.20 to 0.48 of the old price to 0.38 to 0.86."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Settle critical Ignites with a GGG statement or a tooltip test. Time pack kills, which no 1.0 footage shows: filmed players save the flame for bosses. Flame Breath also compounds and is still priced with one Ignite.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Ignited Ground earns nothing. The flame ramps up, burns on while the player refuels and starts again after a dodge.",
+            "test": "tests/test_paid_triggers.py::test_the_flame_ramps_up_burns_on_and_counts_from_one_again"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview counts one Ignite and picks the strongest of all overlapping ones. The bridge gives it the 67th average Ignite without critical ones and leaves Preview unchanged.",
+            "test": "tests/test_paid_triggers.py::test_incinerate_compounds_its_own_ignites_and_earns_no_ground"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "A build pays the ramp, the refuelling casts and the weapon swap. Without another skill to spend mana on it deals no damage.",
+            "test": "tests/test_paid_triggers.py::test_incinerate_waits_for_the_mana_and_the_casts_that_make_its_fuel"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Boss fights, map packs and rares follow the ramp instead of an average rate from the first second.",
+            "test": "tests/test_paid_triggers.py::test_map_monsters_burn_with_the_ramp_and_other_skills_do_not"
+          }
+        }
+      }
+    },
+    {
+      "id": "minion_command_prerequisites",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Skeletal Storm Mage|Skeletal Arsonist|Skeletal Brute"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Death Storm, Explosive Demise and Bonebreaker shockwave"
+      },
+      "summary": "Death Storm strikes fallen Skeletons, Explosive Demise detonates a weakened ally, and Bonebreaker's shockwave needs a Heavy Stun on an enemy Primed for Stun. The engine credits none of them. It prices the ordinary attack instead.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 288, 508, 723 and 725 with GrantedEffectStatSets 4279, 8719 and 8720.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Client text names each prerequisite. Saved leaders were priced on one use by every minion on every cooldown. Repriced, Storm Mages keep 0.21 to 0.31 of their damage, Brutes 0.49 to 0.63 and Arsonists 0.64 to 0.79. Corpses or stuns that a build does supply are not credited yet, so these are floors. One Death Storm bolt equals 5.1 to 7.5 s of one mage's Arc. With one or two bolts on every Command Storm Mages would gain 1.03 to 1.42."
+      },
+      "verification_questions": [
+        "How often does a Pain Offering or a lost Skeleton leave a corpse beside a lone boss that Death Storm can strike?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bridge skips the three parts when it picks a minion's best skill.",
+            "test": "tests/test_audited_prices.py::test_minion_commands_that_need_corpses_allies_or_a_stun_are_not_picked",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview lets the user pick any of the three and shows no prerequisite."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Prices come from the bridge. No route credits a build that supplies corpses."
+          }
+        },
+        "next": "Model corpses from Pain Offering and from minions that die, then price Death Storm for builds that have them."
+      }
+    },
+    {
+      "id": "ruzhan_brand_limit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Ruzhan, the Blazing Sword"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Brand explosions per second"
+      },
+      "summary": "Ruzhan keeps at most three Brands and each explodes after its detonation time, so he cannot explode one per cast.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffects 8893 and GrantedEffectStatSets 8733.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_detonation_time",
+          "living_bomb_base_number_of_bombs_allowed"
+        ],
+        "validation": "Three Brands and 3 seconds are client values. The rate is Brands divided by detonation time, 5.1 seconds with Long Fuse II. Saved leaders keep 0.26 to 0.48 of their damage."
+      },
+      "verification_questions": [
+        "Does a fourth Brand replace the oldest one or fail while three are active?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bridge caps his rate at the Brand limit.",
+            "test": "tests/test_audited_prices.py::test_ruzhan_keeps_three_brands",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview knows the detonation time but multiplies damage by the cast rate."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The mana of his Command is still free. It is 29 at level 20."
+          }
+        },
+        "next": "Offer the limit to PoB2 as a fix and charge the Command's mana."
+      }
+    },
+    {
+      "id": "kurgals_leash_command_uptime",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Kurgal's Leash"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Unholy Might after a Command"
+      },
+      "summary": "One Command gives you and every supported Minion Unholy Might for 15 seconds. A build without a usable Command cannot trigger it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GemEffects 1088 and GrantedEffectStatSets 1630.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Footage of a 1.0 Brute army (4:39 gem text, 4:48 to 4:51 the Command): one Brute obeys, all visible Brutes get the dark aura, Clerics do not, and the buff shows 0:15. A Command costs 16 to 42 mana per second and 3 to 13% of the player's time. With the equipped flask all 42 saved builds can pay, which leaves 0.985 to 1.0. One-button groups drop the support. Six Storm Mage builds and one Arsonist build drop it too and keep 0.82 to 0.86, because their Commands need a fallen or weakened Minion.",
+        "url": "https://www.youtube.com/watch?v=simovQndX4U"
+      },
+      "verification_questions": [
+        "Can Death Storm be commanded beside a lone boss, for example on a Skeleton that Pain Offering skewered?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The bridge drops the support from one-button groups, Storm Mages and Arsonists.",
+            "test": "tests/test_audited_prices.py::test_kurgals_leash_needs_a_command_that_a_lone_boss_allows"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The mana of the Command is not charged. Every saved build can pay it with its flask."
+          }
+        },
+        "next": "Look for 1.0 footage of a Storm Mage Command in a boss fight."
+      }
+    },
+    {
+      "id": "controlled_destruction_spells_only",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Controlled Destruction"
+      },
+      "consumer": {
+        "kind": "stat",
+        "name": "support_controlled_destruction_spell_damage_+%_final"
+      },
+      "summary": "Controlled Destruction raises spell damage. Attacks of minions and companions get nothing from it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets 1148.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_controlled_destruction_spell_damage_+%_final"
+        ],
+        "validation": "The stat names spell damage and the gem text says that it supports Spells that Hit. Preview maps it to every hit. The bridge limits it to spells. Companion and spectre builds keep 0.87. GrantedEffects 916 requires Hit and Spell, and the 1.0.0 notes say \"Now grants Supported Spells deal 30% More Hit Damage\". The ban on critical hits still reaches attacks it does not support, which underpays them by about 5%.",
+        "url": "https://poe2db.tw/us/Controlled_Destruction"
+      },
+      "verification_questions": [
+        "Does the ban on critical hits reach attacks in the same group that the support cannot affect?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bridge restricts the bonus to spell hits.",
+            "test": "tests/test_audited_prices.py::test_controlled_destruction_helps_spells_only",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview applies the bonus to attacks as well."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Prices come from the bridge."
+          }
+        },
+        "next": "Offer the flag to PoB2 as a fix, together with the critical hit ban on unsupported attacks."
+      }
+    },
+    {
+      "id": "minion_deaths_in_boss_fights",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Boss encounter"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Minion army uptime"
+      },
+      "summary": "Minions never die in the simulator. A boss hit can kill part of an army. The first death starts a shared 7.5 second timer, 15 for companions, and all come back together.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: BuffDefinitions 2348 and 3486. Boss hits from src/poe2_engine/pinnacle.py against minion life from Preview for twelve saved leaders. Footage of six 1.0 fights.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Four Spectres stood 87% of the time against the Arbiter of Divinity (https://www.youtube.com/watch?v=cEZX8kBqRc4, 0:34 to 3:36) and hardly died to Sevira, Xesht and the quest Arbiter of Ash. A pool per minion with half of all hits landing gives the twelve leaders 0.73 to 1.00 of their damage. The chance that a hit reaches the army is a guess and decides the result, so no price was changed. A filmed Brute has 47,801 life and 9,895 recovery per second (https://www.youtube.com/watch?v=simovQndX4U, 5:44), saved ones 7,515 to 18,266 and none. The same player's Brutes lose nobody in two phases of the Arbiter of Divinity (https://www.youtube.com/watch?v=simovQndX4U, 0:00 to 0:16). Melee Minions that have to walk after the boss may lose 4 to 13% of their hits, an estimate from assumed distances. In another fight with the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) a fire beam killed about five of 14 minions at once, and 0.92 of the army stood over the fight. Eight searches found no long ladder boss fight of Skeletons with known life."
+      },
+      "verification_questions": [
+        "How often does each ladder boss hit an army that stands around it? The client data has no attack radii."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "missing",
+            "note": "Minion builds are favoured by an unknown amount in every boss fight."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "No minion army is playable."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview gives minion life and resistances."
+          }
+        },
+        "next": "Find a 1.0 ladder boss fight of Skeletons with 7,000 to 18,000 life. Then give the simulator a pool per minion, a shared revival timer and the walk of melee Minions after the boss."
+      }
+    },
+    {
+      "id": "pain_offering_upkeep",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Pain Offering"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Offering uptime"
+      },
+      "summary": "Each cast skewers one Skeleton, two with Danse Macabre. It stays on the spike, dies when the spike ends and then revives, so it is gone for about 15 seconds. The spike lasts 6 seconds before duration bonuses, costs mana and 0.6 seconds of casting, and can be killed. The engine assumes that it survives.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffects 324, GrantedEffectStatSets 397, MonsterVarieties 1919, and the gem text of Pain Offering and Danse Macabre.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The minion counter in 1.0 footage (https://www.youtube.com/watch?v=simovQndX4U, 0:49 to 1:06) falls with the cast, and the revival timer starts only when the spike ends. Until 22 December 2026 only the revival was charged, which overpaid 203 saved builds by 1.14 to 2.1 times. With the full absence Danse Macabre costs 19 of 20 sampled Skeleton builds more than it gives, and one Skeleton per cast pays from an army of six. Beside the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) the last spike of three casts stood 0.7 of its time, beside the Arbiter of Divinity at least 6.7 seconds. That would leave another 0.93 and is not charged. Skeletons from a sceptre count as targets, but not as part of the army.",
+        "url": "https://poe2db.tw/us/Pain_Offering"
+      },
+      "verification_questions": [
+        "How long does a Pain Offering spike survive beside Sevira or the Arbiter of Ash?",
+        "Does a skewered Skeleton still count for Muster?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Pays the time on the spike, the revival and the mana, which comes from the budget shared with curses. Casting time and a killed spike are still free.",
+            "test": "tests/test_paid_triggers.py::test_an_offering_takes_skeletons_out_of_the_army"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview treats the offering as an always active buff."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Skeleton builds use no Danse Macabre and cast from six Skeletons on. Other minion builds need two Skeletons for each one skewered. Pasted builds are priced without an Offering that takes half the army.",
+            "test": "tests/test_paid_triggers.py::test_the_offering_fits_the_army"
+          }
+        },
+        "next": "Find more boss fights that show how long the spike stands. Spare Skeletons of another type can take every place on the spike (free setting \"Exclude from targeting\" or Sacrificial Lamb), worth up to 1.16 if Muster still counts them."
+      }
+    },
+    {
+      "id": "frozen_locus_breaking_hit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Frozen Locus"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Crystal explosions per second"
+      },
+      "summary": "The leap leaves one Ice Crystal with thousands of life. The explosion comes only when a hit destroys it. The engine credits one explosion for each leap plus one strike strong enough to break it.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: FrozenLocusPlayer sets 1 and 2.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "frost_wall_maximum_life"
+        ],
+        "validation": "The leap itself deals no damage and the limit is one crystal. All nine saved builds had no hit that breaks the crystal and lost their whole price. One-button builds cannot break it. Hand of Chayula counts since v3.15: its text says \"Strike them\", the hit is the player's own, a guide drops the crystal on bosses and strikes it (https://maxroll.gg/poe2/build-guides/shattering-palm-invoker-build-guide), and another warns that Hand of Chayula also goes for the player's own Tempest Bells. No source shows it breaking a crystal. The best such build rises from 14.3 to 67.8."
+      },
+      "verification_questions": [
+        "When the skill is used again at the limit, does the old crystal explode, vanish or block the use?",
+        "Does the strike of Hand of Chayula break the crystal beside a boss on 1.0 footage?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "The paid cycle needs a manual hit above the crystal's life.",
+            "test": "tests/test_audited_prices.py::test_frozen_locus_needs_a_hit_that_breaks_the_crystal",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prices the explosion at the use rate."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Candidate search does not yet add a breaking hit on purpose."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "The strike of Hand of Chayula counts as a breaking hit, other Meta skills do not.",
+            "test": "tests/test_audited_prices.py::test_hand_of_chayula_is_a_strike_that_breaks_the_crystal"
+          }
+        },
+        "next": "Look for 1.0 footage of a recast at the limit. A boss that breaks crystals would add a little."
+      }
+    },
+    {
+      "id": "eviscerate_frenzy_supply",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Eviscerate"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Frenzy Charges per use"
+      },
+      "summary": "Every use spends all Frenzy Charges and none can be gained during it. Engage grants them only from a Parried enemy. Without a counted source the skill earns nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: EvisceratePlayer.",
+        "url": "https://poe2db.tw/us/Engage",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_requires_X_frenzy_charges"
+        ],
+        "validation": "The saved builds were priced as if they struck without pause. Estimates with a parry every 2 to 4 seconds keep 0.21 to 0.42. No parry rate is known, so none is credited. Slicing Winds and Wind Serpent's Fury follow the same rule."
+      },
+      "verification_questions": [
+        "How often can a player parry Sevira or Hask per minute, and does each parry pay for a full Engage?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "No independent Frenzy source means no paid damage.",
+            "test": "tests/test_audited_prices.py::test_eviscerate_without_a_counted_frenzy_source_earns_nothing",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prices each strike at full charges."
+          }
+        },
+        "next": "Count parries in 1.0 footage of a buckler build."
+      }
+    },
+    {
+      "id": "shattering_palm_explosion_rate",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Shattering Palm"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Explosions per strike"
+      },
+      "summary": "A strike that breaks the ice cannot apply new ice, so a build with this skill alone gets one explosion for two strikes. The explosion also shares the strike's 25% attack speed penalty.",
+      "pricing_constraints": {
+        "interaction_mode": "shatter_burst"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ShatteringPalmPlayer and ShatteringPalmExplosionPlayer.",
+        "url": "https://poe2db.tw/us/Shattering_Palm",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "PoE2DB's version history for 0.2.0 has the sentence about ice and lists no later change to it. No official note was found. Saved builds keep 0.42 to 0.49 of their damage."
+      },
+      "verification_questions": [
+        "Do two strikes in a row on a training target show one explosion or two?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bridge halves the explosion and gives it the attack speed penalty.",
+            "test": "tests/test_audited_prices.py::test_shattering_palm_explodes_once_for_two_strikes",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prices more than one explosion per strike."
+          }
+        },
+        "next": "Check frames of a 1.0 clip with a slow attack speed. PR #2772 does not cover it."
+      }
+    },
+    {
+      "id": "trinity_affinity_balance",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Trinity"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Elemental Affinity"
+      },
+      "summary": "A hit adds 13 Affinity for its highest element and removes 3 from the others. Affinity stays high only when each element is the highest often enough.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: Trinity stats.",
+        "url": "https://poe2db.tw/us/Trinity",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "A chain over the damage rolls gives 275 for three equal elements, 180 to 200 for two close ones and 100 for one dominant element. 64 saved builds were priced at 300. Hits of the other skills in the cycle move the price by 0.99 to 1.014. Testing the Skill Speed threshold of 250 against the mean overpays by at most 1.5%. Resistances first would leave 0.83 in the worst case."
+      },
+      "verification_questions": [
+        "Is the highest element taken before or after the enemy's resistances?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "optimizer": {
+            "state": "tested",
+            "note": "The count follows the rolls that the bridge exports.",
+            "test": "tests/test_audited_prices.py::test_trinity_only_gains_affinity_for_the_highest_type",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview takes a number typed by the user."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Uses the rolls of the final build. The count used to be taken before the last conditions were set, which overpaid one build by 14%.",
+            "test": "tests/test_audited_prices.py::test_the_price_uses_the_affinity_of_the_final_build"
+          }
+        },
+        "next": "Settle the order of resistances and Affinity."
+      }
+    },
+    {
+      "id": "open_weakness_window",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Predatory Instinct"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Open Weakness"
+      },
+      "summary": "Only 45% of an enemy's life bar is an Open Weakness. The engine gives bonuses against it for about a third of the fight.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GameConstants OpenWeaknessHealthPercentage 45 and OpenWeaknessInherentDamageBonus 20, PassiveSkills 55796.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "45% of the life falls faster than the rest, which leaves 34% of the time at typical bonuses. The inherent 20% is not credited. Ten saved Amazon builds used full uptime."
+      },
+      "verification_questions": [
+        "Does the weak part of the bar stay where it is during a fight, or does it move?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bridge scales the bonuses to 34%.",
+            "test": "tests/test_audited_prices.py::test_an_open_weakness_counts_for_its_share_of_the_fight",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview offers an on or off switch without the inherent bonus."
+          }
+        },
+        "next": "Watch an Amazon's boss life bar in 1.0 footage."
+      }
+    },
+    {
+      "id": "unpoisoned_target_bonus",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Low Tolerance"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "First poison only"
+      },
+      "summary": "Low Tolerance raises Poison on targets that are not Poisoned. A boss under constant poison gets the bonus on the first poison only.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: PassiveSkills 42959.",
+        "url": "https://poe2db.tw/us/Low_Tolerance",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Preview reads the poison count, which stays 0 while the boss is marked as poisoned. The bridge uses the mark. 15 saved builds take the passive and keep 0.84 to 0.87."
+      },
+      "verification_questions": [
+        "Does a poison applied in the same instant as the first one get the bonus?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The bonus ends once the boss is marked as poisoned.",
+            "test": "tests/test_audited_prices.py::test_a_bonus_against_unpoisoned_targets_does_not_help_against_a_poisoned_boss",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview keeps the bonus unless the user types a poison count."
+          }
+        },
+        "next": "Offer the condition to PoB2 as a fix."
+      }
+    },
+    {
+      "id": "boss_frozen_uptime",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Freeze buildup"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Frozen boss"
+      },
+      "summary": "A Freeze lasts four seconds and raises the next threshold, so a boss is frozen for a fraction of the fight. Permanent Frozen bonuses are credited only above 70% uptime or when each Freeze is spent and paid for.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GameConstants FreezeThresholdModifier 500, FreezeModifierDuration 14000 and FreezeDuration 4000.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The formula is Preview's own for Cast on Freeze. It gives 7% to 40% on saved builds. 15 of them claimed a permanently frozen boss."
+      },
+      "verification_questions": [
+        "How many seconds per minute is Sevira frozen in a 1.0 kill by a cold build?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "Below 70% the condition is refused.",
+            "test": "tests/test_audited_prices.py::test_a_boss_is_not_frozen_all_the_time",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Uses the same limit. A partial uptime earns nothing, which understates cold builds."
+          }
+        },
+        "next": "Credit the bonus for its share of the time. Cold Exposure from a Freeze needs the same treatment."
+      }
+    },
+    {
+      "id": "flameblast_release_time",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Flameblast"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Release animation"
+      },
+      "summary": "The client gives the release a 600 millisecond animation. The engine charges it in full on the hits. The Ignite burns on meanwhile and is not cut.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: Flameblast stats.",
+        "url": "https://poe2db.tw/us/Flameblast",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "channel_skill_end_animation_duration_override_ms"
+        ],
+        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits."
+      },
+      "verification_questions": [
+        "Does the release animation get shorter with cast speed?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "The recent critical hit uses the release rate.",
+            "test": "tests/test_audited_prices.py::test_flameblast_crits_once_per_release",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview does not map the animation stat."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Score, maps and boss fights charge the animation on hits only.",
+            "test": "tests/test_audited_prices.py::test_a_burn_outlasts_the_release_of_flameblast"
+          }
+        },
+        "next": "Find two releases in a row at another known cast speed."
+      }
+    },
+    {
+      "id": "ember_fusillade_launch_at_cap",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Ember Fusillade"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Embers in flight"
+      },
+      "summary": "Embers wait 1.3 seconds, every recast starts that wait again, and each Ember fired strengthens the next by 5%. A player has to stop casting for them to launch.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: Ember Fusillade stats.",
+        "url": "https://poe2db.tw/us/Ember_Fusillade",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_effect_duration",
+          "blazing_cluster_maximum_number_of_projectiles_allowed",
+          "ember_fusillade_damage_+%_final_per_ember_fired"
+        ],
+        "validation": "The client text reads \"Recasting this spell resets the duration for all active Embers\", and 1.0 footage (https://www.youtube.com/watch?v=WWrPQnnS1h4) shows them leave after the last cast. The engine shares the pause over the casts that give most damage per second and pays the bonus. Four saved builds keep 0.61 to 0.77 of their damage and lose 0 to 5 points. As a clear skill the first Ember reaches a pack only after the pause. The map score of 13 options falls to 0.55 to 0.86."
+      },
+      "verification_questions": [
+        "Do casts beyond the limit of ten Embers replace the oldest one or launch it?",
+        "Does an Ember that was cast on the way wait for a pack that is still out of reach?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Uses the bridge's price for the main skill and for clearing packs. A pack waits for the pause before the first hit. Casting ahead while running to the pack is not credited.",
+            "test": "tests/test_audited_prices.py::test_embers_reach_a_pack_only_after_their_pause"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview lets every Ember launch at once and does not map the bonus. The bridge adds the pause and the bonus.",
+            "test": "tests/test_audited_prices.py::test_embers_wait_until_the_player_stops_casting"
+          }
+        },
+        "next": "Watch what an eleventh Ember does. The engine never casts beyond the limit."
+      }
+    },
+    {
+      "id": "poison_top_rolls",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Poison stacks"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Strongest active poisons"
+      },
+      "summary": "The strongest Poisons, Bleeds and Ignites count. Preview raised their damage roll and their critical chance separately, as if one application had both. The engine now takes the exact joint average.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume"
+      },
+      "evidence": {
+        "source": "Preview CalcOffence.lua against a simulation of the top three of 9 to 12 poisons.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The mean of the strongest N of K applications is an integral over the binomial number above each damage value. Lua, Python and a simulation agree within 0.5%. Poisonburst Arrow leaders keep 0.83 to 0.98 of their Poison, Viper Strike 0.85 to 1.00. It is arithmetic, not a game source, and belongs in PoB2. The client gives the burst of Poisonburst Arrow no flag that forbids critical hits, and its critical chance of 0 means the same as the arrow. A 1.0 panel of Gas Arrow shows no critical section for its cloud. One guide says the burst can be critical, another that only the Hit can."
+      },
+      "verification_questions": [
+        "Can the burst of Poisonburst Arrow be a critical hit, since it does not Hit? Without that its builds keep 0.27 to 0.50."
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "pob2": {
+            "state": "tested",
+            "note": "The bridge loads the calculation with one line replaced. An official version with other text keeps its own estimate.",
+            "test": "tests/test_audited_prices.py::test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Every Poison, Bleed and Ignite of the search and of rescoring uses the corrected average.",
+            "test": "tests/test_audited_prices.py::test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one"
+          }
+        },
+        "next": "Offer the joint average to PoB2. Compare the boss times of real critical and non-critical Poisonburst builds with the engine."
+      }
+    },
+    {
+      "id": "elemental_sundering_needs_ailments",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Elemental Sundering"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Frozen, Shocked or Ignited boss"
+      },
+      "summary": "The pulse deals no damage. Each Ailment it consumes causes one explosion, and the enemy is then immune to that Ailment for a second. Without another skill that Freezes, Shocks or Ignites the boss it deals nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: skill text and stat sets of ElementalSunderingPlayer, KeywordPopups 22.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_deal_no_damage",
+          "active_skill_never_freeze_shock_ignite"
+        ],
+        "validation": "The engine paid 1.7 to 3.0 Cold explosions per second to builds that cannot Freeze a boss. 20 saved builds keep under 1% of their damage. A Freeze can be consumed three times on a Unique enemy, which is not credited, so a build that does Freeze is underpaid."
+      },
+      "verification_questions": [
+        "Which skill can Shock or Ignite a pinnacle boss often enough to feed it?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Pays the rate at which other skills supply Ailments, at most one explosion per second and type.",
+            "test": "tests/test_audited_prices.py::test_elemental_sundering_earns_only_the_ailments_it_consumes",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "No route looks for a partner that Freezes for it."
+          }
+        },
+        "next": "Credit three Cold explosions for one Freeze, then search for a partner that supplies it."
+      }
+    },
+    {
+      "id": "corpse_skills_need_corpses",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Detonate Dead|Volatile Dead|Decompose|Kelari's Malediction"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Corpse beside a lone boss"
+      },
+      "summary": "These skills deal damage only from a Corpse. Corpses of Unique monsters cannot be used and slain Allies generally leave none, so a lone boss supplies nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: KeywordPopups 158 and the four skill texts.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Saved builds were paid 2.5 to 2.7 explosions per second for the whole fight. They now earn nothing on a boss. Sacrifice lets Undead Minions stand in for Corpses and is not credited. Bosses that call monsters would supply some."
+      },
+      "verification_questions": [
+        "How many Corpses per second does a Skeleton army with Sacrifice supply?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "No boss damage without a Corpse source.",
+            "test": "tests/test_audited_prices.py::test_a_lone_boss_leaves_no_corpse",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Builds that use one of them as the main skill cannot pass the boss ladder. No route builds around Sacrifice."
+          }
+        },
+        "next": "Price Detonate Dead with Sacrifice: each use spends a Minion with its own revival time."
+      }
+    },
+    {
+      "id": "viper_strike_virulent_burst",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Viper Strike"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Virulent Burst"
+      },
+      "summary": "Viper Strike triggers Virulent Burst when it dashes to a further target or after an Ambush from Stealth. A player beside a boss does neither.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: skill text of ViperStrikePlayer and KeywordPopups 1099.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Preview pays the burst on every stab. Without it the saved leaders keep 0.94 and 0.98 of their damage. Bursts on dashes between packs are not credited either."
+      },
+      "verification_questions": [
+        "Does a stab right after a boss moves away count as a dash?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The burst deals no damage.",
+            "test": "tests/test_audited_prices.py::test_viper_strike_beside_a_boss_triggers_no_virulent_burst",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has no condition for the trigger."
+          }
+        },
+        "next": "Credit the burst for dashes between packs in maps."
+      }
+    },
+    {
+      "id": "soul_extraction_essence_drain",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Soul Extraction"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Essence Drain"
+      },
+      "summary": "Derange takes Energy Shield for every charge, and paying starts the recharge delay again. The player has to pause while the shield recharges. Essence Drain is paid as a partner although the channel never stops for it, and its own damage over time is not paid.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: stat set 106 of Essence Drain and KeywordPopups 253. Preview for four saved builds.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Keyword 253 of the client and the 0.3.0 notes (https://www.pathofexile.com/forum/view-thread/3826682) say that paying a cost interrupts recharge. With the best pauses 71% to 86% of a minute is left for four saved builds. The price takes that share and boss fights pay from the live shield, which also protects less. The errors with Essence Drain nearly cancel, within 0.04. Maps charge the same since rules v3.16. Every pack ends with the recharge delay, which costs six saved builds 7 to 33 points."
+      },
+      "verification_questions": [
+        "Do players keep part of the shield while they channel, and how long do they pause on 1.0 footage?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "The paid share of the damage includes the pauses.",
+            "test": "tests/test_audited_prices.py::test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Boss fights drain the shield, restart its delay and rest until it has recharged. Maps drain it for each pack and rare and restart the delay.",
+            "test": "tests/test_audited_prices.py::test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge"
+          }
+        },
+        "next": "Charge time for partners of a channelled skill and price stat set 2 of Essence Drain in the same change."
+      }
+    },
+    {
+      "id": "conditional_triggered_parts",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Shred|Shadow Extraction|Shadow Assault"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Ice Fragments, backstab and Shade dash"
+      },
+      "summary": "Preview adds a triggered part to every strike. Ice Fragments of Shred need a Frozen enemy. The backstab of Shadow Extraction needs an enemy Engulfed in Darkness. The Shade of Shadow Assault comes only from the third strike.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: the three skill texts and the keyword Engulfed In Darkness.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_consume_engulfed_in_darkness_on_hit"
+        ],
+        "validation": "Without the part saved Shred builds keep 0.53 to 0.67 of their damage and Shadow Extraction 0.23 to 0.35. None of them can Freeze a boss or Engulf it. Shadow Assault is unchanged: 79% of its price is the Shade dash on every strike, while other Shades repeat the dash. Three Shades stand after three final strikes, one every 0.64 to 1.34 seconds, so a strike sees 0.97 to 0.99 dashes. Preview pays 0.82 and misses the second weapon's hits, so today's price is low by 1.12 to 1.30 unless a boss kills the Shades."
+      },
+      "verification_questions": [
+        "Do the Shades of Shadow Assault survive area attacks of a boss?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Shred gets the fragments only while the boss is Frozen, Shadow Extraction never gets the backstab. Shadow Assault is still paid per strike.",
+            "test": "tests/test_audited_prices.py::test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has no condition for these triggers."
+          }
+        },
+        "next": "Watch Shades beside a 1.0 boss. Credit Duplicity and Engulf in Darkness as sources for Shadow Extraction."
+      }
+    },
+    {
+      "id": "rain_bolt_spread",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Firestorm, Icestorm and Rain of Arrows"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "hits on a lone enemy"
+      },
+      "summary": "Bolts fall anywhere in the area, so a lone enemy takes only the share that lands near enough. Firestorm: a bolt every 0.2 seconds in 3 m with an impact of 1 m, one storm. Icestorm: every 0.15 seconds in 2.6 m with 0.9 m, up to three storms. Rain of Arrows: every 0.08 seconds in 3.6 m with 0.7 m, one rain. A storm goes on falling while the player casts something else.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: FirestormPlayer, IcestormPlayer and RainOfArrowsPlayer stat sets, ObjectSize 3 to 6 for the ladder bosses, 0.52 m at most.",
+        "url": "https://poe2db.tw/us/Firestorm",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "fire_storm_fireball_delay_ms",
+          "rain_hit_delay_ms",
+          "active_skill_base_secondary_area_of_effect_radius",
+          "firestorm_max_number_of_storms",
+          "icestorm_max_number_of_storms",
+          "rain_of_arrows_delay_per_arrow",
+          "base_number_of_arrow_rains_allowed"
+        ],
+        "validation": "Preview lets every bolt hit the boss. With an even spread and a boss radius of 0.5 m the share is 0.25, 0.29 and 0.11 before area mods. Six saved Firestorm builds keep 0.40 to 0.54 of their paid damage, three Rain of Arrows builds 0.25. In maps the damage per monster takes the same share, and the count of monsters uses the whole storm. Rain of Arrows and Toxic Growth used half a metre as their range, which is the leeway around the cursor."
+      },
+      "verification_questions": [
+        "Do the bolts spread evenly, or do some aim at enemies? The arrow rain has a rain_of_arrows_target_delay_ms of 1200. One aimed arrow in 1.2 seconds would raise its hits by up to 60%."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count the damage numbers of one Firestorm and one arrow rain on a lone boss in 1.0 footage.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The other casts of a rotation cost no storm time while they and the next storm fit into its duration.",
+            "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge lowers the hit rate by the share. Preview is unchanged.",
+            "test": "tests/test_audited_prices.py::test_a_storm_drops_most_bolts_beside_a_lone_boss"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Pack coverage counts the storm area once.",
+            "test": "tests/test_audited_prices.py::test_a_storm_counts_its_share_of_bolts_once_in_maps"
+          }
+        }
+      }
+    },
+    {
+      "id": "herald_ailment_triggers",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "A kill by the main skill"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Heralds and Strike Splash on packs"
+      },
+      "summary": "Herald of Ice explodes when a non-Herald attack hit shatters an enemy, Herald of Thunder charges the next attacks when a Shocked enemy dies, and Herald of Plague passes each Poison of a dead enemy to one within 1.8 m. Elemental Focus and Elemental Confluence stop the ailments the first two need. Maps credit Herald of Plague if one Poison can kill an ordinary monster, and Strike Splash. The other Heralds earn nothing there.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets, ActiveSkills types, KeywordPopups Shatter and MeleeSplash, SupportElementalFocusPlayer and Elemental Confluence descriptions. Counted with work-o/hrun.py on 46 pack options of 17 saved builds, 70 packs each.",
+        "url": "https://poe2db.tw/us/Elemental_Focus",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "cannot_inflict_elemental_ailments"
+        ],
+        "validation": "Monsters added per use, counted on packs of two clusters: Plague 1.4 to 2.7, Splash 2.0, Thunder 0 to 0.2, Ash 0 to 0.3, Blood 0 to 0.1. Ice 0 to 2.5 if the hit that kills may also freeze, else 0 to 0.45. The flat numbers of 1.6 to 2.6 before were on average 1.85 off, the formula 0.11. Heralds also shortened every pack by a fixed amount, which is gone. 235 of 1,929 saved builds once got the bonus of a Herald their main skill could not set off."
+      },
+      "verification_questions": [
+        "Does an enemy at full life that dies to one cold hit shatter and set off Herald of Ice, or must it be Frozen before the killing hit?",
+        "Does Herald of Plague also pass on a Poison when the Poison itself kills, and how long does each jump take?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Settle the first question on 1.0 footage, then pay Herald of Ice by its own weapon hit and radius.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Only Herald of Plague and Strike Splash spread a kill. Second skills as triggers are not counted.",
+            "test": "tests/test_audited_prices.py::test_only_splash_and_deadly_poison_spread_a_kill"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge exports the CannotChill flag. Preview prices the hits of Herald of Ice and Herald of Thunder without the weapon's attack modifiers, see docs/research/pob2-changes.md.",
+            "test": "tests/test_audited_prices.py::test_elemental_focus_stops_the_ailments_a_herald_needs"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The search plans without ailments of the main skill for both supports.",
+            "test": "tests/test_audited_prices.py::test_every_support_that_blocks_elemental_ailments_is_known_to_the_search"
+          }
+        }
+      }
+    },
+    {
+      "id": "hosted_mark_activation_buff",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Hand of Chayula and Called Shots"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Freezing Mark and Voltaic Mark"
+      },
+      "summary": "The buff of a Mark starts when the Mark activates. A Mark in the socket of another skill follows the same rule.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: FreezingMarkPlayer and VoltaicMarkPlayer descriptions.",
+        "url": "https://poe2db.tw/us/Voltaic_Mark",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_base_all_damage_%_to_gain_as_lightning"
+        ],
+        "validation": "Preview switches the buff on with the socket. The engine suspended it only when the Mark was the first gem. 72 saved Marks sit behind a host. Four Storm Wave builds keep 0.78 to 0.81 without it, and a skill that freezes or electrocutes often enough still earns it."
+      },
+      "verification_questions": [
+        "Does a Mark applied by Hand of Chayula activate as often as one cast by hand?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Check on footage how long a pinnacle boss keeps the buff running.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The buff needs 70% coverage from measured buildup, whichever gem hosts the Mark.",
+            "test": "tests/test_audited_prices.py::test_a_mark_behind_another_skill_is_suspended_as_well"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Training and rescoring use the same check."
+          }
+        }
+      }
+    },
+    {
+      "id": "clip_support_firing_share",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Fresh Clip and Rapid Clip"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "bolts reloaded lately"
+      },
+      "summary": "Fresh Clip gives 1% more damage for each bolt reloaded in the last 8 seconds, Rapid Clip 2% for the last 4 seconds. Only bolts that were fired can be reloaded, so walking between packs loses the bonus.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: SupportFreshClipPlayer and SupportRapidClipPlayer stat sets.",
+        "url": "https://poe2db.tw/us/Fresh_Clip",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_damage_+%_final_per_crossbow_bolt_reloaded_in_past_8_seconds"
+        ],
+        "validation": "Preview takes a gun that never stops. Rapid Shot leaders fire 13 to 20% of the time in maps. The engine now pays packs and rares the bonus for the share of time spent firing. Four leaders lose 0.8 to 9.8 points, mostly in maps. Boss fights fire and reload clip by clip, start with one clip reloaded a second earlier and fire nothing while the boss is immune. Nine leaders deal 0.79 to 0.96 of the steady damage there. Three 1.0 films: the last reload ends 0.2 seconds before the first shot against the Arbiter of Ash (https://www.youtube.com/watch?v=TmUiMz1GQZs), about 3 seconds before it at a map boss (https://www.youtube.com/watch?v=2SeqjhqeLYE), and one player reloads nothing. A head start between 0.2 and 3 seconds changes six leaders by at most 0.7 points. Dodging cost those players 0 to 12% of their firing, the engine takes more."
+      },
+      "verification_questions": [
+        "How much of the time in maps does a 1.0 Rapid Shot player fire? One film shows nearly always, the engine 13 to 20%."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Measure the firing share in 1.0 map footage. It could only raise the price.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Maps solve for the share of firing since the last fight. Boss fights count the reloaded bolts.",
+            "test": "tests/test_audited_prices.py::test_a_boss_fight_starts_with_one_reloaded_clip"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge reads the bonus from the multiplier that Preview fills in.",
+            "test": "tests/test_audited_prices.py::test_a_clip_bonus_counts_only_bolts_that_were_fired"
+          }
+        }
+      }
+    },
+    {
+      "id": "mana_tempest_step_out",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Mana Tempest"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Empowered Spells"
+      },
+      "summary": "The storm empowers Spells while the player stands in it, and for 2 seconds after. It drains 1% of maximum mana per second plus 30% of the mana spent, every second, so the drain grows with every Spell. Its cooldown of 1 second does not recover during the buff.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets 295 and ManaTempestPlayer. GGG 0.2.0 and 0.4.0 notes for the drain and the lingering effect.",
+        "url": "https://poe2db.tw/us/Mana_Tempest",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "mana_tempest_mana_cost_%_to_add_to_cost_per_second",
+          "mana_tempest_effects_linger_X_ms",
+          "display_this_skill_cooldown_does_not_recover_during_buff"
+        ],
+        "validation": "Preview keeps the storm up for the whole fight at no cost. Nobody can stay in it. One second inside, 2 seconds of lingering and a cooldown of 1 second give three quarters. About 100 saved builds use it. Four Arc builds keep 0.92 to 0.93 of their damage. Without the skill they keep 0.70 to 0.75. The client text says the cooldown does not recover during the buff, and the lingering time belongs to the buff. Quality 20 adds up to 2 seconds of it, so a good player can reach 83%. Two 1.0 players had the buff for 59% of the vulnerable time of the Arbiter of Divinity (https://www.youtube.com/watch?v=31ui5K0Xtl0) and 54% of their map fights (https://www.youtube.com/watch?v=B_5h5v53kis), which is worth 0.94 of today's price."
+      },
+      "verification_questions": [
+        "Does the drain follow the player outside? A player reported that in September 2026."
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Charge the drain of the second inside.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The drain of the short stay is not charged yet."
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge pays three quarters of the damage gained as Lightning. Preview is unchanged.",
+            "test": "tests/test_audited_prices.py::test_nobody_stands_in_a_mana_tempest_for_the_whole_fight"
+          }
+        }
+      }
+    },
+    {
+      "id": "dark_effigy_debuff_partner",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Essence Drain"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dark Effigy"
+      },
+      "summary": "The Totem only attacks enemies with a Chaos damage over time debuff. The partner that supplies it burns the enemy too, costs mana for every cast, and the Totem costs mana once for each placement of 8 seconds.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: DarkEffigyPlayer, DarkEffigyProjectilePlayer and EssenceDrainPlayer stat sets. Eldritch Empowerment: sacrifice \"when you Cast a Spell\".",
+        "url": "https://poe2db.tw/us/Dark_Effigy",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_totem_duration",
+          "base_number_of_totems_allowed",
+          "base_skill_effect_duration"
+        ],
+        "validation": "The engine cast the partner at full speed without its mana, left out its burn, and charged the Totem for every attack. Preview shows one part of each skill, so the bridge asks for the other one. Four errors nearly cancel for the best build. Paid damage of six saved builds changes by 0.83, 1.41, 0.90, 1.22, 1.45 and 1.17. Eldritch Empowerment no longer raises builds whose main skill is a Totem, because the Totem casts and the player sacrifices nothing."
+      },
+      "verification_questions": [
+        "Does Eldritch Empowerment raise the partner cast by hand, and can the sacrifice be kept up? Then the Abyssal Lich keeps up to 0.97.",
+        "How long does a pinnacle boss leave the Totem alive?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Watch a Dark Effigy boss fight in 1.0 footage for the life of the Totem.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "One schedule pays the placement, the curse, the debuff and the remaining casts of the partner.",
+            "test": "tests/test_paid_debuff.py::test_a_totem_that_feeds_on_a_debuff_pays_its_partner_and_every_placement"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge exports the burn of the partner and the life of the Totem. Preview is unchanged.",
+            "test": "tests/test_paid_debuff.py::test_the_burn_of_the_partner_and_the_life_of_the_totem_come_from_preview"
+          }
+        }
+      }
+    },
+    {
+      "id": "pack_reach_per_use",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "any skill that clears packs"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "map pack"
+      },
+      "summary": "One use of a skill damages as many monsters of a pack as its shape covers. The damage of Minions is already the sum of the army, so only the reach of a single Minion attack counts on top. A plain bolt, arrow or strike hits one monster.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: MonsterVarieties, GrantedEffects and GrantedEffectStatSets of the summoned Skeletons, cone angles of Incinerate, Permafrost Bolts and Incendiary Shot. Packs of eight simulated in two clusters.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_base_area_of_effect_radius",
+          "active_skill_cone_angle",
+          "burst_shot_cone_angle"
+        ],
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2."
+      },
+      "verification_questions": [
+        "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
+        "How wide is the slam of Falling Thunder? The client names a radius of 4 m and no angle."
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Falling Thunder's 90 degrees are assumed.",
+            "test": "tests/test_audited_prices.py::test_a_pack_is_not_counted_once_for_every_minion",
+            "state": "partial"
+          },
+          "trainer": {
+            "note": "The choice of the clear skill uses the same reach.",
+            "test": "tests/test_audited_prices.py::test_a_cone_and_a_bolt_reach_what_their_shape_covers",
+            "state": "partial"
+          },
+          "pob2": {
+            "note": "The bridge reports radius and chains of the Minion skill that Preview prices.",
+            "test": "tests/test_audited_prices.py::test_the_bridge_reports_the_radius_of_the_minions_own_skill",
+            "state": "partial"
+          }
+        },
+        "next": "Count the flat Herald and Strike Splash bonus the same way. Then the shockwave of a Skeletal Brute, which needs a Heavy Stun that map monsters may suffer."
+      }
+    },
+    {
+      "id": "overlap_single_ignite",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Incendiary Shot"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Ignite"
+      },
+      "summary": "Fragments that hit one monster together multiply the damage of the hit. Only the strongest Ignite deals damage, so the burn is paid once.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293, KeywordPopups row Debuff: \"Unless otherwise stated, Debuffs of the same type do not stack — only the copy with the strongest effect applies.\"",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "number_of_additional_ignites_allowed"
+        ],
+        "validation": "The price multiplied hit and burn by the overlap of the fragments. The best Incendiary Shot build deals 63% of its damage as Ignite at an overlap of 6.6 and falls from 44.4 to 26.3. The client has a stat that allows more Ignites, but no modifier, passive or gem in the index grants it."
+      },
+      "verification_questions": [
+        "Does a later patch give players number_of_additional_ignites_allowed, and does one shot then fill the extra places?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "note": "Boss price and maps multiply the hit only.",
+            "test": "tests/test_audited_prices.py::test_maps_do_not_multiply_the_burn_of_overlapping_projectiles",
+            "state": "partial"
+          },
+          "trainer": {
+            "note": "The paid cycle multiplies the hit only.",
+            "test": "tests/test_audited_prices.py::test_projectiles_that_overlap_do_not_multiply_the_ignite",
+            "state": "partial"
+          }
+        },
+        "next": "Check the sources of number_of_additional_ignites_allowed when a saved build uses one."
+      }
+    },
+    {
+      "id": "snap_ailment_supply",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Orb of Storms"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Snap"
+      },
+      "summary": "Snap deals damage only by consuming Freeze, Shock or Ignite, and the enemy cannot suffer that Ailment again for a second. Its rate is therefore the rate at which other skills supply Ailments, and each Ailment sets off a blast of its own strength.",
+      "pricing_constraints": {
+        "interaction_mode": "ailment_consume"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: stat sets 1 to 3 of Snap. The interval of the Orb is that of orb_of_storms_cast_trigger.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The price assumed 1.6 Orb bolts a second and charged neither the casts nor the mana of the supplier. An Orb fires one bolt every four seconds. The blasts scale with 4.45 for Cold, 2.03 for Lightning and 1.81 for Fire, and the price used the wrong one in several builds. The best builds fall from 61.6 to 15.6 with an Orb and from 55.0 to 35.9 with Ball Lightning."
+      },
+      "verification_questions": [
+        "Does casting Snap beside an Orb of Storms draw a bolt from it?",
+        "How often does one Ball Lightning Shock a lone boss on its way past?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "note": "The boss price pays the supplier's time and mana and weights each blast.",
+            "test": "tests/test_audited_prices.py::test_snap_is_paid_for_the_ailments_its_partner_supplies",
+            "state": "partial"
+          },
+          "trainer": {
+            "note": "Training uses the same paid price.",
+            "test": "tests/test_audited_prices.py::test_snap_is_paid_for_the_ailments_its_partner_supplies",
+            "state": "partial"
+          }
+        },
+        "next": "Choose Snap's stat set in the search from the Ailment that is supplied."
       }
     }
   ]

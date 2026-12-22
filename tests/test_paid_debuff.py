@@ -69,3 +69,36 @@ def test_a_depleted_pool_is_not_reported_as_a_fully_funded_refresh():
     impossible = paid_debuff_cycle(replace(stats(), mana_unreserved=9), [spell()], False, 20)
     assert impossible.realized_paid_dps == impossible.mana_throttle_mult == 0
     assert paid_debuff_cycle(stats(), [spell()], False, 20).mana_throttle_mult == 1
+
+
+def test_a_totem_that_feeds_on_a_debuff_pays_its_partner_and_every_placement():
+    totem = GroupWitness(1, "Main", "Dark Effigy", speed=3, own_dps=60, mana_cost=5, included_in_full_dps=True,
+                         debuff_multiplier=2, totem_duration=8, totem_placement_time=.5)
+    fuel = GroupWitness(2, "Co-DPS", "Essence Drain", speed=2, own_dps=80, mana_cost=10, included_in_full_dps=True,
+                        debuff_dps=100, debuff_duration=4)
+    rich = replace(stats(), effective_dps=140, mana_unreserved=10_000)
+    pay = lambda s, *groups, **kw: paid_debuff_cycle(s, list(groups), kw.get("one_button", False), 40)
+    full, poor = pay(rich, totem, fuel), pay(replace(rich, mana_unreserved=50, mana_regen=2), totem, fuel)
+    # 0.5 s of placement in 8 s, and everything else goes into the partner: 60 + 100 + 80 at most.
+    assert 215 < full.realized_paid_dps < 240 and full.setup_uses == 5
+    assert poor.realized_paid_dps < full.realized_paid_dps - 60, "130 mana buy few casts of 10"
+    longer = pay(rich, totem, replace(fuel, debuff_dps=0))
+    assert longer is None and pay(rich, totem) is None and pay(rich, totem, fuel, one_button=True) is None
+
+
+def test_the_burn_of_the_partner_and_the_life_of_the_totem_come_from_preview():
+    from contextlib import closing
+    from poe2_engine.pob_runtime import PoBWorker
+    group = lambda *names, **kw: dict(gems=[dict(name=n, level=20, quality=0) for n in names], includeInFullDPS=True, **kw)
+    with closing(PoBWorker()) as worker:
+        def witness(*groups):
+            ev = worker.evaluate_spec(dict(classId=2, ascendancyId=0, level=90, nodes=[], items=[], config={},
+                                           mainSocketGroup=1, skills=list(groups)))
+            assert ev.ok, ev.error
+            return ev, {g.gem_name: g for g in worker.witness_groups()}
+        _, both = witness(group("Dark Effigy"), group("Essence Drain"))
+        assert both["Dark Effigy"].totem_duration == pytest.approx(8, rel=.01) and both["Dark Effigy"].debuff_multiplier >= 1
+        assert both["Essence Drain"].debuff_dps > 0 and both["Essence Drain"].debuff_duration == pytest.approx(4, rel=.01)
+        assert both["Essence Drain"].chaos_debuff_dps == 0, "the first part has no burn of its own"
+        _, spark = witness(group("Dark Effigy"), group("Spark"))
+        assert spark["Spark"].debuff_dps == 0

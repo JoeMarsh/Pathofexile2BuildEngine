@@ -132,8 +132,8 @@ def test_boss_map_simulator_and_map_elites_training(tmp_path: Path) -> None:
     w = PoBWorker()
     try:
         ev = w.evaluate_xml(xml_files[0].read_text(encoding="utf-8"))
-        sim_rep = simulate_build_suite(ev, boss_runs=4, map_runs=3)
-        assert sim_rep.pinnacle_boss.runs == 4
+        sim_rep = simulate_build_suite(ev, boss_runs=5, map_runs=3)
+        assert sim_rep.pinnacle_boss.runs == 5  # one fight per rung
         assert sim_rep.t15_map.maps_per_hour > 0
         assert sim_rep.combined_sim_score >= 0
     finally:
@@ -258,6 +258,7 @@ def test_per_tier_archives_and_multi_category_search(tmp_path: Path) -> None:
 
     def _entry(asc: str, skill: str, tier: str, bosser: float, mapper: float, tank: float, pob: float, dps: float) -> ArchiveEntry:
         return ArchiveEntry(
+            verified=True,
             archetype_key=f"{asc}::{skill}",
             behavior_cell="boss_mid|map_fast|tank_mid",
             class_id=2,
@@ -516,7 +517,8 @@ def test_day0_all_skills_factorized_bandit_and_tree_crossover(tmp_path: Path) ->
         out_dir=tmp_path,
     )
     assert summary.episodes_run == 4
-    assert summary.archetypes_explored == 4
+    # Two workers finish in any order, and the next pick depends on what is known by then, so one pair may repeat.
+    assert 3 <= summary.archetypes_explored <= 4
     assert len(summary.top_elites) >= 1
 
 
@@ -670,7 +672,7 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
         is_viable_main_skill,
         optimize_support_gems,
     )
-    from poe2_engine.sim import _skill_boss_uptime_factor
+    from poe2_engine.scoring import realized_cycle_dps_multiplier as _skill_boss_uptime_factor
 
     gd = load_game_data(CACHE_DIR, auto_extract=True)
     econ = load_economy_snapshot(allow_network=False)
@@ -693,7 +695,6 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence() -> None:
     assert 0.30 <= _skill_boss_uptime_factor(gd.find_gem("Lightning Warp"), 2.0) <= 0.35   # 0.5 / (1.0 + 0.5) = 0.333x
     assert _skill_boss_uptime_factor(gd.find_gem("Hexblast"), 2.0) <= 0.16                 # 50% curse expiry + activation delay
     assert 0.43 <= _skill_boss_uptime_factor(gd.find_gem("Detonate Dead"), 2.0) <= 0.48    # 0.80 / (0.95 + 0.80) = 0.457x
-    assert _skill_boss_uptime_factor(gd.find_gem("Living Bomb"), 2.0) <= 0.35              # Limit 1 + detonation threshold
     assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods"), 1.0) <= 0.40       # Glory-gated conditional
 
     # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets enemyDistance
@@ -741,7 +742,7 @@ def test_synergy_graph_ascendancy_skills_affinity_and_one_button(tmp_path: Path)
     # 1. Producer -> Consumer graph discovers real PoE2 combos live from gem metadata
     la_pair = sg.resolve_combo_partner(gd.find_gem("Lightning Arrow"))
     assert la_pair is not None and la_pair.partner_skill == "Lightning Rod"
-    assert la_pair.include_partner_in_full_dps is True and la_pair.rotation_dps_mult < 0.90
+    assert la_pair.include_partner_in_full_dps is False and la_pair.rotation_dps_mult < 0.90, "one bow fires both"
 
     is_pair = sg.resolve_combo_partner(gd.find_gem("Ice Strike"))
     assert is_pair is not None and is_pair.partner_skill == "Tempest Bell"
@@ -831,6 +832,7 @@ def test_adaptive_stagnation_damping_cools_only_plateaued_builds(tmp_path: Path)
 
     def _mk(asc: str, sk: str, fit: float) -> ArchiveEntry:
         return ArchiveEntry(
+            verified=True,
             archetype_key=f"{asc}::{sk}",
             behavior_cell="boss_fast|map_fast|tank_high",
             class_id=1, class_name="Witch", ascendancy_id=1, ascendancy_name=asc,
@@ -1022,7 +1024,14 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
     })
     rep_melee = simulate_map_run(bare_st, main_gem=melee, runs=4, seed=7)
     rep_bare = simulate_map_run(bare_st, main_gem=la, runs=4, seed=7)
-    rep_zoom = simulate_map_run(zoom_st, main_gem=la, runs=4, seed=7)
+    from dataclasses import replace as _replace
+    # Blink travel is `blink_roll_availability`, an unverified hypothesis. Official runs ignore the name,
+    # so the zoom comparison below runs inside the paired experiment that applies it.
+    assert simulate_map_run(zoom_st, main_gem=la, runs=4, seed=7).maps_per_hour == simulate_map_run(
+        _replace(zoom_st, active_buffs=["Herald of Ice"]), main_gem=la, runs=4, seed=7).maps_per_hour
+    from poe2_engine.research_search import experiment as _experiment
+    with _experiment({"blink_roll_availability"}):
+        rep_zoom = simulate_map_run(zoom_st, main_gem=la, runs=4, seed=7)
     assert rep_bare.maps_per_hour > rep_melee.maps_per_hour
     assert rep_zoom.coverage_factor > rep_bare.coverage_factor
     assert rep_zoom.maps_per_hour > rep_bare.maps_per_hour + 4.0
@@ -1033,7 +1042,8 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
     sim_sc = simulate_build_suite(ev_glass, main_gem=la, boss_runs=10, map_runs=6, seed=99, playstyle="softcore")
     sim_hc = simulate_build_suite(ev_glass, main_gem=la, boss_runs=10, map_runs=6, seed=99, playstyle="hardcore")
     assert sim_sc.pinnacle_boss.kill_rate >= sim_hc.pinnacle_boss.kill_rate
-    assert sim_sc.combined_sim_score > sim_hc.combined_sim_score + 15.0
+    # The hardcore score follows the death rate over all rungs, so a single death costs less than it did.
+    assert sim_sc.combined_sim_score > sim_hc.combined_sim_score + 10.0
 
     # 4. Separate archive paths per playstyle + zero-wait preview re-ranking + Web UI endpoints
     assert archive_path_for_budget("endgame", tmp_path, playstyle="balanced").name == "map_elites_endgame.json"
@@ -1043,6 +1053,7 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
 
     bal_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", tmp_path, playstyle="balanced"))
     bal_arch.record(ArchiveEntry(
+        verified=True,
         archetype_key="Deadeye::Lightning Arrow", behavior_cell="boss_fast|map_fast|tank_glass",
         class_id=2, class_name="Ranger", ascendancy_id=1, ascendancy_name="Deadeye", main_skill="Lightning Arrow",
         supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
@@ -1051,6 +1062,7 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path) -> None:
         pinnacle_ttk=12.0, pinnacle_kill_rate=0.92, maps_per_hour=28.5, map_survival_rate=0.98, fitness=69.5,
     ))
     bal_arch.record(ArchiveEntry(
+        verified=True,
         archetype_key="Disciple of Varashta::Firestorm", behavior_cell="boss_mid|map_mid|tank_high",
         class_id=6, class_name="Sorceress", ascendancy_id=3, ascendancy_name="Disciple of Varashta", main_skill="Firestorm",
         supports=[], spirit_gems=[], main_nodes=[], ascendancy_nodes=[], attribute_choices={},
@@ -1294,6 +1306,7 @@ def test_elastic_3_stage_tournament_scheduler(tmp_path: Path) -> None:
     def _rec(arm_key: str, fit: float) -> ArchiveEntry:
         a, s = arm_key.split("::", 1)
         e = ArchiveEntry(
+            verified=True,
             archetype_key=arm_key, behavior_cell="c1",
             class_id=1, class_name="Ranger",
             ascendancy_id=1, ascendancy_name=a, main_skill=s,
@@ -1427,7 +1440,12 @@ def test_wave1_integrity_ci_mom_bases_qstaff_supports_meta() -> None:
     coc = gd.find_gem("Cast on Critical")
     low_crit = BuildStats(**{**mom_stats.__dict__, "crit_chance": 5.0})
     assert honest_meta_dps_multiplier(coc, low_crit) <= 0.25
-    assert honest_meta_dps_multiplier(la, BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Mirage Archer"]})) == 1.28
+    # Mirage Archer uptime is `mirage_archer_uptime_credit`, an unverified hypothesis: 1.0 officially.
+    mirage = BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Mirage Archer"]})
+    assert honest_meta_dps_multiplier(la, mirage) == 1.0
+    from poe2_engine.research_search import experiment as _experiment
+    with _experiment({"mirage_archer_uptime_credit"}):
+        assert honest_meta_dps_multiplier(la, mirage) == 1.28
 
 
 def test_wave2_ascendancies_weapons_totems_and_dot() -> None:

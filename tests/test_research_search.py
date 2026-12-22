@@ -38,7 +38,8 @@ def test_paired_patterns_preserve_hit_limits_and_baseline():
         assert pack_pattern(wall)["segments"] != original[1]["segments"]
         assert pack_pattern(wall)["maxHits"] == original[1]["maxHits"] == 1
         assert _next_pack_fraction(wave, 3, 5) == _next_pack_fraction(wave, 3, 0)
-    assert applied == set(ASSUMPTIONS) - {"ghost_dance_shroud_recovery"}
+    assert applied == {"sunder_cascade_contact", "shield_wall_blast_shape", "waystone_adjacent_pack_exposure"}
+    assert applied < set(ASSUMPTIONS)
     assert (pack_pattern(wave), pack_pattern(wall)) == original
 
 
@@ -61,6 +62,7 @@ def test_distinct_elites_and_parents_survive_restart(tmp_path):
             candidate = ArchiveEntry(key, "cell", 2, "Ranger", 1, "Deadeye", "A",
                                      [], [], [456], [], {}, "endgame", *([100.] * 13))
             candidate.fitness, candidate.experimental_fitness = base, estimate
+            candidate.verified = True
             candidate.experimental_rules = ["waystone_adjacent_pack_exposure"]
             archive.record(candidate)
             scheduler.choose(i)

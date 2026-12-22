@@ -37,6 +37,10 @@ def apply_process_priority(priority: str | None = None) -> bool:
             k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
             k32.SetPriorityClass.restype = ctypes.c_int
             handle = k32.GetCurrentProcess()
+            if cls == 0x40 and hasattr(k32, "SetProcessInformation"):
+                # Under memory pressure Windows takes pages of low memory priority (2 of 5) first.
+                k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+                k32.SetProcessInformation(handle, 0, ctypes.byref(ctypes.c_uint32(2)), 4)
             return bool(k32.SetPriorityClass(handle, cls))
         if hasattr(os, "nice"):
             os.nice(15 if lvl in ("low", "idle", "1", "true") else 10)
@@ -106,6 +110,8 @@ class BuildStats:
     # Fraction of a combined paid recovery budget actually banked above full.
     # None means the encounter is using unpriced native leech.
     paid_overflow_fraction: float | None = None
+    # combat_mechanics.CompoundingBurn when the damage ramps up instead of landing at an average rate.
+    burn: Any = None
     mana_leech_rate: float = 0.0
     es_leech_rate: float = 0.0
     life_on_hit_rate: float = 0.0
@@ -122,6 +128,7 @@ class BuildStats:
     fork_count: float = 0.0
     active_buffs: list[str] = field(default_factory=list)
     blasphemy_curses: list[str] = field(default_factory=list)
+    element_rolls: dict[str, tuple[float, float]] = field(default_factory=dict)  # lowest and highest roll of one hit
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
     ignite_chance_per_hit: float = 0.0
@@ -145,6 +152,8 @@ class BuildStats:
     cannot_dodge_roll: bool = False
     no_life_flask_recovery: bool = False
     recovery_flasks: dict | None = None
+    upkeep_mana: float = 0.0  # per second, for curses, Marks and Offerings
+    es_share: float = 1.0  # share of the paid damage that its Energy Shield cost leaves, for fights that pay it live
     chaos_immune: bool = False
     mind_over_matter_pct: float = 0.0
     mana_unreserved: float = 0.0
@@ -205,6 +214,9 @@ class BuildStats:
     firing_rate: float = 0.0
     reload_time: float = 0.0
     effective_reload_time: float = 0.0
+    clip_bonus: float = 0.0  # damage from bolts reloaded lately, at steady fire
+    clip_parts: list[list[float]] = field(default_factory=list)  # seconds a reloaded bolt counts, percent more per bolt
+    blink_cooldown: float = 0.0
     vampiric_support_interval: float = 0.0
     maximum_rage: float = 30.0
     current_rage: float = 0.0
@@ -250,6 +262,7 @@ class BuildStats:
     equipped_weapon2_type: str = ""
     hollow_palm_active: bool = False
     cold_cannot_freeze: bool = False
+    cannot_chill: bool = False
     lightning_can_freeze: bool = False
     fire_can_shock: bool = False
     cold_can_ignite: bool = False
@@ -268,6 +281,8 @@ class BuildStats:
     consumes_freeze: bool = False
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
+    minion_area_radius: float = 0.0  # of the Minion's priced skill, in PoB units of 0.1 m
+    minion_chains: float = 0.0
     minion_hit_chance: float = 0.0
     minion_rage_on_hit: float = 0.0
     minion_rage: float = 0.0
@@ -283,18 +298,20 @@ class BuildStats:
     skill_cooldown: float = 0.0
     chaos_not_double_es_damage: bool = False
 
-    def hits_per_use(self, xbow_clip: float = 1.0) -> float:
-        """PoB can report speed in strikes or bolts while charging once per use."""
-        return max(1.0, float(xbow_clip), float(self.average_burst_hits or 0.0))
+    def hits_per_use(self) -> float:
+        """PoB can report speed in strikes while charging once per use. Each crossbow bolt is a use of its own."""
+        return max(1.0, float(self.average_burst_hits or 0.0))
 
-    def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+    def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
         """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        if self.skill_flags.get("channel") and self.mana_per_second_cost > 0:
+            return self.mana_per_second_cost  # the cost per use is paid once, when the channel starts
         if self.mana_per_second_cost > 0 and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
-        hits_per_use = self.hits_per_use(xbow_clip)
+        hits_per_use = self.hits_per_use()
         per_use = (max(0.0, self.mana_cost) / hits_per_use) * rate
         mps = max(0.0, self.mana_per_second_cost)
         if self.mana_cost > 0.0 and hits_per_use > 1.0:
@@ -302,14 +319,14 @@ class BuildStats:
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and mps > 0.0) else 1.0
         return max(per_use, mps * ch_duty)
 
-    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
         """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
         if (self.life_per_second_cost > 0 or self.life_percent_per_second_cost > 0) and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
-        hits_per_use = self.hits_per_use(xbow_clip)
+        hits_per_use = self.hits_per_use()
         pct_use = max(0.0, self.life_percent_cost) * max(0.0, self.life) / 100.0
         pct_ps = max(0.0, self.life_percent_per_second_cost) * max(0.0, self.life) / 100.0
         per_use = ((max(0.0, self.life_cost) + pct_use) / hits_per_use) * rate
@@ -317,15 +334,15 @@ class BuildStats:
         if (self.life_cost > 0.0 or pct_use > 0.0) and hits_per_use > 1.0:
             lps = lps / hits_per_use
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and pct_use <= 0.0 and lps > 0.0) else 1.0
-        bm_drain = self.effective_mana_drain_per_sec(rate, xbow_clip) if self.blood_magic else 0.0
+        bm_drain = self.effective_mana_drain_per_sec(rate) if self.blood_magic else 0.0
         return max(per_use, lps * ch_duty) + bm_drain
 
-    def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, xbow_clip: float = 1.0) -> float:
+    def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
         """Active Energy Shield drain/sec from ESCost, ESPerSecondCost (e.g. Derange), and Covenant of K'Tash (5%/s max ES)."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
         if self.es_per_second_cost > 0 and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
-        hits_per_use = self.hits_per_use(xbow_clip)
+        hits_per_use = self.hits_per_use()
         per_use = (max(0.0, self.es_cost) / hits_per_use) * rate
         eps = max(0.0, self.es_per_second_cost)
         if self.es_cost > 0.0 and hits_per_use > 1.0:
@@ -373,6 +390,8 @@ class BuildStats:
             minion_enemy_armour=float(d.get("minionEnemyArmour", 0.0)),
             minion_speed=float(d.get("minionSpeed", 0.0)),
             minion_hit_dps=float(d.get("minionHitDPS", 0.0)),
+            minion_area_radius=float(d.get("minionAreaRadius", 0.0)),
+            minion_chains=float(d.get("minionChains", 0.0)),
             active_minion_limit=int(d.get("activeMinionLimit", 0)),
             skill_cooldown=float(d.get("skillCooldown", 0.0)),
             crit_chance=float(d.get("critChance", 0.0)),
@@ -434,6 +453,7 @@ class BuildStats:
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
             active_buffs=[str(b) for b in buffs],
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
+            element_rolls={str(k): (float(v[0]), float(v[1])) for k, v in (d.get("elementRolls") or {}).items()},
             shock_chance=float(d.get("shockChance", 0.0)),
             ignite_chance=float(d.get("igniteChance", d.get("igniteChancePerHit", 0.0))),
             ignite_chance_per_hit=float(d.get("igniteChancePerHit", d.get("igniteChance", 0.0))),
@@ -516,6 +536,9 @@ class BuildStats:
             firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
             reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
             effective_reload_time=max(0.0, float(d.get("effectiveReloadTime", 0.0) or 0.0)),
+            clip_bonus=max(0.0, float((d.get("clipBonus") or [0.0])[0] or 0.0)),
+            clip_parts=[[float(s), float(p)] for s, p in (d.get("clipBonus") or [0, []])[1] or ()],
+            blink_cooldown=max(0.0, float(d.get("blinkCooldown", 0.0) or 0.0)),
             vampiric_support_interval=max(0.0, float(d.get("vampiricSupportInterval") or 0)),
             maximum_rage=max(0.0, float(d.get("maximumRage", 30.0) or 0)),
             current_rage=max(0.0, float(d.get("currentRage", 0) or 0)),
@@ -561,6 +584,7 @@ class BuildStats:
             equipped_weapon2_type=str(d.get("equippedWeapon2Type", "") or ""),
             hollow_palm_active=bool(d.get("hollowPalmActive", False)),
             cold_cannot_freeze=bool(d.get("coldCannotFreeze", False)),
+            cannot_chill=bool(d.get("cannotChill", False)),
             lightning_can_freeze=bool(d.get("lightningCanFreeze", False)),
             fire_can_shock=bool(d.get("fireCanShock", False)),
             cold_can_ignite=bool(d.get("coldCanIgnite", False)),
@@ -695,6 +719,8 @@ class GroupWitness:
     wither_period: float = 0.0
     chaos_debuff_dps: float = 0.0
     debuff_multiplier: float = 0.0
+    debuff_dps: float = 0.0  # Chaos damage over time of a second part that is not selected
+    debuff_duration: float = 0.0
     curse_delay: float = 0.0
     impales_per_hit: float = 0.0
     trigger_rate: float = 0.0
@@ -715,10 +741,16 @@ class GroupWitness:
     blade_hits: float = 0.0
     blade_hit_rate: float = 0.0
     impale_applications_per_hit: float = 0.0
+    stat_set: int = 0
     infusion_element: str = ""
     infusion_base_dps: float = 0.0
     infusion_base_ignite: float = 0.0
     siphon_fire: float = 0.0
+    mana_fuel: float = 0.0
+    flammability: float = 0.0
+    skeletons: int = 0  # Skeletons this group keeps
+    revival_time: float = 0.0
+    skewered: int = 0  # Skeletons one cast of an Offering takes
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
@@ -726,10 +758,16 @@ class GroupWitness:
             index=int(d.get("index", 1) or 1),
             label=str(d.get("label", "") or ""),
             gem_name=str(d.get("gemName", "") or ""),
+            stat_set=int(d.get("statSet") or 0),
             infusion_element=str(d.get("infusionElement") or ""),
             infusion_base_dps=max(0.0, float(d.get("infusionBaseDps") or 0)),
             infusion_base_ignite=max(0.0, float(d.get("infusionBaseIgnite") or 0)),
             siphon_fire=max(0.0, float(d.get("siphonFire") or 0)),
+            mana_fuel=max(0.0, float(d.get("manaFuel") or 0)),
+            flammability=max(0.0, float(d.get("flammability") or 0)),
+            skeletons=max(0, int(d.get("skeletons") or 0)),
+            revival_time=max(0.0, float(d.get("revivalTime") or 0)),
+            skewered=max(0, int(d.get("skewered") or 0)),
             nested_hazards=[cls.from_dict(w) for w in d.get("nestedHazards") or () if isinstance(w, dict)],
             gem_id=str(d.get("gemId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],
@@ -759,6 +797,8 @@ class GroupWitness:
             wither_period=max(0.0, float(d.get("witherPeriod") or 0)),
             chaos_debuff_dps=max(0.0, float(d.get("chaosDebuffDps") or 0)),
             debuff_multiplier=max(0.0, float(d.get("debuffMultiplier") or 0)),
+            debuff_dps=max(0.0, float(d.get("debuffDps") or 0)),
+            debuff_duration=max(0.0, float(d.get("debuffDuration") or 0)),
             curse_delay=max(0.0, float(d.get("curseDelay") or 0)),
             impales_per_hit=max(0.0, float(d.get("impalesPerHit") or 0)),
             cast_repeats=max(1.0, float(d.get("castRepeats") or 1)),

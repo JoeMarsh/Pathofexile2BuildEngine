@@ -24,7 +24,7 @@ try:
     import sqlite3
 except ImportError:  # Pyodide / WASM stdlib unvendors sqlite3
     sqlite3 = None  # type: ignore[assignment]
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -179,6 +179,60 @@ class PricingConstraints:
         )
 
 
+PART_KINDS: tuple[str, ...] = ("fixed_value", "eligibility", "frequency", "benefit")
+PART_STATES: tuple[str, ...] = ("supported", "unresolved", "excluded")
+
+
+def _low_tuple(values: Any) -> tuple[str, ...]:
+    return tuple(str(v).strip().lower() for v in (values or ()) if str(v).strip())
+
+
+@dataclass(frozen=True)
+class EligibilityRule:
+    """Rule-local eligibility beyond endpoint matching.
+
+    Endpoint tokens keep their OR meaning. These lists narrow one rule without
+    changing that language. `requires` lists need every entry. `excludes` lists
+    reject on any entry. A stat exclusion needs the acting skill's stat IDs. When
+    the caller cannot supply them the rule is denied, never assumed clean.
+    """
+
+    consumer_requires_tags: tuple[str, ...] = ()
+    consumer_excludes_tags: tuple[str, ...] = ()
+    consumer_excludes_stats: tuple[str, ...] = ()
+    producer_excludes_stats: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "EligibilityRule":
+        data = data or {}
+        unknown = set(data) - {f for f in cls.__dataclass_fields__}
+        if unknown:
+            raise ValueError(f"Unsupported eligibility keys: {sorted(unknown)}")
+        return cls(**{k: _low_tuple(data.get(k)) for k in cls.__dataclass_fields__})
+
+    @property
+    def needs_consumer_stats(self) -> bool:
+        return bool(self.consumer_excludes_stats)
+
+    @property
+    def needs_producer_stats(self) -> bool:
+        return bool(self.producer_excludes_stats)
+
+
+@dataclass(frozen=True)
+class RulePart:
+    """One separately evidenced part of a rule. Only `supported` can earn credit."""
+
+    id: str
+    kind: str
+    state: str
+    data: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+    @property
+    def supported(self) -> bool:
+        return self.state == "supported"
+
+
 @dataclass(frozen=True)
 class VerifiedInteraction:
     id: str
@@ -191,14 +245,29 @@ class VerifiedInteraction:
     verification_questions: tuple[str, ...] = ()
     # Audit metadata only. Never include it in tier resolution or pricing.
     coverage: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    eligibility: EligibilityRule = field(default_factory=EligibilityRule)
+    parts: tuple[RulePart, ...] = ()
+    # Unmet scoring prerequisites found by strict validation. A blocked rule keeps its recorded status
+    # but prices as an unverified hypothesis until its evidence is completed.
+    credit_blockers: tuple[str, ...] = field(default=(), compare=False)
+
+    def part(self, part_id: str) -> RulePart | None:
+        return next((p for p in self.parts if p.id == part_id), None)
+
+    def part_supported(self, part_id: str) -> bool:
+        """True only for a declared, supported part of a verified rule."""
+        part = self.part(part_id)
+        return bool(self.is_verified and part is not None and part.supported)
 
     @property
     def tier(self) -> int:
+        if self.status == "verified" and self.credit_blockers:
+            return 2
         return _STATUS_TO_TIER.get(self.status, 3)
 
     @property
     def is_verified(self) -> bool:
-        return self.status == "verified"
+        return self.status == "verified" and not self.credit_blockers
 
     @property
     def is_disproved(self) -> bool:
@@ -229,7 +298,101 @@ class VerifiedInteraction:
             evidence=dict(data.get("evidence") or {}),
             verification_questions=tuple(str(q) for q in (data.get("verification_questions") or ()) if str(q).strip()),
             coverage=dict(data.get("coverage") or {}),
+            eligibility=EligibilityRule.from_dict(data.get("eligibility")),
+            parts=_parse_parts(data.get("parts"), data.get("id")),
         )
+
+
+def _parse_parts(raw: Any, rule_id: Any) -> tuple[RulePart, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ValueError(f"parts must be an object for {rule_id!r}")
+    out = []
+    for pid, body in raw.items():
+        if not isinstance(body, dict):
+            raise ValueError(f"part {pid!r} of {rule_id!r} must be an object")
+        kind, state = str(body.get("kind", "")), str(body.get("state", ""))
+        if kind not in PART_KINDS or state not in PART_STATES:
+            raise ValueError(f"part {pid!r} of {rule_id!r} has unsupported kind or state")
+        out.append(RulePart(id=str(pid), kind=kind, state=state, data=dict(body)))
+    return tuple(out)
+
+
+def rule_eligibility(
+    rule: "VerifiedInteraction",
+    *,
+    producer_tags: set[str] | frozenset[str] | tuple[str, ...] = (),
+    consumer_tags: set[str] | frozenset[str] | tuple[str, ...] = (),
+    producer_stats: set[str] | frozenset[str] | tuple[str, ...] | None = None,
+    consumer_stats: set[str] | frozenset[str] | tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Apply a rule's local requirements and exclusions. Returns (eligible, reason).
+
+    Pass `None` for stats that are unknown. An empty collection means the
+    skill was resolved and carries none of them.
+    """
+    e = rule.eligibility
+    c_tags = {str(t).lower() for t in consumer_tags}
+    missing = [t for t in e.consumer_requires_tags if t not in c_tags]
+    if missing:
+        return False, "consumer_missing_required_tag:" + "|".join(missing)
+    hit = [t for t in e.consumer_excludes_tags if t in c_tags]
+    if hit:
+        return False, "consumer_excluded_tag:" + "|".join(hit)
+    for side, needed, stats in (
+        ("consumer", e.consumer_excludes_stats, consumer_stats),
+        ("producer", e.producer_excludes_stats, producer_stats),
+    ):
+        if not needed:
+            continue
+        if stats is None:
+            return False, f"{side}_exclusion_stats_unavailable"
+        low = {str(x).lower() for x in stats}
+        hit = [x for x in needed if x in low]
+        if hit:
+            return False, f"{side}_excluded_stat:" + "|".join(hit)
+    return True, ""
+
+
+_SKILL_STATS_CACHE: dict[str, Any] = {}
+
+
+def known_skill_stats(name: str) -> frozenset[str] | None:
+    """Client stat IDs for a skill, or None when they cannot be trusted for eligibility.
+
+    None covers a missing index, an unknown skill, and a skill whose requested level had no row
+    (its values would come from another level). The result is the union over the skill's stat
+    sets, so use it only for exclusions. `skill_stat_sets` keeps the sets apart.
+    """
+    if "index" not in _SKILL_STATS_CACHE:
+        try:
+            cat = extract_mechanic_primitives()
+            _SKILL_STATS_CACHE["index"] = {
+                k.strip().lower(): frozenset(v) for k, v in (cat.skill_stats_index or {}).items()
+            }
+            _SKILL_STATS_CACHE["sets"] = {
+                k.strip().lower(): dict(v) for k, v in (cat.skill_stat_sets_index or {}).items()
+            }
+            _SKILL_STATS_CACHE["fallbacks"] = {
+                k.strip().lower(): v for k, v in (cat.skill_level_fallbacks or {}).items()
+            }
+        except Exception:
+            _SKILL_STATS_CACHE["index"] = None
+    index = _SKILL_STATS_CACHE["index"]
+    if index is None:
+        return None
+    key = (name or "").strip().lower()
+    if key in _SKILL_STATS_CACHE.get("fallbacks", {}):
+        return None
+    return index.get(key)
+
+
+def skill_stat_sets(name: str) -> dict[str, frozenset[str]] | None:
+    """Stat IDs per stat set ("<effect id>:<row>") for a skill, or None under the same rules as above."""
+    if known_skill_stats(name) is None:
+        return None
+    return dict(_SKILL_STATS_CACHE.get("sets", {}).get((name or "").strip().lower(), {}))
 
 
 @dataclass(frozen=True)
@@ -246,7 +409,11 @@ class InteractionRegistry:
         return [it for it in self.interactions if it.status == status]
 
     def verified(self) -> list[VerifiedInteraction]:
-        return self.by_status("verified")
+        """Rules that may earn credit: recorded as verified and free of credit blockers."""
+        return [it for it in self.interactions if it.is_verified]
+
+    def credit_blocked(self) -> list[VerifiedInteraction]:
+        return [it for it in self.interactions if it.credit_blockers]
 
     def hypotheses(self) -> list[VerifiedInteraction]:
         return self.by_status("unverified_hypothesis")
@@ -265,7 +432,16 @@ def load_verified_interactions(path: Path | str | None = None) -> InteractionReg
     if path is None and _DEFAULT_REGISTRY_CACHE is not None:
         return _DEFAULT_REGISTRY_CACHE
     raw = json.loads(resolved.read_text(encoding="utf-8"))
-    items = tuple(VerifiedInteraction.from_dict(entry) for entry in (raw.get("interactions") or ()))
+    from .registry_validation import validate
+
+    found = validate(raw)
+    if found.errors:
+        raise ValueError(f"{resolved.name} failed strict validation: " + "; ".join(found.errors[:8])
+                         + (f" (+{len(found.errors) - 8} more)" if len(found.errors) > 8 else ""))
+    items = tuple(
+        replace(VerifiedInteraction.from_dict(entry), credit_blockers=tuple(found.credit_blockers.get(entry["id"], ())))
+        for entry in raw["interactions"]
+    )
     by_id: dict[str, VerifiedInteraction] = {}
     for item in items:
         if item.id in by_id:
@@ -290,11 +466,12 @@ def classify_interaction_tier(
     rule_id: str | None = None,
     producer_tags: set[str] | frozenset[str] = frozenset(),
     consumer_tags: set[str] | frozenset[str] = frozenset(),
-    producer_stats: set[str] | frozenset[str] = frozenset(),
-    consumer_stats: set[str] | frozenset[str] = frozenset(),
+    producer_stats: set[str] | frozenset[str] | None = None,
+    consumer_stats: set[str] | frozenset[str] | None = None,
     producer_primitives: set[str] | frozenset[str] = frozenset(),
     consumer_primitives: set[str] | frozenset[str] = frozenset(),
     consumer_primitive_filter: str | None = None,
+    rejected: list[tuple[VerifiedInteraction, str]] | None = None,
 ) -> tuple[int, VerifiedInteraction | None]:
     """Classify a `(producer, consumer)` interaction into Tier 1 / 2 / 3.
 
@@ -304,10 +481,16 @@ def classify_interaction_tier(
     """
     reg = registry if registry is not None else load_verified_interactions()
     if rule_id is not None:
+        # Status lookup by ID. Pricing applies `rule_eligibility` separately.
         rule = reg.get(rule_id)
         if rule is None:
             return 3, None
         return rule.tier, rule
+
+    def resolved(given: set[str] | frozenset[str] | None, needed: bool, name: str):
+        if given is not None or not needed:
+            return given
+        return known_skill_stats(name)
 
     best_score: tuple[int, int, int] = (-1, -1, -1)
     best_rule: VerifiedInteraction | None = None
@@ -315,14 +498,31 @@ def classify_interaction_tier(
         if consumer_primitive_filter and rule.consumer.primitive != consumer_primitive_filter:
             continue
         p_score = rule.producer.matches(
-            producer, tags=producer_tags, stats=producer_stats, primitives=producer_primitives
+            producer, tags=producer_tags, stats=producer_stats or frozenset(), primitives=producer_primitives
         )
         if p_score <= 0:
             continue
         c_score = rule.consumer.matches(
-            consumer, tags=consumer_tags, stats=consumer_stats, primitives=consumer_primitives
+            consumer, tags=consumer_tags, stats=consumer_stats or frozenset(), primitives=consumer_primitives
         )
         if c_score <= 0:
+            if rejected is not None and p_score >= 3 and rule.eligibility != EligibilityRule():
+                # Keep a reason when a named producer meets a consumer its rule rules out.
+                _ok, reason = rule_eligibility(rule, producer_tags=producer_tags, consumer_tags=consumer_tags,
+                                               producer_stats=(), consumer_stats=())
+                rejected.append((rule, reason or "consumer_endpoint_mismatch"))
+            continue
+        # A pair the rule itself excludes is not an instance of the rule.
+        eligible, reason = rule_eligibility(
+            rule,
+            producer_tags=producer_tags,
+            consumer_tags=consumer_tags,
+            producer_stats=resolved(producer_stats, rule.eligibility.needs_producer_stats, producer),
+            consumer_stats=resolved(consumer_stats, rule.eligibility.needs_consumer_stats, consumer),
+        )
+        if not eligible:
+            if rejected is not None:
+                rejected.append((rule, reason))
             continue
         # Mode-specific disproved sub-claims (e.g. multi_segment_shotgun) must not
         # shadow an orthogonal verified interaction unless explicitly requested.
@@ -382,6 +582,8 @@ class DestructibleObjectSpec:
     skill_types: tuple[str, ...] = ()
     stat_ids: tuple[str, ...] = ()
     source_note: str = ""
+    # Automatic firing interval of the object itself, when the client states one.
+    bolt_interval_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -432,6 +634,13 @@ class PrimitiveCatalog:
     skill_types_index: dict[str, set[str]] = field(default_factory=dict)
     skill_tags_index: dict[str, set[str]] = field(default_factory=dict)
     skill_weapons_index: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Stats per stat set, keyed "<effect id>:<stat set row>". `skill_stats_index` is their union per
+    # display name and is only safe for exclusions, where any flagged set excludes the skill.
+    skill_stat_sets_index: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)
+    # Skills whose requested level had no row, as (requested, resolved). Their stats are not used
+    # for eligibility because the values belong to a different level.
+    skill_level_fallbacks: dict[str, tuple[int, int]] = field(default_factory=dict)
+    requested_level: int = 20
     db_path: str = ""
 
     def payoffs_by_kind(self, primitive_kind: str) -> list[PayoffPrimitiveSpec]:
@@ -624,6 +833,9 @@ def _extract_player_skills_from_sqlite(
     skill_types_index: dict[str, set[str]] = {}
     skill_tags_index: dict[str, set[str]] = {}
     skill_weapons_index: dict[str, tuple[str, ...]] = {}
+    skill_stat_sets_index: dict[str, dict[str, frozenset[str]]] = {}
+    skill_level_fallbacks: dict[str, tuple[int, int]] = {}
+    _level_notes: dict[str, list[tuple[bool, bool, int | None]]] = {}
 
     seen_destructible_names: set[str] = set()
 
@@ -713,6 +925,11 @@ def _extract_player_skills_from_sqlite(
 
         stat_keys = set(all_stats.keys())
         skill_stats_index.setdefault(display_name, set()).update(stat_keys)
+        for ss_rid, ss_map in zip(ss_ids, per_ss_stats):
+            skill_stat_sets_index.setdefault(display_name, {})[f"{ge_id}:{ss_rid}"] = frozenset(ss_map)
+        single_level_support = is_support and set(lvl_rows) == {1}
+        fell_back = eff_level is not None and eff_level != level and not single_level_support
+        _level_notes.setdefault(display_name, []).append((ge_id in gems_by_ge_id, fell_back, eff_level))
         skill_types_index.setdefault(display_name, set()).update(st_names)
         skill_tags_index.setdefault(display_name, set()).update(tags)
         if weapons and display_name not in skill_weapons_index:
@@ -768,6 +985,7 @@ def _extract_player_skills_from_sqlite(
                 dur_ms = _stat_val(all_stats, "base_skill_effect_duration", "base_secondary_skill_effect_duration") or 0.0
                 exp_delay_ms = _stat_val(all_stats, "wall_expand_delay_ms") or 0.0
                 rep_ms = _stat_val(all_stats, "base_cooldown_modifiable_repeat_interval_ms") or 0.0
+                bolt_ms = _stat_val(all_stats, "orb_of_storms_base_bolt_frequency_ms") or 0.0
                 req_combo = int(round(_stat_val(all_stats, "active_skill_required_number_of_combo_stacks") or 0.0))
 
                 relevant_stats = tuple(
@@ -814,6 +1032,7 @@ def _extract_player_skills_from_sqlite(
                     tags=tags,
                     skill_types=tuple(sorted(st_names)),
                     stat_ids=relevant_stats,
+                    bolt_interval_s=round(bolt_ms / 1000.0, 3),
                 )
                 seen_destructible_names.add(display_name)
 
@@ -1116,6 +1335,14 @@ def _extract_player_skills_from_sqlite(
                 role, state = mapped
                 state_edges.append(StateEdge(display_name, src_kind, role, state, f"SkillType.{st_name}"))
 
+    # A display name can cover several effects. The gem's own effect decides. Without one, any
+    # effect that fell back marks the name.
+    for name, notes in _level_notes.items():
+        own = [n for n in notes if n[0]] or notes
+        bad = [n for n in own if n[1]]
+        if bad:
+            skill_level_fallbacks[name] = (int(level), int(bad[0][2]))
+
     return (
         destructibles,
         payoffs,
@@ -1124,6 +1351,8 @@ def _extract_player_skills_from_sqlite(
         skill_types_index,
         skill_tags_index,
         skill_weapons_index,
+        skill_stat_sets_index,
+        skill_level_fallbacks,
     )
 
 
@@ -1305,6 +1534,8 @@ def extract_mechanic_primitives(
             skill_types_index,
             skill_tags_index,
             skill_weapons_index,
+            skill_stat_sets_index,
+            skill_level_fallbacks,
         ) = _extract_player_skills_from_sqlite(conn, level, gems_by_ge_id, gems_by_name, pob_st_map)
 
     extra_payoffs, extra_edges = _extract_tree_and_unique_primitives(resolved_tree, resolved_uniques)
@@ -1335,5 +1566,8 @@ def extract_mechanic_primitives(
         skill_types_index=skill_types_index,
         skill_tags_index=skill_tags_index,
         skill_weapons_index=skill_weapons_index,
+        skill_stat_sets_index=skill_stat_sets_index,
+        skill_level_fallbacks=skill_level_fallbacks,
+        requested_level=int(level),
         db_path=str(resolved_db),
     )

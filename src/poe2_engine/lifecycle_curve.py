@@ -610,8 +610,14 @@ def evaluate_playstyle_variants(
     format_skills_fn: Any,
     alt_entries: dict[str, ArchiveEntry] | None = None,
     base_search: dict[str, Any] | None = None,
+    base_is_priced: bool = False,
+    priced_fn: Any = None,
 ) -> dict[str, Any]:
-    """Evaluate canonical Softcore and Hardcore Endgame variants + honest hcViable status (v3.0)."""
+    """Evaluate canonical Softcore and Hardcore Endgame variants + honest hcViable status (v3.0).
+
+    A role trained for its own entry is published as that entry was priced (`base_is_priced` for the base,
+    `priced_fn` for the alternates). Only a role without such a build is derived here by re-tuning another one.
+    """
     st_bal = base_ev.stats
     base_ev_paid = _ev_with_paid_dps(base_ev, base_paid_dps)
     clear_gem_bal = gd.gems_by_name.get(base_entry.clear_skill) if (base_entry.clear_skill and not s1b) else None
@@ -987,55 +993,68 @@ def evaluate_playstyle_variants(
             search=search,
         )
 
-    # Canonical Softcore (Balanced merged into Softcore in v3.0)
-    best_sc = bal_variant
-    sc_adapted = _eval_candidate_for_playstyle(base_entry, "softcore", try_def_tree_swap=False)
-    if (sc_adapted["score"], sc_adapted["dps"]) > (best_sc["score"], best_sc["dps"]):
-        best_sc = sc_adapted
-    alt_sc = (alt_entries or {}).get("softcore")
-    if alt_sc is not None and alt_sc.main_nodes != base_entry.main_nodes:
-        sc_ded = _eval_candidate_for_playstyle(alt_sc, "softcore", try_def_tree_swap=False)
-        if (sc_ded["score"], sc_ded["dps"]) > (best_sc["score"], best_sc["dps"]):
-            best_sc = sc_ded
+    base_role = "hardcore" if base_entry.playstyle == "hardcore" else "softcore"
 
-    # Hardcore: evaluate base under HC rules, defensively re-tuned base, and optional dedicated HC fork entry
-    sim_bal_hc = simulate_build_suite(
-        base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
-    )
-    sc_bal_hc = score_evaluation(
-        base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
-    )
-    best_hc = _pack_variant(
-        base_ev, base_paid_dps, sim_bal_hc, sc_bal_hc.overall, bal_pob_code, bal_skills_ui,
-        [int(n) for n in (base_spec.get("nodes") or ())],
-    )
-    hc_adapted = _eval_candidate_for_playstyle(base_entry, "hardcore", try_def_tree_swap=True)
-    if (
-        is_hardcore_viable_stats(hc_adapted, stage="endgame"),
-        hc_adapted["hcStressPassed"],
-        hc_adapted["oneShotDeaths"] == 0,
-        hc_adapted["mapSurvivalPct"] >= 100.0,
-        hc_adapted["score"],
-        hc_adapted["ehp"],
-    ) > (
-        is_hardcore_viable_stats(best_hc, stage="endgame"),
-        best_hc["hcStressPassed"],
-        best_hc["oneShotDeaths"] == 0,
-        best_hc["mapSurvivalPct"] >= 100.0,
-        best_hc["score"],
-        best_hc["ehp"],
-    ):
-        best_hc = hc_adapted
-    alt_hc = (alt_entries or {}).get("hardcore")
-    if alt_hc is not None and (alt_hc.main_nodes != base_entry.main_nodes or alt_hc.equipped_uniques != base_entry.equipped_uniques):
-        hc_ded = _eval_candidate_for_playstyle(alt_hc, "hardcore", try_def_tree_swap=False)
+    def _priced_variant(role: str) -> dict[str, Any] | None:
+        """This role's own trained build, exactly as it was priced, or None when no entry saves one."""
+        own = base_is_priced and role == base_role
+        alt = None if own else (alt_entries or {}).get(role)
+        if own:
+            entry, spec_p, ev_p, paid_p = base_entry, base_spec, base_ev, base_paid_dps
+        elif alt is not None and priced_fn is not None and alt.playstyle == role:
+            build = priced_fn(worker, gd, econ, alt, alt.budget_tier, s1b)
+            if build is None:
+                return None
+            entry, spec_p, ev_p = alt, build.spec, build.evaluation
+            paid_p = build.report.witnessed_effective_dps or ev_p.stats.effective_dps
+        else:
+            return None
+        ev_paid = _ev_with_paid_dps(ev_p, paid_p)
+        clear = gd.gems_by_name.get(entry.clear_skill) if (entry.clear_skill and not s1b) else None
+        sim_p = simulate_build_suite(ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle=role,
+                                     tier_name="endgame", clear_gem=clear)
+        score_p = score_evaluation(ev_paid, BUDGET_TIERS["endgame"], gem,
+                                   estimated_divines=entry.estimated_divines, playstyle=role)
+        return _pack_variant(
+            ev_p, paid_p, sim_p, score_p.overall, encode_pob_code(ev_p.pob_xml),
+            format_skills_fn(gd, spec_p.get("skills") or [], entry), [int(n) for n in (spec_p.get("nodes") or ())],
+            cand_e=entry, raw_items_v=list(spec_p.get("items") or ()), variant_spec=spec_p,
+        )
+
+    # Canonical Softcore (Balanced merged into Softcore in v3.0)
+    best_sc = _priced_variant("softcore")
+    if best_sc is None:
+        best_sc = bal_variant
+        sc_adapted = _eval_candidate_for_playstyle(base_entry, "softcore", try_def_tree_swap=False)
+        if (sc_adapted["score"], sc_adapted["dps"]) > (best_sc["score"], best_sc["dps"]):
+            best_sc = sc_adapted
+        alt_sc = (alt_entries or {}).get("softcore")
+        if alt_sc is not None and alt_sc.main_nodes != base_entry.main_nodes:
+            sc_ded = _eval_candidate_for_playstyle(alt_sc, "softcore", try_def_tree_swap=False)
+            if (sc_ded["score"], sc_ded["dps"]) > (best_sc["score"], best_sc["dps"]):
+                best_sc = sc_ded
+
+    best_hc = _priced_variant("hardcore")
+    if best_hc is None:
+        # Hardcore: evaluate base under HC rules, defensively re-tuned base, and optional dedicated HC fork entry
+        sim_bal_hc = simulate_build_suite(
+            base_ev_paid, main_gem=gem, boss_runs=24, map_runs=21, playstyle="hardcore", tier_name="endgame", clear_gem=clear_gem_bal
+        )
+        sc_bal_hc = score_evaluation(
+            base_ev_paid, BUDGET_TIERS["endgame"], gem, estimated_divines=base_entry.estimated_divines, playstyle="hardcore"
+        )
+        best_hc = _pack_variant(
+            base_ev, base_paid_dps, sim_bal_hc, sc_bal_hc.overall, bal_pob_code, bal_skills_ui,
+            [int(n) for n in (base_spec.get("nodes") or ())],
+        )
+        hc_adapted = _eval_candidate_for_playstyle(base_entry, "hardcore", try_def_tree_swap=True)
         if (
-            is_hardcore_viable_stats(hc_ded, stage="endgame"),
-            hc_ded["hcStressPassed"],
-            hc_ded["oneShotDeaths"] == 0,
-            hc_ded["mapSurvivalPct"] >= 100.0,
-            hc_ded["score"],
-            hc_ded["ehp"],
+            is_hardcore_viable_stats(hc_adapted, stage="endgame"),
+            hc_adapted["hcStressPassed"],
+            hc_adapted["oneShotDeaths"] == 0,
+            hc_adapted["mapSurvivalPct"] >= 100.0,
+            hc_adapted["score"],
+            hc_adapted["ehp"],
         ) > (
             is_hardcore_viable_stats(best_hc, stage="endgame"),
             best_hc["hcStressPassed"],
@@ -1044,7 +1063,26 @@ def evaluate_playstyle_variants(
             best_hc["score"],
             best_hc["ehp"],
         ):
-            best_hc = hc_ded
+            best_hc = hc_adapted
+        alt_hc = (alt_entries or {}).get("hardcore")
+        if alt_hc is not None and (alt_hc.main_nodes != base_entry.main_nodes or alt_hc.equipped_uniques != base_entry.equipped_uniques):
+            hc_ded = _eval_candidate_for_playstyle(alt_hc, "hardcore", try_def_tree_swap=False)
+            if (
+                is_hardcore_viable_stats(hc_ded, stage="endgame"),
+                hc_ded["hcStressPassed"],
+                hc_ded["oneShotDeaths"] == 0,
+                hc_ded["mapSurvivalPct"] >= 100.0,
+                hc_ded["score"],
+                hc_ded["ehp"],
+            ) > (
+                is_hardcore_viable_stats(best_hc, stage="endgame"),
+                best_hc["hcStressPassed"],
+                best_hc["oneShotDeaths"] == 0,
+                best_hc["mapSurvivalPct"] >= 100.0,
+                best_hc["score"],
+                best_hc["ehp"],
+            ):
+                best_hc = hc_ded
 
     hc_viable = is_hardcore_viable_stats(best_hc, stage="endgame")
 
@@ -1278,7 +1316,7 @@ def evaluate_lifecycle_stages_in_pob(
             if mid_uniques:
                 gear_stg = _apply_saved_uniques(gd, gear_stg, mid_uniques, main_skill=active_gem.name, tier_name="mid_game")
                 applied_uniques_div = running_div
-        gear_stg.items = cap_charms_to_belt(gear_stg.items)
+        gear_stg.items = cap_charms_to_belt(gear_stg.items, lvl)
         if active_gem.name == target_gem.name:
             sm_id_stg = gd.resolve_captured_minion_id(str(getattr(entry, "skill_minion_id", "") or ""))
             if sm_id_stg:

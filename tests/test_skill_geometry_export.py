@@ -334,6 +334,8 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
             "offense_profile": "hit_crit",
             "defense_profile": "life_armour",
             "character_level": 95,
+            "verified": True,
+            "verification_violations": [],
         }
         base.update(kw)
         return ArchiveEntry.from_dict(base)
@@ -818,6 +820,41 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
     trial.save()
     with pytest.raises(ValueError, match="Invalid or stale"):
         list(site_exporter._experimental_candidates(research, 20))
+
+    # Q1: official lists only take entries with explicit, complete verification. Everything else is
+    # kept out with a reason, and the counts reconcile.
+    first = json.loads((data_dir / "qualification.json").read_text(encoding="utf-8"))
+    assert first["summary"]["softcore"] == {
+        "considered": 4, "qualified": 4, "excluded": 0, "by_status": {"qualified": 4}, "exclusion_reasons": {}}
+    legacy = _mk_entry("Ranger", "Deadeye", "Lightning Arrow", fitness=99.0, effective_dps=9e6)
+    legacy.verified = None  # as loaded from a row written before the flag existed
+    failed = _mk_entry("Ranger", "Deadeye", "Tornado Shot", fitness=98.0, verified=False)
+    flagged = _mk_entry("Ranger", "Deadeye", "Rain of Arrows", fitness=97.0, verification_violations=["illegal_support"])
+    hypo = _mk_entry("Ranger", "Deadeye", "Gas Arrow", fitness=96.0, experimental_rules=["shield_wall_blast_shape"])
+    for extra in (legacy, failed, flagged, hypo):
+        arch.archetypes[extra.archetype_key] = extra
+    arch.save()
+    out2 = tmp_path / "site2"
+    site_exporter.export_static_site(out_dir=out2, cache_dir=cache_dir, enrich_pob=False, workers=1, loadout_depth=0)
+    again = json.loads((out2 / "data" / "builds_index.json").read_text(encoding="utf-8"))
+    assert again["builds"].keys() == builds_index["builds"].keys(), "the top-scoring unknown row never appears"
+    for key, view in again["views"].items():
+        assert view["entries"] == builds_index["views"][key]["entries"]
+    q = json.loads((out2 / "data" / "qualification.json").read_text(encoding="utf-8"))
+    assert q["summary"]["softcore"]["considered"] == 8 and q["summary"]["softcore"]["qualified"] == 4
+    assert q["summary"]["softcore"]["by_status"] == {"experimental": 1, "failed": 2, "qualified": 4, "unknown": 1}
+    reasons = {r["key"].split("::", 1)[1]: r["reasons"] for r in q["exclusions"]}
+    assert reasons == {
+        "Deadeye::Lightning Arrow": ["verification_not_recorded"],
+        "Deadeye::Tornado Shot": ["verification_failed"],
+        "Deadeye::Rain of Arrows": ["unresolved_violations(1)"],
+        "Deadeye::Gas Arrow": ["experimental_rules:shield_wall_blast_shape"],
+    }
+    manifest = json.loads((out2 / "data" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["totalArchiveEntries"] == 8 and manifest["qualifiedArchiveEntries"] == 4
+    assert manifest["qualification"] == q["summary"]
+    stored = json.loads(arch.path.read_text(encoding="utf-8"))["archetypes"]
+    assert len(stored) == 8 and stored["Deadeye::Lightning Arrow"]["verified"] is None, "raw history is untouched"
 
     # Previously the Spectre fallback referenced the nonexistent main_gem.
     from poe2_engine.economy import load_economy_snapshot

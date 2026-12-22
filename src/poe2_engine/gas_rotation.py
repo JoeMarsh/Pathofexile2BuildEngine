@@ -23,6 +23,11 @@ def gas_parts(gd: GameData, gem: GemInfo) -> tuple[int, int] | None:
     return gas_stat_sets(gem) if gd.gem_has_skill_type(gem, "CreatesGasCloud") else None
 
 
+def needs_poisoned_target(gem: GemInfo) -> bool:
+    """Pestilent Volley and Acidic Concoction leave a cloud only on an enemy that something else poisoned."""
+    return "poisoned" in (gem.description or "").lower()
+
+
 def has_ignited_trail(gd: GameData, skill: GemInfo | None) -> bool:
     """Persistent ground created while moving is distinct from an Ignite or Fire hit."""
     if not skill or not all(gd.gem_has_skill_type(skill, tag) for tag in (
@@ -36,7 +41,7 @@ def has_ignited_trail(gd: GameData, skill: GemInfo | None) -> bool:
 def has_direct_cloud(gd: GameData, gem: GemInfo) -> bool:
     """Avoid assuming a poisoned target, trap trigger, flask charge or corpse."""
     return bool(gas_parts(gd, gem) and "projectile" in gem.tags and gem.tier > 0
-                and "poisoned" not in gem.description.lower())
+                and not needs_poisoned_target(gem))
 
 
 def paid_ground_stats(

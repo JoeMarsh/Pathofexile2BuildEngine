@@ -30,20 +30,20 @@ def test_child_skill_types_drive_minion_support_pool(data):
 
 
 def test_cast_set_needs_enough_enabled_skeletons(data):
-    army = {"gems": [{"name": "Skeletal Warrior", "count": 2}], "set2": False}
+    army = {"gems": [{"name": "Skeletal Warrior", "count": 4}], "set2": False}
     offering = {"gems": [{"name": "Pain Offering"}, {"name": "Danse Macabre"}]}
     groups = [{"gems": [{"name": "Ravenous Swarm"}]}, army, offering]
     assert not missing_offering_targets(data, groups)
     assert not classify_weapon_set2_candidates(groups, data)["group_indices"]
     offering["set1"] = False
-    assert missing_offering_targets(data, groups) == {2: (0, 2)}
+    assert missing_offering_targets(data, groups) == {2: (0, 4)}
     army["set2"] = True
-    army["gems"][0]["count"] = 1
-    assert missing_offering_targets(data, groups) == {2: (1, 2)}
+    army["gems"][0]["count"] = 2
+    assert missing_offering_targets(data, groups) == {2: (2, 4)}
     offering["gems"][1]["enabled"] = False
     assert not missing_offering_targets(data, groups)
     army["enabled"] = False
-    assert missing_offering_targets(data, groups) == {2: (0, 1)}
+    assert missing_offering_targets(data, groups) == {2: (0, 2)}
 
 
 @pytest.mark.parametrize("name,earned", [("Ravenous Swarm", False), ("Armour Breaker", True)])
@@ -59,15 +59,15 @@ def test_player_break_flag_is_not_a_minion_break_witness(data, name, earned):
 
 def test_skeleton_grants_are_weapon_bound_and_not_double_counted(data, monkeypatch):
     gem = data.find_gem("Skeletal Warrior")
-    monkeypatch.setattr(gem, "stat_sets", [{"freeInitialMinions": 2}])
+    monkeypatch.setattr(gem, "stat_sets", [{"freeInitialMinions": 4}])
     items = [{"slot": "Weapon 1 Set 3", "raw": "Grants Skill: Level 20 Skeletal Warrior Minion"}]
     offering = {"gems": [{"name": "Pain Offering"}, {"name": "Danse Macabre"}]}
     groups = [offering, {"gems": [{"name": "Unknown"}]}]
-    assert missing_offering_targets(data, groups, 1, items) == {0: (0, 2)}
+    assert missing_offering_targets(data, groups, 1, items) == {0: (0, 4)}
     assert not missing_offering_targets(data, groups, 3, items)
     groups.append({"grantSlot": "Weapon 1 Set 3", "gems": [{"name": "Skeletal Warrior Minion", "count": 1}]})
-    assert missing_offering_targets(data, groups, 3, items) == {0: (1, 2)}
-    assert missing_offering_targets(data, groups, 2, items) == {0: (0, 2)}
+    assert missing_offering_targets(data, groups, 3, items) == {0: (1, 4)}
+    assert missing_offering_targets(data, groups, 2, items) == {0: (0, 4)}
 
 
 @pytest.mark.parametrize("amount,earned", [(0, False), (500, False), (850, True)])

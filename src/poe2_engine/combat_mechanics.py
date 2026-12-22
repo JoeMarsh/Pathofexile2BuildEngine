@@ -1,6 +1,9 @@
 """Convert measured Preview instances into the simulator's per-skill parameters."""
+from collections import deque
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
+import math
 from pathlib import Path
 
 
@@ -37,15 +40,262 @@ def training_verified(rule_id):
     return bool(rule and rule.is_verified)
 
 
+def illusion_charges(names):
+    """Lingering Illusion pays its Power Charge for a dodge roll, and Blink replaces the roll."""
+    return "lingering illusion" in names and "blink" not in names
+
+
 def requires_fire_infusion(gem):
+    """The gem's second part needs a Fire Infusion: a Fire-Infused version, or Incinerate's Ignited Ground."""
     return any("fire-infused" in str(part.get("label", "")).lower()
-               for part in (getattr(gem, "stat_sets", None) or ()))
+               for part in (getattr(gem, "stat_sets", None) or ())) or (
+        "consumes a fire infusion if possible to also create" in str(getattr(gem, "description", "") or "").lower())
+
+
+@lru_cache(maxsize=4096)
+def _affinity_level(chance, gain):
+    """Mean Affinity (0 to 100) of one element that is the highest type in this share of the hits."""
+    # Below break-even the count hangs around zero, above it climbs to the cap. Walk the chain until it settles.
+    now = [0.0] * 101
+    now[0 if chance * gain < (1 - chance) * TRINITY_LOSS else 100] = 1.0
+    for _ in range(400):
+        nxt = [0.0] * 101
+        for level, share in enumerate(now):
+            if share > 1e-9:
+                nxt[min(100, level + gain)] += share * chance
+                nxt[max(0, level - TRINITY_LOSS)] += share * (1 - chance)
+        now = nxt
+    return sum(level * share for level, share in enumerate(now))
+
+
+TRINITY_GAIN, TRINITY_LOSS = 13, 3  # per hit at gem level 20
+
+
+def trinity_affinity(rolls):
+    """Total Affinity the player's own hits keep up. Each hit feeds only its highest elemental type.
+
+    `rolls` maps an element to the lowest and highest damage of one hit, before the enemy's defences.
+    """
+    spans = [(float(lo), float(hi)) for lo, hi in (rolls or {}).values() if hi > 0]
+    if not spans:
+        return 0
+    total = 0.0
+    for i, (lo, hi) in enumerate(spans):
+        wins = 0.0
+        for step in range(40):  # middle of 40 equal slices of this element's roll
+            roll = lo + (hi - lo) * (step + .5) / 40
+            beaten = 1.0
+            for j, (low, high) in enumerate(spans):
+                if j != i:
+                    beaten *= min(1.0, max(0.0, (roll - low) / (high - low))) if high > low else (
+                        1.0 if roll > low else 1 / len(spans) if roll == low else 0.0)
+            wins += beaten / 40
+        total += _affinity_level(round(wins, 2), TRINITY_GAIN)
+    return int(total)
+
+
+FREEZE_SECONDS, FREEZE_PENALTY, FREEZE_PENALTY_SECONDS = 4.0, 5.0, 14.0
+
+
+def freeze_uptime(buildup):
+    """Share of a long fight the enemy spends Frozen, with `buildup` percent of the plain threshold per second.
+
+    Every Freeze lasts 4 seconds and raises the threshold by 500% for 14 seconds, and those penalties add up.
+    """
+    if buildup <= 0:
+        return 0.0
+    now, frozen, counted, penalties = 0.0, 0.0, 0.0, []
+    for number in range(24):
+        start, filled = now, 0.0
+        while filled < 100:
+            penalties = [end for end in penalties if end > now + 1e-9]
+            speed = buildup / (1 + FREEZE_PENALTY * len(penalties))
+            left = (100 - filled) / speed
+            step = min(left, penalties[0] - now) if penalties else left
+            filled += speed * step + 1e-9
+            now += step
+        penalties.append(now + FREEZE_PENALTY_SECONDS)
+        now += FREEZE_SECONDS
+        if number >= 8:  # the first Freezes meet fewer penalties
+            frozen, counted = frozen + FREEZE_SECONDS, counted + now - start
+    return frozen / counted
+
+
+def stays_frozen(stats, cycle):
+    """May the build count the enemy as Frozen all the time?
+
+    A skill that uses up the Freeze is priced per Freeze already. Any other skill needs the usual 70% uptime.
+    """
+    if not cycle.can_freeze_pinnacle:
+        return False
+    return bool(cycle.is_consume_payoff or getattr(stats, "consumes_freeze", False)
+                or freeze_uptime(cycle.primer_buildup_rate_pct_per_sec) >= .7)
+
+
+def last_skeleton_offerings(groups):
+    """Offerings that take away more of a Skeleton build than their bonus gives. Nobody casts them.
+
+    The bonus was worth 1.4 to 1.8 times the damage on saved builds, so half the army is the least that must remain.
+    """
+    return [g for g in groups if g.skewered] if skewered_army(groups) < .5 else []
+
+
+def skewered_army(groups):
+    """Share of the main Skeletons that fight while Offerings keep taking some of them.
+
+    Every cast skewers one or two Skeletons. They stay on the spike, where they do nothing, die when it ends and come
+    back after the revival time. The spike is assumed to last its full duration, and the losses to fall evenly on all
+    Skeletons. A player who spares the main Skeletons with a support gem or a setting would lose less.
+    """
+    main = next((g for g in groups if g.index == 1), None)
+    army = sum(g.skeletons for g in groups)
+    if not main or not main.skeletons or not army:
+        return 1.0
+    missing = sum(g.skewered * (1.0 + main.revival_time / g.duration)
+                  for g in groups if g.skewered and g.duration > 0)
+    return max(0.0, 1.0 - missing / army)
+
+
+BURN_TICK = 0.075  # seconds between two Ignites of Incinerate
+BURN_TANK = 5.0  # seconds of fuel
+BURN_RESUME = 2.1  # after a dodge the player goes on with this much fuel, which burned better than 1 or a full tank
+BURN_FULL = 67  # Ignites in a full tank, the magnitude that engine_bridge.lua gives to the Ignite
+FLAMMABILITY_SECONDS = 8.0
+NON_HIT_IGNITE_THRESHOLD = 50.0  # percent Flammability
+
+
+@dataclass(frozen=True)
+class CompoundingBurn:
+    """Incinerate over time. One use ignites every tick, and each Ignite replaces the last one with one more compounded.
+
+    Fuel comes only from mana spent on another skill. The last Ignite burns on while the player refuels, and a new use
+    counts from one again. A dodge ends the use. `mean` is the average number of Ignites burning in a long fight.
+    """
+
+    flammability: float  # percent per tick
+    duration: float
+    mana: float
+    regen: float
+    fuel_per_mana: float  # seconds
+    cost: float  # mana of the skill that refuels
+    cast: float  # seconds
+    swap: float = 0.0
+    channel: float = BURN_TANK
+    mean: float = 0.0
+
+    def fight(self):
+        return BurnFight(self)
+
+    def average(self, horizon):
+        fight, ticks = self.fight(), round(horizon / BURN_TICK)
+        return sum(fight.tick() for _ in range(ticks)) / ticks
+
+    def fresh_target(self, seconds):
+        """Time to deal to monsters without Ignites what the average burn deals in `seconds`.
+
+        Anything weaker than a boss passes 50% Flammability on the first tick.
+        """
+        work = max(0.0, seconds) * self.mean / BURN_TICK
+        full = round(self.channel / BURN_TICK)
+        ignites = math.ceil((math.sqrt(1 + 8 * work) - 1) / 2 - 1e-9)
+        if ignites <= full:
+            return max(seconds, ignites * BURN_TICK)
+        return max(seconds, self.channel + (work - full * (full + 1) / 2) * BURN_TICK / self.mean)
+
+    def planned(self, horizon):
+        """The same burn with the channel length that burns best."""
+        plans = [replace(self, channel=seconds) for seconds in (1.0, 2.1, 3.0, 4.0, 5.0)]
+        return max((replace(plan, mean=plan.average(horizon)) for plan in plans), key=lambda plan: plan.mean)
+
+
+class BurnFight:
+    """One fight of a CompoundingBurn, tick by tick."""
+
+    def __init__(self, burn):
+        self.burn, self.now, self.mana, self.fuel = burn, 0.0, burn.mana, BURN_TANK
+        self.regen = burn.regen  # zero where a simulator keeps the mana pool itself
+        self.flames = deque()  # when each stack of Flammability ends
+        self.count, self.used, self.channelling, self.busy = 0, 0.0, True, 0.0
+        self.enough = burn.channel  # fuel for the next use
+        self.new = self.old = (0, -1.0)  # Ignites compounded, when it ends
+        self.left = 0.0
+
+    def _stop(self, busy):
+        self.channelling, self.count, self.used, self.busy = False, 0, 0.0, busy
+
+    def _start(self):
+        self.channelling, self.enough = True, self.burn.channel
+        self.old = max((ignite for ignite in (self.old, self.new) if ignite[1] > self.now), default=(0, -1.0))
+        self.new = (0, -1.0)
+
+    def tick(self, free=True, target=True):
+        """Ignites that burn during this tick. A dodge is not `free`, and without a target the player only refuels."""
+        burn = self.burn
+        if self.regen:
+            self.mana = min(burn.mana, self.mana + self.regen * BURN_TICK)
+        if self.channelling and not (free and target):
+            self._stop(0.0)
+            self.enough = min(burn.channel, BURN_RESUME)
+        if self.channelling:
+            self.fuel -= BURN_TICK
+            self.used += BURN_TICK
+            self.flames.append(self.now + FLAMMABILITY_SECONDS)
+            while self.flames[0] <= self.now:
+                self.flames.popleft()
+            if len(self.flames) * burn.flammability >= NON_HIT_IGNITE_THRESHOLD:
+                self.count += 1
+                self.new = (self.count, self.now + burn.duration)
+            if self.fuel < BURN_TICK - 1e-9 or self.used >= burn.channel - 1e-9:
+                self._stop(burn.swap)
+        elif free:
+            if self.busy > 0:
+                self.busy -= BURN_TICK
+            elif target and self.fuel >= self.enough - 1e-6:
+                self._start()
+            elif self.mana >= burn.cost and self.fuel < BURN_TANK - 1e-6:
+                self.mana -= burn.cost
+                self.fuel = min(BURN_TANK, self.fuel + burn.cost * burn.fuel_per_mana)
+                self.busy = burn.cast
+        now, self.now = self.now, self.now + BURN_TICK
+        return max((ignite[0] for ignite in (self.old, self.new) if ignite[1] > now), default=0)
+
+    def advance(self, seconds, free=True, target=True):
+        """Average Ignites burning over the next `seconds`."""
+        self.left += seconds
+        total = ticks = 0
+        while self.left >= BURN_TICK - 1e-9:
+            total += self.tick(free, target)
+            self.left -= BURN_TICK
+            ticks += 1
+        return total / ticks if ticks else 0.0
+
+
+@lru_cache(maxsize=4096)
+def _planned_burn(horizon, *values):
+    return CompoundingBurn(*values).planned(horizon)
+
+
+def compounding_burn(stats, groups, horizon, swap):
+    """The best burn a build can pay for, or None when nothing refuels it."""
+    main = next((g for g in groups if g.index == 1), None)
+    if not main or min(main.mana_fuel, main.ignite_duration, main.flammability) <= 0:
+        return None
+    spender = max((g for g in groups if g.index != 1 and min(g.mana_cost, g.speed) > 0 and not (
+        g.is_reservation or g.is_herald or g.is_minion or g.trigger_rate
+        or str(g.label or "").strip().lower().startswith(("clear", "set-2 clear")))),
+        key=lambda g: g.mana_cost * min(3.0, g.speed), default=None)
+    if spender is None or spender.mana_cost > stats.mana:
+        return None
+    swap = swap if {spender.weapon_set, main.weapon_set} == {1, 2} else 0.0
+    burn = _planned_burn(horizon, main.flammability, main.ignite_duration, stats.mana, max(0.0, stats.mana_regen),
+                         main.mana_fuel / 1000, spender.mana_cost, 1 / min(3.0, spender.speed), swap)
+    return burn if burn.mean > 0 else None
 
 
 def restrict_unproven_config(cfg, gem):
     """A socket or allocated grant is not evidence of recent activation."""
     cfg.pop("Unbound", None)
-    if requires_fire_infusion(gem):
+    if requires_fire_infusion(gem) or not training_verified("infusion_remnant_supply_rates"):
         cfg.pop("conditionInfusionConsumedRecently", None)
 
 

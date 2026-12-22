@@ -841,8 +841,8 @@ class ProducerConsumerGraph:
                 # Firing bolts + detonating with Explosive Shot (or Mirage Archer auto-detonation)
                 rot_mult = 0.88
             elif mech == "lightning_rod":
-                # Lightning Rod is planted every ~4.0s and triggered by chaining Lightning Arrow
-                include_full = True
+                # Lightning Rod is planted every ~4.0s and triggered by chaining Lightning Arrow. One bow fires both, so
+                # the paid cycle counts the bursts. Adding both skills at their full rate would count the time twice.
                 role = "co_dps_payoff"
                 rot_mult = round(4.0 / (4.0 + p_ct), 3)  # ~0.80 honest action-time factor
                 earned["conditionEnemyShocked"] = True
@@ -871,7 +871,8 @@ class ProducerConsumerGraph:
                 if main_gem.name.lower() == "shield wall" or "wall" in main_tags:
                     earned["conditionShieldWallSlammed"] = True
                 if "slam" in p_tags_w or partner.name.lower() == "shield charge":
-                    include_full = True
+                    from poe2_engine.rotation_optimizer import requires_wall_shatter
+                    include_full = requires_wall_shatter(main_gem)  # only this pair has a cycle that shares the time
                     role = "co_dps_payoff"
                     rot_mult = 0.55
                 else:

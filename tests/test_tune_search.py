@@ -1,0 +1,141 @@
+"""Small edits to an exact saved loadout, and the search lane that schedules them."""
+from contextlib import closing
+from types import SimpleNamespace as NS
+
+import pytest
+
+from poe2_engine import trainer, tune_search
+from poe2_engine.discovery_scheduler import SHARES, TUNE_DEPTH, TUNE_WITHIN, DiscoveryScheduler
+from poe2_engine.pob_runtime import BuildStats, PoBWorker
+from test_saved_loadout import TRAP, econ, entry, gd  # noqa: F401  (fixtures)
+
+
+def _build(key, fitness, **kw):
+    e = NS(archetype_key=key, verified=True, fitness=fitness, maps_per_hour=5, pinnacle_kill_rate=1, priced_spec={"x": 1},
+           main_skill="x", sim_bosser=1, sim_mapper=1, sim_tank=1, mana_uptime=1, estimated_divines=1, button_count=1,
+           combo_partner="", defense_profile="", supports=[], **kw)
+    e.to_dict = lambda: dict(archetype_key=key, fitness=e.fitness, class_id=1, main_nodes=[])
+    return e
+
+
+def _plan(**scores):
+    archive = NS(discovery_state={}, archetypes={f"A::{k}": _build(f"A::{k}", v) for k, v in scores.items()},
+                 arm_pulls={f"A::{k}": 1 for k in scores}, experimental_search=False, selection=lambda e: e.fitness)
+    plan = DiscoveryScheduler(archive, list(archive.archetypes), [], "hybrid", 0)
+    return archive, plan
+
+
+def _finish(archive, plan, seq, entry, lane="tune", seconds=1):
+    """What the training loop does with a result: record it, then tell the scheduler."""
+    key = entry.archetype_key
+    old = archive.archetypes.get(key)
+    if old is None or entry.fitness > old.fitness:
+        archive.archetypes[key] = entry
+    plan.pending[seq] = (key, lane, None)
+    plan.finish(seq, seconds, entry)
+
+
+def _tune(plan, seq=0):
+    """Force the lane by giving all the others their time."""
+    plan.cost.update({lane: 1e6 for lane in SHARES if lane != "tune"})
+    lane, key, _ = plan.choose(seq)
+    return lane, key
+
+
+def test_shares_cover_all_of_the_time():
+    assert sum(SHARES.values()) == pytest.approx(1)
+
+
+def test_only_strong_builds_with_an_exact_loadout_are_tuned():
+    archive, plan = _plan(best=80, near=80 - TUNE_WITHIN, weak=79 - TUNE_WITHIN, old=78)
+    archive.archetypes["A::old"].priced_spec = None
+    assert set(plan._tunable(list(archive.archetypes))) == {"A::best", "A::near"}
+    assert _tune(plan) == ("tune", "A::best")
+    assert plan.tuning_source(0)["entry"]["fitness"] == 80
+    archive.experimental_search = True
+    assert _tune(plan, 1)[0] != "tune"
+
+
+def test_a_loadout_is_left_alone_after_two_tries_without_a_gain():
+    archive, plan = _plan(best=80)
+    for seq in range(TUNE_DEPTH):
+        assert _tune(plan, seq) == ("tune", "A::best") and plan.sources[seq]["depth"] == seq
+        plan.finish(seq, 100, _build("A::best", 80))
+    assert not plan._tunable(["A::best"])
+    # Tuning tries do not use up the ordinary tries of a pair.
+    assert not plan.attempts["A::best"] and plan.cost["tune"] == 100 * TUNE_DEPTH
+    # A gain in a try that also used up its list continues further down the list.
+    better = _build("A::best", 80.5)
+    archive.archetypes["A::best"] = better
+    plan.tuning["A::best"]["depth"] = 0
+    _tune(plan, 7)
+    plan.finish(7, 1, better, tuning={"exhausted": True})
+    assert plan.tuning["A::best"]["depth"] == 1
+    # A new and better build starts over.
+    _finish(archive, plan, 9, _build("A::best", 81), lane="refine")
+    assert plan._tunable(["A::best"])["A::best"]["depth"] == 0
+
+
+def test_a_better_generated_build_is_tuned_before_it_is_compared_with_a_tuned_one():
+    archive, plan = _plan(best=70)
+    _tune(plan)
+    tuned = _build("A::best", 74)
+    archive.archetypes["A::best"] = tuned
+    plan.finish(0, 100, tuned)
+    assert plan.tuning["A::best"] == {"bar": 70, "depth": 0, "tries": 1}
+    _finish(archive, plan, 1, _build("A::best", 69), lane="refine")
+    assert not plan.challengers
+    _finish(archive, plan, 2, _build("A::best", 71), lane="refine")
+    source = plan._tunable(["A::best"])["A::best"]
+    assert source["rival"] and source["entry"]["fitness"] == 71 and archive.archetypes["A::best"] is tuned
+    # It gets a second try while it still improves, then the tuned build stays.
+    for seq, score, left in ((3, 72.5, True), (4, 73.5, False)):
+        _tune(plan, seq)
+        _finish(archive, plan, seq, _build("A::best", score))
+        assert bool(plan.challengers) is left
+    # A rival that overtakes replaces the old build.
+    _finish(archive, plan, 5, _build("A::best", 73), lane="refine")
+    _tune(plan, 6)
+    winner = _build("A::best", 75)
+    _finish(archive, plan, 6, winner)
+    assert archive.archetypes["A::best"] is winner and not plan.challengers and plan.tuning["A::best"]["bar"] == 73
+
+
+def test_a_cancelled_try_changes_nothing_but_the_clock():
+    archive, plan = _plan(best=80)
+    _tune(plan)
+    plan.finish(0, 5, cancelled=True)
+    assert not plan.tuning and not plan.sources and plan.cost["tune"] == 5
+
+
+def test_stat_changes_of_an_edit_apply_to_other_versions_of_the_build():
+    stats = lambda **kw: BuildStats.from_dict(dict(life=4000, mana=500, speed=2, **kw))
+    before, after = stats(effectiveDPS=100_000, armour=0), stats(effectiveDPS=110_000, armour=500)
+    # The map version of the build has more damage and its own armour.
+    moved = tune_search._moved(stats(effectiveDPS=200_000, armour=1000), before, after)
+    assert moved.effective_dps == pytest.approx(220_000) and moved.armour == 1500 and moved.life == 4000
+    assert tune_search._moved(before, before, after) == after
+
+
+def test_two_edits_merge_only_when_they_touch_different_things(gd):  # noqa: F811
+    spec = trainer.saved_priced_spec(entry(TRAP))
+    item = lambda k, raw: dict(spec, items=[dict(i, raw=raw) if n == k else i for n, i in enumerate(spec["items"])])
+    one, two = item(0, "Rarity: RARE\nOne"), item(1, "Rarity: RARE\nTwo")
+    both = tune_search._merge(gd, spec, two, one)
+    assert [i["raw"] for i in both["items"][:2]] == ["Rarity: RARE\nOne", "Rarity: RARE\nTwo"]
+    assert tune_search._merge(gd, spec, item(0, "Rarity: RARE\nOther"), one) is None
+    assert tune_search._merge(gd, spec, dict(spec, jewelTemplate="x"), one)["jewelTemplate"] == "x"
+
+
+def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "tree": 2, "support": 1})
+    monkeypatch.setattr(trainer, "FINALS_PROMOTION_TRIALS", {"boss": 40, "map": 28})
+    monkeypatch.setattr(trainer, "TUNE_SECONDS", 32.0)
+    with closing(PoBWorker()) as w:
+        start, _ = tune_search.reprice_entry(w, gd, econ, entry(TRAP).to_dict(), seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
+        res = trainer._execute_episode_core(w, gd, dict(tune={"depth": 0}, parent=start, economy=econ.to_dict(), ep_idx=0))
+        out = trainer.ArchiveEntry.from_dict(res["entry"])
+        again, _ = tune_search.reprice_entry(w, gd, econ, res["entry"], seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
+    assert res["tuning"]["start"] == start["fitness"] and out.fitness >= start["fitness"]
+    assert out.verified and trainer.saved_priced_spec(out) and again["fitness"] == out.fitness
+    assert res["trials"]["kind"] == "tuning" and res["sim"]["t15_map"]["maps_per_hour"] == pytest.approx(out.maps_per_hour)

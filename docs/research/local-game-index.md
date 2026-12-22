@@ -67,6 +67,29 @@ with GameIndex(Path("build/game-index/game.sqlite"), steam=steam) as game:
 
 Open one connection per worker thread. Use the socketable gem relation to distinguish player skills from monster skills that share a name. Single-level supports resolve to level 1. For ambiguous names use the internal GrantedEffects ID. Effects retain separate stat sets. An implicit flag carries no numeric value, a modifier range has low and high values, and quality fields retain their raw per-mille units. Raw numbers still require the relevant game rules, scaling and eligibility checks. The generic `row` command shows selected original columns alongside their normalized stat links.
 
+## When the index has no answer
+
+The index holds about 34 tables. The installed client has about 1,100 readable ones, and text files for monsters, objects and animations. On 22 December 2026 only 5 of 210 audit claims cited such a file. Several estimates in the simulator were guesses although the client had the number, for example the reach of a Minion's attack. Look in the client before you estimate or call a claim blocked.
+
+~~~powershell
+$tools = "build/game-index/tools"
+node scripts/client_files.mjs $steam $tools build/client tables GeometryAttack MonsterVarieties PackFormation
+node scripts/client_files.mjs $steam $tools build/client paths
+node scripts/client_files.mjs $steam $tools build/client files metadata/monsters/monster.ot
+~~~
+
+Each call takes a few seconds and only reads. `schema.json` in the tools folder lists the table names. Useful places:
+
+| Question | Where |
+|---|---|
+| What does a Minion or monster attack with, how large is it, when does it notice the player | `MonsterVarieties`, then its `GrantedEffects` and their stat sets |
+| Shape of an attack, delay, projectiles of a monster | `GeometryAttack`, `GeometryTrigger`, `GeometryProjectiles`, `MonsterProjectileAttack` |
+| How far apart ranks of a patrol stand | `PackFormation`, scripted groups only |
+| Exact wording of a keyword | `KeywordPopups` |
+| When a hit lands in an animation | `.act`, `.ao` and `.aoc` files, found with `paths` |
+
+Unnamed columns are printed as `c` with a number. Their meaning is a guess until it is tested against known rows. Monster behaviour, server timing and the spread of ordinary packs are not in the client. Say in the evidence whether a value comes from the index, a client file, Preview or the web. Keep the output out of Git.
+
 ## Rebuild after a patch
 
 Python 3.11 or later and Node 20 or later are required for extraction. The pilot used Python 3.12.13 and Node 24.13.1. The reader uses the pinned layout of [pathofexile-dat](https://www.npmjs.com/package/pathofexile-dat) and the [community table schema](https://github.com/poe-tool-dev/dat-schema). Only setup downloads tools and the public schema. Extraction reads the local client files. The pilot used schema format 7 with SHA-256 `232de549d8cc2851cd1d96be8591c9316722b0f517d765c6a949d35465ec1623`. Retain the matching schema for historical reproduction. The latest release may change.

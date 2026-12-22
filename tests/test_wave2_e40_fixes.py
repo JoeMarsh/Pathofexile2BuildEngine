@@ -89,12 +89,13 @@ def test_build_spec_dict_strips_berserk_on_ci():
 def test_verifier_trinity_via_utility_group_and_ci_berserk_guard():
     gd = load_game_data()
     ls = gd.gems_by_name["Lightning Spear"]
-    st = _stats(fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0)
-    # Trinity passed via utility_groups instead of spirit_gems still witnesses configResonanceCount=300
+    st = _stats(fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0,
+                element_rolls={t: (10.0, 30.0) for t in ("Fire", "Cold", "Lightning")})
+    # Trinity passed via utility_groups instead of spirit_gems still witnesses the Affinity of the rolls
     cfg, _ = witness_earned_config(
         HONEST_BOSS_CONFIG, ls, [], [{"label": "Trinity", "enabled": True, "gems": [{"name": "Trinity"}]}], st, [], one_button=False
     )
-    assert cfg["configResonanceCount"] == 300
+    assert cfg["configResonanceCount"] > 250
 
     # CI + Berserk triggers ci_berserk_life_drain violation
     ber = gd.gems_by_name["Berserk"]

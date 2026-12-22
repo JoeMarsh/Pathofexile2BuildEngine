@@ -307,8 +307,18 @@ DEFAULT_GAME_CONSTANTS: dict[str, Any] = {
 _CONSTANTS_CACHE: dict[tuple[str, float], dict[str, Any]] = {}
 
 
-def load_game_constants(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
-    """Load PoB2-extracted `constants.json` merged over `DEFAULT_GAME_CONSTANTS` (mtime-cached)."""
+# Folder of the catalogue this process loaded last. A pinned run must not read the live folder's constants.
+_loaded_catalogue: Path | None = None
+
+
+def load_game_constants(cache_dir: Path | None = None) -> dict[str, Any]:
+    """Load PoB2-extracted `constants.json` merged over `DEFAULT_GAME_CONSTANTS` (mtime-cached).
+
+    Without a folder this reads the catalogue loaded by `load_game_data`, or the default one before any load.
+    """
+    if cache_dir is None:
+        pinned = _loaded_catalogue is not None and (_loaded_catalogue / "constants.json").is_file()
+        cache_dir = _loaded_catalogue if pinned else CACHE_DIR
     const_path = Path(cache_dir) / "constants.json"
     try:
         mtime = const_path.stat().st_mtime if const_path.exists() else -1.0
@@ -1491,6 +1501,8 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
     elif auto_extract and not bs_path.exists():
         extract_all_data(cache_dir)
 
+    global _loaded_catalogue
+    _loaded_catalogue = Path(cache_dir)
     tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
     gems_raw = json.loads(gems_path.read_text(encoding="utf-8"))
     if auto_extract and "skillTypes" not in gems_raw:

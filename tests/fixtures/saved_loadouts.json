@@ -1,0 +1,742 @@
+{
+ "about": "Loadouts trained by this engine on Preview 41e35bb3. Poison Trap throws its partner from a trap and uses a chosen jewel. Glacial Lance chose a Mark and a Herald for its spare sockets. Test input only.",
+ "entries": {
+  "Amazon::Glacial Lance": {
+   "anoint_notable": "Glaciation",
+   "archetype_key": "Amazon::Glacial Lance",
+   "ascendancy_id": 1,
+   "ascendancy_name": "Amazon",
+   "ascendancy_nodes": [
+    35033,
+    55796,
+    43095,
+    35187,
+    2702,
+    3065,
+    46071,
+    9294
+   ],
+   "attribute_choices": {
+    "10909": 3,
+    "11825": 2,
+    "16460": 2,
+    "16489": 3,
+    "17118": 3,
+    "17702": 2,
+    "20952": 3,
+    "21274": 2,
+    "24287": 3,
+    "24786": 3,
+    "27500": 3,
+    "28050": 3,
+    "30657": 3,
+    "34015": 3,
+    "34201": 3,
+    "35901": 2,
+    "38463": 2,
+    "38814": 3,
+    "42658": 3,
+    "48401": 2,
+    "51048": 3,
+    "54984": 3,
+    "56978": 3,
+    "60505": 2,
+    "63566": 2,
+    "63888": 3,
+    "6772": 3
+   },
+   "behavior_cell": "boss_mid|map_mid|tank_glass",
+   "budget_tier": "endgame",
+   "character_level": 95,
+   "class_id": 8,
+   "class_name": "Huntress",
+   "custom_rare_items": {
+    "Ring 2": "Rarity: RARE\nEngine Ring II\nPrismatic Ring\nQuality: 0\nCatalyst: Reaver\nCatalystQuality: 20\nImplicits: 1\n+10% to all Elemental Resistances\n+131 to maximum Life\nAdds 3 to 64 Lightning Damage to Attacks\nAdds 22 to 34 Cold Damage to Attacks\n+42% to Cold Resistance\nLeech 6.5% of Physical Attack Damage as Mana\n+33 to Intelligence",
+    "Weapon 1 Swap": "Rarity: RARE\nEngine Weapon\nAkoyan Spear\nQuality: 20\nSockets: S\nRune: Saqawal's Rune of the Sky\nImplicits: 2\nGrants Skill: Spear Throw\nStrikes are Ancestrally Boosted, no more than once every 6 seconds\nAdds 76 to 116 Cold Damage\nAdds 94 to 144 Fire Damage\n96% increased Elemental Damage with Attacks\n24% increased Attack Speed\n+4 to Level of all Projectile Skills\n64% increased Critical Hit Chance",
+    "Weapon 2 Swap": "Rarity: RARE\nEngine Shield\nDesert Buckler\nQuality: 20\nSockets: S\nRune: Soul Core of Citaqualotl\nImplicits: 1\nGrants Skill: Parry\n+178 to maximum Life\n+245 to Evasion Rating\n106% increased Evasion Rating\n+42% to Fire Resistance\n+42% to Cold Resistance\n+42% to Lightning Resistance"
+   },
+   "defense_profile": "life_evasion",
+   "equipped_uniques": [
+    {
+     "base": "Adorned Coat",
+     "divines": 6.0,
+     "name": "Hyrri's Ire",
+     "slot": "Body Armour"
+    },
+    {
+     "base": "Velvet Cap",
+     "divines": 2.5,
+     "name": "Heatshiver",
+     "slot": "Helmet"
+    }
+   ],
+   "main_count": 1,
+   "main_nodes": [
+    62464,
+    516,
+    15625,
+    9227,
+    37389,
+    47374,
+    48401,
+    9240,
+    10265,
+    21274,
+    22811,
+    7201,
+    34853,
+    35878,
+    17702,
+    42794,
+    32555,
+    45100,
+    20779,
+    62510,
+    11825,
+    47157,
+    45370,
+    9275,
+    35901,
+    37951,
+    38463,
+    50239,
+    9535,
+    28992,
+    36677,
+    5191,
+    5704,
+    56651,
+    16460,
+    35660,
+    63566,
+    49231,
+    22864,
+    331,
+    48215,
+    12120,
+    60505,
+    34908,
+    20831,
+    56928,
+    25700,
+    51048,
+    16489,
+    27500,
+    46961,
+    25458,
+    18548,
+    6772,
+    42103,
+    32891,
+    55680,
+    9089,
+    24963,
+    49799,
+    51336,
+    19337,
+    41096,
+    57227,
+    64140,
+    29582,
+    62350,
+    46224,
+    63888,
+    56978,
+    35987,
+    29843,
+    11153,
+    43923,
+    28050,
+    40341,
+    33946,
+    51606,
+    35223,
+    10909,
+    10648,
+    34201,
+    19104,
+    3994,
+    42658,
+    28061,
+    38814,
+    35234,
+    43431,
+    43183,
+    61112,
+    30905,
+    17340,
+    17854,
+    37568,
+    42177,
+    30657,
+    50884,
+    31433,
+    54984,
+    48585,
+    24786,
+    26068,
+    23253,
+    62166,
+    20952,
+    23259,
+    17118,
+    34015,
+    24287,
+    18910,
+    38369,
+    21225,
+    28142,
+    56818,
+    32155,
+    21495,
+    8697
+   ],
+   "main_skill": "Glacial Lance",
+   "mark_herald_groups": [
+    {
+     "enabled": true,
+     "gems": [
+      {
+       "enableGlobal1": true,
+       "id": "Metadata/Items/Gems/SkillGemSnipersMark",
+       "level": 20,
+       "name": "Sniper's Mark",
+       "quality": 20
+      },
+      {
+       "id": "Metadata/Items/Gems/SkillGemEternalMarkSupport",
+       "level": 1,
+       "name": "Eternal Mark",
+       "quality": 0
+      },
+      {
+       "id": "Metadata/Items/Gems/SkillGemChargedMarkSupport",
+       "level": 1,
+       "name": "Charged Mark",
+       "quality": 0
+      }
+     ],
+     "includeInFullDPS": false,
+     "label": "Mark (Sniper's Mark)"
+    },
+    {
+     "enabled": true,
+     "gems": [
+      {
+       "id": "Metadata/Items/Gems/SkillGemHeraldOfThunder",
+       "level": 20,
+       "name": "Herald of Thunder",
+       "quality": 20
+      }
+     ],
+     "includeInFullDPS": false,
+     "label": "Herald of Thunder"
+    }
+   ],
+   "offense_profile": "elemental_hit",
+   "playstyle": "softcore",
+   "priced_spec": {
+    "data": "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",
+    "loadout": "0c1111d07406302facb0ce1dda7f03f8920465253c5071f4403fab49d5f80758",
+    "sha256": "b21024cad853d25364841c50bb21012b67a45a1644f6c4af78eb11d9b3b60d47",
+    "version": 1
+   },
+   "rare_tier": "endgame",
+   "spirit_gems": [
+    "Combat Frenzy",
+    "Charge Regulation",
+    "Herald of Thunder"
+   ],
+   "supports": [
+    "Elemental Confluence",
+    "Concentrated Area",
+    "Deliberation",
+    "Heavy Projectiles II",
+    "Efficiency II"
+   ],
+   "verified": true,
+   "verified_utilities": {
+    "groups": [
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemCombatFrenzy",
+        "level": 20,
+        "name": "Combat Frenzy",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemChargeProfusionSupportTwo",
+        "level": 1,
+        "name": "Charge Profusion II",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemPrecisionSupportTwo",
+        "level": 1,
+        "name": "Precision II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Combat Frenzy"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemChargeRegulation",
+        "level": 20,
+        "name": "Charge Regulation",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemClaritySupportTwo",
+        "level": 1,
+        "name": "Clarity II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Charge Regulation"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemElementalWeakness",
+        "level": 20,
+        "name": "Elemental Weakness",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemCurseEffectSupport",
+        "level": 1,
+        "name": "Heightened Curse",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemFocusedCurseSupport",
+        "level": 1,
+        "name": "Focused Curse",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Curse (Elemental Weakness)"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemBarrage",
+        "level": 20,
+        "name": "Barrage",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemCooldownRecoverySupportTwo",
+        "level": 1,
+        "name": "Cooldown Recovery II",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemRapidCastingSupportTwo",
+        "level": 1,
+        "name": "Rapid Casting II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Empower (Barrage)"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "enableGlobal1": true,
+        "id": "Metadata/Items/Gems/SkillGemSnipersMark",
+        "level": 20,
+        "name": "Sniper's Mark",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemEternalMarkSupport",
+        "level": 1,
+        "name": "Eternal Mark",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemChargedMarkSupport",
+        "level": 1,
+        "name": "Charged Mark",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Mark (Sniper's Mark)"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemHeraldOfThunder",
+        "level": 20,
+        "name": "Herald of Thunder",
+        "quality": 20
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Herald of Thunder"
+     }
+    ],
+    "level": 95,
+    "one_button": false,
+    "skill": "Glacial Lance",
+    "tier": "endgame"
+   }
+  },
+  "Assassin::Poison Trap": {
+   "anoint_notable": "Blackfire Brew",
+   "archetype_key": "Assassin::Poison Trap",
+   "ascendancy_id": 1,
+   "ascendancy_name": "Assassin",
+   "ascendancy_nodes": [
+    42596,
+    22050,
+    49159,
+    12799,
+    36460,
+    29307,
+    43404,
+    1053
+   ],
+   "attribute_choices": {
+    "11604": 3,
+    "12253": 3,
+    "12890": 3,
+    "14267": 3,
+    "14658": 2,
+    "15775": 3,
+    "16387": 2,
+    "16705": 2,
+    "17088": 3,
+    "2408": 3,
+    "24647": 2,
+    "30808": 3,
+    "31765": 2,
+    "32183": 3,
+    "33463": 3,
+    "3463": 3,
+    "35696": 3,
+    "42118": 3,
+    "42379": 3,
+    "4328": 3,
+    "49996": 2,
+    "51741": 2,
+    "56045": 3,
+    "57821": 3,
+    "722": 3
+   },
+   "behavior_cell": "boss_fast|map_mid|tank_glass",
+   "budget_tier": "endgame",
+   "character_level": 95,
+   "class_id": 4,
+   "class_name": "Shadow",
+   "combo_mechanic": "poison_gas",
+   "combo_partner": "Fire Trap",
+   "custom_rare_items": {
+    "Belt": "Rarity: RARE\nEngine Belt\nFine Belt\nQuality: 0\nImplicits: 2\nHas 3 Charm Slots\nFlasks gain 0.32 charges per Second\n+162 to maximum Life\n+114 to maximum Mana\n+320 to Armour\n+42% to Lightning Resistance\n+42% to Cold Resistance\n+26% to Chaos Resistance",
+    "Weapon 1 Swap": "Rarity: RARE\nEngine Weapon\nHeavy Trap\nQuality: 20\nSockets: S S\nRune: Idol of Thruldana\nRune: Soul Core of Tacati\nImplicits: 3\nGrants Skill: Shrapnel Trap\nTrap Rearm time is 4 seconds\nTraps have 100% Surpassing Chance to Rearm\n249% increased Physical Damage\n+190 to Accuracy Rating\nAdds 48 to 84 Physical Damage\n+5 to Level of all Trap Skills\n36% increased Cooldown Recovery Rate for throwing Traps\n18% increased Attack Speed"
+   },
+   "defense_profile": "es_hybrid",
+   "equipped_uniques": [
+    {
+     "base": "Amethyst Ring",
+     "divines": 3.0,
+     "name": "Veilpiercer",
+     "slot": "Ring 1"
+    },
+    {
+     "base": "Amethyst Ring",
+     "divines": 1.8,
+     "name": "Ming's Heart",
+     "slot": "Ring 2"
+    },
+    {
+     "base": "Fine Bracers",
+     "divines": 3.0,
+     "name": "Maligaro's Virtuosity",
+     "slot": "Gloves"
+    }
+   ],
+   "main_count": 1,
+   "main_nodes": [
+    16387,
+    17668,
+    26885,
+    56838,
+    62984,
+    59657,
+    40462,
+    63759,
+    29458,
+    31765,
+    52245,
+    5655,
+    35095,
+    18970,
+    39964,
+    51741,
+    58915,
+    6951,
+    2091,
+    3630,
+    20782,
+    28976,
+    23608,
+    45631,
+    17215,
+    16705,
+    14658,
+    49220,
+    58692,
+    48198,
+    24647,
+    44360,
+    64325,
+    49996,
+    23374,
+    60239,
+    11598,
+    24401,
+    44628,
+    22613,
+    11604,
+    20820,
+    63064,
+    30808,
+    12890,
+    40024,
+    21336,
+    53595,
+    54883,
+    15975,
+    2408,
+    35696,
+    25971,
+    62841,
+    29306,
+    57724,
+    59775,
+    32896,
+    51844,
+    14725,
+    42118,
+    3463,
+    42379,
+    6030,
+    32399,
+    64667,
+    65437,
+    41886,
+    19359,
+    62624,
+    15775,
+    11938,
+    34473,
+    30634,
+    57518,
+    25520,
+    26034,
+    53941,
+    33463,
+    32183,
+    34233,
+    14267,
+    26556,
+    6078,
+    61119,
+    17088,
+    39105,
+    2500,
+    26565,
+    63431,
+    4552,
+    50635,
+    49356,
+    12237,
+    42959,
+    722,
+    17367,
+    32984,
+    57821,
+    12253,
+    52191,
+    58593,
+    40166,
+    4328,
+    52971,
+    56045,
+    31471,
+    15343,
+    52980,
+    22517,
+    45304,
+    59644,
+    42750
+   ],
+   "main_skill": "Poison Trap",
+   "offense_profile": "poison",
+   "playstyle": "softcore",
+   "priced_spec": {
+    "data": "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",
+    "loadout": "150c1379e6febc197680a1d8ec71d329633e4fc5837f86f4b33ca0a60f4ef083",
+    "sha256": "830c89bcc8836fae6476f6e320f316e6508658041a17467c8c18129e6cff865e",
+    "version": 1
+   },
+   "rare_tier": "endgame",
+   "spirit_gems": [
+    "Scrap Collector",
+    "Withering Presence",
+    "Elemental Conflux"
+   ],
+   "supports": [
+    "Uul-Netol's Embrace",
+    "Deadly Poison II",
+    "Concentrated Area",
+    "Swift Affliction II",
+    "Efficiency II"
+   ],
+   "verified": true,
+   "verified_utilities": {
+    "groups": [
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemScrapCollector",
+        "level": 20,
+        "name": "Scrap Collector",
+        "quality": 20
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Scrap Collector"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemWitheringPresence",
+        "level": 20,
+        "name": "Withering Presence",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemProlongedDurationSupportTwo",
+        "level": 1,
+        "name": "Prolonged Duration II",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemClaritySupportTwo",
+        "level": 1,
+        "name": "Clarity II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Withering Presence"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemElementalConflux",
+        "level": 20,
+        "name": "Elemental Conflux",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemProlongedDurationSupportTwo",
+        "level": 1,
+        "name": "Prolonged Duration II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Elemental Conflux"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemBlasphemy",
+        "level": 20,
+        "name": "Blasphemy",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemDespair",
+        "level": 20,
+        "name": "Despair",
+        "quality": 20
+       }
+      ],
+      "includeInFullDPS": false,
+      "label": "Passive Aura (Blasphemy - Despair)"
+     },
+     {
+      "enabled": true,
+      "gems": [
+       {
+        "id": "Metadata/Items/Gems/SkillGemWeaverTrap",
+        "level": 20,
+        "name": "Weaver's Trap",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemConcussiveTrap",
+        "level": 20,
+        "name": "Concussive Trap",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemFireTrap",
+        "level": 20,
+        "name": "Fire Trap",
+        "quality": 20
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemCooldownRecoverySupportTwo",
+        "level": 1,
+        "name": "Cooldown Recovery II",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemRearmSupportTwo",
+        "level": 1,
+        "name": "Rearm II",
+        "quality": 0
+       },
+       {
+        "id": "Metadata/Items/Gems/SkillGemMagnifiedAreaSupportTwo",
+        "level": 1,
+        "name": "Magnified Area II",
+        "quality": 0
+       }
+      ],
+      "includeInFullDPS": true,
+      "label": "Co-DPS (Weaver's Trap: Concussive Trap \u2192 Fire Trap)"
+     }
+    ],
+    "level": 95,
+    "one_button": false,
+    "skill": "Poison Trap",
+    "tier": "endgame"
+   }
+  }
+ }
+}

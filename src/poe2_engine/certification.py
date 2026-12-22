@@ -29,9 +29,17 @@ from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine.scoring import normalize_playstyle
 from poe2_engine.sim import (
     ENCOUNTER_RULES_VERSION,
+    LADDER_PASS_FIRST_ATTEMPT,
+    MAP_PASS_COMPLETION,
+    MAP_PASS_DEATHLESS,
+    PINNACLE_SUITE_KEYS,
+    QUALIFYING_MINIMUM,
     SIM_VERSION,
     HardcoreStressReport,
     SimSuiteReport,
+    ladder_result,
+    map_ladder_result,
+    map_rates,
     run_deterministic_hc_stress_test,
     simulate_build_suite,
 )
@@ -40,14 +48,82 @@ from poe2_engine.sim import (
 HELD_OUT_SEED_SC = 710_391
 HELD_OUT_SEED_HC = 918_273
 
+# Maps, and boss fights over all five rungs. At 1,000 fights a rung a softcore rate is known to about 2 points.
+# Hardcore allows no death at all, so its count sets how strict it is: 75 and 250 fights a rung, as before.
 PROGRESSIVE_BUDGETS: dict[str, tuple[int, int]] = {
-    "screening": (6, 10),
-    "promising": (24, 24),
-    "contender": (80, 80),
-    "sc_finalist": (280, 140),
-    "hc_finalist": (600, 300),
-    "hc_release": (2000, 1000),
+    "screening": (28, 50),
+    "promising": (140, 200),
+    "contender": (280, 400),
+    "sc_finalist": (560, 5000),
+    "hc_finalist": (600, 375),
+    "hc_release": (2000, 1250),
 }
+# Stages whose pass may be presented as qualification for a role. Earlier stages only promote.
+QUALIFYING_STAGES: dict[str, tuple[str, ...]] = {"softcore": ("sc_finalist",), "hardcore": ("hc_finalist", "hc_release")}
+CACHE_KEY_VERSION = "cert-v5"
+
+
+def _stats_payload(stats: BuildStats | None) -> Any:
+    return None if stats is None else dataclasses.asdict(stats)
+
+
+def _evaluation_identity(evaluation: EvaluationResult | None) -> Any:
+    """Everything about an evaluation the simulator reads besides its stats block."""
+    if evaluation is None:
+        return None
+    return {
+        "class": evaluation.class_name, "ascendancy": evaluation.ascendancy_name,
+        "main_skill": evaluation.main_skill_name, "active_weapon_set": evaluation.active_weapon_set,
+        "stats": _stats_payload(evaluation.stats),
+        "action_model": [dataclasses.asdict(w) for w in (evaluation.group_witnesses or ())],
+    }
+
+
+def _plain(value: Any) -> Any:
+    """A JSON-ready copy of priced encounter inputs for hashing."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {"__type__": type(value).__name__, **{k: _plain(v) for k, v in dataclasses.asdict(value).items()}}
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(_plain(v) for v in value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return repr(value)
+
+
+def _registry_digest() -> str:
+    from .mechanic_primitives import DEFAULT_INTERACTIONS_PATH
+
+    return hashlib.sha256(DEFAULT_INTERACTIONS_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def _checked_runs(name: str, override: int | None, default: int) -> int:
+    if override is None:
+        return default
+    if isinstance(override, bool) or not isinstance(override, int) or override <= 0:
+        raise ValueError(f"{name} must be a positive whole number, got {override!r}")
+    return override
+
+
+def wilson_lower_bound(successes: int, trials: int, z: float = 1.96) -> float:
+    """Lower 95% bound on a pass rate. Zero trials supports nothing."""
+    if trials <= 0:
+        return 0.0
+    p = successes / trials
+    centre = p + z * z / (2 * trials)
+    spread = z * ((p * (1 - p) + z * z / (4 * trials)) / trials) ** 0.5
+    return max(0.0, (centre - spread) / (1 + z * z / trials))
+
+
+def is_release_certified(report: "CertificationReport", playstyle: str) -> bool:
+    """True only for a complete pass at a qualifying stage of the requested role, at or above its minima."""
+    ps = normalize_playstyle(playstyle)
+    if report.playstyle != ps or report.stage not in QUALIFYING_STAGES.get(ps, ()):
+        return False
+    return bool(report.certified) and not _record_defects(report.to_dict(), report.stage)
 
 
 @dataclass
@@ -76,6 +152,8 @@ class CertificationReport:
     cache_key: str = ""
     sim_version: str = SIM_VERSION
     sim_suite: SimSuiteReport | None = None
+    exposure: dict[str, Any] = field(default_factory=dict)
+    from_cache: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +180,7 @@ class CertificationReport:
             "failed_gates": list(self.failed_gates),
             "cache_key": self.cache_key,
             "sim_version": self.sim_version,
+            "exposure": dict(self.exposure),
         }
 
 
@@ -119,26 +198,117 @@ def compute_certification_cache_key(
     seed: int = 0,
     map_runs: int = 0,
     boss_runs: int = 0,
+    evaluation: EvaluationResult | None = None,
+    map_evaluation: EvaluationResult | None = None,
+    encounter_inputs: dict[str, Any] | None = None,
 ) -> str:
-    """Content-addressed cache key covering build stats, PoB revision, game data, sim version, encounter rules, and seeds."""
+    """Content-addressed key over everything the certification run reads.
+
+    Both evaluations (boss and map), class and ascendancy, the action model, the stage and its
+    minima, requested budgets, execution profiles, seed, simulator and encounter versions and the
+    interaction registry. Changing any of them is a different run.
+    """
+    from poe2_engine.sim import EXECUTION_PROFILES
+
     payload = {
+        "key_version": CACHE_KEY_VERSION,
         "stats": dataclasses.asdict(stats),
+        "evaluation": _evaluation_identity(evaluation),
+        "map_evaluation": _evaluation_identity(map_evaluation),
         "main_skill": main_skill,
         "clear_skill": clear_skill,
         "playstyle": normalize_playstyle(playstyle),
         "stage": stage,
+        "stage_minima": list(PROGRESSIVE_BUDGETS.get(stage, ())),
         "tier_name": str(tier_name),
         "combo_rotation_mult": round(float(combo_rotation_mult), 4),
         "pob_rev": str(pob_rev),
         "game_data_hash": str(game_data_hash),
         "sim_version": SIM_VERSION,
         "encounter_rules_version": ENCOUNTER_RULES_VERSION,
+        "execution_profiles": dict(sorted(EXECUTION_PROFILES.items())),
+        "registry": _registry_digest(),
         "seed": int(seed),
         "map_runs": int(map_runs),
         "boss_runs": int(boss_runs),
     }
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if encounter_inputs:
+        # Priced rare stats, geometry and pack options change the workload, so they change the key.
+        payload["encounter_inputs"] = {k: _plain(v) for k, v in sorted(encounter_inputs.items())}
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:24]
+
+
+def _record_defects(record: dict[str, Any], stage: str, *, key: str | None = None,
+                    req_maps: int | None = None, req_bosses: int | None = None) -> list[str]:
+    """Why a stored or fresh record may not stand as a pass. Applied to cache hits and new runs alike."""
+    out = []
+    min_m, min_b = PROGRESSIVE_BUDGETS[stage]
+    if record.get("stage") != stage:
+        out.append("stage_mismatch")
+    if key is not None and record.get("cache_key") != key:
+        out.append("key_mismatch")
+    if record.get("sim_version") != SIM_VERSION:
+        out.append("sim_version_mismatch")
+    m_req, b_req = int(record.get("map_runs_requested") or 0), int(record.get("boss_runs_requested") or 0)
+    m_done, b_done = int(record.get("map_runs_completed") or 0), int(record.get("boss_runs_completed") or 0)
+    if (req_maps is not None and m_req != req_maps) or (req_bosses is not None and b_req != req_bosses):
+        out.append("requested_budget_mismatch")
+    if record.get("certified"):
+        if m_req < min_m or b_req < min_b:
+            out.append(f"below_stage_minimum({m_req}/{min_m}m,{b_req}/{min_b}b)")
+        if m_done < m_req or b_done < b_req or m_done < min_m or b_done < min_b:
+            out.append(f"incomplete_budget({m_done}/{max(m_req, min_m)}m,{b_done}/{max(b_req, min_b)}b)")
+        if record.get("failed_gates") or not record.get("completed_full_budget"):
+            out.append("certified_with_failed_gates")
+    return out
+
+
+def _required(suite: SimSuiteReport, tier_name: str) -> dict[str, Any]:
+    """Results in the maps and boss fights that decide qualification for this budget."""
+    m_rep, b_rep = suite.t15_map, suite.pinnacle_boss
+    minimum = QUALIFYING_MINIMUM.get(str(tier_name or "endgame").lower())
+    if minimum is None or not b_rep.per_encounter:
+        row = {"first_attempt_rate": b_rep.first_attempt_rate, "kill_rate": b_rep.kill_rate, "mana_uptime": b_rep.mana_uptime,
+               "deathless_rate": b_rep.deathless_rate, "deaths": b_rep.one_shot_deaths + b_rep.attrition_deaths}
+        return {"bosses": {b_rep.encounter_name: row}, "rungs": 1, "presets": None,
+                "maps": {"runs": m_rep.runs, "deathless_rate": m_rep.deathless_rate, "completion_rate": m_rep.completion_rate}}
+    rows = {k: {**{f: b_rep.per_encounter[k][f] for f in ("first_attempt_rate", "kill_rate", "mana_uptime", "deathless_rate")},
+                "deaths": b_rep.per_encounter[k]["one_shot_deaths"] + b_rep.per_encounter[k]["attrition_deaths"]}
+            for k in PINNACLE_SUITE_KEYS[:minimum.rungs] if k in b_rep.per_encounter}
+    return {"bosses": rows, "rungs": minimum.rungs, "presets": list(minimum.maps),
+            "maps": map_rates(m_rep.per_scenario, minimum.maps)}
+
+
+def _exposure(suite: SimSuiteReport, ps: str, required: dict[str, Any]) -> dict[str, Any]:
+    """Sample counts and what the run did and did not measure, by role."""
+    m_rep, b_rep = suite.t15_map, suite.pinnacle_boss
+    deathless_maps = round(m_rep.deathless_rate * m_rep.runs)
+    deathless_boss = round(b_rep.deathless_rate * b_rep.runs)
+    scenarios = m_rep.per_scenario or {}
+    return {
+        "mapping": {
+            "runs": m_rep.runs, "scenarios": len(scenarios),
+            "dangerous_scenarios": sum(1 for v in scenarios.values() if v.get("dangerous_for_hc")),
+            "packs": sum(int(v.get("packs") or 0) for v in scenarios.values()),
+            "rares": sum(int(v.get("rares") or 0) for v in scenarios.values()),
+            "first_failures": dict(m_rep.first_failure_counts or {}),
+            "deathless_lower_95": round(wilson_lower_bound(deathless_maps, m_rep.runs), 4),
+            "pack_skill": m_rep.selected_pack_skill, "pack_mode": m_rep.selected_pack_mode,
+        },
+        "bossing": {
+            "runs": b_rep.runs, "encounters": sorted(b_rep.per_encounter or {}),
+            "one_shot_deaths": b_rep.one_shot_deaths, "attrition_deaths": b_rep.attrition_deaths,
+            "combat_seconds": round(float(b_rep.elapsed_combat_seconds or 0.0), 2),
+            "deathless_lower_95": round(wilson_lower_bound(deathless_boss, b_rep.runs), 4),
+        },
+        "required": required,
+        "boss_ladder": ladder_result(b_rep.per_encounter, required["rungs"]) if b_rep.per_encounter else None,
+        "map_ladder": map_ladder_result(scenarios) if required["presets"] else None,
+        # The simulator does not yet count attack opportunities, avoided or landed hits per profile.
+        "incoming_hits": "not_instrumented",
+        "defensive_conclusion": "withheld" if ps == "hardcore" else "not_claimed",
+    }
 
 
 class CertificationCache:
@@ -148,13 +318,9 @@ class CertificationCache:
         self.path = path or (CACHE_DIR / "certification_cache_v3.json")
         self._data: dict[str, dict[str, Any]] = {}
         self._dirty = False
-        if self.path.exists():
-            try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    self._data = raw
-            except Exception:
-                self._data = {}
+        from .archive_store import load_derived_cache
+
+        self._data = load_derived_cache(self.path)
 
     def get(self, key: str) -> dict[str, Any] | None:
         val = self._data.get(key)
@@ -168,7 +334,9 @@ class CertificationCache:
         if not self._dirty:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        from .archive_store import atomic_write_json
+
+        atomic_write_json(self.path, self._data, keep_backup=False)
         self._dirty = False
 
 
@@ -188,18 +356,32 @@ def certify_build(
     pob_rev: str = "",
     game_data_hash: str = "",
     cache: CertificationCache | None = None,
+    encounter_inputs: dict[str, Any] | None = None,
 ) -> CertificationReport:
     """Run deterministic pre-checks + held-out Monte Carlo certification for Softcore or Hardcore.
 
     - Hardcore runs cheap (<1ms) deterministic stress tests first and immediately short-circuits
       Monte Carlo runs on first observed death.
     - Never awards `certified=True` if testing stopped early or ran below requested budget.
+    - `encounter_inputs` carries the priced rare stats, geometry and pack options of the finalist
+      (see `PricedEncounter`), so the held-out workload is the one that was priced, on other seeds.
     """
+    allowed_inputs = {"rare_stats", "main_geometry", "clear_geometry", "partner_geometry", "pack_clear_options"}
+    encounter_inputs = {k: v for k, v in (encounter_inputs or {}).items() if v is not None}
+    if set(encounter_inputs) - allowed_inputs:
+        raise ValueError(f"Unknown encounter inputs {sorted(set(encounter_inputs) - allowed_inputs)}")
     ps = normalize_playstyle(playstyle)
     eff_stage = stage or ("hc_finalist" if ps == "hardcore" else "sc_finalist")
-    default_m, default_b = PROGRESSIVE_BUDGETS.get(eff_stage, (280, 140))
-    req_maps = int(map_runs_override if map_runs_override is not None else default_m)
-    req_bosses = int(boss_runs_override if boss_runs_override is not None else default_b)
+    if eff_stage not in PROGRESSIVE_BUDGETS:
+        raise ValueError(f"Unknown certification stage {eff_stage!r}")
+    default_m, default_b = PROGRESSIVE_BUDGETS[eff_stage]
+    req_maps = _checked_runs("map_runs_override", map_runs_override, default_m)
+    req_bosses = _checked_runs("boss_runs_override", boss_runs_override, default_b)
+    # A budget below the stage minimum may run for diagnosis. It can never certify.
+    undersized = (req_maps < default_m) or (req_bosses < default_b)
+    from .research_search import _active as _research_scenario
+
+    experimental = _research_scenario.get() is not None
     seed = int(seed_override if seed_override is not None else (HELD_OUT_SEED_HC if ps == "hardcore" else HELD_OUT_SEED_SC))
 
     ckey = compute_certification_cache_key(
@@ -215,11 +397,18 @@ def certify_build(
         seed=seed,
         map_runs=req_maps,
         boss_runs=req_bosses,
+        evaluation=evaluation,
+        map_evaluation=map_evaluation,
+        encounter_inputs=encounter_inputs,
     )
+    if experimental:
+        cache = None  # an experimental run is never stored and never read back as an official result
     if cache is not None:
         hit = cache.get(ckey)
-        if hit is not None:
-            return CertificationReport(**hit)
+        known = set(CertificationReport.__dataclass_fields__)
+        if hit is not None and set(hit) <= known and not _record_defects(
+                hit, eff_stage, key=ckey, req_maps=req_maps, req_bosses=req_bosses):
+            return CertificationReport(**hit, from_cache=True)
 
     # 1. Cheap (<1ms) deterministic worst-case Hardcore stress check BEFORE spending Monte Carlo CPU!
     hc_stress: HardcoreStressReport = run_deterministic_hc_stress_test(
@@ -267,6 +456,7 @@ def certify_build(
         playstyle=ps,
         tier_name=tier_name,
         stop_on_death=(ps == "hardcore"),
+        **encounter_inputs,
     )
 
     m_rep = suite.t15_map
@@ -276,29 +466,44 @@ def certify_build(
 
     if not full_done:
         failed_gates.append(f"incomplete_budget({m_rep.runs}/{req_maps}m,{b_rep.runs}/{req_bosses}b)")
+    if m_rep.runs > req_maps or b_rep.runs > req_bosses:
+        # The simulator ran a different budget from the one requested (it enforces its own floor).
+        failed_gates.append(f"trial_count_mismatch({m_rep.runs}/{req_maps}m,{b_rep.runs}/{req_bosses}b)")
+    if undersized:
+        failed_gates.append(f"below_stage_minimum({req_maps}/{default_m}m,{req_bosses}/{default_b}b)")
+    if experimental:
+        failed_gates.append("experimental_rules_active")
 
+    required = _required(suite, tier_name)
+    maps, bosses = required["maps"], required["bosses"]
+    if len(bosses) < required["rungs"]:
+        failed_gates.append(f"boss_rungs_not_fought({len(bosses)}/{required['rungs']})")
+    if maps["completion_rate"] < MAP_PASS_COMPLETION:
+        failed_gates.append(f"map_completion({maps['completion_rate'] * 100:.1f}%<{MAP_PASS_COMPLETION * 100:.0f}%)")
     if ps == "hardcore":
         if not hc_stress.passed:
             failed_gates.extend(f"hc_stress:{c}" for c in hc_stress.failed_checks)
-        if m_rep.deathless_rate < 1.0:
-            failed_gates.append(f"hc_map_death({m_rep.deathless_rate * 100:.2f}%)")
+        if maps["deathless_rate"] < 1.0:
+            failed_gates.append(f"hc_map_death({maps['deathless_rate'] * 100:.2f}%)")
         if not m_rep.all_hc_scenarios_passed:
             failed_gates.append("hc_dangerous_scenario_failed")
-        if b_rep.deathless_rate < 1.0 or b_rep.one_shot_deaths > 0 or b_rep.attrition_deaths > 0:
-            failed_gates.append(f"hc_boss_death({b_rep.deathless_rate * 100:.2f}%)")
-        if b_rep.kill_rate < 1.0:
-            failed_gates.append(f"hc_boss_timeout({b_rep.kill_rate * 100:.1f}%)")
-        if b_rep.mana_uptime < 0.99:
-            failed_gates.append(f"hc_mana_uptime({b_rep.mana_uptime * 100:.1f}%<99%)")
+        for key, row in bosses.items():
+            if row["deathless_rate"] < 1.0 or row["deaths"]:
+                failed_gates.append(f"hc_boss_death({key} {row['deathless_rate'] * 100:.2f}%)")
+            if row["kill_rate"] < 1.0:
+                failed_gates.append(f"hc_boss_timeout({key} {row['kill_rate'] * 100:.1f}%)")
+            if row["mana_uptime"] < 0.99:
+                failed_gates.append(f"hc_mana_uptime({key} {row['mana_uptime'] * 100:.1f}%<99%)")
     else:
-        # Softcore qualification: XP-safe juiced T15 mapping (>=97.5% deathless, target >=99%),
-        # reliable Pinnacle first-attempt kills (>=88%), and sustainable mana (>=95%)
-        if m_rep.deathless_rate < 0.975:
-            failed_gates.append(f"sc_map_deathless({m_rep.deathless_rate * 100:.1f}%<97.5%)")
-        if b_rep.first_attempt_rate < 0.88:
-            failed_gates.append(f"sc_boss_first_attempt({b_rep.first_attempt_rate * 100:.1f}%<88%)")
-        if b_rep.mana_uptime < 0.95:
-            failed_gates.append(f"sc_mana_uptime({b_rep.mana_uptime * 100:.1f}%<95%)")
+        # Softcore must keep its experience in maps, beat each required boss first time and not run dry.
+        if maps["deathless_rate"] < MAP_PASS_DEATHLESS:
+            failed_gates.append(f"sc_map_deathless({maps['deathless_rate'] * 100:.1f}%<{MAP_PASS_DEATHLESS * 100:.1f}%)")
+        for key, row in bosses.items():
+            if row["first_attempt_rate"] < LADDER_PASS_FIRST_ATTEMPT:
+                failed_gates.append(f"sc_boss_first_attempt({key} {row['first_attempt_rate'] * 100:.1f}%"
+                                    f"<{LADDER_PASS_FIRST_ATTEMPT * 100:.0f}%)")
+            if row["mana_uptime"] < 0.95:
+                failed_gates.append(f"sc_mana_uptime({key} {row['mana_uptime'] * 100:.1f}%<95%)")
 
     certified = full_done and (len(failed_gates) == 0)
     rep = CertificationReport(
@@ -325,6 +530,7 @@ def certify_build(
         failed_gates=failed_gates,
         cache_key=ckey,
         sim_suite=suite,
+        exposure=_exposure(suite, ps, required),
     )
     if cache is not None:
         cache.put(ckey, rep.to_dict())

@@ -35,7 +35,9 @@ _REPO_LUA_BRIDGE = PROJECT_ROOT / "lua" / "engine_bridge.lua"
 _PKG_LUA_BRIDGE = Path(__file__).resolve().parent / "lua" / "engine_bridge.lua"
 LUA_BRIDGE_PATH = _REPO_LUA_BRIDGE if _REPO_LUA_BRIDGE.exists() else _PKG_LUA_BRIDGE
 
-DATA_DIR = PROJECT_ROOT / "data"
+# POE2_DATA_DIR moves every default mutable path (cache, feedback, experience, output) to a private
+# folder. Use it to keep a test run or a rehearsal away from the checkout's live data.
+DATA_DIR = Path(os.environ["POE2_DATA_DIR"]).resolve() if os.environ.get("POE2_DATA_DIR", "").strip() else PROJECT_ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"
 OUTPUT_DIR = DATA_DIR / "output"
 

@@ -1134,7 +1134,7 @@ def construct_act_checkpoint_spec(
         empty_offhand=False,
         giants_blood_shield=False,
     )
-    gear_plan.items = cap_charms_to_belt(gear_plan.items)
+    gear_plan.items = cap_charms_to_belt(gear_plan.items, eff_player_level)
 
     base_player_cfg = build_act_encounter_player_config(act, encounter_area_level)
     attr_choices = {str(k): int(v) for k, v in (build_export.get("attrChoices") or {}).items()}

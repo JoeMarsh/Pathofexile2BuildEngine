@@ -622,10 +622,8 @@ def _resolve_base_implicits(
         0.85 if tier_name == "endgame"
         else (0.72 if tier_name == "mid" else (0.55 if tier_name in ("starter", "ssf", "super_budget") else 0.35))
     )
-    charm_slots = (
-        3 if tier_name in ("endgame", "mid")
-        else (2 if tier_name in ("starter", "ssf", "super_budget") else 1)
-    )
+    # Patch 1.0 belts roll one or two slots, whatever the data says. Other sources add the rest.
+    charm_slots = 2 if tier_name in ("endgame", "mid", "starter", "ssf", "super_budget") else 1
     skill_lvl = (
         19 if tier_name == "endgame"
         else (18 if tier_name == "mid" else (16 if tier_name in ("starter", "ssf") else (14 if tier_name == "super_budget" else 8)))
@@ -1058,6 +1056,12 @@ def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
     return "life_evasion"
 
 
+# Both choices of the Act 2 reward "Medallion" give a slot. The Lua bridge grants the same one.
+QUEST_CHARM_LEVEL = 26
+# Patch 1.0 allows six. The pinned calculator stops at three.
+MAX_CHARMS = 3
+
+
 def resolve_belt_charm_slots(belt_raw: str) -> int:
     """Resolve exact active Charm slot count (1..3) from a PoB2 raw Belt item text block."""
     if not belt_raw:
@@ -1143,12 +1147,12 @@ def generated_loadout_items(items: list[dict[str, Any]], nodes: set[int], game_d
     return cap_charms_to_belt(items)
 
 
-def cap_charms_to_belt(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop any Charm slot (Charm 2 / Charm 3) exceeding the equipped Belt's actual Charm Slots."""
+def cap_charms_to_belt(items: list[dict[str, Any]], level: int = 90) -> list[dict[str, Any]]:
+    """Drop charms beyond the slots of the equipped belt and the Act 2 quest."""
     belt_raw = next((str(it.get("raw", "")) for it in items if str(it.get("slot", "")) == "Belt"), "")
     if not belt_raw:
         return items
-    allowed = resolve_belt_charm_slots(belt_raw)
+    allowed = min(MAX_CHARMS, resolve_belt_charm_slots(belt_raw) + (level >= QUEST_CHARM_LEVEL))
     out: list[dict[str, Any]] = []
     for it in items:
         sl = str(it.get("slot", ""))

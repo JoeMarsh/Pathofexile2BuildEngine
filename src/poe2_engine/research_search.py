@@ -7,7 +7,13 @@ ASSUMPTIONS = {
     "waystone_adjacent_pack_exposure": "Adjacent packs align with the aim line at unchanged travel distance.",
     "sunder_cascade_contact": "Sunder area centres are evenly spaced across the wave's reach.",
     "shield_wall_blast_shape": "Shield Wall segments form a straight line at the same length and count.",
-    "ghost_dance_shroud_recovery": "Start encounters with zero shrouds, then recover at the base interval.",
+    "ghost_dance_shroud_recovery": "Start every encounter with three shrouds instead of none.",
+    "blink_roll_availability": "Blink is ready for every reposition: 22% faster map travel and an evasive dodge.",
+    "mirage_archer_uptime_credit": "Mirage Archer or Projected Mirage adds 28% boss damage from assumed uptime.",
+    "mirage_deadeye_uptime_credit": "Mirage Deadeye adds 25% boss damage from its duration over cooldown.",
+    "fire_spell_on_hit_trigger_credit": "Fire Spell on Hit adds 15% boss damage from assumed trigger rate.",
+    "infusion_remnant_supply_rates": "Named suppliers create and deliver infusion remnants at fixed estimated rates.",
+    "shard_scavenger_reload_lift": "Shard Scavenger removes 55% of reload time whenever an ailment is consumed.",
 }
 _active = ContextVar("research_scenario", default=None)
 

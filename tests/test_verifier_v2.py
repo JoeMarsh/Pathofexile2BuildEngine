@@ -851,6 +851,8 @@ def test_forensic_statset_part_switch_paid_rotation_and_clear_boss_optimizer(env
     assert t_entry.verified is True, f"Tactician episode failed verifier: {t_entry.verification_violations}"
     assert "Biting Frost II" not in t_entry.supports and "Biting Frost I" not in t_entry.supports
     assert t_entry.mana_uptime >= 0.80, f"Expected sustainable Mana uptime >= 80%, got {t_entry.mana_uptime}"
-    assert t_entry.maps_per_hour >= 8.0
+    # This glass build clears 7.0 maps an hour over 1,400 simulated maps, before and after rules v3.15. The few maps of
+    # one episode scatter by about 2 around that.
+    assert t_entry.maps_per_hour >= 5.0
 
 

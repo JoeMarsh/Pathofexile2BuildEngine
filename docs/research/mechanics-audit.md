@@ -59,9 +59,48 @@ Before any engine, PoB, trainer, exporter, optimizer, website, inspector, Combat
 - Check all nine systems. **engine** covers shared rules, state, costs, trigger limits and geometry. **pob2** covers Preview witnesses plus positive and negative XML controls. **trainer** covers paid boss and pack outcomes, uptime and score eligibility. **optimizer** covers candidate discovery, constraints, reprice and import round trip, including parallel parity. **website** covers exports, filters, selected variant and visible values. **combat_lab** covers manual and AI actions, targets, movement, procs, buffs and cooldowns. **inspector** covers visible inputs, sources, timing, rejection reasons and event order. **visuals** covers timing, range, impact and effects. **card_preview** covers the matching compact, uncluttered replay. Reuse shared rules and witnesses. Track presentation separately from gameplay.
 - Only the evidence tier determines eligibility for scoring. Coverage is descriptive. A tested negative control cannot enable a disproved or hypothetical claim. A verified rule with open cells still needs implementation review. Disproved rules stay excluded with regression guards. Do not equate complete registry rows with complete game coverage.
 
+### Parts, credit decisions and strict loading
+
+- A rule can split its claim into `parts`. Each part has a `kind` (`fixed_value`, `eligibility`, `frequency` or `benefit`) and a `state` (`supported`, `unresolved` or `excluded`). A supported part needs `evidence` and a `scope`. An unresolved part needs a `next` test. Evidence of kind `client_text` quotes the game's own description with build, patch, table row and text. Use it where no stat ID carries the rule. Only a supported part of a verified rule earns official credit. A verified rule with an unresolved favourable part keeps its supported parts and prices the rest at zero.
+- The registry loader is strict. A malformed rule, an unknown key, a missing prerequisite or an unknown evidence format stops the load. A verified rule whose own evidence is incomplete loads with a credit blocker, prices as Tier 2 and earns nothing until it is repaired. Run `python scripts/registry_migration.py --strict` after any registry edit. Pass `--db` to check cited client stats against the extracted index.
+- Engine code that applies a favourable mechanic asks `official_credit.allowed(rule_id, part)`. The answer is recorded as a credit decision with the rule, part, amount, unit and reason. Add new favourable effects behind this gate with a registry rule in the same change. Do not add a name-based multiplier, buff flag or uptime estimate outside it. `official_credit.trace()` collects the decisions for a run and `credit_decisions.reconcile` checks that paid credit equals the allowed decisions.
+- An unresolved rule can be applied only inside `research_search.experiment({...})`. Scores produced there are experimental, are stored separately and never qualify, certify, rank or export.
+- `python scripts/evidence_queue.py build` lists the open questions once each, with dependencies and the cheapest source that could answer them. `check` and `summary` validate evidence records and report yield by source. They propose dispositions. A reviewer applies supported findings to the registry by hand. `python scripts/assumption_sensitivity.py` measures how far each unresolved assumption moves a fixed candidate. A large delta ranks the question. It is not evidence.
+
+### Pinned runs, qualification and qualified files
+
+A pinned run is a private folder made by `run_context.RunContext`. It holds a manifest of the engine, bridge script, registry, Preview revision, client index, catalogues and market snapshot, plus every archive, cache, feedback file, candidate stream and export the run writes. `train_on_simulator(run=...)`, `export_static_site(run=...)` and the `--run-dir` option of `train` and `export-site` use it. A run refuses a live or campaign location, a path outside its folder, a second user of the same folder, changed inputs on resume and an archive written under another manifest. A worker checks its loaded engine, bridge, registry and calculator against the manifest before each task. A resume after an input change is only possible as a labelled historical replay. A run started without the installed client is labelled analysis. Neither can produce a qualified file. A run without a folder still works and nothing it writes can be called qualified.
+
+A frozen engine or Preview copy names its commit in `pinned-revision.json`, because a copy has no Git data of its own and may sit inside another checkout. Game constants are read from the catalogue folder that was loaded, never from the default folder.
+
+A verified archive entry stores the exact loadout that was priced in `priced_spec`, with a digest of the entry fields that describe the build. `trainer.saved_priced_spec` returns it only when the entry is verified, undamaged and unedited. Replay (`archive_reprice.restore_priced_build`) and the published guide (`site_exporter._priced_site_build`) both start from it for the same budget and control scheme, so the guide is the build that was tested. Another budget, another control scheme and entries saved before this field are still rebuilt and re-tuned, and the result is a different build from the one that was priced. When you add an archive field that changes the loadout, add it to `trainer.LOADOUT_FIELDS`.
+
+A file's identity (`artifact_check.artifact_id`) is the digest of its canonical XML. Attribute order and formatting that XML treats as equal do not change it. Any value, text or element order does.
+
+Search trials and qualification are separate records on each archive entry. `trial_account` describes the screen and promotion that scored it. `qualification` is the stored result of `finalist_qualification.assess`, which sends the exact priced boss and map evaluations and their encounter inputs through `certify_build` on held-out seeds. The trainer calls it for a promoted finalist after fitness is fixed. `reprice_entry(qualify=True)` calls it for a replay. Selection, archive admission and bandit rewards never read it. Current softcore qualification is `sc_finalist` with 280 maps and 140 bosses, read from `certification.PROGRESSIVE_BUDGETS`.
+
+`qualification.role_qualification` and `finalist_qualification.problems` decide whether a stored record still confers anything. A bare `certified` flag, a legacy row, a contender stage, an incomplete workload, another role, another manifest or a build whose reopened numbers differ confer nothing.
+
+The exporter decides claims last, from final bytes, in `finalist_qualification.export_claims`. A file is called qualified only when its stamp matches its bytes, Preview reopens it without a problem, its numbers, sockets, gear and weapon sets equal the assessed build, every rare has a legal affix witness and its price is the assessed one within budget. The variant the exporter derives for the guide is checked first. When that is another build, the assessed build's own file is checked the same way and offered as `qualifiedArtifact` beside the guide, which stays research with its reasons. `qualified.json` lists every qualified file and every research variant with reasons. `qualifiedRoles` on a card means the guide itself qualified. `qualifiedFiles` means some exact file did. Run `finalist_qualification.check_site(data_dir, worker)` on any written export before relying on it. It recomputes identities from the stored codes and reports any card, list, alias or file that claims more than the evidence.
+
+With a stream path or a pinned run the trainer appends one row per proposal to `candidate_stream`, including rejects, failures and cancelled work, with operator, parent, seeds, cost, the selection scalar and the four measured objectives. A missing measurement stays missing. `qualified` in a row means admissible to selection after screening. Independent qualification is reported separately in the same row. Recording changes no selection.
+
+Run `python scripts/phase_a1_acceptance.py --help` for the fixed end-to-end control. It needs a fresh output folder and pre-registered controls.
+
 ### Agent commands
 
 Run from the intended engine checkout in its virtual environment. Save the base before editing. The coordinator supplies a shared absolute private batch path to all worktrees. Never use an active campaign as the output directory.
+
+The coordinator starts a batch by freezing the question queue, ordered by priority and then by how many good saved builds use a gem, item or passive that the rule names. Use archives from a completed checkpoint. A count of 0 can mean that a rule names a state that applies to every build, so read those by hand.
+
+~~~powershell
+$queue = "$batch/queue.json"
+python scripts/evidence_queue.py build --archives $archives --out $queue
+python scripts/evidence_queue.py brief --queue $queue --rule $id --run $batch
+python scripts/evidence_queue.py status --queue $queue --run $batch
+~~~
+
+`brief` prints the complete assignment for one rule: the claim, its open questions with their IDs, the evidence so far, the order of sources and the fields each record needs. Give an agent that text. Agents write what they checked to `<rule>.evidence.jsonl` in the batch folder, including searches that found nothing. `status` lists every ticket with its age, its records, what is wrong with them and which questions nobody answered.
 
 ~~~powershell
 $base = git rev-parse HEAD
@@ -73,7 +112,7 @@ python $tool check --base $base --rule $id
 python $tool finish --run $batch --agent $agent --rule $id --outcome handoff --note $handoff
 ~~~
 
-For a verified implementation use `--kind implementation`. Use `--system combat_lab` or `--rule <ID>` to narrow a claim. Use a unique agent name. Claim files are exclusive across worktrees. Read `work` from the returned JSON, then load the full record. Set `$id` to the ticket ID. Include test commands, outcomes, revision, remaining gaps and the next discriminating test in `$handoff`. If blocked use `--outcome blocked`, record failed routes and continue. Both outcomes reserve the ID for that batch. Never steal an existing ticket. The coordinator reviews abandoned assignments and starts a fresh batch after reconciling handoffs. A null ticket means no compatible unclaimed task. Switch disciplines, check unregistered leads, revisit blockers with new evidence or report exhaustion. Do not create duplicates to keep busy.
+For a verified implementation use `--kind implementation`. Use `--system combat_lab` or `--rule <ID>` to narrow a claim. Use a unique agent name. Claim files are exclusive across worktrees. Read `work` from the returned JSON, then load the full record. Set `$id` to the ticket ID. Include test commands, outcomes, revision, remaining gaps and the next discriminating test in `$handoff`. If blocked use `--outcome blocked`, record failed routes and continue. For a hypothesis both outcomes are refused until complete evidence records exist, because a note alone cannot be checked or added up. Both outcomes reserve the ID for that batch. Never steal an existing ticket. The coordinator reviews abandoned assignments and starts a fresh batch after reconciling handoffs. A null ticket means no compatible unclaimed task. Switch disciplines, check unregistered leads, revisit blockers with new evidence or report exhaustion. Do not create duplicates to keep busy.
 
 Repeat `--rule` on the change check for every affected ID. Use `--unchanged "specific reason and checks"` for reviewed cells needing no edit or for nonmechanical work. Keep the output with the handoff. The checker compares the working registry with the engine base. Humans and agents identify the affected IDs, including those from sibling projects.
 
@@ -81,7 +120,7 @@ The generated [coverage tool](../../scripts/mechanics_coverage.py) writes a filt
 
 ### Parallel overnight handoff
 
-Freeze training and its inputs before starting research. One integrator owns the merged registry. Research agents use separate working copies or submit proposed edits keyed by ID. Start a gameplay, a calculation and a cross-system audit in parallel. Claim distinct IDs from the same batch, including independent high-impact work when another investigation is blocked. Inspect completed hourly checkpoints, separate replay from hybrid logs, and retain every failed attempt. Rebuild the private review with each stable window and reconcile outstanding tickets before rotating batches. Keep unverified assumptions, experimental patches and estimates out of the running trainer and publication pipeline. After each accepted change recheck affected winners on isolated copies, including one unaffected control. No automatic publication.
+Start research beside training only when the campaign is a frozen copy (`prepare_refresh.py`). One integrator owns the merged registry. Research agents use separate working copies or submit proposed edits keyed by ID. Start a gameplay, a calculation and a cross-system audit in parallel. Claim distinct IDs from the same batch, including independent high-impact work when another investigation is blocked. Inspect completed hourly checkpoints, separate replay from hybrid logs, and retain every failed attempt. Rebuild the private review with each stable window and reconcile outstanding tickets before rotating batches. Keep unverified assumptions, experimental patches and estimates out of the running trainer and publication pipeline. After each accepted change recheck affected winners on isolated copies, including one unaffected control. No automatic publication.
 
 Use the [single-family operator guide](discovery-method.md) for experiments and [blind benchmark](discovery-benchmark.md) for transfer tests. Keep one family in active blind evaluation at a time. Independent agents can investigate distinct claims in parallel. A fixed-build audit and a new blind discovery run answer different questions.
 
@@ -109,6 +148,40 @@ python scripts/combo_hypotheses.py --tier 2 --scope comet --json
 
 The scope option is available in the Combat Lab worktree. Inspect the registry directly for omissions, existing verified rules and disproved claims. The report includes discovered candidates and can truncate results. An empty report alone never establishes coverage.
 
+### Audit the leaders first
+
+Training pushes the archive towards whatever the engine overpays. The leading builds are therefore the shortest list of likely errors, and this audit finds more than working through the registry in order.
+
+1. Count the main skills, supports and forced conditions of the saved builds in a completed checkpoint. Take the most common ones and every skill whose price stands out.
+2. For each, list what the price assumes: the stat set, uses per second, hits per use, charges, stacks, conditions and the share of the fight they last. Compare each with client text and stats.
+3. Reprice the saved build without the doubtful part and record the ratio of new to old damage. A ratio near 1 needs no further work.
+4. Fix a part that lacks its prerequisite in the bridge or the shared rotation code, and add a registry rule and a test with a positive control. Leave an undecided claim as a hypothesis with both ratios.
+5. Reprice the archive under a new `SIM_VERSION` before training again. Old and new scores cannot be compared.
+
+On 22 December two agents did this, one for minion builds and one for spells and attacks. It led to 13 corrected prices and 4 open questions. Most affected builds lost between a tenth and four fifths of their damage, and two skills lost all of it. The rules are in the registry and the tests in `tests/test_audited_prices.py`.
+
+Repeat the audit after a few hours of training, because the search moves to the next error at once. The second round found that Incinerate, by then first in four of six searches, was paid 1.2 to 2.6 times too much. Version matched footage settled it: a boss life bar read frame by frame shows how damage builds up, which no sheet does.
+
+Four patterns caused most of the later errors. Check them first for a new skill:
+
+- **Time counted twice.** Two skills need the same hands, and both are added at their full rate. Look for `includeInFullDPS` on a second group and check that the paid cycle shares the time between them.
+- **Half of an absence.** A minion, object or resource is charged for coming back but not for the time it was in use.
+- **A number that already contains the crowd.** Preview's damage of a Minion skill is that of the whole army, and the burn of a volley is that of one Ignite. The map model multiplied the first by six monsters for every attack, and the boss price multiplied the second by the overlap of the fragments. Minion builds lost 3 to 5 points and Incendiary Shot 18. Before a factor for hits, projectiles or reach is applied, list what the damage figure already includes.
+- **An estimate that picks.** The skill for clearing packs was chosen by a formula and was wrong for 10 of 25 builds. `_fastest_clear` in `trainer.py` now lets a short map simulation choose among the best four. Errors in that simulation therefore steer the search, so audit its assumptions for every skill that it starts to prefer. That audit found what the new choice had missed. Six picks lacked the Strength for Volcano, five had a lineage support that nobody paid for, and a cast could kill part of a monster and pass the rest on. Whenever something new is picked, check first that the build can use it and pays for it.
+
+The third round found six skills paid for a prerequisite nobody supplied: Elemental Sundering without an Ailment, Detonate Dead and Kelari's Malediction without a Corpse, and triggered parts of Viper Strike, Shred and Shadow Extraction. Two quick scans over all saved main skills find this kind. Read each skill text for words such as consume, when or if, and list every damage part besides the main skill in Preview's `SkillDPS`. Ask what supplies each condition on a lone boss.
+
+### Close gaps as they appear
+
+An audit that logs an open question is not finished. Keep one rolling list of gaps in the private batch folder beside `queue.json` and work on it for as long as training runs.
+
+1. The agent that finds a gap tries to close it before reporting, with at least two independent kinds of source. A gap stays open only with the exact missing evidence, the sources that failed and the lowest and highest price it allows.
+2. When an agent reports, the integrator checks the deciding claims, applies or queues the fix, moves the remaining gaps to the list and starts the next package at once.
+3. Order the list by risk. First come gaps where a build earns score today on an unproven point, then the number of good builds the rule touches, then the possible price change. `queue.json` shows every hypothesis as excluded from credit, so check the pricing code for the first group.
+4. While such a gap is open, the next rescore pays the supported parts only.
+5. A blocked gap returns to the list when a patch, new footage or another kind of source could settle it. Do not repeat a search that failed.
+6. An error in Path of Building goes into [pob2-changes.md](pob2-changes.md) in the same change, with its evidence and whether it needs a PR in the official project.
+
 ## Stages and exit checks
 
 1. **Freeze the baseline.** Pin game patch, client build and index fingerprint, engine, Preview, registry, market, budget, level, playstyle, input files and seed windows. Keep the original score, XML, export, reimport, failures and warnings. Use isolated output paths. Exit with a reproducible manifest and a denominator including failures.
@@ -134,7 +207,7 @@ The scope option is available in the Combat Lab worktree. Inspect the registry d
 
 Record four separate questions where relevant. What is the value? What triggers it? How often can it happen? How much benefit is actually realised? A verified activation can coexist with uncertain uptime.
 
-1. Check [the local index and matching installed files](local-game-index.md). Match internal IDs, exact stat set, quality, support, level and units. Save relevant values and provenance.
+1. Check [the local index and matching installed files](local-game-index.md). The index covers a small part of the client, so read the [installed tables and object files](local-game-index.md#when-the-index-has-no-answer) before estimating a value or calling a claim blocked. Match internal IDs, exact stat set, quality, support, level and units. Save relevant values and provenance.
 2. Search official descriptions, patch notes, hotfixes and developer replies. Cross-check wiki histories, databases, forum posts, community experiments, issue discussions, guides and videos. Search aliases, internal names and counterexamples. Follow citations back to their source. Repeated copies count once.
 3. For older evidence, establish the original tested patch. Check changes from then through **1.0.0** and onward to the target, including lettered patches and changes to parent systems. Compare old and current fields when possible. Record sources searched, versions, dates and differences. Keep historical results pinned.
 4. Treat silence as supporting continuity when the original result was demonstrated, comparable fields and prerequisites still match and there is no contradictory evidence. Record exactly which checks support carrying an existing verified rule forward. Retain its provenance. Older sources alone cannot establish a new verified interaction. A missing changelog, unknown version or contradictory evidence warrants an explicit gap. Prioritise rechecking high-impact carryovers.

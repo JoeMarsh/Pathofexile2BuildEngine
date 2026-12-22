@@ -38,11 +38,19 @@ def test_replacement_prices_only_installed_lineage_supports(gd):
     assert ArchiveEntry.__dataclass_fields__["rare_tier"].default == ""
 
 
+def _verified_entry(**values):
+    from dataclasses import MISSING, fields
+    from poe2_engine.trainer import ArchiveEntry
+    empty = {"str": "", "int": 0, "float": 0.0, "bool": False}
+    required = {f.name: empty.get(str(f.type), []) for f in fields(ArchiveEntry)
+                if f.default is MISSING and f.default_factory is MISSING}
+    return ArchiveEntry(**{**required, "verified": True, **values})
+
+
 def test_archive_preserves_verified_swap_and_bound_utility(gd):
-    from types import SimpleNamespace
     from poe2_engine.charge_discovery import equip_charge_setup
     from poe2_engine.trainer import preserve_verified_loadout
-    entry = SimpleNamespace(verified=True, custom_rare_items={},
+    entry = _verified_entry(custom_rare_items={},
                             charge_setup=dict(item="Greentusk", skill="Engage", weapon_set=3, hands=[1]))
     swap = dict(slot="Weapon 1 Swap", raw="Rarity: RARE\nChanged\nGreatsword")
     main = dict(gems=[dict(name="Eviscerate")])
@@ -91,10 +99,9 @@ def test_cold_start_spreads_blueprints_before_repeating():
 
 
 def test_verified_utilities_survive_without_charge_setup():
-    from types import SimpleNamespace
     from poe2_engine.trainer import preserve_verified_loadout
 
-    entry = SimpleNamespace(verified=True, custom_rare_items={}, charge_setup=None,
+    entry = _verified_entry(custom_rare_items={}, charge_setup=None,
                             one_button=False, main_skill="A", budget_tier="endgame")
     skills = [{"gems": [{"name": "A"}]}, {"gems": [{"name": "B"}]}]
     spec = dict(level=95, skills=skills, items=[])
@@ -108,10 +115,9 @@ def test_verified_utilities_survive_without_charge_setup():
     assert entry.verified_utilities["groups"] == []
 
 def test_partner_summary_uses_only_verified_enabled_links():
-    from types import SimpleNamespace
     from poe2_engine.trainer import preserve_verified_loadout
 
-    entry = SimpleNamespace(verified=True, custom_rare_items={}, charge_setup=None,
+    entry = _verified_entry(custom_rare_items={}, charge_setup=None,
                             one_button=False, main_skill="A", budget_tier="endgame",
                             combo_partner="B", partner_supports=["Removed"])
     group = {"gems": [{"name": "B"}, {"name": "Valid"}, {"name": "Disabled", "enabled": False}]}

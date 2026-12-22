@@ -37,6 +37,7 @@ from typing import Any
 
 import networkx as nx
 
+from poe2_engine.archive_store import atomic_write_json, load_validated
 from poe2_engine.combo_discovery import ComboBlueprint
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo, load_game_data
@@ -3742,7 +3743,7 @@ def discover_and_cache_mechanisms(
     }
     out_path = Path(cache_dir) / MECHANISMS_V2_FILENAME
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    atomic_write_json(out_path, payload, keep_backup=False)
     _OPTIMAL_BASES_MEM_CACHE.clear()
     return payload
 
@@ -3929,23 +3930,30 @@ def load_or_discover_mechanism_seeds(
     return seeds
 
 
+_FEEDBACK_KEYS = ("blocked_seed_ids", "conflict_triples", "harvested_seeds", "events")
+
+
+def _validate_feedback(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("feedback ledger must be an object")
+    out: dict[str, Any] = {}
+    for key in _FEEDBACK_KEYS:
+        val = raw.get(key)
+        if val is None:
+            val = []
+        if not isinstance(val, list):
+            raise ValueError(f"{key} must be a list")
+        out[key] = list(val)
+    return out
+
+
 def load_verifier_feedback(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
-    """Load persisted verifier -> Mechanics Learner feedback ledger (`learned_conflicts` & `harvested_seeds`)."""
-    fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
-    if not fpath.exists():
-        return {"blocked_seed_ids": [], "conflict_triples": [], "harvested_seeds": [], "events": []}
-    try:
-        raw = json.loads(fpath.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {
-                "blocked_seed_ids": list(raw.get("blocked_seed_ids") or []),
-                "conflict_triples": list(raw.get("conflict_triples") or []),
-                "harvested_seeds": list(raw.get("harvested_seeds") or []),
-                "events": list(raw.get("events") or []),
-            }
-    except Exception:
-        pass
-    return {"blocked_seed_ids": [], "conflict_triples": [], "harvested_seeds": [], "events": []}
+    """Load the verifier feedback ledger. A missing file is empty. A damaged file raises with recovery steps:
+    learned conflicts are not rebuilt by a later run, so they are never silently replaced by an empty ledger."""
+    loaded = load_validated(Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME, _validate_feedback)
+    if loaded is None:
+        return {key: [] for key in _FEEDBACK_KEYS}
+    return loaded[0]
 
 
 def record_verifier_conflict(
@@ -3988,7 +3996,7 @@ def record_verifier_conflict(
     }
     fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
     fpath.parent.mkdir(parents=True, exist_ok=True)
-    fpath.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    atomic_write_json(fpath, out, validate=_validate_feedback)
 
 
 def harvest_verified_exploit_seed(
@@ -4075,5 +4083,5 @@ def harvest_verified_exploit_seed(
     }
     fpath = Path(cache_dir) / VERIFIER_FEEDBACK_V2_FILENAME
     fpath.parent.mkdir(parents=True, exist_ok=True)
-    fpath.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    atomic_write_json(fpath, out, validate=_validate_feedback)
     return seed_id

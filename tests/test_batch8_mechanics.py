@@ -192,16 +192,11 @@ def test_wasm_transpiler_handles_pluto_const_and_calcoffence():
 def test_pob_optimizer_shield_wall_detonator_league_start_and_monotonic_leveling():
     """End-to-end regression test for the 3 live browser optimizer bugs on Smith of Kitava Shield Wall."""
     import json
-    import pytest
     from poe2_engine.data_extractor import load_game_data
     from poe2_engine.pob_optimizer import optimize_pob_xml
 
-    export_path = Path("G:/PoEEngine-Web/site/data/exports/smith_of_kitava_shield_wall.json")
-    if not export_path.is_file():
-        pytest.skip("PoEEngine-Web smith_of_kitava_shield_wall.json export not present")
-
-    data = json.loads(export_path.read_text(encoding="utf-8"))
-    code = data["variants"]["softcore"]["pobCode"]
+    fixture = Path(__file__).parent / "fixtures" / "shield_wall_lineage_build.json"
+    code = json.loads(fixture.read_text(encoding="utf-8"))["pobCode"]
     gd = load_game_data(auto_extract=False)
 
     res = optimize_pob_xml(

@@ -82,13 +82,14 @@ def test_trinity_resonance_count_witnessed_and_preserved():
     gd = load_game_data()
     ls = gd.gems_by_name["Lightning Spear"]
     trinity = gd.gems_by_name["Trinity"]
-    st_multi = _stats(fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0)
+    even = {t: (10.0, 30.0) for t in ("Fire", "Cold", "Lightning")}
+    st_multi = _stats(fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0, element_rolls=even)
     cfg_multi, _ = witness_earned_config(
         HONEST_BOSS_CONFIG, ls, [trinity], [], st_multi, [], one_button=False
     )
-    assert cfg_multi["configResonanceCount"] == 300
+    assert 250 < cfg_multi["configResonanceCount"] < 300
 
-    st_single = _stats(lightning_dps=12000.0, effective_dps=12000.0)
+    st_single = _stats(lightning_dps=12000.0, effective_dps=12000.0, element_rolls={"Lightning": (10.0, 30.0)})
     cfg_single, _ = witness_earned_config(
         HONEST_BOSS_CONFIG, ls, [trinity], [], st_single, [], one_button=False
     )

@@ -1890,7 +1890,7 @@ def _dual_unique_trials(gear, candidates, used, tier, rare_credit, main_gem, ele
 
 
 def _trim_unusable_charms(gear: GearPlan, protected: set[str], preserve_slots: bool) -> bool:
-    """Never score a third charm on a two-slot belt or evict a protected item."""
+    """Never score a charm without a slot or evict a protected item."""
     usable = cap_charms_to_belt(gear.items)
     if len(usable) == len(gear.items):
         return True
@@ -2270,12 +2270,7 @@ def optimize_unique_synergies(
     )
 
     def _is_unfunded_life_drain(st: BuildStats) -> bool:
-        xbow_clip = (
-            max(1.0, float(getattr(st, "bolt_count", 1.0) or 1.0))
-            if float(getattr(st, "reload_time", 0.0) or 0.0) > 0.0
-            else 1.0
-        )
-        eff_drain = st.effective_life_drain_per_sec(xbow_clip=xbow_clip)
+        eff_drain = st.effective_life_drain_per_sec()
         eff_rec = max(0.0, st.life_regen) + max(0.0, st.life_leech_rate) + max(0.0, st.life_on_hit_rate)
         return eff_drain > 5.0 and eff_rec < 0.5 * eff_drain
 

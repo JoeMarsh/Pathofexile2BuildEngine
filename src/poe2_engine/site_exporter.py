@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import copy
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,7 @@ from typing import Any, Callable
 
 import networkx as nx
 
+from poe2_engine.archive_store import atomic_write_json, load_derived_cache
 from poe2_engine.config import (
     BUDGET_TIERS,
     CACHE_DIR,
@@ -91,6 +93,7 @@ from poe2_engine.trainer import (
     fit_off_attribute_gem_levels,
     resolve_main_gem_index,
     resolve_totem_limit,
+    saved_priced_spec,
     score_entry_for_playstyle,
     set_main_skill_count,
     solve_companion_minion_army_count,
@@ -169,22 +172,9 @@ def _safe_read_json(path: Path, retries: int = 3) -> dict[str, Any]:
 
 
 def _load_archive_resilient(path: Path) -> MAPElitesArchive:
-    """Load a MAPElitesArchive safely without blocking or crashing during concurrent writes."""
-    if not path.exists():
-        return MAPElitesArchive(path=path)
-    raw = _safe_read_json(path)
-    arch = MAPElitesArchive.__new__(MAPElitesArchive)
-    arch.path = path
-    arch.experimental_search = raw.get("experimental_search", False)
-    arch.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
-    arch.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
-    arch.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
-    arch.arm_reward_sum = {k: float(v) for k, v in raw.get("arm_reward_sum", {}).items()}
-    arch.arm_stale_pulls = {k: int(v) for k, v in raw.get("arm_stale_pulls", {}).items()}
-    arch.skill_stale_pulls = {k: int(v) for k, v in raw.get("skill_stale_pulls", {}).items()}
-    arch.skill_best_fitness = {k: float(v) for k, v in raw.get("skill_best_fitness", {}).items()}
-    arch.total_episodes = int(raw.get("total_episodes", 0))
-    arch.tournament_status = None
+    """Load an archive for export. A damaged archive stops the export instead of exporting nothing."""
+    arch = MAPElitesArchive(path=path)
+    arch.require_loaded()
     return arch
 
 
@@ -1033,10 +1023,22 @@ def _reconstruct_spec_and_gear(
             and saved["tier"] == budget_name and saved["level"] == spec["level"]
             and saved["one_button"] == is_1b and saved["skill"] == entry.main_skill):
         spec["skills"][1:] = copy.deepcopy(saved["groups"])
+    exact = (saved_priced_spec(entry) if max_spirit is None and budget_name == getattr(entry, "budget_tier", None)
+             and is_1b == bool(entry.one_button) and isinstance(entry, ArchiveEntry) else None)
+    if exact is not None:
+        # Training stored the loadout it priced. Rebuilding above only supplies the plan's descriptive fields.
+        spec = {**exact, "includeExports": include_exports, "exportMeta": spec["exportMeta"]}
+        gear.items = copy.deepcopy(spec["items"])
+        gear.jewel_raw = spec.get("jewelTemplate") or ""
+        gear.unique_jewel_raw = spec.get("uniqueJewel") or ""
+    from .rotation_optimizer import share_partner_time
+    share_partner_time(gem, spec["skills"])
+    from .offering import fit_offerings
+    spec["skills"] = fit_offerings(gd, spec["skills"], spec.get("activeWeaponSet", 1), spec["items"])
     s_sock = getattr(entry, "spatial_jewel_socket", None)
-    if getattr(entry, "socket_jewels", None):
+    if exact is None and getattr(entry, "socket_jewels", None):
         spec["socketJewels"] = dict(entry.socket_jewels)
-    if s_jewel and s_sock is not None:
+    if exact is None and s_jewel and s_sock is not None:
         spec["uniqueJewelSocketNodeId"] = int(s_sock)
     gear_slots = [_parse_item_summary(str(it.get("raw", "")), str(it.get("slot", ""))) for it in gear.items]
     for node, raw in spec.get("socketJewels", {}).items():
@@ -2139,7 +2141,7 @@ def _build_leveling_roadmap(
                     stage_gear_plan = _apply_saved_uniques(
                         gd, stage_gear_plan, mid_uniques_stg, main_skill=active_gem.name, tier_name="mid_game"
                     )
-            stage_gear_plan.items = cap_charms_to_belt(stage_gear_plan.items)
+            stage_gear_plan.items = cap_charms_to_belt(stage_gear_plan.items, cp.level)
             stage_wtype = str(stage_gear_plan.weapon_type or "")
 
             # Progressively unlock Spirit (Freythorn +30 Spirit at Lv 11+, +100 on Sceptre), Innate, Combo & Utility groups
@@ -2992,24 +2994,36 @@ def _enforce_non_negative_spirit(
     return ev_cur
 
 
-def _enrich_single_build_entry(
-    worker: PoBWorker,
-    gd: GameData,
-    econ: EconomySnapshot,
-    sig: str,
-    e: ArchiveEntry,
-    stier: str,
-    s1b: bool,
-    alt_entries: dict[str, ArchiveEntry] | None = None,
-) -> dict[str, Any] | None:
-    """Run 2-pass live PoB2 enrichment for a single exported site build entry."""
+# Bookkeeping that does not describe the saved build. Any other change to an entry makes a cached guide stale.
+ENTRY_BOOKKEEPING = {"updated_at", "qualification", "inputs", "trial_account", "certified", "certification_stage"}
+
+
+def _priced_site_build(worker, gd, econ, e, budget_name, one_button):
+    """The exact build training priced, with its import file. None when the entry does not save one.
+
+    A guide must describe the build that was tested. Re-tuning gems, Spirit or passives here would publish a
+    build nobody priced. Older entries, another budget and another control scheme still need re-tuning.
+    """
+    from .archive_reprice import PricedBuild, Rejected, _check_eval, restore_priced_build, saves_exact_loadout
+
+    if not saves_exact_loadout(e, budget_name, one_button):
+        return None
+    try:
+        build: PricedBuild = restore_priced_build(worker, gd, econ, e)
+        build.spec["includeExports"] = True
+        build.evaluation = worker.evaluate_spec(build.spec)
+        _check_eval(build.evaluation)
+    except Rejected as exc:
+        print(f"[site-export] {e.archetype_key} ({e.playstyle}): the priced build no longer verifies: {exc}")
+        return None
+    return build if build.evaluation.pob_xml else None
+
+
+def _retune_saved_build(worker, gd, econ, e, stier, s1b, cls, asc, gem, sup_gems):
+    """Rebuild an entry that does not store its priced loadout. Returns (spec, gear, slots, evaluation, socket search)."""
     spec, gear, _raw_skills, _gear_slots = _reconstruct_spec_and_gear(
         gd, econ, e, stier, s1b, eval_stats=None, include_exports=False
     )
-    cls = gd.find_class(e.class_id)
-    asc = gd.find_ascendancy(cls, e.ascendancy_name)
-    gem = gd.find_gem(e.main_skill)
-    sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
     sp_gems = [gd.gems_by_name[n] for n in e.spirit_gems if n in gd.gems_by_name]
     was_partner_pruned = e.partner_was_pruned
     combo_pair = (
@@ -3179,12 +3193,49 @@ def _enrich_single_build_entry(
     ev, mark_search = select_mark_herald(worker, gd, spec, ev, gem, sup_gems, s1b)
     if not (ev.ok and ev.pob_xml):
         return None
-    st = ev.stats
+    return spec, gear, _gear_slots, ev, mark_search
+
+
+def _enrich_single_build_entry(
+    worker: PoBWorker,
+    gd: GameData,
+    econ: EconomySnapshot,
+    sig: str,
+    e: ArchiveEntry,
+    stier: str,
+    s1b: bool,
+    alt_entries: dict[str, ArchiveEntry] | None = None,
+) -> dict[str, Any] | None:
+    """Run 2-pass live PoB2 enrichment for a single exported site build entry."""
+    from dataclasses import replace
+
     from .rage_pricing import paid_spec
-    paid_site = paid_spec(worker, gd, gem, sup_gems, spec, ev, one_button=s1b)
-    if mark_search:
-        paid_site.duty_cycle_mult *= mark_search["dps"] / max(1.0, paid_site.realized_paid_dps)
-        paid_site.realized_paid_dps = mark_search["dps"]
+    from .verifier import witness_earned_config
+
+    cls = gd.find_class(e.class_id)
+    asc = gd.find_ascendancy(cls, e.ascendancy_name)
+    gem = gd.find_gem(e.main_skill)
+    sup_gems = [gd.gems_by_name[n] for n in e.supports if n in gd.gems_by_name]
+    tier_cfg = _resolve_tier_with_level(
+        BUDGET_TIERS.get(stier, BUDGET_TIERS["endgame"]), e.character_level or None
+    )
+    priced = _priced_site_build(worker, gd, econ, e, stier, s1b)
+    if priced is not None:
+        spec, gear, _gear_slots, ev, mark_search = priced.spec, priced.gear, priced.gear_slots, priced.evaluation, {}
+        paid_site = replace(
+            paid_spec(worker, gd, gem, sup_gems, spec, ev, one_button=s1b),
+            realized_paid_dps=priced.report.witnessed_effective_dps or ev.stats.effective_dps, duty_cycle_mult=priced.mult)
+        ev = worker.evaluate_spec(spec)  # The pricing probes above must not stay loaded for the node scores below.
+    else:
+        tuned = _retune_saved_build(worker, gd, econ, e, stier, s1b, cls, asc, gem, sup_gems)
+        if tuned is None:
+            return None
+        spec, gear, _gear_slots, ev, mark_search = tuned
+        paid_site = paid_spec(worker, gd, gem, sup_gems, spec, ev, one_button=s1b)
+        if mark_search:
+            paid_site.duty_cycle_mult *= mark_search["dps"] / max(1.0, paid_site.realized_paid_dps)
+            paid_site.realized_paid_dps = mark_search["dps"]
+    st = ev.stats
 
     # Score per-node marginal PoB2 contributions (+% DPS, +% EHP, +Spirit, +Mana/s) across allocated tree & Ascendancy nodes
     node_impacts: dict[str, list[float | int]] = {}
@@ -3434,6 +3485,8 @@ def _enrich_single_build_entry(
         _format_skill_groups,
         alt_entries=alt_entries,
         base_search=mark_search,
+        base_is_priced=priced is not None,
+        priced_fn=_priced_site_build,
     )
     lifecycle_data = evaluate_lifecycle_stages_in_pob(
         worker,
@@ -3676,13 +3729,57 @@ def export_static_site(
     workers: int = 0,
     loadout_depth: int = 1,
     experimental_cache_dir: Path | None = None,
+    run: Any = None,
 ) -> dict[str, Any]:
-    """Export all trained MAP-Elites archives & PoE2 0_5 tree topology to `site/data/`."""
+    """Export all trained MAP-Elites archives & PoE2 0_5 tree topology to `site/data/`.
+
+    `run` is a `run_context.RunContext`. With it, the export reads and writes only inside the run
+    folder, leaves out archives written under other inputs, and may mark a role variant as qualified
+    when its final file passes `finalist_qualification.export_claims`. Without it every variant is
+    research output: the export still works, and nothing in it is called qualified.
+    """
+    t0 = time.perf_counter()
+    if run is not None:
+        from .run_context import check_private
+        if Path(cache_dir) == CACHE_DIR:
+            cache_dir = run.cache_dir
+        if Path(out_dir) == PROJECT_ROOT / "site":
+            out_dir = run.site_dir
+        check_private({"cache_dir": cache_dir, "out_dir": out_dir}, root=run.root)
+        if experimental_cache_dir is not None:
+            check_private({"experimental_cache_dir": experimental_cache_dir}, root=run.root)
+        run.lock()
+    try:
+        return _export_static_site(out_dir, cache_dir, top_per_view, enrich_pob, max_new_evals, progress_cb, workers,
+                                   loadout_depth, experimental_cache_dir, run)
+    finally:
+        if run is not None:
+            run.unlock()
+
+
+def _export_static_site(
+    out_dir: Path,
+    cache_dir: Path,
+    top_per_view: int,
+    enrich_pob: bool,
+    max_new_evals: int,
+    progress_cb: Callable[[int, int, str], None] | None,
+    workers: int,
+    loadout_depth: int,
+    experimental_cache_dir: Path | None,
+    run: Any,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     out_dir = Path(out_dir).resolve()
     cache_dir = Path(cache_dir).resolve()
     gd = load_game_data(cache_dir, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False)
+    # A pinned export prices from its own folder. An unpinned one keeps the historical default.
+    econ = load_economy_snapshot(cache_dir=cache_dir, allow_network=False) if run is not None else load_economy_snapshot(allow_network=False)
+    run_manifest_id = run.manifest_id if run is not None else None
+    unpinned_reason = ("no_current_manifest" if run is None else
+                       "" if run.current_production() else "analysis_or_historical_run")
+    fallback_bids: set[str] = set()
+    derived_bids: set[str] = set()
 
     data_dir = out_dir / "data"
     exports_dir = data_dir / "exports"
@@ -3704,6 +3801,9 @@ def export_static_site(
     # 2. Load all raw archives on disk resiliently (clean progression ladder + SSF)
     raw_archives: dict[tuple[str, str, bool], MAPElitesArchive] = {}
     archive_stats: dict[str, dict[str, Any]] = {}
+    from .qualification import QualificationReport, partition
+
+    qualification = QualificationReport()
     for tier_name in (*SITE_EXPORT_TIERS, "endgame_ssf"):
         if tier_name not in BUDGET_TIERS:
             continue
@@ -3714,6 +3814,29 @@ def export_static_site(
                     arch = _load_archive_resilient(ap)
                     if arch.experimental_search:
                         raise ValueError(f"Experimental archive in official cache: {ap}")
+                    owner_id = (arch.inputs or {}).get("manifest_id")
+                    if run is not None and owner_id != run_manifest_id:
+                        # Results made under other inputs are not mixed into a pinned export.
+                        from .qualification import UNKNOWN, EntryEvidence
+                        why = "archive_from_other_inputs" if owner_id else "archive_without_manifest"
+                        for k in arch.archetypes:
+                            qualification.add(EntryEvidence(f"{ap.name}::{k}", ps, UNKNOWN, (why,)))
+                        archive_stats[ap.name] = {
+                            "tier": tier_name, "playstyle": ps, "oneButton": is_1b, "episodes": arch.total_episodes,
+                            "archetypes": len(arch.archetypes), "qualified": 0, "cells": len(arch.cells), "quarantined": why,
+                        }
+                        continue
+                    # Official lists only ever see entries with explicit, complete evidence for this role.
+                    # The archive file keeps every row. Exclusions and reasons go to qualification.json.
+                    stored_archetypes = len(arch.archetypes)
+                    arch.archetypes, _ = partition(
+                        ((f"{ap.name}::{k}", e) for k, e in arch.archetypes.items()), role=ps, report=qualification,
+                    )
+                    arch.archetypes = {k.split("::", 1)[1]: e for k, e in arch.archetypes.items()}
+                    archive_stats[ap.name] = {
+                        "tier": tier_name, "playstyle": ps, "oneButton": is_1b, "episodes": arch.total_episodes,
+                        "archetypes": stored_archetypes, "qualified": len(arch.archetypes), "cells": len(arch.cells),
+                    }
                     if arch.archetypes:
                         for _ak_s, _ent_s in arch.archetypes.items():
                             _cls_s = gd.classes_by_name.get(_ent_s.class_name)
@@ -3734,14 +3857,6 @@ def export_static_site(
                         raw_archives[(tier_name, ps, is_1b)] = arch
                         if ps == "softcore":
                             raw_archives[(tier_name, "balanced", is_1b)] = arch
-                        archive_stats[ap.name] = {
-                            "tier": tier_name,
-                            "playstyle": ps,
-                            "oneButton": is_1b,
-                            "episodes": arch.total_episodes,
-                            "archetypes": len(arch.archetypes),
-                            "cells": len(arch.cells),
-                        }
 
     # 3. Assemble Unified Single-Build Pool across canonical Endgame discovery spine (plus SC/HC/1B variants)
     unique_builds: dict[str, tuple[ArchiveEntry, str, str, bool]] = {}
@@ -3896,6 +4011,10 @@ def export_static_site(
         e_1b_clean.combo_partner = ""
         e_1b_clean.combo_mechanic = ""
         bid_1b = _slugify(f"1b_{akey}")
+        if (bool(e_1c.one_button), e_1c.clear_skill, e_1c.combo_partner) != (True, "", ""):
+            # A stripped copy is another build. It does not inherit the assessment of the one it came from.
+            e_1b_clean.qualification = None
+            derived_bids.add(bid_1b)
         unique_builds[bid_1b] = (e_1b_clean, canonical_tier, "balanced", True)
         alts_1b: dict[str, ArchiveEntry] = {}
         for ps_k in ("softcore", "hardcore"):
@@ -3905,6 +4024,8 @@ def export_static_site(
                 ae_c.one_button = True
                 ae_c.clear_skill = ""
                 ae_c.combo_partner = ""
+                if (bool(ae.one_button), ae.clear_skill, ae.combo_partner) != (True, "", ""):
+                    ae_c.qualification = None
                 alts_1b[ps_k] = ae_c
         if alts_1b:
             alt_entries_by_bid[bid_1b] = alts_1b
@@ -3924,7 +4045,7 @@ def export_static_site(
 
     # 4. Cached lightweight single-worker PoB2 enrichment (strict signature validation)
     eval_cache_path = cache_dir / "site_eval_cache.json"
-    eval_cache: dict[str, Any] = _safe_read_json(eval_cache_path) if eval_cache_path.exists() else {}
+    eval_cache: dict[str, Any] = load_derived_cache(eval_cache_path)
 
     from poe2_engine.loadout_catalog import search_revision
 
@@ -4000,6 +4121,9 @@ def export_static_site(
         for source in (e, *alts_for_sig.values()):
             if source.mark_herald_groups is not None:
                 sig += "|" + json.dumps(source.mark_herald_groups, sort_keys=True)
+            if source.priced_spec:  # The guide is this saved loadout itself.
+                saved = {k: v for k, v in source.to_dict().items() if k not in ENTRY_BOOKKEEPING}
+                sig += "|priced-v1:" + hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:24]
         expected_sigs[bid] = sig
         cached = eval_cache.get(bid)
         needs_combo_ablation = (
@@ -4040,7 +4164,7 @@ def export_static_site(
                     except Exception:
                         pass
                     if new_evals_done > 0 and new_evals_done % 25 == 0:
-                        eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
+                        atomic_write_json(eval_cache_path, eval_cache, indent=None, keep_backup=False)
             finally:
                 worker.close()
                 os.chdir(orig_cwd)
@@ -4071,8 +4195,8 @@ def export_static_site(
                         eval_cache[bid_out] = res_obj
                         new_evals_done += 1
                         if new_evals_done % 50 == 0:
-                            eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
-        eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
+                            atomic_write_json(eval_cache_path, eval_cache, indent=None, keep_backup=False)
+        atomic_write_json(eval_cache_path, eval_cache, indent=None, keep_backup=False)
 
     # 5. Build serialized unified build records + per-build lazy export files + power curves + lens views
     builds_out: dict[str, dict[str, Any]] = {}
@@ -4106,7 +4230,7 @@ def export_static_site(
         for bid, row in unique_builds.items()
         for key in ("softcore", "hardcore", "balanced")
     ], cache_dir, workers, progress_cb):
-        eval_cache_path.write_text(json.dumps(eval_cache), encoding="utf-8")
+        atomic_write_json(eval_cache_path, eval_cache, indent=None, keep_backup=False)
 
     for bid, (e, stier, sps, s1b) in unique_builds.items():
         entries_by_bid[bid] = e
@@ -4537,11 +4661,12 @@ def export_static_site(
         fb_hc_stats = {
             "life": ev_stats["life"] if ev_stats else None,
             "es": ev_stats["es"] if ev_stats else None,
-            "fireRes": ev_stats["fire_res"] if ev_stats else 75.0,
-            "coldRes": ev_stats["cold_res"] if ev_stats else 75.0,
-            "lightningRes": ev_stats["lightning_res"] if ev_stats else 75.0,
-            "chaosRes": ev_stats["chaos_res"] if ev_stats else 60.0,
-            "lifeRegen": ev_stats["life_regen"] if ev_stats else 0.0,
+            # No measurement means unknown. Capped resistances are never assumed.
+            "fireRes": ev_stats["fire_res"] if ev_stats else None,
+            "coldRes": ev_stats["cold_res"] if ev_stats else None,
+            "lightningRes": ev_stats["lightning_res"] if ev_stats else None,
+            "chaosRes": ev_stats["chaos_res"] if ev_stats else None,
+            "lifeRegen": ev_stats["life_regen"] if ev_stats else None,
             "chaosMaxHit": ev_stats["chaos_max_hit"] if ev_stats else None,
         }
         variants_cached = cached_ev.get("variants") if isinstance(cached_ev, dict) else None
@@ -4668,6 +4793,7 @@ def export_static_site(
                 fallback_stats=fb_hc_stats,
             )
             variants_obj["hc_viable"] = hc_viable
+            variants_obj["hcEvidenceVariant"] = "hardcore" if variants_obj.get("hardcore") else "balanced"
         else:
             base_dps_est = round(ev_stats["effective_dps"] if (ev_stats and "effective_dps" in ev_stats) else e.effective_dps, 0)
             base_ehp_est = round(ev_stats["total_ehp"] if (ev_stats and "total_ehp" in ev_stats) else e.total_ehp, 0)
@@ -4698,6 +4824,7 @@ def export_static_site(
                 "ascNodes": list(e.ascendancy_nodes),
             }
             hc_viable = is_hardcore_viable_stats(fallback_var_base, stage="endgame", fallback_stats=fb_hc_stats)
+            fallback_bids.add(bid)
             variants_obj = {
                 "balanced": dict(fallback_var_base),
                 "softcore": {**fallback_var_base, "score": round(score_entry_for_playstyle(e, "softcore"), 2)},
@@ -5061,14 +5188,59 @@ def export_static_site(
         if subset:
             normalize_catalog_power_curves({k: builds_out[k] for k in subset}, subset)
     from .hc_requirements import explain_hc
+    claim_rows: list[dict[str, Any]] = []
+    claim_state: dict[str, Any] = {}
+
+    def _claim_worker() -> PoBWorker:
+        # Only opened when a variant has a stored full pass, so an ordinary export pays nothing.
+        if "worker" not in claim_state:
+            claim_state["worker"] = PoBWorker()
+        return claim_state["worker"]
+
+    def _claim_bases() -> dict[str, Any] | None:
+        if "bases" not in claim_state:
+            path = cache_dir / "bases.json"
+            claim_state["bases"] = ({b["name"]: b for b in json.loads(path.read_text(encoding="utf-8"))["bases"]}
+                                    if path.is_file() else None)
+        return claim_state["bases"]
+
     for bid, export_payload in exports_by_bid.items():
         _attach_evidence(builds_out[bid], export_payload, experiments.get(bid, {
             "status": "official", "rules": [],
         }), unique_builds[bid][2])
         builds_out[bid]["hcChecks"] = explain_hc(builds_out[bid], export_payload)
+        # Identity is taken here, after every edit to the payload, from the bytes a user would import.
+        from .artifact_check import attach_export_artifacts
+        attach_export_artifacts(export_payload)
+        # Qualification is decided last, from the stamped final bytes of each role variant.
+        from .finalist_qualification import QUALIFIED_CLAIM, export_claims
+        e_src, tier_src, _ps_src, _1b_src = unique_builds[bid]
+        alts_src = alt_entries_by_bid.get(bid) or {}
+        sources = {role: alts_src.get(role) or (e_src if normalize_playstyle(e_src.playstyle) == role else None)
+                   for role in ("softcore", "hardcore")}
+        claims = export_claims(
+            export_payload, sources, get_worker=_claim_worker, manifest_id=run_manifest_id, unpinned_reason=unpinned_reason,
+            blanket_reasons=tuple(r for r, hit in (("fallback_variant_not_evaluated", bid in fallback_bids),
+                                                   ("derived_variant_not_assessed", bid in derived_bids),
+                                                   ("experimental_build", bid in experiments)) if hit),
+            bases=_claim_bases(), budget_divines=None if tier_src not in BUDGET_TIERS or BUDGET_TIERS[tier_src].is_ssf
+            else BUDGET_TIERS[tier_src].max_divines,
+        )
+        builds_out[bid]["qualifiedRoles"] = sorted(r for r, c in claims.items() if c["claim"] == QUALIFIED_CLAIM)
+        for role, claim in claims.items():
+            if role in builds_out[bid]["variantsSummary"]:
+                builds_out[bid]["variantsSummary"][role]["qualification"] = {"claim": claim["claim"], "reasons": claim["reasons"]}
+        from .finalist_qualification import claim_rows as _claim_rows
+        rows_here = _claim_rows(bid, export_payload)
+        # Roles for which some exact file passed: the guide variant itself, or the assessed build's own file.
+        builds_out[bid]["qualifiedFiles"] = sorted({r["role"] for r in rows_here if r["claim"] == QUALIFIED_CLAIM})
+        claim_rows += rows_here
         exp_name = f"{bid}.json"
         active_export_files.add(exp_name)
         _write_text_resilient(exports_dir / exp_name, json.dumps(export_payload, separators=(",", ":")))
+
+    if "worker" in claim_state:
+        claim_state.pop("worker").close()
 
     # Remove stale export files from deleted/replaced builds
     for old_f in exports_dir.glob("*.json"):
@@ -5290,6 +5462,16 @@ def export_static_site(
     }
     _write_text_resilient(data_dir / "builds_index.json", json.dumps(builds_index, separators=(",", ":")))
 
+    _write_text_resilient(data_dir / "qualification.json", json.dumps(
+        {"summary": qualification.summary(), "exclusions": qualification.exclusions()}, indent=1))
+    # The one list of role variants that may be called qualified, and every other variant with its reasons.
+    from .finalist_qualification import QUALIFIED_CLAIM as _Q
+    _write_text_resilient(data_dir / "qualified.json", json.dumps({
+        "schema": 1, "inputs": run.identity() if run is not None else None,
+        "variants": [r for r in claim_rows if r["claim"] == _Q],
+        "research": [{k: r[k] for k in ("build", "variant", "role", "file", "reasons")} for r in claim_rows if r["claim"] != _Q],
+    }, indent=1))
+
     # 8. Write manifest.json
     total_episodes = sum(v["episodes"] for v in archive_stats.values())
     total_archetypes = sum(v["archetypes"] for v in archive_stats.values())
@@ -5301,6 +5483,10 @@ def export_static_site(
         "tradeLeagues": trade_leagues,
         "totalArchiveEpisodes": total_episodes,
         "totalArchiveEntries": total_archetypes,
+        "qualifiedArchiveEntries": sum(v["qualified"] for v in archive_stats.values()),
+        "qualification": qualification.summary(),
+        "inputs": run.identity() if run is not None else None,
+        "qualifiedVariantsCount": sum(1 for r in claim_rows if r["claim"] == _Q),
         "exportedBuildsCount": len(builds_out),
         "experimentalBuildsCount": len(experiments),
         "pobEnrichedCount": sum(1 for b in builds_out.values() if b["pobVerified"]),

@@ -37,18 +37,28 @@ local _autoUniqueJewelId = nil
 local _pristineDefaultConfig = nil
 
 -- Read calculated local item data without toggling any flask effect on in PoB.
-local function equippedRecoveryFlasks(build)
+local function equippedRecoveryFlasks(build, modDB)
     local result = { equipped = true }
     local tab = build.itemsTab
+    -- Belts and passives. Each name also covers the matching life-only or mana-only stat.
+    local function total(modType, name, kind)
+        if not modDB then return 0 end
+        return modDB:Sum(modType, nil, name, kind .. name) or 0
+    end
     for index, kind in ipairs({"life", "mana"}) do
         local slot = tab and tab.slots and tab.slots["Flask " .. index]
         local item = slot and tab.items[slot.selItemId]
         local f = item and item.flaskData
         if f and f[kind .. "Total"] and f.chargesUsed > 0 then
+            local prefix = kind == "life" and "Life" or "Mana"
             result[kind] = {
-                capacity = f.chargesMax, cost = f.chargesUsed, duration = f.duration,
+                capacity = f.chargesMax, duration = f.duration,
+                cost = math.max(1, math.floor(f.chargesUsed * (1 + total("INC", "FlaskChargesUsed", prefix) / 100))),
+                regen = total("BASE", "FlaskChargesGenerated", prefix),
                 amount = f[kind .. "Total"], instant = f[kind .. "Instant"] or 0,
-                gain = (1 + (f.gainInc or 0) / 100) * (f.gainMod or 1),
+                gain = (1 + ((f.gainInc or 0) + total("INC", "FlaskChargesGained", prefix)) / 100) * (f.gainMod or 1),
+                -- An ordinary flask stops when the resource is full.
+                lasts = (f[kind .. "EffectNotRemoved"] or (modDB and modDB:Flag(nil, prefix .. "FlaskEffectNotRemoved"))) and true or false,
                 base = item.base.name, unique = item.rarity == "UNIQUE"
             }
         end
@@ -64,6 +74,265 @@ local function safeNum(v)
 		return v
 	end
 	return 0
+end
+
+-- Bolts of a rain fall anywhere in its area, so a lone target only takes the share that lands near enough. Preview lets
+-- every bolt hit. The largest ladder bosses have a radius of about half a metre. The numbers are the storms allowed.
+local RAINS = { FirestormPlayer = 1, IcestormPlayer = 3, RainOfArrowsPlayer = 1 }
+local RAIN_TARGET = 5
+
+local function spreadRain(activeSkill)
+	local effect, skill = activeSkill.activeEffect, activeSkill.skillData
+	if not (effect and RAINS[effect.grantedEffect.id] and skill and skill.radius and skill.radiusSecondary) then
+		return
+	end
+	activeSkill.rainDelay = activeSkill.rainDelay or skill.hitTimeOverride
+	if not activeSkill.rainDelay then
+		return
+	end
+	local scale = math.sqrt(math.max(0.01, calcLib.mod(activeSkill.skillModList, activeSkill.skillCfg, "AreaOfEffect")))
+	local impact = math.min(skill.radius, skill.radiusSecondary) * scale
+	local storm = math.max(skill.radius, skill.radiusSecondary) * scale
+	local delay = activeSkill.rainDelay / math.min(1, ((impact + RAIN_TARGET) / storm) ^ 2)
+	delay = math.max(delay / RAINS[effect.grantedEffect.id], math.min(activeSkill.rainDelay, skill.maxHitRatePerEnemy or 0))
+	-- CalcOffence reads the base list last.
+	activeSkill.baseSkillModList:NewMod("SkillData", "LIST", { key = "hitTimeOverride", value = delay }, "Rain")
+end
+
+-- "Recasting this spell resets the duration for all active Embers", so they only launch once the player stops casting.
+-- Then they leave 0.1 seconds apart, each stronger than the one before. The pause is shared out over the casts that give
+-- the most damage per second. Preview lets every Ember launch at once and leaves out the bonus.
+local function holdEmbers(env, activeSkill)
+	local effect = activeSkill.activeEffect
+	local set = effect and effect.grantedEffect.id == "EmberFusilladePlayer" and effect.statSet and effect.statSet.statSet
+	if not set or not (effect.statSet.skillFlags or {}).selfCast then
+		return
+	end
+	local mods, cfg = activeSkill.skillModList, activeSkill.skillCfg
+	local limit = 10
+	for i, stat in ipairs(set.stats or {}) do
+		if stat == "blazing_cluster_maximum_number_of_projectiles_allowed" then
+			limit = (set.levels[effect.level] or {})[i] or limit
+		end
+	end
+	local per = math.max(1, mods:Sum("BASE", cfg, "ProjectileCount") * mods:More(cfg, "ProjectileCount"))
+	local bonus = 0.05 + 0.001 * safeNum(effect.quality)
+	local hold = calcSkillDuration(mods, cfg, activeSkill.skillData, env, env.enemyDB)
+	local action = math.max(0.01, tonumber(env.player.output.ActionSpeedMod) or 1)
+	local cast = (effect.grantedEffect.castTime or 1) / math.max(0.01, calcLib.mod(mods, cfg, "Speed")) / action
+	local best, extra, more = 0, 0, 0
+	for casts = 1, math.ceil(limit / per) do
+		local embers = math.min(limit, casts * per)
+		local wait = hold + (embers - 1) * 0.1
+		local gain = bonus * (embers - 1) / 2
+		local rate = embers * (1 + gain) / (casts * cast + wait)
+		if rate > best then
+			-- A cast over the limit adds no Ember.
+			best, extra, more = rate, wait / casts, (1 + gain) * embers / (casts * per) - 1
+		end
+	end
+	mods:ReplaceMod("TotalCastTime", "BASE", extra * action, "Embers")
+	mods:ReplaceMod("Damage", "MORE", more * 100, "Embers")
+end
+
+-- Mean total of the strongest `limit` out of `attempts` applications. Each one inflicts with its chance, rolls every
+-- damage type on its own and is critical as a whole. This is the integral of E[min(limit, number above x)] over x.
+local function strongestAilments(spans, low, critMult, critChance, chanceHit, chanceCrit, attempts, limit)
+	local big, keep, prod, fact = 0, {}, 1, 1
+	for _, width in ipairs(spans) do
+		big = math.max(big, width)
+	end
+	local high = low
+	for _, width in ipairs(spans) do
+		if width > 0.02 * big then
+			table.insert(keep, width)
+			prod, fact, high = prod * width, fact * #keep, high + width
+		else
+			low, high = low + width / 2, high + width / 2 -- too narrow to matter
+		end
+	end
+	local n = #keep
+	local function above(x)
+		if x <= low then return 1 elseif x >= high or n == 0 then return 0 end
+		local total = 0
+		for set = 0, 2 ^ n - 1 do
+			local rest, sign, bits = x - low, 1, set
+			for i = 1, n do
+				if bits % 2 == 1 then rest, sign = rest - keep[i], -sign end
+				bits = math.floor(bits / 2)
+			end
+			if rest > 0 then total = total + sign * rest ^ n end
+		end
+		return 1 - total / fact / prod
+	end
+	local function counted(count, x)
+		local s = (1 - critChance) * chanceHit * above(x) + critChance * chanceCrit * above(x / critMult)
+		if s <= 0 then return 0 elseif s >= 1 then return math.min(limit, count) end
+		local p, missing = (1 - s) ^ count, 0
+		for j = 0, math.min(limit - 1, count) do
+			missing = missing + (limit - j) * p
+			p = p * (count - j) / (j + 1) * s / (1 - s)
+		end
+		return limit - missing
+	end
+	local top = critChance > 0 and high * critMult or high
+	local function total(count)
+		if count <= 0 then return 0 end
+		local sum, steps = 0, 128
+		local h = (top - low) / steps
+		for i = 0, steps do
+			sum = sum + counted(count, low + i * h) * ((i == 0 or i == steps) and 1 or i % 2 == 1 and 4 or 2)
+		end
+		return low * counted(count, 0) + sum * h / 3
+	end
+	local whole = math.floor(attempts)
+	local rest = attempts - whole
+	return total(whole) * (1 - rest) + (rest > 0 and total(whole + 1) * rest or 0)
+end
+
+-- Preview raises the roll and the critical chance of the strongest Poisons, Bleeds and Ignites separately, as if the best
+-- rolls were also the critical ones. Its file stays untouched: the corrected source is loaded in its place. A PoB2
+-- whose text differs keeps its own estimate.
+local AILMENT_BASE = "local baseVal = calcAilmentDamage(ailment, ailmentCritChance, hitAvg, critAvg) * ailmentPercentBase"
+local AILMENT_EXACT = AILMENT_BASE .. [[ if not gasCloud and not necrotic and configStacks <= 0 and baseVal > 0 and ailmentStacks > 0 and output.HitChance > 0 and maxStacks < math.huge and hitMax > 0 then
+	local spans = {}
+	for _, damageType in ipairs(dmgTypeList) do
+		local low, high = output[ailment .. damageType .. "Min"], output[ailment .. damageType .. "Max"]
+		if low and high and high > low and canDoAilment(ailment, damageType, defaultDamageTypes) then
+			table.insert(spans, high - low)
+		end
+	end
+	local hit = output.HitChance / 100
+	local sum = ENGINE_STRONGEST_AILMENTS(spans, hitMin, critMax > 0 and critMax / hitMax or 1, output.CritChance / 100,
+		hit * output[ailment .. "ChanceOnHit"] / 100, hit * (critMax > 0 and output[ailment .. "ChanceOnCrit"] or 0) / 100,
+		ailmentStacks / hit / ailmentChance, math.floor(maxStacks + 0.5))
+	local exact = sum / math.min(ailmentStacks, maxStacks) * ailmentPercentBase
+	globalOutput[ailment .. "TopRatio"] = exact / baseVal
+	baseVal = exact
+end]]
+local function exactAilments()
+	local name = "Modules.CalcOffence"
+	if package.preload[name] or package.loaded[name] then
+		return
+	end
+	local file = io.open("Modules/CalcOffence.lua", "rb")
+	local source = file and file:read("*a") or ""
+	if file then
+		file:close()
+	end
+	local first, last = source:find(AILMENT_BASE, 1, true)
+	if not first or source:find(AILMENT_BASE, last, true) then
+		return
+	end
+	local chunk = loadstring(source:sub(1, first - 1) .. AILMENT_EXACT:gsub("%s*\n%s*", " ") .. source:sub(last + 1),
+		"@Modules/CalcOffence.lua")
+	if chunk then
+		ENGINE_STRONGEST_AILMENTS = strongestAilments
+		package.preload[name] = chunk
+	end
+end
+
+-- Preview assumes that the strongest of all overlapping Ignites burns. A compounding Ignite replaces the last one even
+-- when it is weaker, so its average hit counts. A critical Ignite is priced as an ordinary one: the game text allows
+-- critical Ignites here, but 82 filmed ones show none (registry rule incinerate_ground_and_compounding).
+local function compoundIgnites()
+	local loadModule = LoadModule
+	function LoadModule(name, ...)
+		if name ~= "Modules/Calcs" then
+			return loadModule(name, ...)
+		end
+		local calcs = loadModule(name, ...)
+		if calcs.compoundsIgnites then
+			return calcs -- every new build gets the same table
+		end
+		calcs.compoundsIgnites = true
+		local offence = calcs.offence
+		function calcs.offence(env, actor, activeSkill)
+			local mods, cfg = activeSkill.skillModList, activeSkill.skillCfg
+			local effect = activeSkill.activeEffect
+			spreadRain(activeSkill)
+			holdEmbers(env, activeSkill)
+			if not mods:Flag(cfg, "CompoundingIgnites") then
+				offence(env, actor, activeSkill)
+				-- "Channelling ends after one group of Projectiles", so the ordinary barrage pays its cost for each group.
+				-- The cost per second belongs to the Empowered one. A group takes 5.5 attack times (scoring.OIL_BARRAGE_USE).
+				local set = effect and effect.statSet and effect.statSet.statSet
+				if effect and effect.grantedEffect.id == "OilBarragePlayer" and not (set and (set.label or ""):find("Empowered")) then
+					for _, resource in ipairs({ "Mana", "Life", "ES" }) do
+						if safeNum(actor.output[resource .. "PerSecondCost"]) > 0 then
+							actor.output[resource .. "PerSecondCost"] =
+								safeNum(actor.output[resource .. "Cost"]) * safeNum(actor.output.Speed) / 5.5
+						end
+					end
+				end
+				return
+			end
+			local enemy = actor.enemy.modDB
+			enemy:NewMod("Multiplier:IgniteStacks", "BASE", 1, "Compounding")
+			local override = mods.Override
+			function mods:Override(modCfg, name, ...)
+				local critType = type(name) == "string" and name:match("^Ignite(%a+)CritDamage$")
+				if critType then
+					local out = actor.output
+					return override(self, modCfg, "Ignite" .. critType .. "HitDamage")
+						or (safeNum(out[critType .. "StoredHitMin"]) + safeNum(out[critType .. "StoredHitMax"])) / 2
+				end
+				return override(self, modCfg, name, ...)
+			end
+			offence(env, actor, activeSkill)
+			mods.Override = nil -- back to the method of the class
+			local list = enemy.mods["Multiplier:IgniteStacks"]
+			table.remove(list)
+			-- Flammability of one tick in percent. Damage that is not from a Hit gives 80% of it, and only ignites from 50%.
+			local out = actor.output
+			local hit = (safeNum(out.FireStoredHitMin) + safeNum(out.FireStoredHitMax)) / 2
+			local base = hit / math.max(1, safeNum(out.EnemyAilmentThreshold)) * data.gameConstants.IgniteChanceMultiplier
+				+ mods:Sum("BASE", cfg, "EnemyIgniteChance", "AilmentChance") + enemy:Sum("BASE", nil, "SelfIgniteChance")
+			out.FlammabilityPerTick = 0.8 * base
+				* (1 + (mods:Sum("INC", cfg, "EnemyIgniteChance", "AilmentChance") + enemy:Sum("INC", nil, "SelfIgniteChance")) / 100)
+				* mods:More(cfg, "EnemyIgniteChance", "AilmentChance") * enemy:More(nil, "SelfIgniteChance")
+		end
+		return calcs
+	end
+end
+
+-- Since patch 1.0 crossbow ammo skills "pay their costs on skill use (previously on reload)". Preview still bills one
+-- cost for each clip. `Speed` counts bolts and includes the reload.
+local function costPerSecond(out, resource)
+	local rate = tonumber(out[resource .. "PerSecondCost"]) or 0
+	if rate > 0 and out.EffectiveReloadTime and out.EffectiveBoltCount and out.TotalFiringTime then
+		local clips = 1 / (out.TotalFiringTime + out.EffectiveReloadTime)
+		rate = rate + (tonumber(out[resource .. "Cost"]) or 0) * ((tonumber(out.Speed) or 0) - clips)
+	end
+	return rate
+end
+
+-- Fresh Clip and Rapid Clip grow with the bolts reloaded in the last seconds. Preview takes a gun that never stops firing.
+local function clipBonus(skill)
+	local more, parts = 1, {}
+	for _, entry in ipairs(skill and skill.skillModList and skill.skillModList:Tabulate("MORE", skill.skillCfg, "Damage") or {}) do
+		for _, tag in ipairs(entry.mod) do
+			if type(tag.var) == "string" and tag.var:match("^BoltsReloadedPast") then
+				more = more * (1 + safeNum(entry.value) / 100)
+				table.insert(parts, { tag.var:find("Four") and 4 or 8, safeNum(entry.mod.value) })
+			end
+		end
+	end
+	return { more - 1, parts }
+end
+
+-- An Offering skewers one Skeleton. Danse Macabre takes a second one.
+local function offeringTargets(grp)
+	local count = 1
+	for i, gem in ipairs(grp.gemList or {}) do
+		local ge = i > 1 and gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect
+		for _, set in ipairs(ge and ge.statSets or {}) do
+			if isValueInArray(set.stats or {}, "skill_offering_targets_an_additional_skeleton") then
+				count = count + 1
+			end
+		end
+	end
+	return count
 end
 
 local function safeMaxHit(v)
@@ -100,14 +369,111 @@ local function resolveChannelAdjustedDps(o)
 	return totalDps, totalDotDps, combinedDps, fullDps
 end
 
+-- Work that only the desktop window reads. Preview's own files stay untouched. ENGINE_SKIP_SCREEN_WORK(false) restores
+-- the original functions, so tests can compare every answer with and without these savings.
+local _screenWork = nil
+local _skipScreenWork = false
+function ENGINE_SKIP_SCREEN_WORK(on)
+	local view, spec = common.classes.PassiveTreeView, common.classes.PassiveSpec
+	if not _screenWork then
+		_screenWork = { draw = view.Draw, import = spec.ImportFromNodeList, rebuild = spec.BuildAllDependsAndPaths,
+			SelectClass = spec.SelectClass, SelectAscendClass = spec.SelectAscendClass,
+			SelectSecondaryAscendClass = spec.SelectSecondaryAscendClass, load = LoadModule, chunks = {} }
+	end
+	local kept = _screenWork
+	_skipScreenWork = on ~= false
+	if not _skipScreenWork then
+		view.Draw, spec.ImportFromNodeList, spec.BuildAllDependsAndPaths, LoadModule = kept.draw, kept.import, kept.rebuild, kept.load
+		for _, name in ipairs({ "SelectClass", "SelectAscendClass", "SelectSecondaryAscendClass" }) do
+			spec[name] = kept[name]
+		end
+		return
+	end
+	view.Draw = function() end
+	-- An import picks the class, then the ascendancy, then the passives, and rebuilds every path after each step.
+	-- Only the last rebuild is ever read.
+	local importing, skipping = false, false
+	spec.BuildAllDependsAndPaths = function(self)
+		if not skipping then
+			return kept.rebuild(self)
+		end
+	end
+	for _, name in ipairs({ "SelectClass", "SelectAscendClass", "SelectSecondaryAscendClass" }) do
+		spec[name] = function(self, id)
+			local before = skipping
+			skipping = importing
+			kept[name](self, id)
+			skipping = before
+		end
+	end
+	spec.ImportFromNodeList = function(...)
+		importing = true
+		local ok, err = pcall(kept.import, ...)
+		importing, skipping = false, false
+		if not ok then error(err, 0) end
+	end
+	-- Every new build compiles these files again. Calcs.lua holds only functions, so one copy serves all builds.
+	LoadModule = function(name, ...)
+		if name == "Modules/Calcs" then
+			kept.calcs = kept.calcs or kept.load(name, ...)
+			return kept.calcs
+		elseif name == "Modules/CalcSections" or name == "Modules/BuildDisplayStats" then
+			kept.chunks[name] = kept.chunks[name] or assert(loadfile(name .. ".lua"))
+			return kept.chunks[name](...)
+		end
+		return kept.load(name, ...)
+	end
+end
+
+function ENGINE_SET_SAVINGS(mode)
+	ENGINE_INIT()
+	ENGINE_SKIP_SCREEN_WORK(mode ~= "off")
+	return dkjson.encode({ ok = true, savings = _skipScreenWork })
+end
+
+-- Two conditions Preview can only switch fully on or off.
+-- An Open Weakness covers 45% of the enemy's life (OpenWeaknessHealthPercentage). That part dies faster, so it lasts
+-- about a third of the fight, and its bonuses count for that share.
+-- "Targets that are not Poisoned" compares a stack count nothing fills in, so the bonus also applied to a target the
+-- configuration calls Poisoned.
+local OPEN_WEAKNESS_SHARE = 0.34
+function ENGINE_ADJUST_PARTIAL_CONDITIONS()
+	local done = {}
+	local function adjust(mod)
+		if type(mod) ~= "table" or done[mod] then return end
+		done[mod] = true
+		for i, tag in ipairs(mod) do
+			if tag.type == "Condition" and not tag.neg
+				and (tag.var == "EnemyHasOpenWeakness" or tag.var == "OpenWeaknessEnemyPresence") then
+				if type(mod.value) == "number" then mod.value = round(mod.value * OPEN_WEAKNESS_SHARE, 1) end
+			elseif tag.type == "MultiplierThreshold" and tag.actor == "enemy" and tag.var == "PoisonStacks"
+				and tag.upper and tag.threshold == 1 then
+				mod[i] = { type = "ActorCondition", actor = "enemy", var = "Poisoned", neg = true }
+			end
+		end
+	end
+	for line, entry in pairs(modLib.parseModCache or {}) do
+		if type(entry[1]) == "table" and (line:find("Open Weakness", 1, true) or line:find("not Poisoned", 1, true)) then
+			for _, mod in ipairs(entry[1]) do adjust(mod) end
+		end
+	end
+	for _, tree in pairs(main.tree or {}) do
+		for _, node in pairs(tree.nodes or {}) do
+			for _, mod in ipairs(node.modList or {}) do adjust(mod) end
+		end
+	end
+end
+
 function ENGINE_INIT()
 	if _initialized then
 		return dkjson.encode({ ok = true, cached = true })
 	end
+	exactAilments()
 	dofile("HeadlessWrapper.lua")
 	if __mainObject__ and __mainObject__.promptMsg then
 		return dkjson.encode({ ok = false, error = tostring(__mainObject__.promptMsg) })
 	end
+	compoundIgnites()
 	newBuild()
 	-- Runtime shim for upstream PoB2 unmapped Cold Exposure Support stat (`support_apply_exposure_for_X_ms_on_freeze`)
 	pcall(function()
@@ -129,6 +495,60 @@ function ENGINE_INIT()
 			end
 		end
 	end)
+	-- Incinerate ignites every 0.075 seconds, and each new Ignite of one use removes the last one and multiplies its own
+	-- magnitude by the number compounded. Preview has no mapping for that. This is the 67th Ignite, the most that fit in
+	-- the 5 seconds of a full tank. combat_mechanics.CompoundingBurn pays the share of it that a build keeps up.
+	pcall(function()
+		data.skills["IncineratePlayer"].statSets[1].statMap["active_skill_compounding_ignites"] = {
+			modLib.createMod("AilmentMagnitude", "MORE", nil, "", 0, KeywordFlag.Ignite),
+			modLib.createMod("CompoundingIgnites", "FLAG", nil, "", 0, 0), value = 6600,
+		}
+	end)
+	-- "Creates a fiery Brand ... After a delay or when Detonated". Three may be active, and each takes 3 seconds before
+	-- duration mods. Preview lets one explode with every cast. Its own rule for Earthquake fits.
+	pcall(function()
+		data.skills["LivingBombFireDjinn"].statSets[1].statMap["living_bomb_base_number_of_bombs_allowed"] = {
+			modLib.createMod("ActiveEarthquakeLimit", "BASE", nil, "", 0, 0),
+			modLib.createMod("SkillData", "LIST", { key = "hitRateLimitedByDetonation" }, "", 0, 0),
+		}
+	end)
+	-- The storm empowers Spells while you stand in it and for 2 seconds after. Its drain grows with every Spell, so nobody
+	-- can stay. One second inside, the 2 seconds and the cooldown of a second, which starts late, leave three quarters.
+	pcall(function()
+		data.skills["ManaTempestPlayer"].statSets[1].statMap["non_skill_base_all_damage_%_to_gain_as_lightning_with_spells_from_buff"] = {
+			modLib.createMod("DamageGainAsLightning", "BASE", nil, "", ModFlag.Spell, 0,
+				{ type = "GlobalEffect", effectType = "Buff" }, { type = "StatThreshold", stat = "ManaCost", threshold = 1 }),
+			div = 4 / 3,
+		}
+	end)
+	-- The stat is more spell damage. Preview gives it to every hit, so attacks of supported Minions got it too.
+	pcall(function()
+		data.skills["SupportControlledDestructionPlayer"].statSets[1].statMap["support_controlled_destruction_spell_damage_+%_final"] = {
+			modLib.createMod("Damage", "MORE", nil, "", bit.bor(ModFlag.Hit, ModFlag.Spell), 0),
+		}
+	end)
+	-- The strike has 25% less attack speed, its explosion inherits none of it, so Preview pays more explosions than
+	-- strikes. A strike that breaks the ice cannot apply new ice (0.2.0), so one explosion needs two strikes.
+	pcall(function()
+		local ge = data.skills["ShatteringPalmExplosionPlayer"]
+		for _, level in pairs(ge.levels) do
+			level.attackSpeedMultiplier = level.attackSpeedMultiplier or -25
+		end
+		ge.statSets[1].baseMods = ge.statSets[1].baseMods or { }
+		table.insert(ge.statSets[1].baseMods, modLib.createMod("DPS", "MORE", -50, "", 0, 0))
+	end)
+	-- Three triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
+	-- target or an Ambush from Stealth. The backstab of Shadow Extraction needs an enemy Engulfed in Darkness, which no
+	-- counted source supplies. Ice Fragments of Shred need a Frozen enemy.
+	pcall(function()
+		local frozen = { type = "ActorCondition", actor = "enemy", var = "Frozen", neg = true }
+		for id, tag in pairs({ TriggeredViperStrikeNovaPlayer = false, ShadowExtractionBackstabPlayer = false, IceFragmentsPlayer = frozen }) do
+			local set = data.skills[id].statSets[1]
+			set.baseMods = set.baseMods or { }
+			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
+		end
+	end)
+	pcall(ENGINE_ADJUST_PARTIAL_CONDITIONS)
 	-- Runtime shim for upstream PoB2 CrossbowAmmoSkill ManaCost wipe (`CalcOffence.lua:402 + 1435`):
 	-- In PoE2 1.0 skill data, `Load*` CrossbowAmmoSkill entries have `cost = nil` while the paired damaging
 	-- `CrossbowSkill` (`additionalGrantedEffectId1`) holds the reload `cost = { Mana = ... }`.
@@ -152,6 +572,13 @@ function ENGINE_INIT()
 	if okExp then
 		_BuildExportPoE2 = modExp
 	end
+	ENGINE_SKIP_SCREEN_WORK(true)
+	-- The defaults compile so much rarely used code that the compiler keeps throwing its work away. Measured on 1,191
+	-- recorded training calls: about 10% less processor time, and 0.8 instead of 1.1 GB for each worker.
+	if jit and jit.opt then
+		jit.opt.start("hotloop=500", "hotexit=200")
+	end
+	collectgarbage("setpause", 250)
 	_initialized = true
 	return dkjson.encode({
 		ok = true,
@@ -1127,7 +1554,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		activeSkillCount = #build.calcsTab.mainEnv.player.activeSkillList
 	end
 	manaCost = safeNum(out.ManaCost)
-	local manaPerSecondCost = safeNum(out.ManaPerSecondCost)
+	local manaPerSecondCost = safeNum(costPerSecond(out, "Mana"))
 
 	local rawPassives, usedAsc, _, _, ws1Used, ws2Used, ws3Used = build.spec:CountAllocNodes()
 	ws1Used = ws1Used or 0
@@ -1163,6 +1590,12 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local coldHitAvg = getHitAvgForType(dmgOut, "Cold")
 	local lightHitAvg = getHitAvgForType(dmgOut, "Lightning")
 	local chaosHitAvg = getHitAvgForType(dmgOut, "Chaos")
+	-- Trinity builds Affinity for the highest elemental type of each of the player's own hits
+	local elementRolls = {}
+	for _, dtype in ipairs({ "Fire", "Cold", "Lightning" }) do
+		local hand = (safeNum(skOut[dtype .. "Max"]) > 0 and skOut) or skOut.MainHand or skOut.OffHand or skOut
+		elementRolls[dtype] = { safeNum(hand[dtype .. "Min"]), safeNum(hand[dtype .. "Max"]) }
+	end
 	local sumHitAvg = physHitAvg + fireHitAvg + coldHitAvg + lightHitAvg + chaosHitAvg
 	local baseHitDps = safeNum(dmgOut.TotalDPS)
 	if baseHitDps <= 0 then baseHitDps = (minCombDps > playerEffDps) and minCombDps or totalDps end
@@ -1187,11 +1620,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local mindOverMatterPct = safeNum(out.sharedMindOverMatter)
 	local manaUnreserved = safeNum(out.ManaUnreserved)
 	local lifeCost = safeNum(out.LifeCost)
-	local lifePerSecondCost = safeNum(out.LifePerSecondCost)
+	local lifePerSecondCost = safeNum(costPerSecond(out, "Life"))
 	local lifePercentCost = safeNum(out.LifePercentCost)
 	local lifePercentPerSecondCost = safeNum(out.LifePercentPerSecondCost)
 	local esCost = safeNum(out.ESCost)
-	local esPerSecondCost = safeNum(out.ESPerSecondCost)
+	local esPerSecondCost = safeNum(costPerSecond(out, "ES"))
 	local lifeRechargeVal = safeNum(out.LifeRecharge)
 	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
 	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
@@ -1319,12 +1752,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local canCorrode = hasFlag("Condition:CanCorrode")
 	local canBlind = hasFlag("Condition:CanBlind")
 	local canMaim = hasFlag("Condition:CanMaim")
-	local remnantStats
+	local remnantStats, blinkCooldown
 	local canImpale = (safeNum(out.ImpaleChance) > 0) or (safeNum(out.ImpaleDPS) > 0)
 	local canIntimidate = hasFlag("Condition:CanIntimidate") or hasFlag("Intimidate")
 	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
 		for _, sk in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
 			local effect = sk and sk.activeEffect
+			if effect and effect.grantedEffect.id == "BlinkPlayer" and not sk.disableReason and calcSkillCooldown then
+				local ok, cooldown = pcall(calcSkillCooldown, sk.skillModList, sk.skillCfg, sk.skillData)
+				blinkCooldown = ok and safeNum(cooldown) or nil
+			end
 			if effect and effect.grantedEffect.id == "ManaRemnantsPlayer" and not sk.disableReason and effect.statSet then
 				local values = calcLib.buildSkillInstanceStats(effect, effect.grantedEffect, effect.statSet.statSet, build.calcsTab.mainEnv.useAltGemQualityStats)
 				remnantStats = {
@@ -1625,6 +2062,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 				and armourTarget.modDB:Sum("BASE", { source = "Config" }, "Armour")),
 			minionSpeed = safeNum(out.Minion and out.Minion.Speed),
 			minionHitDPS = safeNum(out.Minion and out.Minion.TotalDPS),
+			minionAreaRadius = safeNum(out.Minion and out.Minion.AreaOfEffectRadius),
+			minionChains = safeNum(out.Minion and out.Minion.ChainMax),
 			activeMinionLimit = safeNum(out.ActiveMinionLimit),
 			skillCooldown = safeNum(out.Cooldown),
 			skillTriggerRate = safeNum(out.SkillTriggerRate),
@@ -1679,6 +2118,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			esLeechRate = safeNum(out.EnergyShieldLeechRateTotal or out.EnergyShieldLeechRate),
 			lifeOnHitRate = safeNum(out.LifeOnHitRate),
 			manaRemnants = remnantStats,
+			blinkCooldown = blinkCooldown,
 			manaOnHitRate = safeNum(out.ManaOnHitRate),
 			lifeOnKill = safeNum(out.LifeOnKill),
 			esOnKill = safeNum(out.EnergyShieldOnKill),
@@ -1692,6 +2132,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
 			blasphemyCurses = blasphemyCurses,
+			elementRolls = elementRolls,
 			shockChance = safeNum(out.ShockChance),
 			igniteChance = (out.IgniteChancePerHit ~= nil) and safeNum(out.IgniteChancePerHit) or safeNum(out.IgniteChance),
 			igniteChancePerHit = safeNum(out.IgniteChancePerHit),
@@ -1715,7 +2156,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			staggerIsDot = staggerIsDot,
 			cannotDodgeRoll = cannotDodgeRoll,
 			noLifeFlaskRecovery = noLifeFlaskRecovery,
-			recoveryFlasks = equippedRecoveryFlasks(build),
+			recoveryFlasks = equippedRecoveryFlasks(build, modDB),
 			chaosImmune = chaosImmune,
 			chaosNotDoubleESDamage = hasFlag("ChaosNotDoubleESDamage"),
 			mindOverMatterPct = mindOverMatterPct,
@@ -1751,6 +2192,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			coldCanIgnite = hasFlag("ColdCanIgnite"),
 			cannotFreeze = hasSkillOrGlobalFlag("CannotFreeze"),
 			cannotShock = hasSkillOrGlobalFlag("CannotShock"),
+			cannotChill = hasSkillOrGlobalFlag("CannotChill"),
 			cannotIgnite = hasSkillOrGlobalFlag("CannotIgnite"),
 			dealNoPhysical = hasSkillOrGlobalFlag("DealNoPhysical"),
 			dealNoElemental = hasSkillOrGlobalFlag("DealNoElemental"),
@@ -1794,6 +2236,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 				or (safeNum(out.Repeats) > 1 and out.Repeats)),
 			burstMoreSpeed = safeNum(mainSkill and mainSkill.skillData and mainSkill.skillData.flickersMoreSpeed),
 			firingRate = safeNum(out.FiringRate),
+			clipBonus = clipBonus(mainSkill),
 			reloadTime = safeNum(out.ReloadTime),
 			effectiveReloadTime = safeNum(out.EffectiveReloadTime),
 			canShotgun = mainCanShotgun,
@@ -2202,6 +2645,37 @@ local function collectGroupWitnesses()
 					end
 				end
 			end
+			-- A Totem that feeds on Chaos debuffs is placed by the first part of its Gem, and the debuff of its partner is
+			-- the second part of the partner's Gem. Preview shows one part of each.
+			local debuffDps, debuffDuration, placedDuration = 0, 0, 0
+			if gOut and not chaosDebuff and (debuffMultiplier > 0 or (grp.includeInFullDPS and ge and ge.statSets and gwSsIdx == 1)) then
+				local cf, second = nil, false
+				if debuffMultiplier > 0 then
+					if gIdx == savedMainGrp and safeNum(gOut.TotemDuration) == 0 then
+						cf = ensureCalcFunc()
+					end
+				else
+					for _, mod in ipairs(ge.statSets[2] and ge.statSets[2].baseMods or {}) do
+						second = second or (mod.name == "Multiplier:ChaosDebuff" and mod[1] and mod[1].effectType == "Debuff" and not mod[2])
+					end
+					cf = second and ensureCalcFunc() or nil
+				end
+				if cf then
+					local set, calcs, active, activeCalcs = g1.statSet, g1.statSetCalcs, grp.mainActiveSkill, grp.mainActiveSkillCalcs
+					if second then
+						g1.statSet, g1.statSetCalcs = { [ge.id] = 2 }, { [ge.id] = 2 }
+					else
+						grp.mainActiveSkill, grp.mainActiveSkillCalcs = 1, 1
+					end
+					local ok, part = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					g1.statSet, g1.statSetCalcs, grp.mainActiveSkill, grp.mainActiveSkillCalcs = set, calcs, active, activeCalcs
+					if ok and part and second then
+						debuffDps, debuffDuration = safeNum(part.ChaosDot), safeNum(part.Duration)
+					elseif ok and part then
+						placedDuration = safeNum(part.TotemDuration)
+					end
+				end
+			end
 			local detonationDamage, impactDps = 0, 0
 			local terminalStatSet, terminalDps, terminalAvgDmg, terminalAreaRadius = 0, 0, 0, 0
 			local isChargeMoveSpeed = type(gwSs) == "table" and isValueInArray(gwSs.stats, "display_charge_speed_is_move_speed")
@@ -2209,17 +2683,19 @@ local function collectGroupWitnesses()
 			local now, future = recover(gOut), nil
 			-- Keep use speed, commitment and infusion supply independent. Never
 			-- infer a fire remnant from a shock or from an unlinked reservation.
-			local infusionElement, infusionBaseDps, infusionBaseIgnite, siphonFire
+			local infusionElement, infusionBaseDps, infusionBaseIgnite, siphonFire, manaFuel, flammability
 			if gwSs and gwSs.stats and gwGe == ge and ge.statSets and #ge.statSets == 2 and ge.statSets[2].label == "Fire-Infused"
 				and isValueInArray(gwSs.stats, "active_skill_consumes_a_fire_infusion") then
 				infusionElement = gwSs.label == "Fire-Infused" and "fire" or "base"
 			end
-			if ge and gwSs and ge.id == "SiphonElementsPlayer" then
+			if ge and gwSs and (ge.id == "SiphonElementsPlayer" or ge.id == "IncineratePlayer") then
 				local env = build.calcsTab.mainEnv
 				for _, skill in ipairs(env.player.activeSkillList) do
 					if skill.socketGroup == grp and skill.activeEffect.grantedEffect == ge and not skill.disableReason then
 						local values = calcLib.buildSkillInstanceStats(skill.activeEffect, ge, gwSs, env.useAltGemQualityStats)
 						siphonFire = safeNum(values["infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy"])
+						flammability = safeNum(gOut and gOut.FlammabilityPerTick)
+						manaFuel = safeNum(values["incinerate_fuel_gain_per_mana_spent"])
 						break
 					end
 				end
@@ -2317,8 +2793,8 @@ local function collectGroupWitnesses()
 				boltCnt = safeNum(gOut.BoltCount)
 				mCost = safeNum(gOut.ManaCost)
 				lCost = safeNum(gOut.LifeCost)
-				mCostPerSec = safeNum(gOut.ManaPerSecondCost)
-				lCostPerSec = safeNum(gOut.LifePerSecondCost)
+				mCostPerSec = safeNum(costPerSecond(gOut, "Mana"))
+				lCostPerSec = safeNum(costPerSecond(gOut, "Life"))
 			end
 
 			local gemNames = {}
@@ -2359,7 +2835,11 @@ local function collectGroupWitnesses()
 			end
 			table.insert(witnesses, {
 				infusionElement = infusionElement, infusionBaseDps = infusionBaseDps,
-				infusionBaseIgnite = infusionBaseIgnite, siphonFire = siphonFire,
+				infusionBaseIgnite = infusionBaseIgnite, siphonFire = siphonFire, manaFuel = manaFuel,
+				flammability = flammability,
+				skeletons = st1[SkillType.CreatesSkeletonMinion] and math.max(0, tonumber(g1.count) or 1) or 0,
+				revivalTime = safeNum(gOut and gOut.MinionRevivalSpeed),
+				skewered = st1[SkillType.Offering] and offeringTargets(grp) or 0,
 				nestedHazards = nestedHazards,
 				index = gIdx,
 				label = tostring(grp.label or ""),
@@ -2391,6 +2871,8 @@ local function collectGroupWitnesses()
 				witherPeriod = witherPeriod,
 				chaosDebuffDps = chaosDebuff and safeNum(gOut and gOut.ChaosDot) or 0,
 				debuffMultiplier = debuffMultiplier,
+				debuffDps = debuffDps,
+				debuffDuration = debuffDuration,
 				curseDelay = safeNum(gOut and gOut.CurseDelay),
 				impalesPerHit = safeNum(gOut and gOut.ImpalesPerHit),
 				triggerRate = safeNum(gOut and gOut.SkillTriggerRate),
@@ -2448,7 +2930,7 @@ local function collectGroupWitnesses()
 				enemyBaseArmour = baseArmour,
 				totemPlacementTime = safeNum(gOut and gOut.TotemPlacementTime),
 				totemAttackSpeed = totemAttackSpeed,
-				totemDuration = safeNum(gOut and gOut.TotemDuration),
+				totemDuration = math.max(placedDuration, safeNum(gOut and gOut.TotemDuration)),
 				warcryCastTime = safeNum(gOut and gOut.WarcryCastTime),
 				armourBreakMin = safeNum(gOut and gOut.ArmourBreakMin),
 				armourBreakMax = safeNum(gOut and gOut.ArmourBreakMax),
@@ -2458,6 +2940,7 @@ local function collectGroupWitnesses()
 				consumesArmourBreak = (gOut and gOut.ConsumesArmourBreak) == true,
 				refreshesArmourBreak = (gOut and gOut.RefreshesArmourBreak) == true,
 				breaksBelowZero = (gOut and gOut.BreaksBelowZero) == true,
+				statSet = gwSsIdx or 0,
 				freezeBuildupAvg = fbAvg,
 				freezeBuildupPerUse = fbUse,
 				electrocuteBuildupAvg = ebAvg,
@@ -2586,32 +3069,50 @@ local function syncAllocatedTreeJewels()
 	end
 end
 
+-- Several gems can share a name, such as Ember Fusillade and the one a unique staff triggers, and pairs() walks them in
+-- a different order in every process. The gem of the player comes first, then the lowest id.
+local function betterGem(cand, candId, best, bestId)
+	if not best then
+		return true
+	end
+	local fromItem = cand.grantedEffect and cand.grantedEffect.fromItem and true or false
+	local bestFromItem = best.grantedEffect and best.grantedEffect.fromItem and true or false
+	if fromItem ~= bestFromItem then
+		return bestFromItem
+	end
+	return candId < bestId
+end
+
 local function resolveGemDataDeterministic(g)
 	if g.id and data.gems[g.id] then
 		return data.gems[g.id], g.id
 	end
 	if g.skillId and #g.skillId > 0 then
+		local best, bestId
 		for candId, cand in pairs(data.gems) do
-			if cand.grantedEffectId == g.skillId then
-				return cand, candId
+			if cand.grantedEffectId == g.skillId and betterGem(cand, candId, best, bestId) then
+				best, bestId = cand, candId
 			end
+		end
+		if best then
+			return best, bestId
 		end
 	end
 	if g.name then
 		local wantSup = g.isSupport
-		local fallbackCand, fallbackId = nil, nil
+		local best, bestId, fallbackCand, fallbackId
 		for candId, cand in pairs(data.gems) do
 			if cand.name == g.name then
 				local candIsSup = (cand.grantedEffect and cand.grantedEffect.support == true) or false
-				if wantSup == nil or candIsSup == wantSup then
-					return cand, candId
+				if (wantSup == nil or candIsSup == wantSup) and betterGem(cand, candId, best, bestId) then
+					best, bestId = cand, candId
 				end
-				if not fallbackCand then
+				if betterGem(cand, candId, fallbackCand, fallbackId) then
 					fallbackCand, fallbackId = cand, candId
 				end
 			end
 		end
-		return fallbackCand, fallbackId
+		return best or fallbackCand, bestId or fallbackId
 	end
 	return nil, nil
 end
@@ -2751,7 +3252,11 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 								break
 							end
 						end
-						if canSup then
+						-- Its Unholy Might starts "when you Command them", and one button leaves no Command.
+						-- Death Storm needs a fallen Skeleton and Explosive Demise a weakened Minion. Nothing shows that a lone boss leaves one.
+						local first = gemList[1] and gemList[1].gemData and gemList[1].gemData.name
+						if canSup and not (gd.grantedEffect.name == "Kurgal's Leash"
+								and (grp.oneButton or first == "Skeletal Storm Mage" or first == "Skeletal Arsonist")) then
 							table.insert(filtered, geItem)
 						end
 					else
@@ -2924,69 +3429,38 @@ local function resolveAutoBestMinionSkill()
 		return false
 	end
 
-	local function hasGasArrowDetonatorOrIgnite(mainGrpIdx)
-		if build.configTab and build.configTab.input and build.configTab.input.conditionEnemyIgnited == true then
-			return true
-		end
-		local function isFireIgniteOrDetonator(ge, tags)
-			if not ge or ge.support == true then return false end
-			local st = ge.skillTypes or {}
-			local isPureCurseOrMark = (tags and (tags.curse or tags.hex or tags.mark))
-				or (SkillType and (st[SkillType.Curse] or st[SkillType.Hex] or st[SkillType.Mark]))
-			if isPureCurseOrMark then
-				return false
-			end
-			if (tags and (tags.detonator == true or tags.ignite == true))
-				or (SkillType and st[SkillType.Detonator]) then
+	-- "The cloud will explode if hit by a Detonator Skill." An ignite or another fire hit does not. The skill must work
+	-- with the equipped weapon and must not need a corpse, a dying Minion or a placed Trap, which a boss fight may lack.
+	local NEEDS_MORE = { ["detonate dead"] = true, ["detonate minion"] = true, ["detonate"] = true }
+	local function hasUsableDetonator()
+		local env = build.calcsTab and build.calcsTab.mainEnv
+		for _, sk in ipairs((env and env.player and env.player.activeSkillList) or {}) do
+			local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+			local part = sk.activeEffect and sk.activeEffect.statSet
+			local flags = (part and part.skillFlags) or sk.skillFlags or {}
+			-- PoB leaves a weapon skill enabled next to a sceptre or an empty hand, but then gives it no weapon to attack with.
+			local armed = not (ge and ge.weaponTypes) or flags.weapon1Attack or flags.weapon2Attack
+			if ge and armed and sk.socketGroup ~= grpObj and not flags.disable
+				and ge.skillTypes and ge.skillTypes[SkillType.Detonator] and not NEEDS_MORE[string.lower(ge.name or "")]
+				-- The gem of a Skeletal Arsonist carries the type, its ordinary bombs do not. Only Explosive Demise detonates.
+				and not ge.skillTypes[SkillType.CreatesMinion] then
 				return true
-			end
-			if (tags and tags.fire == true) or (SkillType and st[SkillType.Fire]) then
-				if not tags or tags.attack or tags.spell or tags.minion or tags.damage or tags.hit or tags.area or tags.projectile or tags.hazard then
-					return true
-				end
-				if SkillType and (st[SkillType.Attack] or st[SkillType.Spell] or st[SkillType.Damage] or st[SkillType.Minion]) then
-					return true
-				end
-			end
-			local gname = string.lower(tostring(ge.name or ""))
-			if string.find(gname, "detonat", 1, true) or string.find(gname, "explosive", 1, true)
-				or string.find(gname, "flame wall", 1, true) or string.find(gname, "fireball", 1, true)
-				or string.find(gname, "solar orb", 1, true) or string.find(gname, "arsonist", 1, true)
-				or string.find(gname, "infernal hound", 1, true) or string.find(gname, "incinerate", 1, true) then
-				return true
-			end
-			return false
-		end
-		if build.skillsTab and build.skillsTab.socketGroupList then
-			for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
-				if gIdx ~= mainGrpIdx and grp.enabled ~= false then
-					for _, g in ipairs(grp.gemList or {}) do
-						if g.enabled ~= false and g.gemData then
-							local ge = g.gemData.grantedEffect or (data.skills and g.gemData.grantedEffectId and data.skills[g.gemData.grantedEffectId])
-							if isFireIgniteOrDetonator(ge, g.gemData.tags) then
-								return true
-							end
-						end
-					end
-				end
-			end
-		end
-		local pSkills = build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.activeSkillList
-		if pSkills then
-			for _, sk in ipairs(pSkills) do
-				if sk.socketGroup ~= grpObj then
-					local ge = sk.activeEffect and sk.activeEffect.grantedEffect
-					local gtags = sk.activeEffect and sk.activeEffect.gemData and sk.activeEffect.gemData.tags
-					if isFireIgniteOrDetonator(ge, gtags) then
-						return true
-					end
-				end
 			end
 		end
 		return false
 	end
 
-	local hasGasArrowDetonator = hasGasArrowDetonatorOrIgnite(grpIdx)
+	-- Parts that need something a lone boss does not supply. Nothing in the engine witnesses it, so they earn nothing.
+	--   Death Storm: "Lightning bolts strike all fallen Skeletons in the area". The army has to be dead for it.
+	--   Explosive Demise: "Detonate an allied Minion whose current Life is below a threshold". It spends the army.
+	--   Bonebreaker, second part: "Upon causing a Heavy Stun it will also create a Shockwave".
+	local UNSUPPLIED = { DeathStormSkeletonStormMageMinion = 0, DestructiveLinkSkeletonBombadierMinion = 0, BoneshatterBruteMinion = 2 }
+	local function isUnsupplied(mGe, part)
+		local which = mGe and UNSUPPLIED[mGe.id]
+		return which == 0 or (which ~= nil and which == part)
+	end
+
+	local hasGasArrowDetonator = hasUsableDetonator()
 	local isOneButton = grpObj._oneButton == true
 	local mList = {}
 	for i, mSk in ipairs(mainSkill.minion.activeSkillList) do
@@ -2995,7 +3469,7 @@ local function resolveAutoBestMinionSkill()
 		local mName = string.lower(tostring((mGe and mGe.name) or ""))
 		local ssCount = (mGe and mGe.statSets and #mGe.statSets) or 1
 		local allowed = (not ascGatedSkills[mName]) or (ascUnlockedSkills[mName] == true)
-		if allowed and isSuicideMinionSkill(mSk, mGe, mId, mName) then
+		if allowed and (isSuicideMinionSkill(mSk, mGe, mId, mName) or isUnsupplied(mGe)) then
 			allowed = false
 		end
 		if allowed and isOneButton and i > 1 and isCommandOrCooldownMinionSkill(mGe) then
@@ -3029,7 +3503,7 @@ local function resolveAutoBestMinionSkill()
 			local ssLabel = string.lower(tostring((ssObj and ssObj.label) or ""))
 			local blockExplosion = cand.isGasArrow and (not hasGasArrowDetonator)
 				and (ss == 3 or string.find(ssLabel, "explos", 1, true) ~= nil)
-			if not blockExplosion then
+			if not blockExplosion and not isUnsupplied(cand.mGe, ss) then
 				srcInst.skillMinionSkill = cand.idx
 				srcInst.skillMinionSkillCalcs = cand.idx
 				srcInst.skillMinionSkillStatSetIndexLookup = { [geId] = { [cand.idx] = ss } }
@@ -3247,13 +3721,32 @@ local function isSpecNodeUnlocked(specObj, node)
 end
 
 local function newBuildWithDefaults()
-	newBuild()
+	if _skipScreenWork then
+		-- The first frame would price the empty build. Nothing reads that before the real one replaces it.
+		local tab = common.classes.CalcsTab
+		local output, calculator, refresh = tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList
+		tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList = function() end, function() end, function() end
+		local ok, err = pcall(newBuild)
+		tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList = output, calculator, refresh
+		if not ok then error(err, 0) end
+	else
+		newBuild()
+	end
 	if not _pristineDefaultConfig and build and build.configTab and build.configTab.input then
 		_pristineDefaultConfig = {}
 		for k, v in pairs(build.configTab.input) do
 			_pristineDefaultConfig[k] = v
 		end
 	end
+end
+
+-- Both choices of the Act 2 reward "Medallion" give a charm slot. Preview starts with neither, so a character past
+-- that act would lack a slot it always has. Belts give one or two. The choice travels in the exported file.
+-- Call this before a build's own settings are applied, so an explicit choice wins.
+local QUEST_CHARM_SLOT = "questAct 2Valley of the TitansMedallion"
+local function grantQuestCharmSlot(input, level)
+	local past = (tonumber(level) or 90) >= 26
+	input[QUEST_CHARM_SLOT] = past and "30% increased Charm Charges Gained\n\t+1 Charm Slot" or "None"
 end
 
 -- Transient probes read only the MAIN calculation. Mirror the MAIN phase of Preview
@@ -3276,6 +3769,25 @@ local function probeCandidateOutput()
 		build.skillsTab:CacheSocketGroupWeaponSetValidity(tab.mainEnv)
 	end
 	tab.mainOutput = tab.mainEnv.player.output
+end
+
+-- A non-exporting trial reads MAIN, never the CALCS display. The marginal calculator is built when first asked for.
+local function deferMiscCalculator()
+	local tab = build.calcsTab
+	tab.calcsEnv, tab.calcsOutput = nil, nil
+	local preview = build.itemsTab.previewTree
+	-- Preview's GetMiscCalculator reads the function and base at indices 1 and 2.
+	-- Preserve previewTree even when the first consumer is a later bridge call.
+	tab.miscCalculator = setmetatable({}, { __index = function(t, k)
+		local previous = build.itemsTab.previewTree
+		build.itemsTab.previewTree = preview
+		local ok, fn, base = pcall(tab.calcs.getMiscCalculator, build)
+		build.itemsTab.previewTree = previous
+		if not ok then error(fn) end
+		setmetatable(t, nil)
+		t[1], t[2] = fn, base
+		return t[k]
+	end })
 end
 
 local function applyBuildSpec(spec)
@@ -3335,6 +3847,7 @@ local function applyBuildSpec(spec)
 	build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 
 	-- 3. Config (Honest standardized boss / mapping preset)
+	grantQuestCharmSlot(build.configTab.input, spec.level)
 	if spec.config then
 		for k, v in pairs(spec.config) do
 			build.configTab.input[k] = v
@@ -3430,14 +3943,23 @@ local function applyBuildSpec(spec)
 	end
 	applySkillGroups(spec.skills, spec.mainSocketGroup)
 
-	build.buildFlag = true
-	-- OnFrame normally performs the complete BuildOutput, including CALCS,
-	-- after clearing the global cache. Repeat only if it did not rebuild,
-	-- or if another change during that frame invalidated the result.
-	local revision = build.outputRevision
-	runCallback("OnFrame")
-	if not revision or build.outputRevision == revision or build.buildFlag then
-		build.calcsTab:BuildOutput()
+	local tab = build.calcsTab
+	if _skipScreenWork and spec.includeExports ~= true and build.skillsTab.ReconcileSocketGroupWeaponSets
+			and tab.calcs and tab.calcs.buildOutput and tab.calcs.getMiscCalculator then
+		wipeGlobalCache()
+		build.buildFlag = false
+		probeCandidateOutput()
+		deferMiscCalculator()
+	else
+		build.buildFlag = true
+		-- OnFrame normally performs the complete BuildOutput, including CALCS,
+		-- after clearing the global cache. Repeat only if it did not rebuild,
+		-- or if another change during that frame invalidated the result.
+		local revision = build.outputRevision
+		runCallback("OnFrame")
+		if not revision or build.outputRevision == revision or build.buildFlag then
+			build.calcsTab:BuildOutput()
+		end
 	end
 	resolveAutoBestMinionSkill()
 	resolveAutoBestWarcrySkill()
@@ -3488,20 +4010,7 @@ local function buildPatchOutput(patch)
 		return tab:BuildOutput()
 	end
 	probeCandidateOutput()
-	tab.calcsEnv, tab.calcsOutput = nil, nil
-	local preview = build.itemsTab.previewTree
-	-- Preview's GetMiscCalculator reads the function and base at indices 1 and 2.
-	-- Preserve previewTree even when the first consumer is a later bridge call.
-	tab.miscCalculator = setmetatable({}, { __index = function(t, k)
-		local previous = build.itemsTab.previewTree
-		build.itemsTab.previewTree = preview
-		local ok, fn, base = pcall(tab.calcs.getMiscCalculator, build)
-		build.itemsTab.previewTree = previous
-		if not ok then error(fn) end
-		setmetatable(t, nil)
-		t[1], t[2] = fn, base
-		return t[k]
-	end })
+	deferMiscCalculator()
 end
 
 function ENGINE_EVAL_TREE_FAST(jsonPatch)
@@ -3602,6 +4111,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 					cfgInput[k] = v
 				end
 			end
+			grantQuestCharmSlot(cfgInput, build.characterLevel)
 			for k, v in pairs(patch.config) do
 				cfgInput[k] = v
 			end
@@ -4816,7 +5326,19 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 		local dirtyFull = false
 		local tempItemIds = {}
 
+		-- Every switch from a full rebuild back to a quick comparison restores and prices the original gear again.
+		-- Take the quick ones first, so that happens once. Each candidate is still compared with the same original.
+		local ordered, slow = {}, {}
 		for _, cand in ipairs(candidates) do
+			local pair = cand.slot2 ~= nil and cand.raw2 ~= nil
+			local full = params.forceFull == true or _itemNeedsFullBuildOutput(tostring(cand.slot or ""), tostring(cand.raw or ""), pair)
+			table.insert(full and slow or ordered, { cand, full })
+		end
+		for _, row in ipairs(slow) do
+			table.insert(ordered, row)
+		end
+		for _, row in ipairs(ordered) do
+			local cand, needFull = row[1], row[2]
 			local cid = tostring(cand.id or "")
 			local slot1 = tostring(cand.slot or "")
 			local raw1 = tostring(cand.raw or "")
@@ -4825,7 +5347,6 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 			if cid ~= "" and slot1 ~= "" and raw1 ~= "" and new then
 				local okIt, it1 = pcall(function() return new("Item"):Item(raw1) end)
 				if okIt and it1 and it1.baseName then
-					local needFull = (params.forceFull == true) or _itemNeedsFullBuildOutput(slot1, raw1, slot2 ~= nil and raw2 ~= nil)
 					if not needFull then
 						if dirtyFull then
 							for sname, oid in pairs(origSlotIds) do
@@ -5026,8 +5547,8 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							ehp = safeNum(o.TotalEHP),
 							manaCost = safeNum(o.ManaCost),
 							lifeCost = safeNum(o.LifeCost),
-							manaPerSecondCost = safeNum(o.ManaPerSecondCost),
-							lifePerSecondCost = safeNum(o.LifePerSecondCost),
+							manaPerSecondCost = safeNum(costPerSecond(o, "Mana")),
+							lifePerSecondCost = safeNum(costPerSecond(o, "Life")),
 							speed = safeNum(o.Speed),
 							spiritUnreserved = safeNum(o.SpiritUnreserved),
 							freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),

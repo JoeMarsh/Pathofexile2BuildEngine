@@ -21,6 +21,7 @@ from poe2_engine.optimizer import (
 )
 from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.pob_xml import load_xml_or_code
+from poe2_engine.sim import pinnacle_suite_life_and_immunity
 from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
 
 
@@ -553,7 +554,9 @@ def audit_reference_pob(
     gen_frenzy = "combat frenzy" in equipped_gems_low
     if skill_name.lower() == "eviscerate":
         gen_frenzy = "engage" in equipped_gems_low and stats.get("canParry", False)
-    gen_power = any(k in equipped_gems_low for k in ("lingering illusion", "profane ritual", "siphoning strike"))
+    from .combat_mechanics import illusion_charges
+    gen_power = illusion_charges(equipped_gems_low) or any(
+        k in equipped_gems_low for k in ("profane ritual", "siphoning strike"))
     backed_earned: set[str] = set()
     if (
         float(stats.get("freezeChance", 0.0) or 0.0) > 0.0
@@ -935,7 +938,7 @@ def audit_site_exports(
                 violations["rakiata_dead_ele_curse"].append(f"{bid}: {main_name} -> {bad_rak}")
 
         # 6. Elemental Focus on main skill with unearned elemental ailment config
-        if any(g.startswith("elemental focus") for g in main_gems):
+        if any(g.startswith(("elemental focus", "elemental confluence")) for g in main_gems):
             sec_labeled = [
                 (lbl, gs)
                 for lbl, gs in groups
@@ -1037,8 +1040,11 @@ def audit_site_exports(
                 slots_by_name_aud[snm] = items_by_id.get(iid, "")
         eq_charms = sum(1 for ck in ("Charm 1", "Charm 2", "Charm 3") if ck in slots_by_name_aud)
         m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", slots_by_name_aud.get("Belt", ""))
-        if m_belt_cs and eq_charms > int(m_belt_cs.group(1)):
-            violations["charm_slots_exceeded"].append(f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)}")
+        quest_slot = any("Medallion" in i.get("name", "") and "Charm Slot" in i.get("string", "")
+                         for i in root.iter("Input"))
+        if m_belt_cs and eq_charms > int(m_belt_cs.group(1)) + quest_slot:
+            violations["charm_slots_exceeded"].append(
+                f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)} + quest {int(quest_slot)}")
 
         if "chaos inoculation" in ks_names and 27491 in alloc_node_ids_aud:
             violations["ci_es_bypass_lethal"].append(f"{bid}: Chaos Inoculation + Heavy Buffer (27491)")
@@ -1245,8 +1251,9 @@ def audit_site_exports(
             aud_dps = float(b_idx_ws.get("dps") or 0.0)
             aud_ttk = float(b_idx_ws.get("bossTtk") or 999.0)
             aud_kill = float(b_idx_ws.get("bossKillPct") or 0.0)
-            if aud_kill >= 90.0 and aud_dps > 1.0 and aud_ttk > 2.6:
-                implied_dps = 5_040_000.0 / max(0.25, aud_ttk - 2.5)
+            life_aud, immune_aud = pinnacle_suite_life_and_immunity()
+            if aud_kill >= 90.0 and aud_dps > 1.0 and aud_ttk > immune_aud + 0.1:
+                implied_dps = life_aud / max(0.25, aud_ttk - immune_aud)
                 if implied_dps > aud_dps * 1.70:
                     violations["double_counted_shotgun_or_meta_ttk"].append(
                         f"{bid}: TTK {aud_ttk:.1f}s implies {implied_dps:,.0f} DPS vs displayed {aud_dps:,.0f} ({implied_dps / aud_dps:.2f}x)"

@@ -73,7 +73,18 @@ class BuildScore:
     qol_score: float = 0.0
 
 
-def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) -> float:
+def lasting_share(stats: Any) -> float:
+    """Share of the damage that burns on while the player does something else."""
+    total = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+    return max(0.0, min(1.0, float(getattr(stats, "total_dot_dps", 0.0) or 0.0) / total)) if total > 0 else 0.0
+
+
+# Attack times until Oil Barrage can be used again: a start of 3.5, then an end animation stretched to 10 whose first
+# 19.8% cannot be cancelled (client: spit.atl and channel_end_duration_as_%_of_use_time). A held button does not repeat.
+OIL_BARRAGE_USE = 5.5
+
+
+def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, lasting: float = 0.0) -> float:
     """Compute true rotation-cycle DPS multiplier from PoE2 skill cast times and activation windows.
 
     PoB2 computes raw DPS as `AverageDamage * speed`, assuming you can chain-cast a payoff skill
@@ -103,10 +114,13 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
     if mlow == "detonate dead" or ("corpse" in desc_low and "detonator" in tags):
         return min(1.0, base_ct / (0.95 + base_ct))
 
-    # 4. Living Bomb: Limit 1 seed + threshold damage detonation (~1.5s detonation window + seed cast)
-    if mlow == "living bomb" or "plant a seed of fire" in desc_low:
-        min_cycle_s = (base_ct / cast_spd_mult) + 1.5
-        return min(1.0, (1.0 / max(0.5, min_cycle_s)) / spd)
+    # Oil Barrage: three shots per use. PoB counts one shot per attack.
+    if mlow == "oil barrage":
+        return 3 / OIL_BARRAGE_USE
+
+    # Orb of Storms: a single orb that fires a bolt every four seconds. Rule orb_of_storms_cast_trigger pays no other bolt.
+    if mlow == "orb of storms":
+        return min(1.0, 0.25 / spd)
 
     # 4b. Plasma Blast: mandatory ~2.0s unscalable full-charge window + shot/reload cycle in PoE2
     #     (PoB2 1.0 currently divides AverageDamage by raw Crossbow attack rate without the charge period.)
@@ -123,7 +137,8 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float) ->
     #     engine_bridge.lua already divides TotalDPS by PoB2 ChannelTime; here account for the 0.60s release animation lock.
     if mlow == "flameblast":
         chan_s = 10.0 / spd
-        return min(1.0, chan_s / (chan_s + 0.60))
+        rate = min(1.0, chan_s / (chan_s + 0.60))
+        return rate + (1.0 - rate) * lasting  # the Ignite outlasts the release
     if mlow in ("snipe", "worldcutter") or ("channelling" in tags and "stages" in tags and "sustained" not in tags):
         min_cycle_s = (3.0 / spd) + 0.60
         return min(1.0, (1.0 / max(0.6, min_cycle_s)) / spd)
@@ -166,11 +181,20 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
             mult *= min(1.0, max(0.25, ail_c / 40.0))
 
     buffs_low = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or [])}
-    if "mirage archer" in buffs_low or "projected mirage" in buffs_low:
+    # Each of these is an uptime estimate attached to a gem name. They apply only when their registry
+    # rule is verified, or inside a paired experiment that lists the rule.
+    from .official_credit import allowed
+
+    def _name_credit(rule_id: str, actor: str, amount: float) -> bool:
+        return allowed(rule_id, "uptime_multiplier", actor=actor, action="boss_dps", amount=amount, source="scoring")
+
+    if ("mirage archer" in buffs_low or "projected mirage" in buffs_low) and _name_credit(
+            "mirage_archer_uptime_credit", "Mirage Archer", 1.28):
         mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
-    if "mirage deadeye" in buffs_low:
+    if "mirage deadeye" in buffs_low and _name_credit("mirage_deadeye_uptime_credit", "Mirage Deadeye", 1.25):
         mult *= 1.25  # PoE2 0.5 Lv20 Mirage Deadeye: 5s dur / 10s CD * 50% dmg = 1.25x theoretical cap
-    if "fire spell on hit" in buffs_low:
+    if "fire spell on hit" in buffs_low and _name_credit(
+            "fire_spell_on_hit_trigger_credit", "Fire Spell on Hit", 1.15):
         mult *= 1.15
     # PoE2 Shard Scavenger: consuming Freeze/Shock/Ignite on a Crossbow skill grants 6s of free bolts
     # (ChanceToNotConsumeAmmo = 100%, eliminating reload time so Speed -> FiringRate in CalcOffence.lua:3200).
@@ -187,7 +211,8 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
         )
         if consumes_ele_ail and rel_t > 0.0 and fr_rate > eff_spd > 0.0:
             reload_lift = min(0.65, (fr_rate / eff_spd) - 1.0)
-            mult *= 1.0 + 0.55 * reload_lift
+            if _name_credit("shard_scavenger_reload_lift", "Shard Scavenger", 1.0 + 0.55 * reload_lift):
+                mult *= 1.0 + 0.55 * reload_lift
     return mult
 
 
@@ -279,7 +304,7 @@ def score_evaluation(
         target="pinnacle",
         main_gem=main_gem,
     )
-    raw_skill_cycle = realized_cycle_dps_multiplier(main_gem, s.speed)
+    raw_skill_cycle = realized_cycle_dps_multiplier(main_gem, s.speed, lasting_share(s))
     # Avoid double-penalizing 'payoff' skills when either firing regular unfrozen projectiles or using exact witnessed duty cycle
     if (
         main_gem is not None
@@ -462,12 +487,7 @@ def score_evaluation(
     is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
     eff_cast_rate = min(0.45, max(0.2, s.speed)) if is_refresh_cadence else max(0.2, s.speed)
     skip_mana_cost = bool(getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False))
-    xbow_clip = (
-        max(1.0, float(getattr(s, "bolt_count", 1.0) or 1.0))
-        if float(getattr(s, "reload_time", 0.0) or 0.0) > 0.0
-        else 1.0
-    )
-    mana_burn = 0.0 if skip_mana_cost else s.effective_mana_drain_per_sec(eff_cast_rate, xbow_clip)
+    mana_burn = 0.0 if skip_mana_cost else s.effective_mana_drain_per_sec(eff_cast_rate)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)
     on_kill_recovery = max(0.0, s.life_on_kill) + max(0.0, s.es_on_kill) + max(0.0, s.mana_on_kill)
 
@@ -486,7 +506,7 @@ def score_evaluation(
             )
 
     # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap / channelling life drain on 1-Life CI or 0-regen casters!)
-    life_burn_total = s.effective_life_drain_per_sec(eff_cast_rate, xbow_clip)
+    life_burn_total = s.effective_life_drain_per_sec(eff_cast_rate)
     es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate)
     if not campaign_mode and ps == "hardcore":
         is_ci_hc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
@@ -570,7 +590,7 @@ def score_evaluation(
         automation_qol_bonus -= 5.0 if n_equipped_curses >= 2 else 2.0
     if "weaver's trap" in buffs_low_sc or "called shots" in buffs_low_sc:
         automation_qol_bonus += 3.0
-    if "scrap collector" in buffs_low_sc or "shard scavenger" in buffs_low_sc:
+    if "scrap collector" in buffs_low_sc:
         automation_qol_bonus += 2.5
 
     qol_score = max(0.0, clear_bonus + speed_bonus + sustain_bonus + automation_qol_bonus)

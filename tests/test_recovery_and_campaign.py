@@ -21,14 +21,14 @@ def test_travel_choices_have_one_key_per_node_before_fast_evaluation():
     assert choices == {"42": 3}
 
 
-@pytest.mark.parametrize("hits,bolts,xbow,expected", [
-    (9, 1, False, 60), (0, 9, False, 540), (0, 9, True, 60), (9, 9, True, 60),
-])
-def test_sustained_mana_agrees_with_map_drain(hits, bolts, xbow, expected):
-    st = replace(BuildStats.from_dict({}), mana_cost=60, speed=9, average_burst_hits=hits, mana_regen=60)
-    uptime, spend = mana_sustainability_factor(st.mana_cost, st.speed, bolts, xbow, st)
+# A burst pays once. Since patch 1.0 every crossbow bolt pays, however many the clip holds.
+@pytest.mark.parametrize("hits,bolts,expected", [(9, 1, 60), (0, 1, 540), (0, 9, 540)])
+def test_sustained_mana_agrees_with_map_drain(hits, bolts, expected):
+    st = replace(BuildStats.from_dict({}), mana_cost=60, speed=9, average_burst_hits=hits, mana_regen=60,
+                 bolt_count=bolts, reload_time=1. if bolts > 1 else 0.)
+    uptime, spend = mana_sustainability_factor(st.mana_cost, st.speed, st)
     assert spend == pytest.approx(expected)
-    assert spend == pytest.approx(st.effective_mana_drain_per_sec(xbow_clip=bolts if xbow else 1))
+    assert spend == pytest.approx(st.effective_mana_drain_per_sec())
     assert (uptime == 1) == (expected == 60)
 
 
@@ -39,7 +39,7 @@ def test_setup_paid_once_per_burst_and_channel_is_not_free():
     assert mult == pytest.approx(0.5)
     assert costed.effective_mana_drain_per_sec() == pytest.approx(40)
     channel = replace(st, mana_cost=0, mana_per_second_cost=20, average_burst_hits=0)
-    assert mana_sustainability_factor(0, 9, 1, False, channel)[1] == pytest.approx(13.6)
+    assert mana_sustainability_factor(0, 9, channel)[1] == pytest.approx(13.6)
 
 
 def test_archive_hc_stress_precedes_score_in_both_directions(tmp_path):

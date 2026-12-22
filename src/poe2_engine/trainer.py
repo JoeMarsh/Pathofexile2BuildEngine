@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
 import json
 import math
 import random
+import sys
 import time
+import zlib
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -119,6 +123,7 @@ def load_all_tier_archives(
         p = archive_path_for_budget(tier_name, cache_dir, one_button=one_button, playstyle=ps)
         if p.exists():
             arch = MAPElitesArchive(path=p)
+            arch.require_loaded()
             if arch.archetypes:
                 out[tier_name] = arch
     return out
@@ -196,7 +201,8 @@ class ArchiveEntry:
     skill_minion_id: str = ""
     skill_minion_name: str = ""
     main_count: int = 0
-    verified: bool = True
+    # None means no verification was recorded. Only an explicit True qualifies (see qualification.py).
+    verified: bool | None = None
     verification_violations: list[str] = field(default_factory=list)
     partner_lift_pct: float | None = None
     freeze_duty_cycle_mult: float = 1.0
@@ -218,6 +224,14 @@ class ArchiveEntry:
     verified_utilities: dict[str, Any] | None = None
     experimental_fitness: float | None = None
     experimental_rules: list[str] = field(default_factory=list)
+    # Search trial account for the report that scored this entry (screen, promotion or replay). Not qualification.
+    trial_account: dict[str, Any] | None = None
+    # Independent held-out assessment (finalist_qualification.assess). None means it was never run.
+    qualification: dict[str, Any] | None = None
+    # Identity of the pinned run that produced this entry. None for an unpinned run.
+    inputs: dict[str, Any] | None = None
+    # The exact loadout that was verified and priced (`pack_priced_spec`). None on entries from older trainers.
+    priced_spec: dict[str, Any] | None = None
 
     @property
     def partner_was_pruned(self) -> bool:
@@ -260,6 +274,19 @@ def _behavior_cell(sim: SimSuiteReport) -> str:
     return f"{b_bin}|{m_bin}|{t_bin}"
 
 
+def reset_archive_file(path: Path) -> "MAPElitesArchive":
+    """Start an archive empty. A valid previous file becomes `<name>.bak`, a damaged one is set aside."""
+    from .archive_store import backup_path, quarantine, _replace_retry
+
+    old = MAPElitesArchive(path=path)
+    if path.exists():
+        if old.load_error is None:
+            _replace_retry(path, backup_path(path))
+        else:
+            quarantine(path)
+    return MAPElitesArchive(path=path)
+
+
 class MAPElitesArchive:
     """Persistent MAP-Elites grid + archetype elite tracker + UCB1 arm statistics."""
 
@@ -276,6 +303,7 @@ class MAPElitesArchive:
         self.tournament_status: dict[str, Any] | None = None
         self.discovery_state = {}
         self.experimental_search = False
+        self.inputs: dict[str, Any] | None = None  # identity of the pinned run that owns this archive
         self.load()
 
     def selection(self, entry):
@@ -283,34 +311,114 @@ class MAPElitesArchive:
             return entry.fitness
         return entry.experimental_fitness if entry.experimental_fitness is not None else entry.fitness
 
-    def load(self) -> None:
-        if not self.path.exists():
-            return
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            self.experimental_search = raw.get("experimental_search") is True
-            self.discovery_state = raw.get("discovery_state", {})
-            self.cells = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("cells", {}).items()}
-            self.archetypes = {k: ArchiveEntry.from_dict(v) for k, v in raw.get("archetypes", {}).items()}
-            self.arm_pulls = {k: int(v) for k, v in raw.get("arm_pulls", {}).items()}
-            self.arm_reward_sum = {k: float(v) for k, v in raw.get("arm_reward_sum", {}).items()}
-            self.arm_stale_pulls = {k: int(v) for k, v in raw.get("arm_stale_pulls", {}).items()}
-            self.skill_stale_pulls = {k: int(v) for k, v in raw.get("skill_stale_pulls", {}).items()}
-            self.skill_best_fitness = {k: float(v) for k, v in raw.get("skill_best_fitness", {}).items()}
-            if not self.skill_best_fitness and self.archetypes:
-                for e in self.archetypes.values():
-                    prev = self.skill_best_fitness.get(e.main_skill, -1e9)
-                    if e.fitness > prev:
-                        self.skill_best_fitness[e.main_skill] = e.fitness
-            self.total_episodes = int(raw.get("total_episodes", 0))
-        except Exception:
-            pass
+    @staticmethod
+    def parse_payload(raw: Any) -> dict[str, Any]:
+        """Validate a decoded archive into fresh state. Raises on anything malformed.
 
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        Nothing here touches a live archive, so a failure cannot leave it half loaded.
+        """
+        if not isinstance(raw, dict):
+            raise ValueError("archive root must be an object")
+
+        def table(key: str, cast: Any) -> dict[str, Any]:
+            src = raw.get(key, {})
+            if not isinstance(src, dict):
+                raise ValueError(f"{key} must be an object")
+            out = {}
+            for k, v in src.items():
+                if isinstance(v, bool):
+                    raise ValueError(f"{key}[{k!r}] must be a number")
+                value = cast(v)
+                if value != value or value in (float("inf"), float("-inf")):
+                    raise ValueError(f"{key}[{k!r}] is not finite")
+                out[str(k)] = value
+            return out
+
+        def entries(key: str) -> dict[str, ArchiveEntry]:
+            src = raw.get(key, {})
+            if not isinstance(src, dict):
+                raise ValueError(f"{key} must be an object")
+            out = {}
+            for k, v in src.items():
+                if not isinstance(v, dict):
+                    raise ValueError(f"{key}[{k!r}] must be an object")
+                entry = ArchiveEntry.from_dict(v)
+                if not isinstance(entry.fitness, (int, float)) or isinstance(entry.fitness, bool) \
+                        or entry.fitness != entry.fitness:
+                    raise ValueError(f"{key}[{k!r}].fitness must be a finite number")
+                if not isinstance(entry.main_skill, str) or not isinstance(entry.archetype_key, str):
+                    raise ValueError(f"{key}[{k!r}] has a non-text skill or key")
+                for flag in ("verified", "certified", "hc_stress_passed"):
+                    if "verified" == flag and getattr(entry, flag) is None:
+                        continue  # legacy rows keep "not recorded" as it was written
+                    if not isinstance(getattr(entry, flag), bool):
+                        raise ValueError(f"{key}[{k!r}].{flag} must be true or false")
+                if not isinstance(entry.verification_violations, list):
+                    raise ValueError(f"{key}[{k!r}].verification_violations must be a list")
+                for record in ("trial_account", "qualification", "inputs"):
+                    if getattr(entry, record) is not None and not isinstance(getattr(entry, record), dict):
+                        raise ValueError(f"{key}[{k!r}].{record} must be an object or absent")
+                out[str(k)] = entry
+            return out
+
+        discovery = raw.get("discovery_state", {})
+        if not isinstance(discovery, dict):
+            raise ValueError("discovery_state must be an object")
+        episodes = raw.get("total_episodes", 0)
+        if isinstance(episodes, bool) or not isinstance(episodes, int) or episodes < 0:
+            raise ValueError("total_episodes must be a non-negative integer")
+        owner = raw.get("inputs")
+        if owner is not None and not isinstance(owner, dict):
+            raise ValueError("inputs must be an object or absent")
+        state = dict(
+            inputs=owner,
+            experimental_search=raw.get("experimental_search") is True,
+            discovery_state=discovery,
+            cells=entries("cells"),
+            archetypes=entries("archetypes"),
+            arm_pulls=table("arm_pulls", int),
+            arm_reward_sum=table("arm_reward_sum", float),
+            arm_stale_pulls=table("arm_stale_pulls", int),
+            skill_stale_pulls=table("skill_stale_pulls", int),
+            skill_best_fitness=table("skill_best_fitness", float),
+            total_episodes=episodes,
+        )
+        if not state["skill_best_fitness"] and state["archetypes"]:
+            for e in state["archetypes"].values():
+                prev = state["skill_best_fitness"].get(e.main_skill, -1e9)
+                if e.fitness > prev:
+                    state["skill_best_fitness"][e.main_skill] = e.fitness
+        return state
+
+    def load(self) -> None:
+        """Adopt the file as one complete snapshot, or leave this archive untouched and blocked."""
+        from .archive_store import ArchiveCorruptError, load_validated
+
+        self.load_error: Exception | None = None
+        self._disk_digest: str | None = None
+        try:
+            loaded = load_validated(self.path, self.parse_payload)
+        except ArchiveCorruptError as exc:
+            # Keep the empty in-memory state. save() refuses until an explicit recovery.
+            self.load_error = exc
+            print(f"[archive] {exc}", file=sys.stderr)
+            return
+        if loaded is None:
+            return
+        state, self._disk_digest = loaded
+        for key, value in state.items():
+            setattr(self, key, value)
+
+    def require_loaded(self) -> None:
+        """Raise the pending load failure. Call before any run that will write this archive."""
+        if getattr(self, "load_error", None) is not None:
+            raise self.load_error
+
+    def payload(self) -> dict[str, Any]:
+        return {
             **({"experimental_search": True} if self.experimental_search else {}),
             **({"discovery_state": self.discovery_state} if self.discovery_state else {}),
+            **({"inputs": self.inputs} if self.inputs else {}),
             "total_episodes": self.total_episodes,
             "arm_pulls": self.arm_pulls,
             "arm_reward_sum": self.arm_reward_sum,
@@ -320,7 +428,18 @@ class MAPElitesArchive:
             "cells": {k: v.to_dict() for k, v in self.cells.items()},
             "archetypes": {k: v.to_dict() for k, v in self.archetypes.items()},
         }
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def save(self) -> None:
+        """Validated atomic replace. Keeps the previous valid generation as `<name>.bak`."""
+        from .archive_store import ArchiveWriteBlocked, atomic_write_json
+
+        if getattr(self, "load_error", None) is not None:
+            raise ArchiveWriteBlocked(
+                f"Refusing to overwrite {self.path}: its last load failed. {self.load_error}"
+            ) from self.load_error
+        self._disk_digest = atomic_write_json(
+            self.path, self.payload(), validate=self.parse_payload, expected_digest=self._disk_digest,
+        )
 
     def select_arm_ucb1(self, candidate_keys: list[str], exploration_c: float = 28.0) -> str:
         """UCB1 multi-armed bandit selector balancing exploration and proven strong archetypes."""
@@ -500,17 +619,15 @@ class MAPElitesArchive:
 
         # Hard Mechanical Verifier Gate: unverified candidates with hard violations can NEVER
         # enter MAP-Elites cells or overwrite verified archetype elites!
-        if not getattr(entry, "verified", True) and getattr(entry, "verification_violations", None):
+        if getattr(entry, "verified", None) is not True or getattr(entry, "verification_violations", None):
             self.arm_stale_pulls[k] = self.arm_stale_pulls.get(k, 0) + 1
             sk = entry.main_skill
             self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
             return False, False
 
         def improves(incumbent: ArchiveEntry | None, threshold: float = 0.0) -> bool:
-            if incumbent is None or not incumbent.verified:
+            if incumbent is None or incumbent.verified is not True:
                 return True
-            if not entry.verified:
-                return False
             if (entry.playstyle == incumbent.playstyle == "hardcore"
                     and entry.hc_stress_passed != incumbent.hc_stress_passed):
                 return entry.hc_stress_passed
@@ -1982,11 +2099,34 @@ def _verify_best_combo_partner_swap(
 
 
 def _execute_episode_core(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
+    if task.get("inputs"):
+        # A task from a pinned run is only evaluated by a process that loaded the pinned inputs.
+        from .run_context import require_worker_inputs
+        require_worker_inputs(task["inputs"])
+    if task.get("tune"):
+        return _tune_loadout(worker, game_data, task)
     if "discovery_base_source" not in task:
         return _compare_loadouts(worker, game_data, task)
     from .mechanism_engine import trial_base_source
     with trial_base_source(task["discovery_base_source"]):
         return _compare_loadouts(worker, game_data, task)
+
+
+def _tune_loadout(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
+    """Improve the parent's exact saved loadout with small edits instead of generating a new build."""
+    from .tune_search import tune_entry
+
+    trials = FINALS_PROMOTION_TRIALS
+    raw, info = tune_entry(
+        worker, game_data, EconomySnapshot.from_dict(task["economy"]), task["parent"], seed=PROMOTION_SEED,
+        boss_runs=trials["boss"], map_runs=trials["map"], seconds=TUNE_SECONDS, depth=int(task["tune"]["depth"]),
+        max_divines=task.get("max_divines_override"),
+    )
+    entry = ArchiveEntry.from_dict(raw)
+    entry.trial_account = dict(entry.trial_account, kind="tuning", finals=True)
+    entry.inputs = task.get("run_identity")
+    return {"entry": entry.to_dict(), "sim": info.pop("sim"), "trials": entry.trial_account, "tuning": info, "blueprint_id": "",
+            "verification": None, "label": f"[tune] {entry.class_name}/{entry.ascendancy_name} — {entry.main_skill}"}
 
 
 def _compare_loadouts(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) -> dict[str, Any]:
@@ -2048,10 +2188,55 @@ def _compare_loadouts(worker: PoBWorker, game_data: GameData, task: dict[str, An
     return keep_alternative(winner, chosen, other)
 
 
+# Fields that describe a build, as opposed to how it scored. Together they identify the loadout a saved spec belongs to.
+LOADOUT_FIELDS = (
+    "class_id", "class_name", "ascendancy_id", "ascendancy_name", "main_skill", "supports", "spirit_gems", "main_nodes",
+    "ascendancy_nodes", "attribute_choices", "budget_tier", "equipped_uniques", "weapon_set1_nodes", "weapon_set2_nodes",
+    "anoint_notable", "one_button", "playstyle", "character_level", "defense_profile", "offense_profile", "combo_partner",
+    "combo_mechanic", "partner_supports", "clear_skill", "empty_offhand", "synthesis_offhand", "giants_blood_shield",
+    "dual_wield", "stat_axis", "main_count", "skill_minion_id", "custom_jewel_raw", "custom_rare_items",
+    "spatial_jewel_raw", "spatial_jewel_socket", "socket_jewels", "pruned_partner", "mark_herald_groups", "weapon_family",
+    "charge_setup", "rare_tier", "verified_utilities",
+)
+
+
+def loadout_digest(entry) -> str:
+    """Identity of an entry's build ingredients. Equal before and after a trip through a JSON archive."""
+    data = json.loads(json.dumps({k: getattr(entry, k) for k in LOADOUT_FIELDS}))
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def pack_priced_spec(entry, spec) -> dict[str, Any]:
+    """Store the priced loadout itself. The other fields only list ingredients, and rebuilding from them can differ."""
+    kept = {k: v for k, v in spec.items() if k not in ("includeExports", "includeGroupWitness", "exportMeta")}
+    data = json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()
+    return {"version": 1, "loadout": loadout_digest(entry), "sha256": hashlib.sha256(data).hexdigest(),
+            "data": base64.b64encode(zlib.compress(data, 9)).decode()}
+
+
+def saved_priced_spec(entry) -> dict[str, Any] | None:
+    """The stored loadout, or None when there is none, it is damaged, or the entry was edited after it was priced."""
+    saved = entry.priced_spec
+    if not entry.verified or not isinstance(saved, dict) or saved.get("version") != 1:
+        return None
+    if saved.get("loadout") != loadout_digest(entry):
+        return None
+    try:
+        data = zlib.decompress(base64.b64decode(saved["data"]))
+    except (KeyError, ValueError, zlib.error):
+        return None
+    return json.loads(data) if hashlib.sha256(data).hexdigest() == saved.get("sha256") else None
+
+
 def preserve_verified_loadout(entry, spec):
-    """Keep the tested alternate weapons and utility links when serialising an archive entry."""
+    """Save the tested loadout on a verified entry: its utility links and swap weapons, then the exact priced spec."""
     if not entry.verified:
         return
+    _preserve_links(entry, spec)
+    entry.priced_spec = pack_priced_spec(entry, spec)
+
+
+def _preserve_links(entry, spec):
     for item in spec.get("items", ()):
         if item["slot"].endswith(" Swap") and item.get("raw", "").startswith("Rarity: RARE"):
             entry.custom_rare_items[item["slot"]] = item["raw"]
@@ -2114,6 +2299,102 @@ class PricedEncounter:
         )
 
 
+# Fights cost well under a second and a build costs a minute, so the noise is bought off with fights. A build that
+# hardly ever or always dies scores the same every time. One close to dying moved by 0.7 to 1.7 points (one standard
+# deviation) between draws of 200 and 140 fights, and by 0.2 to 0.7 with 1000 and 700, which take about a second.
+SCREEN_TRIALS = {"boss": 50, "map": 28}
+STANDARD_PROMOTION_TRIALS = {"boss": 600, "map": 420}
+FINALS_PROMOTION_TRIALS = {"boss": 1200, "map": 840}
+TUNE_SECONDS = 110.0  # About one ordinary try.
+# Every attempt meets the same fights, so trying a build again cannot win a luckier draw. Qualification uses
+# other seeds (`certification.HELD_OUT_SEED_SC` and `HELD_OUT_SEED_HC`).
+SCREEN_SEED, PROMOTION_SEED = 1000, 50_000
+# Low, so that builds are compared on the same large sample unless they are hopeless. It costs a fraction of a second.
+PROMOTION_THRESHOLD = 20.0
+
+
+class IncompleteTrialsError(RuntimeError):
+    """A simulation returned fewer trials than were requested. The result is not used."""
+
+
+def is_finals_task(task: dict[str, Any]) -> bool:
+    """The one reader of the finals flag. The dispatcher writes `is_finals_polish`. `is_finals` is the
+    older spelling some callers still send. The two may not disagree."""
+    flags = [bool(task[k]) for k in ("is_finals_polish", "is_finals") if k in task]
+    if len(set(flags)) > 1:
+        raise ValueError("Task sets is_finals_polish and is_finals to different values")
+    return bool(flags and flags[0])
+
+
+def run_episode_trials(encounter: Any, task: dict[str, Any], *, ep_idx: int, is_stage1_screen: bool,
+                       valid: bool) -> tuple[SimSuiteReport, dict[str, Any] | None, dict[str, Any]]:
+    """Screen, then promote, and account for every trial that was requested and completed.
+
+    Returns (report used for scoring, screen report for audits, trial account). These are search
+    budgets for screening and polishing. None of them is a qualification run.
+    """
+    def checked(kind: str, budget: dict[str, int], seed: int) -> tuple[SimSuiteReport, dict[str, Any]]:
+        rep = encounter.simulate(boss_runs=budget["boss"], map_runs=budget["map"], seed=seed)
+        done = {"boss": int(rep.pinnacle_boss.runs), "map": int(rep.t15_map.runs)}
+        if done != budget:
+            raise IncompleteTrialsError(
+                f"{kind} requested {budget['boss']} boss and {budget['map']} map trials, "
+                f"completed {done['boss']} and {done['map']}"
+            )
+        return rep, {"requested": dict(budget), "attempted": dict(budget), "completed": done, "seed": seed}
+
+    audit_runs = int(task.get("audit_map_runs", 0))
+    finals = is_finals_task(task)
+    screen_rep, screen_acct = checked("screen", SCREEN_TRIALS, SCREEN_SEED)
+    score = float(screen_rep.combined_sim_score)
+    promoted = bool(valid and score >= PROMOTION_THRESHOLD)
+    screen_acct.update(score=score, threshold=PROMOTION_THRESHOLD, promoted=promoted)
+    account: dict[str, Any] = {"finals": finals, "qualification": False, "screen": screen_acct}
+    if not audit_runs and is_stage1_screen:
+        reason = "stage1_screen_only"
+    elif not audit_runs and not valid:
+        reason = "screen_rejected_invalid"
+    elif not audit_runs and not promoted:
+        reason = "screen_rejected_below_threshold"
+    else:
+        budget = dict(FINALS_PROMOTION_TRIALS if finals else STANDARD_PROMOTION_TRIALS)
+        kind = "finals_promotion" if finals else "standard_promotion"
+        if audit_runs:
+            budget["map"] = audit_runs
+            kind = "audit"
+        rep, acct = checked(kind, budget, PROMOTION_SEED)
+        account.update(kind=kind, exit_reason="completed", **acct)
+        return rep, (screen_rep.to_dict() if audit_runs else None), account
+    account.update(kind="screen", exit_reason=reason, **{k: screen_acct[k] for k in
+                                                         ("requested", "attempted", "completed", "seed")})
+    return screen_rep, None, account
+
+
+CLEAR_TRIALS = 140
+CLEAR_CLOSE = 5.0  # a lead below this many points is checked with three times as many maps
+CLEAR_GROUP_COST = 1.0  # points that a second set of gems and another button have to earn
+
+
+def _fastest_clear(encounter, clear_options, pack_options):
+    """Run the same maps with each clear skill and keep the best one."""
+    def score(trial, extra, seed, maps):
+        sim = trial.simulate(seed=seed, boss_runs=1, map_runs=maps)
+        return sim.combined_sim_score + 0.01 * sim.mapper_sim_score - CLEAR_GROUP_COST * extra
+
+    ranked = []
+    for clear, solo, extra in clear_options:
+        trial = replace(
+            encounter, active_clear_gem=clear, map_eval_for_sim=solo, clear_geometry=_resolve_geo(clear, solo.stats),
+            pack_clear_options=pack_options(clear, solo))
+        ranked.append((score(trial, extra, SCREEN_SEED, CLEAR_TRIALS), trial, extra))
+    top = max(row[0] for row in ranked)
+    close = [row for row in ranked if row[0] > top - CLEAR_CLOSE]
+    if len(close) > 1:
+        # One death more or less in the first maps moves the score by several points.
+        close = [(first + 3 * score(trial, extra, SCREEN_SEED + 1, 3 * CLEAR_TRIALS), trial, extra) for first, trial, extra in close]
+    return max(close, key=lambda row: row[0])[1]
+
+
 def price_encounter(
     worker: PoBWorker, game_data: GameData, cls: ClassInfo, asc: AscendancyInfo,
     tier: Any, gem: GemInfo, supports: list[GemInfo], spirit_gems: list[GemInfo],
@@ -2130,12 +2411,14 @@ def price_encounter(
     cand_partner_for_clear = game_data.gems_by_name.get(
         combo_pair.partner_skill if combo_pair is not None else pruned_partner_name
     )
+    clear_options = []
     active_clear_gem, map_eval_for_sim = (
         optimize_clear_rotation(
             worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
             earned_cfg, one_button=one_button, enable_weapon_sets=enable_weapon_sets,
             kept_partner_gem=cand_partner_for_clear,
             verified_spec=final_spec if ver_rep.valid else None,
+            options=clear_options,
         )
         if not is_stage1_screen
         else (None, tree_sol.ws2_evaluation)
@@ -2148,6 +2431,11 @@ def price_encounter(
         )
 
     encounter = price_routes(tree_sol, ver_rep, final_spec, eff_combo_mult, map_eval_for_sim)
+    if len(clear_options) > 1 and ver_rep.valid:
+        encounter = _fastest_clear(encounter, clear_options, lambda clear, solo: _build_pack_clear_options(
+            gem, encounter.boss_for_sim, solo, combo_rotation_mult=encounter.eff_combo_mult, active_clear_gem=clear,
+            combo_pair=combo_pair, game_data=game_data, one_button=one_button, geometry_resolver=_resolve_geo))
+        active_clear_gem, map_eval_for_sim = encounter.active_clear_gem, encounter.map_eval_for_sim
     # The independent solo calculation already omits manual utilities.
     # Only the alternatives built from the boss snapshot need a new witness.
     if one_button or combo_pair is None or not ver_rep.valid or is_stage1_screen:
@@ -2213,6 +2501,19 @@ def _manual_curse_pack_spec(spec, *, imported=False):
     trial["config"] = {k: v for k, v in (trial.get("config") or {}).items()
                        if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")}
     return trial
+
+
+def _army_against_packs(worker, gem, spec, boss, base):
+    """The `boss` evaluation of Minions with the damage they deal to ordinary monsters, which have lower resistances."""
+    from poe2_engine.rotation_optimizer import _solo_pack_config
+
+    cfg = spec.get("config") or {}
+    pack = worker.evaluate_spec({**spec, "config": _solo_pack_config(cfg, int(cfg.get("enemyLevel") or 82), gem.name)})
+    if not pack.ok or base.stats.effective_dps <= 0:
+        return None
+    ratio = pack.stats.effective_dps / base.stats.effective_dps
+    damage = ("effective_dps", "total_dps", "combined_dps", "minion_hit_dps")
+    return replace(boss, stats=replace(boss.stats, **{n: getattr(boss.stats, n) * ratio for n in damage}))
 
 
 def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spec, one_button,
@@ -2298,9 +2599,16 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         if 0 < eta < 1 and not boss_for_sim.stats.mana_cost:
             eff_combo_mult = min(1.0, eff_combo_mult / eta)
             witnessed /= eta
+    if not ver_rep.rage_price.get("payment"):  # that replay already pays them
+        from .rotation_optimizer import energy_shield_share, utility_upkeep
+        boss_for_sim = replace(boss_for_sim, stats=replace(
+            boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button),
+            es_share=energy_shield_share(boss_for_sim.stats, ver_rep.freeze_duty_cycle.mana_throttle_mult)))
     rare_stats = rare_rotation_stats(
         boss_for_sim.stats, gem, eff_combo_mult, witnessed,
     ) if ver_rep.valid else None
+    if map_eval_for_sim is None and "minion" in gem.tags and ver_rep.valid and not is_stage1_screen:
+        map_eval_for_sim = _army_against_packs(worker, gem, final_spec, boss_for_sim, tree_sol.evaluation)
     pack_clear_options = _build_pack_clear_options(
         gem,
         boss_for_sim,
@@ -2991,7 +3299,7 @@ def _run_loadout(
     )
 
     seed_nodes = (
-        list(parent_dict["main_nodes"])
+        (list(parent_dict["main_nodes"]) or None)
         if (parent_dict and parent_dict.get("budget_tier") == budget_name)
         else None
     )
@@ -3944,12 +4252,9 @@ def _run_loadout(
                 and "duration" in gem_tags_set
             )
             _m_drain = _ms.effective_mana_drain_per_sec(min(0.45, _m_spd) if _m_ref else _m_spd)
-            _m_rec = (
-                max(0.0, float(_ms.mana_regen or 0.0))
-                + max(0.0, float(_ms.mana_leech_rate or 0.0))
-                + max(0.0, float(_ms.mana_on_hit_rate or 0.0))
-                + 18.0
-            )
+            from .rotation_optimizer import SUSTAINED_BOSS_HORIZON_SECONDS, mana_income, utility_upkeep
+            _m_rec = mana_income(replace(_ms, upkeep_mana=utility_upkeep(
+                tree_sol.evaluation.group_witnesses, one_button)), SUSTAINED_BOSS_HORIZON_SECONDS)
             _hf_wrapped = _has_hollow_form_allocated(game_data, tree_sol.all_nodes)
             _eff_active_sups = supports[:4] if _hf_wrapped else supports
             _has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in _eff_active_sups)
@@ -4944,7 +5249,9 @@ def _run_loadout(
         final_spec["skills"][0]["gems"][0]["statSet"] = ver_rep.detonation_part
     has_melee_setup = bool(earned_cfg.get("conditionUsedSkillFromReadyStanceRecently")
                            or earned_cfg.get("conditionEnemySunderedArmour"))
-    if has_melee_setup:
+    if has_melee_setup or not is_stage1_screen:
+        # The per-skill breakdown is part of what was priced. Replay always asks for it, and the Mark and
+        # Herald comparison below only adds it for some skills (never minions, traps or totems).
         final_spec["includeGroupWitness"] = True
     # Config flags alone cannot turn off PoB's automatic post-activation Mark buffs.
     for group in final_spec.get("skills", []):
@@ -5021,6 +5328,7 @@ def _run_loadout(
             ev_fin2 = inc_sust["eval_result"]
             gear.estimated_divines = inc_sust["divines"]
             eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+            chosen_sockets = None  # Rebuilt links and the plain verifier price replace the socket comparison.
             tree_sol.evaluation = ev_fin2
             tree_sol.score = score_evaluation(
                 ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
@@ -5036,7 +5344,7 @@ def _run_loadout(
         and combo_pair is not None
         and len(combo_cands) >= 2
         and not bp_locked_partner_supports
-        and (bool(task.get("is_finals")) or bool(task.get("is_finals_polish")) or tree_iterations >= 25)
+        and (is_finals_task(task) or tree_iterations >= 25)
     ):
         swap_res = _verify_best_combo_partner_swap(
             worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
@@ -5059,6 +5367,7 @@ def _run_loadout(
             ev_fin2 = swap_res["eval_result"]
             gear.estimated_divines = swap_res["divines"]
             eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+            chosen_sockets = None
             tree_sol.evaluation = ev_fin2
             tree_sol.score = score_evaluation(
                 ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
@@ -5087,25 +5396,20 @@ def _run_loadout(
     rare_stats = encounter.rare_stats
     rotation_notes = encounter.rotation_notes
     # Screen cheaply and promote promising verified candidates to larger budgets.
-    sim_rep = encounter.simulate(boss_runs=10, map_runs=6, seed=1000 + ep_idx)
+    sim_rep, screen, trials = run_episode_trials(
+        encounter, task, ep_idx=ep_idx, is_stage1_screen=is_stage1_screen, valid=bool(ver_rep.valid),
+    )
     audit_runs = int(task.get("audit_map_runs", 0))
-    screen = sim_rep.to_dict() if audit_runs else None
-    screen_promoted = ver_rep.valid and sim_rep.combined_sim_score >= 42.0
-    if audit_runs or (not is_stage1_screen and screen_promoted):
-        prom_m, prom_b = (80, 80) if bool(task.get("is_finals", False)) else (24, 24)
-        sim_rep = encounter.simulate(
-            boss_runs=prom_b, map_runs=audit_runs or prom_m, seed=50_000 + ep_idx * 17,
-        )
+    screen_promoted = trials["screen"]["promoted"]
+    prom_b, prom_m = trials["requested"]["boss"], trials["requested"]["map"]
 
     from .scoring import joint_fitness as selection_fitness
     joint_fitness = selection_fitness(tree_sol.score.overall, sim_rep.combined_sim_score, valid=ver_rep.valid)
     experiment_score, assumptions = None, []
     if task.get("experimental_search") and ver_rep.valid:
         from .research_search import paired_score
-        promoted = audit_runs or (not is_stage1_screen and screen_promoted)
         experiment_score, assumptions = paired_score(
-            encounter, tree_sol.score.overall, seed=50_000 + ep_idx * 17 if promoted else 1000 + ep_idx,
-            boss_runs=prom_b if promoted else 10, map_runs=(audit_runs or prom_m) if promoted else 6)
+            encounter, tree_sol.score.overall, seed=trials["seed"], boss_runs=prom_b, map_runs=prom_m)
     cell = _behavior_cell(sim_rep)
     st = tree_sol.evaluation.stats
     ks_names = [
@@ -5275,6 +5579,21 @@ def _run_loadout(
         hc_stress_margin=float(sim_rep.hc_stress.margin_score) if sim_rep.hc_stress is not None else 0.0,
         fork_source=str(task.get("fork_source") or ""),
     )
+    entry.trial_account = trials
+    entry.inputs = task.get("run_identity")
+    # Independent qualification of a finalist. It runs after fitness is fixed and nothing below reads it
+    # for selection. A screen, a standard promotion or an experimental search never reaches it.
+    if (task.get("qualify_finalists") and is_finals_task(task) and ver_rep.valid
+            and trials.get("kind") == "finals_promotion" and not task.get("experimental_search")):
+        from .finalist_qualification import assess as assess_finalist
+        plain_ev = worker.evaluate_spec({**final_spec, "includeExports": True})  # its own file, for the fingerprint
+        if plain_ev.ok:
+            entry.qualification = assess_finalist(
+                encounter, plain_ev, role=playstyle, inputs=task.get("run_identity"), worker=worker,
+                selection_seeds={"screen": trials["screen"]["seed"], "promotion": trials["seed"], "task": task.get("seed")},
+            )
+            entry.certified = bool(entry.qualification["qualifying"])
+            entry.certification_stage = str(entry.qualification["stage"])
 
     if selection is not None and task.get("dependency_search") and not is_stage1_screen:
         from .delivery_discovery import explore_delivery
@@ -5310,6 +5629,7 @@ def _run_loadout(
         "_displaced_slots": sorted(before_unique_slots - {it.get("slot") for it in gear.items}),
         "entry": entry.to_dict(),
         "sim": sim_rep.to_dict(),
+        "trials": trials,
         # A focused optimizer must replay the winning loadout, not synthesize
         # new gear from its archive summary. Do not retain specs in campaigns.
         **({"candidate_spec": final_spec} if task.get("capture_candidate") and entry.verified else {}),
@@ -5913,8 +6233,148 @@ def train_on_simulator(
     discovery_only: bool = False,
     candidate_cb: Any = None,
     experimental_search: bool = False,
+    run: Any = None,
+    stream_path: Path | None = None,
+    qualify_finalists: bool = True,
+    hints: dict[str, dict[str, float]] | None = None,
+    known_parents: dict[str, dict[str, Any]] | None = None,
 ) -> TrainingSummary:
-    """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator."""
+    """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator.
+
+    `run` is a `run_context.RunContext`. With it, every mutable path defaults into the run folder, an
+    explicit path outside it is refused, the archive is bound to the run's manifest, every worker
+    checks its loaded inputs against that manifest, and proposals are recorded to the run's stream.
+    Without it the run is unpinned: it works as before, and nothing it produces can qualify.
+    `hints` are the other lanes' ranks (`arm_hints.load`). They order new tries and never touch a score.
+    """
+    if run is None:
+        return _train_on_simulator(
+            game_data, economy, episodes, budget_name, top_n, tree_iterations, mode, class_filter,
+            ascendancy_filter, skill_filter, tag_filter, all_skills, reset_archive, workers,
+            max_divines_override, enable_uniques, enable_weapon_sets, enable_crossover, strict_single_hit,
+            one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
+            progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
+            search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, None, stream_path,
+            qualify_finalists, hints, known_parents)
+    from .run_context import check_private
+    cache_dir = run.cache_dir if Path(cache_dir) == CACHE_DIR else Path(cache_dir)
+    experience_path = run.experience_path if Path(experience_path) == EXPERIENCE_PATH else Path(experience_path)
+    out_dir = run.output_dir if Path(out_dir) == OUTPUT_DIR else Path(out_dir)
+    if archive_path is None:
+        archive_path = archive_path_for_budget(budget_name, cache_dir, one_button=one_button,
+                                               playstyle=normalize_playstyle(playstyle))
+        if experimental_search:
+            archive_path = archive_path.parent / "experimental" / archive_path.name
+    if stream_path is None:
+        stream_path = run.stream_dir / (Path(archive_path).stem + ".jsonl")
+    check_private({"cache_dir": cache_dir, "archive_path": archive_path, "experience_path": experience_path,
+                   "out_dir": out_dir, "stream_path": stream_path}, root=run.root)
+    with run:
+        return _train_on_simulator(
+            game_data, economy, episodes, budget_name, top_n, tree_iterations, mode, class_filter,
+            ascendancy_filter, skill_filter, tag_filter, all_skills, reset_archive, workers,
+            max_divines_override, enable_uniques, enable_weapon_sets, enable_crossover, strict_single_hit,
+            one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
+            progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
+            search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, run, stream_path,
+            qualify_finalists, hints, known_parents)
+
+
+def _stream_fields(task: dict[str, Any], res: dict[str, Any] | None, entry: "ArchiveEntry | None",
+                   *, episode: int, seconds: float, run_seed: int, error: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
+    """Identity and fields of one stream row for a finished, rejected or failed proposal."""
+    from .candidate_stream import OBJECTIVES, candidate_id, entry_identity
+
+    bp = task.get("blueprint") or {}
+    parent = task.get("parent")
+    operator = (task.get("search_lane") or ("blueprint" if bp else "finals" if is_finals_task(task)
+                                             else "stage1_screen" if task.get("is_stage1_screen") else "bandit"))
+    proposal = {"operator": operator, "arm": task.get("arm_key"), "blueprint_id": bp.get("id"),
+                "parent": candidate_id(entry_identity(parent)) if parent else None,
+                "crossover": bool(task.get("crossover_donor_nodes")), "tree_iterations": task.get("tree_iterations"),
+                "mode": task.get("mode")}
+    group = "/".join([str(task.get("arm_key")), str(task.get("playstyle")), str(task.get("budget_name")),
+                      "one_button" if task.get("one_button") else "standard"])
+    seeds = {"run": run_seed, "task": task.get("seed")}
+    resources: dict[str, Any] = {"worker_seconds": round(float(seconds), 3), "episodes": 1}
+    if entry is None or res is None:
+        identity = {"arm": task.get("arm_key"), "playstyle": task.get("playstyle"), "budget": task.get("budget_name"),
+                    "one_button": bool(task.get("one_button")), "failed_episode": episode}
+        return identity, dict(group=group, proposal=proposal, seeds=seeds, resources=resources, objectives=None,
+                              qualified=False, rejection="failed:" + (error or "no_result")[:200], scalar=None,
+                              episode=episode, screening={"kind": "none"},
+                              independent_qualification={"state": "not_run"})
+    trials = res.get("trials") or {}
+    screen = trials.get("screen") or {}
+    done = [trials.get("completed") or {}] + ([screen.get("completed") or {}] if trials.get("kind") != "screen" else [])
+    resources.update(boss_trials=sum(int(d.get("boss", 0)) for d in done), map_trials=sum(int(d.get("map", 0)) for d in done))
+    seeds.update(screen=screen.get("seed"), trials=trials.get("seed"))
+    sim = res.get("sim") or {}
+    boss, maps = sim.get("pinnacle_boss") or {}, sim.get("t15_map") or {}
+    objectives = {"maps_per_hour": maps.get("maps_per_hour"), "boss_kills_per_hour": boss.get("kills_per_hour"),
+                  "deathless_map_rate": maps.get("deathless_rate"), "first_attempt_kill_rate": boss.get("first_attempt_rate")}
+    assert tuple(objectives) == OBJECTIVES
+    admissible = entry.verified is True and not entry.verification_violations
+    q = entry.qualification
+    independent = ({"state": "not_run"} if q is None else
+                   {"state": "passed" if q.get("qualifying") else "failed", "role": q.get("role"), "stage": q.get("stage"),
+                    "failed_gates": (q.get("report") or {}).get("failed_gates")})
+    return entry_identity(entry), dict(
+        group=group, proposal=proposal, seeds=seeds, resources=resources, objectives=objectives,
+        qualified=bool(admissible),
+        rejection="" if admissible else ("violations:" + ",".join(map(str, entry.verification_violations))[:300]
+                                          if entry.verification_violations else "not_verified"),
+        scalar=float(entry.fitness), episode=episode,
+        screening={"kind": trials.get("kind"), "exit_reason": trials.get("exit_reason"),
+                   "promoted": screen.get("promoted"), "score": screen.get("score"),
+                   "requested": trials.get("requested"), "completed": trials.get("completed")},
+        independent_qualification=independent)
+
+
+def _train_on_simulator(
+    game_data: GameData,
+    economy: EconomySnapshot,
+    episodes: int = 20,
+    budget_name: str = "league_start",
+    top_n: int = 5,
+    tree_iterations: int = 18,
+    mode: str = "seeded",
+    class_filter: str | None = None,
+    ascendancy_filter: str | None = None,
+    skill_filter: str | None = None,
+    tag_filter: str | None = None,
+    all_skills: bool = False,
+    reset_archive: bool = False,
+    workers: int = 1,
+    max_divines_override: float | None = None,
+    enable_uniques: bool = True,
+    enable_weapon_sets: bool = True,
+    enable_crossover: bool = True,
+    strict_single_hit: bool = False,
+    one_button: bool = False,
+    playstyle: str = "softcore",
+    char_level_override: int | None = None,
+    cache_dir: Path = CACHE_DIR,
+    archive_path: Path | None = None,
+    experience_path: Path = EXPERIENCE_PATH,
+    out_dir: Path = OUTPUT_DIR,
+    progress_cb: Any = None,
+    episode_cb: Any = None,
+    cancel_event: Any = None,
+    tournament: bool = True,
+    use_discovered_combos: bool = True,
+    mechanism_seed_ratio: float = 0.75,
+    search_policy: str = "current",
+    rng_seed: int | None = None,
+    discovery_only: bool = False,
+    candidate_cb: Any = None,
+    experimental_search: bool = False,
+    run: Any = None,
+    stream_path: Path | None = None,
+    qualify_finalists: bool = True,
+    hints: dict[str, dict[str, float]] | None = None,
+    known_parents: dict[str, dict[str, Any]] | None = None,
+) -> TrainingSummary:
     from .discovery_scheduler import DiscoveryScheduler, POLICIES
     from .discovery_log import RunLog
     if search_policy not in POLICIES:
@@ -5948,12 +6408,28 @@ def train_on_simulator(
     if experimental_search and archive_path is None:
         resolved_archive = resolved_archive.parent / "experimental" / resolved_archive.name
     archive = MAPElitesArchive(path=resolved_archive)
+    if reset_archive and resolved_archive.exists():
+        if archive.load_error is None and archive.experimental_search != experimental_search:
+            raise ValueError("Official and experimental searches require separate archives")
+        archive = reset_archive_file(resolved_archive)
+    archive.require_loaded()
     if resolved_archive.exists() and archive.experimental_search != experimental_search:
         raise ValueError("Official and experimental searches require separate archives")
-    if reset_archive and resolved_archive.exists():
-        resolved_archive.unlink()
-        archive = MAPElitesArchive(path=resolved_archive)
     archive.experimental_search = experimental_search
+    owner = (archive.inputs or {}).get("manifest_id")
+    if run is None and owner:
+        from .run_context import RunError
+        raise RunError(f"{resolved_archive} belongs to a pinned run (manifest {owner}). Resume it with its run folder.")
+    if run is not None:
+        from .run_context import StaleRunError
+        if (archive.total_episodes or archive.archetypes) and owner != run.manifest_id:
+            raise StaleRunError(
+                f"{resolved_archive} was written under {'manifest ' + owner if owner else 'no manifest'}, "
+                f"not this run's manifest {run.manifest_id}. Results from other inputs are not mixed into a run.")
+        archive.inputs = run.identity()
+    run_identity = run.identity() if run is not None else None
+    worker_inputs = run.fingerprint if run is not None else None
+    base_episode = int(archive.total_episodes)
     archetypes = enumerate_archetypes(
         game_data,
         class_filter=class_filter,
@@ -6120,8 +6596,8 @@ def train_on_simulator(
 
     scheduler = None
     if scheduled:
-        scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed)
-    audit.log("start", cache=cache_audit, observations=skipped, proposals=len(legal_seed_pool),
+        scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed, hints, known_parents)
+    audit.log("start", cache=cache_audit, hints={k: len(v) for k, v in (hints or {}).items()}, observations=skipped, proposals=len(legal_seed_pool),
               discovery_only=discovery_only, tree_version=game_data.tree_version,
               filters=dict(ascendancy=ascendancy_filter, skill=skill_filter, cls=class_filter, tag=tag_filter),
               max_divines=eff_max_div, level=tier.character_level, all_skills=all_skills,
@@ -6214,7 +6690,29 @@ def train_on_simulator(
             "parent": parent.to_dict() if parent is not None else None,
             "crossover_donor_nodes": _pick_crossover_donor(cls.id, arm_key),
             "blueprint": blueprint_dict,
+            "qualify_finalists": bool(qualify_finalists),
+            **({"inputs": worker_inputs, "run_identity": run_identity} if run is not None else {}),
         }
+
+    recorder, stream_base = None, base_episode
+    if stream_path is not None:
+        from .candidate_stream import Recorder
+        recorder = Recorder(Path(stream_path), manifest_id=run.manifest_id if run is not None else "")
+        # The stream is written every episode and the archive every few. After a killed run the stream is ahead.
+        stream_base = max(base_episode, 1 + max(recorder.episodes, default=-1))
+    stream_started: dict[int, tuple[float, dict[str, Any]]] = {}
+
+    def stream_begin(task: dict[str, Any]) -> None:
+        if recorder is not None:
+            stream_started[task["ep_idx"]] = (time.perf_counter(), task)
+
+    def stream_finish(seq: int, res: dict[str, Any] | None, entry: ArchiveEntry | None, error: str = "") -> None:
+        if recorder is None or seq not in stream_started:
+            return
+        began, task = stream_started.pop(seq)
+        identity, fields = _stream_fields(task, res, entry, episode=stream_base + seq,
+                                          seconds=time.perf_counter() - began, run_seed=seed, error=error)
+        recorder.append(identity, **fields)
 
     def planned_task(seq):
         lane, key, bp = scheduler.choose(seq)
@@ -6223,8 +6721,11 @@ def train_on_simulator(
         bases = str(cache_dir) if use_packages and cache_audit.get("status") == "loaded" else False
         task.update(search_lane=lane, package_search=use_packages,
                     early_partner_search=use_packages, discovery_base_source=bases)
+        if lane == "tune":
+            source = scheduler.tuning_source(seq)
+            task.update(parent=source["entry"], tune={"depth": source["depth"]}, is_finals_polish=True)
         if lane == "evolution":
-            task["parent"] = scheduler.parents.get(key)
+            task["parent"] = scheduler.parent(key)
             donors = [p for k, p in scheduler.parents.items()
                       if k != key and p["class_id"] == task["class_id"] and len(p["main_nodes"]) >= 15]
             task["crossover_donor_nodes"] = (rng.choice(donors)["main_nodes"]
@@ -6261,10 +6762,12 @@ def train_on_simulator(
                 if not scheduler:
                     task = _make_task(ep, arm_key, wave_iters, is_finals, is_s1, blueprint_dict=bp_for_ep)
                 audit.begin(task)
+                stream_begin(task)
                 try:
                     res = _execute_episode_core(worker, game_data, task)
                 except Exception as exc:
                     audit.finish(ep, game_data, {"error": str(exc)}, scheduler)
+                    stream_finish(ep, None, None, f"{type(exc).__name__}: {exc}")
                     archive.save()
                     raise
                 completed += 1
@@ -6272,6 +6775,7 @@ def train_on_simulator(
                 prev_arch = archive.archetypes.get(entry.archetype_key)
                 improved_cell, improved_arch = archive.record(entry)
                 audit.finish(ep, game_data, res, scheduler, entry)
+                stream_finish(ep, res, entry)
                 if candidate_cb is not None:
                     candidate_cb(entry, res.get("candidate_spec"))
                 _process_episode_verifier_feedback(
@@ -6338,6 +6842,8 @@ def train_on_simulator(
             for a_k in arms:
                 pending_specs.append((a_k, w_iters, w_fin, w_s1, None))
 
+        # A session about to end finishes its running tries instead of throwing them away.
+        closing = getattr(cancel_event, "closing", None) or (lambda: False)
         pool = PoBWorkerPool(max_workers=eff_workers)
         pool.__enter__()
         in_flight: dict[Any, tuple[str, bool]] = {}  # future -> (arm_key, was_finals)
@@ -6348,7 +6854,7 @@ def train_on_simulator(
                     break
 
                 # Keep all `eff_workers` slots continuously saturated
-                while len(in_flight) < eff_workers and ep_submitted < episodes:
+                while len(in_flight) < eff_workers and ep_submitted < episodes and not closing():
                     if scheduler:
                         task = planned_task(ep_submitted)
                         arm_k, w_fin = task["arm_key"], task["is_finals_polish"]
@@ -6360,6 +6866,7 @@ def train_on_simulator(
                         arm_k, w_iters, w_fin, w_s1, w_bp = pending_specs.popleft()
                         task = _make_task(ep_submitted, arm_k, w_iters, w_fin, w_s1, blueprint_dict=w_bp)
                     audit.begin(task)
+                    stream_begin(task)
                     ep_submitted += 1
                     fut = pool.submit(_parallel_episode_entrypoint, task)
                     in_flight[fut] = (arm_k, w_fin)
@@ -6380,6 +6887,7 @@ def train_on_simulator(
                     except BrokenProcessPool as exc:
                         for lost in [seq, *sequences.values()]:
                             audit.finish(lost, game_data, {"error": "worker pool restart"}, scheduler)
+                            stream_finish(lost, None, None, "worker pool restart")
                         sequences.clear()
                         pool_crashed = True
                         consecutive_pool_crashes += 1
@@ -6391,12 +6899,14 @@ def train_on_simulator(
                         break
                     except Exception as exc:
                         audit.finish(seq, game_data, {"error": str(exc)}, scheduler)
+                        stream_finish(seq, None, None, f"{type(exc).__name__}: {exc}")
                         print(f"[poe2-engine] Future error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                         completed += 1
                         continue
 
                     if not res or res.get("ok") is False:
                         audit.finish(seq, game_data, res or {}, scheduler)
+                        stream_finish(seq, None, None, str((res or {}).get("error") or "no_result"))
                         completed += 1
                         continue
                     completed += 1
@@ -6404,6 +6914,7 @@ def train_on_simulator(
                     prev_arch = archive.archetypes.get(entry.archetype_key)
                     improved_cell, improved_arch = archive.record(entry)
                     audit.finish(seq, game_data, res, scheduler, entry)
+                    stream_finish(seq, res, entry)
                     if candidate_cb is not None:
                         candidate_cb(entry, res.get("candidate_spec"))
                     _process_episode_verifier_feedback(
@@ -6436,12 +6947,13 @@ def train_on_simulator(
                 else:
                     consecutive_pool_crashes = 0
         finally:
-            was_cancelled = cancel_event is not None and cancel_event.is_set()
+            was_cancelled = closing() or (cancel_event is not None and cancel_event.is_set())
             try:
                 if was_cancelled:
+                    pool.terminate()  # first, because another program may be waiting for this memory
                     for seq in sequences.values():
                         audit.finish(seq, game_data, {"error": "cancelled"}, scheduler)
-                    pool.terminate()
+                        stream_finish(seq, None, None, "cancelled")
                 else:
                     pool.__exit__(None, None, None)
             except Exception:
@@ -6531,6 +7043,7 @@ def run_discovered_combo_promotion(
         else archive_path_for_budget(budget_name, cache_dir, one_button=one_button, playstyle=ps)
     )
     archive = MAPElitesArchive(path=resolved_archive)
+    archive.require_loaded()
 
     # Index ascendancies by lower name -> (ClassInfo, AscendancyInfo)
     asc_lookup: dict[str, tuple[ClassInfo, AscendancyInfo]] = {}
@@ -7606,8 +8119,9 @@ def run_unified_fork_campaign(
     hc_arch = MAPElitesArchive(path=archive_path_for_budget("endgame", cache_dir, one_button=one_button, playstyle="hardcore"))
     ssf_arch = MAPElitesArchive(path=archive_path_for_budget("endgame_ssf", cache_dir, one_button=one_button, playstyle="softcore"))
     if reset_archives and ssf_arch.path.exists():
-        ssf_arch.path.unlink()
-        ssf_arch = MAPElitesArchive(path=ssf_arch.path)
+        ssf_arch = reset_archive_file(ssf_arch.path)
+    for arch in (sc_arch, hc_arch, ssf_arch):
+        arch.require_loaded()
 
     hc_fork_skills: list[str] = []
     ssf_fork_skills: list[str] = []

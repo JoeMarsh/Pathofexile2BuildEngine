@@ -81,6 +81,64 @@ def requires_wall_shatter(gem, geometry=None) -> bool:
             or str(getattr(gem, "name", "")).strip().lower() == "shield wall")
 
 
+def share_partner_time(gem, skills) -> None:
+    """Saved builds added Lightning Rod and Sunder at full rate to a main skill that needs the same hands."""
+    for group in skills:
+        label = str(group.get("label", ""))
+        if label.startswith("Co-DPS (") and ("[lightning_rod]" in label or (
+                "_shatter]" in label and not requires_wall_shatter(gem))):
+            group.update(label="Combo" + label[6:], includeInFullDPS=False)
+
+
+LOCUS_CRYSTAL_LIFE = 20_000  # above the crystal's life at any gem level up to 35
+LIVING_BOMB_DAMAGE = 142_606  # 200% of the Ailment Threshold of a level 82 monster
+LIVING_BOMB_SECONDS = 15.0
+
+
+def _manual_hits(groups):
+    return [g for g in groups or () if g.index != 1 and g.speed > 0 and g.average_damage > 0
+            and not (g.trigger_rate or g.is_reservation or g.is_minion or g.is_herald or g.is_curse)
+            and (not g.is_meta or g.gem_name == "Hand of Chayula")  # the player strikes with it, "Strike them, triggering socketed Marks"
+            and not str(g.label or "").strip().lower().startswith(("clear", "set-2 clear", "travel ("))]
+
+
+def crystal_breaker(gem, stats, groups, one_button=False):
+    """The manual hit that destroys a Frozen Locus crystal, or None. Without one the crystal never explodes."""
+    if one_button or stats.speed <= 0:
+        return None
+    return max((g for g in _manual_hits(groups) if g.average_damage >= LOCUS_CRYSTAL_LIFE),
+               key=lambda g: g.speed, default=None)
+
+
+def living_bomb_cycle(stats, groups, one_button=False):
+    """Hitting partner, seconds and hits until the seed explodes, or None if it never does.
+
+    "Dealing enough damage to the enemy ... causes the seed to explode." Nothing shows that burning counts, so another
+    Hit has to fill it before the seed runs out.
+    """
+    if one_button or stats.speed <= 0:
+        return None
+    partner = max(_manual_hits(groups), key=lambda g: g.average_damage * g.speed, default=None)
+    if partner is None:
+        return None
+    hits = math.ceil(LIVING_BOMB_DAMAGE / partner.average_damage)
+    swap = 2 * WEAPON_OR_SKILL_SWAP_SECONDS if partner.weapon_set not in (0, 1) else 0.
+    if hits / partner.speed + swap > LIVING_BOMB_SECONDS:
+        return None
+    return partner, 1 / stats.speed + hits / partner.speed + swap, hits
+
+
+def requires_crystal_break(gem) -> bool:
+    """Frozen Locus only calls the crystal. "If the Crystal is destroyed it causes an icy explosion"."""
+    return getattr(gem, "granted_effect_id", "") == "FrozenLocusPlayer" or getattr(gem, "name", "") == "Frozen Locus"
+
+
+def requires_corpse(gem) -> bool:
+    """Skills that deal no damage without a Corpse. A lone boss leaves none, and slain Allies generally do not either."""
+    return getattr(gem, "granted_effect_id", "") in {
+        "DetonateDeadPlayer", "CorpseCloudPlayer", "VolatileDeadPlayer", "CorpseBeetlesPlayer"}
+
+
 def _is_barricade(gem, stats, gd):
     if getattr(stats, "wall_limit", 0) > 0:
         return True
@@ -92,11 +150,68 @@ def _is_barricade(gem, stats, gd):
     return gem.name.strip().lower() == "shield wall"
 
 
+def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) -> float:
+    """Mana per second for curses, Marks and Offerings that stay up for the whole fight."""
+    total = 0.0
+    for g in () if one_button else groups or ():
+        if (g.index == 1 or g.is_reservation or g.is_meta or g.is_herald or g.trigger_rate or g.mana_cost <= 0
+                or not (g.is_curse or g.is_mark or "offering" in g.gem_name.lower())
+                or g.label.lower().startswith(("clear", "set-2 clear", "travel ("))):
+            continue
+        total += g.mana_cost / (max(g.duration, g.cooldown) or 8.0)
+    return total
+
+
+def mana_income(stats: BuildStats, horizon_sec: float) -> float:
+    """Mana per second that is left for the main skill: pool, recovery and the equipped flask, less the utility casts."""
+    from .sim import _recovery_flask
+
+    income = sum(max(0.0, float(x or 0.0)) for x in (stats.mana_regen, stats.mana_leech_rate, stats.mana_on_hit_rate))
+    income += max(0.0, float(stats.mana_unreserved or stats.mana or 0.0)) / max(10.0, float(horizon_sec))
+    if stats.recovery_flasks is not None:
+        flask = _recovery_flask(stats, "mana")
+        uses = (flask.capacity + flask.regen * horizon_sec) // flask.cost
+        income += flask.amount * min(1 / flask.duration, uses / horizon_sec)
+    return max(0.0, income - stats.upkeep_mana)
+
+
+def energy_shield_plan(stats: BuildStats, horizon_sec: float = SUSTAINED_BOSS_HORIZON_SECONDS) -> tuple[float, float]:
+    """Share of a fight in which the main skill can pay its Energy Shield cost, and the length of one pause.
+
+    Paying interrupts the recharge and starts its delay again (client keyword 253), so the pool lasts until the player
+    pauses. The best number of equal pauses counts. Hits that interrupt a pause belong to the encounter.
+    """
+    if stats.es_cost <= 0 and stats.es_per_second_cost <= 0:
+        return 1.0, 0.0
+    cost = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
+    cost -= max(0.0, stats.es_regen) + max(0.0, stats.es_leech_rate)
+    if cost <= 0:
+        return 1.0, 0.0
+    pool = max(0.0, stats.energy_shield)
+    rate = max(0.0, stats.es_recharge_rate) if stats.es_recharge_applies_to_es else 0.0
+    delay = stats.es_recharge_delay if stats.es_recharge_delay > 0 else 4.0
+    best, pause = min(1.0, pool / cost / horizon_sec), horizon_sec
+    if best >= 1 or rate <= 0:
+        return best, pause
+    for n in range(1, 31):
+        recharged = min(rate * (horizon_sec - n * delay - pool / cost) / (rate / cost + 1), n * pool)
+        if recharged <= 0:
+            break
+        rest = n * delay + recharged / rate
+        share = min((pool + recharged) / cost, horizon_sec - rest) / horizon_sec
+        if share > best:
+            best, pause = share, rest / n
+    return best, pause
+
+
+def energy_shield_share(stats: BuildStats, funded: float) -> float:
+    """What the Energy Shield cost leaves of a price that already waits for mana. Both recover in the same pause."""
+    return min(1.0, energy_shield_plan(stats)[0] / max(0.01, funded))
+
+
 def mana_sustainability_factor(
     mana_cost: float,
     uses_per_sec: float,
-    bolt_count: float,
-    is_crossbow: bool,
     stats: BuildStats,
     horizon_sec: float = SUSTAINED_BOSS_HORIZON_SECONDS,
 ) -> tuple[float, float]:
@@ -104,12 +219,11 @@ def mana_sustainability_factor(
     cost = max(0.0, float(mana_cost or 0.0))
     if stats.blood_magic:
         return 1.0, 0.0
-    clip = float(bolt_count or 1.0) if is_crossbow else 1.0
     if cost == stats.mana_cost and uses_per_sec > 0:
-        spend_rate = stats.effective_mana_drain_per_sec(uses_per_sec, clip)
+        spend_rate = stats.effective_mana_drain_per_sec(uses_per_sec)
     else:
         # A caller may supply an independent per-use cost for an alternate rotation.
-        spend_rate = cost * max(0.0, float(uses_per_sec or 0.0)) / stats.hits_per_use(clip)
+        spend_rate = cost * max(0.0, float(uses_per_sec or 0.0)) / stats.hits_per_use()
     if spend_rate <= 1e-6:
         return 1.0, 0.0
     if stats.has_infernal_flame:
@@ -130,13 +244,7 @@ def mana_sustainability_factor(
         if spend_rate <= safe_flame_rate:
             return 1.0, spend_rate
         return min(1.0, max(0.22, safe_flame_rate / spend_rate)), spend_rate
-    pool = max(0.0, float(stats.mana_unreserved or stats.mana or 0.0))
-    rec_rate = (
-        max(0.0, float(stats.mana_regen or 0.0))
-        + max(0.0, float(stats.mana_leech_rate or 0.0))
-        + max(0.0, float(stats.mana_on_hit_rate or 0.0))
-    )
-    avail_rate = (pool / max(10.0, float(horizon_sec))) + rec_rate
+    avail_rate = mana_income(stats, horizon_sec)
     if spend_rate <= avail_rate:
         return 1.0, spend_rate
     return min(1.0, max(0.15, avail_rate / spend_rate)), spend_rate
@@ -178,6 +286,8 @@ class PaidBossRotationMetrics:
     proxy_bonus_dps: float = 0.0
     infusion_mana_per_use: float = 0.0
     priced_infusion: bool = False
+    # Shared credit decisions for every proxy pair examined, allowed and denied.
+    proxy_decisions: tuple = ()
 
 
 _PROXY_CACHE: dict[str, Any] = {}
@@ -200,8 +310,13 @@ def evaluate_tier1_proxy_rotation(
     *,
     one_button: bool = False,
     allow_tier2: bool = False,
+    trace: list | None = None,
 ) -> Any | None:
     """Price any Tier 1 verified target-proxy rotation present in `group_witnesses`.
+
+    `trace` collects the credit decisions of every examined pair, including
+    rejected ones. This hook takes no event evidence. A component that needs an
+    observed prerequisite therefore prices at zero here.
 
     STRICT Tier 1 gate: normal engine callers MUST keep `allow_tier2=False` so Tier 2
     unverified hypotheses (e.g. Frost Wall + Herald of Chayula) and Tier 3 disproved
@@ -285,6 +400,8 @@ def evaluate_tier1_proxy_rotation(
                 consumer_geo=co_geo,
                 stats=stats,
             )
+            if trace is not None:
+                trace.extend(res.decisions)
             if res.active and res.bonus_dps > 0.0 and res.realized_dps > best_dps:
                 best_dps = res.realized_dps
                 best_res = res
@@ -319,7 +436,7 @@ def _freeze_action(st: BuildStats | GroupWitness, gem: GemInfo | None, witness: 
 
     def cost(upfront, drain):
         extra = channel_cost(upfront, drain, st.speed, held) - upfront
-        return upfront / clip + extra
+        return upfront + extra
 
     return elapsed, cost(st.mana_cost, st.mana_per_second_cost), cost(st.life_cost, st.life_per_second_cost)
 
@@ -371,6 +488,14 @@ def paid_debuff_cycle(
     and payment. A refresh never stacks with the previous application.
     """
     main = next((g for g in groups if g.index == 1), None)
+    totem = filler = None
+    if main and main.debuff_multiplier and main.totem_duration and main.totem_placement_time and not one_button:
+        # The Totem is the main skill. Its partner supplies the debuff and is cast again with the time and mana left.
+        fuel = [g for g in groups if g.debuff_dps and g.debuff_duration and g.speed and g.included_in_full_dps]
+        if len(fuel) != 1:
+            return None
+        totem, filler = main, fuel[0]
+        main = replace(filler, chaos_debuff_dps=filler.debuff_dps, duration=filler.debuff_duration)
     if not (main and main.chaos_debuff_dps and main.duration and main.speed
             and not main.is_reservation and not main.totem_duration):
         return None
@@ -379,9 +504,11 @@ def paid_debuff_cycle(
     actions = [main]
     partner = None
     for g in groups:
-        if g is main or g.is_reservation or g.is_herald:
+        if g is main or g is filler or g.is_reservation or g.is_herald:
             continue
-        if g.label.lower().startswith(("clear", "set-2 clear", "travel (")):
+        if totem and not (g is totem or g.is_curse):
+            continue
+        if g.label.lower().startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (")):
             continue
         if one_button:
             continue
@@ -401,12 +528,14 @@ def paid_debuff_cycle(
     extra = 0.0
     if partner and main.included_in_full_dps and sum(g.included_in_full_dps for g in groups) == 2:
         extra = max(0.0, stats.effective_dps - main.own_dps) / partner.debuff_multiplier
+    if totem:
+        extra = totem.own_dps  # Preview counts the debuffs on this enemy
 
     pool = mana = max(0.0, stats.mana_unreserved)
     regen = max(0.0, stats.mana_regen)
     active = {g.index: (0.0, 0.0) for g in actions}
     elapsed = damage = spend = waiting = setup = swaps = 0.0
-    uses = 0
+    uses = casts = 0
 
     def advance(dt):
         nonlocal elapsed, damage, mana
@@ -443,11 +572,17 @@ def paid_debuff_cycle(
         spend += g.mana_cost
         advance(cast + g.curse_delay)
         active[g.index] = (elapsed, elapsed + (g.totem_duration or g.duration))
-        if g is not main:
+        if g is main:
+            casts += 1
+        else:
             uses += 1
             setup += cast
         advance(swap)
         swaps += 2 * swap
+    if filler:
+        free = max(0.0, seconds - setup - swaps - waiting) * filler.speed
+        funded = max(0.0, pool + regen * seconds - spend) / filler.mana_cost if filler.mana_cost else free
+        damage += (casts + min(max(0.0, free - casts), funded)) * filler.own_dps / filler.speed
     dps = damage / seconds
     return PaidBossRotationMetrics(
         realized_paid_dps=dps, duty_cycle_mult=min(1.0, dps / max(1.0, stats.effective_dps)),
@@ -486,9 +621,47 @@ def evaluate_paid_boss_cycle(
     one_button: bool = False,
     unfrozen_fallback_dps: float | None = None,
 ) -> PaidBossRotationMetrics:
+    """The paid boss rotation, cut to the time in which the main skill can also pay its Energy Shield cost."""
+    paid = _paid_boss_cycle(
+        main_gem, main_supports, stats, group_witnesses, game_data, one_button, unfrozen_fallback_dps)
+    share = energy_shield_share(stats, paid.mana_throttle_mult)
+    if share < 1:
+        paid = replace(paid, realized_paid_dps=round(paid.realized_paid_dps * share, 2),
+                       duty_cycle_mult=round(paid.duty_cycle_mult * share, 4))
+    return paid
+
+
+def overlapped_dps(stats: BuildStats, overlap: float) -> float:
+    """Damage per second of a use whose projectiles hit together. They multiply the hit. Only the strongest Ignite burns."""
+    burn = min(stats.effective_dps, max(0.0, stats.ignite_dps))
+    return (stats.effective_dps - burn) * overlap + burn
+
+
+def overlap_gain(stats: BuildStats, overlap: float) -> float:
+    """Factor on the whole damage of a use when its projectiles hit together."""
+    return overlapped_dps(stats, overlap) / stats.effective_dps if stats.effective_dps > 0 else overlap
+
+
+# Base damage of Snap's blasts, as the client scales them at every level. Shock, Ignite and Freeze each set off their own.
+SNAP_BLASTS = {"Lightning": 2.03, "Fire": 1.81, "Cold": 4.45}
+
+
+def _paid_boss_cycle(
+    main_gem: GemInfo,
+    main_supports: list[str] | list[GemInfo],
+    stats: BuildStats,
+    group_witnesses: list[GroupWitness],
+    game_data: GameData | None = None,
+    one_button: bool = False,
+    unfrozen_fallback_dps: float | None = None,
+) -> PaidBossRotationMetrics:
     """Compute PoB2-witnessed paid Pinnacle boss DPS and duty-cycle multiplier with zero named skill rules."""
+    stats = replace(stats, upkeep_mana=utility_upkeep(group_witnesses, one_button))
     capacity = charge_totem_capacity(main_gem, stats)
     if capacity is not None and (not capacity or capacity < stats.totem_reservation["count"]):
+        return PaidBossRotationMetrics(duty_cycle_mult=0.)
+    if requires_corpse(main_gem):
+        # Sacrifice lets Undead Minions stand in for Corpses. No verified rule prices that supply yet.
         return PaidBossRotationMetrics(duty_cycle_mult=0.)
     if requires_wall_shatter(main_gem):
         wall = next((w for w in group_witnesses or () if w.index == 1), None)
@@ -520,6 +693,8 @@ def evaluate_paid_boss_cycle(
         spread_std_dev=spread_main,
         target="pinnacle",
     )
+    overlapped = overlapped_dps(stats, overlap_main)
+
     def _gw_shatter_kind(gw: GroupWitness) -> str:
         """Only witnessed manual actions or an independently timed proxy."""
         if gw.index <= 1 or gw.is_meta or gw.is_reservation or gw.is_minion or gw.trigger_rate:
@@ -592,7 +767,7 @@ def evaluate_paid_boss_cycle(
         lbl_low = str(gw.label or "").strip().lower()
         # Triggers are automatic. Paid setup and projectile-copy actions
         # already contribute their own cast time to the rotation.
-        if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (")):
+        if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator")):
             continue
         if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
             if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit"):
@@ -612,6 +787,14 @@ def evaluate_paid_boss_cycle(
         + len(other_manual_utils) * 0.048
     )
     util_overhead = min(0.28, raw_util_overhead)
+    storm_keeps_falling = False
+    if main_gem.name in ("Firestorm", "Icestorm") and stats.speed > 0 and stats.skill_duration > 0:
+        # The storm keeps falling during the other casts, as long as they and the next storm fit into its duration.
+        # Three Icestorms may fall at once.
+        storms = 3 if main_gem.name == "Icestorm" else 1
+        if raw_util_overhead + storms / (stats.speed * stats.skill_duration) <= 1:
+            util_overhead = 0.0
+            storm_keeps_falling = True
 
     # Identify best active non-herald Freeze primer group (excluding groups linked with a Freeze-consuming support)
     best_gw: GroupWitness | None = None
@@ -656,15 +839,46 @@ def evaluate_paid_boss_cycle(
 
     can_freeze = best_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC and (best_gw is not None or not group_witnesses)
     is_xbow_main = bool(stats.skill_flags.get("crossbow") or stats.reload_time > 0.0 or "ammunition" in set(main_gem.tags))
+    # In a Cast on ... build the player casts the activator. The triggered main skill is paid with its energy.
+    activator = next((g for g in group_witnesses or () if g.index != 1 and not one_button
+                      and g.label.lower().startswith("trigger activator")), None)
     eta_mana_solo, _ = mana_sustainability_factor(
-        stats.mana_cost,
-        max(0.25, stats.speed),
-        stats.bolt_count,
-        is_xbow_main,
+        activator.mana_cost if activator else stats.mana_cost,
+        max(0.25, activator.speed if activator else stats.speed),
         stats,
     )
 
     from .charge_cycle import cycle as charge_cycle, independent_source, needs_frenzy
+    if main_gem.name == "Living Bomb":
+        fill = living_bomb_cycle(stats, group_witnesses, one_button)
+        if fill is None:
+            return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)
+        partner, period, hits = fill
+        eta, _ = mana_sustainability_factor(stats.mana_cost + partner.mana_cost * hits, 1 / period, stats)
+        damage = stats.effective_dps / stats.speed + partner.average_damage * hits
+        duty = min(1.0, eta * (1 - util_overhead) * damage / period / max(1.0, stats.effective_dps))
+        return PaidBossRotationMetrics(
+            shatter_group_index=partner.index, shatter_cycle_seconds=period, mana_throttle_mult=round(eta, 4),
+            utility_overhead_frac=round(util_overhead, 4), realized_paid_dps=round(stats.effective_dps * duty, 2),
+            duty_cycle_mult=round(duty, 4),
+        )
+    if requires_crystal_break(main_gem):
+        breaker = crystal_breaker(main_gem, stats, group_witnesses, one_button)
+        if breaker is None:
+            return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)
+        # One leap, one hit on the crystal, one explosion. The breaking hit itself earns nothing here.
+        swap = 2 * WEAPON_OR_SKILL_SWAP_SECONDS if breaker.weapon_set not in (0, 1) else 0.
+        period = 1 / stats.speed + 1 / breaker.speed + swap
+        eta, _ = mana_sustainability_factor(stats.mana_cost + breaker.mana_cost, 1 / period, stats)
+        duty = eta * (1 - util_overhead) / period / stats.speed
+        return PaidBossRotationMetrics(
+            shatter_group_index=breaker.index, shatter_cycle_seconds=period, mana_throttle_mult=round(eta, 4),
+            utility_overhead_frac=round(util_overhead, 4), realized_paid_dps=round(stats.effective_dps * duty, 2),
+            duty_cycle_mult=round(duty, 4),
+        )
+    if needs_frenzy(game_data, main_gem) and (one_button or not independent_source(group_witnesses)):
+        # Every use spends all charges. Without a counted source there is nothing to spend.
+        return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)
     if not one_button and stats.removable_frenzy and needs_frenzy(game_data, main_gem):
         source = independent_source(group_witnesses)
         if source:
@@ -704,7 +918,7 @@ def evaluate_paid_boss_cycle(
                 stats, main_gem, opener, opener_uses, fully_broken=bool(fracture),
             )
             eta_mana_solo, _ = mana_sustainability_factor(
-                costed.mana_cost, stats.speed, 1, False, costed,
+                costed.mana_cost, stats.speed, costed,
             )
         if not one_button:
             for gw in group_witnesses or ():
@@ -712,35 +926,27 @@ def evaluate_paid_boss_cycle(
                     continue  # paid by the witnessed infusion cycle below
                 if gw is opener:
                     continue
+                if storm_keeps_falling or requires_mana_fuel_spending(main_gem):
+                    break  # The storm falls on during the cast. The burn model pays for the casts that refuel Incinerate.
                 if gw.index != 1 and gw.label.lower().startswith("combo (") and not gw.is_minion and not gw.is_meta:
-                    p_dt = (1.0 / max(0.35, gw.speed)) + (CROSSBOW_AMMO_SWITCH_SECONDS * 2.0 if is_xbow_main else 0.0)
+                    # The speed of a skill with a cooldown includes the wait. Only the action takes the player's time.
+                    p_dt = (1.0 / max(0.35, gw.speed, gw.action_rate)) + (CROSSBOW_AMMO_SWITCH_SECONDS * 2.0 if is_xbow_main else 0.0)
                     # Periodic 4.0s debuff/infusion/rod refresh overhead
-                    partner_mult *= min(1.0, 4.0 / (4.0 + p_dt))
+                    interval = max(4.0, gw.cooldown)
+                    partner_mult *= min(1.0, interval / (interval + p_dt))
                     break
 
-        # PoE2 1.0 Mana-to-Fuel refill duty cycle (e.g. Incinerate: 7 Fuel per Mana spent on *other* skills,
-        # min 1,000 Fuel to start channelling, cannot gain Fuel while channelling).
+        # Incinerate burns fuel, which it gets from mana spent on other skills.
         fuel_mult = 1.0
         if requires_mana_fuel_spending(main_gem):
-            if one_button:
-                fuel_mult = 0.05
-            else:
-                fuel_rate_per_sec = 0.0
-                for gw in group_witnesses or ():
-                    if gw.index == 1 or gw.is_reservation or gw.is_herald or gw.is_minion:
-                        continue
-                    lbl_low = str(gw.label or "").strip().lower()
-                    if lbl_low.startswith(("clear", "set-2 clear")):
-                        continue
-                    mc_u = max(25.0, float(gw.mana_cost or 45.0))
-                    spd_u = max(0.45, min(3.0, float(gw.speed or 1.2)))
-                    fuel_rate_per_sec = max(fuel_rate_per_sec, 7.0 * mc_u * spd_u)
-                if fuel_rate_per_sec <= 1e-3:
-                    fuel_mult = 0.08
-                else:
-                    # Time to spend enough Mana for a 2,100-Fuel channel (~3.0s channel + lingering Ignite overlap)
-                    t_refill = 2100.0 / fuel_rate_per_sec
-                    fuel_mult = min(0.68, max(0.20, 3.6 / (3.6 + t_refill)))
+            from .combat_mechanics import BURN_FULL, compounding_burn
+            burn = None if one_button else compounding_burn(
+                stats, group_witnesses or (), SUSTAINED_BOSS_HORIZON_SECONDS, WEAPON_OR_SKILL_SWAP_SECONDS)
+            fuel_mult = burn.mean / BURN_FULL if burn else 0.0
+            util_overhead = 0.0  # curses and other casts are what refuels the flame, and the burn pays their time
+
+        from .combat_mechanics import skewered_army
+        fuel_mult *= skewered_army(group_witnesses or ())
 
         # Threshold-highlighted proc sub-part duty cycle (e.g. Viper's Bite Serpent: 2.0s ViperBiteIndicatorDelayMs
         # + Strike buildup threshold, rather than PoB2's assumption that 100% of attacks spawn a Serpent).
@@ -766,7 +972,7 @@ def evaluate_paid_boss_cycle(
             )
             if extra_mana > 0:
                 eta_mana_solo, _ = mana_sustainability_factor(
-                    stats.mana_cost + extra_mana, stats.speed, stats.bolt_count, is_xbow_main, stats,
+                    stats.mana_cost + extra_mana, stats.speed, stats,
                 )
         elif not selected and (
             len(main_gem.stat_sets or ()) >= 2
@@ -778,16 +984,28 @@ def evaluate_paid_boss_cycle(
             from poe2_engine.skill_profiles import get_skill_profile
 
             m_prof = get_skill_profile(game_data, main_gem)
-            if m_prof.payoff_condition == "infusion":
+            priced = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
+            # The uninfused part is already the price of a cast without an Infusion.
+            if m_prof.payoff_condition == "infusion" and priced == m_prof.best.stat_set:
                 fire_payoff = "fire" in (m_prof.best.stat_set_label or "").lower()
                 inf_supply_per_s = 0.0
                 inf_weave_dt = 0.0
+                supply_denied = False
+                from .official_credit import allowed as _credit
+
                 for gw in (group_witnesses or ()):
                     if gw.index == 1:
                         continue
                     gwl = str(gw.gem_name or "").strip().lower()
                     if fire_payoff:
                         # No verified pickup sequence on legacy snapshots.
+                        continue
+                    if gwl in ("siphon elements", "orb of storms", "frost bomb", "snap") and not _credit(
+                            "infusion_remnant_supply_rates", "supply_rate", actor=str(gw.gem_name),
+                            action=main_gem.name, amount=1.0, unit="remnants_per_s", source="rotation_optimizer"):
+                        # The per-skill remnant rates below are estimates keyed on a gem name. Until the
+                        # rule is verified an enabled supplier supplies nothing: every cast is uninfused.
+                        supply_denied = True
                         continue
                     if gwl == "siphon elements":
                         ail_p = min(1.0, (max(0.0, stats.shock_chance) + max(0.0, stats.ignite_chance)) / 100.0)
@@ -802,13 +1020,12 @@ def evaluate_paid_boss_cycle(
                         elif gwl == "snap":
                             inf_supply_per_s += 0.32
                             inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
-                if fire_payoff or inf_supply_per_s > 0.0:
+                if fire_payoff or supply_denied or inf_supply_per_s > 0.0:
                     spd_inf = max(0.25, float(stats.speed or 1.0))
                     f_inf = min(1.0, inf_supply_per_s / spd_inf)
-                    uninf_ratio = min(
-                        0.92,
-                        max(0.35, float(m_prof.base.effective_dps or 1.0) / max(1.0, float(m_prof.best.effective_dps or 1.0))),
-                    )
+                    # Without measured parts the ratio is unknown. Ice Nova keeps 28%, Spark about half.
+                    uninf_ratio = min(0.92, m_prof.base.effective_dps / m_prof.best.effective_dps) if (
+                        min(m_prof.base.effective_dps, m_prof.best.effective_dps) > 0) else 0.27
                     weave_extra = (2.4 / (2.4 + inf_weave_dt * 0.45)) if inf_weave_dt > 0.0 else 1.0
                     infusion_mult = (f_inf + (1.0 - f_inf) * uninf_ratio) * weave_extra
 
@@ -844,7 +1061,7 @@ def evaluate_paid_boss_cycle(
                     continue
                 cycle, placements = pair
                 cost = stats.mana_cost + partner.mana_cost * placements
-                eta, _ = mana_sustainability_factor(cost, 1 / cycle, 1, False, stats)
+                eta, _ = mana_sustainability_factor(cost, 1 / cycle, stats)
                 if kind == "attack":
                     if getattr(partner, "uses_charge_move_speed", False) and float(getattr(partner, "terminal_average_damage", 0.0) or 0.0) > 0.0:
                         # Charge-then-slam skills (e.g. Stampede) deliver their terminal slam hit at the end
@@ -877,7 +1094,7 @@ def evaluate_paid_boss_cycle(
             base_pre_throttle = shatter_alt_base_dps * overlap_main
             eff_partner_mult = 1.0
         else:
-            base_pre_throttle = stats.effective_dps * overlap_main
+            base_pre_throttle = overlapped
             eff_partner_mult = partner_mult
         realized = (
             base_pre_throttle
@@ -891,9 +1108,11 @@ def evaluate_paid_boss_cycle(
         proxy_rule_id = ""
         proxy_tier = 0
         proxy_bonus_dps = 0.0
+        proxy_trace: list = []
         if not shatter_pair and not one_button and group_witnesses:
             proxy_res = evaluate_tier1_proxy_rotation(
                 main_gem, stats, group_witnesses, game_data, one_button=one_button, allow_tier2=False,
+                trace=proxy_trace,
             )
             if proxy_res is not None and proxy_res.active and proxy_res.tier == 1:
                 proxy_realized = proxy_res.realized_dps * (1.0 - util_overhead)
@@ -903,7 +1122,7 @@ def evaluate_paid_boss_cycle(
                     proxy_rule_id = str(proxy_res.rule_id or "")
                     proxy_tier = int(proxy_res.tier)
         delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
-        base_unthrottled = max(1.0, stats.effective_dps * max(overlap_main, 1.0))
+        base_unthrottled = max(1.0, overlapped, stats.effective_dps)
         mult = min(1.0, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
@@ -929,6 +1148,7 @@ def evaluate_paid_boss_cycle(
             proxy_rule_id=proxy_rule_id,
             proxy_tier=proxy_tier,
             proxy_bonus_dps=round(proxy_bonus_dps, 2),
+            proxy_decisions=tuple(proxy_trace),
             priced_infusion=bool(priced_fire and not proxy_rule_id),
             infusion_mana_per_use=extra_mana if not proxy_rule_id else 0.0,
         )
@@ -939,6 +1159,7 @@ def evaluate_paid_boss_cycle(
     tags_payoff = set(main_gem.tags)
     is_pure_multi_ailment_consumer = (
         "consume the elemental energy from a frozen, shocked or ignited" in dlow_payoff
+        or "each ailment consumed causes an explosion" in dlow_payoff
         or (
             "payoff" in tags_payoff
             and "projectile" not in tags_payoff
@@ -947,7 +1168,8 @@ def evaluate_paid_boss_cycle(
         )
     )
     if is_pure_multi_ailment_consumer and (not can_freeze or best_gw is None):
-        r_ail_total = 0.0
+        r_ail_by_type = [0.0, 0.0, 0.0]
+        partner_time = partner_mana = 0.0
         best_ail_gw: GroupWitness | None = None
         best_ail_rate = 0.0
         for gw in (group_witnesses or ()):
@@ -966,25 +1188,43 @@ def evaluate_paid_boss_cycle(
                 if gw_obj_a is not None and "under the cull threshold" in (gw_obj_a.description or "").lower():
                     continue
             gw_spd_a = max(0.25, float(gw.speed or 0.8))
+            casts = 0.0
             if gwl == "ball lightning":
-                hit_rate = 2.2
-            elif gwl in ("orb of storms", "thunderstorm", "eye of winter", "solar orb"):
+                hit_rate, casts = 2.2, 2.2 / 6  # a ball hits a boss about six times on its way
+            elif gwl == "orb of storms":
+                hit_rate, casts = 0.25, 1 / max(4.0, gw.duration or 12.0)  # orb_of_storms_cast_trigger: a bolt every four seconds
+            elif gwl in ("thunderstorm", "eye of winter", "solar orb"):
                 hit_rate = 1.6
             else:
                 hit_rate = gw_spd_a
+            if lbl_l.startswith("combo ("):
+                partner_time += casts / max(gw_spd_a, gw.action_rate)
+                partner_mana += casts * gw.mana_cost
             r_sh = hit_rate * (max(0.0, float(gw.shock_chance or 0.0)) / 100.0)
             r_ig = 0.75 if gwl == "flame wall" else (hit_rate * (max(0.0, float(gw.ignite_chance or 0.0)) / 100.0))
             r_fr = (gw_spd_a * max(0.0, float(gw.freeze_buildup_avg or 0.0))) / 100.0
             r_g = r_sh + r_ig + r_fr
-            r_ail_total += r_g
+            r_ail_by_type = [a + b for a, b in zip(r_ail_by_type, (r_sh, r_ig, r_fr))]
             if r_g > best_ail_rate:
                 best_ail_rate = r_g
                 best_ail_gw = gw
         spd_payoff = max(0.25, float(stats.speed or 1.0))
-        ail_duty = min(0.85, max(0.05, r_ail_total / (spd_payoff + 0.35)))
+        # Consuming an Ailment makes the enemy immune to it for a second. No Ailment, no damage.
+        r_ail_total = sum(min(1.0, rate) for rate in r_ail_by_type)
+        ail_duty = min(0.85, r_ail_total / (spd_payoff + 0.35))
+        # The player casts only when there is an Ailment to consume, so mana pays for those casts and for the supplier.
+        eta_mana_solo, _ = mana_sustainability_factor(
+            (ail_duty * spd_payoff * stats.mana_cost + partner_mana) * stats.hits_per_use(), 1.0, stats)
+        # Each Ailment has a blast of its own, and only the blast in the build is priced.
+        priced = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
+        label = next((str(s.get("label")) for s in main_gem.stat_sets or () if s.get("index") == priced), "")
+        if main_gem.name == "Snap" and label in SNAP_BLASTS and r_ail_total > 0:
+            worth = sum(min(1.0, rate) * SNAP_BLASTS[kind] for rate, kind in zip(r_ail_by_type, ("Lightning", "Fire", "Cold")))
+            ail_duty = min(0.85, ail_duty * worth / r_ail_total / SNAP_BLASTS[label])
+        ail_duty *= max(0.0, 1.0 - partner_time)
         realized_ail = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * ail_duty
         base_unthrottled_ail = max(1.0, stats.effective_dps * overlap_main)
-        mult_ail = min(1.0, max(0.02, realized_ail / base_unthrottled_ail))
+        mult_ail = min(1.0, realized_ail / base_unthrottled_ail)
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=False,
             is_consume_payoff=True,
@@ -1014,8 +1254,8 @@ def evaluate_paid_boss_cycle(
             mult_fb = min(1.0, max(0.02, realized_fb / max(1.0, stats.effective_dps)))
         else:
             # Already reverted to regular projectile/attack statSet -> apply honest shotgun overlap & Mana throttle!
-            realized_fb = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead)
-            base_unthrottled_fb = max(1.0, stats.effective_dps * overlap_main)
+            realized_fb = overlapped * eta_mana_solo * (1.0 - util_overhead)
+            base_unthrottled_fb = max(1.0, overlapped)
             mult_fb = min(1.0, max(0.02, realized_fb / base_unthrottled_fb))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=False,
@@ -1059,13 +1299,7 @@ def evaluate_paid_boss_cycle(
     if stats.blood_magic or stats.has_infernal_flame or spend_rate <= 0.1:
         eta_mana = 1.0
     else:
-        pool = max(0.0, float(stats.mana_unreserved or stats.mana or 0.0))
-        rec_rate = (
-            max(0.0, float(stats.mana_regen or 0.0))
-            + max(0.0, float(stats.mana_leech_rate or 0.0))
-            + max(0.0, float(stats.mana_on_hit_rate or 0.0))
-        )
-        avail_rate = (pool / SUSTAINED_BOSS_HORIZON_SECONDS) + rec_rate
+        avail_rate = mana_income(stats, SUSTAINED_BOSS_HORIZON_SECONDS)
         eta_mana = 1.0 if spend_rate <= avail_rate else min(1.0, max(0.15, avail_rate / spend_rate))
 
     p_overlap = shotgun_overlap_factor(
@@ -1101,7 +1335,7 @@ def evaluate_paid_boss_cycle(
 
     paid_cycle_s = raw_cycle_s / max(0.12, eta_mana * (1.0 - util_overhead))
     realized_dps = cycle_dmg / paid_cycle_s
-    base_unthrottled = max(1.0, stats.effective_dps * overlap_main)
+    base_unthrottled = max(1.0, overlapped)
     duty_mult = min(1.0, max(0.02, realized_dps / base_unthrottled))
 
     return PaidBossRotationMetrics(
@@ -1133,7 +1367,7 @@ def rare_rotation_stats(
     witnessed_dps: float = 0.0,
 ) -> BuildStats:
     """Use the verified single-target rotation for rares, preserving its resource costs."""
-    from poe2_engine.scoring import honest_meta_dps_multiplier, realized_cycle_dps_multiplier
+    from poe2_engine.scoring import honest_meta_dps_multiplier, lasting_share, realized_cycle_dps_multiplier
 
     if witnessed_dps > 0:
         # Already incorporates setup time, overlap and the witnessed payoff.
@@ -1143,9 +1377,9 @@ def rare_rotation_stats(
             stats.projectile_count, stats.can_shotgun or bool(stats.skill_flags.get("merging")),
             stats.projectiles_not_fired, stats.spread_std_dev, main_gem=main_gem,
         )
-        dps = stats.effective_dps * overlap * max(0.0, min(1.0, combo_rotation_mult))
+        dps = overlapped_dps(stats, overlap) * max(0.0, min(1.0, combo_rotation_mult))
     dps *= honest_meta_dps_multiplier(main_gem, stats)
-    dps *= realized_cycle_dps_multiplier(main_gem, stats.speed)
+    dps *= realized_cycle_dps_multiplier(main_gem, stats.speed, lasting_share(stats))
     return replace(stats, effective_dps=dps)
 
 
@@ -1174,6 +1408,11 @@ def swarm_pack_seconds(
         pack_hp -= rate * until_spawn
         elapsed += until_spawn
         active += 1
+
+
+def _attributes_met(stats: BuildStats) -> bool:
+    return all(have + 1e-4 >= need for have, need in (
+        (stats.str_val, stats.req_str), (stats.dex_val, stats.req_dex), (stats.int_val, stats.req_int)))
 
 
 def score_pack_clear_capability(
@@ -1221,8 +1460,7 @@ def score_pack_clear_capability(
         if extra_delay > 0.25:
             delay_penalty = max(0.55, 1.0 / (1.0 + extra_delay * 0.45))
 
-    is_xbow = bool(st.skill_flags.get("crossbow") or st.reload_time > 0.0 or "ammunition" in tags)
-    eta_m, _ = mana_sustainability_factor(st.mana_cost, eff_speed, st.bolt_count, is_xbow, st, horizon_sec=30.0)
+    eta_m, _ = mana_sustainability_factor(st.mana_cost, eff_speed, st, horizon_sec=30.0)
 
     # Unified geometric coverage factor (shared with sim.py)
     from poe2_engine.sim import _skill_coverage_factor
@@ -1291,14 +1529,19 @@ def optimize_clear_rotation(
     enable_weapon_sets: bool = True,
     kept_partner_gem: GemInfo | None = None,
     verified_spec: dict[str, Any] | None = None,
+    options: list | None = None,
 ) -> tuple[GemInfo | None, EvaluationResult | None]:
-    """Independently select the highest-throughput pack-clear skill & PoB2-scored supports for Mapping (Set 2)."""
+    """Independently select the highest-throughput pack-clear skill & PoB2-scored supports for Mapping (Set 2).
+
+    The ranking is an estimate. `options` collects every priced skill as (gem, evaluation, needs its own gem group),
+    best first and with None for the main skill, so that the caller can compare them in maps.
+    """
     from poe2_engine.optimizer import _build_spec_dict
     from poe2_engine.trainer import sync_main_skill_stat_set
     from poe2_engine.synergy import candidate_clear_skills, is_one_button_skill, is_slow_boss_nuke
 
-    if one_button or "minion" in {t.lower() for t in main_gem.tags}:
-        return None, tree_sol.ws2_evaluation
+    if "minion" in {t.lower() for t in main_gem.tags}:
+        return None, tree_sol.ws2_evaluation  # see trainer._army_against_packs
 
     pack_cfg = _solo_pack_config(earned_cfg, tier.character_level, main_gem.name)
 
@@ -1349,6 +1592,8 @@ def optimize_clear_rotation(
     best_eval: EvaluationResult | None = ev_main_pack if ev_main_pack.ok else tree_sol.ws2_evaluation
     if requires_wall_shatter(main_gem):
         best_eval = None
+    if one_button:
+        return None, best_eval
 
     # A solo cloud and a detonated cloud use different PoB stat sets. Compare
     # both on the same pack tree, retaining only an equipped, verified trigger.
@@ -1419,16 +1664,20 @@ def optimize_clear_rotation(
     ):
         candidates.append(kept_partner_gem)
     if enable_weapon_sets:
-        for cg in candidate_clear_skills(main_gem, game_data, limit=3):
+        # Some may need attributes that the build lacks, so there are more than get priced.
+        for cg in candidate_clear_skills(main_gem, game_data, limit=6):
             if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
                 candidates.append(cg)
 
     if not candidates:
         return best_gem, best_eval
 
+    priced = [(best_score, best_gem, best_eval, False)] if best_eval is not None and best_eval.ok else []
     max_sups = min(4, tier.support_slots)
-    allow_lin = (not tier.is_ssf) and (tier.max_divines >= 10.0)
-    for cand in candidates[:3]:
+    tried = 0
+    for cand in candidates:
+        if tried == 3:
+            break
         already_equipped = cand.name.lower() in equipped_partner_supports
         if not enable_weapon_sets and not already_equipped:
             continue
@@ -1445,10 +1694,11 @@ def optimize_clear_rotation(
                 utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
         else:
+            # Lineage supports are left out. Nothing here pays for them or sees one that the build already uses.
             pool = [
                 s for s in game_data.get_compatible_supports(
                     cand, max_level=tier.character_level, limit=18,
-                    offense_profile=gear.offense_profile, allow_lineage=allow_lin,
+                    offense_profile=gear.offense_profile, allow_lineage=False,
                 )
                 if game_data.can_support_gem(cand, s)
                 and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
@@ -1462,6 +1712,8 @@ def optimize_clear_rotation(
             )
             try:
                 ev_seed = worker.evaluate_spec(cand_spec)
+                if ev_seed.ok and not _attributes_met(ev_seed.stats):
+                    continue
                 if ev_seed.ok and len(pool) > max_sups:
                     # Strip supports on group 1 first so score_supports ranks all candidate IDs cleanly from base skill
                     bare_spec = copy.deepcopy(cand_spec)
@@ -1515,6 +1767,7 @@ def optimize_clear_rotation(
                 cand_spec["skills"][0]["gems"][0]["statSet"] = int(_cand_geo.terminal_stat_set)
         except Exception:
             pass
+        tried += 1
         candidate_reference = ev_cand = worker.evaluate_spec(cand_spec)
         if ev_cand.ok and "melee" in cand.tags:
             from .melee_cadence import spec_attack
@@ -1522,17 +1775,20 @@ def optimize_clear_rotation(
                       if g.get("enabled", True) and g["name"] in game_data.support_gems_by_name]
             ev_cand, _ = spec_attack(worker, cand_spec, ev_cand, cand, linked, pack=True)
         ev_cand = price_clear(cand, cand_spec, ev_cand, candidate_reference)
-        if not ev_cand.ok or ev_cand.stats.effective_dps <= 1000.0:
+        if not ev_cand.ok or ev_cand.stats.effective_dps <= 1000.0 or not _attributes_met(ev_cand.stats):
             continue
         # Already-equipped combo partners pay no extra socket-group tax (1.00x);
         # new Set-2 clear skills must beat main-skill pack clear by >= 18%.
         c_score = score_pack_clear_capability(cand, ev_cand, game_data)
         threshold = 1.00 if already_equipped else 1.18
+        priced.append((c_score, cand, ev_cand, not already_equipped))
         if c_score > best_score * threshold:
             best_score = c_score
             best_gem = cand
             best_eval = ev_cand
 
+    if options is not None:
+        options += [p[1:] for p in sorted(priced, key=lambda p: -p[0]) if p[0] > 0]
     return best_gem, best_eval
 
 

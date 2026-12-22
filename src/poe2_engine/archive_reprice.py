@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Any
 
 from . import mark_search, trainer
 from .config import BUDGET_TIERS, HONEST_BOSS_CONFIG
@@ -36,6 +37,12 @@ def _socket_choice(entry, report):
     # partner swap or sustain repair supersedes the earlier empty socket trial.
     groups = entry.mark_herald_groups
     if groups is None or report.charge_payment or (not groups and entry.combo_partner):
+        return None
+    # The swap or repair also rewrites the links, so sockets the priced loadout no longer has were superseded.
+    final = (getattr(entry, "verified_utilities", None) or {}).get("groups")
+    if entry.combo_partner and final is not None and (
+            [g["gems"][0]["name"] for g in mark_search.saved_sockets([None, *final])]
+            != [g["gems"][0]["name"] for g in groups if g.get("gems")]):
         return None
     names = [g["gems"][0]["name"] for g in groups if g.get("enabled", True) and g.get("gems")]
     mark = next((name for name in names if name in (*mark_search.MARKS, "Bloodhound's Mark")), "")
@@ -133,11 +140,50 @@ def _single_set_source(a, derived_one_button):
     return a
 
 
-def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired=False, derived_one_button=False):
-    a = trainer.ArchiveEntry.from_dict(deepcopy(raw))
-    if not a.verified:
-        raise Rejected("source_unverified")
-    a = _single_set_source(a, derived_one_button)
+@dataclass
+class PricedBuild:
+    """One saved entry as training priced it: the exact loadout, its PoB evaluation and its paid damage."""
+
+    cls: Any
+    asc: Any
+    tier: Any
+    gem: Any
+    supports: list
+    spirits: list
+    gear: Any
+    gear_slots: list
+    spec: dict
+    evaluation: Any
+    report: Any
+    mult: float
+    combo: Any
+    pricing: str
+    cleared_conditions: list
+    encounter: Any = None  # set once the build was priced for the simulator
+    sim: Any = None  # the report of that pricing
+
+
+def _has_partner(spec, name):
+    """Whether the saved partner is socketed: leading its own group, or inside the trap container that casts it."""
+    for group in spec["skills"][1:]:
+        gems = [g for g in group.get("gems") or () if g.get("enabled", True)]
+        if not group.get("enabled", True) or not gems or gems[0] is not group["gems"][0]:
+            continue
+        if gems[0].get("name") == name:
+            return True
+        if gems[0].get("name") == "Weaver's Trap" and any(g.get("name") == name for g in gems[1:]):
+            return True
+    return False
+
+
+def saves_exact_loadout(a, budget_name, one_button):
+    """Whether the entry stores the loadout that was priced, for this budget and control scheme."""
+    return (a.budget_tier == budget_name and bool(a.one_button) == bool(one_button)
+            and trainer.saved_priced_spec(a) is not None)
+
+
+def restore_priced_build(worker, gd, economy, a):
+    """Rebuild, verify and price one saved entry exactly as training did. Replay and export both start here."""
     gem = gd.find_gem(a.main_skill)
     cls = gd.find_class(a.class_id)
     asc = gd.find_ascendancy(cls, a.ascendancy_name)
@@ -146,16 +192,13 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
         raise Rejected("missing_saved_gem")
     supports = [gd.gems_by_name[n] for n in a.supports]
     spirits = [gd.gems_by_name[n] for n in a.spirit_gems]
-    spec, gear, *_ = _reconstruct_spec_and_gear(
+    spec, gear, _, gear_slots = _reconstruct_spec_and_gear(
         gd, economy, a, a.budget_tier, a.one_button, include_exports=False, preserve_saved_split=True)
     combo = None
     if a.combo_partner:
         combo = get_synergy_graph(gd).resolve_combo_partner(
             gem, one_button=a.one_button, preferred_partner=a.combo_partner, weapon_type=gear.weapon_type)
-        if not combo or combo.partner_skill != a.combo_partner or not any(
-            g.get("enabled", True) and g.get("gems") and g["gems"][0].get("enabled", True)
-            and g["gems"][0].get("name") == a.combo_partner for g in spec["skills"][1:]
-        ):
+        if not combo or combo.partner_skill != a.combo_partner or not _has_partner(spec, a.combo_partner):
             raise Rejected("saved_partner_unavailable")
 
     def verify(candidate):
@@ -204,6 +247,26 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
         report.witnessed_effective_dps = paid
     if combo and combo.mechanic == "freeze" and report.freeze_duty_cycle.primer_skill_name != combo.partner_skill:
         raise Rejected("unwitnessed_freeze_partner")
+    return PricedBuild(cls, asc, tier, gem, supports, spirits, gear, gear_slots, spec, ev, report, mult, combo,
+                       "socket" if choice is not None else "verifier", cleared_conditions)
+
+
+def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired=False, derived_one_button=False,
+                  qualify=False, inputs=None, qualification_cache=None, qualification_stage=None, restored=None):
+    """Verify and reprice one saved loadout with the trainer's own verifier and encounter pricing.
+
+    With `qualify`, the priced encounter then goes through the independent held-out workload for the
+    entry's own role, and the assessment is stored on the result. `inputs` is the identity of the
+    pinned run (`RunContext.identity()`). Without it the assessment cannot confer qualification.
+    `restored` is the result of `restore_priced_build` for this entry when the caller already has it.
+    """
+    a = trainer.ArchiveEntry.from_dict(deepcopy(raw))
+    if not a.verified:
+        raise Rejected("source_unverified")
+    a = _single_set_source(a, derived_one_button)
+    b = restored or restore_priced_build(worker, gd, economy, a)
+    cls, asc, tier, gem, supports, spirits, gear = b.cls, b.asc, b.tier, b.gem, b.supports, b.spirits, b.gear
+    spec, ev, report, mult, combo = b.spec, b.evaluation, b.report, b.mult, b.combo
     ws2 = None
     if (a.one_button or "minion" in gem.tags) and a.weapon_set2_nodes:
         ws2 = _set_two_clear(worker, spec)
@@ -222,8 +285,24 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
         eff_combo_mult=mult, playstyle=a.playstyle, budget_name=a.budget_tier,
     )
     sim = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+    b.encounter, b.sim = encounter, sim
     result = _repriced_entry(a, report, ev, spec, score, encounter, sim)
     result.experimental_fitness, result.experimental_rules = None, []
+    done = {"boss": int(sim.pinnacle_boss.runs), "map": int(sim.t15_map.runs)}
+    result.trial_account = {"kind": "replay", "finals": False, "qualification": False,
+                            "exit_reason": "completed" if done == {"boss": boss_runs, "map": map_runs} else "count_mismatch",
+                            "requested": {"boss": boss_runs, "map": map_runs}, "attempted": {"boss": boss_runs, "map": map_runs},
+                            "completed": done, "seed": seed}
+    result.inputs = dict(inputs) if inputs else None
+    result.qualification = None
+    if qualify:
+        from .finalist_qualification import assess
+        with_file = worker.evaluate_spec({**spec, "includeExports": True})  # the assessed build's own file
+        _check_eval(with_file)
+        result.qualification = assess(encounter, with_file, role=a.playstyle, stage=qualification_stage, inputs=inputs,
+                                      cache=qualification_cache, selection_seeds={"replay": seed}, worker=worker)
+        result.certified = bool(result.qualification["qualifying"])
+        result.certification_stage = str(result.qualification["stage"])
     if paired:
         from .research_search import paired_score
         result.experimental_fitness, result.experimental_rules = paired_score(
@@ -231,8 +310,8 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
     return result.to_dict(), {
         "xml_roundtrip_checked": report.xml_roundtrip_checked,
         "xml_roundtrip_ok": report.xml_roundtrip_ok,
-        "pricing": "socket" if choice is not None else "verifier",
-        "cleared_conditions": cleared_conditions,
+        "pricing": b.pricing,
+        "cleared_conditions": b.cleared_conditions,
         "warnings": report.warnings, "weapon_set_2": ws2 is not None,
         "fitness_delta": round(result.fitness - a.fitness, 2),
     }

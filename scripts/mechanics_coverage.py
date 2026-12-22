@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from poe2_engine.evidence_queue import validate_record
 from poe2_engine.mechanic_primitives import DEFAULT_INTERACTIONS_PATH, load_verified_interactions
 from poe2_engine.score_sensitivity import compare_ranks
 
@@ -47,7 +48,7 @@ def validate(registry):
         require(isinstance(deps, list) and all(registry.get(d) and not registry.get(d).is_disproved
                                                for d in deps), f"{key}: invalid dependency")
         edges[key] = deps
-        if not rule.is_disproved and not rule.is_verified:
+        if rule.status == "unverified_hypothesis":  # a verified rule with a credit blocker is still not a hypothesis
             require(rule.verification_questions, f"{key}: missing verification question")
         for system, cell in cells.items():
             label = f"{key}/{system}"
@@ -68,7 +69,7 @@ def validate(registry):
                     path, test = ref.split("::")
                     require((ROOT / path).is_file() and f"def {test}(" in (ROOT / path).read_text(encoding="utf8"),
                             f"{label}: missing test {ref}")
-        if rule.is_verified and any(cells.get(k, {}).get("state") not in CLOSED for k in SYSTEMS):
+        if rule.status == "verified" and any(cells.get(k, {}).get("state") not in CLOSED for k in SYSTEMS):
             require(text(cov.get("next")), f"{key}: open verified rule needs a next action")
     remaining = set(edges)
     while remaining:
@@ -248,6 +249,13 @@ def finish(run, agent, key, outcome, note):
     path = run / (key + ".json")
     ticket = json.loads(path.read_bytes())
     require(ticket["agent"] == agent and ticket["state"] == "claimed", "Not the current owner")
+    if load_verified_interactions(DEFAULT_INTERACTIONS_PATH).get(key).status == "unverified_hypothesis":
+        # A note alone cannot be checked or added up. Failed searches count, as `not_found` records.
+        evidence = run / (key + ".evidence.jsonl")
+        require(evidence.is_file(), f"Write what you checked to {evidence.name} first (scripts/evidence_queue.py brief)")
+        records = [json.loads(line) for line in evidence.read_text(encoding="utf8").splitlines() if line.strip()]
+        problems = [f"{r.get('question_id')}: {p}" for r in records for p in validate_record(r)]
+        require(records and not problems, f"Incomplete evidence records: {problems[:5]}")
     ticket.update(state=outcome, note=note, finished=datetime.now(timezone.utc).isoformat())
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(ticket, indent=2), encoding="utf8")

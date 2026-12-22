@@ -1,0 +1,157 @@
+# PoB2 changes: our branch and the official project
+
+This log tracks every calculation change we make to Path of Building for PoE2 and what still has to go to the official project.
+
+- **Our branch:** Preview, [`poeengine-1.0`](https://github.com/JoeMarsh/PathOfBuilding-PoE2/tree/poeengine-1.0), pinned at `41e35bb34` (21 December 2026).
+- **Official:** [`dev`](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/tree/dev). Compared at `4ca8cb203` (20 December 2026). Preview was 234 commits ahead and 60 behind.
+- **Bridge:** `lua/engine_bridge.lua` corrects Preview while it runs, without changing its files. Those corrections reach neither Preview nor official users.
+
+Last checked: 22 December 2026.
+
+## Keep this log current
+
+1. Add a line in the same change that touches Preview or a PoB calculation in the bridge. Give the commit or function, the evidence and the registry rule.
+2. State where it stands: `bridge only`, `in Preview`, `PR open`, `merged`, `not for PoB2`.
+3. When a PR merges, move its line to "Merged". When Preview takes a new official version, remove workarounds that the official code now covers.
+4. Refresh the PR states with:
+
+```
+gh pr list --repo PathOfBuildingCommunity/PathOfBuilding-PoE2 --author JoeMarsh --state all --limit 100
+gh api "repos/JoeMarsh/PathOfBuilding-PoE2/compare/PathOfBuildingCommunity:dev...poeengine-1.0" --jq '.ahead_by, .behind_by'
+```
+
+## Needs an answer or a decision
+
+| PR | What is needed |
+|---|---|
+| [#2957](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2957) Totem limit from AdditionalSkillLimit | Wires77 asks where `AdditionalSkillLimit` is set. Only our branch sets it, in `SkillStatMap.lua` and `ModParser.lua`. Add those lines to the PR, otherwise it does nothing in the official version. |
+| [#2959](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2959) Inevitable Critical Hits with a fixed multiplier | Wires77 asks if the game really works that way. It does not for the current item. Maligaro's Virtuosity is the only source of a fixed bonus, and [since 0.4.0](https://www.pathofexile.com/forum/view-thread/3883495) it also says that Critical Hit Chance cannot be Rerolled. The client's keyword text lists Inevitable as a reroll. Close it and send the reroll line instead, see below. |
+| [#2971](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2971) Kurgal's Leash, draft | Close it. Official merged the same two lines in [#2888](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2888). Ours only adds `value = true`. |
+| [#2933](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2933) Vampirism | Changes were requested and made. Ask for another review. |
+
+Many open PRs show failed checks. Official repaired its tests in [#2974](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2974) after they were opened. Merge `dev` into each branch and let the checks run again before asking for a review.
+
+## Open PRs, all in Preview
+
+| PR | Change |
+|---|---|
+| [#2984](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2984) draft | Restore passive choices saved as VariantOverride entries |
+| [#2983](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2983) draft | Unbound Avatar for elemental hits and Ailments |
+| [#2964](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2964) | Ignore actors without damage for the Culling multiplier |
+| [#2963](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2963) | Kalandra's Touch sign, old Ritualist cache lines |
+| [#2962](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2962) | Elemental Confluence stats, Stoicism cap 30% |
+| [#2961](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2961) | Long Fuse detonation damage |
+| [#2956](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2956) | Charge Regulation, Power Charge critical chance |
+| [#2953](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2953) | No leech from skills that do not hit |
+| [#2947](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2947) | Weapon rules of items and Giant's Blood before slot checks |
+| [#2940](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2940) | Summon level for built-in minion skills |
+| [#2939](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2939) | Zenith above 90% mana |
+| [#2938](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2938) | Dark Effigy, no extra first hit |
+| [#2931](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2931) | Unusable off-hand items in tree comparisons |
+| [#2910](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2910) | Rage loss and delay from game values |
+| [#2883](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2883) | Uruk's Smelting |
+| [#2878](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2878) | Mana cost of crossbow skills whose ammo skill has none. The bridge carries the same fix |
+| [#2875](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2875) | Incendiary Shot, Heat and Fragment Ignite stats |
+| [#2874](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2874) | Shield Wall shatter multiplier and option |
+
+## Corrections in the bridge that need a PR
+
+None of these has a PR yet. The first group has clear game data. The second needs one more source first.
+
+### Ready to write
+
+| Change | Evidence | Rule |
+|---|---|---|
+| Controlled Destruction raises spell hits only. Official gives it to every hit | Stat `support_controlled_destruction_spell_damage_+%_final`, required types Hit and Spell, 1.0.0 notes. Its ban on critical hits should also skip attacks it cannot support | `controlled_destruction_spells_only` |
+| "Your Critical Hit Chance cannot be Rerolled" (Maligaro's Virtuosity): neither version reads the line. Parse it in `ModParser.lua` and skip Inevitable and Bifurcated Critical Hits in `calcs.offence`. Lucky needs a check first, as GGG said it is no second roll | Client stat 24325, keyword 673. Not in the bridge. One of 29 saved builds with the gloves keeps 0.69 | none yet |
+| Ruzhan's Living Bomb: three Brands at most, each explodes after its detonation time | Stat `living_bomb_base_number_of_bombs_allowed`, not mapped in official. Kept damage 0.26 to 0.48 | `ruzhan_brand_limit` |
+| Low Tolerance: "Targets that are not Poisoned" follows the Poisoned condition, not a typed count | PassiveSkills 42959. Kept damage 0.84 to 0.87 | `unpoisoned_target_bonus` |
+| Crossbow ammo skills pay their cost for each use. Two faults in official: the cost shows 0 ([#2924](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/issues/2924), fixed by our open #2878), and cost per second counts one payment per clip. After #2878 delete the `EffectiveReloadTime` branch, `CalcOffence.lua` 6738 to 6740 | 1.0 wording "pay their costs on skill use (previously on reload)". `output.Speed` includes the reload already | `crossbow_cost_per_bolt` |
+| Strongest Poisons, Bleeds and Ignites: average the damage roll and the critical chance together. `calcDamagingAilmentOutputs` raises both separately, as if the best rolls were also the critical ones | Arithmetic, checked by simulation. Kept Poison 0.83 to 1.00. The bridge loads `CalcOffence.lua` with one line replaced (`exactAilments`), and that block can move into the file as it is | `poison_top_rolls` |
+| Ember Fusillade: a recast resets the wait of all Embers, and each Ember fired adds 5% damage to the next | Client text "Recasting this spell resets the duration for all active Embers", stats `ember_fusillade_damage_+%_final_per_ember_fired` and `blazing_cluster_maximum_number_of_projectiles_allowed`, both not mapped. A calculator would need the number of casts before a pause as an option | `ember_fusillade_launch_at_cap` |
+
+### Needs a source or a design choice
+
+| Change | What is missing | Rule |
+|---|---|---|
+| Incinerate: Ignites compound and the newest replaces the last | Whether they can be critical. The bridge prices them without. The stat `active_skill_compounding_ignites` is not mapped in official | `incinerate_ground_and_compounding` |
+| Shattering Palm: one explosion for two strikes, with the strike's attack speed | A 1.0 source for one explosion per two strikes, so far only a 0.2.0 note. [#2772](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2772) does not cover it. One explosion per strike can go in now: add `ShatteringPalmExplosionPlayer` to `configTable` in `CalcTriggers.lua`. Both versions price 1.33 | `shattering_palm_explosion_rate` |
+| Firestorm, Icestorm and Rain of Arrows: a lone enemy takes only the bolts that land near it | An option for enemy size or overlap, as for other skills | `rain_bolt_spread` |
+| Oil Barrage outside its Empowered state pays for each group of projectiles | Footage of a held button | `oil_barrage_empowered_supply` |
+| Shadow Assault: both weapons strike while dual wielding, and a Shade dashes with nearly every strike instead of at its own speed | Stat `display_attack_X_hits_with_both_weapons_while_dual_wielding` is not mapped. Whether Shades live beside a boss is open. Not in the bridge | `conditional_triggered_parts` |
+| Conditions for Virulent Burst, the backstab of Shadow Extraction and Ice Fragments of Shred | Options in the Configuration tab, not a silent zero | see registry |
+| Open Weakness: inherent 20% more damage is missing, and it covers 45% of the enemy's life | Which part belongs in a calculator | `open_weakness_window` |
+
+### Not for PoB2
+
+These are assumptions of our engine about a fight: Mana Tempest for three quarters of the time, the share of Fresh Clip and Rapid Clip, pauses for an Energy Shield cost, the hits that set off a Living Bomb, minion Commands that need fallen Skeletons, Kurgal's Leash on Storm Mages and Arsonists, gas clouds without a Detonator, the Medallion charm slot as default, and all savings for headless use.
+
+### Can go once Preview takes the current official version
+
+- Cold Exposure stat `support_apply_exposure_for_X_ms_on_freeze`: official maps it now.
+- Uniques Sable Edge, Reins of the Lord, Winter's Bite (`0c2493d6a`) and Greentusk: official has them now.
+- Three charm slots: official allows six since [#2661](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2661).
+
+### Bugs that only our bridge had
+
+Several gems share a name, such as Ember Fusillade and the one a unique staff triggers. The bridge took a random one when it was given a name without an id. It now takes the player's gem. PoB2 itself always uses ids, so there is nothing to send.
+
+### Errors in Preview that official does not have
+
+| Error | Evidence | Fix |
+|---|---|---|
+| Herald of Ice and Herald of Thunder are priced as attacks without a weapon. Their hits come out 4.8 to 21 times too low, without attack modifiers or critical hits | Client table ActiveSkills gives both the type Attack and not NonWeaponAttack, unlike Herald of Ash and Herald of Blood. Official has `attack = true` | Remove `nonWeaponAttack -attack` for both in `src/Export/Skills/act_int.txt` and `act_dex.txt` (`0c2493d6a`) and export the skills again. No PR. The engine pays no Herald hits, so the bridge has no correction |
+
+## In Preview without a PR
+
+Compared line by line with official `dev` on 22 December 2026. Official has none of these changes, though it may solve a point in another way. Many touch the same functions, so send one area at a time, each with a test.
+
+| Area | Commits |
+|---|---|
+| Curse auras reserved only on the inactive weapon set | `41e35bb34` |
+| Rage: gains per hit, Ignite and kill, by skill type and by the minion that hit | `551c7cdd0` `654925983` `13be4028f` |
+| Costs: sustained channels across damage parts, attack speed, optional Rage costs | `ab1504ece` `b4a4a0a0a` `7b8910f68` |
+| Armour Break: per hit, after conversion, Sundered and Riven Armour | `bfa357c44` `7aeabbeef` `df7e92724` |
+| Decay, Herald of Chayula and Dreamer's Wrath | `0fec7d7ff` `97a3b6d6f` `a96579ba8` |
+| Impale: eligibility by hand, extraction, capacity, Ice Fragments of Freezing Trap | `19afd31c3` `664fa2b95` `b079127e7` `d20bddcc1` `78dea66f6` |
+| Blood Loss: from physical hits, instant recovery | `d10719f89` `4fc224488` |
+| Traps and hazards: rearm, activations, cooldown, Multitrap, Cluster Trap | `0b4046a57` `54b917f57` `c9326cd1b` `cd94b3ab0` `2414de0ef` `6673d20b3` `83e5e1e28` `83050cbec` `262575142` |
+| Detonator bonus and detonation limits | `2f91edd9b` `03a2674c5` `b78880d85` |
+| Blade Vortex orbits and Durability | `6e312f604` |
+| Chaos Incarnate attack conversion and chaos Ignites | `2de52a12e` |
+| Ravenous Swarm limit | `864917959` `e3b92485c` |
+| Eviscerate flickers | `4da0c4d97` |
+| Equipment affinity thresholds | `67444e70c` |
+| Free allocations in weapon set point totals | `e7915437c` |
+| Wall placement limits and timing | `682a3a666` |
+
+Commits that only expose numbers to our engine need no PR: `5c6c35bc5` `931dd70a7`.
+
+## Merged
+
+| PR | Change |
+|---|---|
+| [#2960](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2960) | Low Life with Chaos Inoculation |
+| [#2958](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2958) | Inactive charms counted as unequipped |
+| [#2946](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2946) | Searing Flame |
+| [#2941](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2941) | Free minion count from sceptres |
+| [#2932](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2932) | Blazing Critical |
+| [#2913](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2913) | Travel attributes in planner notes |
+| [#2912](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2912) | Number of augment sockets |
+| [#2911](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2911) | Fixed projectile counts |
+| [#2909](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2909) | Channel timing for Snipe, Perfect Strike and Gathering Storm |
+| [#2880](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2880) | The Vertex |
+
+## Closed without merging
+
+| PR | Reason |
+|---|---|
+| [#2948](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2948) | #2779 already covers Viper Strike's extra poison |
+| [#2945](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2945) | Sigil of Power should show its effect at once. Our branch keeps zero stages for training |
+| [#2882](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2882) | Taken up in #2726 |
+| [#2881](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2881) | #2861 solves Flameblast |
+| [#2879](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2879) | Wrong. Support gems still need 5 of an attribute. Reverted in Preview |
+
+## Other people's PRs that Preview took early
+
+Still open in the official project, so an update of Preview has to keep them: #2864, #2869, #2908, #2866, #2867, #2794, #2791, #2825, #2826, #2808, #2775, #2770, #2763. Closed there: #2756, #2828, #2773.

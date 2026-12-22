@@ -489,6 +489,25 @@ def sim(
         console.print(f"  [dim]• {note}[/dim]")
 
 
+def _open_run(run_dir: Optional[Path], steam_dir: Optional[Path]):
+    """Resume the pinned run in `run_dir`, or create it. None when no run folder was asked for."""
+    if run_dir is None:
+        if steam_dir is not None:
+            raise typer.BadParameter("--steam-dir needs --run-dir")
+        return None
+    from .run_context import RunContext, RunError
+    try:
+        if steam_dir is not None:
+            run = RunContext.open(run_dir, mode="production", steam=steam_dir)
+        else:
+            run = RunContext.open(run_dir, historical_reason="started from the CLI without validating the installed client")
+    except RunError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"Run {run.run_id} · manifest {run.manifest_id} · {run.label}")
+    return run
+
+
 @app.command()
 def train(
     search_policy: str = typer.Option(
@@ -559,9 +578,14 @@ def train(
         "--seed-ratio",
         help="Share of episodes seeded from Composable Mechanism/Exploit packages (default 0.75 = 75% mechanism packages + 25% pure breadth).",
     ),
+    run_dir: Optional[Path] = typer.Option(None, "--run-dir",
+        help="Private run folder. Pins inputs with a manifest and keeps every archive, cache, stream and output inside it."),
+    steam_dir: Optional[Path] = typer.Option(None, "--steam-dir",
+        help="With --run-dir: installed game folder used to validate the game index. Without it the run is labelled analysis."),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
     """Train persistent per-tier MAP-Elites archives in parallel (supports single tier, comma list, or --budget all)."""
+    run = _open_run(run_dir, steam_dir)
     if mode not in ("seeded", "from_zero"):
         console.print("[red]--mode must be 'seeded' or 'from_zero'[/red]")
         raise typer.Exit(code=1)
@@ -578,14 +602,15 @@ def train(
         raise typer.BadParameter("Cannot combine --discovery-only with --reset")
     if search_policy not in POLICIES:
         raise typer.BadParameter(f"Select one of {', '.join(POLICIES)}", param_hint="--search-policy")
-    gd = load_game_data()
-    econ = load_economy_snapshot(league=league, allow_network=False)
+    run_cache = run.cache_dir if run is not None else CACHE_DIR
+    gd = load_game_data(run_cache, auto_extract=False) if run is not None else load_game_data()
+    econ = load_economy_snapshot(league=league, cache_dir=run_cache, allow_network=False)
 
     for tier_idx, eff_budget in enumerate(target_budgets, start=1):
-        archive = archive_path_for_budget(eff_budget, CACHE_DIR, one_button, eff_playstyle)
+        archive = archive_path_for_budget(eff_budget, run_cache, one_button, eff_playstyle)
         if search_policy != "current":
             partition = Path(search_policy) / eff_playstyle / archive.stem
-            archive = CACHE_DIR / "experiments" / partition / archive.name
+            archive = run_cache / "experiments" / partition / archive.name
         console.print(f"Discovery log {archive.with_suffix('.discovery.jsonl')}")
         with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), console=console) as prog:
             action = "Previewing proposals" if discovery_only else f"Booting {workers} workers"
@@ -622,6 +647,7 @@ def train(
                 search_policy=search_policy,
                 rng_seed=search_seed,
                 discovery_only=discovery_only,
+                run=run,
             )
 
         if discovery_only:
@@ -1601,8 +1627,15 @@ def export_site(
     max_new_evals: int = typer.Option(2500, "--max-new-evals", help="Cap on uncached guide evaluations. Role trials run separately."),
     loadout_depth: int = typer.Option(1, "--loadout-depth", min=1, max=8,
                                     help="Breadth of the boss and mapping combination search per variant."),
+    run_dir: Optional[Path] = typer.Option(None, "--run-dir",
+        help="Private run folder. Pins inputs with a manifest and keeps every archive, cache, stream and output inside it."),
+    steam_dir: Optional[Path] = typer.Option(None, "--steam-dir",
+        help="With --run-dir: installed game folder used to validate the game index. Without it the run is labelled analysis."),
 ) -> None:
     """Export trained archives + real PoE2 passive tree topology into static JSON for site/."""
+    run = _open_run(run_dir, steam_dir)
+    if run is not None and promote:
+        raise typer.BadParameter("--promote rewrites the default archives. It cannot be combined with --run-dir.")
     if promote:
         from poe2_engine.tier_promotion import promote_archives_upward
 
@@ -1614,9 +1647,12 @@ def export_site(
         def _cb(cur: int, total: int, label: str) -> None:
             prog.update(tid, description=f"[cyan]PoB2 Export [{cur}/{total}][/cyan] {label}")
 
+        if run is not None and out_dir == Path("site"):
+            out_dir = run.site_dir
         res = export_static_site(
+            run=run,
             out_dir=out_dir,
-            cache_dir=CACHE_DIR,
+            cache_dir=run.cache_dir if run is not None else CACHE_DIR,
             experimental_cache_dir=experimental_cache_dir,
             top_per_view=top,
             enrich_pob=not no_pob,

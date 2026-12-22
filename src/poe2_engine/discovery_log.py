@@ -32,7 +32,7 @@ class RunLog:
         trace = result.get("package_trace") or {}
         if scheduler:
             scheduler.finish(seq, seconds, entry, retained=trace.get("status") == "accepted",
-                             cancelled=result.get("error") == "cancelled")
+                             cancelled=result.get("error") == "cancelled", tuning=result.get("tuning"))
         observations = result.get("observations", [])
         try:
             from .discovery_review import observe_attempt
@@ -60,7 +60,7 @@ class RunLog:
                  experimental_rules=getattr(entry, "experimental_rules", []),
                  partner=entry.combo_partner if entry else None,
                  violations=entry.verification_violations if entry else [],
-                 observations=observations)
+                 observations=observations, **({"tuning": result["tuning"]} if result.get("tuning") else {}))
 
     def summary(self):
         return dict(log=str(self.path), run=self.run, outcomes=dict(self.outcomes),

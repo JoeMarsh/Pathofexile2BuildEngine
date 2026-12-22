@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from poe2_engine.certification import (
+    PROGRESSIVE_BUDGETS,
     CertificationCache,
     certify_build,
     compute_certification_cache_key,
@@ -196,14 +197,16 @@ def test_v3_hc_deterministic_stress_and_held_out_certification(tmp_path: Path) -
     )
     stress_ok = run_deterministic_hc_stress_test(st_hc, main_gem=la)
     assert stress_ok.passed, f"HC tank failed deterministic stress: {stress_ok.failed_checks}"
-    cert_ok = certify_build(_make_eval(st_hc, "Acolyte of Chayula", "Lightning Arrow"), la, playstyle="hardcore", map_runs_override=42, boss_runs_override=24, cache=cache)
+    cert_ok = certify_build(_make_eval(st_hc, "Acolyte of Chayula", "Lightning Arrow"), la, playstyle="hardcore", stage="promising", cache=cache)
     assert cert_ok.certified and cert_ok.completed_full_budget
+    assert (cert_ok.map_runs_completed, cert_ok.boss_runs_completed) == PROGRESSIVE_BUDGETS["promising"]
     cache.save()
 
     # Cache hit works on second call
     cache2 = CertificationCache(path=tmp_path / "cert_cache.json")
-    ckey = compute_certification_cache_key(st_hc, "Lightning Arrow", "hardcore", "hc_finalist", seed=918_273, map_runs=42, boss_runs=24)
-    assert cache2.get(ckey) is not None
+    assert cache2.get(cert_ok.cache_key) is not None
+    assert compute_certification_cache_key(st_hc, "Lightning Arrow", "hardcore", "promising", seed=918_273,
+                                           map_runs=24, boss_runs=24) != cert_ok.cache_key, "the key covers the evaluation"
 
 
 def test_v3_gate_fork_routing_and_milestone_respecs() -> None:
@@ -219,7 +222,7 @@ def test_v3_gate_fork_routing_and_milestone_respecs() -> None:
         sim_combined=75.0, sim_bosser=80.0, sim_mapper=75.0, sim_tank=80.0,
         effective_dps=900_000.0, total_ehp=65_000.0, pinnacle_ttk=9.0, pinnacle_kill_rate=1.0,
         maps_per_hour=22.0, map_survival_rate=0.99, fitness=77.0, equipped_uniques=[],
-        hc_stress_passed=True, hc_stress_margin=72.0,
+        hc_stress_passed=True, hc_stress_margin=72.0, verified=True,
     )
     gates = qualify_entry_for_forks(e_all)
     assert gates == {"endgame_sc": True, "endgame_hc": True, "maxed_ssf": True}

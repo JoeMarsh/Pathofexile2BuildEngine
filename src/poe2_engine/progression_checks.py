@@ -68,8 +68,7 @@ def _probe(worker, gd, spec):
         demand = spent / funded if funded > 0 else None
         dps = trace["dps"]
     else:
-        xbow = bool(st.skill_flags.get("crossbow") or st.reload_time or "ammunition" in gem.tags)
-        _, demand = mana_sustainability_factor(st.mana_cost, st.speed, st.bolt_count, xbow, st)
+        _, demand = mana_sustainability_factor(st.mana_cost, st.speed, st)
         funded = paid.mana_throttle_mult
         spent = demand * funded
         dps = paid.realized_paid_dps
@@ -108,8 +107,7 @@ def _pack(worker, gd, spec, stage):
         if st.effective_dps <= 1 and impact > 0:
             st = replace(st, effective_dps=impact)
             ev = replace(ev, stats=st)
-        xbow = bool(st.skill_flags.get("crossbow") or st.reload_time or "ammunition" in gem.tags)
-        eta, _ = mana_sustainability_factor(st.mana_cost, st.speed, st.bolt_count, xbow, st, horizon_sec=30)
+        eta, _ = mana_sustainability_factor(st.mana_cost, st.speed, st, horizon_sec=30)
         dps = st.effective_dps * eta
     return dict(clearSkill=gem.name, clearDps=round(dps, 2),
                 clearScore=round(score_pack_clear_capability(gem, ev, gd), 2))

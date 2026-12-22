@@ -791,6 +791,8 @@ class BaseSkillGeometry:
             step_r = self.step_radius_m * math.sqrt(eff_aoe_mod)
             corridor = sum(2.0 * (eff_rad + i * step_r) * 0.9 for i in range(self.cascade_steps))
             eff_range = round(max(eff_range, corridor), 2)
+        elif self.archetype == "channel_beam" and self.spread_deg > 0.0 and eff_range == self.base_radius_m > 0.0:
+            eff_range = eff_rad  # a cone reaches as far as its area
         elif self.archetype == "nova_ring" and eff_rad > 0.0:
             eff_range = round(max(eff_range, eff_rad), 2)
         elif self.archetype == "slam_aoe" and eff_rad > 0.0:
@@ -865,7 +867,8 @@ class BaseSkillGeometry:
             wall_segments=eff_wall_segs,
             wall_limit=eff_wall_lim,
             fall_delay_s=round(self.fall_delay_s, 3),
-            fuse_s=round(self.fuse_s, 3),
+            # Embers hover for the whole duration of the skill before they fly off.
+            fuse_s=round(eff_dur if self.granted_effect_id == "EmberFusilladePlayer" else self.fuse_s, 3),
             cooldown_s=round(eff_cd, 3),
             duration_s=round(eff_dur, 2),
             min_channel_s=round(self.min_channel_s, 3),
@@ -1957,7 +1960,8 @@ class SkillGeometryIndex:
                 base_range_m = 7.5
                 estimated.add("rangeM")
         elif archetype == "sky_drop":
-            if alt_max_m > 0.0:
+            # Half a metre is the leeway around the cursor (Rain of Arrows, Toxic Growth), not the reach of a bow.
+            if alt_max_m > 1.0:
                 base_range_m = alt_max_m
             else:
                 base_range_m = 7.5

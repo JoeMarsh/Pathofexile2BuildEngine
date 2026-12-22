@@ -87,3 +87,69 @@ def test_only_fresh_verified_results_enter_archive(tmp_path, monkeypatch):
     queue.write_text("")
     with pytest.raises(ValueError, match="Refusing"):
         replay.run_refresh_slice(*args)
+
+
+def test_a_crashing_candidate_is_skipped_and_the_rest_still_finish(tmp_path, monkeypatch):
+    _, queue = prepare(tmp_path)
+    pools, calls = [], []
+
+    class Pool:
+        """Every worker dies whenever "B" runs, as a real pool does when one of its processes crashes."""
+
+        def __init__(self, **kw):
+            pools.append(self)
+            self.broken = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def submit(self, fn, task):
+            calls.append(task["main_skill"])
+            future = Future()
+            self.broken |= task["main_skill"] == "B"
+            if self.broken:
+                future.set_exception(replay.BrokenProcessPool("worker died"))
+                return future
+            entry = replay.ArchiveEntry(
+                task["arm_key"], "test", 2, "Ranger", 1, "Deadeye", task["main_skill"],
+                [], [], [456], [], {}, "endgame", *([1.] * 13), verified=True)
+            future.set_result(dict(ok=True, entry=entry.to_dict(), sim={"sim_version": replay.SIM_VERSION},
+                                   verification=dict(valid=True)))
+            return future
+
+    monkeypatch.setattr(replay, "ProcessPoolExecutor", Pool)
+    args = (queue, tmp_path, "endgame", "softcore", False, 1, time.time() + 600)
+    done = replay.run_refresh_slice(*args)
+    assert calls == ["B", "A", "B"] and len(pools) == 3 and done["restarts"] == 2
+    assert (done["verified"], done["completed"]) == (1, 1)
+    assert replay.run_refresh_slice(*args)["submitted"] == 0  # it stays skipped after a restart of the lane
+
+
+def test_the_replay_goal_counts_what_earlier_sessions_finished(tmp_path, monkeypatch):
+    _, queue = prepare(tmp_path)
+
+    class Pool:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def submit(self, fn, task):
+            future = Future()
+            future.set_result(dict(ok=False, error="unusable"))
+            return future
+
+    monkeypatch.setattr(replay, "ProcessPoolExecutor", Pool)
+    args = (queue, tmp_path, "endgame", "softcore", False, 1, time.time() + 600)
+    closing = SimpleNamespace(is_set=lambda: False, closing=lambda: True)
+    assert replay.run_refresh_slice(*args, goal=1, cancel_event=closing)["submitted"] == 0
+    assert replay.run_refresh_slice(*args, goal=1)["completed"] == 1
+    assert replay.run_refresh_slice(*args, goal=1)["submitted"] == 0
+    assert replay.run_refresh_slice(*args, goal=2)["completed"] == 2

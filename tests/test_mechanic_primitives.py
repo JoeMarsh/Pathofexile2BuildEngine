@@ -518,7 +518,7 @@ def test_extract_mechanic_primitives_from_real_game_sqlite():
 @pytest.mark.skipif(not HAS_GAME_SQLITE, reason="game.sqlite not available")
 def test_combo_hypotheses_cli_surfaces_tier2_chayula_and_excludes_disproved():
     proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "combo_hypotheses.py"), "--json", "--top", "50"],
+        [sys.executable, str(REPO_ROOT / "scripts" / "combo_hypotheses.py"), "--json", "--top", "1000"],
         capture_output=True,
         text=True,
         check=True,

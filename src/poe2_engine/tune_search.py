@@ -1,0 +1,347 @@
+"""Improve a saved build by small edits to the exact loadout that was priced.
+
+A normal try generates a whole build and prices it once, in about a minute. This starts from the stored loadout.
+The simulator itself takes a fraction of a second, so each small edit (a passive, the anoint, a mod on a rare, a
+support) is judged by its simulated score, with the edit's stat changes applied to the encounter that was already
+priced. Edits that help are stacked. The result is kept only when the complete scoring path (verification, rotation
+pricing and simulation) says that the build got better.
+"""
+from __future__ import annotations
+
+import re
+import time
+from copy import deepcopy
+from dataclasses import fields, replace
+from typing import Any
+
+import networkx as nx
+
+from . import trainer
+from .archive_reprice import Rejected, reprice_entry, restore_priced_build
+from .scoring import joint_fitness, score_evaluation
+from .support_recovery import _eligible
+from .tree_recovery import _graph, exchange_main_set_path, exchange_path, tree_issues
+
+REACH = 5
+MIN_GAIN = 0.1  # Below this a gain is as likely to be a rounding step in the simulator as a better build.
+TILTS = (2.0, 9.0)  # Points per e-fold of survival when ranking ideas, against 7 for damage. Only the order depends on it.
+DAMAGE = 7.0
+SCREEN_RUNS = {"boss_runs": 400, "map_runs": 280}
+SCREEN_SEED = 73_000  # Not the seed that decides, so an edit cannot win by fitting the deciding fights.
+PER_KIND = {"affix": 10, "anoint": 6, "tree": 14, "support": 8}
+ANOINT = re.compile(r"Allocates ([^\n]+)")
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
+
+
+def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
+    """The entry for an edited loadout, with every descriptive field taken from the spec itself."""
+    sets = {int(n): int(v) for n, v in (spec.get("weaponSets") or {}).items()}
+    nodes = [int(n) for n in spec["nodes"]]
+    asc = [n for n in nodes if n in gd.ascendancy_graphs[asc_name]]
+    second = {n for n, v in sets.items() if v == 2}
+    main = [n for n in nodes if n not in second and n not in set(asc)]
+    index = int(spec.get("mainSocketGroup") or 1) - 1
+    out = replace(
+        entry, main_nodes=main, ascendancy_nodes=asc, attribute_choices=dict(spec.get("attributeChoices") or {}),
+        weapon_set1_nodes=[n for n in entry.weapon_set1_nodes if n in sets] + [
+            n for n, v in sets.items() if v == 1 and n not in entry.weapon_set1_nodes],
+        weapon_set2_nodes=[n for n in entry.weapon_set2_nodes if n in second],
+        supports=[g["name"] for g in spec["skills"][index]["gems"][1:]],
+        estimated_divines=round(entry.estimated_divines + extra_divines, 6),
+    )
+    if before is not None:
+        old = {i["slot"]: i["raw"] for i in before["items"]}
+        rares = {i["slot"]: i["raw"] for i in spec["items"] if i["raw"] != old.get(i["slot"])}
+        out.custom_rare_items = {**(entry.custom_rare_items or {}), **rares}
+        if spec.get("jewelTemplate") != before.get("jewelTemplate"):
+            out.custom_jewel_raw = spec["jewelTemplate"]
+        anoint = next((ANOINT.search(i["raw"]) for i in spec["items"] if i["slot"] == "Amulet"), None)
+        out.anoint_notable = anoint.group(1).strip() if anoint else entry.anoint_notable
+    out.keystones = [str(gd.nodes[n].get("name")) for n in main if gd.nodes[n].get("isKeystone")]
+    out.priced_spec = trainer.pack_priced_spec(out, spec)
+    return out
+
+
+def _moved(old, before, after):
+    """`old` with the change from `before` to `after` applied to every number in it."""
+    changes = {}
+    for f in fields(old):
+        x, a, z = getattr(old, f.name), getattr(before, f.name), getattr(after, f.name)
+        if a == z:
+            continue
+        if x == a or not isinstance(x, (int, float)) or isinstance(x, bool):
+            changes[f.name] = z if x == a else x
+        elif isinstance(a, (int, float)) and isinstance(z, (int, float)):
+            changes[f.name] = x * z / a if a else x + z
+    return replace(old, **changes)
+
+
+def shifted(encounter, before, after):
+    """The priced encounter with the stat changes of a small edit, without pricing its rotation again.
+
+    An estimate to choose between edits. The kept build is always verified and priced in full.
+    """
+    move = lambda ev: replace(ev, stats=_moved(ev.stats, before, after)) if ev is not None and ev.ok else ev
+    return replace(
+        encounter, boss_for_sim=move(encounter.boss_for_sim), map_eval_for_sim=move(encounter.map_eval_for_sim),
+        rare_stats=_moved(encounter.rare_stats, before, after) if encounter.rare_stats is not None else None,
+        pack_clear_options=[replace(o, stats=_moved(o.stats, before, after)) for o in encounter.pack_clear_options],
+    )
+
+
+def _worth(vec, tilt):
+    """Value of a small stat change in rough points of fitness. Good enough to decide what to simulate first."""
+    v = [max(-0.4, min(0.5, float(x))) for x in vec[:4]]
+    return DAMAGE * v[0] + tilt * (0.6 * v[1] + 0.2 * v[2] + 0.2 * v[3]) + 0.002 * min(60.0, max(0.0, float(vec[4])))
+
+
+def _tree_edits(worker, gd, spec):
+    """Swaps of the least valuable leaves for a nearby notable."""
+    graph, root = _graph(gd, spec)
+    used = set(map(int, spec["nodes"])) & set(graph)
+    near = nx.multi_source_dijkstra_path_length(graph, sorted(used | {root}), cutoff=REACH)
+    raw = worker.score_passive_nodes(node_ids=sorted(near), include_allocated=True).get("scores") or {}
+    for tilt in TILTS:
+        value = {int(n): _worth(v, tilt) for n, v in raw.items()}
+        worth = lambda n: value.get(n, 0.0)
+        for node in sorted(near):
+            meta = gd.nodes[node]
+            if node in used or not meta.get("isNotable") or meta.get("isKeystone") or worth(node) <= 0:
+                continue
+            for trial in (exchange_path(gd, spec, node, max_hops=REACH, value=worth),
+                          exchange_main_set_path(gd, spec, node, max_hops=REACH)):
+                if trial:
+                    gain = sum(map(worth, trial[1])) - sum(map(worth, trial[2]))
+                    yield gain, "tree", f"{node}-{'.'.join(map(str, trial[2]))}", trial[0], 0.0
+
+
+def _anoint_edits(worker, gd, spec, tier):
+    from .gear import TIER_MAX_ANOINT_EMOTION, TIER_MODS, _anoint_recipe_max_tier, _get_anoint_recipes, _replace_amulet_anoint_in_raw
+
+    at = next((i for i, item in enumerate(spec["items"]) if item["slot"] == "Amulet" and ANOINT.search(item["raw"])), None)
+    key = {"league_start": "starter", "mid_game": "mid"}.get(tier.rare_tier, tier.rare_tier)
+    if at is None or not TIER_MODS.get(key, TIER_MODS["starter"]).get("use_anoint"):
+        return
+    recipes, cap = _get_anoint_recipes(gd.tree_version), TIER_MAX_ANOINT_EMOTION.get(tier.rare_tier, 11)
+    taken = {gd.nodes[int(n)]["name"].casefold() for n in spec["nodes"]} | {ANOINT.search(spec["items"][at]["raw"]).group(1).casefold()}
+    ids = {n: meta["name"] for n, meta in gd.nodes.items() if meta.get("isNotable") and meta["name"] in recipes
+           and _anoint_recipe_max_tier(recipes[meta["name"]]) <= cap and meta["name"].casefold() not in taken}
+    raw = worker.score_passive_nodes(node_ids=sorted(ids), include_allocated=False).get("scores") or {}
+    for tilt in TILTS:
+        for n, vec in raw.items():
+            trial = dict(spec, items=[dict(i) for i in spec["items"]])
+            trial["items"][at]["raw"] = _replace_amulet_anoint_in_raw(trial["items"][at]["raw"], ids[int(n)])
+            yield _worth(vec, tilt) - 1.0, "anoint", ids[int(n)], trial, 0.0
+
+
+def _family(line):
+    return NUMBER.sub("#", line.strip().casefold())
+
+
+def _affix_edits(worker, spec, tier):
+    """Another prefix for a prefix or suffix for a suffix on the rare jewel, rings and amulet, from training's own pools."""
+    from .rare_affix_optimizer import _parse_rare_item_sections, _scaled_amulet_pools, _scaled_jewel_pools
+    from .rare_affix_optimizer import _scaled_ring_prefix_pool, _scaled_ring_suffix_pool
+
+    name = tier.rare_tier
+    ring = (_scaled_ring_prefix_pool(name), _scaled_ring_suffix_pool(name))
+    pools = {"Ring 1": ring, "Ring 2": ring, "Ring 3": ring, "Amulet": _scaled_amulet_pools(name), "Jewel": _scaled_jewel_pools(name)}
+    pieces = [(i["slot"], i["raw"]) for i in spec["items"] if i["slot"] in pools]
+    if spec.get("jewelTemplate"):
+        pieces.append(("Jewel", spec["jewelTemplate"]))
+    lines = sorted({line for pool in pools.values() for side in pool for _, line in side})
+    raw = worker.score_candidate_mods(lines).get("scores") or {}
+    for tilt in TILTS:
+        value = {line: _worth(vec, tilt) for line, vec in raw.items() if isinstance(vec, list) and len(vec) >= 6}
+        for slot, text in pieces:
+            parsed = _parse_rare_item_sections(text)
+            if parsed is None:
+                continue
+            header, mods = parsed
+            present = {_family(m) for m in mods}
+            for side in pools[slot]:
+                known = {_family(line): line for _, line in side}
+                for k, old in enumerate(mods):
+                    if _family(old) not in known:
+                        continue
+                    for _, new in side:
+                        if _family(new) in present or value.get(new, 0.0) <= 0:
+                            continue
+                        changed = "\n".join([*header, *mods[:k], new, *mods[k + 1:]])
+                        if slot == "Jewel":
+                            trial = dict(spec, jewelTemplate=changed)
+                        else:
+                            trial = dict(spec, items=[dict(i, raw=changed) if i["slot"] == slot else i for i in spec["items"]])
+                        yield value[new] - value.get(known[_family(old)], 0.0), "affix", f"{slot}: {old} > {new}", trial, 0.0
+
+
+def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
+    """Replacement of one support on the main skill, ranked by the calculator with that slot empty."""
+    index = int(spec.get("mainSocketGroup") or 1) - 1
+    gems = spec["skills"][index]["gems"]
+    pool = gd.get_compatible_supports(b.gem, max_level=b.tier.character_level, limit=60,
+                                      offense_profile=spec.get("offenseProfile", ""), allow_lineage=remaining > 0)
+    for i, current in enumerate(gems[1:], 1):
+        old = gd.find_gem(current["name"])
+        if old is None or old.name.casefold() in locked:
+            continue
+        refund = economy.price_of_lineage_support(old.name) if old.is_lineage else 0.0
+        empty = deepcopy(spec)
+        del empty["skills"][index]["gems"][i]
+        options = {s.name: (s, price - refund) for s, price in _eligible(gd, empty, index, pool, economy, remaining + refund)
+                   if s.name != old.name}
+        if not options or not worker.evaluate_spec(dict(empty, includeExports=False)).ok:
+            continue
+        rows = worker.score_supports([s.id for s, _ in options.values()], socket_group_index=index + 1).get("scores") or {}
+        for row in rows.values():
+            if row["name"] in options and row["dps"] > 0:
+                gem, cost = options[row["name"]]
+                trial = deepcopy(spec)
+                trial["skills"][index]["gems"][i] = dict(id=gem.id, name=gem.name, level=1, quality=0)
+                yield row["dps"] / max(1.0, ev.stats.effective_dps) - 1.0, "support", f"{old.name} > {gem.name}", trial, cost
+
+
+def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,
+               seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the entry, rescored with `seed`, or a better edited version of it, and what was tried.
+
+    `depth` counts earlier calls on this same loadout that found nothing. Each one looks further down the lists.
+    """
+    start = time.perf_counter()
+    left = lambda: seconds - (time.perf_counter() - start)
+    entry = trainer.ArchiveEntry.from_dict(deepcopy(raw))
+    scored = dict(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+    b = restore_priced_build(worker, gd, economy, entry)
+    base, _ = reprice_entry(worker, gd, economy, raw, restored=b, **scored)
+    source, best, spent, log, screens = b.spec, base, 0.0, [], 0
+    budget = b.tier.max_divines if max_divines is None else min(max_divines, b.tier.max_divines)
+    ceiling = 0.0 if b.tier.is_ssf else max(0.0, budget - entry.estimated_divines)
+    locks = {n.casefold() for n in locked}
+    failed = set()
+    # A hardcore build that passes the stress check always outranks one that fails it, whatever they score.
+    must_pass = entry.playstyle == "hardcore" and base["hc_stress_passed"]
+
+    def estimate(spec, cost, before):
+        nonlocal screens
+        screens += 1
+        ev = worker.evaluate_spec(dict(spec, includeExports=False))
+        if not ev.ok:
+            return None, ev
+        score = score_evaluation(ev, b.tier, b.gem, entry.estimated_divines + cost, combo_rotation_mult=b.mult,
+                                 playstyle=entry.playstyle)
+        if not score.feasible:
+            return None, ev
+        moved = shifted(b.encounter, before or ev.stats, ev.stats)
+        sim = moved.simulate(seed=SCREEN_SEED, **SCREEN_RUNS)
+        if must_pass and not (sim.hc_stress and sim.hc_stress.passed):
+            return None, ev
+        return joint_fitness(score.overall, sim.combined_sim_score), ev
+
+    # Passives, anoint and affixes keep the rotation, so several can be stacked before the full pricing. A support
+    # can change what the rotation earns. Test those one at a time.
+    plan = ("numbers", "supports", "numbers", "supports", "numbers")
+    for family in plan:
+        if left() < FULL_PRICE + 5:
+            break
+        now, ev = estimate(b.spec, 0.0, None)
+        if now is None:
+            break
+        first, stats, spec, cost, steps = now, ev.stats, b.spec, 0.0, []
+        row = dict(family=family, estimate=round(now, 2))
+        log.append(row)
+        passes = 0
+        while left() > FULL_PRICE and passes < (3 if family == "numbers" else 1):
+            passes += 1
+            if passes > 1:
+                worker.evaluate_spec(dict(spec, includeExports=False))  # The calls below score the loaded build.
+            if family == "numbers":
+                edits = [*_affix_edits(worker, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier), *_tree_edits(worker, gd, spec)]
+            else:
+                edits = [*_support_edits(worker, gd, b, spec, ev, economy, ceiling - spent, locks)]
+            queue, seen = [], set()
+            for kind in sorted({e[1] for e in edits}):  # The best of every kind, taking turns.
+                ranked = sorted((e for e in edits if e[1] == kind), key=lambda e: (-e[0], e[2]))
+                unique = [e for e in ranked if (e[1], e[2]) not in failed and not (e[2] in seen or seen.add(e[2]))]
+                size = PER_KIND[kind]
+                queue += [(k, e) for k, e in enumerate(unique[depth * size:(depth + 1) * size])]
+            queue = [e for _, e in sorted(queue, key=lambda q: q[0])]
+            better = []
+            for gain, kind, name, trial, extra in queue:
+                if left() < FULL_PRICE:
+                    break
+                v, _ = estimate(trial, spent + extra, stats)
+                if v is not None and v > now + 0.03:
+                    better.append((v, kind, name, trial, extra))
+            row["tried"] = row.get("tried", 0) + len(queue)
+            if not better:
+                row["complete"] = left() >= FULL_PRICE
+                break
+            better.sort(key=lambda e: (-e[0], e[2]))
+            if family == "supports":
+                now, kind, name, spec, cost = better[0]
+                steps.append((kind, name))
+                break
+            # Stack the winners in order, keeping each one only while it still helps on top of the others.
+            origin = spec
+            for v, kind, name, trial, _ in better:
+                if left() < FULL_PRICE:
+                    break
+                merged = trial if spec is origin else _merge(gd, origin, trial, spec)
+                if merged is None:
+                    continue
+                if spec is not origin:
+                    v, _ = estimate(merged, spent, stats)
+                if v is not None and v > now + 0.03:
+                    spec, now = merged, v
+                    steps.append((kind, name))
+        row.update(steps=[f"{k} {n}" for k, n in steps], expected=round(now - first, 2))
+        if not steps:
+            continue
+        try:
+            candidate = _entry_with(gd, entry, spec, b.asc.name, spent + cost, source)
+            restored = restore_priced_build(worker, gd, economy, candidate)
+            out, _ = reprice_entry(worker, gd, economy, candidate.to_dict(), restored=restored, **scored)
+        except Rejected as error:
+            row["status"] = f"rejected:{error}"
+            failed.update(steps)
+            continue
+        kept = out["fitness"] >= best["fitness"] + MIN_GAIN and out["hc_stress_passed"] >= best["hc_stress_passed"]
+        row.update(fitness=out["fitness"], before=best["fitness"], status="kept" if kept else "not_better")
+        if kept:
+            best, b, spent = out, restored, spent + cost
+        else:
+            failed.update(steps)
+    # Nothing in this part of the lists helps any more. The next try on this loadout looks further down.
+    exhausted = any(r["family"] == "numbers" and r.get("complete") and not r["steps"] for r in log)
+    return best, dict(sim=b.sim.to_dict(), exhausted=exhausted, start=base["fitness"], end=best["fitness"], seconds=round(time.perf_counter() - start, 1),
+                      screens=screens, rounds=log)
+
+
+def _merge(gd, origin, trial, spec):
+    """The change from `origin` to `trial`, applied to `spec`. None when they touch the same thing."""
+    out = deepcopy(spec)
+    was, new = {i["slot"]: i["raw"] for i in origin["items"]}, {i["slot"]: i["raw"] for i in trial["items"]}
+    for item in out["items"]:
+        slot = item["slot"]
+        if new[slot] != was[slot]:
+            if item["raw"] != was[slot]:
+                return None
+            item["raw"] = new[slot]
+    if trial.get("jewelTemplate") != origin.get("jewelTemplate"):
+        if spec.get("jewelTemplate") != origin.get("jewelTemplate"):
+            return None
+        out["jewelTemplate"] = trial["jewelTemplate"]
+    a, z, have = set(map(int, origin["nodes"])), set(map(int, trial["nodes"])), set(map(int, spec["nodes"]))
+    if a != z:
+        add, drop = z - a, a - z
+        if add & have or drop - have:
+            return None
+        out["nodes"] = [n for n in spec["nodes"] if int(n) not in drop] + sorted(add)
+        for table in ("weaponSets", "attributeChoices"):
+            values = {k: v for k, v in (out.get(table) or {}).items() if int(k) not in drop}
+            values.update({k: v for k, v in (trial.get(table) or {}).items() if int(k) in add})
+            out[table] = values
+        if tree_issues(gd, out):
+            return None
+    return out

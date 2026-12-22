@@ -53,6 +53,8 @@ def test_config_options_capability_gate_and_mechanical_audit() -> None:
 
 
 def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> None:
+    from poe2_engine.rotation_optimizer import mana_sustainability_factor
+
     gd = load_game_data(CACHE_DIR, auto_extract=False)
     econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
     cls = gd.find_class("Mercenary")
@@ -106,7 +108,8 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
             )
             ev = w.evaluate_spec(trial)
             assert ev.ok and ev.stats.cold_dps > 0
-            return ev.stats.effective_dps
+            # Every bolt costs mana, so a cheaper set of links can beat one with more raw damage.
+            return ev.stats.effective_dps * mana_sustainability_factor(ev.stats.mana_cost, ev.stats.speed, ev.stats)[0]
 
         selected = native_payoff(sups)
         assert len(sup_names) == tier.support_slots
@@ -837,12 +840,17 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
         {"slot": "Charm 2", "raw": "Charm B"},
         {"slot": "Charm 3", "raw": "Charm C"},
     ])
-    assert [it["slot"] for it in capped] == ["Belt", "Charm 1", "Charm 2"]
+    assert [it["slot"] for it in capped] == ["Belt", "Charm 1", "Charm 2", "Charm 3"]
+    # Before the Act 2 quest the belt's own slots are all there is.
+    assert [it["slot"] for it in cap_charms_to_belt(capped, level=20)] == ["Belt", "Charm 1", "Charm 2"]
+    one = [{"slot": "Belt", "raw": ing_raw.replace("Charm Slots: 2", "Charm Slots: 1")}, *capped[1:]]
+    assert [it["slot"] for it in cap_charms_to_belt(one)] == ["Belt", "Charm 1", "Charm 2"]
 
     # 5. Unified 9-stage Act 1-6 + Endgame lifecycle checkpoints, tier-matched sim benchmarks, Set-2 Clear XML parity, & innate wand spell parity
     assert len(UNIFIED_LIFECYCLE_CHECKPOINTS) == 9
     assert TIER_SIM_BENCHMARKS["starter"] == ("map_boss_t10", "waystone_t10")
-    assert TIER_SIM_BENCHMARKS["mid_game"] == ("map_boss_t15", "waystone_t15")
+    # Mid fights the same ladder as endgame, with a lower minimum.
+    assert TIER_SIM_BENCHMARKS["mid_game"] == ("pinnacle_boss", "waystone_t15_juiced")
     assert TIER_SIM_BENCHMARKS["endgame"] == ("pinnacle_boss", "waystone_t15_juiced")
 
     cls_s = gd.find_class("Sorceress")
@@ -1014,6 +1022,11 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
 
 def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     """Verify Runic Ward resource gates, Incinerate Fuel 1-button/duty-cycle gates, and Viper's Bite statSet witness gates."""
+    from dataclasses import replace
+
+    import pytest
+
+    from poe2_engine.combat_mechanics import BURN_FULL, compounding_burn
     from poe2_engine.config import HONEST_BOSS_CONFIG
     from poe2_engine.data_extractor import (
         is_unmodeled_dead_support,
@@ -1022,7 +1035,9 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     )
     from poe2_engine.optimizer import _default_stat_set_for_gem, is_viable_main_skill
     from poe2_engine.pob_runtime import BuildStats, GroupWitness
-    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.rotation_optimizer import (
+        SUSTAINED_BOSS_HORIZON_SECONDS, WEAPON_OR_SKILL_SWAP_SECONDS, evaluate_paid_boss_cycle,
+    )
     from poe2_engine.synergy import is_one_button_skill
 
     gd = load_game_data(CACHE_DIR, auto_extract=False)
@@ -1053,15 +1068,21 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     ok_1b_inc, reason_inc = is_one_button_skill(inc_gem)
     assert not ok_1b_inc and "fuel" in reason_inc.lower()
     assert _default_stat_set_for_gem(inc_gem, "ignite", has_infusion=False) == 1
-    assert _default_stat_set_for_gem(inc_gem, "ignite", has_infusion=True) == 2
+    assert _default_stat_set_for_gem(inc_gem, "ignite", has_infusion=True) == 1  # no verified Fire Infusion supply
 
-    st_inc = BuildStats.from_dict({"effectiveDPS": 4_000_000.0, "totalDotDPS": 4_000_000.0, "igniteDPS": 4_000_000.0, "speed": 5.0})
+    st_inc = BuildStats.from_dict({"effectiveDPS": 4_000_000.0, "totalDotDPS": 4_000_000.0, "igniteDPS": 4_000_000.0, "speed": 5.0,
+                                   "mana": 1000.0, "manaRegen": 90.0})
     gw_inc = [
-        GroupWitness(index=1, label="Main Skill", gem_name="Incinerate", gems=["Incinerate"], speed=5.0),
+        GroupWitness(index=1, label="Main Skill", gem_name="Incinerate", gems=["Incinerate"], speed=5.0,
+                     mana_fuel=2.0, ignite_duration=3.6, flammability=10.0),
         GroupWitness(index=2, label="Exposure (Flame Wall)", gem_name="Flame Wall", gems=["Flame Wall"], speed=1.4, mana_cost=65.0),
     ]
     paid_inc = evaluate_paid_boss_cycle(inc_gem, [], st_inc, gw_inc, game_data=gd, one_button=False)
-    assert 0.20 <= paid_inc.duty_cycle_mult <= 0.70
+    burn = compounding_burn(st_inc, gw_inc, SUSTAINED_BOSS_HORIZON_SECONDS, WEAPON_OR_SKILL_SWAP_SECONDS)
+    assert 0 < paid_inc.duty_cycle_mult == pytest.approx(burn.mean / BURN_FULL, abs=1e-3)
+    gw_inc[1] = replace(gw_inc[1], mana_cost=300.0)  # a costly spell fills the tank in fewer casts
+    costly = evaluate_paid_boss_cycle(inc_gem, [], st_inc, gw_inc, game_data=gd, one_button=False)
+    assert 0.20 <= costly.duty_cycle_mult <= 0.70 and costly.duty_cycle_mult > paid_inc.duty_cycle_mult
 
     # 4. Viper's Bite defaults to statSet=1 (Strike) unless conditionEnemyPoisoned is earned, and applies Serpent duty cycle
     vb_gem = gd.find_gem("Viper's Bite")
@@ -1084,19 +1105,10 @@ def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates() -> None:
     assert "detonator" not in {t.lower() for t in fw.tags}
 
     sniper = gd.find_gem("Skeletal Sniper")
-    sniper_utils = _pick_utility_skill_groups(
-        gd,
-        sniper,
-        gem_level=20,
-        gem_quality=20,
-        ascendancy_name="Lich",
-    )
-    det_grps = [g for g in sniper_utils if str(g.get("label", "")).startswith("Detonator (")]
-    assert det_grps, "Expected a [Detonator] utility group on non-Infernalist Skeletal Sniper"
-    for dg in det_grps:
-        lead_nm = dg["gems"][0]["name"]
-        assert lead_nm != "Flame Wall"
-        assert "detonator" in {t.lower() for t in gd.gems_by_name[lead_nm].tags}
+    detonators = {weapon: [g["gems"][0]["name"] for g in _pick_utility_skill_groups(
+        gd, sniper, gem_level=20, gem_quality=20, ascendancy_name="Lich", weapon_type=weapon,
+    ) if str(g.get("label", "")).startswith("Detonator (")] for weapon in ("Sceptre", "Talisman")}
+    assert detonators == {"Sceptre": [], "Talisman": ["Rolling Magma"]}, "a Detonator must work with the weapon"
 
     sg = get_synergy_graph(gd)
     for gas_skill in ("Gas Arrow", "Gas Grenade"):
@@ -1279,12 +1291,17 @@ def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
         "bossKillPct": 100.0,
         "mapSurvivalPct": 100.0,
         "oneShotDeaths": 0,
+        "hcStressPassed": True,
+        "allHcScenariosPassed": True,
     }
     assert is_hardcore_viable_stats(base_hc, stage="endgame") is True
+    # Stress and scenario results are mandatory evidence. Absent is not a pass.
+    for required in ("hcStressPassed", "allHcScenariosPassed", "fireRes", "physMaxHit", "eleMaxHit"):
+        assert is_hardcore_viable_stats({k: v for k, v in base_hc.items() if k != required}, stage="endgame") is False
     assert is_hardcore_viable_stats({**base_hc, "mapSurvivalPct": 80.0}, stage="endgame") is False
     assert is_hardcore_viable_stats({**base_hc, "oneShotDeaths": 1}, stage="endgame") is False
     assert is_hardcore_viable_stats({**base_hc, "physMaxHit": 5_000.0}, stage="endgame") is False
-    assert is_hardcore_viable_stats({**base_hc, "ehp": 30_500.0}, stage="endgame") is False
+    assert is_hardcore_viable_stats({**base_hc, "ehp": 29_500.0}, stage="endgame") is False
     assert is_hardcore_viable_stats({**base_hc, "chaosRes": 35.0}, stage="endgame") is False
     assert is_hardcore_viable_stats({**base_hc, "life": 1.0, "es": 8_500.0, "chaosRes": 0.0}, stage="endgame") is True
     assert is_hardcore_viable_stats(
@@ -1461,7 +1478,7 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     assert "Wildsurge Incantation" not in allowed_fs
 
     # Pyromantic Pact self-burn throttles unsustainable Archmage-scale Flame spend rates
-    eta_high, _ = mana_sustainability_factor(320.0, 2.5, 1.0, False, dummy_st)
+    eta_high, _ = mana_sustainability_factor(320.0, 2.5, dummy_st)
     assert eta_high < 0.70
 
     # 3. Spell Totem capped to 1 active totem with Lingering Illusion alone; item and gem names alone do not prove charge supply
@@ -1474,8 +1491,11 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     # 4. Per-cast Fire-Infused Comet blends infused + uninfused damage by Living Bomb supply rate
     comet_st = BuildStats(**{**dummy_st.__dict__, "effective_dps": 3_000_000.0, "speed": 0.85, "has_infernal_flame": False})
     lb_gw = GroupWitness(index=2, label="Combo (Living Bomb [fire_infusion])", gem_name="Living Bomb", speed=1.1)
-    paid_comet = evaluate_paid_boss_cycle(cm_gem, [], comet_st, [lb_gw], game_data=gd, one_button=False)
-    assert paid_comet.realized_paid_dps < 2_350_000.0
+    infused, plain = (evaluate_paid_boss_cycle(
+        cm_gem, [], comet_st, [GroupWitness(index=1, label="Main", gem_name="Comet", speed=0.85, stat_set=part), lb_gw],
+        game_data=gd, one_button=False).realized_paid_dps for part in (2, 1))
+    assert infused < 2_350_000.0
+    assert infused < plain < 3_000_000.0, "the uninfused part already has the lower price"
 
     # 5. Snap consumes Freeze/Shock/Ignite throttled by Ball Lightning's actual 16.5% Shock application rate, labeled [shock]
     sg = get_synergy_graph(gd)
@@ -2133,7 +2153,8 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
 
         cov_base = _skill_coverage_factor(evis, 1.0, ev_no_splash.stats)
         cov_ruin = _skill_coverage_factor(evis, 1.0, ev_ruin.stats)
-        assert cov_ruin >= cov_base + 2.0, f"Expected >=+2.0 strike splash coverage, got {cov_base:.2f} -> {cov_ruin:.2f}"
+        # Splash of 1.5 m adds 1.9 monsters to a single hit and less to a skill that is wide by itself.
+        assert abs(cov_ruin - cov_base - 1.25 * 1.5 * (8 - cov_base) / 7) < 1e-9
         # Non-strike skill does not get strike-only splash credit
         assert _skill_coverage_factor(sw, 1.0, ev_ruin.stats) == _skill_coverage_factor(sw, 1.0, ev_no_splash.stats)
 
@@ -2204,7 +2225,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
         "dps": 465_695.0, "ehp": 183_734.0, "physMaxHit": 8_276.0, "eleMaxHit": 19_070.0,
         "chaosMaxHit": 18_456.0, "life": 3_718.0, "es": 0.0, "fireRes": 75.0, "coldRes": 75.0,
         "lightningRes": 75.0, "chaosRes": 75.0, "lifeRegen": 223.0, "bossKillPct": 100.0,
-        "mapSurvivalPct": 100.0, "hcStressPassed": True,
+        "mapSurvivalPct": 100.0, "hcStressPassed": True, "allHcScenariosPassed": True, "oneShotDeaths": 0,
     }
     assert is_hardcore_viable_stats(sok_hc, stage="endgame") is True
     assert is_hardcore_viable_stats({**sok_hc, "hcStressPassed": False}, stage="endgame") is False
@@ -2213,7 +2234,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
         "dps": 955_000.0, "ehp": 33_559.0, "physMaxHit": 15_579.0, "eleMaxHit": 55_631.0,
         "chaosMaxHit": 40_547.0, "life": 2_818.0, "es": 6_528.0, "fireRes": 75.0, "coldRes": 75.0,
         "lightningRes": 75.0, "chaosRes": 75.0, "lifeRegen": 150.0, "bossKillPct": 100.0,
-        "mapSurvivalPct": 100.0, "hcStressPassed": True,
+        "mapSurvivalPct": 100.0, "hcStressPassed": True, "allHcScenariosPassed": True, "oneShotDeaths": 0,
     }
     assert is_hardcore_viable_stats(evis_hc, stage="endgame") is True
     assert is_hardcore_viable_stats({**evis_hc, "physMaxHit": 8_000.0}, stage="endgame") is False

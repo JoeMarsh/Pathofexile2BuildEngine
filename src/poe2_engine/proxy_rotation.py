@@ -22,12 +22,14 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from poe2_engine.credit_decisions import CreditDecision, EventEvidence, decision
 from poe2_engine.mechanic_primitives import (
     DestructibleObjectSpec,
     InteractionRegistry,
     VerifiedInteraction,
     classify_interaction_tier,
     load_verified_interactions,
+    rule_eligibility,
 )
 
 WEAPON_SWAP_SECONDS = 0.18
@@ -105,6 +107,8 @@ class ProxyRotationResult:
     note: str = ""
     verification_questions: tuple[str, ...] = ()
     details: dict[str, Any] = field(default_factory=dict)
+    # Every component this pricing allowed or denied, with the reason.
+    decisions: tuple[CreditDecision, ...] = ()
 
 
 def proxy_actor_from_witness(
@@ -185,12 +189,8 @@ def _compute_mana_throttle(
     if stats is not None:
         if bool(getattr(stats, "blood_magic", False)):
             return 1.0
-        pool = max(0.0, float(getattr(stats, "mana_unreserved", 0.0) or getattr(stats, "mana", 0.0) or 0.0))
-        rec = (
-            max(0.0, float(getattr(stats, "mana_regen", 0.0) or 0.0))
-            + max(0.0, float(getattr(stats, "mana_leech_rate", 0.0) or 0.0))
-            + max(0.0, float(getattr(stats, "mana_on_hit_rate", 0.0) or 0.0))
-        )
+        from .rotation_optimizer import mana_income
+        pool, rec = 0.0, mana_income(stats, SUSTAINED_HORIZON_SECONDS)
     else:
         if mana_pool <= 0 and mana_regen <= 0:
             # Caller did not supply resource budget -> do not fabricate a fake cap
@@ -233,6 +233,20 @@ def compute_spatial_overlap(
     return max(1, min(n_spawned, geo_cap, max_rule_overlap))
 
 
+def _endpoints_match(rule: VerifiedInteraction, obj: DestructibleObjectSpec, consumer: ProxyActor) -> bool:
+    """A rule priced by ID or object must still describe this producer and consumer."""
+    prims = {"spawns_destructible_object"}
+    c_prims = {"chain_fork_split"} if (consumer.chains > 0 or consumer.forks) else (
+        {"destroy_object_trigger"} if consumer.destroy_on_hit else set())
+    if rule.consumer.primitive:
+        c_prims = c_prims | {rule.consumer.primitive}
+    return bool(
+        rule.producer.matches(obj.skill_name, tags=set(obj.tags), stats=set(obj.stat_ids), primitives=prims)
+        and rule.consumer.matches(consumer.name, tags=set(consumer.tags), stats=set(consumer.stat_ids),
+                                  primitives=c_prims)
+    )
+
+
 def price_proxy_rotation(
     obj: DestructibleObjectSpec,
     spawner: ProxyActor,
@@ -250,6 +264,7 @@ def price_proxy_rotation(
     boss_hitbox_radius_m: float = DEFAULT_BOSS_HITBOX_RADIUS_M,
     segment_spacing_m: float | None = None,
     payoff_hit_override: float | None = None,
+    event_evidence: EventEvidence | None = None,
 ) -> ProxyRotationResult:
     """Price a boss + N target-proxy rotation with strict Tier 1 / 2 / 3 gating.
 
@@ -265,10 +280,15 @@ def price_proxy_rotation(
     allow_tier2:
         MUST remain `False` in normal training, scoring, and site exports. Only
         `scripts/combo_hypotheses.py` may pass `allow_tier2=True`.
+    event_evidence:
+        Observed facts for an event-gated component such as a nearby cast. The
+        official hooks never supply it, so an unobserved prerequisite prices at
+        zero there. Instrumented traces and controls name their source.
     """
     solo_dps = max(0.0, float(consumer.own_dps or (consumer.average_hit * consumer.effective_rate)))
 
     # 1. Resolve interaction tier via verified_interactions.json
+    excluded: list[tuple[VerifiedInteraction, str]] = []
     if interaction is not None:
         rule = interaction
         tier = rule.tier
@@ -281,7 +301,8 @@ def price_proxy_rotation(
             producer_tags=set(obj.tags),
             consumer_tags=set(consumer.tags),
             producer_stats=set(obj.stat_ids),
-            consumer_stats=set(consumer.stat_ids),
+            consumer_stats=set(consumer.stat_ids) if consumer.stat_ids else None,
+            rejected=excluded,
             producer_primitives={"spawns_destructible_object"},
             consumer_primitives=(
                 {"chain_fork_split"}
@@ -309,6 +330,11 @@ def price_proxy_rotation(
             bonus_dps=0.0,
             dps_lift=1.0,
             verification_questions=questions,
+            decisions=tuple(
+                decision(r, "eligibility", obj.skill_name, consumer.name, allowed=False, reason=why,
+                         source="proxy_rotation.price_proxy_rotation")
+                for r, why in excluded
+            ),
         )
 
     # HARD GATE: Tier 2 (unverified_hypothesis) gets strictly 0 DPS credit when allow_tier2=False
@@ -327,6 +353,48 @@ def price_proxy_rotation(
             dps_lift=1.0,
             verification_questions=questions,
         )
+
+    # HARD GATE: the rule's own requirements and exclusions. This also covers a
+    # rule supplied by ID or object, which skips endpoint matching above.
+    decisions: list[CreditDecision] = []
+    source = "proxy_rotation.price_proxy_rotation"
+    c_stats: set[str] | None = set(consumer.stat_ids) if consumer.stat_ids else None
+    if c_stats is None and rule.eligibility.needs_consumer_stats:
+        from poe2_engine.mechanic_primitives import known_skill_stats
+
+        known = known_skill_stats(consumer.name)
+        c_stats = set(known) if known is not None else None
+    eligible, why = rule_eligibility(
+        rule,
+        producer_tags=obj.tags,
+        consumer_tags=consumer.tags,
+        producer_stats=obj.stat_ids,
+        consumer_stats=c_stats,
+    )
+    if not eligible or not _endpoints_match(rule, obj, consumer):
+        why = why or "endpoint_mismatch"
+        decisions.append(decision(rule, "eligibility", obj.skill_name, consumer.name, allowed=False,
+                                  reason=why, source=source))
+        return ProxyRotationResult(
+            active=False,
+            tier=tier,
+            status=status,
+            rule_id=resolved_id,
+            blocked_reason="ineligible:" + why,
+            producer_name=obj.skill_name,
+            consumer_name=consumer.name,
+            solo_baseline_dps=round(solo_dps, 2),
+            realized_dps=round(solo_dps, 2),
+            bonus_dps=0.0,
+            dps_lift=1.0,
+            verification_questions=questions,
+            decisions=tuple(decisions),
+        )
+    # Passing eligibility is credit-relevant only for a verified rule. An explored hypothesis is
+    # recorded as eligible-but-denied so no allowed row ever belongs to an unverified rule.
+    decisions.append(decision(rule, "eligibility", obj.skill_name, consumer.name, allowed=rule.is_verified,
+                              reason="" if rule.is_verified else "rule_unverified:eligible_in_exploration_only",
+                              amount=1.0, unit="flag", source=source))
 
     c = rule.pricing_constraints
 
@@ -408,6 +476,14 @@ def price_proxy_rotation(
         max_rule_overlap=c.max_overlapping_explosions_per_target,
         boss_hitbox_radius_m=boss_hitbox_radius_m,
     )
+    # A rule that declares its multi-object overlap as a separate part prices one object until that
+    # part is supported. The rule's own overlap cap is a ceiling, never evidence that overlap occurs.
+    overlap_part = next((p for p in rule.parts if p.id.endswith("_overlap")), None)
+    if overlap_part is not None and not overlap_part.supported and k_overlap > 1:
+        decisions.append(decision(rule, overlap_part.id, obj.skill_name, consumer.name, allowed=False,
+                                  reason=f"part_not_supported:{overlap_part.id}", denied_amount=k_overlap - 1,
+                                  unit="objects", source=source, prerequisites={overlap_part.id: "unknown"}))
+        k_overlap = 1
 
     # 4. Object HP & hit-limit cap
     consumer_hit = max(0.0, float(consumer.average_hit or (solo_dps / consumer_rate)))
@@ -482,8 +558,21 @@ def price_proxy_rotation(
             else:
                 sw_per_obj = min(float(obj.hit_limit), max_sw_in_dur)
             t_active = min(duration_s, sw_per_obj / max(1e-6, per_obj_rate))
-            t_combo = (obj.required_combo / max(0.25, consumer_rate * consumer.hit_prob)) if obj.required_combo > 0 else 0.0
             n_placed = k_overlap
+            # Every placement spends its own combo. One window cannot fund several.
+            combo_hits = obj.required_combo * n_placed
+            t_combo = (combo_hits / max(1e-6, consumer_rate * consumer.hit_prob)) if obj.required_combo > 0 else 0.0
+            if t_combo > SUSTAINED_HORIZON_SECONDS:
+                decisions.append(decision(rule, "placement", obj.skill_name, consumer.name, allowed=False,
+                                          reason="insufficient_combo", denied_amount=n_placed, source=source,
+                                          prerequisites={"combo_per_placement": "missing"}))
+                return ProxyRotationResult(
+                    active=False, tier=tier, status=status, rule_id=resolved_id,
+                    blocked_reason="insufficient_combo", producer_name=obj.skill_name,
+                    consumer_name=consumer.name, solo_baseline_dps=round(solo_dps, 2),
+                    realized_dps=round(solo_dps, 2), bonus_dps=0.0, dps_lift=1.0,
+                    verification_questions=questions, decisions=tuple(decisions),
+                )
             t_place = n_placed * spawner_action_s + swap_s
             active_window = max(t_active, t_combo)
             cycle_s = max(0.25, spawner_cd_s, t_place + active_window)
@@ -492,13 +581,101 @@ def price_proxy_rotation(
             raw_dps = total_dmg / cycle_s
             cycle_mana = (n_placed * spawner_mana) + (consumer_attacks * consumer.mana_cost)
             cycle_life = (n_placed * spawner_life) + (consumer_attacks * consumer.life_cost)
+            decisions.append(decision(
+                rule, "shockwaves", obj.skill_name, consumer.name, allowed=True,
+                amount=n_placed * sw_per_obj, window_s=active_window, source=source,
+                prerequisites={"paid_placement": "established", "combo_per_placement": "established",
+                               "shockwave_cooldown": "established", "hit_limit": "established"},
+                resources_paid={"mana": cycle_mana, "life": cycle_life, "combo_hits": combo_hits},
+            ))
             note = (
                 f"shockwave_on_hit: {n_placed}x proxy, {sw_per_obj:.1f} shockwaves/obj "
                 f"(cd={sw_cd*1000:.0f}ms, limit={'inf' if consumer.unlimited_bell_hits else obj.hit_limit}), cycle={cycle_s:.2f}s"
             )
 
+    elif mode == "chain_burst" and obj.bolt_interval_s > 0:
+        # An object with its own firing interval (Orb of Storms). Interval bolts
+        # come from client data. A cast-triggered bolt needs an observed, paid,
+        # nearby cast while the object is up. Both share one hit limit.
+        n_placed = 1
+        limit = float(obj.hit_limit) if obj.hit_limit and obj.hit_limit > 0 else 0.0
+        t_place = spawner_action_s + swap_s
+        ev = event_evidence
+        casts_per_s = consumer_rate * consumer.hit_prob
+        observed = bool(
+            ev is not None and ev.producer_active and ev.proximity == "established"
+            and ev.paid_actions_in_window is not None and ev.paid_actions_in_window > 0
+        )
+        trigger_part = rule.part("cast_trigger_eligibility")
+        can_trigger = observed and trigger_part is not None and trigger_part.supported and limit > 0
+        # Window ends at the duration or when the shared limit is spent.
+        window = duration_s
+        max_cast = min(float(ev.paid_actions_in_window), casts_per_s * duration_s) if can_trigger else 0.0
+        if can_trigger and casts_per_s > 0:
+            for k in range(int(limit) + 1):  # k interval bolts before the limit is spent
+                need = limit - k
+                w = (need / casts_per_s) if need > 0 else k * obj.bolt_interval_s
+                if need <= max_cast and w <= duration_s and math.floor(w / obj.bolt_interval_s + 1e-9) == k:
+                    window = w
+                    break
+        interval_bolts = math.floor(window / obj.bolt_interval_s + 1e-9)
+        if limit > 0:
+            interval_bolts = min(interval_bolts, limit)
+        elif not limit:
+            interval_bolts = 0.0  # No evidenced cap means no evidenced count.
+        interval_ok = rule.part_supported("interval_bolts") or not rule.parts
+        if not interval_ok:
+            interval_bolts = 0.0
+        decisions.append(decision(
+            rule, "interval_bolts", obj.skill_name, obj.skill_name, allowed=interval_bolts > 0,
+            reason="" if interval_bolts > 0 else ("part_not_supported" if not interval_ok else "no_bolt_in_window"),
+            amount=interval_bolts, window_s=window, source=source,
+            prerequisites=({"paid_placement": "established", "interval": "established", "hit_limit": "established"}
+                           if interval_bolts > 0 else {}),
+            resources_paid={"mana": spawner_mana},
+        ))
+        requested = casts_per_s * window
+        cast_bolts = 0.0
+        if ev is None:
+            why_cast, prereq = "proximity_unobserved", {"producer_active": "unknown", "proximity": "unknown", "paid_cast": "unknown"}
+        elif not ev.producer_active:
+            why_cast, prereq = "producer_not_active", {"producer_active": "missing"}
+        elif ev.proximity == "distant":
+            why_cast, prereq = "cast_not_nearby", {"producer_active": "established", "proximity": "violated"}
+        elif ev.proximity != "established":
+            why_cast, prereq = "proximity_unobserved", {"producer_active": "established", "proximity": "unknown"}
+        elif not ev.paid_actions_in_window or ev.paid_actions_in_window <= 0:
+            why_cast, prereq = "no_paid_cast", {"producer_active": "established", "proximity": "established", "paid_cast": "missing"}
+        elif trigger_part is None or not trigger_part.supported:
+            why_cast, prereq = "part_not_supported", {}
+        elif limit - interval_bolts <= 0:
+            why_cast, prereq = "hit_limit_exhausted", {"producer_active": "established", "proximity": "established",
+                                                       "paid_cast": "established", "hit_limit": "violated"}
+        else:
+            cast_bolts = min(limit - interval_bolts, max_cast, requested)
+            why_cast, prereq = "", {"producer_active": "established", "proximity": "established",
+                                    "paid_cast": "established", "hit_limit": "established"}
+        decisions.append(decision(
+            rule, "cast_trigger_bolts", obj.skill_name, consumer.name, allowed=cast_bolts > 0,
+            reason=why_cast or ("no_cast_in_window" if cast_bolts <= 0 else ""), amount=cast_bolts,
+            denied_amount=0.0 if cast_bolts > 0 else min(requested, limit), window_s=window,
+            prerequisites=prereq if (cast_bolts > 0 or why_cast) else {}, source=(ev.source if ev else source),
+            resources_paid={"mana": cast_bolts * consumer.mana_cost},
+        ))
+        cycle_s = max(0.25, spawner_cd_s, t_place + window)
+        consumer_uses = window * consumer_rate
+        total_triggers = interval_bolts + cast_bolts
+        total_dmg = (consumer_uses * consumer_hit * consumer.hit_prob) + (total_triggers * spawner_hit)
+        raw_dps = total_dmg / cycle_s
+        cycle_mana = spawner_mana + (consumer_uses * consumer.mana_cost)
+        cycle_life = spawner_life + (consumer_uses * consumer.life_cost)
+        note = (
+            f"chain_burst: {interval_bolts:.0f} interval + {cast_bolts:.1f} cast bolt(s) "
+            f"(limit={limit:.0f}) over {cycle_s:.2f}s"
+        )
+
     elif mode == "chain_burst":
-        # Lightning Rod / Orb of Storms chain-triggered bursts
+        # Lightning Rod chain-triggered bursts
         n_placed = k_overlap
         per_rod_triggers = float(obj.hit_limit or 6)
         chains_per_use = max(1, consumer.chains or 2)
@@ -587,6 +764,15 @@ def price_proxy_rotation(
     realized_dps = raw_dps * eta_mana
     bonus_dps = max(0.0, realized_dps - solo_dps)
     lift = (realized_dps / solo_dps) if solo_dps > 1e-6 else (1.0 if realized_dps <= 0 else float("inf"))
+    # Every mode ends with the score delta it applied, so `reconcile(decisions, bonus_dps)` holds for
+    # all of them. Only a verified rule's delta is allowed. An explored hypothesis is recorded as denied.
+    earns = bool(rule.is_verified)
+    decisions.append(decision(
+        rule, "bonus_dps", obj.skill_name, consumer.name, allowed=earns, reason="" if earns else "rule_unverified",
+        amount=bonus_dps, denied_amount=0.0 if earns else bonus_dps, unit="dps", window_s=cycle_s, source=source,
+        prerequisites={"registry_status": "established" if earns else "missing"},
+        resources_paid={"mana": cycle_mana, "life": cycle_life},
+    ))
 
     return ProxyRotationResult(
         active=True,
@@ -609,6 +795,7 @@ def price_proxy_rotation(
         effective_blast_radius_m=round(eff_blast_r_m, 3),
         note=note,
         verification_questions=questions,
+        decisions=tuple(decisions),
         details={
             "mode": mode,
             "spawner_action_s": round(spawner_action_s, 3),

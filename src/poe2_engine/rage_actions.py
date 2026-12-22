@@ -9,6 +9,7 @@ from .melee_discovery import armour_opener, witnessed_stance
 from .melee_cadence import channel_contact
 from .pob_runtime import BuildStats, GroupWitness
 from .rage import RageAction, RageHit, RageRules
+from .scoring import OIL_BARRAGE_USE
 
 if TYPE_CHECKING:
     from .data_extractor import GameData, GemInfo
@@ -61,8 +62,12 @@ def _payoff(gem: GemInfo, stats: BuildStats, w: GroupWitness,
     # a charged release or a held channel spends only once at skill use.
     speed = w.speed
     burst = max(1.0, stats.average_burst_hits)
-    sustained = "channelling" in gem.tags and "sustained" in gem.tags
-    if sustained:
+    barrage = gem.name == "Oil Barrage"
+    sustained = "channelling" in gem.tags and "sustained" in gem.tags and not barrage
+    if barrage:
+        # The channel ends after one group of three Projectiles, so every group is a new use.
+        active, burst = OIL_BARRAGE_USE / speed, 3.0
+    elif sustained:
         active = max(hold, 1 / speed)
         burst = active * speed
     elif "channelling" in gem.tags and (w.channel_time or w.max_stages):

@@ -134,7 +134,7 @@ def test_burst_pays_mana_once_and_does_not_create_spurious_rage_downtime(gd):
 
     stats = replace(event(0).stats, speed=12, mana_cost=180, mana_per_second_cost=2160,
                     mana_regen=200, average_burst_hits=12, rage_regen=5, rage_cost=10)
-    factor, spent = mana_sustainability_factor(stats.mana_cost, stats.speed, 1, False, stats)
+    factor, spent = mana_sustainability_factor(stats.mana_cost, stats.speed, stats)
     assert spent == pytest.approx(180)
     assert factor == 1
     paid = PaidBossRotationMetrics(mana_throttle_mult=factor)

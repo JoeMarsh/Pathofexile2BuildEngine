@@ -18,9 +18,10 @@ from functools import wraps
 from types import SimpleNamespace
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Generator
+from typing import Any, Callable, Generator, Iterable
 
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
+from poe2_engine.combat_mechanics import last_skeleton_offerings
 from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_data, support_family_keys
 from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
 from poe2_engine.gear import synthesize_gear_plan
@@ -1368,6 +1369,14 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
         return ev
 
     base = inspect(xml_text, inspection)
+    spent = last_skeleton_offerings(base.group_witnesses)
+    if spent:
+        groups = _parse_xml_tree_and_skills(xml_text, gd)["skill_groups"]
+        for group in spent:  # witnesses give the main skill index 1
+            index = {1: main_index, main_index: 1}.get(group.index, group.index)
+            groups[index - 1].set("enabled", "false")
+        xml_text = _replace_xml_skill_groups(xml_text, groups, main_group_idx=main_index)
+        base = inspect(xml_text)
     payment = None
     if base.stats.wall_limit:
         from .rotation_payments import REPLAY_CONDITIONS, UnaffordableAction, replay_samples
@@ -2533,6 +2542,8 @@ def optimize_pob_xml(
 
         _emit(f"Benchmarking original {asc.name} — {main_gem.name}...")
         imported_xml = orig_xml
+        offerings = sum(g.skewered > 0 for g in _normalize_witnesses_for_main(
+            insp_orig.get("groupWitnesses") or [], g_idx + 1 if g_idx >= 0 else orig_parsed["main_group_idx"]))
         try:
             orig_xml, ev_orig_raw, original_dps, base_duty_mult, original_rage = _price_xml_rotation(
                 w, gd, main_gem, _sup_objs_from_names(orig_supports), orig_xml,
@@ -2541,6 +2552,9 @@ def optimize_pob_xml(
         except ValueError as exc:
             return {"ok": False, "error": f"Original PoB rotation could not be verified: {exc}"}
         norm_witnesses = ev_orig_raw.group_witnesses
+        if offerings and not any(g.skewered for g in norm_witnesses):
+            auto_filled_notes.append("Your Offering is priced as switched off. "
+                                     "Its casts would keep more than half of your Skeletons out of the fight.")
         _update_paid_scale(ev_orig_raw, orig_supports, norm_witnesses, original_dps)
         try:
             ev_orig = _encounter_view(ev_orig_raw, original_dps, base_duty_mult, original_rage, orig_xml)
@@ -2618,7 +2632,27 @@ def optimize_pob_xml(
         )
         orig_warn_cnt = len(orig_snap.get("warnings") or [])
 
-        def _passes_regression_guardrails(cand_ev: EvaluationResult, _cand_score: float = 0.0) -> bool:
+        def _lineage_supports(names: Iterable[str]) -> list[str]:
+            out = []
+            for name in names:
+                sup = gd.support_gems_by_name.get(name)
+                if sup is not None and ("lineage" in {str(t).lower() for t in (sup.tags or ())} or int(sup.tier or 0) == 0):
+                    out.append(name)
+            return out
+
+        # A budget that excludes Lineage supports also excludes the imported build that uses them. Its damage
+        # is then no baseline: every affordable version may be weaker, and that is still the right answer.
+        budget_bans_lineage = bool(
+            (optimize_gear or optimize_skill_kit) and optimize_supports and eff_mode == "keep_gear"
+            and not is_lineage_allowed_for_tier(tier.name, ev_orig.character_level or 90))
+        _over_g, _, _, _over_links = _find_main_skill_group(
+            orig_parsed["skill_groups"], orig_parsed["main_group_idx"], main_gem.name, gd)
+        over_budget_supports = _lineage_supports(
+            str(g.attrib.get("nameSpec", "")).strip() for g in (_over_links if _over_g >= 0 else ())
+        ) if budget_bans_lineage else []
+
+        def _passes_regression_guardrails(cand_ev: EvaluationResult, _cand_score: float = 0.0,
+                                          *, compare_damage: bool = True) -> bool:
             if not cand_ev.ok:
                 return False
             if was_hydrated or ev_orig.stats.effective_dps < 5000.0:
@@ -2629,7 +2663,7 @@ def optimize_pob_xml(
             c_ehp = float(cand_ev.stats.total_ehp or 0.0)
             o_ehp = float(ev_orig.stats.total_ehp or 0.0)
             # Never accept a candidate that regresses BOTH DPS and EHP!
-            if c_dps < o_dps * 0.995 and c_ehp < o_ehp * 0.995:
+            if compare_damage and c_dps < o_dps * 0.995 and c_ehp < o_ehp * 0.995:
                 return False
             # Count remaining warnings on candidate
             st_c = cand_ev.stats
@@ -2652,7 +2686,7 @@ def optimize_pob_xml(
                 elif c_ms < o_ms - 0.055:
                     return False
             # Any >3% DPS drop requires either curing a real warning OR a major >=20% EHP upgrade (max 15% DPS trade-off)
-            if c_dps < o_dps * 0.97:
+            if compare_damage and c_dps < o_dps * 0.97:
                 if c_dps < o_dps * 0.85:
                     return False
                 if not cured_warning and c_ehp < o_ehp * 1.20:
@@ -4983,8 +5017,12 @@ def optimize_pob_xml(
         if trainer_xml:
             candidates.append(trainer_xml)
         chosen = None
-        for candidate in dict.fromkeys(candidates):
-            if chosen and candidate != trainer_xml:
+        # Affordable builds first. Only when none verifies does the usual comparison with the import apply.
+        replaced_note = ""
+        attempts = [(c, True) for c in dict.fromkeys(candidates)] if over_budget_supports else []
+        attempts += [(c, False) for c in dict.fromkeys(candidates)]
+        for candidate, affordable in attempts:
+            if chosen and (candidate != trainer_xml or (over_budget_supports and not affordable)):
                 continue
             if not candidate or candidate == orig_xml:
                 continue
@@ -4993,6 +5031,8 @@ def optimize_pob_xml(
                 parsed["skill_groups"], parsed["main_group_idx"], main_gem.name, gd
             )
             names = [g.attrib["nameSpec"].strip() for g in links if g.attrib.get("nameSpec")]
+            if affordable and _lineage_supports(names):
+                continue
             try:
                 confirmed, raw, dps, duty, rage = _price_and_cache_xml(
                     candidate, names, group + 1 if group >= 0 else parsed["main_group_idx"],
@@ -5008,16 +5048,25 @@ def optimize_pob_xml(
                 auto_filled_notes.append(f"Skipped a build without a verified pack rotation ({exc}).")
                 continue
             score = score_evaluation(verified, tier, main_gem, est_div, playstyle=eff_ps).overall
-            if not _is_acceptable_upgrade(verified, score):
+            if not (_passes_regression_guardrails(verified, score, compare_damage=False) if affordable
+                    else _is_acceptable_upgrade(verified, score)):
                 continue
             rank = score
             if trainer_xml:
                 report = _sim_with_geometry(verified, wits_for_sim=raw.group_witnesses)
                 rank = joint_fitness(score, report.combined_sim_score)
-                if rank < joint_fitness(score_orig, sim_orig["combined_sim_score"]):
+                if not affordable and rank < joint_fitness(score_orig, sim_orig["combined_sim_score"]):
                     continue
             if chosen is None or rank > chosen[0]:
                 chosen = rank, confirmed, verified, score, rage, candidate == trainer_xml
+                if affordable:
+                    replaced_note = (
+                        f"{', '.join(over_budget_supports)} cannot be bought at this budget, so your main skill now uses "
+                        "supports you can afford. Compare the damage below before switching.")
+        if over_budget_supports:
+            auto_filled_notes.append(replaced_note if replaced_note else (
+                f"{', '.join(over_budget_supports)} cannot be bought at this budget, and no affordable replacement "
+                "passed the checks."))
         if chosen:
             _, confirmed, ev_opt, score_opt, opt_rage, from_trainer = chosen
             if confirmed != opt_xml:

@@ -68,7 +68,7 @@ def test_repeated_unique_inherits_separate_hand_runes_and_prices_two_copies():
 
 def test_locked_charm_prevents_reducing_belt_capacity():
     gear = _weapon_gear()
-    gear.items = _replace_slot_item(gear.items, "Belt", "Rarity: UNIQUE\nToken\nHeavy Belt\nCharm Slots: 2")
+    gear.items = _replace_slot_item(gear.items, "Belt", "Rarity: UNIQUE\nToken\nHeavy Belt\nCharm Slots: 1")
     gear.items.append({"slot": "Charm 3", "raw": "example"})
     assert not _trim_unusable_charms(gear, {"Charm 3"}, False)
     assert not _trim_unusable_charms(gear, set(), True)

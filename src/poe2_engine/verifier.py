@@ -53,9 +53,10 @@ def _probabilistic_uptime(chance_pct: float, hits_per_sec: float, duration_sec: 
     p = max(0.0, min(1.0, float(chance_pct or 0.0) / 100.0))
     if p <= 0.0 or hits_per_sec <= 0.0 or duration_sec <= 0.0:
         return 0.0
-    if p >= 1.0:
-        return 1.0
     expected_hits = hits_per_sec * duration_sec
+    if p >= 1.0:
+        # Guaranteed application still lapses when hits arrive further apart than the effect lasts.
+        return min(1.0, expected_hits)
     return 1.0 - math.pow(1.0 - p, expected_hits)
 
 
@@ -216,11 +217,12 @@ def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
         gems = group.get("gems")
         if not gems or not group.get("enabled", True):
             continue
-        gem = gems[0]
-        if (gem.get("name") in ACTIVATION_BUFF_MARKS and gem.get("enabled", True)
-                and gem.get("enableGlobal1", True)):
-            gem["enableGlobal1"] = False
-            suspended.append(gem)
+        # Hand of Chayula and Called Shots carry the Mark in a later socket.
+        for gem in gems:
+            if (gem.get("name") in ACTIVATION_BUFF_MARKS and gem.get("enabled", True)
+                    and gem.get("enableGlobal1", True)):
+                gem["enableGlobal1"] = False
+                suspended.append(gem)
     return suspended
 
 
@@ -246,18 +248,14 @@ def restore_earned_mark_buffs(
     hits = boss_witnesses(neutral.group_witnesses, one_button)
     rates = _activation_rates(neutral.stats, hits, freeze)
     for mark in suspended:
-        if rates[mark["name"].lower()] * 10 >= 70 and any(w.is_mark and w.gem_name == mark["name"] for w in hits):
+        applied = any((w.is_mark and w.gem_name == mark["name"]) or (w.is_meta and mark["name"] in w.gems) for w in hits)
+        if rates[mark["name"].lower()] * 10 >= 70 and applied:
             mark["enableGlobal1"] = True
 
 
 def has_unfunded_life_cost_drain(stats: Any) -> bool:
     """True when net life-cost drain exceeds 5/s and recovery is below 50% of drain."""
-    xbow_clip = (
-        max(1.0, float(getattr(stats, "bolt_count", 1.0) or 1.0))
-        if float(getattr(stats, "reload_time", 0.0) or 0.0) > 0.0
-        else 1.0
-    )
-    eff_life_drain = float(stats.effective_life_drain_per_sec(xbow_clip=xbow_clip))
+    eff_life_drain = float(stats.effective_life_drain_per_sec())
     eff_life_rec = (
         max(0.0, float(getattr(stats, "life_regen", 0.0) or 0.0))
         + max(0.0, float(getattr(stats, "life_leech_rate", 0.0) or 0.0))
@@ -445,10 +443,12 @@ def witness_earned_config(
     freeze_dc = compute_freeze_duty_cycle(
         main_gem, supports or sup_names, stats, witnesses, one_button=one_button, game_data=game_data
     )
+    from .combat_mechanics import stays_frozen, trinity_affinity
     if freeze_dc.can_freeze_pinnacle:
-        cfg["conditionEnemyFrozen"] = True
-        cfg["conditionFrozenEnemyRecently"] = True
         cfg["conditionEnemyChilled"] = True
+        if stays_frozen(stats, freeze_dc):
+            cfg["conditionEnemyFrozen"] = True
+            cfg["conditionFrozenEnemyRecently"] = True
     else:
         # Chill does not require 100% Poise buildup; earned by Cold hit damage when Cold can chill, or Chilling areas
         # Arctic Armour can retaliate against a melee attacker. A reservation
@@ -462,7 +462,8 @@ def witness_earned_config(
             and not stats.deal_no_elemental
             and not stats.deal_no_cold
             and ("elemental focus" not in sup_set)
-            and (stats.cold_dps > 250.0 or any(gw.freeze_buildup_per_use > 0.05 for gw in active_witnesses))
+            and ((stats.cold_dps > 250.0 and not stats.cannot_chill)
+                 or any(gw.freeze_buildup_per_use > 0.05 for gw in active_witnesses))
         )
         if has_chill_area or can_hit_chill:
             cfg["conditionEnemyChilled"] = True
@@ -536,7 +537,11 @@ def witness_earned_config(
         cfg["multiplierCorrosionStackCount"] = 4
 
     from .spell_delivery import above_ninety_mana
-    hit_speed = max(0.25, stats.speed)
+    from .rotation_optimizer import release_period
+    main_group = next((gw for gw in active_witnesses if gw.index == 1), None)
+    # A charged channel hits once per release. PoB's speed counts its stages.
+    release = release_period(main_gem, main_group, stats.speed)
+    hit_speed = 1 / release if release else max(0.25, stats.speed)
     if above_ninety_mana(stats, tags, supports, active_witnesses, utility_groups):
         cfg["conditionAbove90Mana"] = True
 
@@ -577,14 +582,15 @@ def witness_earned_config(
             for gw in active_witnesses
         )
     )
+    from .combat_mechanics import illusion_charges
     gen_power = (
-        "lingering illusion" in equipped_names
+        illusion_charges(equipped_names)
         or ("siphoning strike" in equipped_names and bool(cfg.get("conditionEnemyShocked")))
         or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
         or ("power siphon" in equipped_names and "sacrifice" in equipped_names)
         or has_combo_power_chimes
     )
-    consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm")
+    consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
     consumes_frenzy_every_use = mlow in ("spiral volley",)
     if stats.resonance_keystone:
         if gen_frenzy and not consumes_power_every_use:
@@ -639,15 +645,7 @@ def witness_earned_config(
 
     # Preserve/witness Trinity Resonance from live elemental damage shares so it is never silently wiped to 0.
     if "trinity" in equipped_names:
-        _shares = stats.damage_shares()
-        _ele_sorted = sorted(
-            (float(_shares.get("Fire", 0.0)), float(_shares.get("Cold", 0.0)), float(_shares.get("Lightning", 0.0))),
-            reverse=True,
-        )
-        if _ele_sorted[0] >= 0.15 and _ele_sorted[1] >= 0.15:
-            cfg["configResonanceCount"] = 300
-        elif _ele_sorted[0] >= 0.30:
-            cfg["configResonanceCount"] = 100
+        cfg["configResonanceCount"] = trinity_affinity(stats.element_rolls)
 
     if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
         cfg["flameWallAddedDamage"] = True
@@ -702,7 +700,8 @@ def witness_earned_config(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):
         cfg["conditionInfusionConsumedRecently"] = True
-    if "eldritch empowerment" in asc_notables and stats.energy_shield > 0.0:
+    # The Totem casts and the player sacrifices nothing.
+    if "eldritch empowerment" in asc_notables and stats.energy_shield > 0.0 and "totem" not in (main_gem.tags or ()):
         cfg["eldritchEmpowermentSacrifice"] = True
     _has_stealth_source = bool(
         {"shadow step", "withering step", "smoke bomb", "grasp of darkness", "darkness", "vanish"} & equipped_names
@@ -898,10 +897,14 @@ def verify_build_spec(
 
     # A paid detonation needs a separate usable skill. A trail or the cloud
     # itself is insufficient to enable the ascendancy's Detonator modifier.
-    from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
+    from .gas_rotation import gas_parts, has_ignited_trail, needs_poisoned_target, paid_ground_stats
     detonation = None
     parts = gas_parts(game_data, main_gem)
+    if (parts and needs_poisoned_target(main_gem) and main_grp["gems"][0].get("statSet") in parts
+            and not witnessed_cfg.get("conditionEnemyPoisoned")):
+        return VerificationReport(valid=False, hard_violations=["unpoisoned_gas_cloud"], witnessed_config=witnessed_cfg)
     if parts and not one_button:
+        from .optimizer import is_usable_detonator
         from .rotation_optimizer import paid_detonation
         active = {g["gems"][0].get("name") for g in util_groups if g.get("gems")
                   and g.get("enabled", True) and g["gems"][0].get("enabled", True)
@@ -915,7 +918,7 @@ def verify_build_spec(
             for w in cloud.group_witnesses:
                 partner = game_data.gems_by_name.get(w.gem_name)
                 if (w.gem_name != main_gem.name and w.gem_name in active and w.average_damage > 0
-                        and w.weapon_set == ev0.active_weapon_set and partner and "detonator" in partner.tags
+                        and w.weapon_set == ev0.active_weapon_set and is_usable_detonator(partner)
                         and paid_detonation(ev0.stats, w, partner, duration=duration)):
                     detonation = (w, partner)
                     break
@@ -941,10 +944,17 @@ def verify_build_spec(
                                  supports=main_sup_gems, one_button=one_button, weapon_set=ev.active_weapon_set)
     from .minion_rage import minion_ramp_stacks
     final_minion = minion_ramp_stacks(main_gem, ev.stats)
+    affinity = witnessed_cfg.get("configResonanceCount")
+    if affinity is not None:  # the conditions above can change which element a hit counts for
+        from .combat_mechanics import trinity_affinity
+        affinity = trinity_affinity(ev.stats.element_rolls)
     if (final_rage != witnessed_cfg.get("multiplierRage", 0)
-            or final_minion != witnessed_cfg.get("multiplierMinionRage", 0)):
+            or final_minion != witnessed_cfg.get("multiplierMinionRage", 0)
+            or affinity != witnessed_cfg.get("configResonanceCount")):
         witnessed_cfg["multiplierRage"] = final_rage
         witnessed_cfg["multiplierMinionRage"] = final_minion
+        if affinity is not None:
+            witnessed_cfg["configResonanceCount"] = affinity
         ev = worker.evaluate_spec(work_spec)
         if not ev.ok:
             return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])

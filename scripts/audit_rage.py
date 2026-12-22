@@ -65,7 +65,7 @@ def _audit(task, worker):
         wall = next(w for w in ev.group_witnesses if w.index == 1)
         partner = next(w for w in ev.group_witnesses if w.index == index)
         stats = ev.stats
-        eta, _ = mana_sustainability_factor(stats.mana_cost, stats.speed, 1, False, stats)
+        eta, _ = mana_sustainability_factor(stats.mana_cost, stats.speed, stats)
         base = wall.own_dps * paid.shatter_overlap / wall.speed + partner.own_dps / partner.speed
         legacy = base / (1 / wall.speed + 1 / partner.speed) * eta * (1 - float(row["utility"]))
         if abs(legacy - float(row[key])) >= 1:

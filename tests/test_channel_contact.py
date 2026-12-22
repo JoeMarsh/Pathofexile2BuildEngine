@@ -49,7 +49,8 @@ def test_native_sustained_attack_cost_excludes_inherent_speed_and_upfront_cost()
         regular = probe("Oil Barrage", "Changeling Talisman")
         fast = probe("Oil Barrage", "Changeling Talisman", "50% more Attack Speed")
         assert fast.mana_cost == regular.mana_cost > 0
-        assert fast.mana_per_second_cost == 1.5 * regular.mana_per_second_cost > 0
+        # The ordinary barrage pays once for each group of Projectiles, and faster attacks fire more groups.
+        assert fast.mana_per_second_cost == pytest.approx(1.5 * regular.mana_per_second_cost) and regular.mana_per_second_cost > 0
         paid = probe("Oil Barrage", "Changeling Talisman",
                      "Skills Cost Life instead of Mana\n50% more Attack Speed")
         assert paid.life_cost == regular.mana_cost

@@ -78,11 +78,20 @@ def test_dependency_and_review_do_not_promote(tmp_path):
 def test_claims_exclusive_across_agents_and_blocked_handoff(tmp_path):
     data = coverage.report()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        tickets = list(pool.map(lambda n: coverage.claim(data, tmp_path, str(n))["ticket"], range(4)))
+        tickets = list(pool.map(lambda n: coverage.claim(data, tmp_path, str(n), kind="research")["ticket"], range(4)))
     assert len({t["rule_id"] for t in tickets}) == 4
     first = tickets[0]
     with pytest.raises(ValueError):
         coverage.finish(tmp_path, "wrong", first["rule_id"], "handoff", "no")
+    with pytest.raises(ValueError, match="Write what you checked"):
+        coverage.finish(tmp_path, first["agent"], first["rule_id"], "blocked", "needs gameplay capture")
+    evidence = tmp_path / (first["rule_id"] + ".evidence.jsonl")
+    evidence.write_text('{"question_id": "q-1", "source": "E3"}')
+    with pytest.raises(ValueError, match="missing minutes"):
+        coverage.finish(tmp_path, first["agent"], first["rule_id"], "blocked", "needs gameplay capture")
+    evidence.write_text(json.dumps(dict(
+        question_id="q-1", source="E2", minutes=5, result="not_found", summary="No thread mentions it", link="none",
+        date="2026-12-22", claim="none", conflicting_accounts=0, reproducibility="none")))
     coverage.finish(tmp_path, first["agent"], first["rule_id"], "blocked", "needs gameplay capture")
     assert coverage.claim(data, tmp_path, "other", rule_id=first["rule_id"])["ticket"] is None
     assert coverage.claim(data, tmp_path, "other", kind="implementation")["work"]["status"] == "verified"

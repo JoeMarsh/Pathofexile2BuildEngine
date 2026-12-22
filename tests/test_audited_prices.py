@@ -1,0 +1,762 @@
+"""Prices the skill and minion audits of 22 December 2026 corrected. Each effect needs its source."""
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from poe2_engine.combat_mechanics import freeze_uptime, stays_frozen, trinity_affinity
+from poe2_engine.data_extractor import load_game_data
+from poe2_engine.optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
+from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
+from poe2_engine.research_search import experiment
+from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, requires_corpse
+from poe2_engine.verifier import witness_earned_config
+
+
+@pytest.fixture(scope="module")
+def gd():
+    return load_game_data()
+
+
+@pytest.fixture(scope="module")
+def worker():
+    instance = PoBWorker()
+    yield instance
+    instance.close()
+
+
+STAFF = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Staff\nRazor Quarterstaff\n--------\nImplicits: 0\nAdds 100 to 200 Physical Damage\n"}
+
+
+DAGGER = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Knife\nGlass Shank\n--------\nImplicits: 0\nAdds 50 to 90 Physical Damage\n"}
+
+
+def price(worker, *groups, level=90, items=(), nodes=(), config=None, class_id=2, **extra):
+    result = worker.evaluate_spec(dict(
+        classId=class_id, ascendancyId=0, level=level, nodes=list(nodes), items=list(items), mainSocketGroup=1,
+        config={"enemyIsBoss": "Pinnacle", **(config or {})}, skills=list(groups), **extra))
+    assert result.ok, result.error
+    return result
+
+
+def group(*names, **extra):
+    return {"gems": [{"name": n, "level": 20, "quality": 0} for n in names], "includeInFullDPS": True, **extra}
+
+
+def stats(**extra):
+    return BuildStats.from_dict({"mana": 5000.0, "manaRegen": 500.0, "speed": 2.0, "effectiveDPS": 1e6, "totalDPS": 1e6, **extra})
+
+
+def test_frozen_locus_needs_a_hit_that_breaks_the_crystal(gd):
+    gem, st = gd.find_gem("Frozen Locus"), stats()
+    main = GroupWitness(index=1, label="Main", gem_name="Frozen Locus", speed=2.)
+    strike = GroupWitness(index=2, label="Combo (Falling Thunder)", gem_name="Falling Thunder", speed=2., average_damage=50_000.)
+    pay = lambda *groups, **kw: evaluate_paid_boss_cycle(gem, [], st, [main, *groups], gd, **kw).realized_paid_dps
+    assert pay() == 0 and pay(strike, one_button=True) == 0
+    assert 0 < pay(strike) <= 5e5, "one leap and one strike for every explosion"
+    for weak in (dict(average_damage=5_000.), dict(is_meta=True), dict(trigger_rate=1.), dict(is_minion=True),
+                 dict(label="Travel (Falling Thunder)")):
+        assert pay(replace(strike, **weak)) == 0
+
+
+def test_eviscerate_without_a_counted_frenzy_source_earns_nothing(gd):
+    main = GroupWitness(index=1, label="Main", gem_name="Eviscerate", speed=2.)
+    engage = GroupWitness(index=2, label="Combo (Engage [frenzy_charge])", gem_name="Engage", speed=2., average_damage=9e4)
+    for one_button in (True, False):
+        paid = evaluate_paid_boss_cycle(gd.find_gem("Eviscerate"), [], stats(removableFrenzy=3), [main, engage], gd,
+                                        one_button=one_button)
+        assert paid.duty_cycle_mult == 0, "Engage needs a Parried enemy, which nothing supplies"
+
+
+def test_infused_parts_need_a_verified_supply_of_infusions(gd):
+    supply = [{"gems": [{"name": "Orb of Storms"}]}]
+    for name in ("Ice Nova", "Spark", "Fireball", "Firestorm", "Ball Lightning"):
+        gem = gd.find_gem(name)
+        known = resolve_stat_set_conditions_from_groups({}, supply, game_data=gd)
+        assert not known["has_infusion"] and (_default_stat_set_for_gem(gem, **known) or 1) == 1, name
+    with experiment({"infusion_remnant_supply_rates"}):
+        assert resolve_stat_set_conditions_from_groups({}, supply, game_data=gd)["has_infusion"]
+
+
+def test_an_uninfused_part_is_not_cut_a_second_time(gd):
+    main = GroupWitness(index=1, label="Main", gem_name="Ice Nova", speed=2., stat_set=1)
+    orb = GroupWitness(index=2, label="Orb", gem_name="Orb of Storms", speed=1.)
+    plain, supplied = (evaluate_paid_boss_cycle(gd.find_gem("Ice Nova"), [], stats(), groups, gd).realized_paid_dps
+                       for groups in ([main], [main, replace(orb, index=1, gem_name="Ice Nova", stat_set=1)]))
+    assert plain == supplied == pytest.approx(1e6)
+    infused = evaluate_paid_boss_cycle(gd.find_gem("Ice Nova"), [], stats(), [replace(main, stat_set=2), orb], gd)
+    assert infused.realized_paid_dps < .3e6
+
+
+def test_trinity_only_gains_affinity_for_the_highest_type():
+    assert trinity_affinity({"Cold": (10, 20)}) == 100
+    assert trinity_affinity({"Cold": (100, 150), "Fire": (1, 3), "Lightning": (1, 90)}) == 100, "lightning never wins"
+    assert 180 < trinity_affinity({"Cold": (100, 150), "Lightning": (10, 240)}) < 200
+    assert trinity_affinity({t: (1, 3) for t in ("Fire", "Cold", "Lightning")}) > 250
+    assert trinity_affinity({}) == trinity_affinity({"Fire": (0, 0)}) == 0
+
+
+def test_a_boss_is_not_frozen_all_the_time():
+    # Preview's own Cast on Freeze formula gives about a third for a strong build.
+    assert 0 == freeze_uptime(0) < freeze_uptime(10) < freeze_uptime(100) < .5
+    once = SimpleNamespace(can_freeze_pinnacle=True, is_consume_payoff=False, primer_buildup_rate_pct_per_sec=60.)
+    assert not stays_frozen(stats(), once)
+    assert stays_frozen(stats(), SimpleNamespace(**{**vars(once), "is_consume_payoff": True})), "paid per Freeze"
+    assert not stays_frozen(stats(), SimpleNamespace(**{**vars(once), "can_freeze_pinnacle": False}))
+
+
+def test_flameblast_crits_once_per_release(gd):
+    gem = gd.find_gem("Flameblast")
+    st = stats(speed=8.0, critChance=22.0, skillFlags={"channel": True})
+    main = GroupWitness(index=1, label="Main", gem_name="Flameblast", speed=8., max_stages=10)
+    earned, _ = witness_earned_config({}, gem, [], [], st, group_witnesses=[main], game_data=gd)
+    assert "conditionCritRecently" not in earned, "3.2 hits in four seconds, not 32"
+    earned, _ = witness_earned_config({}, gem, [], [], replace(st, crit_chance=60.), group_witnesses=[main], game_data=gd)
+    assert earned["conditionCritRecently"]
+
+
+def test_shattering_palm_explodes_once_for_two_strikes(worker):
+    palm = price(worker, group("Shattering Palm"), items=[STAFF])
+    strike = next(g for g in worker.witness_groups() if g.index == 1)
+    # The explosion has 3.74 times the weapon damage at level 20, the strike 1.12 times.
+    explosion = palm.stats.effective_dps - strike.average_damage * strike.speed
+    assert 0 < explosion / strike.speed / strike.average_damage < 3.74 / 1.12 / 2 * 1.25
+
+
+def rare(slot, base, line):
+    return {"slot": slot, "raw": f"Rarity: RARE\nTest Item\n{base}\n--------\nImplicits: 0\n{line}\n"}
+
+
+def test_a_bonus_against_unpoisoned_targets_does_not_help_against_a_poisoned_boss(worker):
+    burst = group("Poisonburst Arrow")
+    burst["gems"][0]["statSet"] = 2
+    line = "60% increased Magnitude of Poison you inflict on targets that are not Poisoned"  # as the passive Low Tolerance
+
+    def poison(line, poisoned):
+        items = [rare("Weapon 1", "Gemini Bow", "Adds 100 to 200 Physical Damage"), rare("Ring 1", "Iron Ring", line)]
+        return price(worker, burst, items=items, config={"conditionEnemyPoisoned": poisoned}).stats.poison_dps
+    plain = poison("", True)
+    assert plain > 100 and poison(line, True) == pytest.approx(plain)
+    assert poison(line, False) == pytest.approx(1.6 * plain, rel=.01), "control: the first poison gets it"
+
+
+def test_an_open_weakness_counts_for_its_share_of_the_fight(worker):
+    line = "25% more damage against enemies with an Open Weakness"  # as the Amazon's Predatory Instinct
+
+    def damage(line, open_):
+        return price(worker, group("Comet"), items=[rare("Ring 1", "Iron Ring", line)],
+                     config={"conditionEnemyHasOpenWeakness": open_}).stats.effective_dps
+    plain = damage("", True)
+    assert damage(line, False) == pytest.approx(plain)
+    # 45% of the life falls 25% faster: 1 / (0.55 + 0.45 / 1.25) = 1.099 at most
+    assert 1.05 < damage(line, True) / plain < 1.1
+
+
+def test_minion_commands_that_need_corpses_allies_or_a_stun_are_not_picked(worker):
+    # Death Storm strikes fallen Skeletons, Explosive Demise spends a weakened ally, and Bonebreaker's second part is
+    # the shockwave of a Heavy Stun. Nothing in the build supplies these.
+    for name in ("Skeletal Storm Mage", "Skeletal Arsonist"):
+        result = price(worker, group(name, autoBestMinionSkill=True), includeExports=True)
+        assert result.stats.effective_dps > 0 and 'skillMinionSkill="1"' in result.pob_xml, name
+    brute = group("Skeletal Brute", autoBestMinionSkill=True)
+    assert price(worker, brute).stats.effective_dps == pytest.approx(123.5, rel=.02), "the strike, without its shockwave"
+
+
+def test_controlled_destruction_helps_spells_only(worker):
+    def ratio(skill, **extra):
+        plain, linked = (price(worker, group(skill, *support, **extra)).stats.effective_dps
+                         for support in ((), ("Controlled Destruction",)))
+        return linked / plain
+    assert ratio("Comet") > 1.05
+    assert ratio("Skeletal Brute", autoBestMinionSkill=True) == pytest.approx(1, abs=.001), "an attack"
+
+
+def test_ruzhan_keeps_three_brands(worker):
+    plain, slower = (price(worker, group("Ruzhan, the Blazing Sword", *support, autoBestMinionSkill=True)).stats
+                     for support in ((), ("Long Fuse I",)))
+    assert plain.minion_speed == slower.minion_speed, "he casts as often"
+    assert 0 < slower.effective_dps < .9 * plain.effective_dps, "but only three brands burn, now for longer"
+
+
+def test_elemental_sundering_earns_only_the_ailments_it_consumes(gd):
+    """"Each Ailment Consumed causes an explosion". The pulse itself deals no damage."""
+    gem = gd.find_gem("Elemental Sundering")
+    stats = BuildStats.from_dict({"effectiveDPS": 1e6, "speed": 2.0, "mana": 1000.0, "manaRegen": 200.0})
+    main = GroupWitness(index=1, label="Main Skill", gem_name=gem.name, speed=2.0)
+
+    def paid(**orb):
+        orbs = [GroupWitness(index=2, label="Shocks", gem_name="Spark", speed=2.0, **orb)] if orb else []
+        return evaluate_paid_boss_cycle(gem, [], stats, [main, *orbs], game_data=gd)
+
+    assert paid().realized_paid_dps == 0 and paid().duty_cycle_mult == 0
+    assert paid(shock_chance=0.0).realized_paid_dps == 0
+    some, more = paid(shock_chance=10.0), paid(shock_chance=40.0)
+    assert 0 < some.realized_paid_dps < more.realized_paid_dps < 1e6
+    # An enemy is immune to a consumed Ailment for a second, so one type pays one explosion per second at most.
+    assert paid(shock_chance=100.0).realized_paid_dps == paid(shock_chance=50.0).realized_paid_dps
+
+
+@pytest.mark.parametrize("name,needs", [
+    ("Detonate Dead", True), ("Volatile Dead", True), ("Decompose", True), ("Kelari's Malediction", True),
+    ("Raise Zombie", False), ("Unearth", False), ("Fireball", False),
+])
+def test_a_lone_boss_leaves_no_corpse(gd, name, needs):
+    gem = gd.find_gem(name)
+    assert requires_corpse(gem) == needs
+    stats = BuildStats.from_dict({"effectiveDPS": 1e6, "speed": 2.0, "mana": 1000.0, "manaRegen": 200.0})
+    main = GroupWitness(index=1, label="Main Skill", gem_name=name, speed=2.0)
+    paid = evaluate_paid_boss_cycle(gem, [], stats, [main], game_data=gd)
+    assert (paid.realized_paid_dps == 0) == needs
+
+
+def test_viper_strike_beside_a_boss_triggers_no_virulent_burst(worker):
+    strike = price(worker, group("Viper Strike"), items=[DAGGER])
+    stab = next(g for g in worker.witness_groups() if g.index == 1)
+    assert strike.stats.poison_dps > 0 and any(i["name"] == "Virulent Burst" for i in worker.skill_instances())
+    # Only the stab and its Poison are paid. The burst would add its own Hit.
+    assert strike.stats.effective_dps == pytest.approx(stab.average_damage * stab.speed + strike.stats.poison_dps, rel=.01)
+
+
+def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worker):
+    def paid(name, frozen=False, items=()):
+        result = price(worker, group(name), items=items, class_id=1, config={"conditionEnemyFrozen": frozen})
+        main = next(g for g in worker.witness_groups() if g.index == 1)
+        return result.stats.effective_dps / (main.average_damage * main.speed)
+
+    talisman = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Talisman\nFamilial Talisman\n--------\nImplicits: 0\nAdds 50 to 90 Physical Damage\n"}
+    claws = paid("Shred", items=[talisman])
+    assert paid("Shred", True, [talisman]) > claws * 1.2, "control: a Frozen boss gets the fragments"
+    assert claws == pytest.approx(1, rel=.02)
+    assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(1, rel=.02)
+
+
+def rate(result):
+    return result.stats.total_dps / result.stats.average_damage
+
+
+def test_a_storm_drops_most_bolts_beside_a_lone_boss(worker):
+    """Firestorm: a bolt every 0.2 s within 3 m, impact 1 m. Rain of Arrows: every 0.08 s within 3.6 m, impact 0.7 m."""
+    bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
+    ring = lambda area: rare("Ring 1", "Iron Ring", area)
+    storm = lambda *items: rate(price(worker, group("Firestorm"), items=items))
+    assert storm() == pytest.approx(5 * (15 / 30) ** 2, rel=.01)
+    assert rate(price(worker, group("Rain of Arrows"), items=[bow])) == pytest.approx(12.5 * (12 / 36) ** 2, rel=.01)
+    assert rate(price(worker, group("Icestorm"))) == pytest.approx(3 / .15 * (14 / 26) ** 2, rel=.01), "three at once"
+    wide = storm(ring("300% increased Area of Effect"))
+    assert 5 / 9 < wide < storm(), "a larger storm spreads the bolts, larger impacts bring back part of it"
+    small = storm(ring("80% reduced Area of Effect"))
+    assert storm() < small <= 5, "never more bolts than fall"
+    comet = price(worker, group("Comet"))
+    assert rate(comet) == pytest.approx(comet.stats.speed, rel=.01), "a single impact is not a storm"
+
+
+def test_other_casts_fit_into_a_falling_storm(gd):
+    main = lambda name: GroupWitness(index=1, label="Main", gem_name=name, speed=2.)
+    curse = GroupWitness(index=2, label="Curse", gem_name="Flammability", speed=1., is_curse=True)
+    duty = lambda name, **kw: evaluate_paid_boss_cycle(
+        gd.find_gem(name), [], stats(skillDuration=6., **kw), [main(name), curse], gd).duty_cycle_mult
+    assert duty("Firestorm") > duty("Comet"), "the storm goes on during the curse"
+    assert duty("Firestorm", speed=.17) < duty("Firestorm"), "no time left when the storm must be recast all the time"
+
+
+def test_only_splash_and_deadly_poison_spread_a_kill():
+    from poe2_engine.sim import PACK_LIFE, POISON_SECONDS, _skill_coverage_factor, _spread_reach
+    strike = SimpleNamespace(name="", tags=["strike", "melee", "attack"])
+    build = lambda *buffs, **kw: replace(
+        stats(physicalDPS=1e6), active_buffs=list(buffs), freeze_buildup_avg=500., shock_chance=100., bleed_chance=100.,
+        ignite_chance=100., **kw)
+    deadly = PACK_LIFE / POISON_SECONDS
+    for herald in ("Herald of Ice", "Herald of Thunder", "Herald of Ash", "Herald of Blood", "Plague Bearer", "Contagion"):
+        assert _spread_reach(strike, build(herald, poison_dps=deadly), 1.) == 0, herald
+    plague = build("Herald of Plague", poison_dps=deadly)
+    assert _spread_reach(strike, plague, 1.) == pytest.approx(1.25 * 1.8)
+    assert _spread_reach(strike, plague, 4.5) == pytest.approx(1.25 * 1.8 / 2), "a wide skill gains less"
+    assert _spread_reach(strike, plague, 9.) == 0
+    assert _spread_reach(strike, build("Herald of Plague", poison_dps=.9 * deadly), 1.) == 0, "the poison has to kill"
+    splash = build("Melee Splash")
+    assert _spread_reach(strike, splash, 1.) == pytest.approx(1.25 * 1.5)
+    assert _spread_reach(SimpleNamespace(name="", tags=["slam", "melee"]), splash, 1.) == 0
+    assert _skill_coverage_factor(strike, stats=plague) > _skill_coverage_factor(strike, stats=build("Herald of Ice"))
+
+
+def test_the_packs_of_one_button_and_minion_builds_are_no_bosses(gd, monkeypatch):
+    from poe2_engine import optimizer, trainer
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.rotation_optimizer import optimize_clear_rotation
+    asked = []
+
+    def evaluate(spec):
+        asked.append(spec["config"])
+        return EvaluationResult(True, 95, "", "", "", 0, 0, replace(stats(), effective_dps=3e6, minion_hit_dps=3e6))
+    worker = SimpleNamespace(evaluate_spec=evaluate, score_supports=lambda **_: {})
+    monkeypatch.setattr(optimizer, "_build_spec_dict", lambda *a, **k: {"skills": [], "config": a[11]})
+    monkeypatch.setattr(trainer, "sync_main_skill_stat_set", lambda *a, **k: None)
+    boss_cfg = {"enemyIsBoss": "Pinnacle", "enemyLevel": 82, "conditionEnemyFrozen": True, "conditionEnemyChilled": True}
+    options = []
+    gem, pack = optimize_clear_rotation(
+        worker, gd, None, None,
+        SimpleNamespace(character_level=95, support_slots=4, is_ssf=False, max_divines=500., gem_level=20, gem_quality=20),
+        gd.find_gem("Incinerate"), [], [], SimpleNamespace(offense_profile=""),
+        SimpleNamespace(main_nodes=[1], weapon_set1_nodes=[], weapon_set2_nodes=[], ascendancy_nodes=[],
+                        attribute_choices={}, ws2_evaluation=None), boss_cfg, one_button=True, options=options)
+    assert gem is None and pack.ok and options == [], "no other skill is tried"
+    assert asked == [{"enemyIsBoss": "None", "enemyLevel": 82, "conditionEnemyChilled": True}]
+
+    army = replace(stats(), effective_dps=2e6, minion_hit_dps=1e6, mana=500.)
+    boss = EvaluationResult(True, 95, "", "", "", 0, 0, army)
+    pack = trainer._army_against_packs(worker, gd.find_gem("Skeletal Frost Mage"), {"config": boss_cfg}, boss, boss).stats
+    assert (pack.effective_dps, pack.minion_hit_dps, pack.mana) == (3e6, 1.5e6, 500.)
+    assert asked[-1]["enemyIsBoss"] == "None" and boss_cfg["enemyIsBoss"] == "Pinnacle"
+
+
+def test_elemental_focus_stops_the_ailments_a_herald_needs(worker):
+    free = price(worker, group("Comet")).stats
+    focus = price(worker, group("Comet", "Elemental Focus")).stats
+    assert free.freeze_buildup_avg > 0 and not free.cannot_chill
+    assert focus.cannot_chill and focus.freeze_buildup_avg == 0 and focus.freeze_chance == 0
+
+
+def test_a_mark_behind_another_skill_is_suspended_as_well():
+    from poe2_engine.verifier import suspend_mark_buffs
+    host = [{"gems": [{"name": "Hand of Chayula"}, {"name": "Freezing Mark"}]}, {"gems": [{"name": "Voltaic Mark"}]},
+            {"gems": [{"name": "Comet"}]}, {"gems": [{"name": "Freezing Mark"}], "enabled": False}]
+    assert [g["name"] for g in suspend_mark_buffs(host)] == ["Freezing Mark", "Voltaic Mark"]
+    assert "enableGlobal1" not in host[2]["gems"][0] and "enableGlobal1" not in host[3]["gems"][0]
+
+
+def test_the_ordinary_oil_barrage_pays_for_every_group(gd, worker):
+    """"Channelling ends after one group of Projectiles", and the next use waits for the start and the locked end."""
+    from poe2_engine.rage_actions import _payoff
+    from poe2_engine.scoring import OIL_BARRAGE_USE as use_time
+    talisman = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nChangeling Talisman\nImplicits: 0"}
+    st = price(worker, group("Oil Barrage"), items=[talisman]).stats
+    assert st.mana_cost > 0
+    assert st.effective_mana_drain_per_sec() == pytest.approx(st.mana_cost * st.speed / use_time, rel=.01)
+    witness = GroupWitness(index=1, label="Main", gem_name="Oil Barrage", speed=6., rage_cost=10., rage_on_hit=2.,
+                           hit_chance=100.)
+    use = _payoff(gd.find_gem("Oil Barrage"), stats(speed=6.), witness, 1., 5.)
+    assert use.duration == pytest.approx(use_time / 6) and use.cost == 10 and len(use.hits) == 3
+    held = _payoff(gd.find_gem("Whirling Assault"), stats(speed=6.), witness, 1., 5.)
+    assert held.duration < use.duration, "only the barrage has the long start"
+
+
+def test_a_clip_bonus_counts_only_bolts_that_were_fired(worker):
+    from poe2_engine.sim import _cold_clip
+    bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nTense Crossbow\nImplicits: 0"}
+    shot = lambda *extra: price(worker, group("Rapid Shot", *extra), items=[bow]).stats
+    plain = shot()
+    assert plain.clip_bonus == 0
+    for support in ("Fresh Clip", "Rapid Clip"):
+        fed = shot(support)
+        assert fed.clip_bonus > .3
+        assert fed.average_damage == pytest.approx(plain.average_damage * (1 + fed.clip_bonus), rel=.04)
+    assert _cold_clip(2., 5., 0.) == 2. and _cold_clip(2., 0., 1.5) == 2., "no bonus, or no pause"
+    assert 2. < _cold_clip(2., 1., 1.5) < _cold_clip(2., 20., 1.5) < 5., "at most the time without the bonus"
+    t = _cold_clip(2., 5., 1.5)
+    assert t * (1 + 1.5 * t / (t + 5)) == pytest.approx(2 * 2.5), "same monster life at the lower damage"
+
+
+def test_nobody_stands_in_a_mana_tempest_for_the_whole_fight(worker):
+    """The storm drains more with every Spell. Its effect lingers 2 s, its cooldown of 1 s starts afterwards."""
+    alone = price(worker, group("Arc")).stats.average_damage
+    storm = price(worker, group("Arc"), {"gems": [{"name": "Mana Tempest", "level": 20, "quality": 0}]}).stats
+    low = price(worker, group("Arc"), {"gems": [{"name": "Mana Tempest", "level": 1, "quality": 0}]}).stats
+    assert low.average_damage / alone == pytest.approx(1 + .40 * .75, abs=.02), "level 1 gives 40% as Lightning"
+    assert storm.average_damage > low.average_damage
+    melee = lambda *g: price(worker, group("Falling Thunder"), *g, items=[STAFF]).stats.average_damage
+    assert melee({"gems": [{"name": "Mana Tempest", "level": 20}]}) == pytest.approx(melee()), "Spells only"
+
+
+def test_a_storm_counts_its_share_of_bolts_once_in_maps(gd):
+    """Each monster takes the share of bolts that land near it, so the pack count uses the storm, not one impact."""
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    shape = lambda name: resolve_skill_geometry(name)
+    cover = lambda name, geo: _skill_coverage_factor(gd.find_gem(name), 1.0, stats(), geo)
+    storm = shape("Firestorm")
+    if storm is None:
+        pytest.skip("needs the extracted game index")
+    assert (storm.radius_m, storm.secondary_radius_m) == (1.0, 3.0)
+    single = replace(storm, granted_effect_id="Other")
+    assert cover("Firestorm", storm) > cover("Firestorm", single)
+    assert cover("Firestorm", storm) == pytest.approx(cover("Firestorm", replace(single, radius_m=3., secondary_radius_m=0.)))
+    assert shape("Rain of Arrows").range_m == shape("Toxic Growth").range_m == 7.5, "a bow does not shoot half a metre"
+
+
+def test_every_support_that_blocks_elemental_ailments_is_known_to_the_search(gd):
+    """"Supported Skills cannot themselves inflict Elemental Ailments." Elemental Confluence was missing in the search."""
+    from poe2_engine.optimizer import _NO_ELE_AILMENT_SUPPORTS, infer_earned_config
+    from poe2_engine.verifier import witness_earned_config as earned
+    blocks = {n.lower() for n, g in gd.gems_by_name.items() if g.is_support
+              and "inflict elemental ailments" in (g.description or "").lower()}
+    assert {"elemental confluence", "elemental focus"} == blocks <= _NO_ELE_AILMENT_SUPPORTS
+    gem, st = gd.find_gem("Ice Strike"), stats(coldDPS=1e6)
+    main = GroupWitness(index=1, label="Main", gem_name="Ice Strike", speed=2.)
+    for name, chills in (("Elemental Confluence", False), ("Elemental Focus", False), ("Close Combat II", True)):
+        support = gd.find_gem(name)
+        assert bool(infer_earned_config({}, gem, [], supports=[support], eval_stats=st).get("conditionEnemyChilled")) == chills
+        flagged = replace(st, cannot_chill=not chills)
+        cfg, _ = earned({}, gem, [support], [], flagged, group_witnesses=[main], game_data=gd)
+        assert bool(cfg.get("conditionEnemyChilled")) == chills
+
+
+FLASK = {"mana": dict(capacity=75, cost=10, duration=3, amount=600, gain=1, regen=0)}
+
+
+def test_curses_and_offerings_pay_mana_from_the_same_budget_as_the_main_skill():
+    from poe2_engine.rotation_optimizer import mana_income, mana_sustainability_factor, utility_upkeep
+    curse = GroupWitness(index=2, label="Curse", gem_name="Despair", mana_cost=300, duration=10, is_curse=True)
+    offering = GroupWitness(index=3, label="Utility", gem_name="Pain Offering", mana_cost=240, duration=8, is_minion=True)
+    aura = replace(curse, index=4, is_reservation=True)
+    clear = replace(curse, index=5, label="Clear (Other)")
+    assert utility_upkeep([curse, offering, aura, clear]) == 60
+    assert utility_upkeep([curse, offering], one_button=True) == 0
+    st = stats(manaRegen=100, manaUnreserved=600, manaCost=60, speed=2)
+    share = lambda s: mana_sustainability_factor(s.mana_cost, s.speed, s)[0]
+    assert mana_income(st, 60) == 110 and share(st) == pytest.approx(110 / 120)
+    cursed = replace(st, upkeep_mana=60)
+    assert share(cursed) == pytest.approx(50 / 120)
+    # Seven whole uses of 600 mana in a minute add 70 per second.
+    assert mana_income(replace(cursed, recovery_flasks=FLASK), 60) == 120
+    assert share(replace(cursed, recovery_flasks=FLASK)) == 1
+    assert share(replace(cursed, recovery_flasks={})) == pytest.approx(50 / 120), "an empty slot helps nobody"
+
+
+def test_the_boss_fight_charges_utility_casts_every_second():
+    from poe2_engine.sim import simulate_boss_encounter
+    st = stats(life=1e6, lifeUnreserved=1e6, mana=300, manaUnreserved=300, manaCost=50, speed=2, manaRegen=110, effectiveDPS=60_000)
+    st = replace(st, recovery_flasks={})
+    up = [simulate_boss_encounter(replace(st, upkeep_mana=u), "ladder_xesht", runs=6, seed=3).mana_uptime for u in (0, 60)]
+    assert up[0] == 1 > up[1] + .2
+    flask = replace(st, upkeep_mana=60, recovery_flasks=FLASK)
+    assert simulate_boss_encounter(flask, "ladder_xesht", runs=6, seed=3).mana_uptime > up[1]
+
+
+def test_kurgals_leash_needs_a_command_that_a_lone_boss_allows(worker):
+    """Death Storm needs a fallen Skeleton and Explosive Demise a weakened Minion."""
+    gems = lambda *names: dict(gems=[dict(name=n, level=20, quality=0) for n in names], includeInFullDPS=True)
+    staff = [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nRattling Sceptre\nImplicits: 0"}]
+    gain = {n: price(worker, gems(n, "Kurgal's Leash"), items=staff).stats.effective_dps
+            / price(worker, gems(n), items=staff).stats.effective_dps
+            for n in ("Skeletal Brute", "Skeletal Sniper", "Skeletal Storm Mage", "Skeletal Arsonist")}
+    assert gain["Skeletal Brute"] > 1.1 and gain["Skeletal Sniper"] > 1.1
+    assert gain["Skeletal Storm Mage"] == gain["Skeletal Arsonist"] == 1
+
+
+def test_bombs_of_a_skeletal_arsonist_do_not_explode_gas_clouds(worker):
+    gems = lambda name: dict(gems=[dict(name=name, level=20, quality=0)], includeInFullDPS=name == "Skeletal Sniper", autoBestMinionSkill=True)
+    talisman = [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nChangeling Talisman\nImplicits: 0"}]
+    sniper = lambda *others: price(worker, gems("Skeletal Sniper"), *map(gems, others), items=talisman).stats.effective_dps
+    alone = sniper()
+    assert alone > 0 and sniper("Skeletal Arsonist") == alone and sniper("Rolling Magma") > 1.5 * alone
+
+
+def test_hand_of_chayula_is_a_strike_that_breaks_the_crystal(gd):
+    """"Dash to an enemy and Strike them". Other Meta skills only trigger what sits in their sockets."""
+    from poe2_engine.rotation_optimizer import crystal_breaker
+    gem, st = gd.find_gem("Frozen Locus"), stats(speed=2)
+    hand = GroupWitness(index=2, label="Curse", gem_name="Hand of Chayula", speed=1.4, average_damage=45_000, is_meta=True)
+    assert crystal_breaker(gem, st, [hand]) is hand
+    assert crystal_breaker(gem, st, [replace(hand, average_damage=15_000)]) is None, "the crystal survives a weak hit"
+    assert crystal_breaker(gem, st, [replace(hand, gem_name="Cast on Freeze")]) is None
+    assert crystal_breaker(gem, st, [hand], one_button=True) is None
+
+
+def test_embers_wait_until_the_player_stops_casting(worker):
+    """"Recasting this spell resets the duration for all active Embers". Each Ember fired strengthens the next."""
+    plain = price(worker, group("Ember Fusillade")).stats
+    better = price(worker, {"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 20}]}).stats
+    assert plain.speed == pytest.approx(1.613, abs=.002), "2.5 casts per second without the pause"
+    assert plain.average_damage == pytest.approx(130.54 * (1 + .05 * 9 / 2), rel=.01)
+    assert better.speed == plain.speed and better.average_damage > 1.05 * plain.average_damage
+
+
+def test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one(worker):
+    """One Poison counts, and four or five shots are active. Preview's own estimate shows with a typed stack count."""
+    import random
+    burst = group("Poisonburst Arrow")
+    burst["gems"][0]["statSet"] = 2
+    bow = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Bow\nWarmonger Bow\n--------\nImplicits: 0\n"
+           "Adds 50 to 450 Physical Damage\n+30% to Critical Hit Chance\n"}
+
+    def poison(count=0):
+        s = price(worker, burst, items=[bow], config={"multiplierPoisonOnEnemy": count} if count else {}).stats
+        return s.poison_dps, s
+    exact, s = poison()
+    crit, active = s.crit_chance / 100, s.speed * 4
+    assert crit == pytest.approx(.35) and active == pytest.approx(4.8)
+    # Preview: middle roll for one Poison, 6/7 of the range for the best of six, each with its share of double damage.
+    middle, high = poison(1)[0] / (1 + crit), poison(6)[0] / (2 - (1 - crit) ** 6)
+    width = (high - middle) / (6 / 7 - 1 / 2)
+    r = random.Random(1)
+    one = lambda: (middle + width * (r.random() - .5)) * (2 if r.random() < crit else 1)
+    best = [max(one() for _ in range(5 if r.random() < .8 else 4)) for _ in range(60_000)]
+    assert exact == pytest.approx(sum(best) / len(best), rel=.01)
+
+
+def test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge():
+    from poe2_engine.rotation_optimizer import energy_shield_plan, energy_shield_share
+    from poe2_engine.sim import simulate_boss_encounter
+    from test_sim_v3 import _make_stats
+    pool = dict(energy_shield=3000., es_recharge_rate=1000., es_recharge_delay=2., speed=2., skill_flags={"channel": True})
+    free, paid = BuildStats.from_dict({}), BuildStats.from_dict({})
+    free, paid = replace(free, **pool), replace(paid, es_per_second_cost=250., **pool)
+    assert energy_shield_plan(free) == (1., 0.)
+    share, pause = energy_shield_plan(paid)
+    assert .5 < share < .9 and pause > 2, "a pause lasts longer than the delay"
+    # The pause pays exactly for the rest: pool + recharge = cost x time in use.
+    rests = round(60 * (1 - share) / pause)
+    assert 3000 + 1000 * rests * (pause - 2) == pytest.approx(250 * 60 * share, rel=.01)
+    assert energy_shield_plan(replace(paid, es_recharge_rate=0.))[0] == pytest.approx(3000 / 250 / 60)
+    assert energy_shield_plan(replace(paid, es_regen=300.))[0] == 1
+    assert energy_shield_share(paid, share / 2) == 1, "a pause for mana refills the shield as well"
+    fights = [simulate_boss_encounter(
+        _make_stats(effective_dps=500_000, energy_shield=9000., es_recharge_rate=1500., es_per_second_cost=cost,
+                    skill_flags={"channel": True}), "pinnacle_boss", runs=60, seed=5) for cost in (0., 400.)]
+    assert fights[1].avg_ttk_seconds > 1.1 * fights[0].avg_ttk_seconds
+    assert fights[1].survival_rate < fights[0].survival_rate, "the shield that pays does not protect"
+
+
+def test_a_living_bomb_needs_another_hit_that_sets_it_off(gd):
+    gem, st = gd.find_gem("Living Bomb"), stats()
+    main = GroupWitness(index=1, label="Main", gem_name="Living Bomb", speed=2.)
+    bolt = GroupWitness(index=2, label="Combo (Comet)", gem_name="Comet", speed=1., average_damage=50_000.)
+    pay = lambda *groups, **kw: evaluate_paid_boss_cycle(gem, [], st, [main, *groups], gd, **kw)
+    assert pay().realized_paid_dps == pay(bolt, one_button=True).realized_paid_dps == 0
+    # 142,606 damage take three hits: half a second to plant, three to fill, for one blast and the three hits.
+    assert pay(bolt).realized_paid_dps == pytest.approx((5e5 + 1.5e5) / 3.5, rel=.02)
+    assert pay(replace(bolt, average_damage=5_000.)).realized_paid_dps == 0, "the seed is gone after 15 seconds"
+
+
+def test_a_burn_outlasts_the_release_of_flameblast(gd):
+    from poe2_engine.scoring import lasting_share, realized_cycle_dps_multiplier
+    gem = gd.find_gem("Flameblast")
+    hits = realized_cycle_dps_multiplier(gem, 5.)
+    assert hits == pytest.approx(2 / 2.6)
+    burning = replace(stats(), effective_dps=1e6, total_dot_dps=6e5)
+    assert realized_cycle_dps_multiplier(gem, 5., lasting_share(burning)) == pytest.approx(.6 + .4 * hits)
+
+
+def test_a_boss_fight_starts_with_one_reloaded_clip():
+    from poe2_engine.sim import _ClipClock
+    gun = replace(stats(), clip_bonus=1.65, clip_parts=[[8., 1.]], bolt_count=100., firing_rate=22., effective_reload_time=.33)
+    assert _ClipClock.of(replace(gun, clip_bonus=0.)) is None
+    clock = _ClipClock.of(gun)
+    steps = [clock.advance(.1, 1.) for _ in range(4000)]
+    assert sum(steps[2000:]) / 2000 == pytest.approx(1, abs=.05), "steady fire is what the price holds"
+    assert sum(steps[:50]) / 50 < .85
+    for _ in range(100):
+        clock.advance(.1, 0.)
+    assert sum(clock.advance(.1, 1.) for _ in range(30)) / 30 < .6, "nothing was reloaded while the boss was immune"
+
+
+def test_the_price_uses_the_affinity_of_the_final_build(worker, gd, monkeypatch):
+    from poe2_engine import combat_mechanics
+    from poe2_engine.verifier import verify_build_spec
+    counts = iter([187, 101])
+    monkeypatch.setattr(combat_mechanics, "trinity_affinity", lambda rolls: next(counts, 101))
+    spec = dict(classId=2, ascendancyId=0, level=90, nodes=[], items=[STAFF], mainSocketGroup=1, activeWeaponSet=1,
+                config={"enemyIsBoss": "Pinnacle"}, skills=[group("Falling Thunder"), group("Trinity", label="Spirit (Trinity)")])
+    report = verify_build_spec(worker, gd, spec, gd.find_gem("Falling Thunder"))
+    assert report.witnessed_config["configResonanceCount"] == 101
+
+
+def test_maps_decide_between_the_best_clear_skills():
+    from dataclasses import dataclass
+    from poe2_engine.trainer import CLEAR_GROUP_COST, _fastest_clear
+
+    @dataclass
+    class Encounter:
+        active_clear_gem: object
+        map_eval_for_sim: object
+        clear_geometry: object = None
+        pack_clear_options: object = None
+
+        def simulate(self, **_):
+            return SimpleNamespace(combined_sim_score=self.map_eval_for_sim.score, mapper_sim_score=0.)
+    skill = lambda name, score, extra: (name and SimpleNamespace(name=name), SimpleNamespace(stats=None, score=score), extra)
+    pick = lambda *options: _fastest_clear(Encounter(None, None), options, lambda clear, solo: [solo]).map_eval_for_sim.score
+    assert pick(skill(None, 50, False), skill("Volcano", 60, True), skill("Fireball", 55, True)) == 60
+    assert pick(skill(None, 50, False), skill("Volcano", 50 + CLEAR_GROUP_COST / 2, True)) == 50, "not worth another button"
+
+
+def test_a_partner_that_needs_the_same_hands_adds_no_full_rate_damage():
+    from poe2_engine.rotation_optimizer import share_partner_time
+    skills = lambda: [{"label": f"Co-DPS ({n})", "includeInFullDPS": True} for n in (
+        "Lightning Rod [lightning_rod]", "Sunder [wall_shatter]", "Tempest Bell [tempest_bell]", "Dark Effigy [chaos_dot]")]
+    added = {}
+    for main in ("Forge Hammer", "Shield Wall"):
+        groups = skills()
+        share_partner_time(SimpleNamespace(name=main), groups)
+        added[main] = [g["includeInFullDPS"] for g in groups]
+        assert [g["label"][:6] == "Co-DPS" for g in groups] == added[main]
+    assert added == {"Forge Hammer": [False, False, True, True], "Shield Wall": [False, True, True, True]}
+
+
+def test_a_clear_skill_has_to_be_usable_and_gets_no_free_lineage_support(gd, monkeypatch):
+    from poe2_engine import optimizer, trainer
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.rotation_optimizer import optimize_clear_rotation
+    linked = {}
+
+    def spec(cls, asc, level, main, supports, *_, **__):
+        linked.setdefault(main.name, []).extend(supports)
+        return {"skills": [{"gems": [{"name": g.name} for g in (main, *supports)]}]}
+
+    def evaluate(s):
+        needs = 86.0 if s["skills"][0]["gems"][0]["name"] in ("Volcano", "Fireball") else 0.0
+        return EvaluationResult(True, 95, "", "", "", 0, 0, replace(stats(), str_val=17.0, req_str=needs))
+    monkeypatch.setattr(optimizer, "_build_spec_dict", spec)
+    monkeypatch.setattr(trainer, "sync_main_skill_stat_set", lambda *a, **k: None)
+    options = []
+    optimize_clear_rotation(
+        SimpleNamespace(evaluate_spec=evaluate, score_supports=lambda **_: {}), gd, None, None,
+        SimpleNamespace(character_level=95, support_slots=4, is_ssf=False, max_divines=500., gem_level=20, gem_quality=20),
+        gd.find_gem("Incinerate"), [], [], SimpleNamespace(offense_profile=""),
+        SimpleNamespace(main_nodes=[1], weapon_set1_nodes=[], weapon_set2_nodes=[], ascendancy_nodes=[],
+                        attribute_choices={}, ws2_evaluation=None), {}, options=options)
+    names = [o[0].name for o in options if o[0]]
+    assert len(names) == 3 and not {"Volcano", "Fireball"} & set(names), "others take the free places"
+    assert all(linked[n] for n in names) and not any(s.is_lineage for n in names for s in linked[n])
+
+
+def test_a_pack_dies_after_whole_uses():
+    from poe2_engine.sim import _use_seconds, _whole_uses
+    fireball, minion = SimpleNamespace(tags=["spell", "projectile"]), SimpleNamespace(tags=["minion"])
+    assert _use_seconds(fireball, stats(speed=2.), .5) == 1.0
+    assert _use_seconds(minion, stats(), 1.) == _use_seconds(fireball, stats(skillFlags={"paid_contact_cycle": True}), 1.) == 0
+    assert _whole_uses(.4, 1., 29e3, 1e6, 1.) == .4, "one use for the whole pack"
+    assert _whole_uses(.4, 1., 29e3, 1e6, 8 / 3) == pytest.approx(.4 + 5 / 3), "the rest of the damage helps nobody else"
+    assert _whole_uses(.4, 1., 29e3, 28e3, 1.) == 1.4
+
+
+def test_dead_monsters_stop_attacking():
+    from poe2_engine.sim import _attackers_left
+    assert _attackers_left(.3, 3., 1.) == 1.0, "a skill that reaches all of them kills them all at the end"
+    assert _attackers_left(.3, .2, 4.) == 1.0
+    assert _attackers_left(0., 3., 2.) == pytest.approx(.75)
+    assert 0.5 < _attackers_left(.3, 3., 100.) < .56
+
+
+def test_projectiles_that_share_a_target_reach_no_other(gd):
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    st = stats(projectileCount=10)
+    shape = resolve_skill_geometry("Incendiary Shot", eval_stats=st)
+    reach = lambda s: _skill_coverage_factor(gd.find_gem("Incendiary Shot"), 1.0, s, shape)
+    assert reach(replace(st, can_shotgun=True)) == reach(replace(st, projectile_count=1, can_shotgun=True)) < reach(st)
+
+
+def test_embers_reach_a_pack_only_after_their_pause():
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    assert resolve_skill_geometry("Ember Fusillade").fuse_s == 1.3
+    assert resolve_skill_geometry("Ember Fusillade", eval_stats=stats(skillDuration=.9)).fuse_s == .9
+
+
+def test_an_orb_fires_every_four_seconds_however_fast_it_is_cast(gd):
+    from poe2_engine.scoring import realized_cycle_dps_multiplier
+    orb = gd.find_gem("Orb of Storms")
+    assert [2 * realized_cycle_dps_multiplier(orb, 2.), 3 * realized_cycle_dps_multiplier(orb, 3.)] == [.25, .25]
+
+
+def test_maps_charge_a_skill_that_is_paid_with_energy_shield(gd):
+    from poe2_engine.sim import simulate_map_run
+    gem = gd.find_gem("Soul Extraction")
+    st = replace(stats(speed=3.0), effective_dps=3e5, life=2000., energy_shield=5000., es_recharge_rate=700., es_recharge_delay=2.,
+                 fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=9000., min_ele_max_hit=15000.)
+    run = lambda s: simulate_map_run(s, main_gem=gem, runs=200, seed=3)
+    free, paid = run(st), run(replace(st, es_per_second_cost=200.0))
+    assert paid.deathless_rate < free.deathless_rate - .2, "a shield that is paid out and not recharged protects less"
+
+
+def partner(name, **extra):
+    return GroupWitness(index=2, label=f"Combo ({name})", gem_name=name, **{"speed": 2., "action_rate": 2., **extra})
+
+
+def test_projectiles_that_overlap_do_not_multiply_the_ignite(gd):
+    """Several projectiles hit one boss together, but only the strongest Ignite burns."""
+    gem = gd.find_gem("Fragmentation Rounds")
+    st = stats(canShotgun=True, projectileCount=6)
+    pay = lambda s: evaluate_paid_boss_cycle(gem, [], s, [], gd)
+    hits, half = pay(st), pay(replace(st, ignite_dps=5e5))
+    assert hits.shotgun_overlap > 1.5
+    assert half.realized_paid_dps == pytest.approx(hits.realized_paid_dps * (1 + 1 / hits.shotgun_overlap) / 2, rel=1e-3)
+    assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == pytest.approx(hits.realized_paid_dps / hits.shotgun_overlap, rel=1e-3)
+
+
+def test_a_partner_costs_the_time_of_its_action_and_not_its_cooldown(gd):
+    gem = gd.find_gem("Rolling Slam")
+    pay = lambda *g: evaluate_paid_boss_cycle(gem, [], stats(), [GroupWitness(index=1, label="Main", gem_name=gem.name, speed=2.), *g], gd).realized_paid_dps
+    often, waits = partner("Boneshatter"), partner("Boneshatter", speed=.1, cooldown=10.)
+    assert pay(often) == pytest.approx(pay() * 4 / 4.5, rel=.01)
+    assert pay(waits) == pytest.approx(pay() * 10 / 10.5, rel=.01)
+
+
+def test_a_storm_keeps_falling_while_the_partner_is_cast(gd):
+    storm = stats(speed=1., skillDuration=6.)
+    pay = lambda s, *g: evaluate_paid_boss_cycle(gd.find_gem("Firestorm"), [], s, list(g), gd).realized_paid_dps
+    assert pay(storm, partner("Fireball")) == pay(storm)
+    short = replace(storm, skill_duration=.9)
+    assert pay(short, partner("Fireball")) < pay(short), "a storm that ends sooner loses the time of the cast"
+
+
+def test_snap_is_paid_for_the_ailments_its_partner_supplies(gd):
+    """Orb of Storms fires a bolt every four seconds, not one and a half a second."""
+    pay = lambda *g: evaluate_paid_boss_cycle(gd.find_gem("Snap"), [], stats(), [GroupWitness(index=1, label="Main", gem_name="Snap", speed=2.), *g], gd).realized_paid_dps
+    orb = partner("Orb of Storms", duration=12., shock_chance=100.)
+    ball = partner("Ball Lightning", shock_chance=100.)
+    assert pay() == 0, "no Ailment, no damage"
+    assert 0 < pay(orb) < .15 * 1e6 < pay(ball) < .5 * 1e6
+
+
+def test_the_activator_pays_the_mana_of_a_triggered_main_skill(gd):
+    gem, st = gd.find_gem("Comet"), stats(mana=300., manaRegen=20., manaCost=400.)
+    cheap = GroupWitness(index=2, label="Trigger activator (Spark)", gem_name="Spark", speed=2., mana_cost=5.)
+    pay = lambda *g, **kw: evaluate_paid_boss_cycle(gem, [], st, list(g), gd, **kw).mana_throttle_mult
+    assert pay(cheap) == 1 > pay()
+    assert pay(cheap, one_button=True) == pay(), "one button has no second skill to press"
+    assert pay(replace(cheap, mana_cost=400.)) < 1
+
+
+def test_a_pack_is_not_counted_once_for_every_minion(gd):
+    """The damage is the army's. The client gives a Brute's strike one target and a Fire Bomb a radius of 1.6 m."""
+    from poe2_engine.sim import _skill_coverage_factor, _use_seconds
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    army = stats(speed=0., minionHitDPS=2e4, minionSpeed=1.)
+    reach = lambda name, s: _skill_coverage_factor(gd.find_gem(name), 1., s, resolve_skill_geometry(name, eval_stats=s))
+    assert reach("Skeletal Brute", army) == reach("Skeletal Sniper", army) == 1
+    assert reach("Skeletal Arsonist", replace(army, minion_area_radius=16.)) == pytest.approx(3)
+    assert reach("Skeletal Storm Mage", replace(army, minion_chains=2.)) == pytest.approx(2.7)
+    assert _skill_coverage_factor(gd.find_gem("Tamed Companion"), 1., army) == 1, "no shape is no reason for a pack"
+    # Fifty Minions with one attack a second each: whole attacks, one after the other.
+    assert _use_seconds(gd.find_gem("Skeletal Brute"), army, 1.) == pytest.approx(1 / 50)
+
+
+def test_a_cone_and_a_bolt_reach_what_their_shape_covers(gd):
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    shape = lambda name: resolve_skill_geometry(name)
+    if shape("Incinerate") is None:
+        pytest.skip("needs the extracted game index")
+    reach = lambda name, geo=None: _skill_coverage_factor(gd.find_gem(name), 1., stats(), geo or shape(name))
+    flame = shape("Incinerate")
+    assert flame.spread_deg == 20 and 2 < reach("Incinerate") < 3.5
+    assert reach("Incinerate", replace(flame, spread_deg=100.)) > reach("Incinerate")
+    assert reach("Rapid Shot") == reach("Essence Drain") == 1, "a plain bolt hits one monster"
+    assert reach("Fireball") > 2 and reach("Explosive Shot") > reach("Fireball"), "the explosion counts by its radius"
+
+
+def test_the_bridge_reports_the_radius_of_the_minions_own_skill(worker):
+    sceptre = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sceptre\nRattling Sceptre\n--------\nImplicits: 0\n"}
+    read = lambda name: price(worker, group(name), items=[sceptre]).stats
+    assert read("Skeletal Arsonist").minion_area_radius == pytest.approx(16, abs=1)
+    assert read("Skeletal Brute").minion_area_radius == 0
+    assert read("Skeletal Storm Mage").minion_chains >= 1
+
+
+def test_maps_do_not_multiply_the_burn_of_overlapping_projectiles(gd):
+    from poe2_engine.sim import PackClearOption, _prepare_clear_option
+    st = stats(canShotgun=True, projectileCount=6)
+    damage = lambda s: _prepare_clear_option(PackClearOption(gem=gd.find_gem("Fragmentation Rounds"), stats=s, geometry=None, mode="main"))[1]
+    assert damage(replace(st, ignite_dps=1e6)) == pytest.approx(damage(replace(st, projectile_count=1.)))
+    assert damage(replace(st, ignite_dps=5e5)) < damage(st)

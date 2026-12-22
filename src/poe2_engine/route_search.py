@@ -78,12 +78,11 @@ def _route_payment(probe):
         life -= continuous_life
         mps, lps = continuous_mana * rate, continuous_life * rate
     else:
-        clip = max(1.0, st.bolt_count) if st.reload_time > 0 else 1.0
-        rate = max(0.0, st.speed) * duty / max(clip, st.average_burst_hits)
+        rate = max(0.0, st.speed) * duty / st.hits_per_use()
         mana, life = st.mana_cost, st.life_cost
         # PoB's per-second figure may already include the price per use.
-        mana_rate = st.effective_mana_drain_per_sec(st.speed, clip)
-        life_rate = st.effective_life_drain_per_sec(st.speed, clip)
+        mana_rate = st.effective_mana_drain_per_sec(st.speed)
+        life_rate = st.effective_life_drain_per_sec(st.speed)
         if st.blood_magic:
             life_rate -= mana_rate  # conversion is applied below for both paths
         mps = max(0.0, mana_rate * duty - mana * rate)

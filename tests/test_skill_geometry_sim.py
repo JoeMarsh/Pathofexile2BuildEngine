@@ -377,7 +377,12 @@ def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
 
     dp_arc, _ = _build_telegraph_dodge_profile(st, arc, geometry=geo_arc)
     dp_arc_blink, _ = _build_telegraph_dodge_profile(st_blink, arc, geometry=geo_arc)
-    assert dp_arc_blink > dp_arc + 0.02
+    # Blink is `blink_roll_availability`, an unverified hypothesis: no official dodge credit from the name.
+    assert dp_arc_blink == dp_arc
+    from poe2_engine.research_search import experiment as _experiment
+    with _experiment({"blink_roll_availability"}):
+        dp_arc_blink_x, _ = _build_telegraph_dodge_profile(st_blink, arc, geometry=geo_arc)
+    assert dp_arc_blink_x > dp_arc + 0.02
 
     # 4. 2-button boss rotation partner commitment: Shield Wall + Sunder beats Shield Wall + Stampede
     dp_sw_sunder, pause_sw_sunder = _build_telegraph_dodge_profile(
@@ -559,11 +564,8 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
       selecting 1-button Sunder partner clear on white/magic packs.
     - Earthquake beats Stampede on paid boss shatter DPS without inflating instant pack clear.
     """
-    import base64
     import copy
     import json
-    import xml.etree.ElementTree as ET
-    import zlib
 
     from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
     from poe2_engine.skill_geometry import resolve_skill_geometry
@@ -572,115 +574,15 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
     gd = _load_gd()
     sw = gd.find_gem("Shield Wall")
 
-    export_path = Path(r"G:\PoEEngine-Web\site\data\exports\smith_of_kitava_shield_wall.json")
-    if export_path.exists():
-        data = json.loads(export_path.read_text(encoding="utf-8"))
-        code = data["pobCode"]
-        xml_text = zlib.decompress(
-            base64.urlsafe_b64decode(code.replace("-", "+").replace("_", "/") + "==")
-        ).decode("utf-8")
-        root = ET.fromstring(xml_text)
-        build = root.find("Build")
-        spec_el = root.find("./Tree/Spec")
-        nodes = [int(x) for x in (spec_el.attrib.get("nodes", "")).split(",") if x.strip()]
-        attr_choices = {
-            ov.attrib["nodeId"]: int(ov.attrib["choice"])
-            for ov in spec_el.findall("./Overrides/AttributeChoice")
-        }
-        items_by_id = {it.attrib["id"]: (it.text or "").strip() for it in root.findall("./Items/Item")}
-        items = [
-            {"slot": sl.attrib["name"], "raw": items_by_id[sl.attrib["itemId"]]}
-            for sl in root.find("./Items/ItemSet").findall("Slot")
-            if sl.attrib.get("itemId", "0") in items_by_id
-        ]
-        sset = root.find("./Skills/SkillSet")
-        if sset is None:
-            sset = root.find("./Skills")
-        skills = []
-        for sk in sset.findall("Skill"):
-            gems = []
-            for g in sk.findall("Gem"):
-                gd_entry: dict[str, object] = {
-                    "name": g.attrib.get("nameSpec", ""),
-                    "level": int(g.attrib["level"]) if str(g.attrib.get("level", "")).isdigit() else 20,
-                    "quality": int(g.attrib["quality"]) if str(g.attrib.get("quality", "")).isdigit() else 0,
-                    "enabled": g.attrib.get("enabled", "true") != "false",
-                }
-                if str(g.attrib.get("count", "")).isdigit():
-                    gd_entry["count"] = int(g.attrib["count"])
-                if str(g.attrib.get("skillPart", "")).isdigit():
-                    gd_entry["statSet"] = int(g.attrib["skillPart"])
-                gems.append(gd_entry)
-            skills.append({
-                "label": sk.attrib.get("label", ""),
-                "enabled": sk.attrib.get("enabled", "true") != "false",
-                "includeInFullDPS": sk.attrib.get("includeInFullDPS", "false") == "true",
-                "gems": gems,
-            })
-        cset = root.find("./Config/ConfigSet")
-        if cset is None:
-            cset = root.find("./Config")
-        cfg: dict[str, object] = {}
-        for inp in cset.findall("Input"):
-            k = inp.attrib["name"]
-            if "boolean" in inp.attrib:
-                cfg[k] = inp.attrib["boolean"] == "true"
-            elif "number" in inp.attrib:
-                v = float(inp.attrib["number"])
-                cfg[k] = int(v) if v.is_integer() else v
-            elif "string" in inp.attrib:
-                cfg[k] = inp.attrib["string"]
-        cname = build.attrib.get("className", "Warrior")
-        aname = build.attrib.get("ascendClassName", "Smith of Kitava")
-        cinfo = next(c for c in gd.classes.values() if c.name == cname)
-        ainfo = next(a for a in cinfo.ascendancies if a.name == aname)
-        base_spec = {
-            "classId": cinfo.id,
-            "ascendancyId": ainfo.id,
-            "level": int(build.attrib.get("level", 95)),
-            "nodes": nodes,
-            "attributeChoices": attr_choices,
-            "items": items,
-            "skills": skills,
-            "mainSocketGroup": int(build.attrib.get("mainSocketGroup", 1)),
-            "activeWeaponSet": 1,
-            "config": cfg,
-            "includeGroupWitness": True,
-            "includeExports": False,
-        }
-    else:
-        base_spec = {
-            "classId": 6,
-            "ascendancyId": 3,
-            "level": 90,
-            "nodes": [],
-            "items": [
-                {
-                    "slot": "Weapon 1",
-                    "raw": "Rarity: RARE\nTest Mace\nWooden Club\nQuality: 20\nImplicits: 0\nAdds 90 to 180 Physical Damage\n160% increased Physical Damage",
-                },
-                {
-                    "slot": "Weapon 2",
-                    "raw": "Rarity: RARE\nTest Shield\nSplintered Tower Shield\nQuality: 20\nImplicits: 0\n+450 to Armour\n+400 to Strength\n+120 to maximum Life",
-                },
-            ],
-            "skills": [
-                {"label": "Main Skill", "enabled": True, "gems": [{"name": "Shield Wall", "level": 20, "quality": 20}]},
-                {"label": "Co-DPS (Stampede [wall_shatter])", "enabled": True, "gems": [{"name": "Stampede", "level": 20, "quality": 20}]},
-            ],
-            "mainSocketGroup": 1,
-            "activeWeaponSet": 1,
-            "config": {"enemyIsBoss": "Pinnacle", "enemyLevel": 82},
-            "includeGroupWitness": True,
-            "includeExports": False,
-        }
+    fixture = Path(__file__).parent / "fixtures" / "shield_wall_lineage_build.json"
+    base_spec = {**json.loads(fixture.read_text(encoding="utf-8"))["spec"], "includeGroupWitness": True}
 
     results: dict[str, dict[str, object]] = {}
     with closing(PoBWorker()) as worker:
         for partner_name in ("Stampede", "Sunder", "Earthquake"):
             sp = copy.deepcopy(base_spec)
             for grp in sp["skills"]:
-                if grp["gems"] and grp["gems"][0]["name"] == "Stampede":
+                if grp["gems"][0]["name"] == "Stampede":
                     grp["label"] = f"Co-DPS ({partner_name} [wall_shatter])"
                     grp["gems"][0] = {"name": partner_name, "level": 20, "quality": 20, "enabled": True}
             ev = worker.evaluate_spec(sp)

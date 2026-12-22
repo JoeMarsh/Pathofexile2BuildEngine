@@ -1,5 +1,6 @@
 """Run only from the prepared copy. Use --until-stopped for repeated one-hour blocks."""
 import argparse
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, contextmanager
 import ctypes
@@ -16,8 +17,12 @@ import time
 from snapshot_archive import snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
-LANES = (("endgame", "softcore", False, 8), ("endgame", "hardcore", False, 6),
-         ("endgame_ssf", "softcore", False, 4), ("endgame", "softcore", True, 2))
+# Budget, playstyle, one button, workers. Launched in this order. Cheap budgets get their own small search, or a
+# build that is only good on cheap gear would never be found by stripping an expensive one. Even counts, so "split"
+# still uses every worker.
+LANES = (("endgame", "softcore", False, 6), ("endgame", "hardcore", False, 6),
+         ("endgame_ssf", "softcore", False, 2), ("endgame", "softcore", True, 2),
+         ("mid_game", "softcore", False, 2), ("league_start", "softcore", False, 2))
 
 
 def allocation(mode):
@@ -49,6 +54,9 @@ def fingerprint(root):
             h.update(digest(lane / "initial.json").encode())
         if (lane / "baseline.json").exists():
             h.update(digest(lane / "baseline.json").encode())
+    if (root / "hints-initial.json").exists():
+        h.update(digest(root / "hints-initial.json").encode())
+    for lane in sorted((root / "lanes").iterdir()):
         for src in (root / "data/cache").glob("*.json"):
             if digest(lane / "cache" / src.name) != digest(src):
                 raise ValueError(f"Changed lane input: {lane.name}/{src.name}")
@@ -82,13 +90,14 @@ def lock(path):
 
 
 def free_gb():
+    """Free RAM, or what Windows can still promise to programs if that is less."""
     if os.name != "nt":
         return float("inf")
     buf = ctypes.create_string_buffer(64)
     ctypes.c_ulong.from_buffer(buf).value = 64
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(buf):
         raise OSError("Cannot query available RAM")
-    return ctypes.c_ulonglong.from_buffer(buf, 16).value / 2**30
+    return min(ctypes.c_ulonglong.from_buffer(buf, at).value for at in (16, 32)) / 2**30
 
 
 def low_priority():
@@ -126,83 +135,205 @@ def smoke(count):
           f"minimum observed free RAM {min(x[2] for x in results):.1f} GiB")
 
 
+# A try takes one to two minutes. Stop handing out work this long before the end, so a session finishes what it started.
+DRAIN_SECONDS = 150
+# Past winners each worker rebuilds first, about one hour of work. The rest wait as starting points for new tries.
+REPLAY_PER_WORKER = 30
+# A lane that ran this long was healthy, so its next crash is the first of a new series.
+HEALTHY_SECONDS = 900
+
+
+CLOSE_GB, DROP_GB = 5., 3.
+# Each later lane gives way this much sooner, so a squeeze ends one lane at a time and not the whole campaign.
+STEP_GB = .75
+
+
+# Exit code of a lane that ends at the supervisor's request, to come back with more workers.
+REGROW, REGROW_SECONDS = 3, 300
+
+
 class Deadline:
-    def __init__(self, end):
-        self.end = end
+    def __init__(self, end, rank=0, regrow=None):
+        self.end, self.margin, self.regrow = end, rank * STEP_GB, regrow
+
+    def growing(self):
+        return self.regrow is not None and self.regrow.exists()
+
+    def closing(self):
+        """Finish running tries, start no new ones."""
+        return (self.is_set() or time.time() >= self.end - DRAIN_SECONDS or free_gb() < CLOSE_GB + self.margin
+                or self.growing())
 
     def is_set(self):
-        return time.time() >= self.end or (ROOT / "STOP").exists() or free_gb() < 4
+        """Drop everything now."""
+        return time.time() >= self.end or (ROOT / "STOP").exists() or free_gb() < DROP_GB + self.margin
 
 
 def log(event, **details):
     print(json.dumps(dict(event=event, timestamp=time.time(), **details)), flush=True)
 
 
-def launch_limit(requested, free):
-    """Reserve room for other applications and budget 2 GiB per trainer."""
-    if free >= 6 + 2 * requested:
-        return requested
-    return max(0, int((free - 6) // 2))
+WORKER_GB = 1.25
+WARM_SECONDS = 60
 
 
-def seed_lane(lane, path, info):
-    """Copy the verified starting archive only once. Never reset a resumed lane."""
-    if not info.get("repriced") or path.exists():
-        return
-    initial = lane / "initial.json"
-    temp = path.with_suffix(".seed.tmp")
-    shutil.copyfile(initial, temp)
-    if digest(temp) != info["source_sha256"]:
+def launch_limit(requested, free, rank=0):
+    """Reserve room for other applications. A trainer peaks near 1 GB.
+
+    A lane with one worker runs inside its own process and cannot give way in the middle of a try, so none starts.
+    """
+    fits = min(requested, int((free - CLOSE_GB - 2 - rank * STEP_GB) // WORKER_GB))
+    return fits if fits >= 2 else 0
+
+
+class Headroom:
+    """How many workers may run beside the other programs on this computer.
+
+    A new lane needs about a minute to take its memory, so its budget stays reserved until then. When a lane gives way
+    to another program, nothing starts for three minutes and only as many workers run as were left. Every five calm
+    minutes add four. That settles at a number which survives the other program's peaks, because a try lasts up to two
+    minutes and is lost when its lane has to go.
+    """
+    HOLD, CALM, STEP, LEAST = 180, 300, 4, 4
+
+    def __init__(self, total):
+        self.total = self.ceiling = total
+        self.started, self.until, self.calm = {}, 0, time.time()
+
+    def launched(self, lane, workers):
+        self.started[lane] = (time.time(), workers)
+
+    def yielded(self, left):
+        """A lane had to go and this many workers are left. Returns the seconds to wait."""
+        now = time.time()
+        self.ceiling = min(self.ceiling, max(self.LEAST, left))
+        if now >= self.until:  # else the same squeeze
+            self.until = self.calm = now + self.HOLD
+        return self.until - now
+
+    def share(self, workers):
+        """A lane's part of the current ceiling. Two at least, because the lanes take turns below that."""
+        if time.time() - self.calm >= self.CALM:
+            self.ceiling, self.calm = min(self.total, self.ceiling + self.STEP), time.time()
+        return min(workers, max(2, workers * self.ceiling // self.total))
+
+    def limit(self, workers, rank, running):
+        requested = self.share(workers)
+        if time.time() < self.until:
+            return 0
+        return launch_limit(min(requested, self.ceiling - running), self.unclaimed(), rank)
+
+    def unclaimed(self):
+        warming = sum(n for at, n in self.started.values() if time.time() - at < WARM_SECONDS)
+        return free_gb() - warming * WORKER_GB
+
+    def can_grow(self, more, rank, running):
+        """Room for this many more workers and one to spare, so no lane restarts for memory that is about to go."""
+        return (time.time() >= self.until and self.ceiling - running >= more
+                and launch_limit(more + 1, self.unclaimed(), rank) > more)
+
+
+def archive_file(root, name):
+    return root / "lanes" / name / "run" / "cache" / (name.removeprefix("experimental_") + ".json")
+
+
+def baseline_file(root, name):
+    path = archive_file(root, name)
+    return path.parents[1] / "baseline" / path.name
+
+
+def copy_seed(source, path, checksum, run=None):
+    """Copy a starting archive once and hand it to the lane's run. Its entries keep the identity they were scored under."""
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != checksum:
         raise ValueError("Starting archive checksum mismatch")
+    if run is not None:
+        data = json.dumps(dict(json.loads(data), inputs=run.identity())).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".seed.tmp")
+    temp.write_bytes(data)
     temp.replace(path)
 
 
-def run_lane(name, info, start, end, iterations, cap=None):
+def seed_lane(lane, path, info, run=None):
+    """Copy the verified starting archive only once. Never reset a resumed lane."""
+    if info.get("repriced") and not path.exists():
+        copy_seed(lane / "initial.json", path, info["source_sha256"], run)
+
+
+def open_run(root, name, meta):
+    """Create or resume the pinned run that owns everything a lane writes. A changed input is refused."""
+    from poe2_engine.run_context import RunContext
+    lane, info = root / "lanes" / name, meta["lanes"][name]
+    known = [f for f in ("discovered_combos.json", "discovered_mechanisms_v2.json") if (lane / "cache" / f).is_file()]
+    if meta.get("steam"):
+        source = dict(mode="production", steam=meta["steam"])
+    else:
+        source = dict(historical_reason="campaign prepared without validating the installed client")
+    return RunContext.open(
+        lane / "run", catalogue_source=lane / "cache", market_file="economy_Standard.json", discovery_files=known,
+        engine_root=root, preview_root=root / "preview", game_index_db=root / "build/game-index/game.sqlite",
+        workload=dict(campaign=digest(root / "campaign.json"), lane=name, **info,
+                      candidates_sha256=digest(lane / "candidates.jsonl"),
+                      discoveries={f: digest(lane / "cache" / f) for f in known}), **source)
+
+
+def pin_lanes(root, meta):
+    """Pin or recheck every lane before any of them starts, so a stale input is reported at once."""
+    for name in meta["lanes"]:
+        run = open_run(root, name, meta)
+        log("pinned", lane=name, run=run.run_id, manifest=run.manifest_id, inputs=run.label)
+
+
+def run_lane(name, info, start, end, iterations, cap=None, run=None, rank=0):
     from poe2_engine.data_extractor import load_game_data
     from poe2_engine.economy import load_economy_snapshot
     from poe2_engine.trainer import MAPElitesArchive, train_on_simulator
     from refresh_candidates import run_refresh_slice
     lane = ROOT / "lanes" / name
-    cache = lane / "cache"
-    path = cache / (name.removeprefix("experimental_") + ".json")
+    path = archive_file(ROOT, name)
+    cache = path.parent
     hybrid = lane / "hybrid.started"
     workers = info["workers"] if cap is None else cap
     if not 1 <= workers <= info["workers"]:
         raise ValueError("Invalid worker count")
-    seed_lane(lane, path, info)
+    seed_lane(lane, path, info, run)
     if path.exists():
         previous = json.loads(path.read_bytes())
         if MAPElitesArchive(path=path).total_episodes != previous["total_episodes"]:
             raise ValueError("Unreadable archive")
     shadow = None
     if info.get("baseline_sha256"):
-        baseline = lane / "baseline" / path.name
-        baseline.parent.mkdir(exist_ok=True)
+        baseline = baseline_file(ROOT, name)
         if not baseline.exists():
-            if digest(lane / "baseline.json") != info["baseline_sha256"]:
-                raise ValueError("Incorrect baseline seed")
-            shutil.copyfile(lane / "baseline.json", baseline)
+            copy_seed(lane / "baseline.json", baseline, info["baseline_sha256"], run)
         shadow = MAPElitesArchive(path=baseline)
         if shadow.experimental_search or not shadow.total_episodes:
             raise ValueError("Invalid baseline archive")
     gd = load_game_data(cache, auto_extract=False)
-    if not info.get("repriced") and not hybrid.exists() and time.time() < start + 3600:
-        log("replay", **run_refresh_slice(
+    known = [json.loads(line) for line in (lane / "candidates.jsonl").read_bytes().splitlines()]
+    if not info.get("repriced") and not hybrid.exists():
+        # A restart continues the queue where it stopped, however late that is.
+        goal = min(len(known), REPLAY_PER_WORKER * info["workers"])
+        done = run_refresh_slice(
             lane / "candidates.jsonl", cache, info["budget"], info["playstyle"],
-            info["one_button"], workers, start + 3600, cancel_event=Deadline(start + 3600),
-            tree_iterations=iterations, game_data=gd))
-        if end - time.time() <= 90:
+            info["one_button"], workers, end, cancel_event=Deadline(end, rank),
+            tree_iterations=iterations, goal=goal, game_data=gd, run=run)
+        log("replay", goal=goal, **done)
+        if done["completed"] < goal or Deadline(end, rank).closing():
             return
     if workers < info["workers"]:
         # Only constrained lanes turn over at the hour. Give them another
         # chance to fill their allocation after foreground workloads finish.
         elapsed = time.time() - start
         end = min(end, start + (int((elapsed + 90) // 3600) + 1) * 3600)
-    deadline = Deadline(end)
-    if deadline.is_set():
+    deadline = Deadline(end, rank, lane / "regrow")
+    if deadline.closing():
         return
     hybrid.touch()
     economy = load_economy_snapshot(cache_dir=cache, allow_network=False)
+    from poe2_engine import arm_hints
+    hints = arm_hints.load(ROOT / "hints.json", own_lane=name)
 
     def report(i, total, entry, cell, improved, archive):
         if shadow is not None:
@@ -213,19 +344,21 @@ def run_lane(name, info, start, end, iterations, cap=None):
                 shadow.save()
             log("progress", episodes=archive.total_episodes, archetypes=len(archive.archetypes))
 
-    while not deadline.is_set():
+    parents = {row["arm_key"]: row["parent"] for row in known}
+    while not deadline.closing():
         result = train_on_simulator(
             gd, economy, episodes=10000, workers=workers, top_n=0, tree_iterations=iterations,
             budget_name=info["budget"], playstyle=info["playstyle"], one_button=info["one_button"],
-            all_skills=True, search_policy="hybrid", reset_archive=False, cache_dir=cache,
-            archive_path=path, experience_path=cache / "sim_experience.jsonl", out_dir=lane / "output",
+            all_skills=True, search_policy=info.get("policy", "hybrid"), reset_archive=False, cache_dir=cache,
+            archive_path=path, experience_path=run.experience_path, out_dir=run.output_dir, run=run,
             experimental_search=info.get("experimental_search", False),
-            cancel_event=deadline, episode_cb=report)
+            cancel_event=deadline, episode_cb=report, hints=hints, known_parents=parents)
         if shadow is not None:
             shadow.save()
         log("saved", completed=result.episodes_run)
         if not result.episodes_run:
             break
+    return REGROW if deadline.growing() and not deadline.is_set() else None
 
 
 def state(root, meta, resume, until_stopped=False):
@@ -238,7 +371,7 @@ def state(root, meta, resume, until_stopped=False):
         if data["revision"] != revision or (data["end"] is not None and data["end"] <= time.time()):
             raise ValueError("Expired or mismatched campaign")
         return data
-    if path.exists() or any((root / "lanes").glob("*/cache/map_elites*.json")):
+    if path.exists() or any((root / "lanes").glob("*/run")) or any((root / "lanes").glob("*/cache/map_elites*.json")):
         raise FileExistsError("Use --resume or prepare a fresh destination")
     start = time.time()
     data = dict(start=start, end=None if until_stopped else start + meta["hours"] * 3600, revision=revision)
@@ -247,9 +380,27 @@ def state(root, meta, resume, until_stopped=False):
     return data
 
 
+def share_hints(root, meta):
+    """Pool what every lane has learned about which pairs work, for the order of new tries only."""
+    from poe2_engine import arm_hints
+    initial = arm_hints.load(root / "hints-initial.json")
+    return arm_hints.write(root / "hints.json", {n: archive_file(root, n) for n in meta["lanes"]}, initial)
+
+
 def supervise(meta, session):
-    processes = {}
-    retries = {name: 0 for name in meta["lanes"]}
+    processes, launched, caps, ranks = {}, {}, {}, {}
+    headroom = Headroom(sum(lane["workers"] for lane in meta["lanes"].values()))
+    retries, served = Counter(), Counter()
+
+    def ended(name):
+        served[name] += caps.pop(name) * (time.time() - launched[name])
+        del processes[name], ranks[name]
+
+    def behind(name):
+        """Worker time so far for each planned worker. The lane with the least goes first."""
+        now = caps[name] * (time.time() - launched[name]) if name in processes else 0
+        return (served[name] + now) / meta["lanes"][name]["workers"]
+
     end = session["end"]
     try:
         hours = itertools.count(1) if end is None else range(1, meta["hours"] + 1)
@@ -257,42 +408,72 @@ def supervise(meta, session):
             until = session["start"] + hour * 3600
             if time.time() >= until:
                 continue
+            log("hints", hour=hour, pairs=share_hints(ROOT, meta))
+            retries.clear()  # every lane gets a fresh chance each hour
             while time.time() < until and not (ROOT / "STOP").exists():
-                for name, lane in meta["lanes"].items():
+                for name in sorted(meta["lanes"], key=behind):
+                    lane, regrow = meta["lanes"][name], ROOT / "lanes" / name / "regrow"
                     if name in processes:
                         if processes[name].poll() is None:
                             continue
-                        if processes[name].returncode:
-                            retries[name] += 1
-                        if retries[name] > 3:
-                            raise RuntimeError(f"Repeated exits in {name}, inspect its log")
-                        del processes[name]
-                    cap = launch_limit(lane["workers"], free_gb())
-                    if time.time() >= (end or until) - 90 or not cap or (ROOT / "STOP").exists():
+                        if processes[name].returncode == REGROW:
+                            log("regrow", lane=name, free_gb=round(free_gb(), 1))
+                        elif processes[name].returncode:
+                            healthy = time.time() - launched[name] > HEALTHY_SECONDS
+                            retries[name] = 1 if healthy else retries[name] + 1
+                            log("lane_failed", lane=name, code=processes[name].returncode, failures=retries[name])
+                        elif time.time() < (end or until) - DRAIN_SECONDS - 60 and not (ROOT / "STOP").exists():
+                            hold = headroom.yielded(sum(caps.values()) - caps[name])
+                            log("yielded", lane=name, free_gb=round(free_gb(), 1), hold=round(hold),
+                                ceiling=headroom.ceiling)
+                        ended(name)
+                    if retries[name] > 3:
+                        # One broken lane must not end the others. It rests until the next hour.
+                        if all(retries[n] > 3 for n in meta["lanes"]):
+                            raise RuntimeError("Every lane keeps failing, inspect the lane logs")
                         continue
-                    log("launch", lane=name, workers=cap)
+                    # The margin of memory that a lane keeps free depends on how many run, not on which it is.
+                    rank = next(r for r in itertools.count() if r not in ranks.values())
+                    cap = headroom.limit(lane["workers"], rank, sum(caps.values()))
+                    if time.time() >= (end or until) - DRAIN_SECONDS - 60 or not cap or (ROOT / "STOP").exists():
+                        continue
+                    log("launch", lane=name, workers=cap, ceiling=headroom.ceiling)
+                    regrow.unlink(missing_ok=True)
+                    launched[name], caps[name], ranks[name] = time.time(), cap, rank
+                    headroom.launched(name, cap)
                     with (ROOT / "lanes" / name / "progress.log").open("ab") as out:
                         processes[name] = subprocess.Popen(
                             [sys.executable, "-u", __file__, "--lane", name, "--cap", str(cap),
-                             "--block-end", str(end or until)],
+                             "--rank", str(rank), "--block-end", str(end or until)],
                             stdout=out, stderr=subprocess.STDOUT,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     time.sleep(5)
+                if len(processes) == len(meta["lanes"]) and not any(
+                        (ROOT / "lanes" / n / "regrow").exists() for n in processes):
+                    # Every lane runs. Let the one that lacks the most come back larger once there is room to spare.
+                    lack = {n: headroom.share(meta["lanes"][n]["workers"]) - caps[n] for n in processes
+                            if time.time() - launched[n] > REGROW_SECONDS}
+                    name = max(lack, key=lack.get, default=None)
+                    if name and lack[name] > 0 and headroom.can_grow(lack[name], ranks[name], sum(caps.values())):
+                        (ROOT / "lanes" / name / "regrow").touch()
                 time.sleep(min(10, max(0, until - time.time())))
             stopped = (ROOT / "STOP").exists()
             if stopped or end is None or hour == meta["hours"]:
-                for proc in processes.values():
-                    proc.wait()
+                for name in list(processes):
+                    if processes[name].wait() == 0:  # done with its hour, which is not a squeeze
+                        ended(name)
             target = ROOT / "checkpoints" / ("stopped-" + str(int(time.time())) if stopped else f"hour-{hour:02d}")
             failures = []
             for name in meta["lanes"]:
-                file = ROOT / "lanes" / name / "cache" / (name.removeprefix("experimental_") + ".json")
+                file = archive_file(ROOT, name)
                 try:
                     log("snapshot", hour=hour, **snapshot(file, target / name, session["revision"]))
                     if meta["lanes"][name].get("baseline_sha256"):
-                        baseline = file.parent.parent / "baseline" / file.name
+                        baseline = baseline_file(ROOT, name)
                         log("baseline_snapshot", hour=hour, **snapshot(
                             baseline, target / file.stem, session["revision"]))
+                    if (manifest := file.parents[1] / "manifest.json").is_file():
+                        shutil.copyfile(manifest, target / name / manifest.name)
                     if end is None:
                         for audit in file.parent.glob("*.discovery.jsonl"):
                             shutil.copyfile(audit, target / name / audit.name)
@@ -318,6 +499,7 @@ def main():
         group.add_argument("--" + action, action="store_true")
     group.add_argument("--lane", help=argparse.SUPPRESS)
     parser.add_argument("--cap", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--rank", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--block-end", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--until-stopped", action="store_true", help="Repeat one-hour blocks until STOP")
     args = parser.parse_args()
@@ -337,8 +519,9 @@ def main():
         low_priority()
         with lock(ROOT / "lanes" / args.lane / "writer.lock"):
             session = state(ROOT, meta, True)
-            run_lane(args.lane, info, session["start"], session["end"] or args.block_end, meta["iterations"], args.cap)
-        return
+            return run_lane(
+                args.lane, info, session["start"], session["end"] or args.block_end, meta["iterations"], args.cap,
+                open_run(ROOT, args.lane, meta), args.rank)
     with lock(ROOT / "supervisor.lock"):
         meta = check(ROOT)
         low_priority()
@@ -346,8 +529,10 @@ def main():
         if args.smoke:
             smoke(sum(l["workers"] for l in meta["lanes"].values()))
         elif args.start or args.resume:
-            supervise(meta, state(ROOT, meta, args.resume, args.until_stopped))
+            session = state(ROOT, meta, args.resume, args.until_stopped)
+            pin_lanes(ROOT, meta)
+            supervise(meta, session)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

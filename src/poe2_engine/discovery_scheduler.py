@@ -4,8 +4,17 @@ import math
 import random
 import shutil
 
+from .arm_hints import EXPLORE, REFIT_EVERY, SAMPLE, ArmHints
+
 POLICIES = ("current", "evolution", "coverage", "packages", "hybrid")
-SHARES = {"evolution": 0.30, "coverage": 0.10, "packages": 0.30, "refine": 0.30}
+# Measured over one night and one rolling session: per worker hour, combination proposals ("packages") found 24
+# builds above 60 where evolution found 41, and scored 4.5 points lower on the same skill. They keep a small share
+# so that new rules still get tried. A good skill on a new ascendancy gained more than another try at an old pair.
+# "tune" edits the exact saved loadout of a strong build and judges each edit in the simulator. Above 68 points it
+# gained about 55 points per worker hour where "refine", which generates a new build from the old one, gained 11 to 30.
+SHARES = {"evolution": 0.35, "coverage": 0.10, "packages": 0.05, "refine": 0.20, "tune": 0.30}
+TUNE_WITHIN = 15.0  # Tune builds at most this far below the best one of the lane.
+TUNE_DEPTH = 2  # Give up on a loadout after this many tries in a row without a gain.
 
 
 def isolated_cache(source, target):
@@ -61,7 +70,7 @@ class DiscoveryScheduler:
         estimate = parent.get("experimental_fitness") if self.archive.experimental_search else None
         return parent["fitness"] if estimate is None else estimate
 
-    def __init__(self, archive, candidates, proposals, policy, seed):
+    def __init__(self, archive, candidates, proposals, policy, seed, hints=None, known=None):
         self.archive = archive
         self.keys = list(dict.fromkeys(candidates))
         self.policy = policy
@@ -71,8 +80,16 @@ class DiscoveryScheduler:
         self.concepts = Counter(self.state.get("concepts", {}))
         self.parents = self.state.setdefault("parents", {})
         self.frontier = self.state.setdefault("tradeoffs", {})
+        # Per pair: `bar`, the best score a generated build reached, and `depth`, tuning tries without a gain. A tuned
+        # build would beat every new idea that had no tuning yet, so a new build above the bar gets its own tuning.
+        self.tuning = self.state.setdefault("tuning", {})
+        self.challengers = self.state.setdefault("challengers", {})
+        self.sources = {}
         self.targets = {s: min(2, n) for s, n in Counter(map(skill, self.keys)).items()}
         self.pending = {}
+        self.hints = ArmHints(hints)
+        self.known = known or {}  # builds from earlier campaigns, as a starting point for pairs not tried here yet
+        self.fitted = -REFIT_EVERY
         self.rng = random.Random(seed)
         self.rng.shuffle(self.keys)
         self.order = {k: i for i, k in enumerate(candidates)}
@@ -80,6 +97,70 @@ class DiscoveryScheduler:
         for key, bp in proposals:
             if key in self.order and bp.get("id"):
                 self.packages[key].append(bp)
+
+    def _results(self):
+        """Best verified fitness of every pair this lane has tried, for the hints only."""
+        tried = {k for k, n in self.attempts.items() if n} | {k for k, n in self.archive.arm_pulls.items() if n}
+        built = self.archive.archetypes
+        return {k: float(built[k].fitness) if k in built and built[k].verified else 0.0 for k in tried}
+
+    def _new_pair(self, untried):
+        if self.rng.random() < EXPLORE:
+            return self.rng.choice(untried)
+        done = sum(self.attempts.values())
+        if done - self.fitted >= REFIT_EVERY:
+            self.hints.fit(self._results())
+            self.fitted = done
+        return max(self.rng.sample(untried, min(SAMPLE, len(untried))), key=self.hints.score)
+
+    def parent(self, key):
+        """The best build known for a pair, whichever lane of the search found it."""
+        own, best = self.parents.get(key), self.archive.archetypes.get(key)
+        if best is not None and best.verified and (own is None or self.archive.selection(best) > self._parent_score(key)):
+            return best.to_dict()
+        return own or self.known.get(key)
+
+    def _tunable(self, candidates):
+        """Pairs worth a tuning try, with the entry to start from."""
+        built = self.archive.archetypes
+        scores = [e.fitness for k, e in built.items() if k in self.order and e.verified]
+        floor = max(scores, default=0.0) - TUNE_WITHIN
+        out = {}
+        for k in candidates:
+            best, rival = built.get(k), self.challengers.get(k)
+            if rival is not None:
+                out[k] = dict(entry=rival["entry"], depth=0, rival=True)
+            elif (best is not None and best.verified and getattr(best, "priced_spec", None) and best.fitness >= floor
+                  and self.tuning.get(k, {}).get("depth", 0) < TUNE_DEPTH):
+                out[k] = dict(entry=best.to_dict(), depth=self.tuning.get(k, {}).get("depth", 0), rival=False)
+        return out
+
+    def tuning_source(self, seq):
+        return self.sources[seq]
+
+    def _after_tuning(self, key, source, entry, tuning):
+        row = self.tuning.setdefault(key, {"bar": source["entry"]["fitness"], "depth": 0})
+        row["tries"] = row.get("tries", 0) + 1
+        won = entry is not None and self.archive.archetypes.get(key) is entry
+        if not source["rival"]:
+            # After a gain, repeat the search from the new loadout unless it already did and found no more.
+            row["depth"] = int(bool((tuning or {}).get("exhausted"))) if won else row["depth"] + 1
+            return
+        rival = self.challengers.pop(key, None)
+        if won:
+            row["depth"] = int(bool((tuning or {}).get("exhausted")))
+        elif entry is not None and entry.verified and entry.fitness > source["entry"]["fitness"] and rival and not rival["tries"]:
+            self.challengers[key] = dict(entry=entry.to_dict(), tries=1)  # It still improves. One more try to catch up.
+
+    def _after_build(self, key, entry):
+        """Note a generated build: the new best of its pair, or a better starting point than the tuned one had."""
+        row = self.tuning.get(key)
+        if self.archive.archetypes.get(key) is entry:
+            self.tuning[key] = {"bar": entry.fitness, "depth": 0, "tries": 0}
+            self.challengers.pop(key, None)
+        elif row and row.get("tries") and getattr(entry, "priced_spec", None) and entry.fitness > row["bar"]:
+            row["bar"] = entry.fitness
+            self.challengers[key] = dict(entry=entry.to_dict(), tries=0)
 
     def coverage(self):
         valid = Counter(skill(k) for k, e in self.archive.archetypes.items()
@@ -115,8 +196,12 @@ class DiscoveryScheduler:
             available.append("packages")
         if viable:
             available.append("refine")
+        tunable = self._tunable(candidates) if self.policy == "hybrid" and not self.archive.experimental_search else {}
+        if tunable:
+            available.append("tune")
         if self.policy == "hybrid":
-            mean = sum(self.cost.values()) / max(1, sum(self.attempts.values())) or 1
+            tries = sum(self.attempts.values()) + sum(t.get("tries", 0) for t in self.tuning.values())
+            mean = sum(self.cost.values()) / max(1, tries) or 1
             scheduled = Counter(lane for _, lane, _ in self.pending.values())
 
             def deficit(lane):
@@ -136,25 +221,36 @@ class DiscoveryScheduler:
             key, bp = min(packages, key=lambda pair: (depth(pair[0]), pair[0] not in untried))
         elif lane == "coverage":
             key = min(missing, key=lambda k: (depth(k), self.order[k]))
+        elif lane == "tune":
+            key = max(tunable, key=lambda k: tunable[k]["entry"]["fitness"] - self.tuning.get(k, {}).get("tries", 0))
+            self.sources[seq] = tunable[key]
         elif lane == "refine":
             key = max(viable, key=lambda k: self.archive.selection(self.archive.archetypes[k]) - 2 * self.attempts[k])
         else:
-            # Independent parent pool. No package ranking, filters or parent leakage.
             breed = [k for k in candidates if k in self.parents]
             if breed and (not untried or self.rng.random() < 0.35):
                 key = max(self.rng.sample(breed, min(3, len(breed))), key=lambda k: self._parent_score(k))
+            elif untried:
+                key = self._new_pair([k for k in candidates if k in untried])
             else:
-                key = self.rng.choice([k for k in candidates if k in untried] or candidates)
+                key = self.rng.choice(candidates)
         self.pending[seq] = (key, lane, (bp or {}).get("id"))
         return lane, key, bp
 
-    def finish(self, seq, seconds, entry=None, retained=False, cancelled=False):
+    def finish(self, seq, seconds, entry=None, retained=False, cancelled=False, tuning=None):
         key, lane, cid = self.pending.pop(seq)
         self.cost[lane] += seconds
+        source = self.sources.pop(seq, None)
         if cancelled:
             self.state.update(seconds=dict(self.cost), deficits=self.coverage())
             return
+        if source is not None:
+            self._after_tuning(key, source, entry, tuning)
+            self.state.update(seconds=dict(self.cost), deficits=self.coverage())
+            return
         self.attempts[key] += 1
+        if entry is not None and entry.verified:
+            self._after_build(key, entry)
         if cid:
             self.concepts[cid] += 1
         if entry is not None and entry.verified:
