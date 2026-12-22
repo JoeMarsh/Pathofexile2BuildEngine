@@ -122,6 +122,7 @@ class BuildStats:
     es_recharge_rate: float = 0.0
     es_recharge_delay: float = 4.0
     area_of_effect_mod: float = 1.0
+    secondary_area_radius_m: float = 0.0  # with gem quality, which the static geometry does not know
     projectile_count: float = 1.0
     chain_count: float = 0.0
     pierce_count: float = 0.0
@@ -457,6 +458,7 @@ class BuildStats:
             es_recharge_rate=float(d.get("esRechargeRate", 0.0)),
             es_recharge_delay=float(d.get("esRechargeDelay", 4.0) or 4.0),
             area_of_effect_mod=float(d.get("areaOfEffectMod", 1.0) or 1.0),
+            secondary_area_radius_m=float(d.get("secondaryAreaRadiusM", 0.0) or 0.0),
             projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
             chain_count=max(0.0, float(d.get("chainCount", 0.0) or 0.0)),
             pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),

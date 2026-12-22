@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, wraps
@@ -1016,6 +1017,96 @@ class _ClipClock:
         return total
 
 
+# One release holds the whole damage of these skills. Client texts: "charge ... before releasing" or "release to". A dodge
+# roll cancels skills, and Plasma Blast "cannot be fired at all unless fully charged", so it starts again. Nothing says
+# yet what the others do with a charge that a roll interrupts. Losing half of it is the middle: 0 to 1.3 points either way.
+CHARGED_SKILLS = frozenset({"Flameblast", "Snipe", "Plasma Blast", "Perfect Strike", "Supercharged Slam",
+                            "Detonating Arrow", "Worldcutter", "Crushing Earth", "Perfect Squall"})
+CHARGE_LOST = {"Plasma Blast": 1.0}
+CHARGE_LOST_ELSEWHERE = 0.5
+
+
+def _mean_smaller(limit: int, uses: int, chance: float) -> float:
+    """Mean of the smaller of `limit` and the number of successes in so many tries."""
+    if chance >= 1.0:
+        return float(min(limit, uses))
+    p, missing = (1.0 - chance) ** uses, 0.0
+    for n in range(min(limit, uses + 1)):
+        missing += (limit - n) * p
+        p *= (uses - n) / (n + 1) * chance / (1.0 - chance)
+    return limit - missing
+
+
+class _UseClock:
+    """Counts the uses of a skill in a boss fight, for damage that does not flow evenly.
+
+    Ignite, Poison and Bleeding start when the first use lands and burn on while the player dodges. The strongest of those
+    from the last seconds count, so they grow with the number of uses. Nothing hurts an immune boss, and what burns runs
+    out meanwhile. A charged skill deals its Hit when it is released.
+    """
+
+    def __init__(self, gem: GemInfo | None, stats: BuildStats, ailments: float, charged: bool, dt: float) -> None:
+        self.rate = max(0.05, stats.speed) / (10.0 if gem is not None and gem.name == "Flameblast" else 1.0)
+        self.crit, self.bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier) - 1.0
+        self.lost = CHARGE_LOST.get(gem.name, CHARGE_LOST_ELSEWHERE) if charged else 0.0
+        self.dt, self.ailments = dt, ailments > 0
+        if not self.ailments:
+            return
+        _, chance, limit = max(((stats.ignite_dps, stats.ignite_chance, 1), (stats.bleed_dps, stats.bleed_chance, 1),
+                                (stats.poison_dps, stats.poison_chance, stats.poison_stacks_max)), key=lambda kind: kind[0])
+        self.chance, self.limit = min(1.0, (chance or 100.0) / 100.0), max(1, round(limit))
+        self.steps = max(1, round(stats.ailment_seconds / dt))
+        self.many = many = self.rate * stats.ailment_seconds
+        mean = 1.0 + self.crit * self.bonus
+        if many <= 1.0:  # each one runs out before the next, and the price is that of the time it burns
+            self.ordinary, self.chance, self.rolls = 1.0 / many / mean, 1.0, 0.0
+            return
+        self.ordinary = min(1.0, stats.first_ailment_dps / ailments) / mean
+        at = lambda n: self.strength(_mean_smaller(self.limit, n, self.chance), _mean_smaller(self.limit, n, self.chance * self.crit))
+        # Better rolls among many uses make up the rest of the price.
+        self.rolls = 0.0
+        self.rolls = 1.0 / (at(int(many)) * (1.0 - many % 1) + at(int(many) + 1) * (many % 1)) - 1.0
+        if stats.first_ailment_dps >= ailments:  # seldom inflicted, so the price is below what one of them burns for
+            self.ordinary, self.rolls = self.ordinary * (1.0 + self.rolls), 0.0
+
+    def begin(self, rng: random.Random) -> None:
+        """A new fight."""
+        self.rng, self.part, self.total, self.critical, self.now = rng, 0.0, 0, 0, 0.0
+        self.recent = deque([(0, 0)] * self.steps) if self.ailments else None
+
+    def strength(self, burning: float, critical: float) -> float:
+        """The ailments of so many uses, relative to those of steady use."""
+        more = 1.0 + self.rolls * (1.0 - 1.0 / burning) / (1.0 - 1.0 / self.many) if self.rolls and burning > 1 else 1.0
+        return self.ordinary * more * (min(self.limit, burning) + self.bonus * min(self.limit, critical))
+
+    def advance(self, share: float, target: bool = True) -> tuple[float, float]:
+        """Damage of Hits and of ailments in this step, relative to steady use. `share` is the time spent attacking."""
+        self.part += self.rate * share * self.dt
+        landed = int(self.part)
+        self.part -= landed
+        hits, new, critical = 0.0, 0, 0
+        for _ in range(landed if target else 0):
+            crit = self.rng.random() < self.crit
+            hits += 1.0 + self.bonus * crit
+            if self.ailments and (self.chance >= 1.0 or self.rng.random() < self.chance):
+                new += 1
+                critical += crit
+        burns = 0.0
+        if self.ailments:
+            burns, (gone, gone_critical) = self.now, self.recent.popleft()
+            self.recent.append((new, critical))
+            if new or gone:
+                self.total += new - gone
+                self.critical += critical - gone_critical
+                self.now = self.strength(self.total, self.critical)
+            burns = 0.5 * (burns + self.now) if target else 0.0
+        return hits / (1.0 + self.crit * self.bonus) / (self.rate * self.dt), burns
+
+    def interrupt(self) -> None:
+        """A dodge roll."""
+        self.part *= 1.0 - self.lost
+
+
 def _projectiles_overlap(stats: BuildStats) -> bool:
     """Whether several projectiles of one use can hit the same monster."""
     return not stats.projectiles_not_fired and bool(stats.can_shotgun or stats.skill_flags.get("merging"))
@@ -1121,6 +1212,10 @@ def _skill_coverage_factor(
             # shockwave sources alone supplies no additional guaranteed hits.
             base = (2.1 + 5.3 * fraction**.78 if pattern["kind"] == "cascade"
                     else 2.0 + 4.8 * fraction**.82)
+        elif getattr(geometry, "granted_effect_id", "") == "StormWavePlayer":
+            # Client text: "Wave length" is the first radius and "Wave width" the second, which quality doubles.
+            width = float(getattr(stats, "secondary_area_radius_m", 0.0) or 0.0) or sec_rad
+            base = 1.0 + 5.5 * min(1.0, rad * width / a_pack)
         elif arch == "fissure_line":
             if cascade_steps > 0:
                 eff_step_w = max(0.9, rad or step_rad * 0.70 or 1.2)
@@ -1298,9 +1393,9 @@ def _with_burn(evaluation: EvaluationResult, main_gem: GemInfo | None, share: fl
     return replace(stats, burn=burn), share
 
 
-def _skill_boss_uptime_factor(main_gem: GemInfo | None, stats: BuildStats) -> float:
+def _skill_boss_uptime_factor(main_gem: GemInfo | None, stats: BuildStats, hits_only: bool = False) -> float:
     """Delegate to exact PoE2 cycle-time DPS multiplier (cast times, curse expiry, setup windows)."""
-    return realized_cycle_dps_multiplier(main_gem, stats.speed, lasting_share(stats))
+    return realized_cycle_dps_multiplier(main_gem, stats.speed, 0.0 if hits_only else lasting_share(stats))
 
 
 def _skill_pack_uptime_factor(gem: GemInfo | None, stats: BuildStats) -> float:
@@ -1343,6 +1438,7 @@ def _single_skill_dodge_profile(
     has_temp_chains: bool = False,
     execution_profile: str = "competent",
     geometry: Any | None = None,
+    charge_apart: bool = False,
 ) -> tuple[float, float]:
     mg_tags = set(main_gem.tags) if main_gem is not None else set()
     mlow = main_gem.name.lower() if main_gem is not None else ""
@@ -1383,7 +1479,7 @@ def _single_skill_dodge_profile(
 
         if is_passive_dmg:
             dodge_pause_s = 0.10
-        elif is_stationary_channel:
+        elif is_stationary_channel and not charge_apart:
             dodge_pause_s = min(1.40, max(0.95, 0.90 + min_chan_s * 0.45))
         else:
             dodge_pause_s = max(0.30, min(0.78, 0.65 - max(0.0, ms_mod - 1.0) * 0.35))
@@ -1462,7 +1558,7 @@ def _single_skill_dodge_profile(
     # Dodging costs DPS uptime depending on whether the build keeps dealing damage while moving
     if is_passive_dmg:
         dodge_pause_s = 0.10
-    elif is_stationary_channel:
+    elif is_stationary_channel and not charge_apart:
         dodge_pause_s = 1.15
     else:
         dodge_pause_s = max(0.35, min(0.75, 0.65 - max(0.0, ms_mod - 1.0) * 0.35))
@@ -1497,12 +1593,14 @@ def _build_telegraph_dodge_profile(
     execution_profile: str = "competent",
     geometry: Any | None = None,
     partner_geometry: Any | None = None,
+    charge_apart: bool = False,
 ) -> tuple[float, float]:
     """Compute (telegraph_dodge_prob, dodge_dps_pause_seconds) using the SAME player execution baseline
-    for Softcore and Hardcore, modified strictly by the build's real mobility & action commitment."""
+    for Softcore and Hardcore, modified strictly by the build's real mobility & action commitment.
+    With `charge_apart` the pause holds the way only, and the caller counts the charge that a dodge interrupts."""
     main_p, main_pause = _single_skill_dodge_profile(
         stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains,
-        execution_profile=execution_profile, geometry=geometry,
+        execution_profile=execution_profile, geometry=geometry, charge_apart=charge_apart,
     )
     if partner_geometry is None or not str(getattr(partner_geometry, "archetype", "") or ""):
         return main_p, main_pause
@@ -1679,11 +1777,18 @@ def simulate_boss_encounter(
     )
     has_infernal_flame = bool(getattr(stats, "has_infernal_flame", False))
     max_infernal_flame = max(20.0, 2.0 * max(float(stats.mana or 0.0), unreserved_mana))
+    # What burns on by itself has a clock of its own. The rest of the damage needs the player at work.
+    charged = main_gem is not None and main_gem.name in CHARGED_SKILLS and stats.speed > 0.05
+    ailments = 0.0
+    if stats.burn is None and min(stats.first_ailment_dps, stats.ailment_seconds) > 0 and stats.speed > 0.05:
+        ailments = max(0.0, min(stats.ailment_dps, stats.total_dot_dps, stats.effective_dps))
+    working = replace(stats, total_dot_dps=stats.total_dot_dps - ailments) if ailments else stats
     # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
     has_blink = "blink" in {str(b).lower() for b in (stats.active_buffs or ())}
     slam_dodge_p, dodge_pause_s = _build_telegraph_dodge_profile(
-        stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss,
+        working, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss,
         execution_profile=execution_profile, geometry=main_geometry, partner_geometry=partner_geometry,
+        charge_apart=charged,
     )
     stagger_pct = max(0.0, min(75.0, float(stats.stagger_delay_pct or 0.0)))
     stagger_delay_s = max(0.5, float(stats.stagger_delay_seconds or 0.0)) if stagger_pct > 0 else 0.0
@@ -1693,7 +1798,7 @@ def simulate_boss_encounter(
     is_passive_dmg = (
         ("minion" in mg_tags)
         or ("totem" in mg_tags)
-        or (stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
+        or (working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
     )
     ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
 
@@ -1757,7 +1862,7 @@ def simulate_boss_encounter(
         target="pinnacle",
         main_gem=main_gem,
     )
-    sk_up_boss = _skill_boss_uptime_factor(main_gem, stats)
+    sk_up_boss = _skill_boss_uptime_factor(main_gem, stats, hits_only=ailments > 0)
     if (
         main_gem is not None
         and "payoff" in mg_tags
@@ -1777,7 +1882,7 @@ def simulate_boss_encounter(
     if is_passive_dmg:
         mob_up = max(mob_up, 0.96)
     is_passive_tick = ("totem" in mg_tags) or (
-        stats.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
+        working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
     eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick else max(0.2, stats.speed)
     casts_this_tick = eff_cast_spd * dt
     raw_skill_cost = stats.effective_mana_drain_per_sec(eff_cast_spd) * dt
@@ -1795,6 +1900,10 @@ def simulate_boss_encounter(
     dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps - merged_ignite(stats))))
     hit_dps_boss = max(0.0, stats.effective_dps - dot_dps_boss)
     delivered_dps_base = max(0.0, (hit_dps_boss * sg_boss + dot_dps_boss) * meta_dps_mult)
+
+    merged = min(ailments, merged_ignite(stats))
+    ailments_base = min(delivered_dps_base, (ailments - merged + merged * sg_boss) * meta_dps_mult)
+    delivered_dps_base -= ailments_base
 
     # Arena sustained DoT mitigation (70% Ele / 30% Chaos)
     arena_ele_mult = max(0.10, 1.0 - min(90.0, min_ele_res) / 100.0)
@@ -1820,6 +1929,10 @@ def simulate_boss_encounter(
     leech_tick = stats.life_leech_rate * rec_m * dt
     can_overleech = stats.life_leech_overflow and leech_tick > 0.0
     damage_tick = delivered_dps_base * dt
+    ailment_tick = ailments_base * dt
+    flows = 0.0 if charged else 1.0
+    uses = _UseClock(main_gem, stats, ailments, charged, dt) if ailments or charged else None
+    use_rng = random.Random(f"uses-{seed}") if uses else None
     life_remnant_gain = 0.0
     if has_life_remnants and not chaos_immune and stats.crit_chance >= 5.0:
         crit_p_rem = min(1.0, max(0.0, stats.crit_chance) / 100.0)
@@ -1975,6 +2088,8 @@ def simulate_boss_encounter(
         had_death = False
         portals_left = extra_portals
         burning, clips = _opening_burn(burn), _ClipClock.of(stats)
+        if uses is not None:
+            uses.begin(use_rng)
 
         def _portal_reset() -> None:
             nonlocal burning, clips
@@ -1998,6 +2113,8 @@ def simulate_boss_encounter(
                 if script:
                     _script_opening()
                 burning, clips = _opening_burn(burn), _ClipClock.of(stats)
+                if uses is not None:
+                    uses.begin(use_rng)
                 t += 10.0  # Portal re-entry time penalty
                 met_at = t
                 life = max_life
@@ -2093,6 +2210,8 @@ def simulate_boss_encounter(
                 phase_stall = max(0.0, phase_stall - dt)
                 if clips is not None:
                     clips.advance(dt, 0.0)
+                if uses is not None:
+                    uses.advance(0.0, target=False)
                 if burning is not None:  # the player refuels
                     burning.mana = mana
                     burning.advance(dt, target=False)
@@ -2156,6 +2275,7 @@ def simulate_boss_encounter(
                     mana_flask_timer = max(0.0, mana_flask_timer - dt) if mana < max_mana or mf.lasts else 0.0
 
                 ramp = _fresh_boss(t - met_at)
+                working_share = 0.0
                 if burning is not None:
                     # A dodge ends the channel, and the last Ignite burns on. The price holds the average burn.
                     burning.mana = mana
@@ -2185,7 +2305,8 @@ def simulate_boss_encounter(
                         # PoE2 1.0.0c: cannot pay Life cost while Eternal Life locks Life above 0 ES
                         dmg = 0.0
                     else:
-                        dmg = damage_tick * uptime * ramp * rng.uniform(0.92, 1.08)
+                        working_share = uptime
+                        dmg = flows * damage_tick * uptime * ramp * rng.uniform(0.92, 1.08)
                         boss_hp -= dmg
                         damage_dealt += dmg
                         if remnants and hit_dps_boss > 0:
@@ -2231,11 +2352,18 @@ def simulate_boss_encounter(
                     mana = 0.0
                     # Too little mana for every cast never pays more than enough of it would.
                     uptime = min(0.65, base_uptime) * ratio * dodge_dps_scale
-                    dmg = damage_tick * uptime * ramp
+                    working_share = uptime
+                    dmg = flows * damage_tick * uptime * ramp
                     boss_hp -= dmg
                     damage_dealt += dmg
                     life = _recover_life(stats, life, max_life,
                                          life_gain_tick * uptime, leech_tick * uptime)
+
+                if uses is not None:
+                    hits, burns = uses.advance(working_share, not away)
+                    dmg = ((1.0 - flows) * damage_tick * hits + ailment_tick * burns) * ramp
+                    boss_hp -= dmg
+                    damage_dealt += dmg
 
                 # Advance boss CC buildup
                 if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0 and dodge_dps_scale > 0.0:
@@ -2424,6 +2552,8 @@ def simulate_boss_encounter(
                         dodge_ready = active_t + (stats.blink_cooldown or BLINK_COOLDOWN)
                     # Successful mechanical dodge — pays honest repositioning uptime cost
                     dodge_pause_timer = max(dodge_pause_timer, dodge_pause_s)
+                    if uses is not None:
+                        uses.interrupt()
                 else:
                     sroll = rng.random()
                     is_phys_slam = sroll < 0.45

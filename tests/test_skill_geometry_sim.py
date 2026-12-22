@@ -316,6 +316,19 @@ def test_geometry_driven_coverage_scales_by_archetype_and_aoe():
     assert cov_is_with > cov_is_without + 0.8
 
 
+def test_storm_wave_reach_follows_its_width_not_its_length():
+    """The wave is 8 m long but 1 m wide, 2 m with 20% quality, so it cuts a line through a pack."""
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    geo = resolve_skill_geometry("Storm Wave")
+    assert (geo.radius_m, geo.secondary_radius_m) == (8.0, 1.0)
+    narrow = _skill_coverage_factor(None, geo.aoe_mod, _base_stats(secondary_area_radius_m=1.0), geo)
+    wide = _skill_coverage_factor(None, geo.aoe_mod, _base_stats(secondary_area_radius_m=2.0), geo)
+    assert 2.0 < narrow < 2.7 < wide < 4.0
+    assert _skill_coverage_factor(None, geo.aoe_mod, None, geo) == narrow
+
+
 def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
     """Phase 2.3 (#32/#33): travel tag on offensive melee-commitment skills must NOT grant evasive dodge bonus."""
     from poe2_engine.sim import _build_telegraph_dodge_profile

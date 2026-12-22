@@ -1167,3 +1167,88 @@ def test_burgeon_raises_the_damage_of_a_paid_channel(worker, gd):
         return r.stats.total_dps
     assert dps(1) / dps(0) == pytest.approx(1.2, rel=.01) and dps(2) / dps(0) == pytest.approx(1.4, rel=.01) == dps(5) / dps(0)
     assert dps(2, support=False) == pytest.approx(dps(0, support=False))
+
+
+def burning(**extra):
+    """An Ignite of five seconds. One use pays half of what many of them do."""
+    return replace(stats(), **{**dict(effective_dps=1e6, total_dps=1e6, total_dot_dps=9e5, ailment_dps=9e5, first_ailment_dps=4.5e5,
+                                      ignite_dps=9e5, ignite_chance=100., ailment_seconds=5., crit_chance=0., crit_multiplier=1.), **extra})
+
+
+def clock(gem, st, ailments, seed=1):
+    import random
+    from poe2_engine.sim import CHARGED_SKILLS, _UseClock
+    uses = _UseClock(gem, st, ailments, gem.name in CHARGED_SKILLS, .25)
+    uses.begin(random.Random(seed))
+    return uses
+
+
+def test_a_burn_on_a_boss_starts_weak_and_outlasts_a_dodge(gd):
+    uses = clock(gd.find_gem("Fireball"), burning(), 9e5)
+    assert uses.advance(1.)[1] == 0 and uses.advance(1.)[1] == pytest.approx(.25), "nothing burns before the first use lands"
+    early = uses.advance(1.)[1]
+    for _ in range(40):
+        full = uses.advance(1.)[1]
+    assert early == pytest.approx(.5) and full == pytest.approx(1.)
+    assert all(uses.advance(0.)[1] > .85 for _ in range(12)), "it burns on for a dodge of three seconds"
+    for _ in range(10):
+        last = uses.advance(0.)[1]
+    assert last == 0, "and ends with its duration"
+
+
+def test_an_immune_boss_does_not_burn_and_only_a_long_phase_puts_it_out(gd):
+    def back_after(seconds):
+        uses = clock(gd.find_gem("Fireball"), burning(), 9e5)
+        for _ in range(40):
+            uses.advance(1.)
+        assert all(uses.advance(0., target=False) == (0., 0.) for _ in range(int(seconds * 4)))
+        return uses.advance(0.)[1]
+    assert back_after(2.5) > .8 and back_after(6.) == 0
+
+
+@pytest.mark.parametrize("kind", ["poison", "bleed", "ignite"])
+def test_every_ailment_pays_its_steady_price_in_the_long_run(gd, kind):
+    parts = dict(ignite_dps=0., ignite_chance=0., poison_stacks_max=4 if kind == "poison" else 1)
+    parts.update({f"{kind}_dps": 9e5, f"{kind}_chance": 60.})
+    first = 1.9e5 if kind == "poison" else 5e5  # four Poisons add up
+    uses = clock(gd.find_gem("Fireball"), burning(crit_chance=30., crit_multiplier=3., first_ailment_dps=first, **parts), 9e5)
+    paid = [uses.advance(1.)[1] for _ in range(40_000)]
+    assert sum(paid) / len(paid) == pytest.approx(1., abs=.03)
+
+
+def test_a_dodge_costs_a_boss_fight_hits_but_not_the_burn(gd, monkeypatch):
+    from poe2_engine import sim
+    fireball = gd.find_gem("Fireball")
+
+    def seconds(st, pause):
+        monkeypatch.setattr(sim, "_build_telegraph_dodge_profile", lambda *a, **k: (1., pause))
+        tough = replace(st, life=1e6, phys_max_hit=1e7, fire_max_hit=1e7, cold_max_hit=1e7, lightning_max_hit=1e7, chaos_max_hit=1e7)
+        return sim.simulate_boss_encounter(tough, runs=300, seed=1, main_gem=fireball).kill_ttk_seconds
+    hits = replace(burning(), total_dot_dps=0., ailment_dps=0., ignite_dps=0., first_ailment_dps=0.)
+    assert seconds(hits, 5.) > 1.25 * seconds(hits, .3)
+    assert seconds(burning(), 5.) < 1.1 * seconds(burning(), .3)
+
+
+def test_a_build_without_ailments_keeps_the_even_stream(gd, monkeypatch):
+    from poe2_engine import sim
+    monkeypatch.setattr(sim, "_UseClock", None)
+    plain = replace(burning(), ailment_dps=0., ignite_dps=0., first_ailment_dps=0.)
+    assert sim.simulate_boss_encounter(plain, runs=4, main_gem=gd.find_gem("Fireball")).kill_ttk_seconds > 0
+    with pytest.raises(TypeError):
+        sim.simulate_boss_encounter(burning(), runs=4, main_gem=gd.find_gem("Fireball"))
+
+
+def test_a_charged_hit_lands_at_its_release_and_a_roll_can_cost_the_charge(gd, monkeypatch):
+    from poe2_engine import sim
+    plain = replace(burning(), ailment_dps=0., first_ailment_dps=0., speed=10.)
+
+    def released(name, lost, st=plain):
+        monkeypatch.setattr(sim, "CHARGE_LOST", {name: lost})
+        uses = clock(gd.find_gem(name), st, 0.)
+        out = [uses.advance(1.)[0] for _ in range(3)]
+        uses.interrupt()
+        return out + [uses.advance(1.)[0] for _ in range(4)]
+    assert released("Flameblast", 0.) == [0, 0, 0, 4, 0, 0, 0], "ten stages take one second"
+    assert released("Flameblast", 1.) == [0, 0, 0, 0, 0, 0, 4]
+    slow = replace(plain, speed=1.)
+    assert released("Fireball", 1., slow) == released("Fireball", 0., slow), "a cast is no charge"

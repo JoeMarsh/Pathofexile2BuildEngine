@@ -5643,7 +5643,7 @@
       },
       "verification_questions": [
         "Does the release animation get shorter with cast speed?",
-        "How often does a player lose a charge while dodging? The boss fight pays an even stream. Paid per blast from an empty start, leaders lose 0.5 to 1.8 points."
+        "May the first blast be charged before the boss can be hit? Then leaders keep about 0.5 points."
       ],
       "coverage": {
         "priority": 2,
@@ -5662,11 +5662,11 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Score, maps and boss fights charge the animation on hits only.",
+            "note": "Score, maps and boss fights charge the animation on hits only. A boss takes each blast at its release.",
             "test": "tests/test_audited_prices.py::test_a_burn_outlasts_the_release_of_flameblast"
           }
         },
-        "next": "Pay the boss fight per blast (prototype of 22 December), then find two releases in a row at another known cast speed."
+        "next": "Find two releases in a row at another known cast speed."
       }
     },
     {
@@ -6284,7 +6284,7 @@
           "active_skill_cone_angle",
           "burst_shot_cone_angle"
         ],
-        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact."
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points."
       },
       "verification_questions": [
         "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
@@ -6294,7 +6294,7 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Falling Thunder's 90 degrees are assumed.",
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Falling Thunder's 90 degrees are assumed. Storm Wave counts length times width.",
             "test": "tests/test_audited_prices.py::test_a_pack_is_not_counted_once_for_every_minion",
             "state": "partial"
           },
@@ -7120,6 +7120,49 @@
             "note": "Combat Lab does not charge the first kill."
           }
         }
+      }
+    },
+    {
+      "id": "charge_lost_to_a_dodge",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "action",
+        "name": "Dodge roll"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "any charged skill"
+      },
+      "summary": "A dodge roll cancels a skill at once. Plasma Blast cannot be fired unless fully charged, so its charge starts again. For Flameblast, Snipe and other charged skills nothing says what the interrupted charge still does. The engine lets half of it go. Ailments that already burn on a boss go on through the dodge.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills text of Plasma Blast, KeywordPopups of Ignite (5 s), Poison (4 s) and Bleeding (8 s on monsters). GGG patch notes 0.4.0d: Dodge roll cancels skills immediately.",
+        "url": "https://www.pathofexile.com/forum/view-thread/3905934",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The boss fight used to pay Hits and ailments as one even stream that a dodge stopped. Now ailments start weak with the first use, grow with the uses within their duration, burn on through a dodge and deal nothing to an immune boss. A charged Hit lands at its release. 49 leaders, 1,800 boss fights each: 15 charged builds lose a median 1.3 points if a dodge costs the whole charge and 1.0 if it costs none, 14 other builds with ailments 0.0 (-0.9 to +1.0), builds with neither do not change."
+      },
+      "verification_questions": [
+        "What does Flameblast or Snipe do when a dodge roll interrupts a half charge: fire weaker, or nothing?",
+        "Do the ailments on a boss end when its phase changes?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Boss fights only. The share of a lost charge is assumed: all of it for Plasma Blast, half for the others.",
+            "test": "tests/test_audited_prices.py::test_a_charged_hit_lands_at_its_release_and_a_roll_can_cost_the_charge"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Training scores with the same boss fight.",
+            "test": "tests/test_audited_prices.py::test_a_burn_on_a_boss_starts_weak_and_outlasts_a_dodge"
+          }
+        },
+        "next": "Find 1.0 footage of a player who rolls during a charge with the stage counter in view."
       }
     }
   ]

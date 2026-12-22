@@ -2193,6 +2193,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			esRechargeRate = safeNum(out.EnergyShieldRecharge),
 			esRechargeDelay = esDelay,
 			areaOfEffectMod = aoeMod,
+			secondaryAreaRadiusM = safeNum(out.AreaOfEffectRadiusSecondaryMetres),
 			projectileCount = safeNum(out.ProjectileCount),
 			chainCount = safeNum(out.ChainMax),
 			pierceCount = safeNum(out.PierceCount),
