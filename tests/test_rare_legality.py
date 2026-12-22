@@ -1,6 +1,7 @@
 """Generated rares and jewels must be items that can drop in the current patch."""
 
 from dataclasses import replace
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -111,10 +112,11 @@ def test_saved_builds_are_repaired_and_sound_ones_left_alone(gd, bases):
     tier, gem = BUDGET_TIERS["endgame"], gd.find_gem("Rapid Shot")
     fix = lambda spec: opt.repair_saved_rares(calc, gd, spec, tier, "softcore", gem)
     unique = {"slot": "Belt", "raw": "Rarity: UNIQUE\nHeadhunter\nHeavy Belt\nImplicits: 0\n+999 to maximum Life"}
-    sound = {"items": [{"slot": "Ring 1", "raw": join(HEAD, RING[:5])}, unique], "jewelTemplate": ""}
+    today = {"rareRolls": opt.RARE_ROLLS}  # made with today's roll tables, so nothing has to come down
+    sound = {**today, "items": [{"slot": "Ring 1", "raw": join(HEAD, RING[:5])}, unique], "jewelTemplate": ""}
     assert fix(sound) == (sound, []) and calc.calls == 0
 
-    saved = {"items": [{"slot": "Ring 1", "raw": join(HEAD, RING)}, unique], "jewelTemplate": join(JEWEL, OLD_JEWEL)}
+    saved = {**today, "items": [{"slot": "Ring 1", "raw": join(HEAD, RING)}, unique], "jewelTemplate": join(JEWEL, OLD_JEWEL)}
     before = saved["items"][0]["raw"]
     out, changed = fix(saved)
     assert changed == ["Ring 1", "Jewel"] and saved["items"][0]["raw"] == before, "the saved loadout itself stays"
@@ -174,3 +176,30 @@ def test_against_the_darkness_has_a_small_radius():
     assert current_radius(new) == new
     other = old.replace("Against the Darkness", "From Nothing")
     assert current_radius(other) == other
+
+
+def test_a_saved_rare_follows_the_budget_one_step_down_and_only_once(gd, bases):
+    from poe2_engine.rare_legality import one_tier_lower
+    base = bases["Roaring Staff"]
+    best = ["95% increased Spell Damage", "45% increased Cast Speed", "+33 to Intelligence", "+5 to Level of all Fire Spell Skills"]
+    lines = fitted(base, best)
+    lower = one_tier_lower(base, lines)
+    number = lambda line: float(re.search(r"\d+", line)[0])
+    assert is_legal(base, lower) and len(lower) == len(lines)
+    for old, new in zip(lines, lower):
+        assert number(new) == number(old) if "Intelligence" in old else number(new) < number(old), old
+    raw = "\n".join(["Rarity: RARE", "Engine Staff", "Roaring Staff", "Implicits: 0", *lines])
+    spec = {"items": [{"slot": "Weapon 1", "raw": raw}], "jewelTemplate": "", "uniqueJewel": ""}
+    once, changed = opt.repair_saved_rares(None, gd, spec, None, "softcore", None)
+    assert changed == ["Weapon 1"] and once["rareRolls"] == opt.RARE_ROLLS and once["items"][0]["raw"].endswith("\n".join(lower))
+    assert "rareRolls" not in spec and spec["items"][0]["raw"] == raw, "the saved loadout itself stays"
+    assert opt.repair_saved_rares(None, gd, once, None, "softcore", None) == (once, [])
+
+
+def test_budgets_buy_rolls_in_order_and_keep_what_a_build_needs():
+    order = ["campaign_mid", "super_budget", "starter", "mid", "endgame"]
+    for key in ("life", "es", "spell_pct", "phys_pct", "gem_lvl", "spd", "ms", "crit_dmg", "scale"):
+        values = [TIER_MODS[tier][key] for tier in order]
+        assert values == sorted(values), key
+    assert TIER_MODS["endgame"]["life"] == 120 and TIER_MODS["endgame"]["gem_lvl"] == 4, "no best tier for this money"
+    assert TIER_MODS["endgame"]["res"] == 42 and TIER_MODS["endgame"]["spirit"] == 58

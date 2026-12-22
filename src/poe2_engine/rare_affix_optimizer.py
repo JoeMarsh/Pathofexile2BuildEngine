@@ -19,7 +19,7 @@ from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import GemInfo
 from poe2_engine.gear import GearPlan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
-from poe2_engine.rare_legality import JEWEL_TAGS, closest, fitted, is_legal, jewel_pool, join, parse
+from poe2_engine.rare_legality import JEWEL_TAGS, closest, fitted, is_legal, jewel_pool, join, one_tier_lower, parse
 from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation
 from poe2_engine.spatial_jewels import current_radius
 
@@ -41,6 +41,16 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 # Tier roll scale factors (strictly within legal PoE2 ModItem.lua caps!)
 _TIER_SCALE: dict[str, float] = {
+    "endgame": 0.78,
+    "mid": 0.58,
+    "mid_game": 0.58,
+    "starter": 0.44,
+    "league_start": 0.44,
+    "ssf": 0.47,
+    "super_budget": 0.34,
+}
+# A jewel has one tier for each line, so there is no lower one to buy. Attributes and Spirit keep their rolls as in gear.py.
+_KEPT_SCALE: dict[str, float] = {
     "endgame": 1.00,
     "mid": 0.78,
     "mid_game": 0.78,
@@ -50,9 +60,12 @@ _TIER_SCALE: dict[str, float] = {
 }
 
 
+RARE_ROLLS = 2  # which roll tables made the rare items of a saved loadout. Without a mark it was the first
+
+
 def _scaled_jewel_pools(tier_name: str, base: str = "") -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Prefixes and suffixes `(family, line)` a rare jewel can roll in this patch, on one base or on any of the three."""
-    scale = _TIER_SCALE.get(tier_name.lower(), 0.85)
+    scale = _KEPT_SCALE.get(tier_name.lower(), 0.85)
     pools = [jewel_pool(name, scale) for name in ([base] if base else JEWEL_TAGS)]
     return tuple(list(dict.fromkeys(row for pool in pools for row in pool[side])) for side in (0, 1))
 
@@ -83,14 +96,14 @@ def _scaled_ring_prefix_pool(tier_name: str) -> list[tuple[str, str]]:
 
 def _scaled_ring_suffix_pool(tier_name: str) -> list[tuple[str, str]]:
     """Legal PoE2 Ring non-resist offensive/attribute suffix pool."""
-    s = _TIER_SCALE.get(tier_name.lower(), 0.85)
-    iv = lambda hi: max(2, int(round(hi * s)))
+    s, k = (table.get(tier_name.lower(), 0.85) for table in (_TIER_SCALE, _KEPT_SCALE))
+    iv = lambda hi, s=s: max(2, int(round(hi * s)))
     return _in_tiers([
         ("cast_spd", f"{iv(14)}% increased Cast Speed"),
-        ("str", f"+{iv(29)} to Strength"),
-        ("dex", f"+{iv(29)} to Dexterity"),
-        ("int", f"+{iv(29)} to Intelligence"),
-        ("all_attr", f"+{iv(16)} to all Attributes"),
+        ("str", f"+{iv(29, k)} to Strength"),
+        ("dex", f"+{iv(29, k)} to Dexterity"),
+        ("int", f"+{iv(29, k)} to Intelligence"),
+        ("all_attr", f"+{iv(16, k)} to all Attributes"),
         ("mana_regen", f"{iv(45)}% increased Mana Regeneration Rate"),
         ("accuracy", f"+{iv(290)} to Accuracy Rating"),
     ], "Ring")
@@ -98,8 +111,8 @@ def _scaled_ring_suffix_pool(tier_name: str) -> list[tuple[str, str]]:
 
 def _scaled_amulet_pools(tier_name: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Legal PoE2 Amulet prefix & non-resist suffix pools."""
-    s = _TIER_SCALE.get(tier_name.lower(), 0.85)
-    iv = lambda hi: max(2, int(round(hi * s)))
+    s, k = (table.get(tier_name.lower(), 0.85) for table in (_TIER_SCALE, _KEPT_SCALE))
+    iv = lambda hi, s=s: max(2, int(round(hi * s)))
     prefixes = [
         ("spell_dmg", f"{iv(38)}% increased Spell Damage"),
         ("es_pct", f"{iv(42)}% increased maximum Energy Shield"),
@@ -107,16 +120,16 @@ def _scaled_amulet_pools(tier_name: str) -> tuple[list[tuple[str, str]], list[tu
         ("arm_pct", f"{iv(42)}% increased Armour"),
         ("life", f"+{iv(120)} to maximum Life"),
         ("mana", f"+{iv(150)} to maximum Mana"),
-        ("spirit", f"+{iv(44)} to Spirit"),
+        ("spirit", f"+{iv(44, k)} to Spirit"),
     ]
     suffixes = [
         ("crit_chance", f"{iv(32)}% increased Critical Hit Chance"),
         ("crit_dmg", f"{iv(34)}% increased Critical Damage Bonus"),
         ("cast_spd", f"{iv(16)}% increased Cast Speed"),
-        ("all_attr", f"+{iv(20)} to all Attributes"),
-        ("str", f"+{iv(29)} to Strength"),
-        ("dex", f"+{iv(29)} to Dexterity"),
-        ("int", f"+{iv(29)} to Intelligence"),
+        ("all_attr", f"+{iv(20, k)} to all Attributes"),
+        ("str", f"+{iv(29, k)} to Strength"),
+        ("dex", f"+{iv(29, k)} to Dexterity"),
+        ("int", f"+{iv(29, k)} to Intelligence"),
         ("mana_regen", f"{iv(50)}% increased Mana Regeneration Rate"),
     ]
     return _in_tiers(prefixes, "Amulet"), _in_tiers(suffixes, "Amulet")
@@ -413,16 +426,25 @@ def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem, keep_
     Until rules v3.17 the search put four or five prefixes on rings and rolls on jewels that the patch does not have.
     Returns the loadout and the slots that changed. A loadout without such an item comes back as it is. The jewel is the
     best new one, or with `keep_jewel` one that keeps as many of its lines as it can.
+    Loadouts without the mark `rareRolls` come from before the budgets rolled one step lower, so their items follow once.
     """
     bases = _bases(game_data)
     out = dict(spec, items=[dict(item) for item in spec["items"]])
     size: dict[str, int] = {}
+    lowered: list[str] = []
     for item in out["items"]:
         parsed = parse(item.get("raw"))
         base = bases.get(parsed[0][2]) if parsed else None
         if base and not is_legal(base, parsed[1]):
             size[item["slot"]] = len(parsed[1])
             item["raw"] = join(parsed[0], fitted(base, parsed[1]))
+        if base and spec.get("rareRolls") != RARE_ROLLS and "jewel" not in base["tags"]:
+            header, lines = parse(item["raw"])
+            lower = one_tier_lower(base, lines)
+            if lower != lines:
+                item["raw"] = join(header, lower)
+                lowered.append(item["slot"])
+    out["rareRolls"] = RARE_ROLLS
     parsed = parse(out.get("jewelTemplate"))
     jewel = bool(parsed) and not is_legal(bases[parsed[0][2]], parsed[1])
     if jewel:
@@ -431,9 +453,10 @@ def repair_saved_rares(worker, game_data, spec, tier, playstyle, main_gem, keep_
     out_of_date = current_radius(unique) != unique
     if out_of_date:
         out["uniqueJewel"] = current_radius(unique)
-    changed = [*size, *(["Jewel"] if jewel else []), *(["Unique Jewel"] if out_of_date else [])]
-    if not changed:
-        return spec, []
+    changed = [*size, *(s for s in lowered if s not in size), *(["Jewel"] if jewel else []),
+               *(["Unique Jewel"] if out_of_date else [])]
+    if not (size or jewel or out_of_date):
+        return out, changed
 
     ev = worker.evaluate_spec(out)
     if not ev.ok:

@@ -1033,6 +1033,9 @@ def _reconstruct_spec_and_gear(
         gear.items = copy.deepcopy(spec["items"])
         gear.jewel_raw = spec.get("jewelTemplate") or ""
         gear.unique_jewel_raw = spec.get("uniqueJewel") or ""
+    else:
+        from .rare_affix_optimizer import RARE_ROLLS
+        spec["rareRolls"] = RARE_ROLLS  # built just now with today's tables
     from .rotation_optimizer import share_partner_time
     share_partner_time(gem, spec["skills"])
     from .offering import fit_offerings

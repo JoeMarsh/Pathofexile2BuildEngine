@@ -107,7 +107,10 @@ def test_sockets_replaced_by_a_later_partner_swap_are_not_priced_again():
 
 @pytest.mark.parametrize("key", [TRAP, LANCE])
 def test_the_published_guide_is_the_priced_build(gd, econ, key):
+    from poe2_engine.rare_affix_optimizer import RARE_ROLLS
+    from poe2_engine.trainer import pack_priced_spec
     e = entry(key)
+    e.priced_spec = pack_priced_spec(e, {**saved_priced_spec(e), "rareRolls": RARE_ROLLS})  # as after any rescoring since
     with closing(PoBWorker()) as worker:
         build = site_exporter._priced_site_build(worker, gd, econ, e, e.budget_tier, e.one_button)
         assert build is not None and build.evaluation.pob_xml

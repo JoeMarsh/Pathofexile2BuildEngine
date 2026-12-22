@@ -5615,6 +5615,8 @@ def _run_loadout(
                 worker, game_data, final_spec, gem, economy, gear.estimated_divines,
                 None if tier.is_ssf else eff_max_div,
             )
+    from .rare_affix_optimizer import RARE_ROLLS
+    final_spec["rareRolls"] = RARE_ROLLS
     preserve_verified_loadout(entry, final_spec)
     from .discovery_review import observed_loadout
     observed = observed_loadout(
