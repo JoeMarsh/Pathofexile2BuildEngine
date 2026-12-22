@@ -103,7 +103,10 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     st = pack_hazard_stats(ev.stats, main) if pack else ev.stats
     events = [(main, _events(main, _rate(main), pack))]
     events.extend((w, _events(w, n, pack)) for w, n in actions)
-    rate = sum(n for _, n in events)
+    # Whether a rearmed hazard fires the triggered skill again is a claim of its own.
+    rearmed = allowed("dart_traps_on_hazards", "rearm", actor=grant.gem_name, action=main.gem_name,
+                      source="hazard_rotation")
+    rate = sum(n for _, n in events) if rearmed else _rate(main) + sum(n for _, n in actions)
     observed = evaluate({"hazardTriggersPerSecond": rate}, None)
     darts = _compatible(observed, grant.gem_name)
     if not observed.ok or len(darts) != 1 or not 0 < darts[0].trigger_rate <= rate + 1e-6:

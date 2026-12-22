@@ -990,14 +990,18 @@ def test_projectiles_that_overlap_do_not_multiply_the_ignite(gd):
     assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == pytest.approx(hits.realized_paid_dps / hits.shotgun_overlap, rel=1e-3)
 
 
-def test_merged_fragments_are_one_hit_with_one_large_ignite(gd):
+def test_merged_fragments_are_one_hit_with_one_large_ignite(gd, monkeypatch):
     """Merging bolts combine their damage into a single Hit, and an Ignite takes its size from the Hit."""
+    from poe2_engine import official_credit
     from poe2_engine.sim import PackClearOption, _prepare_clear_option, simulate_boss_encounter
     from test_sim_v3 import _make_stats
     gem = gd.find_gem("Incendiary Shot")
     apart = stats(canShotgun=True, projectileCount=6, igniteDPS=5e5, totalDotDPS=5e5)
     merged = replace(apart, skill_flags={**apart.skill_flags, "merging": True})
     pay = lambda s: evaluate_paid_boss_cycle(gem, [], s, [], gd)
+    monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: False)
+    assert pay(apart).realized_paid_dps == pay(merged).realized_paid_dps, "one fragment sizes it while the rule is open"
+    monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: True)
     assert pay(apart).realized_paid_dps < pay(merged).realized_paid_dps
     assert pay(merged).realized_paid_dps == pytest.approx(pay(replace(merged, ignite_dps=0.)).realized_paid_dps)
     damage = lambda s: _prepare_clear_option(PackClearOption(gem=gem, stats=s, geometry=None, mode="main"))[1]

@@ -1218,7 +1218,7 @@
             "note": "The explicit crystal destroyer rule limits overlapping credit to one. Multi-segment hit counts remain unverified."
           }
         },
-        "next": "Count fully formed segments for each producer. Compare one crystal with simultaneous and staggered destruction without Herald or Lightning Infusion."
+        "next": "Count the crystals of a level 20 wall on a clear 1.0 clip, then ask the project owner about a cautious number. Three for a wall the player breaks is what the film supports."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1231,7 +1231,7 @@
         "name": "attack|spell|area",
         "primitive": "destroy_object_trigger"
       },
-      "summary": "Destroying multiple adjacent Ice Crystal segments (e.g., Frost Wall 5.6m arc or Grim Pillars 5 pillars) within a single boss's hitbox may overlap multiple 2.0m Cold explosions per cast, or may share Shield Wall's single-hit cap.",
+      "summary": "Several Ice Crystals of one Frost Wall can each damage the same enemy, both when one Hit breaks them together and when they break one after another. How many of them reach a boss is open. The engine pays one. Glacial Bolt and Grim Pillars were not seen on film.",
       "pricing_constraints": {
         "interaction_mode": "shatter_burst",
         "friendly_hit_allowed": true,
@@ -1246,19 +1246,51 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite FrostWallPlayer / GlacialBoltPlayer / GrimPillarsPlayer (segment spacing & overlap cap server-unconfirmed)",
-        "url": "",
+        "url": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
         "stat_ids": [
           "frost_wall_maximum_life",
           "wall_maximum_length",
           "grim_pillars_number_of_pillars_to_create",
           "active_skill_base_area_of_effect_radius",
           "is_ice_crystal_explosion"
-        ]
+        ],
+        "patch": "poe2_1.0",
+        "validation": "Film of 1.0, life counter of a lone boss read frame by frame. At 1:48.2 one Ice Nova breaks the wall around the boss and the counter rises in five consecutive server ticks (2,406, 1,037, 5,638, 2,322, 6,926). One can be the nova and one a background effect, so about three carry crystals. At 1:37.2 to 1:38.0 the boss breaks a new wall and takes nine separate steps while no other skill is seen to land. Four single Hits without a wall give one step each. The official 0.3.0 and 1.0.0 notes name no limit for each enemy, only Shield Wall has one. Crystals broken in the first 0.5 seconds by anything but the player deal 80% less. Calculated from client values at level 20 with one wall every 3 seconds: Ice Nova with one crystal 1.10 to 1.21 times its damage, with three 1.6 to 2.2 times."
       },
       "verification_questions": [
-        "Cast Frost Wall directly across a boss (or Grim Pillars around it) and break all segments at once: does the boss take damage from multiple overlapping crystal explosions or strictly 1 explosion like Shield Wall?",
-        "How many individual Ice Crystal segments spawn in a single level 20 Frost Wall (5.6m wall_maximum_length) without Fortress support?"
-      ]
+        "How many crystals does a level 20 wall have, and how far apart are they?",
+        "How many of them reach a boss when the wall stands across him?"
+      ],
+      "parts": {
+        "several_crystals": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Frost Wall only. More than one crystal of one wall hits the same enemy.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
+              "conditions": "1:48.2, five consecutive ticks from one Ice Nova into the wall; 1:37.2 to 1:38.0, nine steps from one wall broken by the boss; controls without a wall give one step"
+            }
+          ],
+          "next": "None."
+        },
+        "crystals_on_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Crystals of one wall that reach a lone boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
+              "conditions": "1:48.2, about three ticks can only come from crystals"
+            }
+          ],
+          "next": "Count the crystals in a clear 1.0 clip of a wall that unfolds without a boss."
+        }
+      }
     },
     {
       "id": "frost_wall_overkill_trampletoe_herald_of_ash",
@@ -1628,8 +1660,13 @@
             "patch": "poe2_1.0",
             "note": "Regression prevents extra explosion hits on the same enemy for this wall.",
             "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "One Hit for each enemy and wall. Segments that a boss breaks himself (6 to 18% of a shatter) earn nothing."
           }
-        }
+        },
+        "next": "Find a 1.0 clip in which one slam or warcry breaks two standing walls. The rule stays blocked."
       },
       "status": "disproved",
       "producer": {
@@ -1661,7 +1698,9 @@
         "stat_ids": [
           "is_shield_barricade_segment",
           "wall_maximum_length"
-        ]
+        ],
+        "validation": "The 0.3.0 notes say of the shatter by own skills: \"this can only deal damage to each enemy once\". The 1.0.0 notes change only the attack time. Two 1.0 films (yyCWAMp7BFQ, 0:09 to 0:16 and 3:59 to 4:03, and mP70dA-Z10I, 1:02 to 1:32) show 14 shatters on three bosses, one damage step each. Segments that a boss breaks himself when the wall rises on him are separate small Hits, two within 66 ms, each 3 to 9% of the next shatter. They are not part of this rule and earn nothing. Two walls broken by one slam are open and earn nothing either.",
+        "patch": "poe2_1.0"
       },
       "verification_questions": []
     },
@@ -6443,7 +6482,8 @@
         "stat_ids": [
           "number_of_additional_ignites_allowed"
         ],
-        "validation": "Before the first fix the price multiplied hit and burn by the overlap of every projectile. After it the burn of merged fragments was paid for one fragment only. Merging skills pay both again since rules v3.17: Incendiary Shot leaders rise from 46.6 to 62.0 and from 44.9 to 60.4 points. A filmed 1.0 crossbow character takes 0.3 to 0.75 million a second from a T15 boss (https://www.youtube.com/watch?v=3LyR1r8Qao4, 158 to 164 s), between the price with one fragment and with all of them."
+        "validation": "Before the first fix the price multiplied hit and burn by the overlap of every projectile. After it the burn of merged fragments was paid for one fragment only. Merging skills pay both again since rules v3.17: Incendiary Shot leaders rise from 46.6 to 62.0 and from 44.9 to 60.4 points. A filmed 1.0 crossbow character takes 0.3 to 0.75 million a second from a T15 boss (https://www.youtube.com/watch?v=3LyR1r8Qao4, 158 to 164 s), between the price with one fragment and with all of them. Film after 1.0 (28:12 to 29:41 of the link): the panel shows Incendiary Shot without supports, 14 fragments, 95 damage each. A shot of about 1,400 damage leaves an Ignite of 2,805 a second. From the whole shot that takes 3.4 to 4.1 times the plain Ignite of the skill, from one fragment about 50 times. A third, weaker shot leaves the burn as it is. The large Ignite was paid without asking this rule until 22 December 2026. Now one fragment sizes it while the rule is unverified.",
+        "url": "https://www.youtube.com/watch?v=k8j2E-AEsCM"
       },
       "verification_questions": [
         "How many fragments of one Incendiary Shot hit a boss from normal range? The price uses the overlap that Preview's geometry gives.",
@@ -6453,7 +6493,7 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "note": "Boss price, simulator and score multiply the burn only for skills that merge.",
+            "note": "Boss price, simulator and score multiply the burn only for skills that merge, and only when the rule is verified.",
             "test": "tests/test_audited_prices.py::test_merged_fragments_are_one_hit_with_one_large_ignite",
             "state": "partial"
           },
@@ -6463,7 +6503,45 @@
             "state": "partial"
           }
         },
-        "next": "Count the fragments that reach a boss on film."
+        "next": "Project owner decides on the part merged_hit. Then size the chance to Ignite by the whole Hit as well (a tested patch exists)."
+      },
+      "parts": {
+        "merged_hit": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Fragments that merge are one Hit, and its whole Fire damage sizes the Ignite.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups Merging",
+              "text": "Merging Crossbow bolts have fragments that can hit the same target at the same time to combine their damage into a single Hit."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
+              "conditions": "29:29.6 to 29:31.0, 2,805 a second after a shot of about 1,400 damage, no support gems"
+            }
+          ],
+          "next": "None."
+        },
+        "fragments_on_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How many of the fragments of one shot reach a lone boss. The price uses the geometry of Preview, 8.4 of 14.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
+              "conditions": "Three shots of 807, about 1,400 and about 1,250 damage at 95 a fragment, so about 8.5, 14.7 and 13.2 fragments"
+            }
+          ],
+          "next": "Measure the distance on film."
+        }
       }
     },
     {
@@ -7299,7 +7377,7 @@
         "kind": "skill",
         "name": "Dart Traps"
       },
-      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps each time a hazard of the player detonates. The engine feeds the detonations of the paid throws, with rearms, into the skill and pays its own hit. It also throws other traps in the gaps of the cooldown. Nothing is paid while the rule is unverified.",
+      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps each time a hazard of the player is set off. One of the four darts can hit a lone boss. The engine counts one hit per activation, keeps the cooldown and gives nothing for the six stored uses. It also throws other traps in the gaps of the cooldown, as players do. Open: whether a rearmed trap fires the darts again. Nothing is paid while the rule is unverified.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7311,30 +7389,134 @@
           "skill_is_triggered_when_your_hazard_triggers",
           "base_number_of_projectiles"
         ],
-        "validation": "The trigger itself is in the client text. Not shown: how many of the four darts of a cross hit a lone boss standing in the trap, and that rearmed traps fire them again. The engine paid it without a rule until 22 December 2026. 30 saved builds use it. Boss damage of three of them with and without it, spectral Impales included: 226,819 and 63,533, 105,270 and 30,885, 25,079 and 6,131. Repriced without both: 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points."
+        "validation": "Client text and two 1.0 films. Arbiter of Divinity, 0:36.4 to 0:37.4: a trap goes off, one extracting hit follows, and Impales stay on the boss unused. The Bodach, 0:20.47 to 0:20.83: one dart hit, seen by its Maim, and no second one. No film shows a trap that rearms and fires darts a second time: Living Lightning may extract too and blurs the count. Shrapnel Trap in endgame hardcore, raw boss damage: 68,919 without both rules, 165,495 when only first activations fire darts, 246,048 with rearms. The engine paid both effects without a rule until 22 December 2026. 30 saved builds use them. Repriced without both, three fell from 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points."
       },
       "verification_questions": [
-        "How many darts of one cross hit a boss that stands on the trap?",
-        "Does each rearm of a trap fire Dart Traps again?"
+        "Does a trap that rearms and goes off again fire Dart Traps again?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Ask the project owner about the trigger, and count dart hits on a boss on 1.0 footage.",
+        "next": "Project owner decides on the parts trigger, dart_values and hits_per_cross. Find a film of one trap that goes off twice, without Living Lightning.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Behind the gate, limited by cooldown, stored uses and detonations.",
-            "test": "tests/test_trigger_rotation.py::test_hazard_uses_spare_actions_and_one_trigger_output"
+            "note": "Behind the gate, limited by cooldown and activations. The engine does not check the limit of five traps at once.",
+            "test": "tests/test_hazard_rotation.py::test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill"
           },
           "trainer": {
             "state": "partial",
-            "note": "Earns nothing while the rule is unverified.",
+            "note": "Earns nothing while the rule is unverified. Activations after a rearm are a part of their own and stay unpaid until it is supported.",
             "test": "tests/test_trigger_rotation.py::test_unverified_partners_earn_nothing"
           },
           "optimizer": {
             "state": "missing",
             "note": "The import of a character does not price it."
           }
+        }
+      },
+      "parts": {
+        "trigger": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The first activation of a hazard. A hazard that only expires is not covered.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "PassiveSkills 38263",
+              "text": "Trigger Dart Traps when one of your Hazards detonate"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Dart Traps",
+              "stat_set": 1011,
+              "ids": [
+                "skill_is_triggered_when_your_hazard_triggers"
+              ]
+            }
+          ],
+          "next": "None for the first activation."
+        },
+        "dart_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Dart Traps level 20: four projectiles, cooldown 0.3 seconds, six stored uses, Maim and Poison on hit.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Dart Traps",
+              "stat_set": 1011,
+              "ids": [
+                "base_number_of_projectiles",
+                "global_maim_on_hit",
+                "global_poison_on_hit"
+              ]
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://poe2db.tw/us/Dart_Traps"
+            }
+          ],
+          "next": "None."
+        },
+        "hits_per_cross": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "One dart of a cross per target.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 76",
+              "text": "When a group of multiple Projectiles is fired from the same source at the same time, only one Projectile in the group can hit each target unless otherwise specified."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=nnCVVi0Ka4A",
+              "conditions": "0:36.37 to 0:36.77 and 0:36.77 to 0:37.37, one extracting hit per trap with Impales left over"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=nHMdO_w_k7k",
+              "conditions": "0:20.47 to 0:20.83, one dart hit after one trap"
+            }
+          ],
+          "next": "None."
+        },
+        "rearm": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Activations after a rearm.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 1123",
+              "text": "Hazards can be made to Rearm after enemies set them off, allowing them to be set off again before they are destroyed."
+            }
+          ],
+          "next": "Find a film of one trap going off twice, without Living Lightning."
         }
       }
     },
@@ -7349,7 +7531,7 @@
         "kind": "skill",
         "name": "Dart Traps"
       },
-      "summary": "With Maligaro's Workshop the Impales of traps are spectral. Attacks that cannot Impale, such as Dart Traps, extract them and add the stored damage and one Chaos explosion. The engine limits this by the Impales made and by the hits that extract. Nothing is paid while the rule is unverified.",
+      "summary": "With Target: Maligaro's Workshop the player's Impales are spectral. An Attack hit that cannot Impale, such as a dart, takes one Impale plus its extra extractions. Each gives its stored damage as Chaos damage on the hit and an explosion of 60% of it, which also hits the impaled enemy. The engine is limited by the Impales made and by the hits that extract. It does not pay the Poison eruption of 20%. Nothing is paid while the rule is unverified.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7357,15 +7539,15 @@
         "source": "PoE2 1.0 client. Passive 29322: \"Impales inflicted are Spectral\" and \"Chaos area damage dealt when Extracting Impales inflicts Neurotoxin\". Preview prices the stored damage and both multipliers.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "The passive is in the client text. Not shown: the size of the explosion on the impaled enemy itself and whether each dart of one cross extracts an Impale of its own. The engine paid it without a rule until 22 December 2026."
+        "validation": "Client text gives all sizes: 30% of the Physical hit is stored, at most 20 Impales, explosion 60% to the target and others within 1.5 metres. The multipliers 1.0 and 0.6 are these shares times the Chaos damage the boss takes. Film of the Arbiter of Divinity, 0:36.4 to 0:44.2: about 506,000 damage per second on a lone boss. From 0:36.4 to 0:38.6 the extracting hits make about 95% of it. Each usually takes three Impales and adds one Festering Wound. The four real players with this passive are priced at 101,000 to 525,000.",
+        "url": "https://www.youtube.com/watch?v=nnCVVi0Ka4A"
       },
       "verification_questions": [
-        "Does the explosion of an extracted spectral Impale hit the enemy it came from?",
-        "Does each dart of one cross extract an Impale of its own?"
+        "How often per second do darts extract on a lone boss without Living Lightning?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Read how the client defines a spectral Impale and count the hits on 1.0 footage.",
+        "next": "Project owner decides on the parts stored_values and extraction. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -7380,6 +7562,115 @@
             "state": "partial",
             "note": "Earns nothing while the rule is unverified.",
             "test": "tests/test_trigger_rotation.py::test_hazard_spectral_impales_need_their_own_rule"
+          }
+        }
+      },
+      "parts": {
+        "stored_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "30% stored, at most 20 Impales, explosion 60%, Poison eruption 20%.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 441",
+              "text": "stores 30% of the Pre-mitigation Physical Hit damage of the Impaling hit as its Magnitude. [...] By default, a maximum of 20 Impale Debuffs can be inflicted on a target at once. Each Extracting Hit Extracts a single Impale, prioritising stronger ones. Hits that can inflict Impale cannot Extract Impale."
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 442",
+              "text": "when Extracted they add unscalable Chaos damage instead of Physical damage, and cause an explosion that deals unscalable Chaos damage equal to 60% of the stored damage to the target and all other targets within 1.5 metres."
+            }
+          ],
+          "next": "None."
+        },
+        "extraction": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Attack hits that cannot Impale, against the impaled enemy itself.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 442",
+              "text": "an explosion that deals unscalable Chaos damage equal to 60% of the stored damage to the target and all other targets within 1.5 metres"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=nnCVVi0Ka4A",
+              "conditions": "0:36.43 to 0:38.80, Impales drop by three and the boss loses 47,000 to 127,000 per extracting hit"
+            }
+          ],
+          "next": "Price the Poison eruption."
+        },
+        "extraction_rate": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Extracting hits per second on a lone boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=nnCVVi0Ka4A",
+              "conditions": "0:36.4 to 0:44.1, at least 40 extracting hits after about 22 thrown traps, probably with Living Lightning"
+            }
+          ],
+          "next": "Depends on the rearm part of dart_traps_on_hazards."
+        }
+      }
+    },
+    {
+      "id": "oil_ground_ignite",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Oil Grenade"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Ignite"
+      },
+      "summary": "An Ignite that lights Oil Ground grows by 150% of the Fire damage of the Oil Grenade. On film the addition counts for every fragment of a merged Incendiary Shot. The engine pays nothing for it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client stat of Oil Grenade with the value 15000, and the notes of patch 0.4.0. Preview carries the stat and does not map it.",
+        "url": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite"
+        ],
+        "validation": "Same film, 29:31.4 to 29:40.8: the burn rises from 2,805 to 54,955 a second when the oil catches fire, 19.6 times, of which the Exposure shown is 1.21. Panel: Oil Grenade 937, fragment 95. Added to every fragment the formula gives 19.5 to 21.8, added once to the merged Hit 2.7 to 3.6. 99% of 4,591 Gemlings with Incendiary Shot also link Oil Grenade. By formula five real characters would go from 0.08 to 0.45 up to 1.6 to 6.4 million damage a second, grenade time not charged."
+      },
+      "verification_questions": [
+        "Does a second film with both panel values show the addition for every fragment again?",
+        "Do the supports of Incendiary Shot change the part that comes from the oil?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Find a second fight with both panel values visible, then price a rotation with the time of the grenade behind this rule.",
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "No credit. Real players of the skill are priced about ten times too low."
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview and Official do not map the stat. Candidate for a pull request."
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "The search cannot see why players carry the grenade."
           }
         }
       }

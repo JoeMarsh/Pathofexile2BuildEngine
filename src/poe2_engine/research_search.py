@@ -15,6 +15,7 @@ ASSUMPTIONS = {
     "infusion_remnant_supply_rates": "Named suppliers create and deliver infusion remnants at fixed estimated rates.",
     "shard_scavenger_reload_lift": "Shard Scavenger removes 55% of reload time whenever an ailment is consumed.",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
+    "overlap_single_ignite": "The Ignite of a merged Hit grows with every fragment that landed.",
     "dart_traps_on_hazards": "Each activation of a hazard fires Dart Traps, within their cooldown and stored uses.",
     "spectral_impale_extraction": "Dart Traps extract spectral Impales, each with its stored damage and one Chaos explosion.",
     "ignited_ground_gas_explosion": "Ignited ground dropped while moving sets off gas clouds without a Detonator.",

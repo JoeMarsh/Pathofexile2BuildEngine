@@ -15,18 +15,15 @@ def gd():
 
 
 @pytest.fixture(autouse=True)
-def open_rules(request):
-    """The Dart Traps rules are unverified. The arithmetic behind them is tested as an experiment."""
-    from poe2_engine.research_search import experiment
-    if "hazard" not in request.node.name and "zero_trigger" not in request.node.name:
-        yield
-        return
-    with experiment({"dart_traps_on_hazards", "spectral_impale_extraction"}):
-        yield
+def open_rules(request, monkeypatch):
+    """The arithmetic of hazards is tested with open gates, whatever the registry says about their rules today."""
+    if "hazard" in request.node.name or "zero_trigger" in request.node.name:
+        monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda *_, **__: True)
 
 
-def test_unverified_partners_earn_nothing(gd):
-    from poe2_engine.official_credit import trace
+def test_unverified_partners_earn_nothing(gd, monkeypatch):
+    asked = []
+    monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda rule, *_, **__: asked.append(rule))
     dart = GroupWitness(3, "", "Dart Traps")
     herald = GroupWitness(3, "", "Herald of Chayula", is_herald=True)
     for name, grant, rule in (("Shrapnel Trap", dart, "dart_traps_on_hazards"),
@@ -35,22 +32,20 @@ def test_unverified_partners_earn_nothing(gd):
 
         def never(*_):
             raise AssertionError("nothing to measure")
-        with trace() as rows:
-            assert triggered_stats(gd, gd.find_gem(name), ev, never) == (ev.stats, "")
-        assert [(r.rule_id, r.allowed) for r in rows] == [(rule, False)]
+        assert triggered_stats(gd, gd.find_gem(name), ev, never) == (ev.stats, "")
+        assert asked.pop() == rule and not asked
 
 
-def test_hazard_spectral_impales_need_their_own_rule(gd):
+def test_hazard_spectral_impales_need_their_own_rule(gd, monkeypatch):
     from poe2_engine.hazard_rotation import paid_hazards
-    from poe2_engine.research_search import experiment
     main = GroupWitness(1, "", "Shrapnel Trap", speed=2, action_rate=2, impale_applications_per_hit=1,
                         stored_impale_damage=50, impale_source_weight=1, impale_chance=1)
     dart = GroupWitness(3, "", "Dart Traps", trigger_rate=1.5, own_dps=40, hit_chance=100, average_damage=10,
                         spectral_hit_multiplier=0.75, spectral_area_multiplier=0.25, impale_extractions_per_hit=1)
     ev = case(main, dart)
     full, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
-    with experiment({"dart_traps_on_hazards"}):
-        bare, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
+    monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda rule, *_, **__: rule == "dart_traps_on_hazards")
+    bare, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
     assert (full.effective_dps, bare.effective_dps) == (pytest.approx(100 + 40 + 1.5 * 50), 140)
 
 

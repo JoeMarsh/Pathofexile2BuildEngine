@@ -647,9 +647,17 @@ def evaluate_paid_boss_cycle(
     return paid
 
 
+def one_large_ignite(stats: BuildStats) -> bool:
+    """Fragments that merge are one Hit, and that Hit sizes the Ignite. Until the rule is verified one fragment does."""
+    from poe2_engine.official_credit import allowed
+
+    return bool(stats.skill_flags.get("merging")) and allowed(
+        "overlap_single_ignite", "merged_hit", source="rotation_optimizer")
+
+
 def merged_ignite(stats: BuildStats) -> float:
-    """The Ignite that grows with the overlap. Fragments that merge are one Hit, and that Hit sizes the Ignite."""
-    return max(0.0, stats.ignite_dps) if stats.skill_flags.get("merging") else 0.0
+    """The Ignite that grows with the overlap."""
+    return max(0.0, stats.ignite_dps) if one_large_ignite(stats) else 0.0
 
 
 def overlapped_dps(stats: BuildStats, overlap: float) -> float:

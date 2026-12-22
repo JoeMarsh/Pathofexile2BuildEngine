@@ -33,7 +33,7 @@ def test_weighted_spectral_storage_consumed_once_per_eligible_hit():
     assert spectral_damage([(mixed, 10)]) == pytest.approx((120, 1))
 
 
-def test_meta_throws_share_one_action_but_pay_each_payload():
+def test_meta_throws_share_one_action_but_pay_each_payload(monkeypatch):
     gd = SimpleNamespace(gems_by_name={k: SimpleNamespace(tags={"trap", "hazard"}) for k in ("meta", "d")})
     main = hazard("main", speed=1, action_rate=2, hazard_rearm_chance=135)
     child = hazard("a", speed=1, cooldown=1, mana_cost=2, average_damage=10, hazard_rearm_chance=50)
@@ -52,6 +52,7 @@ def test_meta_throws_share_one_action_but_pay_each_payload():
         assert config["hazardTriggersPerSecond"] == pytest.approx(2.35 + 1.5 + 1)
         return ev
 
+    monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda *_, **__: True)
     stats, _ = paid_hazards(gd, main, proc, ev, observe, False)
     assert stats.effective_dps == 165  # main already includes all rearms
     assert stats.effective_mana_drain_per_sec() == 15
@@ -128,3 +129,22 @@ def test_native_rearm_interval_expiry_and_weapon_set_buffs():
         assert (main.hazard_rearm_chance, main.hazard_rearm_time) == (100, 2)
         assert early.stats.total_dps == pytest.approx(2 * late.stats.total_dps)
         assert pack_hazard_stats(early.stats, main).effective_dps == pytest.approx(late.stats.total_dps)
+
+
+def test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill(monkeypatch):
+    main = hazard("main", speed=1, average_damage=100, hazard_rearm_chance=100, hazard_rearm_time=4)
+    proc = hazard("proc", own_dps=15, trigger_rate=1)
+    st = BuildStats.from_dict({"speed": 1, "totalDPS": 200, "effectiveDPS": 200})
+    ev = SimpleNamespace(ok=True, active_weapon_set=1, group_witnesses=[main, proc], stats=st)
+    seen = []
+
+    def observe(config, active):
+        seen.append(config["hazardTriggersPerSecond"])
+        return ev
+
+    for supported in ({"rearm"}, set()):
+        monkeypatch.setattr("poe2_engine.official_credit.allowed",
+                            lambda rule, part, supported=supported, **_: part in supported)
+        stats, _ = paid_hazards(None, main, proc, ev, observe, True)
+        assert stats.effective_dps == pytest.approx(215)
+    assert seen == [2, 1]

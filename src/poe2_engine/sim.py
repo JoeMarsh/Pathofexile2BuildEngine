@@ -3956,10 +3956,12 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     Only the strongest Ignite or Bleeding counts, so each further use is another chance of a critical one. A monster waits
     longer for an ordinary burn than it saves with a critical one, so the mean is that of the waiting times. Poisons of
     different uses add up to a limit."""
+    from poe2_engine.rotation_optimizer import one_large_ignite
+
     total, first = stats.ailment_dps, stats.first_ailment_dps
     if min(total, first, stats.effective_dps, stats.ailment_seconds) <= 0 or stats.burn is not None:
         return None
-    share = min(1.0, total / stats.effective_dps / (1.0 if stats.skill_flags.get("merging") else max(0.01, overlap)))
+    share = min(1.0, total / stats.effective_dps / (1.0 if one_large_ignite(stats) else max(0.01, overlap)))
     crit, bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier)
     ordinary = first / (1.0 + crit * (bonus - 1.0)) / total * share
     none = [(1.0 - crit) ** uses for uses in range(1, FRESH_USES + 1)]
