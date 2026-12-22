@@ -1097,6 +1097,11 @@
           "card_preview": {
             "state": "missing",
             "note": "Endgame preview eligibility currently covers Comet, Shield Wall and Sunder only."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "An imported Blade Vortex character is priced with the payoff as in training. Before, the import paid it nothing: five real characters went from 42 to 3,385 boss damage to 22,462 to 213,653.",
+            "test": "tests/test_pob_optimizer_rage.py::test_an_import_and_training_price_the_same_herald"
           }
         }
       },
@@ -4877,6 +4882,66 @@
       }
     },
     {
+      "id": "blazing_vortex_copies",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Blazing Vortex"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Gas Arrow"
+      },
+      "summary": "A Blazing Vortex swallows an arrow, a spear or a bolt and spits out a ring of copies. On a pack two of them hit different monsters. Each copied Gas Arrow also leaves its own gas cloud, and clouds that explode one after another hit the same enemy again. Nothing is paid while the rule is unverified. Then the engine pays two targets of each ring on a pack, or two explosions on one enemy, and charges every cast, its mana and a change of weapon.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293, ActiveSkills 174 and StatSets 533 and 535. KeywordPopups row Projectile: only one projectile of a group fired at the same time can hit each target, so plain arrows gain nothing on one enemy. 1.0.0 notes: overlapping Gas Clouds that explode at the same time no longer hit one target several times. Ignited ground from Beira's Anguish or Flamewalker sets the clouds off.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "tornado_shot_number_of_hits_allowed",
+          "active_skill_fire_tornado_cooldown_ms",
+          "base_number_of_tornado_shots_allowed",
+          "number_of_additional_projectiles",
+          "tornado_shot_projectile_damage_+%_final",
+          "tornado_shot_projectile_range"
+        ],
+        "validation": "Film of 22 December 2026 (YouTube MU7l-Sujm-8), after patch 1.0.0c, an Infiltrator with the same skills, 0:11.9 to 0:12.2: the damage counter of a lone boss jumps in six server steps within a quarter of a second, five of them in a row, by 7.1, 14.1, 38.2, 18.9, 17.5 and 8.5 million. No Detonator is on the skill bar. Two vortices stand, and Mana pays about two to three arrows since the last explosion 0.8 seconds before. Three later steps of 3.2 to 4.6 million and the Ignite of 0.7 million per second put one explosion at 3 to 5 million, so about 25 explosions hit. Two for each ring are paid. Packs were paid without any rule until 22 December 2026. No build of the two running campaigns used it.",
+        "url": "https://www.youtube.com/watch?v=MU7l-Sujm-8"
+      },
+      "verification_questions": [
+        "How many of the seven clouds of one ring hit a single boss?",
+        "Is active_skill_fire_tornado_cooldown_ms the shortest time between two shots that one vortex swallows?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count the damage steps on a boss after one Gas Arrow into one Blazing Vortex on 1.0 footage.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Packs and single enemies, and nothing while the rule is unverified.",
+            "test": "tests/test_gas_rotation.py::test_copied_clouds_hit_one_enemy_again_and_pay_for_the_vortex"
+          },
+          "pob2": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Preview exports copies, hits, limit, cooldown and damage of a copy.",
+            "test": "tests/test_trigger_rotation.py::test_vortex_replaces_shot_and_pays_for_one_setup"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Search and verification ask the same function.",
+            "test": "tests/test_gas_rotation.py::test_copied_clouds_pay_nothing_while_the_rule_is_unverified"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab does not show copied clouds."
+          }
+        }
+      }
+    },
+    {
       "id": "gas_cloud_detonation",
       "status": "unverified_hypothesis",
       "producer": {
@@ -4887,7 +4952,7 @@
         "kind": "state",
         "name": "Gas cloud explosion"
       },
-      "summary": "A gas cloud explodes only when a Detonator skill hits it. The Detonator must work with the held weapon. Pestilent Volley and Acidic Concoction leave a cloud only on an enemy that is already poisoned.",
+      "summary": "A gas cloud explodes when a Detonator skill hits it. Whether ignited ground does the same is the rule ignited_ground_gas_explosion. The Detonator must work with the held weapon. Pestilent Volley and Acidic Concoction leave a cloud only on an enemy that is already poisoned.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -4921,6 +4986,51 @@
             "state": "partial",
             "note": "Verification and pricing now use the same test for a Detonator. Detonate Dead, Detonate Minion and Skeletal Arsonist are not assumed on a boss.",
             "test": "tests/test_paid_triggers.py::test_pestilent_volley_gas_needs_a_poisoned_enemy"
+          }
+        }
+      }
+    },
+    {
+      "id": "ignited_ground_gas_explosion",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Ignited ground dropped while moving (Flamewalker, Beira's Anguish with Pragmatism)"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Gas Arrow and Gas Grenade"
+      },
+      "summary": "Ignited ground that the player drops while moving sets off the gas clouds it touches, without a Detonator skill. The engine has the paid cycle: one cloud per shot, the walk to its edge, time and mana. It pays nothing while the rule is unverified.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client text of Gas Arrow names a Detonator skill only: \"The cloud will detonate if hit by a Detonator Skill\". Charm data: \"Drop Ignited Ground while moving, which lasts 8 seconds\".",
+        "url": "https://www.youtube.com/watch?v=MU7l-Sujm-8",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Film of 22 December 2026 after patch 1.0.0c, 0:10 to 0:13: ground burns under a running Infiltrator and the clouds explode, the skill bar holds only Blazing Vortex, Gas Arrow, Frost Bomb and Elemental Weakness. Two written guides say the same. With this cycle five real Infiltrators go from 13,000 to 45,000 damage per second to 127,000 to 517,000, maps from mostly unfinished to 148 to 199 seconds. The engine paid it without a rule until 22 December 2026. None of the 50 gas builds of the two running campaigns had a trail, so no saved score changes."
+      },
+      "verification_questions": [
+        "Does a gas cloud explode on ignited ground when no Detonator, no Ignite of a Hit and no burning enemy is near? One slow 1.0 clip of a single cloud would show it."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Ask the project owner for a decision on the film and the guides. Then teach the engine Beira's Anguish as a source of the trail.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate. Only a persistent skill counts as the trail, a charm does not.",
+            "test": "tests/test_gas_rotation.py::test_ignited_ground_pays_no_explosion_while_the_rule_is_unverified"
+          },
+          "optimizer": {
+            "state": "missing",
+            "note": "The import of a character never asks for the paid explosion."
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab does not show gas set off by ground."
           }
         }
       }
@@ -5888,7 +5998,7 @@
             "note": "Preview has no condition for the trigger."
           }
         },
-        "next": "Credit the burst for dashes between packs in maps."
+        "next": "Credit the burst for dashes between packs in maps. Packs now pay whole strikes, so the missing burst matters more."
       }
     },
     {
@@ -6999,7 +7109,7 @@
         "kind": "skill",
         "name": "Dreamer's Wrath"
       },
-      "summary": "Herald of Chayula adds Decay to every attack hit that is not its own, so a volley such as Ethereal Knives feeds the payoff too. The engine pays the Decay rotation for sustained attacks only.",
+      "summary": "Herald of Chayula adds Decay to every attack hit that is not its own, so a volley such as Ethereal Knives feeds the payoff too. The engine pays the Decay rotation for Blade Vortex only, by the verified rule blade_vortex_herald_of_chayula_decay.",
       "pricing_constraints": {
         "interaction_mode": "decay_detonation"
       },
@@ -7009,7 +7119,7 @@
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks"
         ],
-        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound."
+        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound. Until 22 December 2026 the engine also paid 38 other sustained attacks without asking this rule. No build of the two running campaigns used it."
       },
       "verification_questions": [
         "How many knives of one Ethereal Knives volley hit a lone boss, and does each add its own Decay?"
@@ -7019,8 +7129,9 @@
         "next": "Count knife hits per volley on 1.0 film, then price the rotation behind the gate.",
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "granted_synergies.py accepts attacks with the sustained tag only. No credit."
+            "state": "partial",
+            "note": "Every attack but Blade Vortex asks this rule and earns nothing. Volleys without the sustained tag are not priced at all.",
+            "test": "tests/test_trigger_rotation.py::test_unverified_partners_earn_nothing"
           },
           "trainer": {
             "state": "missing",
@@ -7040,7 +7151,7 @@
         "kind": "state",
         "name": "time to clear a map pack"
       },
-      "summary": "A monster that has just been hit burns with the Ignite of that hit, not with the strongest of many overlapping ones, and it needs time to die from it. Monsters that burn together lose life together. On map packs the engine pays Hits when they land and burning by the second, and it charges mana only while the player attacks.",
+      "summary": "A monster that has just been hit burns with the Ignite of that hit, not with the strongest of many overlapping ones, and it needs time to die from it. Monsters that burn together lose life together. On map packs the engine pays Hits when they land and burning by the second, and it charges mana only while the player attacks. Poisons of different uses add up to their limit. A rare monster also starts without Poison. An attack that only triggers a second part, such as Viper Strike, is still performed by the player and pays whole uses.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7051,7 +7162,7 @@
           "ignite_duration_+%",
           "active_skill_ignite_duration_+%_final"
         ],
-        "validation": "37 leading builds of five searches, each priced with and without the rule on the same map seeds: the four that cleared packs with Flame Wall or the burn of Fireball lose 2.4 to 3.9 points, all others 0.5 or less. Preview counts 8 to 14 overlapping Ignites for Flame Wall, and one of them averages 34 to 41% of the strongest. Three searches found no 1.0 footage of a pack that dies in a Flame Wall."
+        "validation": "37 leading builds of five searches, each priced with and without the rule on the same map seeds: the four that cleared packs with Flame Wall or the burn of Fireball lose 2.4 to 3.9 points, all others 0.5 or less. Preview counts 8 to 14 overlapping Ignites for Flame Wall, and one of them averages 34 to 41% of the strongest. Three searches found no 1.0 footage of a pack that dies in a Flame Wall. Ten Poisonburst Arrow leaders move by -0.14 to +0.02 points through Poisons that add up, and lose 0.11 to 0.73 on rares that start clean. Every gem with the tag trigger used to skip whole uses and burn time on packs: eight monsters died to Viper Strike in 0.35 seconds instead of 1.6. Repriced from the export: Viper Strike 75.4 to 35.6, 57.7 to 47.0 and 68.8 to 67.8, Shattering Palm 56.5 to 47.6, Blade of Night 52.1 to 50.1, Earthrend 53.1 to 52.8. The large losses are deaths in maps that now take longer. The client type Triggered (37) sits on the second part only."
       },
       "verification_questions": [
         "How often does one Flame Wall ignite a monster that stands in it? The price takes one Ignite for each cast.",
@@ -7059,12 +7170,12 @@
       ],
       "coverage": {
         "priority": 2,
-        "next": "Find 1.0 footage of a build that clears packs with an Ignite and time five packs.",
+        "next": "Price whole uses for traps and warcries on packs. Find 1.0 footage of a build that clears packs with an Ignite and time five packs.",
         "systems": {
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Map runs and the choice of the clear skill use the same model. Rares and bosses keep the steady burn.",
+            "note": "Map runs and the choice of the clear skill use the same model. Rares start without Poison, bosses keep the steady burn. Traps and warcries with the tag are still left out.",
             "test": "tests/test_audited_prices.py::test_a_burn_needs_its_time_on_a_fresh_pack"
           },
           "pob2": {
@@ -7076,6 +7187,12 @@
           "combat_lab": {
             "state": "missing",
             "note": "Combat Lab does not use the model."
+          },
+          "trainer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Attacks with a triggered second part pay whole uses in search and verification.",
+            "test": "tests/test_audited_prices.py::test_a_strike_with_a_triggered_second_part_pays_whole_uses"
           }
         }
       }
@@ -7169,6 +7286,102 @@
           }
         },
         "next": "Find 1.0 footage of a player who rolls during a charge with the stage counter in view."
+      }
+    },
+    {
+      "id": "dart_traps_on_hazards",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Trap and hazard skills"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dart Traps"
+      },
+      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps each time a hazard of the player detonates. The engine feeds the detonations of the paid throws, with rearms, into the skill and pays its own hit. It also throws other traps in the gaps of the cooldown. Nothing is paid while the rule is unverified.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client. Passive 38263: \"Trigger Dart Traps when one of your Hazards detonate\". Skill: \"This skill is Triggered when your Hazards are activated, and fires Maiming and Poisoning darts in a cross pattern\", four projectiles, cooldown 0.3 seconds, six stored uses.",
+        "url": "https://poe2db.tw/us/Dart_Traps",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_is_triggered_when_your_hazard_triggers",
+          "base_number_of_projectiles"
+        ],
+        "validation": "The trigger itself is in the client text. Not shown: how many of the four darts of a cross hit a lone boss standing in the trap, and that rearmed traps fire them again. The engine paid it without a rule until 22 December 2026. 30 saved builds use it. Boss damage of three of them with and without it, spectral Impales included: 226,819 and 63,533, 105,270 and 30,885, 25,079 and 6,131. Repriced without both: 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points."
+      },
+      "verification_questions": [
+        "How many darts of one cross hit a boss that stands on the trap?",
+        "Does each rearm of a trap fire Dart Traps again?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Ask the project owner about the trigger, and count dart hits on a boss on 1.0 footage.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate, limited by cooldown, stored uses and detonations.",
+            "test": "tests/test_trigger_rotation.py::test_hazard_uses_spare_actions_and_one_trigger_output"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Earns nothing while the rule is unverified.",
+            "test": "tests/test_trigger_rotation.py::test_unverified_partners_earn_nothing"
+          },
+          "optimizer": {
+            "state": "missing",
+            "note": "The import of a character does not price it."
+          }
+        }
+      }
+    },
+    {
+      "id": "spectral_impale_extraction",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Target: Maligaro's Workshop"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dart Traps"
+      },
+      "summary": "With Maligaro's Workshop the Impales of traps are spectral. Attacks that cannot Impale, such as Dart Traps, extract them and add the stored damage and one Chaos explosion. The engine limits this by the Impales made and by the hits that extract. Nothing is paid while the rule is unverified.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client. Passive 29322: \"Impales inflicted are Spectral\" and \"Chaos area damage dealt when Extracting Impales inflicts Neurotoxin\". Preview prices the stored damage and both multipliers.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The passive is in the client text. Not shown: the size of the explosion on the impaled enemy itself and whether each dart of one cross extracts an Impale of its own. The engine paid it without a rule until 22 December 2026."
+      },
+      "verification_questions": [
+        "Does the explosion of an extracted spectral Impale hit the enemy it came from?",
+        "Does each dart of one cross extract an Impale of its own?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Read how the client defines a spectral Impale and count the hits on 1.0 footage.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate, only together with Dart Traps.",
+            "test": "tests/test_trigger_rotation.py::test_hazard_spectral_impales_need_their_own_rule"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview exports stored damage, applications and extractions per hit."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Earns nothing while the rule is unverified.",
+            "test": "tests/test_trigger_rotation.py::test_hazard_spectral_impales_need_their_own_rule"
+          }
+        }
       }
     }
   ]

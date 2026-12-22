@@ -73,17 +73,35 @@ def pustules_kept(main: GemInfo, stats: BuildStats, witnesses) -> float:
     return min(1.0, PUSTULES_ALIVE / alive) if alive > 0 else 1.0
 
 
+def _copied_clouds(gem: GemInfo, paid: BuildStats, blast_ev: EvaluationResult) -> tuple[BuildStats, str]:
+    """Each cloud is hit apart, so one enemy takes several explosions of a ring. Two are paid, as on a pack."""
+    from .official_credit import allowed
+    from .rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
+    from .trigger_rotation import copied_pack_stats
+
+    # It takes in arrows, spears and bolts. Its text does not name grenades.
+    copier = None if "grenade" in gem.tags else next((w for w in blast_ev.group_witnesses if w.vortex_copies >= 2), None)
+    if not copier or not allowed("blazing_vortex_copies", "one_enemy", actor=copier.gem_name, action=gem.name,
+                                 source="gas_rotation"):
+        return paid, ""
+    swap = 0.0 if copier.weapon_set in (0, blast_ev.active_weapon_set) else 2 * WEAPON_OR_SKILL_SWAP_SECONDS
+    updated = copied_pack_stats(paid, copier, renew=True, swap=swap)
+    return updated, f", {copier.gem_name} copies" if updated is not paid else ""
+
+
 def paid_ground_stats(
     gd: GameData, gem: GemInfo, base_ev: EvaluationResult, cloud_ev: EvaluationResult,
-    blast_ev: EvaluationResult, *, pack: bool = False,
+    blast_ev: EvaluationResult, *, pack: bool = False, copies: bool = False,
 ) -> tuple[BuildStats, str]:
     """Model an aimed, moving rotation. Other playstyles retain the base evaluation.
 
     For each shot place the cloud ahead, then travel one initial radius to
     overlap its edge. No simultaneous moving attacks, free repeats on residual
     terrain, self-detonation, or 20% bonus for a Detonator-tagged skill.
+    `copies` asks for the clouds a Blazing Vortex adds on one enemy.
     """
-    from .trigger_rotation import copied_pack_stats
+    from .official_credit import allowed
+    from .trigger_rotation import pack_copies
 
     st = base_ev.stats
     if not has_direct_cloud(gd, gem) or any(
@@ -96,7 +114,8 @@ def paid_ground_stats(
                   and has_ignited_trail(gd, gd.gems_by_name.get(w.gem_name))), None)
     clouds = [w for w in cloud_ev.group_witnesses
               if w.gem_name == gem.name and w.weapon_set == base_ev.active_weapon_set]
-    if not trail or len(clouds) != 1:
+    if not trail or len(clouds) != 1 or not allowed(
+            "ignited_ground_gas_explosion", "explosion", actor=trail.gem_name, action=gem.name, source="gas_rotation"):
         return st, ""
     cloud = clouds[0]
     blast = blast_ev.stats
@@ -119,9 +138,12 @@ def paid_ground_stats(
     if pack:
         for copier in blast_ev.group_witnesses:
             if copier.vortex_copies and copier.weapon_set == base_ev.active_weapon_set:
-                updated = copied_pack_stats(paid, copier)
+                updated = pack_copies(paid, copier, gem)
                 if updated is not paid:
                     note += f", {copier.gem_name} pack copies"
                 paid = updated
                 break
+    elif copies:
+        paid, copied = _copied_clouds(gem, paid, blast_ev)
+        note += copied
     return (paid, note) if paid.effective_dps > st.effective_dps else (st, "")

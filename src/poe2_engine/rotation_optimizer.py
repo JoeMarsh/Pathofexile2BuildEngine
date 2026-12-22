@@ -1663,10 +1663,10 @@ def optimize_clear_rotation(
                 paid = paid_detonation(paired.stats, trigger, kept_partner_gem, duration=duration)
                 if paid:
                     paired = replace(paired, stats=paid)
-                    from poe2_engine.trigger_rotation import copied_pack_stats
+                    from poe2_engine.trigger_rotation import pack_copies
                     for copier in paired.group_witnesses:
                         if copier.vortex_copies and copier.weapon_set == paired.active_weapon_set:
-                            paired = replace(paired, stats=copied_pack_stats(paired.stats, copier))
+                            paired = replace(paired, stats=pack_copies(paired.stats, copier, main_gem))
                             break
                     score = score_pack_clear_capability(main_gem, paired, game_data)
                     if score > best_score:

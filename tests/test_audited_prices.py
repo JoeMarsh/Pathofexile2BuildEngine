@@ -1285,3 +1285,26 @@ def test_a_charged_hit_lands_at_its_release_and_a_roll_can_cost_the_charge(gd, m
     assert released("Flameblast", 1.) == [0, 0, 0, 0, 0, 0, 4]
     slow = replace(plain, speed=1.)
     assert released("Fireball", 1., slow) == released("Fireball", 0., slow), "a cast is no charge"
+
+
+def test_poisons_of_different_uses_add_up_on_a_fresh_monster():
+    """Each arrow leaves one Poison, and Poisons of different Hits count together up to a limit."""
+    from poe2_engine.sim import _fresh_burn, _hit_and_burn
+
+    bow = replace(stats(), effective_dps=40e3, ailment_dps=40e3, first_ailment_dps=10e3, ailment_seconds=5., poison_dps=40e3,
+                  poison_stacks_max=4., poison_chance=100., crit_chance=0., crit_multiplier=1.)
+    hit, burns = _fresh_burn(bow, 1.)
+    assert hit == 0. and burns[:5] == pytest.approx([.25, .5, .75, 1., 1.])
+    single = replace(bow, poison_dps=0., ignite_dps=40e3)
+    assert _fresh_burn(single, 1.)[1][:3] == pytest.approx([.25] * 3), "only the strongest Ignite burns"
+    # 5e3 from the first half second, then two Poisons of 10e3.
+    assert _hit_and_burn(.4, .5, 25e3, 0., [10e3, 20e3, 20e3], 5., 1.) == (pytest.approx(1.9), pytest.approx(.9))
+
+
+def test_a_strike_with_a_triggered_second_part_pays_whole_uses(gd):
+    from poe2_engine.sim import _use_seconds
+
+    twice = stats(speed=2.)
+    strike = next(g for g in gd.active_gems if g.name == "Viper Strike")
+    assert "trigger" in strike.tags and _use_seconds(strike, twice, 1.) == .5
+    assert _use_seconds(replace(strike, skill_types=strike.skill_types | {37}), twice, 1.) == 0., "others use it"

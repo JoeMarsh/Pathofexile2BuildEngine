@@ -16,7 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 from functools import wraps
 from types import SimpleNamespace
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterable
 
@@ -1339,7 +1339,7 @@ def _pack_without_elemental_weakness(worker, gd, gem, xml_text):
     trial = _upsert_xml_config_inputs(trial, {"conditionEnemyCursed": False, "conditionCursedEnemyRecently": False})
     try:
         _, raw, dps, duty, summary = _price_xml_rotation(
-            worker, gd, gem, [s for s in supports if s and s.is_support], trial, active,
+            worker, gd, gem, [s for s in supports if s and s.is_support], trial, active, pack=True,
         )
         if (not raw.ok or raw.main_skill_name != before.get("mainSkillName")
                 or raw.active_weapon_set != int(before.get("activeWeaponSet", 1))
@@ -1354,6 +1354,19 @@ def _pack_without_elemental_weakness(worker, gd, gem, xml_text):
 
 
 
+def _granted_pack(worker, gd, gem, xml_text, boss_pays):
+    """Packs of a build with a paid grant: training's pack enemies and its shorter contact. Others keep the boss price."""
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    groups, active = parsed["skill_groups"], parsed["main_group_idx"]
+    if not any(_pays_with(gd, gem, g) for g in groups):
+        return None
+    _, _, _, links = _find_main_skill_group(groups, active, gem.name, gd)
+    supports = [gd.support_gems_by_name.get(g.get("nameSpec")) for g in links]
+    _, raw, *paid = _price_xml_rotation(worker, gd, gem, [s for s in supports if s], xml_text, active, pack=True)
+    worker.evaluate_xml(xml_text)
+    return (raw, *paid) if boss_pays or raw.stats.skill_flags.get("granted_rotation") else None
+
+
 def _swaps_weapons(gd, gem):
     """Skills whose paid cycle may need a skill of the other weapon set. The cycle itself pays for the swap."""
     from .charge_cycle import may_spend_frenzy, needs_frenzy
@@ -1362,12 +1375,20 @@ def _swaps_weapons(gd, gem):
             or needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem))
 
 
+def _worn_items(xml_text):
+    from .guide_progression import _active
+
+    items = ET.fromstring(xml_text).find("Items")
+    raws = {i.get("id"): i.text for i in items.findall("Item") if i.text}
+    return [dict(slot=s.get("name"), raw=raws[s.get("itemId")])
+            for s in _active(items, "ItemSet", "activeItemSet").findall("Slot") if s.get("itemId") in raws]
+
+
 def _bind_worn_pair_xml(xml_text, gd):
     """Players leave the skill that refills Frenzy Charges enabled in every weapon set. Without this it is measured in
     the set of the main skill, where its pair of weapons is missing, and the spender seems to have no charges at all."""
     from .charge_cycle import may_spend_frenzy, needs_frenzy
     from .charge_discovery import bind_worn_pair
-    from .guide_progression import _active
 
     parsed = _parse_xml_tree_and_skills(xml_text, gd)
     groups, main = parsed["skill_groups"], parsed["main_group_idx"]
@@ -1375,10 +1396,7 @@ def _bind_worn_pair_xml(xml_text, gd):
     gem = gd.find_gem(head.get("nameSpec", "")) if head is not None else None
     if not (needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem)):
         return xml_text
-    items = ET.fromstring(xml_text).find("Items")
-    raws = {i.get("id"): i.text for i in items.findall("Item") if i.text}
-    worn = [dict(slot=s.get("name"), raw=raws[s.get("itemId")])
-            for s in _active(items, "ItemSet", "activeItemSet").findall("Slot") if s.get("itemId") in raws]
+    worn = _worn_items(xml_text)
     skills = _xml_skills_to_payload(groups, gd)
     before = [[s[f"set{k}"] for k in (1, 2, 3)] for s in skills]
     bind_worn_pair(gd, dict(items=worn, skills=skills), gem)
@@ -1391,7 +1409,123 @@ def _bind_worn_pair_xml(xml_text, gd):
     return _replace_xml_skill_groups(xml_text, groups, main_group_idx=main) if changed else xml_text
 
 
-def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None):
+# A granted or triggered partner earns damage only through a rule the registry has verified for this main skill. Decay
+# from other attacks (herald_of_chayula_decay_any_attack), Dart Traps (dart_traps_on_hazards) and the copies of Blazing
+# Vortex (blazing_vortex_copies) are unverified. An import earns nothing for any of them.
+_GRANT_RULES = {("Blade Vortex", "decay"): "blade_vortex_herald_of_chayula_decay"}
+
+
+def _pays_with(gd, gem, group):
+    """Is this group a granted skill that the main skill feeds, with a verified rule?"""
+    from .combat_mechanics import training_verified
+    from .granted_synergies import _role
+
+    head = group.find("Gem")
+    if (not group.get("source", "").startswith(("Tree:", "Item:")) or group.get("enabled") == "false"
+            or head is None or head.get("enabled") == "false"):
+        return False
+    grant = gd.gems_by_name.get(head.get("nameSpec", ""))
+    rule = _GRANT_RULES.get((gem.name, _role(gem, grant))) if grant else None
+    return bool(rule and training_verified(rule))
+
+
+def _join_granted_xml(xml_text, gd):
+    """Character sites write a granted skill twice: with its supports and bound to its source. PoB joins the two while it
+    loads, which moves the groups behind them, so the price then belonged to another skill. Join them first, and select
+    the damage part and the weapon set that training uses."""
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    groups, main = parsed["skill_groups"], parsed["main_group_idx"]
+    group = groups[main - 1] if 0 < main <= len(groups) else None
+    head = group.find("Gem") if group is not None else None
+    gem = gd.gems_by_name.get(head.get("nameSpec", "")) if head is not None else None
+    if gem is None or gem.is_support:
+        return xml_text
+    changed = False
+    for bound in [g for g in groups if g.get("source")]:
+        lead = bound.find("Gem")
+        if lead is None or not lead.get("skillId") or not (lead.get("skillId") == head.get("skillId")
+                                                           or _pays_with(gd, gem, bound)):
+            continue
+        same = [g for g in groups if g.find("Gem") is not None and g.find("Gem").get("skillId") == lead.get("skillId")]
+        other = [g for g in same if g is not bound]
+        if len(other) != 1 or other[0].get("source") or min(len(g.findall("Gem")) for g in same) > 1:
+            continue
+        kept, dropped = (bound, other[0]) if len(bound.findall("Gem")) > 1 else (other[0], bound)
+        for key in ("source", "slot", "set1", "set2", "set3"):
+            if key in bound.attrib:
+                kept.set(key, bound.get(key))
+        kept.find("Gem").set("level", lead.get("level", "20"))
+        groups.remove(dropped)
+        if dropped is group:
+            group = kept
+        changed = True
+    if changed:
+        xml_text = _replace_xml_skill_groups(xml_text, groups, main_group_idx=groups.index(group) + 1)
+    if not any(_pays_with(gd, gem, g) for g in groups):
+        return xml_text
+    root = _parse_xml_tree_and_skills(xml_text, gd)["root"]
+    items = root.find("Items")
+    _wear(items, _main_weapon_set(items, group))
+    from .optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
+
+    others = _xml_skills_to_payload([g for g in groups if g is not group], gd)
+    part = _default_stat_set_for_gem(gem, **resolve_stat_set_conditions_from_groups({}, others, game_data=gd))
+    text = ET.tostring(root, encoding="unicode")
+    parts = {n: 2 for n, g in enumerate(groups, 1) if _pays_with(gd, gem, g)}  # The explosion, as in training.
+    if part:
+        parts[groups.index(group) + 1] = part
+    for n, choice in parts.items():
+        text = _set_main_gem_stat_set_index(text, n, choice)
+    return text
+
+
+def _wear(items, weapon_set):
+    if items is not None:
+        for node in (items, *(s for s in items.findall("ItemSet") if s.get("id") == items.get("activeItemSet", "1"))):
+            node.set("weaponSet", str(weapon_set))
+
+
+def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None, *, pack=False):
+    """Price the build's own rotation, then the granted skill it feeds by the rule that training uses."""
+    parsed = _parse_xml_tree_and_skills(xml_text, gd) if 'source="' in xml_text else None
+    if parsed is None or not any(_pays_with(gd, gem, g) for g in parsed["skill_groups"]):
+        return _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspection)
+    if pack:
+        from .rotation_optimizer import _solo_pack_config
+
+        level = int(parsed["root"].find("Build").get("level") or 1)
+        xml_text, inspection = _upsert_xml_config_inputs(xml_text, _solo_pack_config({}, level, gem.name)), None
+    priced = _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspection)
+    xml_text, ev, dps, duty, rage = priced
+    if rage and rage.get("payment"):
+        return priced
+    from .blade_rotation import alternate_payoffs
+    from .trigger_rotation import triggered_stats
+
+    def evaluate(extra, active, *, weapon=None, payoff=None):
+        trial = _parse_xml_tree_and_skills(_upsert_xml_config_inputs(xml_text, extra), gd)
+        if weapon:
+            _wear(trial["root"].find("Items"), weapon)
+            trial["root"].find("Build").set("mainSocketGroup", str(payoff))
+        for group in trial["skill_groups"]:
+            if active and group.find("Gem") is not None and group.find("Gem").get("nameSpec") == active:
+                group.set("mainActiveSkill", "2")
+                group.set("mainActiveSkillCalcs", "2")
+        return EvaluationResult.from_raw(worker.inspect_xml(ET.tostring(trial["root"], encoding="unicode")))
+
+    spec = dict(items=_worn_items(xml_text), skills=_xml_skills_to_payload(parsed["skill_groups"], gd))
+    stats, note = triggered_stats(gd, gem, ev, evaluate, pack=pack,
+                                  payoff_probes=alternate_payoffs(gd, gem, ev, spec, evaluate))
+    worker.evaluate_xml(xml_text)
+    if not note:
+        return priced
+    factor = stats.effective_dps / ev.stats.effective_dps
+    stats = replace(stats, skill_flags=dict(stats.skill_flags, granted_rotation=True))
+    return (xml_text, replace(ev, stats=stats), dps * factor, duty,
+            dict(rage, dps=rage["dps"] * factor) if rage else rage)
+
+
+def _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None):
     """Reopen the concrete build and price its own active rotation, including Rage.
 
     Preserve unrelated config settings. The share code stores representative
@@ -2005,6 +2139,7 @@ def optimize_pob_xml(
             auto_filled_notes.append(f"Locked target skill: {sw_gem_ov} (Group #{sw_idx_ov})")
 
     bound_xml = _bind_worn_pair_xml(orig_xml, gd) if orig_parsed["enabled_skill_count"] > 0 else orig_xml
+    bound_xml = _join_granted_xml(bound_xml, gd)
     if bound_xml != orig_xml:
         orig_xml = bound_xml
         orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
@@ -2053,6 +2188,7 @@ def optimize_pob_xml(
         if eff_mode == "keep_gear" and not (override_main_skill or "").strip() and orig_parsed["enabled_skill_count"] > 1:
             sw_xml, sw_note = _auto_select_primary_dps_group(orig_xml, orig_parsed, ev_orig, insp_orig, gd)
             if sw_xml != orig_xml:
+                sw_xml = _join_granted_xml(sw_xml, gd)
                 ev_sw = w.evaluate_xml(sw_xml)
                 if ev_sw.ok:
                     orig_xml = sw_xml
@@ -2383,6 +2519,8 @@ def optimize_pob_xml(
         def _encounter_view(ev_in, dps, duty, summary, xml):
             result = _paid_view(ev_in, dps, duty, summary)
             trial = _pack_without_elemental_weakness(w, gd, main_gem, xml)
+            if trial is None:
+                trial = _granted_pack(w, gd, main_gem, xml, ev_in.stats.skill_flags.get("granted_rotation"))
             if trial is not None:
                 result._pack_evaluation = _paid_view(*trial)
             return result

@@ -167,3 +167,142 @@ def test_an_import_gets_the_charges_of_one_refill(gd):
     assert len(paid) == 1, "what the export shows as charges does not matter"
     Worker.pair, full = False, 5
     assert _price_xml_rotation(Worker(), gd, gd.find_gem("Eviscerate"), [], PAIR_XML, 1)[2] == 0
+
+
+def _skill(name, skill_id, *supports, **attrs):
+    fields = "".join(f' {k}="{v}"' for k, v in attrs.items())
+    gems = f'<Gem nameSpec="{name}" skillId="{skill_id}" level="20" enabled="true"/>' + "".join(
+        f'<Gem nameSpec="{s}" skillId="Support" level="1" enabled="true"/>' for s in supports)
+    return f'<Skill enabled="true"{fields}>{gems}</Skill>'
+
+
+BLADES = _skill("Blade Vortex", "BladeVortexPlayer", "Excision", set1="true", set2="false")
+KNIVES = _skill("Whirling Blades", "WhirlingBladesPlayer", "Ricochet II")
+HERALD = _skill("Herald of Chayula", "HeraldOfChayulaPlayer", "Deadly Herald")
+SOURCE = _skill("Herald of Chayula", "HeraldOfChayulaPlayer", source="Tree:34817")
+
+
+def grant_xml(*groups, main=1):
+    return f"""<PathOfBuilding><Build level="97" mainSocketGroup="{main}"/><Tree activeSpec="1"><Spec nodes=""/></Tree>
+<Config activeConfigSet="1"><ConfigSet id="1"/></Config><Skills activeSkillSet="1"><SkillSet id="1">{"".join(groups)}
+</SkillSet></Skills><Items activeItemSet="1" weaponSet="2"><Item id="1">Rarity: NORMAL
+Glass Shank</Item><ItemSet id="1" weaponSet="2"><Slot name="Weapon 1" itemId="1"/></ItemSet></Items></PathOfBuilding>"""
+
+
+class GrantWorker:
+    """PoB's answers for one main skill, a setup volley and a granted herald. Only the herald's second part explodes."""
+
+    def __init__(self, spirit=0):
+        self.spirit, self.calls = spirit, []
+
+    def inspect_xml(self, text):
+        root = ET.fromstring(text)
+        self.calls.append(text)
+        cfg = {i.get("name"): i.get("number") or i.get("string") or i.get("boolean") for i in root.iter("Input")}
+        groups, main = root.findall("Skills/SkillSet/Skill"), int(root.find("Build").get("mainSocketGroup"))
+        weapon = int(root.find("Items").get("weaponSet"))
+        rows = []
+        for n, group in enumerate(groups, 1):
+            gem = group.find("Gem")
+            part = gem.find("StatSetIndex")
+            row = dict(index=n, gemName=gem.get("nameSpec"), hitChance=100, speed=2, averageDamage=50, weaponSet=1,
+                       decayOnHit=100, includedInFullDPS=n == main)
+            if n == main:
+                row.update(speed=10, bladeHits=10, bladeHitRate=1.5, bladeLimit=50, impaleExtractionsPerHit=2, impaleLimit=20)
+            elif row["gemName"] == "Whirling Blades":
+                row.update(impaleApplicationsPerHit=1, projectileCount=20)
+            else:
+                blast = float(cfg.get("decayConsumed") or 0) if part is not None and part.get("index") == "2" else 0
+                row.update(weaponSet=weapon, decayOnHit=0, averageDamage=10 * blast, isReservation=True,
+                           speed=4 if group.get("mainActiveSkill") == "2" else 2)
+            rows.append(row)
+        pack = cfg.get("enemyIsBoss") == "None"
+        return dict(ok=True, mainSkillName="Blade Vortex", activeWeaponSet=1, groupWitnesses=rows,
+                    stats=dict(effectiveDPS=600 if pack else 500, speed=10, mana=900, manaUnreserved=900, manaRegen=900,
+                               hitChance=100, spiritUnreserved=self.spirit))
+
+    def evaluate_xml(self, text):
+        return EvaluationResult.from_raw(self.inspect_xml(text))
+
+
+def test_an_import_earns_the_decay_its_blades_feed(gd):
+    """Players of this skill deal their damage with the granted herald. The import paid five of them 42 to 3,385."""
+    from poe2_engine.pob_optimizer import _granted_pack, _join_granted_xml, _price_own_rotation
+    gem, worker = gd.find_gem("Blade Vortex"), GrantWorker()
+    xml = _join_granted_xml(grant_xml(BLADES, KNIVES, HERALD, SOURCE), gd)
+    blades, _, herald = groups = ET.fromstring(xml).findall("Skills/SkillSet/Skill")
+    assert len(groups) == 3 and len(herald.findall("Gem")) == 2 and herald.get("source") == "Tree:34817"
+    assert [g.find("Gem/StatSetIndex").get("index") for g in (blades, herald)] == ["2", "2"], "the parts training prices"
+    assert {n.get("weaponSet") for n in ET.fromstring(xml).iter() if n.tag in ("Items", "ItemSet")} == {"1"}
+    own = _price_own_rotation(worker, gd, gem, [], xml, 1)[2]
+    _, ev, boss, _, _ = _price_xml_rotation(worker, gd, gem, [], xml, 1)
+    assert 0 < own <= 500 and boss > 10 * own
+    raw, pack, _, _ = _granted_pack(worker, gd, gem, xml, True)
+    assert own < pack < boss, "a pack moves on before the blades wear out"
+    assert ev.stats.skill_flags["granted_rotation"] and raw.stats.skill_flags["granted_rotation"]
+    assert worker.calls[-1] == xml, "the next fast pass starts from the build itself"
+
+
+def test_only_a_verified_and_legal_grant_earns_anything(gd, monkeypatch):
+    from poe2_engine import combat_mechanics
+    from poe2_engine.pob_optimizer import _granted_pack, _join_granted_xml, _price_own_rotation
+    gem = gd.find_gem("Blade Vortex")
+    xml = _join_granted_xml(grant_xml(BLADES, KNIVES, HERALD, SOURCE), gd)
+
+    def same(text, spirit=0, extra=0):
+        old, new = GrantWorker(spirit), GrantWorker(spirit)
+        assert _price_xml_rotation(new, gd, gem, [], text, 1) == _price_own_rotation(old, gd, gem, [], text, 1)
+        assert len(new.calls) == len(old.calls) + extra
+        assert _granted_pack(new, gd, gem, text, False) is None
+
+    same(xml, spirit=-1, extra=1)
+    for text in (grant_xml(BLADES, KNIVES), grant_xml(BLADES, KNIVES, HERALD),
+                 grant_xml(BLADES, KNIVES, _skill("Dart Traps", "DartPlayer", "Chain III", source="Tree:38263"))):
+        assert _join_granted_xml(text, gd) == text, "no grant, a herald without its passive or another grant"
+        same(text)
+    gem, text = gd.find_gem("Cyclone"), grant_xml(_skill("Cyclone", "CyclonePlayer"), KNIVES, HERALD, SOURCE)
+    assert _join_granted_xml(text, gd) == text, "the rule is verified for Blade Vortex, not for every attack"
+    same(text)
+    gem = gd.find_gem("Blade Vortex")
+    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: False)
+    same(xml)
+    text = grant_xml(BLADES, KNIVES, HERALD, SOURCE)
+    assert _join_granted_xml(text, gd) == text
+
+
+def test_a_split_weapon_skill_keeps_its_place(gd):
+    """PoB removes one half while it loads. The group behind it was then priced as the main skill."""
+    from poe2_engine.pob_optimizer import _join_granted_xml
+    trap = _skill("Shrapnel Trap", "ShrapnelTrapPlayer", "Heft", source="Default Attack", slot="Weapon 1", set2="false")
+    loose = _skill("Shrapnel Trap", "ShrapnelTrapPlayer")
+    for order, main in (((loose, KNIVES, trap), 3), ((loose, KNIVES, trap), 1), ((trap, KNIVES, loose), 1)):
+        root = ET.fromstring(_join_granted_xml(grant_xml(*order, main=main), gd))
+        groups = root.findall("Skills/SkillSet/Skill")
+        head = groups[int(root.find("Build").get("mainSocketGroup")) - 1]
+        assert len(groups) == 2 and head.get("source") == "Default Attack" and len(head.findall("Gem")) == 2
+
+
+def test_an_import_and_training_price_the_same_herald(gd):
+    from contextlib import closing
+    from poe2_engine.pob_runtime import PoBWorker
+    from poe2_engine.trigger_rotation import apply_granted_rotation
+    gem = gd.find_gem("Blade Vortex")
+    dagger = "Rarity: NORMAL\nGlass Shank"
+    monk = next(c for c in gd.classes.values() if any(a.name == "Acolyte of Chayula" for a in c.ascendancies))
+    path = [n for n in gd.ascendancy_graphs["Acolyte of Chayula"]]
+    spec = dict(classId=monk.id, ascendancyId=next(a.id for a in monk.ascendancies if a.name == "Acolyte of Chayula"),
+                level=95, nodes=path, items=[dict(slot="Weapon 1", raw=dagger)], mainSocketGroup=1, activeWeaponSet=1,
+                config=dict(enemyIsBoss="Pinnacle", enemyLevel=82, customMods="+500 to Spirit\n+400 to all Attributes"),
+                includeGroupWitness=True, includeExports=True, skills=[
+                    dict(gems=[dict(name="Blade Vortex", level=20, statSet=2)], includeInFullDPS=True),
+                    dict(gems=[dict(name="Whirling Blades", level=20), dict(name="Ricochet II", level=1)]),
+                    dict(gems=[dict(name="Herald of Chayula", level=20, statSet=2), dict(name="Deadly Herald", level=1)],
+                         grantNode=34817)])
+    with closing(PoBWorker()) as worker:
+        base = worker.evaluate_spec(spec)
+        assert base.ok, base.error
+        paid, note = apply_granted_rotation(worker, gd, gem, spec, base)
+        assert "Decay" in note
+        _, ev, _, _, _ = _price_xml_rotation(worker, gd, gem, [], base.pob_xml, 1)
+        assert ev.stats.effective_dps == pytest.approx(paid.stats.effective_dps, rel=1e-3)
+        assert ev.stats.mana_cost == pytest.approx(paid.stats.mana_cost, rel=1e-3)

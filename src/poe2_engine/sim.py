@@ -3904,13 +3904,22 @@ class _PackSetup:
     exposure: dict = field(default_factory=dict)
 
 
+TRIGGERED = 37  # client skill type
+
+
+def _only_triggered(gem: GemInfo) -> bool:
+    """The tag also marks an attack with a triggered second part, such as Viper Strike. The player still performs it."""
+    return "trigger" in gem.tags and (
+        "attack" not in gem.tags or bool(set(gem.tags) & {"trap", "warcry"}) or TRIGGERED in gem.skill_types)
+
+
 def _use_seconds(gem: GemInfo | None, stats: BuildStats, share: float) -> float:
     """Seconds from one use to the next at that share of the listed rate, or 0 where others do the clearing.
     For Minions a use is the attack of any of them."""
     if gem is not None and share > 0 and _army_damage(stats) and gem.name != "Ravenous Swarm":
         return stats.minion_hit_dps / stats.minion_speed / max(1.0, stats.effective_dps * share)
     if (gem is None or stats.speed <= 0.05 or share <= 0 or stats.skill_flags.get("paid_contact_cycle")
-            or set(gem.tags) & {"minion", "totem", "trigger", "meta"}):
+            or set(gem.tags) & {"minion", "totem", "meta"} or _only_triggered(gem)):
         return 0.0
     # Flameblast's speed is that of its stages, and only the blast hits. Oil Barrage's is that of one of three shots.
     steps = {"Flameblast": 10.0, "Oil Barrage": 3.0}.get(getattr(gem, "name", ""), 1.0)
@@ -3944,8 +3953,9 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     """How a skill kills a monster that does not burn yet: the share of its damage that Hits deal, and what its Ignite,
     Poison or Bleeding deals after 1, 2, ... uses, as a share of the whole damage per second. None without any.
 
-    Only the strongest burns, so each further use is another chance of a critical one. A monster waits longer for an
-    ordinary burn than it saves with a critical one, so the mean is that of the waiting times."""
+    Only the strongest Ignite or Bleeding counts, so each further use is another chance of a critical one. A monster waits
+    longer for an ordinary burn than it saves with a critical one, so the mean is that of the waiting times. Poisons of
+    different uses add up to a limit."""
     total, first = stats.ailment_dps, stats.first_ailment_dps
     if min(total, first, stats.effective_dps, stats.ailment_seconds) <= 0 or stats.burn is not None:
         return None
@@ -3953,7 +3963,11 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     crit, bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier)
     ordinary = first / (1.0 + crit * (bonus - 1.0)) / total * share
     none = [(1.0 - crit) ** uses for uses in range(1, FRESH_USES + 1)]
-    return 1.0 - share, [min(share, ordinary / (miss + (1.0 - miss) / bonus)) for miss in none]
+    poison = max(0.0, 1.0 - (stats.ignite_dps + stats.bleed_dps) / first) if stats.poison_dps > 0 else 0.0
+    limit, chance = max(1, round(stats.poison_stacks_max)), min(1.0, (stats.poison_chance or 100.0) / 100.0)
+    strongest = [ordinary / (miss + (1.0 - miss) / bonus) for miss in none]
+    together = [strongest[0] * _mean_smaller(limit, uses, chance) for uses in range(1, FRESH_USES + 1)]
+    return 1.0 - share, [min(share, one + poison * max(0.0, many - one)) for one, many in zip(strongest, together)]
 
 
 def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list[float], lasts: float,
@@ -3967,17 +3981,17 @@ def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list
     reaches, top = max(1.0, reaches), burns[-1]
     # Fewer uses cannot kill, not even with the strongest burn.
     uses = max(1, math.ceil((life - top * (lasts - use)) / (hit + top * use) - 1e-6))
+    burnt = sum(burns[:uses - 1]) * min(use, lasts)  # before the last use lands
     while uses <= len(burns):
         busy = first + (reaches * uses - 1.0) * use
         if busy >= best:
             break
-        burn, hitting = burns[uses - 1], (uses - 1) * use
-        wait = max(0.0, life - uses * hit) / burn
-        if wait <= hitting + lasts:
-            end = busy + max(0.0, wait - hitting)
-            if end >= best:
+        wait = max(0.0, life - uses * hit - burnt) / burns[uses - 1]
+        if wait <= lasts:
+            if busy + wait >= best:
                 break
-            best, attack = end, busy
+            best, attack = busy + wait, busy
+        burnt += burns[uses - 1] * min(use, lasts)
         uses += 1
     if best == math.inf:
         best = attack = _whole_uses(first, use, life, hit + top * use, reaches)
@@ -4040,7 +4054,7 @@ def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, dela
 
 def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
     """A main skill with a long cooldown cannot clear packs faster than it comes back, less the walk between them."""
-    if gem is None or set(gem.tags) & {"minion", "totem", "meta", "trigger"} or not 0.0 < stats.speed < 0.70:
+    if gem is None or set(gem.tags) & {"minion", "totem", "meta"} or _only_triggered(gem) or not 0.0 < stats.speed < 0.70:
         return 0.0
     interval = 1.0 / max(0.08, stats.speed)
     return min(7.5, max(interval - walk_s, interval * (0.72 if stats.speed < 0.35 else 0.50)))
@@ -4636,6 +4650,8 @@ def simulate_map_run(
         fresh_hit = pack_use_hit * pack_fresh[0]
         fresh_burns = [pack_base_dps / (sk_up_pack * pack_rot) * share for share in pack_fresh[1]]
     rare_burn = _map_burn(main_gem if rare_stats else clear_gem or main_gem, boss_stats, stats)
+    rare_use_s = _use_seconds(rare_gem, rare_source, 1.0) if rare_burn is None else 0.0
+    rare_fresh = _fresh_burn(rare_source, 1.0) if rare_use_s else None
     uses_mana = max_mana > 0.0 and not blood_magic and not has_infernal_flame
     mana_regen = max(0.0, stats.mana_regen)
     mana_kill = max(0.0, stats.mana_on_kill)
@@ -5005,6 +5021,10 @@ def simulate_map_run(
                 est_rare = _cold_clip(r_hp / rare_dps, travel_t / max(1, eff_num_packs), rare_source.clip_bonus)
                 if rare_burn is not None:
                     est_rare = rare_burn.fresh_target(est_rare)
+                if rare_fresh:
+                    est_rare = max(est_rare, _hit_and_burn(0.35, rare_use_s, r_hp, rare_dps * rare_use_s * rare_fresh[0],
+                                                           [rare_dps * share for share in rare_fresh[1]],
+                                                           rare_source.ailment_seconds, 1.0)[0])
                 est_rare = max(0.35, est_rare)
                 t_rare = est_rare
                 mana_flask_used = 0.0

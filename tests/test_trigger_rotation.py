@@ -14,6 +14,46 @@ def gd():
     return load_game_data(auto_extract=False)
 
 
+@pytest.fixture(autouse=True)
+def open_rules(request):
+    """The Dart Traps rules are unverified. The arithmetic behind them is tested as an experiment."""
+    from poe2_engine.research_search import experiment
+    if "hazard" not in request.node.name and "zero_trigger" not in request.node.name:
+        yield
+        return
+    with experiment({"dart_traps_on_hazards", "spectral_impale_extraction"}):
+        yield
+
+
+def test_unverified_partners_earn_nothing(gd):
+    from poe2_engine.official_credit import trace
+    dart = GroupWitness(3, "", "Dart Traps")
+    herald = GroupWitness(3, "", "Herald of Chayula", is_herald=True)
+    for name, grant, rule in (("Shrapnel Trap", dart, "dart_traps_on_hazards"),
+                              ("Cyclone", herald, "herald_of_chayula_decay_any_attack")):
+        ev = case(GroupWitness(1, "", name, speed=2, action_rate=2, decay_on_hit=100, hit_chance=100), grant)
+
+        def never(*_):
+            raise AssertionError("nothing to measure")
+        with trace() as rows:
+            assert triggered_stats(gd, gd.find_gem(name), ev, never) == (ev.stats, "")
+        assert [(r.rule_id, r.allowed) for r in rows] == [(rule, False)]
+
+
+def test_hazard_spectral_impales_need_their_own_rule(gd):
+    from poe2_engine.hazard_rotation import paid_hazards
+    from poe2_engine.research_search import experiment
+    main = GroupWitness(1, "", "Shrapnel Trap", speed=2, action_rate=2, impale_applications_per_hit=1,
+                        stored_impale_damage=50, impale_source_weight=1, impale_chance=1)
+    dart = GroupWitness(3, "", "Dart Traps", trigger_rate=1.5, own_dps=40, hit_chance=100, average_damage=10,
+                        spectral_hit_multiplier=0.75, spectral_area_multiplier=0.25, impale_extractions_per_hit=1)
+    ev = case(main, dart)
+    full, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
+    with experiment({"dart_traps_on_hazards"}):
+        bare, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
+    assert (full.effective_dps, bare.effective_dps) == (pytest.approx(100 + 40 + 1.5 * 50), 140)
+
+
 def case(*witnesses):
     stats = BuildStats.from_dict({"effectiveDPS": 100, "speed": 2, "manaCost": 10, "manaPerSecondCost": 20})
     return SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=witnesses)
@@ -83,7 +123,10 @@ def test_vortex_replaces_shot_and_pays_for_one_setup(gd):
                          speed=0.2, duration=10, action_rate=2, mana_cost=50)
     ev = case(main, grant)
     assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None) == (ev.stats, "")
-    st, _ = triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, pack=True)
+    assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, pack=True) == (ev.stats, ""), "the rule is unverified"
+    from poe2_engine.research_search import experiment
+    with experiment({"blazing_vortex_copies"}):
+        st, _ = triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, pack=True)
     assert st.effective_dps == pytest.approx(107)
     assert st.effective_mana_drain_per_sec() == 25
     assert copied_pack_stats(ev.stats, replace(grant, vortex_copies=1)) is ev.stats

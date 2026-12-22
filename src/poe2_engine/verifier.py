@@ -991,7 +991,7 @@ def verify_build_spec(
         # deals zero DPS. Export the winning PoB part, simulate its paid rate.
         main_grp["gems"][0]["statSet"] = parts[1]
         blast = worker.evaluate_spec(work_spec)
-        paid, note = paid_ground_stats(game_data, main_gem, ev, ev, blast)
+        paid, note = paid_ground_stats(game_data, main_gem, ev, ev, blast, copies=not one_button)
         if note:
             ev, cycle, cycle_note = blast, paid, note
         else:

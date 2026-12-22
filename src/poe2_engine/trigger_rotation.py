@@ -39,6 +39,8 @@ def _compatible(ev, name):
 
 def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payoff_probes=()):
     """Return adjusted stats and a diagnostic on a single, witnessed main skill."""
+    from .official_credit import allowed
+
     st = ev.stats
     if not ev.ok or st.spirit_unreserved < 0 or st.effective_dps <= 0 or st.speed <= 0:
         return st, ""
@@ -56,15 +58,20 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
             continue
         role = _role(gem, skill)
         if role == "hazard trigger":
+            if not allowed("dart_traps_on_hazards", "trigger", actor=grant.gem_name, action=gem.name, source="trigger_rotation"):
+                continue
             from .hazard_rotation import paid_hazards
             return paid_hazards(gd, main, grant, ev, evaluate, one_button, pack=pack)
         if one_button:
             continue
         if role == "decay" and main.decay_on_hit > 0 and main.hit_chance > 0:
+            rule = "blade_vortex_herald_of_chayula_decay" if gem.name == "Blade Vortex" else "herald_of_chayula_decay_any_attack"
+            if not allowed(rule, "decay", actor=grant.gem_name, action=gem.name, source="trigger_rotation"):
+                continue
             from .blade_rotation import decay_rotation
             return decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes)
         if role == "projectile copy" and pack:
-            updated = copied_pack_stats(st, grant)
+            updated = pack_copies(st, grant, gem)
             if updated is not st:
                 return updated, f"{grant.gem_name} pack copies"
     if pack and main.hazard_rearm_time > 0:
@@ -73,8 +80,21 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
     return st, ""
 
 
-def copied_pack_stats(st, w):
-    """Price a sustained, non-recursive copy cycle on two distinct pack targets."""
+def pack_copies(st, w, gem):
+    """The copies of a Blazing Vortex on a pack earn nothing until their rule is verified."""
+    from .official_credit import allowed
+
+    if not allowed("blazing_vortex_copies", "pack", actor=w.gem_name, action=gem.name, source="trigger_rotation"):
+        return st
+    return copied_pack_stats(st, w)
+
+
+def copied_pack_stats(st, w, *, renew=False, swap=0.0):
+    """Price a sustained, non-recursive copy cycle on two distinct pack targets.
+
+    `renew` casts the next vortex when the last one has taken all its shots, as the cooldown allows.
+    `swap` is the time to change weapons for each cast.
+    """
     if (w.included_in_full_dps or w.vortex_copies < 2 or not isfinite(w.vortex_cooldown)
             or any(not isfinite(x) or x <= 0 for x in (
                 w.vortex_limit, w.vortex_max_hits, w.vortex_copy_damage_multiplier,
@@ -82,8 +102,8 @@ def copied_pack_stats(st, w):
             ))):
         return st
     # The intercepted shot is replaced. No extra boss hits or recursive copies.
-    setups = min(_rate(w), 1 / w.duration)
-    uptime = max(0, 1 - setups / w.action_rate)
+    setups = min(_rate(w), max(1 / w.duration, st.speed / w.vortex_max_hits if renew else 0))
+    uptime = max(0, 1 - setups * (1 / w.action_rate + swap))
     # A long setup cooldown leaves gaps. Shots arriving outside the
     # vortex lifetime cannot use any of its remaining copy charges.
     overlap = min(uptime, setups * w.duration)
@@ -121,7 +141,8 @@ def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=
             cloud = worker.evaluate_spec(probe)
             main["statSet"] = parts[1]
             blast = worker.evaluate_spec(probe)
-            paid, note = paid_ground_stats(gd, gem, ev, cloud, blast, pack=pack and not one_button)
+            paid, note = paid_ground_stats(gd, gem, ev, cloud, blast, pack=pack and not one_button,
+                                           copies=not one_button)
             if note:
                 return replace(ev, stats=paid), note
 

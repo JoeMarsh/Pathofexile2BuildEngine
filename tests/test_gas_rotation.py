@@ -9,6 +9,17 @@ from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness
 from poe2_engine.trigger_rotation import apply_granted_rotation, copied_pack_stats
 
 
+@pytest.fixture(autouse=True)
+def open_rules(request):
+    """Both rules are unverified. The arithmetic behind them is tested as an experiment, the gate in tests of its own."""
+    from poe2_engine.research_search import experiment
+    if "unverified" in request.node.name:
+        yield
+        return
+    with experiment({"ignited_ground_gas_explosion", "blazing_vortex_copies"}):
+        yield
+
+
 @pytest.fixture(scope="module")
 def gd():
     return load_game_data(auto_extract=False)
@@ -104,6 +115,62 @@ def test_no_free_ground_explosions(gd, reason):
     else:
         cloud.group_witnesses[0].area_radius = 0
     assert paid_ground_stats(gd, gd.find_gem("Gas Arrow"), source, cloud, blast) == (source.stats, "")
+
+
+def vortex(**changes):
+    return GroupWitness(3, "", "Blazing Vortex", **{**dict(
+        weapon_set=2, speed=0.25, duration=15, action_rate=2, mana_cost=100, vortex_copies=7, vortex_max_hits=6,
+        vortex_limit=8, vortex_cooldown=0.5, vortex_copy_damage_multiplier=0.9), **changes})
+
+
+def copied(gd):
+    source, cloud, blast = fixtures()
+    blast = replace(blast, group_witnesses=[vortex()])
+    return source, blast, (gd, gd.find_gem("Gas Arrow"), source, cloud, blast)
+
+
+def test_copied_clouds_pay_nothing_while_the_rule_is_unverified(gd):
+    from poe2_engine.official_credit import trace
+    _, _, args = copied(gd)
+    from poe2_engine.research_search import experiment
+    with experiment({"ignited_ground_gas_explosion"}), trace() as rows:
+        plain = paid_ground_stats(*args)
+        assert plain[1] and paid_ground_stats(*args, copies=True) == plain
+        args[4].group_witnesses[0] = vortex(weapon_set=1)
+        assert paid_ground_stats(*args, pack=True) == plain
+    closed = {r.rule_id for r in rows if not r.allowed and "experiment" not in r.reason}
+    assert closed == {"blazing_vortex_copies"}
+
+
+def test_ignited_ground_pays_no_explosion_while_the_rule_is_unverified(gd):
+    from poe2_engine.official_credit import trace
+    source, cloud, blast = fixtures()
+    with trace() as rows:
+        assert paid_ground_stats(gd, gd.find_gem("Gas Arrow"), source, cloud, blast) == (source.stats, "")
+    assert [(r.rule_id, r.allowed) for r in rows] == [("ignited_ground_gas_explosion", False)]
+
+
+def test_copied_clouds_hit_one_enemy_again_and_pay_for_the_vortex(gd):
+    from poe2_engine.research_search import experiment
+    source, blast, args = copied(gd)
+    plain = paid_ground_stats(*args)
+    with experiment({"ignited_ground_gas_explosion", "blazing_vortex_copies"}):
+        assert paid_ground_stats(*args) == plain  # a one-button build never asks
+        # One explosion a second needs a vortex every six seconds, half a second each: 11/12 of the shots remain.
+        # Each is swallowed and pays two copies at 90%. The cast costs 100 Mana.
+        paid, note = paid_ground_stats(*args, copies=True)
+        assert paid.effective_dps == pytest.approx(300 * 11 / 12 * 1.8)
+        assert paid.effective_mana_drain_per_sec() == pytest.approx(30 + 100 / 6)
+        assert "Blazing Vortex copies" in note
+        # A vortex on the other weapon set also pays for the change of weapons there and back.
+        blast.group_witnesses[0] = vortex(weapon_set=1)
+        other, _ = paid_ground_stats(*args, copies=True)
+        assert other.effective_dps == pytest.approx(300 * (1 - (0.5 + 0.36) / 6) * 1.8)
+        # Its text names arrows, spears and bolts, not grenades.
+        assert paid_ground_stats(gd, replace(args[1], tags={*args[1].tags, "grenade"}), *args[2:], copies=True) == plain
+        # Without a trail no cloud explodes, so there is nothing to copy.
+        source.group_witnesses.clear()
+        assert paid_ground_stats(*args, copies=True) == (source.stats, "")
 
 
 def test_copy_window_does_not_store_unused_hits_between_vortices():

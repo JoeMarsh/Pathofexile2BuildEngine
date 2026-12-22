@@ -945,7 +945,7 @@ def test_v030_offense_axis_minion_levels_and_set2_clear_skill(tmp_path: Path) ->
     summary = train_on_simulator(
         game_data=gd, economy=econ, episodes=1, budget_name="endgame", top_n=1,
         tree_iterations=3, class_filter="Witch", ascendancy_filter="Blood Mage",
-        skill_filter="Plasma Blast", workers=1, cache_dir=tmp_path, out_dir=tmp_path / "out",
+        skill_filter="Plasma Blast", workers=1, cache_dir=tmp_path, out_dir=tmp_path / "out", rng_seed=7,
     )
     assert summary.episodes_run == 1
     if summary.top_elites:

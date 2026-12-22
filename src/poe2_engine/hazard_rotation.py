@@ -96,6 +96,7 @@ def spectral_damage(events):
 
 
 def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
+    from .official_credit import allowed
     from .trigger_rotation import _compatible, _with_costs
 
     actions = hazard_actions(gd, main, ev.group_witnesses, one_button)
@@ -114,6 +115,9 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     note = [f"{grant.gem_name} {dart.trigger_rate:.3f}/s"]
     note.extend(f"{w.gem_name} {n:.3f}/s" for w, n in actions)
     spectral, count = spectral_damage(events + [(dart, dart.trigger_rate)])
+    if spectral and not allowed("spectral_impale_extraction", "extraction", actor=grant.gem_name, action=main.gem_name,
+                                source="hazard_rotation"):
+        spectral = 0.0
     if spectral:
         note.append(f"{count:.2f} spectral extractions/s (+{spectral:.0f} DPS)")
     return _with_costs(st, dps + spectral, actions + [(dart, dart.trigger_rate)]), ", ".join(note)

@@ -123,6 +123,7 @@ Compared line by line with official `dev` on 22 December 2026. Official has none
 | Decay, Herald of Chayula and Dreamer's Wrath | `0fec7d7ff` `97a3b6d6f` `a96579ba8` |
 | Impale: eligibility by hand, extraction, capacity, Ice Fragments of Freezing Trap | `19afd31c3` `664fa2b95` `b079127e7` `d20bddcc1` `78dea66f6` |
 | Blood Loss: from physical hits, instant recovery | `d10719f89` `4fc224488` |
+| Blazing Vortex: copies, hits, limit, cooldown and damage of a copy as outputs | in the base commit `0c2493d6a` |
 | Traps and hazards: rearm, activations, cooldown, Multitrap, Cluster Trap | `0b4046a57` `54b917f57` `c9326cd1b` `cd94b3ab0` `2414de0ef` `6673d20b3` `83e5e1e28` `83050cbec` `262575142` |
 | Detonator bonus and detonation limits | `2f91edd9b` `03a2674c5` `b78880d85` |
 | Blade Vortex orbits and Durability | `6e312f604` |
