@@ -138,7 +138,7 @@ def requires_crystal_break(gem) -> bool:
 def requires_corpse(gem) -> bool:
     """Skills that deal no damage without a Corpse. A lone boss leaves none, and slain Allies generally do not either."""
     return getattr(gem, "granted_effect_id", "") in {
-        "DetonateDeadPlayer", "CorpseCloudPlayer", "VolatileDeadPlayer", "CorpseBeetlesPlayer"}
+        "DetonateDeadPlayer", "CorpseCloudPlayer", "VolatileDeadPlayer", "CorpseBeetlesPlayer", "ProfaneRitualPlayer"}
 
 
 def _is_barricade(gem, stats, gd):

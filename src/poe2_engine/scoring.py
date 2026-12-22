@@ -81,7 +81,7 @@ def lasting_share(stats: Any) -> float:
 
 # Attack times until Oil Barrage can be used again: a start of 3.5, then an end animation stretched to 10 whose first
 # 19.8% cannot be cancelled (client: spit.atl and channel_end_duration_as_%_of_use_time). A held button does not repeat.
-OIL_BARRAGE_USE = 5.5
+OIL_BARRAGE_START, OIL_BARRAGE_USE = 3.5, 5.5
 
 
 def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, lasting: float = 0.0) -> float:

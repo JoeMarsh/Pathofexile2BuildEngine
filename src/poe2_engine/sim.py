@@ -3761,13 +3761,29 @@ def _use_seconds(gem: GemInfo | None, stats: BuildStats, share: float) -> float:
     if (gem is None or stats.speed <= 0.05 or share <= 0 or stats.skill_flags.get("paid_contact_cycle")
             or set(gem.tags) & {"minion", "totem", "trigger", "meta"}):
         return 0.0
-    return 1.0 / (stats.speed * share)
+    # Flameblast's speed is that of its stages, and only the blast hits. Oil Barrage's is that of one of three shots.
+    steps = {"Flameblast": 10.0, "Oil Barrage": 3.0}.get(getattr(gem, "name", ""), 1.0)
+    return steps / (stats.speed * share)
 
 
-def _whole_uses(first: float, use: float, life: float, hit: float, reaches: float) -> float:
+def _whole_uses(first: float, use: float, life: float, hit: float, reaches: float, runs: bool = False) -> float:
     """Shortest time to clear a pack with whole uses. What a use does beyond a monster's life is lost, and each use
-    reaches only a part of the pack, 1 / `reaches`."""
-    return first + (max(1.0, reaches) * math.ceil(life / hit - 1e-6) - 1.0) * use if life > 0 else first
+    reaches only a part of the pack, 1 / `reaches`. Damage over time that `runs` kills no monster on arrival."""
+    if life <= 0:
+        return first
+    uses = math.ceil(life / hit - 1e-6)
+    return first + (max(1.0, reaches) * uses - 1.0) * use + ((life / hit - uses + 1) * use if runs else 0.0)
+
+
+def _only_runs(stats: BuildStats) -> bool:
+    """A skill whose whole damage is its own damage over time."""
+    return stats.total_dps <= 1.0 and stats.ailment_dps <= 0.0 and stats.total_dot_dps > 1.0 and not _army_damage(stats)
+
+
+def first_corpse_seconds(stats: BuildStats) -> float:
+    """Until the main skill has killed one ordinary monster, for a skill that needs a Corpse in every pack."""
+    use = 1.0 / stats.speed if stats.speed > 0.05 else 0.0
+    return max(0.35, use, PACK_LIFE / max(1.0, stats.effective_dps))
 
 
 FRESH_USES = 40
@@ -3835,6 +3851,50 @@ def _attackers_left(first_hit: float, seconds: float, reaches: float) -> float:
     return 1.0 - (0.5 - 0.5 / reaches) * (1.0 - first_hit / seconds)
 
 
+def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, delay: float, mode: str) -> float:
+    """Shortest time a skill needs on a pack: a curse has to expire, a charge has to fill, a setup has to be paid.
+    Quick skills that cover the screen go down to 0.18 seconds."""
+    buffs_low = delivery_buffs(stats)
+    seconds = 0.32 if "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False) else 0.35
+    if coverage >= 6.5 and stats.speed >= 2.0:
+        seconds = max(0.18, 0.35 - min(0.17, (coverage - 5.5) * 0.025))
+    if gem is not None:
+        name, tags, text = gem.name.lower(), set(gem.tags), (gem.description or "").lower()
+        if name == "hexblast" or "half of the duration has expired" in text:
+            seconds = 3.2
+        elif (("channelling" in tags and "sustained" not in tags and "travel" not in tags)
+                or "lengthy charging" in text or name in ("plasma blast", "snipe", "flameblast")):
+            seconds = 1.45
+        elif name in ("lightning warp", "detonate dead", "living bomb"):
+            seconds = 1.05  # setup and detonation
+    arch = str(getattr(geometry, "archetype", "") or "") if geometry is not None else ""
+    if arch:
+        action = float(geometry.effective_action_time_s(move_speed_mod=float(stats.move_speed_mod or 1.0), engage_dist_m=4.5))
+        lands = (max(0.0, float(getattr(geometry, "fall_delay_s", 0.0) or 0.0)) * 0.55
+                 + max(0.0, float(getattr(geometry, "fuse_s", 0.0) or 0.0)) * 0.50
+                 + max(0.0, float(getattr(geometry, "wall_delay_s", 0.0) or 0.0)) * 0.50)
+        if arch in ("charge_slam", "leap_travel"):
+            seconds = max(seconds, min(3.5, action * 0.85 + lands))
+        elif arch not in ("minion_pack", "totem_summon"):
+            seconds = max(seconds, min(3.5, action * 0.65 + lands))
+    if gem is not None and gem.name == "Oil Barrage" and stats.speed > 0:
+        from poe2_engine.scoring import OIL_BARRAGE_START
+        seconds = max(seconds, OIL_BARRAGE_START / stats.speed)
+    from poe2_engine.rotation_optimizer import requires_corpse
+    seconds = seconds + delay if requires_corpse(gem) else max(seconds, float(delay or 0.0))
+    if mode == "combo" and not stats.skill_flags.get("paid_contact_cycle"):
+        seconds = max(seconds, 0.75)  # two buttons, unless the speed already holds both
+    return seconds
+
+
+def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
+    """A main skill with a long cooldown cannot clear packs faster than it comes back, less the walk between them."""
+    if gem is None or set(gem.tags) & {"minion", "totem", "meta", "trigger"} or not 0.0 < stats.speed < 0.70:
+        return 0.0
+    interval = 1.0 / max(0.08, stats.speed)
+    return min(7.5, max(interval - walk_s, interval * (0.72 if stats.speed < 0.35 else 0.50)))
+
+
 def _prepare_clear_option(opt):
     """Price invariant skill mechanics once. Resistances and pack size vary per map."""
     st = opt.stats
@@ -3866,25 +3926,7 @@ def _prepare_clear_option(opt):
     has_hoc = "hand of chayula" in buffs_low and not getattr(st, "cannot_apply_curses", False)
     has_oc = bool(buffs_low & _off_curses) and not getattr(st, "cannot_apply_curses", False)
     curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else 0.82)
-    min_s = 0.32 if has_blasp else 0.35
-    if cov >= 6.5 and st.speed >= 2.0:
-        min_s = max(0.18, 0.35 - min(0.17, (cov - 5.5) * 0.025))
-    if opt.geometry is not None and str(getattr(opt.geometry, "archetype", "") or ""):
-        g_arch = str(getattr(opt.geometry, "archetype", "") or "")
-        g_act_t = float(opt.geometry.effective_action_time_s(move_speed_mod=float(st.move_speed_mod or 1.0), engage_dist_m=4.5))
-        g_delay = (
-            max(0.0, float(getattr(opt.geometry, "fall_delay_s", 0.0) or 0.0)) * 0.55
-            + max(0.0, float(getattr(opt.geometry, "fuse_s", 0.0) or 0.0)) * 0.50
-            + max(0.0, float(getattr(opt.geometry, "wall_delay_s", 0.0) or 0.0)) * 0.50
-        )
-        if g_arch in ("charge_slam", "leap_travel"):
-            min_s = max(min_s, min(3.5, g_act_t * 0.85 + g_delay))
-        elif g_arch not in ("minion_pack", "totem_summon"):
-            min_s = max(min_s, min(3.5, g_act_t * 0.65 + g_delay))
-    min_s = max(min_s, max(0.0, float(opt.action_delay_s or 0.0)))
-    if opt.mode == "combo" and not st.skill_flags.get("paid_contact_cycle"):
-        # A two-button combo pays an explicit per-pack setup+trigger floor unless already baked into speed.
-        min_s = max(min_s, 0.75)
+    min_s = _first_clear_seconds(gem, st, cov, opt.geometry, opt.action_delay_s, opt.mode)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
     return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot), _fresh_burn(st, sg), sk_up * rot
 
@@ -3914,6 +3956,7 @@ def _select_best_pack_clear_option(
     sc_mspd = float(scenario.monster_speed_mult) if scenario is not None else 1.0
     pack_hp = mp.mob_hp * mp.mobs_per_pack
     risk_w = 0.45 if playstyle == "hardcore" else 0.18
+    base_speed = max(1.0, float(_constants().get("baseMoveSpeed", 3.7)))
     best_opt: PackClearOption | None = None
     best_cost = math.inf
     for opt in valid:
@@ -3924,6 +3967,8 @@ def _select_best_pack_clear_option(
             if setup:
                 setup.options[id(opt)] = prepared
         cov, dps, curse_f, min_s, exp, use_s, fresh, used = prepared
+        if opt.mode != "partner":
+            min_s = max(min_s, _cooldown_clear_seconds(opt.gem, st, mp.distance_between_packs / max(2.0, base_speed * max(0.6, st.move_speed_mod))))
         if sc_extra_res > 0.0:
             ele = st.fire_dps + st.cold_dps + st.lightning_dps
             tot = st.physical_dps + ele + st.chaos_dps
@@ -3940,7 +3985,8 @@ def _select_best_pack_clear_option(
                                                 [rate / used * share for share in fresh[1]], st.ailment_seconds,
                                                 mp.mobs_per_pack / cov, est_clear * fresh[0])
         elif use_s:
-            est_clear = max(est_clear, _whole_uses(min_s, use_s, mp.mob_hp, dps * curse_f * use_s, mp.mobs_per_pack / cov))
+            est_clear = max(est_clear, _whole_uses(min_s, use_s, mp.mob_hp, dps * curse_f * use_s, mp.mobs_per_pack / cov,
+                                                   _only_runs(st)))
 
         # Account for mana starvation throttle on the pack contact
         unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
@@ -4306,55 +4352,9 @@ def simulate_map_run(
     if "enfeeble" in buffs_low and map_curse_up > 0.0:
         pack_inc_dmg_mult *= (1.0 - 0.21 * map_curse_up)
         rare_inc_dmg_mult *= (1.0 - 0.18 * map_curse_up)
-    # Pack minimum engagement delay: Hexblast must wait on curse expiry (~3.2s), 2-button skills pay setup time,
-    # heavy channelling/charge-up boss nukes (Plasma Blast, Flameblast, Snipe) pay honest charge time per pack,
-    # while high-speed + high-coverage screen-clearers smoothly drop down to ~0.18s/pack!
-    pack_min_clear_s = 0.32 if has_blasphemy_map else 0.35
-    if coverage >= 6.5 and stats.speed >= 2.0:
-        fast_cut = min(0.17, (coverage - 5.5) * 0.025)
-        pack_min_clear_s = max(0.18, 0.35 - fast_cut)
-    if pack_gem is not None:
-        mlow = pack_gem.name.lower()
-        ptags = set(pack_gem.tags)
-        desc_low = (pack_gem.description or "").lower()
-        is_charge_release = (
-            ("channelling" in ptags and "sustained" not in ptags and "travel" not in ptags)
-            or "lengthy charging" in desc_low
-            or mlow in ("plasma blast", "snipe", "flameblast")
-        )
-        if mlow == "hexblast" or "half of the duration has expired" in desc_low:
-            pack_min_clear_s = 3.2  # Cannot detonate pack until curse activates + 50% duration expires!
-        elif is_charge_release:
-            pack_min_clear_s = 1.45  # Charge-and-release channelling nuke (excludes sustained/travel channels like Incinerate/Rampage!)
-        elif mlow in ("lightning warp", "detonate dead", "living bomb"):
-            pack_min_clear_s = 1.05  # Two-button setup + detonation per pack
-        # Data-driven cooldown bottleneck: non-minion/non-totem skills with long real PoB2 cooldowns
-        # (e.g. Flameblast 10s CD -> speed ~0.2/s) cannot clear packs faster than their real cast interval!
-        if (
-            clear_gem is None
-            and not (ptags & {"minion", "totem", "meta", "trigger"})
-            and 0.0 < stats.speed < 0.70
-        ):
-            cast_interval = 1.0 / max(0.08, stats.speed)
-            step_travel_est = eff_pack_dist / max(1.0, move_mps)
-            cd_pack_floor = max(cast_interval - step_travel_est, cast_interval * (0.72 if stats.speed < 0.35 else 0.50))
-            pack_min_clear_s = max(pack_min_clear_s, min(7.5, cd_pack_floor))
-    if pack_geometry is not None and str(getattr(pack_geometry, "archetype", "") or ""):
-        g_arch = str(getattr(pack_geometry, "archetype", "") or "")
-        g_act_t = float(pack_geometry.effective_action_time_s(move_speed_mod=float(stats.move_speed_mod or 1.0), engage_dist_m=4.5))
-        g_delay = (
-            max(0.0, float(getattr(pack_geometry, "fall_delay_s", 0.0) or 0.0)) * 0.55
-            + max(0.0, float(getattr(pack_geometry, "fuse_s", 0.0) or 0.0)) * 0.50
-            + max(0.0, float(getattr(pack_geometry, "wall_delay_s", 0.0) or 0.0)) * 0.50
-        )
-        if g_arch in ("charge_slam", "leap_travel"):
-            pack_min_clear_s = max(pack_min_clear_s, min(3.5, g_act_t * 0.85 + g_delay))
-        elif g_arch not in ("minion_pack", "totem_summon"):
-            pack_min_clear_s = max(pack_min_clear_s, min(3.5, g_act_t * 0.65 + g_delay))
-    if pack_action_delay_s > 0.0:
-        pack_min_clear_s = max(pack_min_clear_s, pack_action_delay_s)
-    if selected_pack_mode == "combo" and not stats.skill_flags.get("paid_contact_cycle"):
-        pack_min_clear_s = max(pack_min_clear_s, 0.75)
+    pack_min_clear_s = _first_clear_seconds(pack_gem, stats, coverage, pack_geometry, pack_action_delay_s, selected_pack_mode)
+    if clear_gem is None:
+        pack_min_clear_s = max(pack_min_clear_s, _cooldown_clear_seconds(pack_gem, stats, eff_pack_dist / max(1.0, move_mps)))
     rare_mh = max(1.0, min(stats.phys_max_hit, stats.min_ele_max_hit))
 
     if option_key not in setup.exposure:
@@ -4479,6 +4479,7 @@ def simulate_map_run(
     pack_use_s = _use_seconds(pack_gem, stats, sk_up_pack * pack_rot)
     pack_use_hit = pack_base_dps * pack_use_s
     pack_burn = _map_burn(clear_gem or main_gem, stats, boss_stats)
+    pack_runs = _only_runs(stats)
     pack_fresh = _fresh_burn(stats, sg_pack) if pack_use_s and pack_burn is None else None
     if pack_fresh:
         fresh_hit = pack_use_hit * pack_fresh[0]
@@ -4668,7 +4669,7 @@ def simulate_map_run(
                 est_clear, attack_s = _hit_and_burn(pack_min_clear_s, pack_use_s, pack_hp / mobs, fresh_hit, fresh_burns,
                                                     stats.ailment_seconds, mobs / coverage, est_clear * pack_fresh[0])
             elif pack_use_s:
-                whole = _whole_uses(pack_min_clear_s, pack_use_s, pack_hp / mobs, pack_use_hit, mobs / coverage)
+                whole = _whole_uses(pack_min_clear_s, pack_use_s, pack_hp / mobs, pack_use_hit, mobs / coverage, pack_runs)
                 if whole > est_clear:
                     est_clear = whole
             if attack_s is None:

@@ -1330,17 +1330,20 @@ def _build_pack_clear_options(
         except Exception:
             return None
 
-    from .rotation_optimizer import evaluate_paid_boss_cycle, requires_wall_shatter
+    from .rotation_optimizer import evaluate_paid_boss_cycle, requires_corpse, requires_wall_shatter
+    from .sim import first_corpse_seconds
 
     options: list[PackClearOption] = []
     if map_eval is not None and getattr(map_eval, "ok", False):
         if active_clear_gem is not None and active_clear_gem.name != main_gem.name:
+            first_corpse = first_corpse_seconds(boss_eval.stats) if boss_eval and requires_corpse(active_clear_gem) else 0.0
             options.append(PackClearOption(
                 mode="partner",
                 gem=active_clear_gem,
                 stats=map_eval.stats,
                 combo_rotation_mult=1.0,
                 geometry=_geo_for(active_clear_gem, map_eval.stats),
+                action_delay_s=first_corpse,
                 label=f"Clear ({active_clear_gem.name})",
             ))
         else:

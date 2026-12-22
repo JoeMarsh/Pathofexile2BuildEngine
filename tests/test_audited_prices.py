@@ -115,6 +115,43 @@ def test_flameblast_crits_once_per_release(gd):
     assert earned["conditionCritRecently"]
 
 
+def test_flameblast_kills_packs_by_whole_blasts(gd):
+    from poe2_engine.sim import PackClearOption, _prepare_clear_option, _use_seconds
+    blast, ball = gd.find_gem("Flameblast"), gd.find_gem("Fireball")
+    assert _use_seconds(blast, stats(speed=5.), 1.) == 2. and _use_seconds(ball, stats(speed=5.), 1.) == .2
+    first = lambda gem: _prepare_clear_option(PackClearOption(gem=gem, stats=stats(speed=5.), geometry=None, mode="main"))[3]
+    assert first(blast) == 1.45 and first(ball) < .5, "the choice between skills charges the first blast like the map does"
+
+
+def test_oil_barrage_kills_packs_by_groups_of_three_shots(gd):
+    from poe2_engine.scoring import realized_cycle_dps_multiplier
+    from poe2_engine.sim import PackClearOption, _prepare_clear_option, _use_seconds
+    oil, st = gd.find_gem("Oil Barrage"), stats(speed=5.)
+    assert _use_seconds(oil, st, realized_cycle_dps_multiplier(oil, 5.)) == pytest.approx(5.5 / 5), "5.5 attack times for a group"
+    prepared = _prepare_clear_option(PackClearOption(gem=oil, stats=st, geometry=None, mode="main"))
+    assert prepared[3] == pytest.approx(3.5 / 5), "the first group needs its start"
+
+
+def test_profane_ritual_needs_a_first_corpse_in_every_pack(gd):
+    from poe2_engine.rotation_optimizer import requires_corpse
+    from poe2_engine.sim import PackClearOption, _only_runs, _prepare_clear_option, _whole_uses, first_corpse_seconds
+    from poe2_engine.trainer import _build_pack_clear_options
+    ritual, drain, ball = (gd.find_gem(name) for name in ("Profane Ritual", "Essence Drain", "Fireball"))
+    assert requires_corpse(ritual) and not requires_corpse(ball)
+    slow, fast = stats(speed=2., effectiveDPS=1e4), stats(speed=2., effectiveDPS=1e6)
+    assert first_corpse_seconds(slow) == pytest.approx(2.9) and first_corpse_seconds(fast) == .5
+    ok = lambda st: SimpleNamespace(ok=True, stats=st, group_witnesses=[])
+    pays = lambda gem: _build_pack_clear_options(drain, ok(slow), ok(fast), active_clear_gem=gem, game_data=gd)[0]
+    assert pays(ritual).action_delay_s == pytest.approx(2.9) and pays(ball).action_delay_s == 0
+    first = lambda gem, delay: _prepare_clear_option(
+        PackClearOption(gem=gem, stats=fast, geometry=None, mode="partner", action_delay_s=delay))[3]
+    assert first(ritual, 2.9) == pytest.approx(first(ritual, 0.) + 2.9), "the ritual starts after the kill"
+    runs = stats(speed=2., totalDPS=0., totalDotDPS=1e6)
+    assert _only_runs(runs) and not _only_runs(fast)
+    assert _whole_uses(.4, 1., 3e4, 1e5, 1., True) == pytest.approx(.7), "damage over time takes its time"
+    assert _whole_uses(.4, 1., 3e4, 1e5, 1.) == .4
+
+
 def test_a_skill_that_shows_its_hit_is_paid_by_the_second(worker):
     # The client marks these skills to show the damage of one Hit. That is no rate.
     mace = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Maul\nOak Greathammer\n--------\nImplicits: 0\nAdds 100 to 200 Physical Damage\n"}
@@ -593,7 +630,7 @@ def test_twelve_pustules_are_alive_at_most(gd):
 def test_shield_recharges_from_the_last_hit_and_not_only_on_the_way(gd):
     """A pack that dies without hitting back gives the shield time. A shield paid out by the skill gets none."""
     from poe2_engine.sim import simulate_map_run
-    gem = gd.find_gem("Flameblast")
+    gem = gd.find_gem("Ice Nova")
     st = replace(stats(speed=1.0), effective_dps=3e5, life=800., energy_shield=6000., es_recharge_rate=900., es_recharge_delay=3.,
                  fire_res=75., cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=6800., min_ele_max_hit=27200.)
     run = lambda s: simulate_map_run(s, main_gem=gem, runs=120, seed=3)

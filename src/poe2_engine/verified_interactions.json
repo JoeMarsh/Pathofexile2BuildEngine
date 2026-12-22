@@ -4951,7 +4951,7 @@
           "channel_start_duration_as_%_of_use_time",
           "channel_end_duration_as_%_of_use_time"
         ],
-        "validation": "The base barrage deals 0.85 of the Empowered damage. Saved builds were priced as permanently Empowered and now use the base barrage. Lingering Illusion was estimated at 0.3 charges per second. \"Channelling ends after one group of Projectiles\", so the base barrage pays its cost once for each group, in mana and in Rage. The cost per second belongs to the Empowered one. The engine used to spread the Rage of one use over the whole fight, which kept Rageforged II free. Those builds keep 0.70 to 0.74. A group takes at least 5.5 attack times: 3.5 for the start and the first 19.8% of an end animation that lasts 10. So the engine credits three shots in 5.5 attack times, 0.82 of the 4.5 used before. A 1.0 test (https://www.youtube.com/watch?v=4YCmOwkOL8A) with 1.37 seconds on the tooltip shows the player turn away 1.60 seconds after a payment and pay again after 1.91 to 2.19 seconds. The GGG 1.0.0 notes say that a channelled skill which ends by itself needs a new press. A player as fast as in that test keeps 0.86 to 0.95 of the new rate in boss fights."
+        "validation": "The base barrage deals 0.85 of the Empowered damage. Saved builds were priced as permanently Empowered and now use the base barrage. Lingering Illusion was estimated at 0.3 charges per second. \"Channelling ends after one group of Projectiles\", so the base barrage pays its cost once for each group, in mana and in Rage. The cost per second belongs to the Empowered one. The engine used to spread the Rage of one use over the whole fight, which kept Rageforged II free. Those builds keep 0.70 to 0.74. A group takes at least 5.5 attack times: 3.5 for the start and the first 19.8% of an end animation that lasts 10. So the engine credits three shots in 5.5 attack times, 0.82 of the 4.5 used before. A 1.0 test (https://www.youtube.com/watch?v=4YCmOwkOL8A) with 1.37 seconds on the tooltip shows the player turn away 1.60 seconds after a payment and pay again after 1.91 to 2.19 seconds. The GGG 1.0.0 notes say that a channelled skill which ends by itself needs a new press. A player as fast as in that test keeps 0.86 to 0.95 of the new rate in boss fights. Map packs used to pay for one shot where they counted the reach of three. They now pay 5.5 attack times for a group and 3.5 for the first. 20 leading builds lose 0.1 to 3.7 points."
       },
       "verification_questions": [
         "Does the next barrage start as soon as the lock of the end animation is over? A clip with visible key presses would settle it."
@@ -4971,8 +4971,10 @@
             "test": "tests/test_audited_prices.py::test_the_ordinary_oil_barrage_pays_for_every_group"
           },
           "trainer": {
-            "state": "partial",
-            "note": "Search no longer treats a Power Charge source as permanent for this skill."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Search no longer treats a Power Charge source as permanent for this skill. Map packs and the choice of the clear skill pay for whole groups.",
+            "test": "tests/test_audited_prices.py::test_oil_barrage_kills_packs_by_groups_of_three_shots"
           }
         }
       }
@@ -5637,7 +5639,7 @@
           "channel_skill_end_animation_duration_override_ms",
           "base_skill_show_average_damage_instead_of_dps"
         ],
-        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits. The client also marks the skill to show the damage of one blast in place of damage per second. The bridge read that as a rate until 22 December, so blasts without a large Ignite were paid 1.67 to 2.38 times too much."
+        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits. The client also marks the skill to show the damage of one blast in place of damage per second. The bridge read that as a rate until 22 December, so blasts without a large Ignite were paid 1.67 to 2.38 times too much. On packs each of the ten stages counted as a use, which built up the strongest Ignite within seconds. Now one blast is one use."
       },
       "verification_questions": [
         "Does the release animation get shorter with cast speed?",
@@ -5648,7 +5650,7 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "The recent critical hit uses the release rate.",
+            "note": "The recent critical hit uses the release rate. The choice of the pack skill charges the first blast like the map does.",
             "test": "tests/test_audited_prices.py::test_flameblast_crits_once_per_release",
             "patch": "poe2_1.0"
           },
@@ -7068,6 +7070,54 @@
           "combat_lab": {
             "state": "missing",
             "note": "Combat Lab does not use the model."
+          }
+        }
+      }
+    },
+    {
+      "id": "corpse_for_clear_skill",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "first Corpse of a map pack"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Profane Ritual"
+      },
+      "summary": "Profane Ritual marks a Corpse and deals its damage over time around it, so a fresh pack needs one kill by another skill first. The engine charges the main skill's time for that kill and then the ritual's own damage time.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: skill type TargetsDestructibleCorpses and the text \"Mark a Corpse with a profane rune, dealing Chaos damage over time to nearby enemies\".",
+        "url": "https://poe2db.tw/us/Profane_Ritual",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "The engine looked for \"consume a corpse\" and treated the ritual as a skill that clears alone, 0.35 to 0.45 seconds after arrival. Seven leading builds lose 0.7 to 1.4 points. Most of them clear better with their main skill. Bosses leave no Corpse, so the ritual earns nothing there."
+      },
+      "verification_questions": [
+        "Does the damage of Profane Ritual start as soon as the Corpse is marked? A 1.0 clip with visible enemy life bars would settle it."
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Look for 1.0 footage of Profane Ritual on a pack. Then check Devour, which also accepts Cullable enemies.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Map packs charge the first kill and the time of the damage. Boss fights pay nothing.",
+            "test": "tests/test_audited_prices.py::test_profane_ritual_needs_a_first_corpse_in_every_pack"
+          },
+          "trainer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The choice of the clear skill uses the same price.",
+            "test": "tests/test_audited_prices.py::test_profane_ritual_needs_a_first_corpse_in_every_pack"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab does not charge the first kill."
           }
         }
       }
