@@ -898,6 +898,10 @@ def verify_build_spec(
 
     if skills_list and main_grp.get("gems"):
         _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+    for g_entry in (g for group in util_groups for g in group.get("gems", ())):
+        if g_entry.get("name") == "Tempest Bell":
+            # Strikes pay for the Bell's shockwaves. They are its third part, and the first deals no damage.
+            g_entry["statSet"] = 3
 
     # A paid detonation needs a separate usable skill. A trail or the cloud
     # itself is insufficient to enable the ascendancy's Detonator modifier.

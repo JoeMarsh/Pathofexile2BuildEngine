@@ -86,9 +86,15 @@ local function spreadRain(activeSkill)
 	if not (effect and RAINS[effect.grantedEffect.id] and skill and skill.radius and skill.radiusSecondary) then
 		return
 	end
-	activeSkill.rainDelay = activeSkill.rainDelay or skill.hitTimeOverride
 	if not activeSkill.rainDelay then
-		return
+		activeSkill.rainDelay = skill.hitTimeOverride
+		if not activeSkill.rainDelay then
+			return
+		end
+		if effect.grantedEffect.id == "RainOfArrowsPlayer" then
+			-- Quality: "Arrows fall 1% faster". The game's panel shows the shorter interval. Preview does not read the stat.
+			activeSkill.rainDelay = activeSkill.rainDelay / (1 + safeNum(effect.quality) / 100)
+		end
 	end
 	local scale = math.sqrt(math.max(0.01, calcLib.mod(activeSkill.skillModList, activeSkill.skillCfg, "AreaOfEffect")))
 	local impact = math.min(skill.radius, skill.radiusSecondary) * scale
@@ -97,6 +103,16 @@ local function spreadRain(activeSkill)
 	delay = math.max(delay / RAINS[effect.grantedEffect.id], math.min(activeSkill.rainDelay, skill.maxHitRatePerEnemy or 0))
 	-- CalcOffence reads the base list last.
 	activeSkill.baseSkillModList:NewMod("SkillData", "LIST", { key = "hitTimeOverride", value = delay }, "Rain")
+end
+
+-- How long one use keeps falling, shared by the storms allowed at once. More uses than that add nothing.
+local function stormSeconds(activeSkill, out)
+	local limit = activeSkill and activeSkill.rainDelay and RAINS[activeSkill.activeEffect.grantedEffect.id]
+	if not limit then
+		return 0
+	end
+	local arrows = activeSkill.activeEffect.grantedEffect.id == "RainOfArrowsPlayer"
+	return (arrows and safeNum(out.ProjectileCount) * activeSkill.rainDelay or safeNum(out.Duration)) / limit
 end
 
 -- "Recasting this spell resets the duration for all active Embers", so they only launch once the player stops casting.
@@ -2219,6 +2235,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
 			areaRadius = safeNum(out.AreaOfEffectRadius),
 			skillDuration = safeNum(out.Duration),
+			stormSeconds = stormSeconds(mainSkill, out),
 			finalComboPart = thirdPart == 1 and finalPart > 1 and finalPart or 0,
 			pulseSeconds = pulseMs / 1000,
 			igniteDPS = safeNum(out.IgniteDPS),

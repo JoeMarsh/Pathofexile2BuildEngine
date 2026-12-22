@@ -149,7 +149,7 @@ def test_incinerate_waits_for_the_mana_and_the_casts_that_make_its_fuel():
     assert compounding_burn(st, [replace(main, flammability=.5), filler], 60., .18) is None, "never reaches 50%"
 
 
-def test_the_boss_simulator_follows_the_ramp_and_the_price_keeps_its_average(gd):
+def test_the_boss_simulator_follows_the_ramp_and_the_price_keeps_its_average(gd, monkeypatch):
     from test_sim_v3 import _make_stats
     gem = gd.find_gem("Incinerate")
     main = GroupWitness(index=1, label="Main", gem_name="Incinerate", mana_fuel=2., ignite_duration=6., flammability=15.)
@@ -162,6 +162,8 @@ def test_the_boss_simulator_follows_the_ramp_and_the_price_keeps_its_average(gd)
     assert share == pytest.approx(ramped.burn.mean / BURN_FULL), "an unpaid full burn is charged"
     assert sim._with_burn(ev, gem, .3)[1] == .3, "a paid share is kept"
     assert sim._with_burn(ev, gd.find_gem("Spark"), 1.) == (st, 1.)
+    # A fresh boss takes little damage in the same seconds, which would hide part of the ramp.
+    monkeypatch.setattr(sim, "_fresh_boss", lambda seconds: 1.0)
     flat = [sim.simulate_boss_encounter(s, "map_boss_t15", runs=30, seed=5, main_gem=gem, combo_rotation_mult=share)
             for s in (st, ramped)]
     assert flat[1].avg_ttk_seconds > flat[0].avg_ttk_seconds + 1, "the first seconds deal little damage"

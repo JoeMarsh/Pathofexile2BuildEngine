@@ -188,6 +188,33 @@ def test_paid_cycle_keeps_eligible_strike(producer, rule_id):
     assert wave.allowed and all(state == "established" for _, state in wave.prerequisites)
 
 
+@pytest.mark.skipif(not HAS_GAME_SQLITE, reason="game.sqlite not available")
+def test_shockwaves_come_on_top_of_the_priced_strike():
+    """The Bell saves with a part that deals no damage. Its third part is the shockwave, and the strikes keep their price."""
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    gd = _load_gd()
+    shockwave = gd.find_gem("Tempest Bell").stat_sets[2]
+    assert shockwave["label"] == "Shockwave"
+    # Half of this build's damage is not the plain strike, so replacing the strike would lose against it.
+    st = _base_stats(effective_dps=260_000, speed=3.2, average_damage=40_000, mana_cost=18, mana_regen=220)
+
+    def paid(hit, regen=220):
+        groups = [
+            GroupWitness(index=1, label="Main Skill", gem_name="Ice Strike", own_dps=128_000.0,
+                         average_damage=40_000.0, speed=3.2, mana_cost=18.0),
+            GroupWitness(index=2, label="Combo (Tempest Bell)", gem_name="Tempest Bell", own_dps=hit * 2,
+                         average_damage=hit, speed=2.0, mana_cost=140.0),
+        ]
+        return evaluate_paid_boss_cycle(gd.find_gem("Ice Strike"), [], replace(st, mana_regen=regen), groups, gd)
+
+    none, some = paid(0.0), paid(20_000.0)
+    assert none.proxy_bonus_dps == 0 < some.proxy_bonus_dps
+    # Ten shockwaves of 20,000 fit into a placement cycle of about 3.6 seconds.
+    assert some.realized_paid_dps - none.realized_paid_dps == pytest.approx(some.proxy_bonus_dps, rel=.01)
+    assert 20_000 < some.proxy_bonus_dps < 10 * 20_000 / 3
+
+
 def test_selection_paths_do_not_pair_bell_with_forge():
     from poe2_engine.partner_screen import _eligible
 

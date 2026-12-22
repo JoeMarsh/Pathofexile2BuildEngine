@@ -21,7 +21,7 @@ def worker():
         yield w
 
 
-def _xml(worker, gd, *groups, orb=False, active=1):
+def _xml(worker, gd, *groups, orb=False, active=1, mana=0):
     def group(*names, **kwargs):
         return dict(gems=[dict(name=n, id=gd.find_gem(n).id,
                                level=1 if n in ("Heightened Curse", "Focused Curse") else (30 if n == "Orb of Storms" else 20),
@@ -32,7 +32,8 @@ def _xml(worker, gd, *groups, orb=False, active=1):
     for link, attrs in groups:
         skills.append(group(*link, **attrs))
     # Synthetic amplifier keeps the isolated Orb above the standalone DPS threshold.
-    items = [dict(slot="Ring 1", raw="Rarity: RARE\nTest\nGold Ring\nImplicits: 0\n250% increased Spell Damage")] if orb else []
+    ring = f"Rarity: RARE\nTest\nGold Ring\nImplicits: 0\n250% increased Spell Damage\n+{mana} to maximum Mana"
+    items = [dict(slot="Ring 1", raw=ring)] if orb else []
     result = worker.evaluate_spec(dict(classId=2, level=95, items=items, nodes=[], skills=skills,
                                        activeWeaponSet=active, mainSocketGroup=1,
                                        config=dict(enemyIsBoss="Pinnacle"),
@@ -77,7 +78,8 @@ def test_trigger_aura_multiple_curses_and_disabled_groups_are_not_rewritten(work
 
 def test_xml_optimizer_uses_uncursed_partner_and_combo_for_both_scores(worker, gd, monkeypatch):
     curse = "Elemental Weakness"
-    xml = _xml(worker, gd, ([curse, "Heightened Curse", "Focused Curse"], {}), orb=True)
+    # The curse costs so much that a small pool leaves none for the storm. Here it can be paid.
+    xml = _xml(worker, gd, ([curse, "Heightened Curse", "Focused Curse"], {}), orb=True, mana=3000)
     observed = []
     simulate = opt.simulate_build_suite
 

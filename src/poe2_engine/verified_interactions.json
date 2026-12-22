@@ -118,7 +118,7 @@
       "id": "tempest_bell_strike_shockwave",
       "coverage": {
         "priority": 2,
-        "next": "Count shockwaves with one and three bells on a single target in footage. Pass the unlimited-hit flag from a real Ako's Answer witness. Check the combo weapon restriction.",
+        "next": "Count shockwaves with one and three bells on a single target in footage. Pass the unlimited-hit flag from a real Ako's Answer witness. Check whether a weapon swap for a warcry removes the Combo.",
         "systems": {
           "engine": {
             "state": "tested",
@@ -132,8 +132,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The paid boss cycle rejects Molten Forge on a bell at any damage and keeps the denial trace. Ice Strike keeps bounded credit with a combo payment per placement. The hook does not pass the unlimited-hit flag. Full trainer scoring on a bell finalist is not replayed yet.",
-            "test": "tests/test_bell_forge_exclusions.py::test_paid_cycle_rejects_both_directions_at_any_damage"
+            "note": "The paid boss cycle rejects Molten Forge on a bell at any damage and keeps the denial trace. Ice Strike keeps bounded credit with a combo payment per placement. The hook does not pass the unlimited-hit flag. Full trainer scoring on a bell finalist is not replayed yet. A partner Bell is now paid from its third part, Shockwave. Until v3.17 it used the first, which deals no damage, and never earned anything. The shockwaves are added to the priced strike: 3 to 6% on four saved builds.",
+            "test": "tests/test_bell_forge_exclusions.py::test_shockwaves_come_on_top_of_the_priced_strike"
           },
           "optimizer": {
             "state": "partial",
@@ -5978,7 +5978,7 @@
         "kind": "state",
         "name": "hits on a lone enemy"
       },
-      "summary": "Bolts fall anywhere in the area, so a lone enemy takes only the share that lands near enough. Firestorm: a bolt every 0.2 seconds in 3 m with an impact of 1 m, one storm. Icestorm: every 0.15 seconds in 2.6 m with 0.9 m, up to three storms. Rain of Arrows: every 0.08 seconds in 3.6 m with 0.7 m, one rain. A storm goes on falling while the player casts something else.",
+      "summary": "Bolts fall anywhere in the area, so a lone enemy takes only the share that lands near enough. Firestorm: a bolt every 0.2 seconds in 3 m with an impact of 1 m, one storm. Icestorm: every 0.15 seconds in 2.6 m with 0.9 m, up to three storms. Rain of Arrows: every 0.08 seconds in 3.6 m with 0.7 m, one rain. A storm goes on falling while the player casts something else. Only that many may fall at once, so a boss fight costs one use per storm. Quality makes the arrows of a rain land sooner.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5993,12 +5993,15 @@
           "firestorm_max_number_of_storms",
           "icestorm_max_number_of_storms",
           "rain_of_arrows_delay_per_arrow",
-          "base_number_of_arrow_rains_allowed"
+          "base_number_of_arrow_rains_allowed",
+          "rain_of_arrows_arrow_speed_+%",
+          "virtual_rain_of_arrows_delay_per_arrow_display_ms"
         ],
-        "validation": "Preview lets every bolt hit the boss. With an even spread and a boss radius of 0.5 m the share is 0.25, 0.29 and 0.11 before area mods. Six saved Firestorm builds keep 0.40 to 0.54 of their paid damage, three Rain of Arrows builds 0.25. In maps the damage per monster takes the same share, and the count of monsters uses the whole storm. Rain of Arrows and Toxic Growth used half a metre as their range, which is the leeway around the cursor."
+        "validation": "Preview lets every bolt hit the boss. With an even spread and a boss radius of 0.5 m the share is 0.25, 0.29 and 0.11 before area mods. Six saved Firestorm builds keep 0.40 to 0.54 of their paid damage, three Rain of Arrows builds 0.25. In maps the damage per monster takes the same share, and the count of monsters uses the whole storm. Rain of Arrows and Toxic Growth used half a metre as their range, which is the leeway around the cursor. The panel of a filmed 1.0 character shows 40 arrows, one rain at most and 0.06 seconds between landings instead of the base 0.08 (https://www.youtube.com/watch?v=A62tz4DdF8s at 940 s). One use then falls for about three seconds, a Firestorm for six. The mana, Life or Energy Shield of a use is charged once per storm against bosses and once per use on packs. Six saved Rain of Arrows builds gain 0.1 to 6.6 points, mostly from quality, twelve Firestorm builds at most 0.3."
       },
       "verification_questions": [
-        "Do the bolts spread evenly, or do some aim at enemies? The arrow rain has a rain_of_arrows_target_delay_ms of 1200. One aimed arrow in 1.2 seconds would raise its hits by up to 60%."
+        "Do the bolts spread evenly, or do some aim at enemies? The arrow rain has a rain_of_arrows_target_delay_ms of 1200. One aimed arrow in 1.2 seconds would raise its hits by up to 60%.",
+        "How often does a player cast a new storm early because the boss has moved out of the old one?"
       ],
       "coverage": {
         "priority": 1,
@@ -6006,13 +6009,13 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "The other casts of a rotation cost no storm time while they and the next storm fit into its duration.",
-            "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm"
+            "note": "The other casts of a rotation cost no storm time while they and the next storm fit into its duration. A boss fight pays one use per storm.",
+            "test": "tests/test_audited_prices.py::test_one_use_pays_for_as_long_as_the_storm_falls"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge lowers the hit rate by the share. Preview is unchanged.",
-            "test": "tests/test_audited_prices.py::test_a_storm_drops_most_bolts_beside_a_lone_boss"
+            "note": "The bridge lowers the hit rate by the share, reads the quality of Rain of Arrows and reports how long a storm falls. Preview is unchanged.",
+            "test": "tests/test_audited_prices.py::test_quality_makes_the_arrows_of_a_rain_fall_faster"
           },
           "optimizer": {
             "state": "partial",
@@ -6398,7 +6401,7 @@
         "kind": "defence",
         "name": "Hits a build takes in maps"
       },
-      "summary": "Melee monsters walk up at 3.2 m/s once they notice the player at 10.5 m, so a ranged build has up to 2.8 seconds before they strike. A monster in contact attacks every 1.56 seconds with a fifth of the time spent waiting. Rarity adds life but no damage.",
+      "summary": "Melee monsters walk up at 3.2 m/s once they notice the player at 10.5 m, so a ranged build has up to 2.8 seconds before they strike. A monster in contact attacks every 1.56 seconds with a fifth of the time spent waiting. Rarity adds life but no damage. A build waits for its shield only when shield and life together fall under 45%.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6409,7 +6412,7 @@
         "stat_ids": [
           "monster_life_+%_final_from_rarity"
         ],
-        "validation": "At level 79 a monster's skill hits for 471 on average, 85% of them physical, 13% elemental, 2% chaos. The largest skill averages 642, a tenth exceed 1,260. Of 94 map bosses the median skill hits for 709 and the median largest for 1,764. The engine had 675 for a normal hit, 4,300 for a rare, 1,600 to 8,500 for a boss, and let monsters close in within 0.62 seconds. With those numbers a character with 3,000 life and 75% resistances finished 3 to 58% of T15 maps without a death. Now it is 92 to 99%, and 85% in the juiced profile at high damage. The linked 1.0 film shows a T15 map with 3,006 life. Twelve captured leaders move by -0.5 to +5.9 points."
+        "validation": "At level 79 a monster's skill hits for 471 on average, 85% of them physical, 13% elemental, 2% chaos. The largest skill averages 642, a tenth exceed 1,260. Of 94 map bosses the median skill hits for 709 and the median largest for 1,764. The engine had 675 for a normal hit, 4,300 for a rare, 1,600 to 8,500 for a boss, and let monsters close in within 0.62 seconds. With those numbers a character with 3,000 life and 75% resistances finished 3 to 58% of T15 maps without a death. Now it is 92 to 99%, and 85% in the juiced profile at high damage. The linked 1.0 film shows a T15 map with 3,006 life. Twelve captured leaders move by -0.5 to +5.9 points. Eight filmed players never stand still for their shield in 61 minutes, for example with 9,192 shield (https://www.youtube.com/watch?v=Xj3ueb5Dzb8, 24 to 420 s) and with 2,324 shield and life (https://www.youtube.com/watch?v=vkcC6SCj-zk, 1100 to 1900 s). The recharge runs on until the next loss, also in a fight, and damage to life with an empty shield restarts the delay. Seven saved builds gain 0 to 1.1 points."
       },
       "verification_questions": [
         "What share of the time does a monster in reach of the player attack, and how many of a pack find room at once?",
@@ -6421,8 +6424,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player and the number of packs are assumptions.",
-            "test": "tests/test_audited_prices.py::test_monsters_walk_up_and_hit_as_in_the_client"
+            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player, the number of packs and the 45% at which a build waits for its shield are assumptions.",
+            "test": "tests/test_audited_prices.py::test_life_counts_before_a_build_waits_for_its_shield"
           },
           "trainer": {
             "state": "partial",
@@ -6574,6 +6577,49 @@
           "pob2": {
             "state": "partial",
             "note": "Preview reports the effects of both swords per hand. It prices strikes at full charges."
+          }
+        }
+      }
+    },
+    {
+      "id": "boss_start_damage_reduction",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "start of a boss fight"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "damage against bosses"
+      },
+      "summary": "Bosses take reduced damage once they turn on the player. The reduction fades with time, and faster when the boss moves. The engine starts at 14% of the damage and reaches all of it after 4.25 seconds, about two seconds lost per fight. A retry meets a fresh boss.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "GGG's patch notes 0.4.0, monster changes: \"Bosses now have an Anti-Burst damage mechanic.\" PoE2 1.0 client, Steam 27491293: buff boss_base_tapering_damage_buff.",
+        "url": "https://www.pathofexile.com/forum/view-thread/3883495",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "GGG gives no numbers. On a 1.0 film the first use of Eviscerate on a fresh boss dealt 138,800 and one 16 seconds later 389,500, both with the same Parried icon and full Rage (https://www.youtube.com/watch?v=dbE8x8u_7Us, 419 and 435 s). Three bosses fit 12 to 16% at first contact and full damage 4.0 to 4.5 seconds later. Seven saved builds lose 0.2 to 1.3 points."
+      },
+      "verification_questions": [
+        "Is the size the same for map bosses and Pinnacle bosses?",
+        "Does the reduction come back after a phase in which the boss cannot be hit?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Measure the first five seconds of a Pinnacle fight with a readable damage counter.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Both boss simulators scale each tick by the time since the fight or the retry began.",
+            "test": "tests/test_audited_prices.py::test_a_boss_takes_little_damage_when_the_fight_begins"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab does not know the reduction."
           }
         }
       }

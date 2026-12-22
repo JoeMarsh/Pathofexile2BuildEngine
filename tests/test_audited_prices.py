@@ -250,6 +250,31 @@ def test_a_storm_drops_most_bolts_beside_a_lone_boss(worker):
     assert rate(comet) == pytest.approx(comet.stats.speed, rel=.01), "a single impact is not a storm"
 
 
+def test_one_use_pays_for_as_long_as_the_storm_falls(worker):
+    """Only one storm may fall at a time (Icestorm three), so a boss fight needs one use per storm. Each pack needs its own."""
+    from poe2_engine.rotation_optimizer import mana_sustainability_factor
+    bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
+    fire, ice = price(worker, group("Firestorm")).stats, price(worker, group("Icestorm")).stats
+    assert fire.storm_seconds == pytest.approx(fire.skill_duration) and fire.skill_duration >= 6
+    assert ice.storm_seconds == pytest.approx(ice.skill_duration / 3)
+    assert fire.effective_mana_drain_per_sec() == pytest.approx(fire.mana_cost / fire.storm_seconds)
+    assert fire.effective_mana_drain_per_sec(every_use=True) == pytest.approx(fire.mana_cost * fire.speed)
+    curse = mana_sustainability_factor(fire.mana_cost + 10, fire.speed, fire)[1]
+    assert curse == pytest.approx(fire.mana_cost / fire.storm_seconds + 10 * fire.speed), "a curse still costs every time"
+    rain = price(worker, group("Rain of Arrows"), items=[bow]).stats
+    assert 2 < rain.storm_seconds < 8 and rain.storm_seconds > 1 / rain.speed
+    comet = price(worker, group("Comet")).stats
+    assert comet.storm_seconds == 0 and comet.effective_mana_drain_per_sec() == pytest.approx(comet.mana_cost * comet.speed)
+
+
+def test_quality_makes_the_arrows_of_a_rain_fall_faster(worker):
+    bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
+    rain = lambda quality: price(worker, {**group(), "gems": [{"name": "Rain of Arrows", "level": 20, "quality": quality}]}, items=[bow])
+    plain, better = rain(0), rain(20)
+    assert rate(better) == pytest.approx(1.2 * rate(plain), rel=.01)
+    assert better.stats.storm_seconds == pytest.approx(plain.stats.storm_seconds / 1.2, rel=.01), "the same arrows, sooner"
+
+
 def test_other_casts_fit_into_a_falling_storm(gd):
     main = lambda name: GroupWitness(index=1, label="Main", gem_name=name, speed=2.)
     curse = GroupWitness(index=2, label="Curse", gem_name="Flammability", speed=1., is_curse=True)
@@ -763,6 +788,30 @@ def test_maps_charge_a_skill_that_is_paid_with_energy_shield(gd):
     run = lambda s: simulate_map_run(s, main_gem=gem, runs=200, seed=3)
     free, paid = run(st), run(replace(st, es_per_second_cost=200.0))
     assert paid.deathless_rate < free.deathless_rate - .2, "a shield that is paid out and not recharged protects less"
+
+
+def test_a_boss_takes_little_damage_when_the_fight_begins():
+    """GGG's 0.4.0 notes: bosses have an anti-burst mechanic that fades. Its size is measured on 1.0 film."""
+    from poe2_engine.sim import BOSS_PROFILES, _fresh_boss, simulate_boss_encounter
+    assert _fresh_boss(0) == pytest.approx(.14) and _fresh_boss(4.25) == _fresh_boss(60) == 1
+    boss = replace(BOSS_PROFILES["pinnacle_boss"], hp=1e6)
+    strong = replace(stats(speed=2.0), life=5000., energy_shield=15000., effective_dps=1e7, life_regen=500., fire_res=75., cold_res=75.,
+                     lightning_res=75., chaos_res=60., phys_max_hit=1e5, min_ele_max_hit=1e5, chaos_max_hit=1e5, total_ehp=2e5)
+    quick, slow = (simulate_boss_encounter(replace(strong, effective_dps=d), boss, runs=30, seed=3).avg_ttk_seconds for d in (1e7, 1e5))
+    assert quick > .4, "no boss dies in a tenth of a second"
+    plain = 1e6 / 1e5
+    assert plain < slow, "a long fight loses about two seconds"
+
+
+def test_life_counts_before_a_build_waits_for_its_shield(gd):
+    """No filmed player stands still for the shield, and those with life run on when it is empty."""
+    from poe2_engine.sim import simulate_map_run
+    gem = gd.find_gem("Fireball")
+    st = replace(stats(speed=2.0), effective_dps=3e5, energy_shield=2200., es_recharge_rate=700., es_recharge_delay=2.5, fire_res=75.,
+                 cold_res=75., lightning_res=75., chaos_res=60., phys_max_hit=2800., min_ele_max_hit=11200.)
+    seconds = lambda life: simulate_map_run(replace(st, life=life), main_gem=gem, runs=300, seed=3).avg_clear_seconds
+    # A shield under 80% of life never waits. Just above that line the wait must not cost more than a moment.
+    assert seconds(2740.) < seconds(2760.) + 5
 
 
 def test_a_build_without_damage_gives_up_instead_of_fighting_for_days(gd):

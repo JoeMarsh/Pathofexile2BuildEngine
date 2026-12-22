@@ -23,8 +23,8 @@ from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 
-SIM_VERSION = "v3.16"
-ENCOUNTER_RULES_VERSION = "v3.16"
+SIM_VERSION = "v3.17"
+ENCOUNTER_RULES_VERSION = "v3.17"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -712,10 +712,23 @@ def _recovery_flask(stats, kind):
                          bool(row.get("lasts")))
 
 
-def _life_payment(stats: BuildStats) -> tuple[float, float]:
+# Since 0.4.0 bosses take reduced damage once they turn on the player, and the reduction fades. GGG gave no numbers. On 1.0
+# film, first uses against three bosses fit a seventh of the damage at first contact and all of it after four seconds.
+FRESH_BOSS_DAMAGE = 0.14
+FRESH_BOSS_SECONDS = 4.25
+
+
+def _fresh_boss(seconds: float) -> float:
+    """Share of the damage a boss takes this long after the fight began."""
+    if seconds >= FRESH_BOSS_SECONDS:
+        return 1.0
+    return FRESH_BOSS_DAMAGE + (1.0 - FRESH_BOSS_DAMAGE) * seconds / FRESH_BOSS_SECONDS
+
+
+def _life_payment(stats: BuildStats, every_use: bool = False) -> tuple[float, float]:
     """First use and sustained drain. A burst pays once, not per strike."""
     first = max(0.0, stats.life_cost) + (max(0.0, stats.mana_cost) if stats.blood_magic else 0.0)
-    return first, stats.effective_life_drain_per_sec(max(0.2, stats.speed))
+    return first, stats.effective_life_drain_per_sec(max(0.2, stats.speed), every_use)
 
 
 def _mitigated_damage(
@@ -1940,7 +1953,7 @@ def simulate_boss_encounter(
         active_ticks = 0
         mana_ok_ticks = 0
         damage_dealt = 0.0
-        attempt_from = best_attempt = 0.0
+        attempt_from = best_attempt = met_at = 0.0
         dead = False
         had_death = False
         portals_left = extra_portals
@@ -1953,7 +1966,7 @@ def simulate_boss_encounter(
             nonlocal es_recharge_delay, ghost_regen_timer, dodge_pause_timer, dead
             nonlocal conv_cast, conv_uninterruptible, es_rest
             nonlocal boss_hp, phase_breaks, phase_stall, pending_post_phase_scripted
-            nonlocal boss_cc_timer, cc_buildup, cc_procs, cc_threshold, attempt_from, best_attempt
+            nonlocal boss_cc_timer, cc_buildup, cc_procs, cc_threshold, attempt_from, best_attempt, met_at
             if portals_left > 0:
                 portals_left -= 1
                 # A retry meets a new boss. GGG's 0.2.0 notes: "you must still kill the boss from full life".
@@ -1969,6 +1982,7 @@ def simulate_boss_encounter(
                     _script_opening()
                 burning, clips = _opening_burn(burn), _ClipClock.of(stats)
                 t += 10.0  # Portal re-entry time penalty
+                met_at = t
                 life = max_life
                 es = max_es
                 mana = max_mana
@@ -2124,11 +2138,11 @@ def simulate_boss_encounter(
                     mana = min(max_mana, mana + mana_flask_rate * step)
                     mana_flask_timer = max(0.0, mana_flask_timer - dt) if mana < max_mana or mf.lasts else 0.0
 
-                ramp = 1.0
+                ramp = _fresh_boss(t - met_at)
                 if burning is not None:
                     # A dodge ends the channel, and the last Ignite burns on. The price holds the average burn.
                     burning.mana = mana
-                    ramp = burning.advance(dt, free=away or dodge_dps_scale > 0.0, target=not away) / burn.mean
+                    ramp *= burning.advance(dt, free=away or dodge_dps_scale > 0.0, target=not away) / burn.mean
                     mana = burning.mana
                     dodge_dps_scale = 0.0 if away else 1.0
 
@@ -3237,6 +3251,7 @@ def _simulate_interleaved_waystone_route(
                         mana = 0.0
                         dmg_tick = delivered_boss_dps * dt * 0.60 * act_ratio
 
+                    dmg_tick *= _fresh_boss(b_elapsed)
                     boss_hp -= dmg_tick
                     if boss_payment:
                         paid_seconds += dt * act_ratio
@@ -3858,7 +3873,7 @@ def _select_best_pack_clear_option(
         # Account for mana starvation throttle on the pack contact
         unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
         if unres_mana > 0.0 and not getattr(st, "blood_magic", False) and not getattr(st, "has_infernal_flame", False):
-            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed)) * est_clear
+            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed), every_use=True) * est_clear
             m_avail = unres_mana * 0.5 + (max(0.0, st.mana_regen) + max(0.0, st.mana_leech_rate) + max(0.0, st.mana_on_hit_rate)) * est_clear
             if m_need > m_avail + 1e-6:
                 est_clear = est_clear / max(0.28, m_avail / max(1e-6, m_need))
@@ -4284,7 +4299,8 @@ def simulate_map_run(
     chaos_res_frac = min(0.90, max(-0.60, float(stats.chaos_res) / 100.0))
     ele_res_mult = max(0.10, 1.0 - min(90.0, min_ele_res) / 100.0)
     chaos_res_mult = 0.0 if chaos_immune else max(0.10, 1.0 - chaos_res_frac)
-    mana_drain_ps_map = 0.0 if (blood_magic or has_infernal_flame) else stats.effective_mana_drain_per_sec(max(0.2, stats.speed))
+    mana_drain_ps_map = 0.0 if (blood_magic or has_infernal_flame) else stats.effective_mana_drain_per_sec(
+        max(0.2, stats.speed), every_use=True)
     # A pack calculation of the same skill can contain extra targets, a
     # different damage part or cheaper setup. It is not a second attack
     # available on a lone rare. Only compare an independently equipped
@@ -4317,9 +4333,10 @@ def simulate_map_run(
         geometry=rare_geometry,
     )
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
-    pack_upfront, pack_life_drain = _life_payment(stats)
+    pack_upfront, pack_life_drain = _life_payment(stats, every_use=True)
     # Paying Energy Shield stops its recharge as a hit does. The drain of Covenant of K'Tash is no cost.
-    pack_es_drain = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
+    pack_es_drain = stats.effective_es_drain_per_sec(max(0.2, stats.speed), every_use=True)
+    pack_pays_es = stats.es_cost > 0 or stats.es_per_second_cost > 0
     rare_upfront, rare_life_drain = _life_payment(rare_source)
     rare_es_drain = rare_source.effective_es_drain_per_sec(max(0.2, rare_source.speed))
     completed_runs = 0
@@ -4443,6 +4460,8 @@ def simulate_map_run(
             # Expected ailment damage is a proxy, not a second attack or block roll.
             mit_h += raw_h * (phys_extra if is_phys else ele_extra)
             chaos_part = base_chaos + raw_h * chaos_extra * chaos_res_mult
+            if chaos_part > 0:
+                cur_es_delay = es_delay_cfg
             if chaos_part > 0 and life_only:
                 cur_life -= chaos_part
             elif chaos_part > 0:
@@ -4488,6 +4507,11 @@ def simulate_map_run(
         if map_plan and ps == "softcore":
             map_portals_left = map_plan["revives"]
         portal_penalty_t = 0.0
+
+        def _needs_rest() -> bool:
+            """Wait for the shield only when shield and life together run low. Filmed players run on with an empty shield."""
+            return (es_recharge_map_ps > 0.0 and es < max_es and max_es >= max_life * 0.8
+                    and es + (life if life > 0.0 else 0.0) < 0.45 * (max_es + max_life))
 
         def _give_up() -> float:
             """A build that needs longer for one pack or rare than it has for the boss fails the map there."""
@@ -4628,7 +4652,15 @@ def simulate_map_run(
             if n_hits > 9:
                 n_hits = 9
 
-            waiting, es_recharge_delay = es_recharge_delay, -1.0  # stays negative if no hit lands
+            # A recharge that already runs, or whose delay ends here, goes on until the first hit.
+            before = t_clear / (n_hits + 1)
+            if before > es_recharge_delay and not pack_pays_es:
+                gain_s = (before - es_recharge_delay) * sc_rec
+                es = min(es_cap, es + es_recharge_map_ps * gain_s)
+                if life_recharge_map_ps > 0.0 and not chaos_immune:
+                    life = max(life, min(max_life, life + life_recharge_map_ps * gain_s))
+            waiting = es_recharge_delay - before if es_recharge_delay > before else 0.0
+            es_recharge_delay = -1.0  # stays negative if no hit lands
             for _h in range(n_hits):
                 hroll = roll()
                 is_p = hroll < PHYSICAL_SHARE
@@ -4644,9 +4676,9 @@ def simulate_map_run(
             if dead:
                 break
             # The recharge delay runs from the last hit, also while the rest of the pack dies. Hits are spread evenly.
-            quiet = t_clear / (n_hits + 1)
+            quiet = before
             if es_recharge_delay < 0.0:
-                es_recharge_delay, quiet = waiting, t_clear
+                es_recharge_delay, quiet = waiting, t_clear - before
 
             # Residual ground effect / on-death hazard (tests actual recovery even on 1-shot clearers!)
             if roll() < sc_ground_p:
@@ -4664,7 +4696,7 @@ def simulate_map_run(
 
             if pack_es_drain > 0.0 and max_es > 0.0:
                 es = max(0.0, es - pack_es_drain * est_clear)
-                if stats.es_cost > 0 or stats.es_per_second_cost > 0:
+                if pack_pays_es:
                     es_recharge_delay, quiet = es_delay_cfg, 0.0
 
             # ONLY AFTER SURVIVING CONTACT: honest active + between-pack travel recovery!
@@ -4721,7 +4753,7 @@ def simulate_map_run(
                 ) * sc_rec
                 es = min(es_cap, es + es_gain)
                 ghost_regen_timer = max(0.0, ghost_regen_timer - dt_step)
-                if es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                if _needs_rest():
                     # Honest kite/pause to recharge ES to safe threshold (pays full delay + 2.2s travel time!)
                     stall_es = max(0.0, es_recharge_delay) + 2.2
                     travel_t += stall_es
@@ -4897,7 +4929,7 @@ def simulate_map_run(
                     es = min(es_cap, es + (es_gain + es_recharge_map_ps * rech_win_r) * sc_rec)
                     if es >= es_cap:
                         conv_active = 0.0
-                    if es < max_es * 0.45 and es_recharge_map_ps > 0.0 and max_es >= max_life * 0.8:
+                    if _needs_rest():
                         stall_rare_es = max(0.0, es_recharge_delay) + 2.2
                         travel_t += stall_rare_es
                         es_recharge_delay = 0.0

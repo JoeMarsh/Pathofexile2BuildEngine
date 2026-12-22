@@ -62,6 +62,13 @@ def test_one_funded_debuff_only_regardless_of_native_multiplier(factor):
     assert plan.realized_paid_dps == pytest.approx((3.5 * 100 + 2.5 * 10) / 4)
 
 
+@pytest.mark.parametrize("label", ["Ascendancy (Other)", "Item (Other)", "Setup (Other)"])
+def test_skills_nobody_casts_in_the_fight_do_not_block_the_cycle(label):
+    other = GroupWitness(2, label, "Other", speed=1, mana_cost=10, own_dps=50)
+    assert paid_debuff_cycle(stats(), [spell(), other], False, 10).cycle_mana == 30
+    assert paid_debuff_cycle(stats(), [spell(), replace(other, label="Co-DPS (Other)")], False, 10) is None
+
+
 def test_a_depleted_pool_is_not_reported_as_a_fully_funded_refresh():
     result = paid_debuff_cycle(replace(stats(), mana_regen=0, mana_unreserved=10), [spell()], False, 20)
     assert result.realized_paid_dps > 0

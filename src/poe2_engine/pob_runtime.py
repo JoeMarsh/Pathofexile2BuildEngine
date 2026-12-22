@@ -190,6 +190,7 @@ class BuildStats:
     moving_skill_speed: float = 0.0
     area_radius: float = 0.0
     skill_duration: float = 0.0
+    storm_seconds: float = 0.0  # one use of a falling storm lasts this long, shared by the storms allowed at once
     final_combo_part: int = 0
     pulse_seconds: float = 0.0
     ignite_dps: float = 0.0
@@ -302,7 +303,13 @@ class BuildStats:
         """PoB can report speed in strikes while charging once per use. Each crossbow bolt is a use of its own."""
         return max(1.0, float(self.average_burst_hits or 0.0))
 
-    def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
+    def upkeep_share(self, uses_per_sec: float, every_use: bool = False) -> float:
+        """Share of the uses that keep a storm falling on one spot. Every pack needs a storm of its own (`every_use`)."""
+        if every_use or self.storm_seconds <= 0 or uses_per_sec <= 0:
+            return 1.0
+        return min(1.0, 1.0 / (uses_per_sec * self.storm_seconds))
+
+    def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
@@ -317,9 +324,9 @@ class BuildStats:
         if self.mana_cost > 0.0 and hits_per_use > 1.0:
             mps = mps / hits_per_use
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and mps > 0.0) else 1.0
-        return max(per_use, mps * ch_duty)
+        return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use)
 
-    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
+    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
@@ -334,10 +341,10 @@ class BuildStats:
         if (self.life_cost > 0.0 or pct_use > 0.0) and hits_per_use > 1.0:
             lps = lps / hits_per_use
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and pct_use <= 0.0 and lps > 0.0) else 1.0
-        bm_drain = self.effective_mana_drain_per_sec(rate) if self.blood_magic else 0.0
-        return max(per_use, lps * ch_duty) + bm_drain
+        bm_drain = self.effective_mana_drain_per_sec(rate, every_use) if self.blood_magic else 0.0
+        return max(per_use, lps * ch_duty) * self.upkeep_share(rate, every_use) + bm_drain
 
-    def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None) -> float:
+    def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active Energy Shield drain/sec from ESCost, ESPerSecondCost (e.g. Derange), and Covenant of K'Tash (5%/s max ES)."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
         if self.es_per_second_cost > 0 and 0 < self.speed < 0.2:
@@ -350,7 +357,7 @@ class BuildStats:
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.es_cost <= 0.0 and eps > 0.0) else 1.0
         buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
         cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
-        return max(per_use, eps * ch_duty) + cov_drain
+        return max(per_use, eps * ch_duty) * self.upkeep_share(rate, every_use) + cov_drain
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -513,6 +520,7 @@ class BuildStats:
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
             area_radius=max(0.0, float(d.get("areaRadius") or 0)),
             skill_duration=max(0.0, float(d.get("skillDuration") or 0)),
+            storm_seconds=max(0.0, float(d.get("stormSeconds") or 0)),
             final_combo_part=int(d.get("finalComboPart") or 0),
             pulse_seconds=max(0.0, float(d.get("pulseSeconds") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),

@@ -224,7 +224,9 @@ def mana_sustainability_factor(
         spend_rate = stats.effective_mana_drain_per_sec(uses_per_sec)
     else:
         # A caller may supply an independent per-use cost for an alternate rotation.
-        spend_rate = cost * max(0.0, float(uses_per_sec or 0.0)) / stats.hits_per_use()
+        rate = max(0.0, float(uses_per_sec or 0.0))
+        spared = min(cost, max(0.0, stats.mana_cost)) * (1.0 - stats.upkeep_share(rate))
+        spend_rate = (cost - spared) * rate / stats.hits_per_use()
     if spend_rate <= 1e-6:
         return 1.0, 0.0
     if stats.has_infernal_flame:
@@ -1118,6 +1120,9 @@ def _paid_boss_cycle(
             )
             if proxy_res is not None and proxy_res.active and proxy_res.tier == 1:
                 proxy_realized = proxy_res.realized_dps * (1.0 - util_overhead)
+                if proxy_res.details.get("mode") == "shockwave_on_hit":
+                    # The strikes go on as priced. The shockwaves come on top, less the placement and its Mana.
+                    proxy_realized = max(proxy_realized, realized + proxy_res.bonus_dps * (1.0 - util_overhead))
                 if proxy_realized > realized:
                     proxy_bonus_dps = max(0.0, proxy_realized - realized)
                     realized = proxy_realized
