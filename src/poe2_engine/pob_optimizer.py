@@ -22,7 +22,7 @@ from typing import Any, Callable, Generator, Iterable
 
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, HONEST_BOSS_CONFIG
 from poe2_engine.combat_mechanics import last_skeleton_offerings
-from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_data, support_family_keys
+from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_data, requires_mana_fuel_spending, support_family_keys
 from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
 from poe2_engine.gear import synthesize_gear_plan
 from poe2_engine.lifecycle_curve import _ev_with_paid_dps
@@ -1365,7 +1365,8 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
         if not ev.ok:
             raise ValueError(ev.error or "Could not inspect PoB XML")
         groups = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main_index)
-        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set)]
+        # Incinerate is refuelled by a spell that may sit on the other weapon set, and its burn pays for the swap.
+        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set) or requires_mana_fuel_spending(gem)]
         return ev
 
     base = inspect(xml_text, inspection)

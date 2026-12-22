@@ -104,3 +104,19 @@ def test_live_xml_uses_paid_dps_without_claiming_a_configuration_only_upgrade(gd
         return int(root.find(".//Input[@name='multiplierRage']").get("number"))
     assert stacks(before) == 30
     assert stacks(after) == int(after["rage"]["mean"]) < 30
+
+
+def test_an_imported_incinerate_keeps_the_spell_that_refuels_it(gd):
+    """The spell sat on the other weapon set and was dropped, so the best build of its lane showed no damage."""
+    class Worker:
+        def inspect_xml(self, text):
+            return dict(ok=True, mainSkillName="Incinerate", activeWeaponSet=2,
+                        stats=dict(effectiveDPS=1e6, igniteDPS=1e6, speed=5, mana=1000, manaRegen=300, hitChance=100),
+                        groupWitnesses=[
+                            dict(index=1, gemName="Incinerate", weaponSet=2, speed=5, manaFuel=2, igniteDuration=5, flammability=8),
+                            dict(index=2, gemName="Elemental Weakness", weaponSet=fuel, speed=2, manaCost=300, isCurse=True)])
+    paid = {}
+    for fuel in (1, 2):
+        _, ev, paid[fuel], _, _ = _price_xml_rotation(Worker(), gd, gd.find_gem("Incinerate"), [], XML, 1)
+        assert [g.gem_name for g in ev.group_witnesses] == ["Incinerate", "Elemental Weakness"]
+    assert 0 < paid[1] <= paid[2], "the other weapon set costs a swap and not the flame"
