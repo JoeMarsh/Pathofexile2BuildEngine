@@ -809,11 +809,12 @@ def _paid_boss_cycle(
     )
     util_overhead = min(0.28, raw_util_overhead)
     storm_keeps_falling = False
-    if main_gem.name in ("Firestorm", "Icestorm") and stats.speed > 0 and stats.skill_duration > 0:
+    # Three Icestorms may fall at once. An arrow rain has no duration, its arrows fall one after the other.
+    storms = {"Firestorm": 1, "Icestorm": 3}.get(main_gem.name, 0)
+    falls = stats.storm_seconds or (stats.skill_duration / storms if storms else 0.0)
+    if stats.speed > 0 and falls > 0:
         # The storm keeps falling during the other casts, as long as they and the next storm fit into its duration.
-        # Three Icestorms may fall at once.
-        storms = 3 if main_gem.name == "Icestorm" else 1
-        if raw_util_overhead + storms / (stats.speed * stats.skill_duration) <= 1:
+        if raw_util_overhead + 1 / (stats.speed * falls) <= 1:
             util_overhead = 0.0
             storm_keeps_falling = True
 
@@ -1541,6 +1542,13 @@ def _solo_pack_config(earned_cfg, level, main_skill):
     return cfg
 
 
+def _unspent_charges(cfg, game_data, gem):
+    """The main skill's charges are no supply for a pack skill that spends them all with every use."""
+    spent = {flag for flag, kind in (("usePowerCharges", "Power"), ("useFrenzyCharges", "Frenzy"))
+             if game_data.gem_has_skill_type(gem, f"SkillConsumes{kind}ChargesOnUse")}
+    return {k: v for k, v in cfg.items() if k not in spent}
+
+
 def optimize_clear_rotation(
     worker: PoBWorker,
     game_data: GameData,
@@ -1706,6 +1714,7 @@ def optimize_clear_rotation(
     for cand in candidates:
         if tried == 3:
             break
+        cand_cfg = _unspent_charges(pack_cfg, game_data, cand)
         already_equipped = cand.name.lower() in equipped_partner_supports
         if not enable_weapon_sets and not already_equipped:
             continue
@@ -1718,7 +1727,7 @@ def optimize_clear_rotation(
             cand_spec = _build_spec_dict(
                 cls, asc, tier.character_level, cand, eq_sups, spirit_gems, gear,
                 clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
                 utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
         else:
@@ -1735,7 +1744,7 @@ def optimize_clear_rotation(
             cand_spec = _build_spec_dict(
                 cls, asc, tier.character_level, cand, seed_sups, spirit_gems, gear,
                 clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
                 utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
             try:
@@ -1780,7 +1789,7 @@ def optimize_clear_rotation(
                         cand_spec = _build_spec_dict(
                             cls, asc, tier.character_level, cand, chosen_sups, spirit_gems, gear,
                             clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                            pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                            cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
                             utility_groups=[], game_data=game_data, main_count=1, one_button=True,
                         )
             except Exception:
@@ -1803,7 +1812,9 @@ def optimize_clear_rotation(
                       if g.get("enabled", True) and g["name"] in game_data.support_gems_by_name]
             ev_cand, _ = spec_attack(worker, cand_spec, ev_cand, cand, linked, pack=True)
         ev_cand = price_clear(cand, cand_spec, ev_cand, candidate_reference)
-        if not ev_cand.ok or ev_cand.stats.effective_dps <= 1000.0 or not _attributes_met(ev_cand.stats):
+        # PoB gives a skill that the equipped weapon cannot use no speed, but still counts what it triggers.
+        if (not ev_cand.ok or ev_cand.stats.speed <= 0.0 or ev_cand.stats.effective_dps <= 1000.0
+                or not _attributes_met(ev_cand.stats)):
             continue
         # Already-equipped combo partners pay no extra socket-group tax (1.00x);
         # new Set-2 clear skills must beat main-skill pack clear by >= 18%.

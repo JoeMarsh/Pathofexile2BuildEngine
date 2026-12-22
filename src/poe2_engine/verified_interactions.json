@@ -6004,7 +6004,7 @@
           "rain_of_arrows_arrow_speed_+%",
           "virtual_rain_of_arrows_delay_per_arrow_display_ms"
         ],
-        "validation": "Preview lets every bolt hit the boss. With an even spread and a boss radius of 0.5 m the share is 0.25, 0.29 and 0.11 before area mods. Six saved Firestorm builds keep 0.40 to 0.54 of their paid damage, three Rain of Arrows builds 0.25. In maps the damage per monster takes the same share, and the count of monsters uses the whole storm. Rain of Arrows and Toxic Growth used half a metre as their range, which is the leeway around the cursor. The panel of a filmed 1.0 character shows 40 arrows, one rain at most and 0.06 seconds between landings instead of the base 0.08 (https://www.youtube.com/watch?v=A62tz4DdF8s at 940 s). One use then falls for about three seconds, a Firestorm for six. The mana, Life or Energy Shield of a use is charged once per storm against bosses and once per use on packs. Six saved Rain of Arrows builds gain 0.1 to 6.6 points, mostly from quality, twelve Firestorm builds at most 0.3."
+        "validation": "Preview lets every bolt hit the boss. With an even spread and a boss radius of 0.5 m the share is 0.25, 0.29 and 0.11 before area mods. Six saved Firestorm builds keep 0.40 to 0.54 of their paid damage, three Rain of Arrows builds 0.25. In maps the damage per monster takes the same share, and the count of monsters uses the whole storm. Rain of Arrows and Toxic Growth used half a metre as their range, which is the leeway around the cursor. The panel of a filmed 1.0 character shows 40 arrows, one rain at most and 0.06 seconds between landings instead of the base 0.08 (https://www.youtube.com/watch?v=A62tz4DdF8s at 940 s). One use then falls for about three seconds, a Firestorm for six. The mana, Life or Energy Shield of a use is charged once per storm against bosses and once per use on packs. Six saved Rain of Arrows builds gain 0.1 to 6.6 points, mostly from quality, twelve Firestorm builds at most 0.3. Other casts of a rotation used to cut into a Rain of Arrows although it goes on falling, as they never did for Firestorm. Now they cost time only when they and the next rain do not fit into its fall. Five saved builds gain 1.1 to 7.7 points, one loses 0.2."
       },
       "verification_questions": [
         "Do the bolts spread evenly, or do some aim at enemies? The arrow rain has a rain_of_arrows_target_delay_ms of 1200. One aimed arrow in 1.2 seconds would raise its hits by up to 60%.",
@@ -6026,8 +6026,8 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Pack coverage counts the storm area once.",
-            "test": "tests/test_audited_prices.py::test_a_storm_counts_its_share_of_bolts_once_in_maps"
+            "note": "Pack coverage counts the storm area once. Other casts cost no time while a Firestorm, an Icestorm or a Rain of Arrows goes on falling.",
+            "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm"
           }
         }
       }
@@ -6272,7 +6272,7 @@
         "kind": "state",
         "name": "map pack"
       },
-      "summary": "One use of a skill damages as many monsters of a pack as its shape covers. The damage of Minions is already the sum of the army, so only the reach of a single Minion attack counts on top. A plain bolt, arrow or strike hits one monster. Frostbolt and Plasma Blast pierce a line and explode only on terrain, so the size of that explosion adds nothing.",
+      "summary": "One use of a skill damages as many monsters of a pack as its shape covers. The damage of Minions is already the sum of the army, so only the reach of a single Minion attack counts on top. A plain bolt, arrow or strike hits one monster. Frostbolt and Plasma Blast pierce a line and explode only on terrain, so the size of that explosion adds nothing. Where the client text calls the radius a length, the skill covers a cone or a line of that length and not a circle.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6284,23 +6284,23 @@
           "active_skill_cone_angle",
           "burst_shot_cone_angle"
         ],
-        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points."
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points. Fourteen more skills state a length: Wind Blast, Wave of Frost, Wing Blast, Lightning Conduit, Spearfield, Bonespear Field, Conductive Runes and Falling Thunder as cones, Cross Slash, Entangle, Rain of Steel, Primal Strikes and Wind Serpent's Fury as lines. Counted from standing packs to packs that walk in, Wind Blast at 4.2 m reaches 2.2 to 2.7 of 8 monsters (6.25 before), Lightning Conduit 6.05 (9.2), Cross Slash 1.7 to 2.4 (6.9), Entangle 2.6 to 3.4 (5.65). Blade Plunge hits 1.1 m around the blade, 1.5 to 2.2 monsters (7.0). Nine of twenty repriced builds change, by +0.3 to -20.9 points (one-button Wind Blast), the others keep their score. A pack skill no longer inherits Power or Frenzy Charges that it spends with every use: 23 of 39 builds clearing with Falling Thunder had three free Power Charges, 360,000 damage per use instead of 83,000. It also needs the weapon of the client's list: 27 of 56 builds used Blade Plunge with one-handed swords."
       },
       "verification_questions": [
         "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
-        "How wide is the slam of Falling Thunder? The client names a radius of 4 m and no angle."
+        "How wide are Falling Thunder (90 degrees assumed) and Wind Blast (60 assumed)? The client names lengths and no angle. One-button Wind Blast scores 28 to 43 points between 45 and 90 degrees."
       ],
       "coverage": {
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Falling Thunder's 90 degrees are assumed. Storm Wave counts length times width.",
-            "test": "tests/test_audited_prices.py::test_a_pack_is_not_counted_once_for_every_minion",
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. All angles but that of Conductive Runes are assumed.",
+            "test": "tests/test_skill_geometry_sim.py::test_every_length_in_the_client_text_has_a_shape",
             "state": "partial"
           },
           "trainer": {
-            "note": "The choice of the clear skill uses the same reach.",
-            "test": "tests/test_audited_prices.py::test_a_cone_and_a_bolt_reach_what_their_shape_covers",
+            "note": "The choice of the clear skill uses the same reach. It needs its weapon and its own charges.",
+            "test": "tests/test_audited_prices.py::test_a_pack_skill_needs_its_weapon_and_its_own_charges",
             "state": "partial"
           },
           "pob2": {
@@ -6769,7 +6769,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Price Rain of Arrows and Spiral Volley as one rotation: one charge makes a rain fall 2.5 times as long, and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
+        "next": "Price Rain of Arrows and Spiral Volley as one rotation: one charge gives a rain more arrows (client text) and seems to shorten the delay between them (client stat rain_of_arrows_arrow_delay_%_multiplier_if_consumed_frenzy_charge, size unknown), and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -6786,6 +6786,12 @@
           "pob2": {
             "state": "partial",
             "note": "Preview reports the effects of both swords per hand. It prices strikes at full charges."
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "An imported character refills in the weapon set that holds the pair, although players leave Engage on in every set. It gets the charges of one refill per use, whatever the export shows. Five real hardcore characters went from no damage to 105,000 to 266,000, one has no pair and stays at 0.",
+            "test": "tests/test_pob_optimizer_rage.py::test_an_import_gets_the_charges_of_one_refill"
           }
         }
       }

@@ -1112,10 +1112,19 @@ def _projectiles_overlap(stats: BuildStats) -> bool:
     return not stats.projectiles_not_fired and bool(stats.can_shotgun or stats.skill_flags.get("merging"))
 
 
-# Angles of the client's cones, for skills whose shape carries only a radius. Falling Thunder's is not in the client
-# files; 90 degrees is an assumption.
-_CONE_DEG = {"IncendiaryShotAmmoPlayer": 220.0, "PermafrostBoltsAmmoPlayer": 40.0, "UnearthPlayer": 40.0,
-             "FallingThunderPlayer": 90.0}
+# Angles of the client's cones, for skills whose shape carries only a radius.
+_CONE_DEG = {"IncendiaryShotAmmoPlayer": 220.0, "PermafrostBoltsAmmoPlayer": 40.0, "UnearthPlayer": 40.0}
+
+# Skills whose first radius is a length in the client's text ("Cone length", "Wave length"), starting at the player.
+# A cone carries its angle. A line carries how many times its second radius it is wide. The client gives an angle for
+# Conductive Runes only. The others are assumed.
+_LENGTHS = {
+    "StormWavePlayer": ("line", 1.0), "WolfCrossSlashPlayer": ("line", 1.0), "WindSerpentsFuryPlayer": ("line", 1.0),
+    "PrimalStrikesPlayer": ("line", 1.0), "RainOfSteelPlayer": ("line", 1.0), "EntanglePlayer": ("line", 2.0),
+    "GaleStrikePlayer": ("cone", 60.0), "WaveOfFrostPlayer": ("cone", 60.0), "WingBlastPlayer": ("cone", 60.0),
+    "LightningConduitPlayer": ("cone", 60.0), "SpearfieldPlayer": ("cone", 60.0), "BonespearFieldPlayer": ("cone", 60.0),
+    "ConductiveRunesPlayer": ("cone", 80.0), "FallingThunderPlayer": ("cone", 90.0),
+}
 
 
 def _army_damage(stats: BuildStats | None) -> bool:
@@ -1127,6 +1136,14 @@ def _burst_reach(radius_m: float, angle: float = 360.0) -> float:
     """Monsters one burst takes a share of a pack from: 8 over the uses until the pack is dead, counted on packs of two
     clusters. A burst wider than the monster it hits gains one and a quarter monsters per metre."""
     return 1.0 + 1.25 * radius_m * math.sqrt(angle / 360.0)
+
+
+def _length_reach(shape: tuple[str, float], length_m: float, second_m: float) -> float:
+    """Monsters that a cone or a line from the player takes of a pack: the share of the pack's disc that it covers,
+    counted on packs of two clusters like the bursts."""
+    kind, size = shape
+    area = length_m * length_m * math.radians(size) / 2 if kind == "cone" else length_m * second_m * size
+    return 1.0 + 5.5 * min(1.0, area / (math.pi * 3.2 * 3.2))
 
 
 # These bolts pierce a pack and explode only when they hit terrain. A wide one meets about two monsters of eight, counted
@@ -1212,10 +1229,15 @@ def _skill_coverage_factor(
             # shockwave sources alone supplies no additional guaranteed hits.
             base = (2.1 + 5.3 * fraction**.78 if pattern["kind"] == "cascade"
                     else 2.0 + 4.8 * fraction**.82)
-        elif getattr(geometry, "granted_effect_id", "") == "StormWavePlayer":
-            # Client text: "Wave length" is the first radius and "Wave width" the second, which quality doubles.
-            width = float(getattr(stats, "secondary_area_radius_m", 0.0) or 0.0) or sec_rad
-            base = 1.0 + 5.5 * min(1.0, rad * width / a_pack)
+        elif rad > 0.0 and getattr(geometry, "granted_effect_id", "") in _LENGTHS:
+            # Quality can widen a line, so the live second radius goes first.
+            second = float(getattr(stats, "secondary_area_radius_m", 0.0) or 0.0) or sec_rad
+            base = _length_reach(_LENGTHS[geometry.granted_effect_id], rad, second)
+            if proj > 1:
+                base += min(3.4, (proj - 1) * 0.72)  # the bolts of a Falling Thunder that spends Power Charges
+        elif getattr(geometry, "granted_effect_id", "") == "BladePlungePlayer":
+            # Its fissures run in all directions and only trigger blades. The hit is the "Plunge damage radius".
+            base = _burst_reach(float(getattr(stats, "secondary_area_radius_m", 0.0) or 0.0) or sec_rad)
         elif arch == "fissure_line":
             if cascade_steps > 0:
                 eff_step_w = max(0.9, rad or step_rad * 0.70 or 1.2)
@@ -1276,8 +1298,7 @@ def _skill_coverage_factor(
                 base += min(3.4, (proj - 1) * 0.72)
             if chain > 0:
                 base += min(5.5, chain * 0.85)
-            # Falling Thunder's bolts need Power Charges, and its slam does not pierce.
-            if pierce > 0 and effect != "FallingThunderPlayer" and effect not in _BURSTS_ON_TERRAIN:
+            if pierce > 0 and effect not in _BURSTS_ON_TERRAIN:
                 base += 0.5
             if fork:
                 base += 1.2

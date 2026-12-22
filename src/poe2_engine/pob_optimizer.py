@@ -44,6 +44,7 @@ from poe2_engine.rage_pricing import ContactPrice, RageCurve, has_rage
 from poe2_engine.rotation_optimizer import (
     candidate_partner_sustain_supports,
     rare_rotation_stats,
+    requires_crystal_break,
     requires_wall_shatter,
     evaluate_paid_boss_cycle,
 )
@@ -1353,23 +1354,69 @@ def _pack_without_elemental_weakness(worker, gd, gem, xml_text):
 
 
 
+def _swaps_weapons(gd, gem):
+    """Skills whose paid cycle may need a skill of the other weapon set. The cycle itself pays for the swap."""
+    from .charge_cycle import may_spend_frenzy, needs_frenzy
+
+    return (requires_mana_fuel_spending(gem) or requires_crystal_break(gem)
+            or needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem))
+
+
+def _bind_worn_pair_xml(xml_text, gd):
+    """Players leave the skill that refills Frenzy Charges enabled in every weapon set. Without this it is measured in
+    the set of the main skill, where its pair of weapons is missing, and the spender seems to have no charges at all."""
+    from .charge_cycle import may_spend_frenzy, needs_frenzy
+    from .charge_discovery import bind_worn_pair
+    from .guide_progression import _active
+
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    groups, main = parsed["skill_groups"], parsed["main_group_idx"]
+    head = groups[main - 1].find("Gem") if 0 < main <= len(groups) else None
+    gem = gd.find_gem(head.get("nameSpec", "")) if head is not None else None
+    if not (needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem)):
+        return xml_text
+    items = ET.fromstring(xml_text).find("Items")
+    raws = {i.get("id"): i.text for i in items.findall("Item") if i.text}
+    worn = [dict(slot=s.get("name"), raw=raws[s.get("itemId")])
+            for s in _active(items, "ItemSet", "activeItemSet").findall("Slot") if s.get("itemId") in raws]
+    skills = _xml_skills_to_payload(groups, gd)
+    before = [[s[f"set{k}"] for k in (1, 2, 3)] for s in skills]
+    bind_worn_pair(gd, dict(items=worn, skills=skills), gem)
+    changed = False
+    for group, old, skill in zip(groups, before, skills):
+        for k, was in enumerate(old, 1):
+            if skill[f"set{k}"] != was:
+                group.set(f"set{k}", str(skill[f"set{k}"]).lower())
+                changed = True
+    return _replace_xml_skill_groups(xml_text, groups, main_group_idx=main) if changed else xml_text
+
+
 def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None):
     """Reopen the concrete build and price its own active rotation, including Rage.
 
     Preserve unrelated config settings. The share code stores representative
     Rage, while damage integrates pre-use states across the paid rotation.
     """
+    both_sets = _swaps_weapons(gd, gem)
+
     def inspect(text, raw=None):
         raw = worker.inspect_xml(text) if raw is None else raw
         ev = EvaluationResult.from_raw(raw)
         if not ev.ok:
             raise ValueError(ev.error or "Could not inspect PoB XML")
         groups = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main_index)
-        # Incinerate is refuelled by a spell that may sit on the other weapon set, and its burn pays for the swap.
-        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set) or requires_mana_fuel_spending(gem)]
+        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set) or both_sets]
         return ev
 
     base = inspect(xml_text, inspection)
+    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy
+    if (needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem)) and not base.stats.resonance_keystone:
+        source = independent_source(base.group_witnesses)
+        charges = min(base.stats.frenzy_capacity, source.frenzy_on_parried_consumption) if source else 0
+        if charges > 0 and base.stats.removable_frenzy != charges:
+            # The verifier's rule: one refill per use, never more. Exports leave the switch off or show a full stock.
+            xml_text = _upsert_xml_config_inputs(xml_text, {"useFrenzyCharges": True, "overrideFrenzyCharges": charges})
+            base = inspect(xml_text)
     spent = last_skeleton_offerings(base.group_witnesses)
     if spent:
         groups = _parse_xml_tree_and_skills(xml_text, gd)["skill_groups"]
@@ -1956,6 +2003,11 @@ def optimize_pob_xml(
             orig_xml = sw_xml_ov
             orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
             auto_filled_notes.append(f"Locked target skill: {sw_gem_ov} (Group #{sw_idx_ov})")
+
+    bound_xml = _bind_worn_pair_xml(orig_xml, gd) if orig_parsed["enabled_skill_count"] > 0 else orig_xml
+    if bound_xml != orig_xml:
+        orig_xml = bound_xml
+        orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
 
     # Auto-enable `conditionHaveTotem` when a build runs an active Totem skill (e.g. Shockwave Totem,
     # Ballista, Dark Effigy) alongside "while you have a Totem" notables or Warbringer totem ascendancies

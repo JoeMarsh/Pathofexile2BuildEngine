@@ -330,6 +330,8 @@ def test_other_casts_fit_into_a_falling_storm(gd):
         gd.find_gem(name), [], stats(skillDuration=6., **kw), [main(name), curse], gd).duty_cycle_mult
     assert duty("Firestorm") > duty("Comet"), "the storm goes on during the curse"
     assert duty("Firestorm", speed=.17) < duty("Firestorm"), "no time left when the storm must be recast all the time"
+    assert duty("Rain of Arrows", stormSeconds=3.) > duty("Rain of Arrows"), "40 arrows also fall without the player"
+    assert duty("Rain of Arrows", stormSeconds=.5) == duty("Rain of Arrows"), "the next rain needs all the time"
 
 
 def test_only_splash_and_deadly_poison_spread_a_kill():
@@ -763,6 +765,37 @@ def test_a_clear_skill_has_to_be_usable_and_gets_no_free_lineage_support(gd, mon
     names = [o[0].name for o in options if o[0]]
     assert len(names) == 3 and not {"Volcano", "Fireball"} & set(names), "others take the free places"
     assert all(linked[n] for n in names) and not any(s.is_lineage for n in names for s in linked[n])
+
+
+def test_a_pack_skill_needs_its_weapon_and_its_own_charges(gd, monkeypatch):
+    """Blade Plunge needs a two-handed sword, and Falling Thunder spends all Power Charges with every use."""
+    from poe2_engine import melee_cadence, optimizer, trainer
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.rotation_optimizer import optimize_clear_rotation
+    asked = {}
+
+    def evaluate(s):
+        name = s["skills"][0]["gems"][0]["name"]
+        asked[name] = s["config"]
+        return EvaluationResult(True, 95, "", "", "", 0, 0, stats(speed=0. if name == "Blade Plunge" else 1.5))
+    monkeypatch.setattr(optimizer, "_build_spec_dict", lambda cls, asc, level, main, supports, *a, **k: {
+        "skills": [{"gems": [{"name": main.name}]}], "config": a[6]})
+    monkeypatch.setattr(trainer, "sync_main_skill_stat_set", lambda *a, **k: None)
+    monkeypatch.setattr(melee_cadence, "spec_attack", lambda worker, spec, ev, *a, **k: (ev, None))
+
+    def priced(main, partner):
+        options = []
+        optimize_clear_rotation(
+            SimpleNamespace(evaluate_spec=evaluate, score_supports=lambda **_: {}), gd, None, None,
+            SimpleNamespace(character_level=95, support_slots=4, is_ssf=False, max_divines=500., gem_level=20, gem_quality=20),
+            gd.find_gem(main), [], [], SimpleNamespace(offense_profile=""),
+            SimpleNamespace(main_nodes=[1], weapon_set1_nodes=[], weapon_set2_nodes=[], ascendancy_nodes=[],
+                            attribute_choices={}, ws2_evaluation=None), {"usePowerCharges": True},
+            kept_partner_gem=gd.find_gem(partner), options=options)
+        return {o[0].name for o in options if o[0]}
+    assert "Blade Plunge" not in priced("Skewer", "Blade Plunge") and "Blade Plunge" in asked
+    assert "Falling Thunder" in priced("Tempest Flurry", "Falling Thunder")
+    assert "usePowerCharges" not in asked["Falling Thunder"] and asked["Tempest Flurry"]["usePowerCharges"]
 
 
 def test_a_pack_dies_after_whole_uses():

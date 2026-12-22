@@ -120,3 +120,50 @@ def test_an_imported_incinerate_keeps_the_spell_that_refuels_it(gd):
         _, ev, paid[fuel], _, _ = _price_xml_rotation(Worker(), gd, gd.find_gem("Incinerate"), [], XML, 1)
         assert [g.gem_name for g in ev.group_witnesses] == ["Incinerate", "Elemental Weakness"]
     assert 0 < paid[1] <= paid[2], "the other weapon set costs a swap and not the flame"
+
+
+PAIR_XML = """<PathOfBuilding><Build level="95" mainSocketGroup="1"/><Tree activeSpec="1"><Spec nodes=""/></Tree>
+<Config activeConfigSet="1"><ConfigSet id="1"/></Config><Skills activeSkillSet="1"><SkillSet id="1">
+<Skill enabled="true"><Gem nameSpec="Eviscerate" enabled="true"/></Skill>
+<Skill enabled="true"><Gem nameSpec="Engage" enabled="true"/></Skill></SkillSet></Skills>
+<Items activeItemSet="1"><Item id="1">Rarity: UNIQUE
+{sword}
+Shortsword</Item><ItemSet id="1"><Slot name="Weapon 1 Swap" itemId="1"/><Slot name="Weapon 2 Swap" itemId="1"/></ItemSet></Items>
+</PathOfBuilding>"""
+
+
+def test_an_imported_eviscerate_finds_the_pair_that_refills_it(gd):
+    """Players leave Engage enabled in every set. All five imported characters showed no damage at all."""
+    from poe2_engine.pob_optimizer import _bind_worn_pair_xml
+    text = _bind_worn_pair_xml(PAIR_XML.format(sword="Greentusk"), gd)
+    spender, engage = ET.fromstring(text).iter("Skill")
+    assert [engage.get(f"set{k}", "true") for k in (1, 2, 3)] == ["false", "true", "false"]
+    assert not any(spender.get(f"set{k}") for k in (1, 2, 3))
+    other = PAIR_XML.format(sword="Redbeak")
+    assert _bind_worn_pair_xml(other, gd) == other, "without the pair nothing changes"
+
+
+def test_an_import_gets_the_charges_of_one_refill(gd):
+    class Worker:
+        pair = True
+
+        def inspect_xml(self, text):
+            field = ET.fromstring(text).find(".//Input[@name='overrideFrenzyCharges']")
+            charges = int(field.get("number")) if field is not None else full
+            return dict(ok=True, mainSkillName="Eviscerate", activeWeaponSet=1,
+                        stats=dict(effectiveDPS=1e5 * (1 + charges), speed=1, mana=1000, manaUnreserved=1000,
+                                   manaRegen=300, hitChance=100, life=2000, frenzyCapacity=5, removableFrenzy=charges),
+                        groupWitnesses=[
+                            dict(index=1, gemName="Eviscerate", weaponSet=1, speed=1, hitChance=100),
+                            dict(index=2, gemName="Engage", weaponSet=2, speed=2, hitChance=100, manaCost=10,
+                                 frenzyOnParriedConsumption=3, appliesParriedOnHit=self.pair,
+                                 countsAsConsumingParried=self.pair)])
+    paid = set()
+    for full in (0, 3, 5):
+        text, ev, dps, duty, _ = _price_xml_rotation(Worker(), gd, gd.find_gem("Eviscerate"), [], PAIR_XML, 1)
+        assert ev.stats.removable_frenzy == 3 and 0 < duty < 1
+        paid.add(round(dps))
+        assert _price_xml_rotation(Worker(), gd, gd.find_gem("Eviscerate"), [], text, 1)[2] == dps
+    assert len(paid) == 1, "what the export shows as charges does not matter"
+    Worker.pair, full = False, 5
+    assert _price_xml_rotation(Worker(), gd, gd.find_gem("Eviscerate"), [], PAIR_XML, 1)[2] == 0

@@ -329,6 +329,67 @@ def test_storm_wave_reach_follows_its_width_not_its_length():
     assert _skill_coverage_factor(None, geo.aoe_mod, None, geo) == narrow
 
 
+@pytest.mark.parametrize("skill,length,counted", [
+    # counted with standing packs and with packs that walk in, on packs of two clusters
+    ("Wind Blast", 4.2, (2.1, 2.8)), ("Wave of Frost", 6.0, (3.8, 4.3)), ("Falling Thunder", 2.8, (1.7, 2.3)),
+    ("Lightning Conduit", 7.1, (5.0, 5.9)), ("Cross Slash", 4.7, (1.6, 2.5)), ("Entangle", 5.6, (2.5, 3.5)),
+])
+def test_a_length_is_no_radius(skill, length, counted):
+    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    geo = resolve_skill_geometry(skill)
+    scale = length / geo.radius_m
+    geo = replace(geo, radius_m=length, secondary_radius_m=geo.secondary_radius_m * scale)
+    reach = _skill_coverage_factor(None, geo.aoe_mod, None, geo)
+    assert counted[0] <= reach <= counted[1] < _burst_reach(length)
+
+
+def test_blade_plunge_hits_around_the_blade_and_not_along_its_fissures():
+    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    geo = resolve_skill_geometry("Blade Plunge")
+    assert (geo.radius_m, geo.secondary_radius_m) == (8.0, 1.1)
+    assert _skill_coverage_factor(None, geo.aoe_mod, None, geo) == pytest.approx(_burst_reach(1.1))
+
+
+def test_every_length_in_the_client_text_has_a_shape():
+    """A new skill whose first radius is a length must not count as a circle of that size."""
+    import re
+    from poe2_engine.config import POB_SRC
+    from poe2_engine.sim import _CONE_DEG, _LENGTHS
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    elsewhere = {
+        "SunderPlayer", "ShieldWallPlayer",  # own pattern
+        "ThrashingVinesPlayer", "VoltaicBarrierPlayer",  # vines and beams reach out from the length
+        "HaemorrhagePlayer", "WorldcutterPlayer",  # no radius in the data, so they count as a plain strike
+        "ChargedStaffShockwavePlayer", "SpiritsOfSoleraiSpell",  # no gem of their own, so nothing prices them
+    }
+    data, missing = POB_SRC / "Data", []
+    for file in (data / "Skills").glob("act_*.lua"):
+        blocks = re.split(r'^skills\["([^"]+)"\] = \{', file.read_text(encoding="utf8"), flags=re.M)
+        for effect, block in zip(blocks[1::2], blocks[2::2]):
+            scope = re.search(r'statDescriptionScope = "([^"]+)"', block)
+            text = scope and data / f"StatDescriptions/Specific_Skill_Stat_Descriptions/{scope[1]}.lua"
+            if not text or not text.exists() or "fromItem = true" in block:
+                continue
+            entries = re.findall(r'text="([^"]*)"|stats=\{(.*?)\}', text.read_text(encoding="utf8"), re.S)
+            words = []
+            for line, stats_ in entries:
+                if line:
+                    words.append(line)
+                    continue
+                if '"active_skill_base_area_of_effect_radius"' in stats_ and any("length" in w for w in words):
+                    geo = resolve_skill_geometry(re.search(r'name = "([^"]*)"', block)[1])
+                    if (geo and geo.granted_effect_id == effect and not geo.spread_deg
+                            and effect not in {*_LENGTHS, *_CONE_DEG, *elsewhere}):
+                        missing.append(effect)
+                words = []
+    assert not missing
+
+
 def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
     """Phase 2.3 (#32/#33): travel tag on offensive melee-commitment skills must NOT grant evasive dodge bonus."""
     from poe2_engine.sim import _build_telegraph_dodge_profile
