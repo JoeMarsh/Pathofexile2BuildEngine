@@ -6793,7 +6793,7 @@
         "kind": "skill",
         "name": "Second hit of the same use, such as Earthquake's Aftershock"
       },
-      "summary": "One use of some skills hits the same enemy twice, the second time after a delay: Earthquake, Stormcaller Arrow, Explosive Spear, Siege Cascade. The engine pays one part of a skill. Until this is verified the second hit earns nothing. A part that needs something the build does not have is not paid either.",
+      "summary": "One use of Earthquake, Stormcaller Arrow, Explosive Spear or Siege Cascade can hit the same boss twice, the second time after a delay. The engine pays one part of a skill. Until this is verified the second hit earns nothing. A part that needs something the build does not have is not paid either.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6805,15 +6805,16 @@
           "zero_projectiles_if_no_power_charges",
           "cannot_create_jagged_ground"
         ],
-        "validation": "Best saved builds, damage per second paid and with both parts: Earthquake 141,798 and 596,000, Stormcaller Arrow 12,448 and 99,700, Siege Cascade 174,303 and 805,000, Explosive Spear 216,386 and 496,000. Preview counts the Aftershocks of Supercharged Slam already, so adding them would count twice. Falling Thunder was paid for projectiles that Preview reports as zero without Power Charges, and Shockwave Totem for an eruption of ground it cannot create. Both now get their slam."
+        "validation": "Best saved builds, damage per second paid and with both parts: Earthquake 141,798 and 596,000, Stormcaller Arrow 12,448 and 99,700, Siege Cascade 174,303 and 805,000, Explosive Spear 216,386 and 496,000. Preview counts the Aftershocks of Supercharged Slam already, so adding them would count twice. Falling Thunder was paid for projectiles that Preview reports as zero without Power Charges, and Shockwave Totem for an eruption of ground it cannot create. Both now get their slam. Films of 1.0, damage counter of the boss read frame by frame by an audit: Earthquake 15 of 16 readable uses with both hits, but at a delay of about 0.5 seconds. 14 of 16 saved builds use Long Fuse II and wait up to 6.8 seconds, which no film shows. If every second hit landed, five saved builds would gain 1 to 13 points.",
+        "url": "https://www.youtube.com/watch?v=0v3zyDvmPCE"
       },
       "verification_questions": [
-        "Does a boss still stand in the patch when Earthquake's Aftershock goes off, up to 6.8 seconds after the slam? A 1.0 fight would show it.",
-        "Does the arrow of Stormcaller Arrow and its bolt hit the same boss, and how many stuck Explosive Spears go off per second?"
+        "How often does the Aftershock of Earthquake still hit a boss after 4 to 6.8 seconds?",
+        "How often do the spear and the explosion of an uncharged Explosive Spear both hit one boss?"
       ],
       "coverage": {
         "priority": 2,
-        "next": "Find a 1.0 film of Earthquake on a boss. Then add the second part in the paid cycle, which caps a skill at one part today.",
+        "next": "Find films with the long delays of our builds. A price needs its own field with damage, delay, limit and a share for the delay.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -6822,8 +6823,50 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview shows each part on its own. The bridge returns the delayed hit for skills like Earthquake, and only partners are paid for it."
+            "note": "Preview shows each part on its own. The bridge returns the delayed hit for skills like Earthquake, and only partners are paid for it. Long Fuse no longer raises the hit before the detonation."
           }
+        }
+      },
+      "parts": {
+        "both_can_hit": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Earthquake, Stormcaller Arrow and the Frenzy-Charged Explosive Spear. Siege Cascade is only likely, no 1.0 film was found.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0v3zyDvmPCE",
+              "conditions": "Earthquake, 8:53 to 9:06 and 67:44 to 68:21, a larger step 0.45 to 0.55 s after each slam"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=V7JSR3EcguE",
+              "conditions": "Stormcaller Arrow, 1:44 to 1:48, another step 1.45 to 1.53 s after each of three arrows"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=sA_kT8sKBPU",
+              "conditions": "charged Explosive Spear, 2:19 to 2:27, both parts certain in 3 of 10 uses"
+            }
+          ],
+          "next": "None."
+        },
+        "share_on_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of uses in which the second hit still finds the boss, for the delay the build has.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0v3zyDvmPCE",
+              "conditions": "15 of 16 at about 0.5 s, one player"
+            }
+          ],
+          "next": "Find an Earthquake at 4 to 6.8 s and an uncharged Explosive Spear on a boss."
         }
       }
     },

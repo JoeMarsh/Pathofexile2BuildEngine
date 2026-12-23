@@ -110,6 +110,7 @@ The client marks 167 skills to show the damage of one Hit in place of damage per
 
 | Error | Evidence | Fix |
 |---|---|---|
+| Long Fuse raises every part of a skill, also the slam of Earthquake, the throw of Explosive Spear and the impact of Toxic Growth. **Our open #2961 has the same fault** | Client text "Detonations from supported Skills deal 35% more Damage". The three first hits land before the detonation. They were paid 1.35 times too high | The bridge limits it to the detonating part. Correct `support_long_fuse_detonation_damage_+%_final` in Preview (`6d35175ed`) and in #2961 the same way. Parts of Pestilent Volley and Cluster Trap are not sorted yet |
 | Herald of Ice and Herald of Thunder are priced as attacks without a weapon. Their hits come out 4.8 to 21 times too low, without attack modifiers or critical hits | Client table ActiveSkills gives both the type Attack and not NonWeaponAttack, unlike Herald of Ash and Herald of Blood. Official has `attack = true` | Remove `nonWeaponAttack -attack` for both in `src/Export/Skills/act_int.txt` and `act_dex.txt` (`0c2493d6a`) and export the skills again. No PR. The engine pays no Herald hits, so the bridge has no correction |
 
 ## In Preview without a PR

@@ -595,6 +595,17 @@ function ENGINE_INIT()
 			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
 		end
 	end)
+	-- Long Fuse: "Detonations from supported Skills deal 35% more Damage". Preview raises the slam of Earthquake, the
+	-- thrown spear of Explosive Spear and the impact of Toxic Growth as well, and all three land before the detonation.
+	pcall(function()
+		data.skillStatMap["support_long_fuse_detonation_damage_+%_final"] = {
+			modLib.createMod("Damage", "MORE", nil, "", 0, 0, { type = "Condition", var = "BeforeDetonation", neg = true }) }
+		for _, id in ipairs({ "EarthquakePlayer", "ExplosiveSpearPlayer", "ToxicGrowthPlayer" }) do
+			local set = data.skills[id].statSets[1]
+			set.baseMods = set.baseMods or { }
+			table.insert(set.baseMods, modLib.createMod("Condition:BeforeDetonation", "FLAG", true, "", 0, 0))
+		end
+	end)
 	-- Preview lets every strike hit with both weapons if the skill only has the dual wield damage penalty. The client says
 	-- it per part: "Both weapons Hit separately", "First Attack Hits separately with both weapons", "2 additional Hits".
 	pcall(function()

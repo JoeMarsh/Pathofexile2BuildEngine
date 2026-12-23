@@ -278,6 +278,20 @@ def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worke
     assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(1, rel=.02)
 
 
+@pytest.mark.parametrize("name,weapon", [
+    ("Earthquake", "Rarity: NORMAL\nFelled Greatclub\nImplicits: 0"), ("Explosive Spear", "Rarity: NORMAL\nHardwood Spear\nImplicits: 0"),
+    ("Toxic Growth", "Rarity: NORMAL\nShortbow\nImplicits: 0")])
+def test_long_fuse_raises_the_detonation_and_not_the_first_hit(worker, name, weapon):
+    """"Detonations from supported Skills deal 35% more Damage"."""
+    def hit(part, *supports):
+        built = group(name, *supports)
+        built["gems"][0]["statSet"] = part
+        return price(worker, built, items=[{"slot": "Weapon 1", "raw": weapon}]).stats.average_damage
+
+    assert hit(1) > 0 and hit(1, "Long Fuse II") == pytest.approx(hit(1))
+    assert hit(2, "Long Fuse II") == pytest.approx(1.35 * hit(2), rel=.01)
+
+
 def test_grasp_of_darkness_does_not_explode_on_every_strike(worker):
     """"explode if they are killed or Immobilised, or if the Debuff is Consumed". A strike alone does none of it."""
     strike = price(worker, group("Blade of Night"), items=[DAGGER], class_id=1)
