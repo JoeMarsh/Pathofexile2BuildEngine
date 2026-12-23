@@ -36,6 +36,7 @@ FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
 # Groups that cost no time of their own in the rotation, or that it pays for apart from the other second skills.
 OWN_TIME = ("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger", "combo (", "charge generator")
 SPARE_TRIES = 3  # Each one is priced in full.
+WITHER = "Withering Presence"
 
 
 def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
@@ -54,10 +55,12 @@ def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
         supports=[g["name"] for g in spec["skills"][index]["gems"][1:]],
         estimated_divines=round(entry.estimated_divines + extra_divines, 6),
     )
-    if before is not None and len(spec["skills"]) < len(before["skills"]):  # Tuning adds none, it only leaves one out.
+    if before is not None and len(spec["skills"]) != len(before["skills"]):  # Tuning adds only the Withering aura.
         names = {g["gems"][0]["name"] for g in spec["skills"] if g.get("gems")}
         gone = {g["gems"][0]["name"] for g in before["skills"] if g.get("gems")} - names
         out.spirit_gems = [n for n in entry.spirit_gems if n not in gone]
+        if WITHER in names and WITHER not in out.spirit_gems:
+            out.spirit_gems.append(WITHER)
         if entry.combo_partner in gone:
             out.combo_partner, out.combo_mechanic, out.partner_supports = "", "", []
         if entry.mark_herald_groups is not None:
@@ -259,6 +262,23 @@ def _spare_skills(gd, entry, spec, locked):
     return [(name, dict(spec, skills=spec["skills"][:i] + spec["skills"][i + 1:])) for _, i, name in sorted(out)]
 
 
+def _wither_aura(worker, gd, b, spec):
+    """The loadout with Withering Presence when it burns and has the Spirit to spare.
+
+    Withered raises all Damage over Time since 1.0. Searches before rules v3.18 offered the aura to Chaos skills only.
+    """
+    gem, link = gd.gems_by_name.get(WITHER), gd.gems_by_name.get("Prolonged Duration II")
+    cap = 9 + sum("unset ring" in i["raw"].lower() for i in spec["items"])
+    if gem is None or len(spec["skills"]) >= cap or any(x["name"] == WITHER for g in spec["skills"] for x in g.get("gems") or ()):
+        return None
+    gems = [dict(id=gem.id, name=gem.name, level=b.tier.gem_level, quality=b.tier.gem_quality)]
+    if link is not None and b.tier.character_level >= 70 and gd.can_support_gem(gem, link):
+        gems.append(dict(id=link.id, name=link.name, level=1, quality=0))
+    trial = dict(spec, skills=[*spec["skills"], dict(label=WITHER, enabled=True, includeInFullDPS=False, set1=True, set2=True, gems=gems)])
+    s = worker.evaluate_spec(dict(trial, includeExports=False)).stats
+    return trial if s.spirit_unreserved >= 0 and s.total_dot_dps > 0.1 * s.effective_dps else None
+
+
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,
                seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the entry, rescored with `seed`, or a better edited version of it, and what was tried.
@@ -316,6 +336,10 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             failed.update(steps)
         return kept
 
+    if not depth and WITHER.casefold() not in locks and (trial := _wither_aura(worker, gd, b, b.spec)):
+        row = dict(family="spirit", tried=1, steps=[f"with {WITHER}"])
+        log.append(row)
+        settle(trial, spent, [("with", WITHER)], row)
     plan = ("numbers", *(() if depth else ("skills",)), "supports", "numbers", "supports", "numbers")
     for family in plan:
         if left() < FULL_PRICE + 5:

@@ -110,6 +110,19 @@ def test_incinerate_compounds_its_own_ignites_and_earns_no_ground(gd, worker):
     assert compounding_burn(ev.stats, worker.witness_groups(), 60., .18) is None, "too weak for 50% Flammability"
 
 
+def test_blackflame_covenant_keeps_the_flammability_of_the_converted_fire(gd, worker):
+    """Four of five real Incinerate characters use the keystone. Their Chaos Damage counted as no Flammability at all."""
+    spec = dict(classId=1, ascendancyId=0, level=90, nodes=[], items=[], mainSocketGroup=1, skills=[
+        {"gems": [{"name": "Incinerate", "level": 20, "quality": 0, "statSet": 1}], "includeInFullDPS": True}])
+    seen = {}
+    for mods in ("", "Blackflame Covenant"):
+        assert worker.evaluate_spec(dict(spec, config={"customMods": mods})).ok
+        out = worker.skill_output()["stats"]
+        seen[mods] = next(g for g in worker.witness_groups() if g.index == 1).flammability
+        assert (out.get("ChaosStoredHitMin", 0) > 0) == (out.get("FireStoredHitMin", 0) == 0) == bool(mods)
+    assert seen["Blackflame Covenant"] == pytest.approx(seen[""], rel=.02) and seen[""] > 0
+
+
 def _burn(**kw):
     return CompoundingBurn(**{**dict(flammability=10., duration=4., mana=1200., regen=95., fuel_per_mana=.002,
                                      cost=300., cast=.5), **kw})

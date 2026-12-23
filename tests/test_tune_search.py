@@ -179,3 +179,22 @@ def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypat
     assert res["tuning"]["start"] == start["fitness"] and out.fitness >= start["fitness"]
     assert out.verified and trainer.saved_priced_spec(out) and again["fitness"] == out.fitness
     assert res["trials"]["kind"] == "tuning" and res["sim"]["t15_map"]["maps_per_hour"] == pytest.approx(out.maps_per_hour)
+
+
+def test_a_burning_build_with_spare_spirit_tries_the_withering_aura(gd):  # noqa: F811
+    """Withered raises all Damage over Time since 1.0. Our best Incinerate and Flameblast builds left 34 Spirit unused."""
+    e, spec = replace(entry(TRAP), charge_setup=None), trainer.saved_priced_spec(entry(TRAP))
+    e.spirit_gems = [n for n in e.spirit_gems if n != "Withering Presence"]
+    spec["skills"] = [g for g in spec["skills"] if g["gems"][0]["name"] != "Withering Presence"]
+    b = NS(tier=NS(gem_level=20, gem_quality=20, character_level=95))
+
+    def tried(spirit, dot, spec=spec):
+        worker = NS(evaluate_spec=lambda s: NS(stats=BuildStats.from_dict(dict(effectiveDPS=100., totalDotDPS=dot, spiritUnreserved=spirit))))
+        return tune_search._wither_aura(worker, gd, b, spec)
+
+    trial = tried(4, 80.)
+    assert [g["name"] for g in trial["skills"][-1]["gems"]] == ["Withering Presence", "Prolonged Duration II"]
+    assert tried(-1, 80.) is None and tried(4, 5.) is None and tried(4, 80., trial) is None
+    out = tune_search._entry_with(gd, e, trial, e.ascendancy_name, 0.0, spec)
+    assert out.spirit_gems == [*e.spirit_gems, "Withering Presence"]
+    assert len(trainer.saved_priced_spec(out)["skills"]) == len(spec["skills"]) + 1

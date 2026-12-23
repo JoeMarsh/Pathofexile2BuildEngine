@@ -307,7 +307,10 @@ local function compoundIgnites()
 			table.remove(list)
 			-- Flammability of one tick in percent. Damage that is not from a Hit gives 80% of it, and only ignites from 50%.
 			local out = actor.output
-			local hit = (safeNum(out.FireStoredHitMin) + safeNum(out.FireStoredHitMax)) / 2
+			local hit = 0 -- every type that contributes, such as the Chaos Damage of Blackflame Covenant
+			for _, damageType in ipairs({ "Physical", "Lightning", "Cold", "Fire", "Chaos" }) do
+				hit = hit + (safeNum(out["Ignite" .. damageType .. "Min"]) + safeNum(out["Ignite" .. damageType .. "Max"])) / 2
+			end
 			local base = hit / math.max(1, safeNum(out.EnemyAilmentThreshold)) * data.gameConstants.IgniteChanceMultiplier
 				+ mods:Sum("BASE", cfg, "EnemyIgniteChance", "AilmentChance") + enemy:Sum("BASE", nil, "SelfIgniteChance")
 			out.FlammabilityPerTick = 0.8 * base

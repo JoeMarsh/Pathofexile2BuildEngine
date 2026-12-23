@@ -2602,6 +2602,10 @@ def prune_unwitnessed_utility_groups(
     return out
 
 
+# Mean stacks of Withering Presence in a minute, for estimates without group data. The verifier measures every build.
+WITHER_ESTIMATE = 3
+
+
 def infer_earned_config(
     base_config: dict[str, Any],
     main_gem: GemInfo,
@@ -2866,10 +2870,15 @@ def infer_earned_config(
     main_has_biting_frost = any("biting frost" in sn for sn in support_names)
 
     from .combat_mechanics import stays_frozen
+    if "withering presence" in equipped_names:
+        cfg["multiplierWitheredStackCount"] = WITHER_ESTIMATE
     if group_witnesses is not None and eval_stats is not None:
-        from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock
+        from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock, periodic_wither
 
         active = boss_witnesses(list(group_witnesses), one_button)
+        cfg.pop("multiplierWitheredStackCount", None)
+        if stacks := int(periodic_wither(active)):
+            cfg["multiplierWitheredStackCount"] = stacks
         freeze_dc = compute_freeze_duty_cycle(
             main_gem, list(support_names), eval_stats, active, one_button=one_button
         )
@@ -5735,6 +5744,10 @@ def optimize_spirit_gems(
         cand_names.extend(["Trinity", "Elemental Conflux", "Herald of Thunder", "Herald of Ice", "Herald of Ash"])
     if is_spell:
         cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
+    # Withered raises all Damage over Time since 1.0, not only Chaos Damage.
+    burns = baseline_eval.stats.total_dot_dps > 0.1 * baseline_eval.stats.effective_dps
+    if burns:
+        cand_names.insert(0, "Withering Presence")
     if is_melee or "attack" in tags:
         cand_names.extend(["Eternal Rage", "Berserk", "Charge Regulation", "Herald of Ash", "Herald of Blood", "Herald of Plague", "Overwhelming Presence"])
     if gear.offense_profile == "bleed" and mlow != "shield wall":
@@ -5781,7 +5794,7 @@ def optimize_spirit_gems(
         g = game_data.gems_by_name.get(nm)
         if g and not _spirit_weapon_compatible(g, gear.weapon_type):
             continue
-        if low not in _def_utility_spirits and not _spirit_buff_compatible(
+        if low not in _def_utility_spirits and not (burns and low == "withering presence") and not _spirit_buff_compatible(
             nm, main_gem, gear.weapon_type, offense_profile=gear.offense_profile, gear=gear
         ):
             continue

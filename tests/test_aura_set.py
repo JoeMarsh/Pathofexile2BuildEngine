@@ -132,3 +132,30 @@ def test_fast_gem_swap_cannot_leave_automation_latched(worker):
     on = worker.evaluate_group_gems_fast(1, group("Comet")["gems"])
     assert on.ok and on.main_skill_name == "Comet"
     assert on.stats.effective_dps == pytest.approx(active.stats.effective_dps)
+
+
+def test_withering_presence_is_offered_to_every_burning_build_and_counts_in_the_estimate():
+    """Withered raises all Damage over Time since 1.0. The Spirit step offered the aura to Chaos skills only."""
+    from types import SimpleNamespace as NS
+
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.gear import GearPlan
+    from poe2_engine.optimizer import WITHER_ESTIMATE, optimize_spirit_gems
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+
+    gd = load_game_data(auto_extract=False)
+    cls = gd.find_class("Witch")
+    asc, gem, tier = gd.find_ascendancy(cls, "Lich"), gd.find_gem("Incinerate"), BUDGET_TIERS["endgame"]
+    gear = GearPlan(weapon_type="Wand", defense_profile="es_hybrid", offense_profile="elemental_hit", items=[], estimated_divines=0.0)
+    result = lambda ok, **s: EvaluationResult(ok, 95, "Witch", "Lich", "Incinerate", 0, 0, stats=BuildStats.from_dict(s))
+    refuse = lambda *a, **k: result(False)
+    for dot, offered in ((90., True), (5., False)):
+        ev = result(True, effectiveDPS=100., totalDotDPS=dot, life=2000., spiritUnreserved=40)
+        trace = {}
+        optimize_spirit_gems(NS(evaluate_spec=refuse, evaluate_skills_fast=refuse), gd, cls, asc, gem, [], [], gear, [], {}, tier,
+                             ev, score_evaluation(ev, tier, gem, 0.), trace=trace)
+        assert ("Withering Presence" in trace["eligible"]) == offered
+    aura = gd.find_gem("Withering Presence")
+    assert infer_earned_config({}, gem, [aura])["multiplierWitheredStackCount"] == WITHER_ESTIMATE
+    assert "multiplierWitheredStackCount" not in infer_earned_config({}, gem, [])
