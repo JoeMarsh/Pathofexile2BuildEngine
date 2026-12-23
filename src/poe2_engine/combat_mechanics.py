@@ -121,6 +121,11 @@ def freeze_uptime(buildup):
     return frozen / counted
 
 
+def freeze_interval(buildup):
+    """Mean seconds from one Freeze of a boss to the next in a long fight."""
+    return FREEZE_SECONDS / share if (share := freeze_uptime(buildup)) else math.inf
+
+
 def stays_frozen(stats, cycle):
     """May the build count the enemy as Frozen all the time?
 

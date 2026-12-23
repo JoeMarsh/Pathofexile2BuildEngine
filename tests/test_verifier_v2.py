@@ -150,8 +150,12 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
     assert rep_clean.freeze_duty_cycle.can_freeze_pinnacle is True
     assert rep_clean.freeze_duty_cycle.is_consume_payoff is True
     assert 0.10 <= rep_clean.freeze_duty_cycle.duty_cycle_mult < 0.85
-    # Against shotgun-normalized regular shots (not 1/12th single-fragment!), paid partner lift is positive & bounded (<400%)
-    assert rep_clean.partner_lift_pct is not None and 5.0 < rep_clean.partner_lift_pct < 400.0
+    # Every Freeze raises the next threshold by 500% for 14 seconds (client constants). One explosion in about 13 seconds
+    # does not beat regular shots, so this partner is reported as no gain.
+    cycle = rep_clean.freeze_duty_cycle
+    assert 12.0 < cycle.setup_seconds + cycle.payoff_seconds + 4.0 < 18.0
+    assert rep_clean.partner_lift_pct is not None and -40.0 < rep_clean.partner_lift_pct < 0.0
+    assert any(w.startswith("low_partner_synergy_lift:Permafrost Bolts") for w in rep_clean.warnings)
     assert rep_clean.xml_roundtrip_ok and not rep_clean.dropped_slots and not rep_clean.dropped_nodes
 
     # Now equip The Three Dragons while claiming conditionEnemyFrozen=True -> verifier MUST catch the illusion!
@@ -173,7 +177,7 @@ def test_three_dragons_cold_freeze_eviction_duty_cycle_and_lightning_freeze_allo
     assert rep_td.witnessed_config.get("conditionEnemyFrozen") is not True
     assert rep_td.freeze_duty_cycle.can_freeze_pinnacle is False
     assert rep_td.raw_pob_dps < rep_clean.raw_pob_dps * 0.10
-    assert rep_td.witnessed_effective_dps < rep_clean.witnessed_effective_dps * 0.75
+    assert rep_td.witnessed_effective_dps < rep_clean.raw_pob_dps * 0.25
     assert rep_td.partner_lift_pct is not None and rep_td.partner_lift_pct < 5.0
 
     # Counterfactual Pre-Seeded Unique Eviction in optimize_unique_synergies MUST evict The Three Dragons!

@@ -92,6 +92,7 @@ None of these has a PR yet. The first group has clear game data. The second need
 | Conditions for Virulent Burst, Grasp of Darkness of Blade of Night (explodes on a kill, Immobilise or Consume, both versions pay it on every strike), the backstab of Shadow Extraction, Ice Fragments of Shred and the Buried Blade of Earthrend and Blade Plunge (radius 1 m at the end of a fissure, films show it miss a lone boss, both versions pay it on every use) | Options in the Configuration tab, not a silent zero | see registry |
 | Chill below 30% counts as Chilled. The client ignores such a Chill (KeywordPopups 13, "Chills smaller than 30% will be ignored"), both versions count any above 1%. The bridge reports the chance of a Chill of 30% or more | A test for the 30% threshold in both versions | none, the client text settles it |
 | A part with Perfect Timing (Snipe, Perfect Strike, Gathering Storm) is reported together with the damage of a plain release, so that a share of missed windows can be priced. No calculation changes | Nothing, the parts are right. Bridge only, no PR | `perfect_timing_release` |
+| The damage of Snipe's Icy Blast on a Frozen enemy is reported for a Snipe beside another main skill. No calculation changes | Nothing, the part is right. Bridge only, no PR | `boss_frozen_uptime` |
 | Open Weakness: inherent 20% more damage is missing, and it covers 45% of the enemy's life | Which part belongs in a calculator | `open_weakness_window` |
 
 ### Not for PoB2

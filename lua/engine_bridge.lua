@@ -2940,6 +2940,18 @@ local function collectGroupWitnesses()
 					end
 				end
 			end
+			-- A Snipe beside another main skill shows its plain arrow. Its last part needs a timed release on a Frozen enemy.
+			local frozenPartDamage = 0
+			if gOut and gIdx ~= savedMainGrp and ge and ge.id == "SnipePlayer" and gwGe == ge and gwSsIdx == 1 and ge.statSets[3] then
+				local cf = ensureCalcFunc()
+				if cf then
+					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+					g1.statSet, g1.statSetCalcs = { [ge.id] = 3 }, { [ge.id] = 3 }
+					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+					frozenPartDamage = ok and other and safeNum(other.AverageDamage) or 0
+				end
+			end
 			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
@@ -3082,6 +3094,7 @@ local function collectGroupWitnesses()
 				usesChargeMoveSpeed = isChargeMoveSpeed,
 				timedPart = isTimedPart,
 				untimedDamage = untimedDamage,
+				frozenPartDamage = frozenPartDamage,
 				terminalStatSet = terminalStatSet,
 				terminalDPS = terminalDps,
 				terminalAverageDamage = terminalAvgDmg,

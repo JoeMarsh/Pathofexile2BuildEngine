@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from poe2_engine.combat_mechanics import freeze_interval
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.economy import load_economy_snapshot
 from poe2_engine import loadout_catalog
@@ -48,11 +50,18 @@ def test_freeze_cycle_charges_release_drain_and_excludes_primer_from_utility(gd)
                           mana_per_second_cost=13, average_damage=50, freeze_buildup_avg=60)
     on = SimpleNamespace(stats=st, group_witnesses=[main, primer])
     paid = evaluate_paid_boss_cycle(gem, [], st, on.group_witnesses, gd)
-    assert paid.setup_uses == 2 and paid.payoff_seconds == 2
+    # Two uses Freeze the boss once. In a long fight the threshold grows with every Freeze, so one takes 14 seconds.
+    # During its 4 seconds the boss collects no buildup, so 2 seconds are left for one more plain release.
+    every = freeze_interval(60)
+    uses = math.ceil(every - 4 - 1e-9)
+    assert 13 < every < 15 and paid.setup_uses == uses and paid.payoff_seconds == 2
     assert paid.utility_overhead_frac == 0
-    # Two 13-mana primers and one 2s release. The change of skill takes no time.
-    assert paid.mana_throttle_mult == pytest.approx((600 / 60) * 4 / 50)
-    assert _cycle_costs(gem, on, paid, False) == pytest.approx(dict(cycleRate=1 / 4, cycleMana=50, cycleLife=6))
+    # 13 Mana for each primer and two 2s releases. The change of skill takes no time.
+    assert paid.plain_seconds == 2 and 0 < paid.plain_hit < paid.burst_payoff_hit
+    cycle, mana = uses + 4, 13 * uses + 48
+    assert paid.mana_throttle_mult == pytest.approx((600 / 60) * cycle / mana, abs=1e-4)
+    assert _cycle_costs(gem, on, paid, False) == pytest.approx(
+        dict(cycleRate=1 / cycle, cycleMana=mana, cycleLife=uses + 8))
 
 
 def test_route_channels_charge_startup_and_drain_once(gd):

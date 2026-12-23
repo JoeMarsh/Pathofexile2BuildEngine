@@ -717,6 +717,73 @@ def test_only_the_counted_share_of_releases_lands_the_timed_part(gd, monkeypatch
     assert factor(0.25, bow) == 0.25, "a skill without a count has no share"
 
 
+def test_one_snipe_for_each_freeze_waits_for_its_rules(gd, monkeypatch):
+    from poe2_engine import official_credit, rotation_optimizer as rot
+    from poe2_engine.combat_mechanics import freeze_interval
+    gem, st = gd.find_gem("Ice Shot"), stats()
+    main = GroupWitness(index=1, label="Main", gem_name="Ice Shot", speed=2., freeze_buildup_per_use=10.)
+    snipe = GroupWitness(index=2, label="Boss Payoff (Snipe)", gem_name="Snipe", speed=1., channel_time=1., mana_cost=20.,
+                         average_damage=5e5, frozen_part_damage=4e6, consumes_freeze=True)
+    pay = lambda *groups, bow=main, **kw: evaluate_paid_boss_cycle(gem, [], st, [bow, *groups], gd, **kw)
+    plain = pay(replace(snipe, frozen_part_damage=0.))
+    with official_credit.trace() as asked:
+        assert pay(snipe) == plain, "nothing is paid until both rules are verified"
+    assert {row.rule_id for row in asked} & {"boss_frozen_uptime", "perfect_timing_release"}
+    for closed in ("boss_frozen_uptime", "perfect_timing_release"):
+        monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, closed=closed, **__: rule != closed)
+        assert pay(snipe).freeze_release_index == 0
+
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule in (
+        "boss_frozen_uptime", "perfect_timing_release"))
+    paid = pay(snipe)
+    every = freeze_interval(20.)
+    assert paid.freeze_release_index == 2 and paid.freeze_release_seconds == pytest.approx(every, abs=.01)
+    hit = rot.CONSUMED_FREEZES * 4e6
+    assert paid.realized_paid_dps == pytest.approx(1e6 * (1 - 1 / every) + hit / every, rel=1e-3)
+    assert pay(snipe, replace(snipe, index=3)).realized_paid_dps <= paid.realized_paid_dps, "one Freeze is paid once"
+    assert pay(snipe, bow=replace(main, freeze_buildup_per_use=1e4)).freeze_release_seconds > 4, "the threshold grows"
+    for bow, group, kw in (
+            (replace(main, freeze_buildup_per_use=0.), snipe, {}),  # cannot Freeze
+            (main, snipe, {"one_button": True}), (main, replace(snipe, channel_time=3.8), {}),
+            (main, replace(snipe, trigger_rate=1.), {}), (replace(main, weapon_set=1), replace(snipe, weapon_set=2), {}),
+            (main, replace(snipe, average_damage=0., frozen_part_damage=1e4), {})):  # weaker than what the main skill deals meanwhile
+        assert pay(group, bow=bow, **kw).freeze_release_index == 0
+    bomb = GroupWitness(index=4, label="Combo (Frost Bomb)", gem_name="Frost Bomb", speed=1., freeze_buildup_per_use=60.)
+    assert pay(snipe, bomb).freeze_release_seconds == paid.freeze_release_seconds, "only the main skill's own Freeze counts"
+    own = GroupWitness(index=1, label="Main", gem_name="Snipe", speed=1., channel_time=1., consumes_freeze=True)
+    both = evaluate_paid_boss_cycle(gd.find_gem("Snipe"), [], replace(st, consumes_freeze=True), [
+        own, snipe, replace(main, index=3)], gd)
+    assert both.freeze_release_index == 0, "a main skill that Consumes the Freeze leaves none"
+
+    share = paid.duty_cycle_mult
+    more, rest = rot.with_all_parts(st, gem, [main, snipe], share)
+    assert share > 1 == rest and more.effective_dps == pytest.approx(1e6 * share)
+    assert rot.with_all_parts(st, gem, [main], share)[0].effective_dps == 1e6, "nobody else gets more than the whole time"
+
+
+def test_a_payoff_never_comes_faster_than_the_boss_can_be_frozen_again(gd):
+    from poe2_engine.combat_mechanics import freeze_interval
+    snipe = GroupWitness(index=1, label="Main", gem_name="Snipe", speed=1., channel_time=1., consumes_freeze=True)
+    primer = GroupWitness(index=2, label="Primer", gem_name="Escape Shot", speed=2., average_damage=1e4)
+    for buildup in (5., 20., 60., 100.):
+        paid = evaluate_paid_boss_cycle(gd.find_gem("Snipe"), [], stats(consumesFreeze=True, averageDamage=5e6), [
+            snipe, replace(primer, freeze_buildup_per_use=buildup)], gd)
+        cycle, every = paid.setup_seconds + paid.payoff_seconds + paid.plain_seconds, freeze_interval(2 * buildup)
+        assert every <= cycle + 1e-6 < every + 1, "at most one use of the primer longer"
+        assert paid.setup_seconds >= every - 4 - 1e-6, "a Frozen boss collects no buildup"
+        assert paid.plain_hit < 5e6 and paid.plain_seconds == 3, "the main skill goes on, without the bonus"
+
+
+def test_the_bridge_reports_what_a_second_snipe_does_to_a_frozen_enemy(worker):
+    bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
+    found = price(worker, group("Ice Shot"), group("Snipe"), items=[bow], includeGroupWitness=True)
+    first, second = sorted(found.group_witnesses, key=lambda g: g.index)
+    assert first.frozen_part_damage == 0 and second.gem_name == "Snipe"
+    assert second.frozen_part_damage > 6 * second.average_damage > 0
+    alone = price(worker, group("Snipe"), items=[bow], includeGroupWitness=True).group_witnesses[0]
+    assert alone.frozen_part_damage == 0
+
+
 def test_a_timed_part_brings_the_damage_of_its_plain_release():
     from poe2_engine.pob_runtime import EvaluationResult
     def ratio(stats, *witnesses):

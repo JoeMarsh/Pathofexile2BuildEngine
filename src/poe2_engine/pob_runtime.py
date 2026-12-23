@@ -688,6 +688,7 @@ class GroupWitness:
     moving_skill_speed: float = 0.0
     uses_charge_move_speed: bool = False
     untimed_ratio: float = 1.0
+    frozen_part_damage: float = 0.0  # Snipe as a second skill: its explosion on a Frozen enemy
     terminal_stat_set: int = 0
     terminal_dps: float = 0.0
     terminal_average_damage: float = 0.0
@@ -866,6 +867,7 @@ class GroupWitness:
             uses_charge_move_speed=bool(d.get("usesChargeMoveSpeed", False)),
             untimed_ratio=min(1.0, max(0.0, float(d.get("untimedDamage") or 0)) / max(1.0, float(d.get("averageDamage") or 0)))
             if d.get("timedPart") else 1.0,
+            frozen_part_damage=max(0.0, float(d.get("frozenPartDamage") or 0)),
             terminal_stat_set=max(0, int(d.get("terminalStatSet") or 0)),
             terminal_dps=max(0.0, float(d.get("terminalDPS") or 0)),
             terminal_average_damage=max(0.0, float(d.get("terminalAverageDamage") or 0)),

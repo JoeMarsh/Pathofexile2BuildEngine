@@ -6162,7 +6162,7 @@
         "kind": "state",
         "name": "Frozen boss"
       },
-      "summary": "A Freeze lasts four seconds and raises the next threshold, so a boss is frozen for a fraction of the fight. Permanent Frozen bonuses are credited only above 70% uptime or when each Freeze is spent and paid for.",
+      "summary": "A Freeze lasts four seconds and raises the next threshold, so a boss is Frozen for a fraction of the fight. Permanent Frozen bonuses are credited only above 70% uptime. A skill that uses up the Freeze is paid once for each Freeze, and not faster than the growing threshold allows. One Snipe beside another main skill would be paid for half of the Freezes, nothing while the rule is unverified.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6170,10 +6170,11 @@
         "source": "PoE2 1.0 client, Steam 27491293: GameConstants FreezeThresholdModifier 500, FreezeModifierDuration 14000 and FreezeDuration 4000.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "The formula is Preview's own for Cast on Freeze. It gives 7% to 40% on saved builds. 15 of them claimed a permanently frozen boss. Film 7TpaXyxXT9s of 1.0: a boss is Frozen at 0:12 to 0:15, 1:12 to 1:14 and 1:44 to 1:46, about 10% of 112 seconds. That speaks for a share of the time and against a limit of 70%."
+        "validation": "The formula is Preview's own for Cast on Freeze. In 15 films of 1.0 a lone boss was Frozen 41 times by 11 players, every 31 seconds (median of 19 intervals, 17.8 to 117). At the same buildup these intervals are 1.35 times as long as the formula, which knows no boss phases. Preview's threshold factor for a pinnacle boss is 9.38, the mean of the five ladder bosses in the client is 9.34 (Hask and Sevira 2.5, Xesht 17, both Arbiters 12.35)."
       },
       "verification_questions": [
-        "How many seconds per minute is Sevira frozen in a 1.0 kill by a cold build?"
+        "For what share of a long 1.0 boss fight is the boss Frozen by a cold build, unedited?",
+        "Do Snap and Glacial Cascade use up one Freeze three times on a boss?"
       ],
       "coverage": {
         "priority": 2,
@@ -6186,10 +6187,101 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Uses the same limit. A partial uptime earns nothing, which understates cold builds."
+            "note": "A second Snipe is priced for each Freeze behind this rule and perfect_timing_release. A main skill that uses up the Freeze waits for the next one.",
+            "test": "tests/test_audited_prices.py::test_one_snipe_for_each_freeze_waits_for_its_rules"
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The payoff cycle is never shorter than the time to the next Freeze.",
+            "test": "tests/test_audited_prices.py::test_a_payoff_never_comes_faster_than_the_boss_can_be_frozen_again"
           }
         },
-        "next": "Credit the bonus for its share of the time. Cold Exposure from a Freeze needs the same treatment. Price one Snipe for each Freeze of a boss behind this rule, 2,337% in the client when it consumes Freeze."
+        "next": "Show the owner the wording of snipe_release together with perfect_timing_release. Then credit Frozen bonuses for their share of the time, price the three Consumptions of other skills and Barrage's repeated release."
+      },
+      "parts": {
+        "freeze_state": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A Unique enemy stays Frozen for four seconds or until its Freeze is Consumed three times. Then it is immune for a second.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 22",
+              "text": "By default, Freeze can be [Consume|Consumed] 1 additional time from [Rarity|Rare] enemies before being removed, or 2 additional times from [Rarity|Unique] enemies."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=dLsOmF9LyFE",
+              "conditions": "864.24 and 4500.19 s: the number under the Frozen icon falls from 3 to 2 and the boss stays Frozen until the four seconds end. 3454.6 s: a volley takes it from 3 to 0 in 0.13 s."
+            }
+          ]
+        },
+        "snipe_release": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Players' Snipe used 24 of 33 Freezes of a lone boss. Every unclear use counts as a miss, lower 95% bound 0.545, the code pays 0.5 of one Icy Blast for each Freeze of the main skill. The main skill rests while Snipe charges.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=F_895wMk530",
+              "conditions": "48.57 s: one of three Consumptions taken by a Snipe on a Frozen Arbiter of Ash."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=FfZpUlU2t7A",
+              "conditions": "About 49.1 s: a timed Snipe on a Frozen boss that takes no Consumption, the counter-example."
+            },
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "Snipe, like other Freeze Consumption skills, can now consume Freezes multiple times"
+            }
+          ]
+        },
+        "permanent_bonuses": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Bonuses against Frozen enemies for the share of the time a boss is Frozen. Today they count only above 70%, which cold builds never reach.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 22",
+              "text": "By default, Freeze lasts 4 seconds on non-players and 2 seconds on players."
+            }
+          ],
+          "next": "Unedited fights with the Frozen icon in view."
+        },
+        "other_consumers": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Two more Consumptions of the same Freeze, by a repeated Snipe under Barrage or by Snap, Glacial Cascade and others.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 22",
+              "text": "By default, Freeze can be [Consume|Consumed] 1 additional time from [Rarity|Rare] enemies before being removed, or 2 additional times from [Rarity|Unique] enemies."
+            }
+          ],
+          "next": "Film with the number under the icon."
+        }
       }
     },
     {

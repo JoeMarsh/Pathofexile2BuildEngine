@@ -198,8 +198,10 @@ def rage_schedule(
         setup = _use(primer, dt, _contact(primer, dt))
         dt = scale * (paid.switch_seconds + paid.payoff_seconds)
         payoff = _use(main, dt, _contact(main, dt))
-        return finish("primer", (setup,) * n + (payoff,), (primer.index,) * n + (main_index,),
-                      (paid.primer_dps * paid.setup_seconds / n,) * n + (paid.burst_payoff_hit,))
+        more = round(paid.plain_seconds / paid.payoff_seconds)
+        plain = _use(main, scale * paid.plain_seconds / more, _contact(main, scale * paid.plain_seconds / more)) if more else None
+        return finish("primer", (setup,) * n + (payoff,) + (plain,) * more, (primer.index,) * n + (main_index,) * (1 + more),
+                      (paid.primer_dps * paid.setup_seconds / n,) * n + (paid.burst_payoff_hit,) + (paid.plain_hit,) * more)
 
     # Match the optimizer's opening sequence. Only the payoff is priced as
     # damage, but each manual setup may spend and generate Rage.

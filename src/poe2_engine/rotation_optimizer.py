@@ -273,6 +273,8 @@ class PaidBossRotationMetrics:
     setup_seconds: float = 0.0
     switch_seconds: float = 0.0
     payoff_seconds: float = 0.0
+    plain_seconds: float = 0.0  # plain uses of the main skill until a Frozen boss collects buildup again
+    plain_hit: float = 0.0
     mana_throttle_mult: float = 1.0
     own_mana_only: bool = False  # the throttle waits for nothing but the main skill's own cost
     utility_overhead_frac: float = 0.0
@@ -289,6 +291,8 @@ class PaidBossRotationMetrics:
     cycle_mana: float = 0.0
     cycle_life: float = 0.0
     charge_cycle: object | None = None
+    freeze_release_index: int = 0  # the Snipe that uses each Freeze of the main skill, and the time between two
+    freeze_release_seconds: float = 0.0
     proxy_rule_id: str = ""
     proxy_tier: int = 0
     proxy_bonus_dps: float = 0.0
@@ -634,6 +638,10 @@ def charge_totem_capacity(gem, stats):
 # Share of releases that land in the timing window, on a boss and on a pack. Lower 95% bound of the uses counted on
 # film, every unclear use a miss, rounded down. The pack share is that of the weaker of two players, 0 is not counted.
 TIMED_RELEASES = {"Snipe": (0.7, 0.0), "Perfect Strike": (0.65, 0.0), "Gathering Storm": (0.65, 0.55)}
+# Share of a boss's Freezes that the player's Snipe Consumes before they end. Same bound, 24 of 33 on film in patch 1.0.
+CONSUMED_FREEZES = 0.5
+# Time from the start of a Freeze until the player begins to charge Snipe.
+FREEZE_REACTION_SECONDS = 0.5
 
 
 def timed_release_factor(gem: GemInfo | None, stats: BuildStats, target: str) -> float:
@@ -718,11 +726,50 @@ def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[Gr
     return overlap_gain(stats, 1.0 + extra)
 
 
+def frozen_snipe(main_gem: GemInfo, group_witnesses: list[GroupWitness] | None) -> GroupWitness | None:
+    """The one Snipe that may be released at a boss while the main skill keeps it Frozen."""
+    from poe2_engine.official_credit import allowed
+
+    main = next((g for g in group_witnesses or () if g.index == 1), None)
+    ready = [g for g in group_witnesses or () if g.index != 1 and g.gem_name == "Snipe" and g.frozen_part_damage > 0
+             and not (g.is_meta or g.is_reservation or g.is_minion or g.trigger_rate)
+             and main and g.weapon_set in (0, main.weapon_set)]
+    if not ready or main_gem.name == "Snipe" or not allowed(
+            "perfect_timing_release", "snipe", actor="Snipe", action=main_gem.name, amount=TIMED_RELEASES["Snipe"][0],
+            unit="share", source="rotation_optimizer") or not allowed(
+            "boss_frozen_uptime", "snipe_release", actor="Snipe", action=main_gem.name, amount=CONSUMED_FREEZES,
+            unit="consumptions_per_freeze", source="rotation_optimizer"):
+        return None
+    return max(ready, key=lambda g: g.frozen_part_damage)
+
+
+def snipe_for_each_freeze(
+    snipe: GroupWitness, gem: GemInfo | None, stats: BuildStats, buildup: float, own_dps: float, overhead: float,
+) -> tuple[float, float, float]:
+    """Damage per second, seconds between two Freezes and share of Mana, with one Snipe for each Freeze of a boss.
+
+    A Freeze can be Consumed three times on a Unique enemy (KeywordPopups 22). Only one is paid, for the share of the
+    Freezes that players use. A release that Consumes none earns nothing, but every charge costs the main skill its
+    time. `own_dps` is what the main skill deals before Mana and `overhead`.
+    """
+    from .combat_mechanics import FREEZE_SECONDS, freeze_interval
+
+    seconds, mana, _ = _freeze_action(snipe, gem, snipe, 0.0)
+    if stats.speed <= 0 or seconds + FREEZE_REACTION_SECONDS > FREEZE_SECONDS:
+        return 0.0, math.inf, 1.0
+    every = freeze_interval(buildup * (1.0 - overhead))
+    eta, _ = mana_sustainability_factor(stats.mana_cost + mana / (every * stats.speed), stats.speed, stats)
+    every = freeze_interval(buildup * (1.0 - overhead) * eta)
+    hit = CONSUMED_FREEZES * snipe.frozen_part_damage
+    return own_dps * eta * (1.0 - overhead) * (1.0 - seconds / every) + hit / every, every, eta
+
+
 def with_all_parts(stats: BuildStats, main_gem: GemInfo | None, group_witnesses, share: float) -> tuple[BuildStats, float]:
     """Move what the other hits of a use add beyond a full share into the damage. A share of time ends at 1."""
     if main_gem is None or share <= 1.0:
         return stats, share
-    more = min(share, parts_at_once(main_gem, stats, group_witnesses))
+    more = share if frozen_snipe(main_gem, group_witnesses) else min(
+        share, parts_at_once(main_gem, stats, group_witnesses))
     return (replace(stats, effective_dps=stats.effective_dps * more), 1.0) if more > 1.0 else (stats, share)
 
 
@@ -895,6 +942,7 @@ def _paid_boss_cycle(
     best_gw: GroupWitness | None = None
     best_rate = 0.0
     best_b_use = 0.0
+    own_rate = 0.0
     for gw in group_witnesses or ():
         if gw.is_herald or (gw.is_reservation and not gw.is_minion and not gw.is_meta):
             continue
@@ -921,6 +969,8 @@ def _paid_boss_cycle(
             if period:
                 spd = 1 / period
         rate = b_use * spd
+        if gw.index == 1:
+            own_rate = rate
         if rate > best_rate:
             best_rate = rate
             best_b_use = b_use
@@ -1205,6 +1255,19 @@ def _paid_boss_cycle(
         )
         parts = parts_at_once(main_gem, stats, group_witnesses)
         realized *= parts
+        snipe, freeze_every = None, 0.0
+        if own_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC and not one_button and not activator:
+            snipe = frozen_snipe(main_gem, group_witnesses)
+        if snipe:
+            # Its release is paid below and takes no general share of the time.
+            rest = min(0.28, max(0.0, raw_util_overhead - 0.048 * (snipe.index in other_manual_utils)))
+            own = realized / max(1e-9, eta_mana_solo * (1.0 - util_overhead))
+            paid_dps, freeze_every, eta_snipe = snipe_for_each_freeze(
+                snipe, game_data.gems_by_name.get(snipe.gem_name) if game_data else None, stats, own_rate, own, rest)
+            if paid_dps > realized:
+                realized, util_overhead, eta_mana_solo = paid_dps, rest, min(eta_mana_solo, eta_snipe)
+            else:
+                snipe = None
         proxy_rule_id = ""
         proxy_tier = 0
         proxy_bonus_dps = 0.0
@@ -1226,9 +1289,13 @@ def _paid_boss_cycle(
                     proxy_tier = int(proxy_res.tier)
         delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
         base_unthrottled = max(1.0, overlapped, stats.effective_dps)
-        mult = min(parts, max(0.02, realized / base_unthrottled))
+        mult = max(0.02, realized / base_unthrottled)
+        if not snipe:
+            mult = min(parts, mult)
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
+            freeze_release_index=snipe.index if snipe else 0,
+            freeze_release_seconds=round(freeze_every, 3) if snipe else 0.0,
             is_consume_payoff=False,
             shatter_group_index=shatter_group_index,
             shatter_cycle_seconds=shatter_cycle_seconds,
@@ -1243,7 +1310,7 @@ def _paid_boss_cycle(
             primer_buildup_rate_pct_per_sec=round(best_rate, 3),
             setup_uses=max(1, math.ceil(100.0 / max(0.1, best_b_use))) if can_freeze else 0,
             mana_throttle_mult=round(eta_mana_solo, 4),
-            own_mana_only=not (activator or opener or extra_mana or shatter_group_index or proxy_rule_id),
+            own_mana_only=not (activator or opener or extra_mana or shatter_group_index or proxy_rule_id or snipe),
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
             realized_paid_dps=round(realized, 2),
@@ -1377,7 +1444,6 @@ def _paid_boss_cycle(
 
     # Witnessed Pinnacle Freeze -> Payoff cycle!
     b_use = max(0.1, best_b_use)
-    k_uses = max(1, math.ceil(100.0 / b_use))
 
     # The chosen primer pays its own action time below. Other manual
     # utility still occupies the same fraction of the encounter.
@@ -1386,7 +1452,6 @@ def _paid_boss_cycle(
     primer = game_data.gems_by_name.get(best_gw.gem_name) if game_data else None
     dt_p, m_p_use, l_p_use = _freeze_action(best_gw, primer, best_gw, best_gw.reload_time)
 
-    t_setup = k_uses * dt_p
     is_same_weapon_xbow = is_xbow_main and (best_gw.reload_time > 0.0 or best_gw.bolt_count >= 1.0)
     t_switch = (
         0.0
@@ -1398,8 +1463,18 @@ def _paid_boss_cycle(
     main = next((w for w in group_witnesses if w.index == 1 and w.gem_name == main_gem.name), None)
     t_payoff, m_m_use, l_m_use = _freeze_action(stats, main_gem, main, m_reload)
 
-    raw_cycle_s = max(0.20, t_setup + t_switch + t_payoff)
-    cycle_mana = (k_uses * m_p_use) + m_m_use
+    # The first Freeze needs few hits, but each one raises the next threshold. A Frozen boss collects no buildup, so
+    # the main skill goes on with plain uses until the 4 seconds are over. A primer that is the main skill never stops.
+    from .combat_mechanics import FREEZE_SECONDS, freeze_interval
+
+    dt_p = max(0.05, dt_p)
+    every = freeze_interval(b_use / dt_p)
+    frozen_s = max(0.0, FREEZE_SECONDS - t_switch - t_payoff) if best_gw.index != 1 else 0.0
+    k_uses = max(1, math.ceil(100.0 / b_use), math.ceil((every - frozen_s - t_switch - t_payoff) / dt_p - 1e-9))
+    t_setup = k_uses * dt_p
+    plain_uses = frozen_s / max(0.05, t_payoff)
+    raw_cycle_s = max(0.20, t_setup + t_switch + t_payoff + frozen_s)
+    cycle_mana = (k_uses * m_p_use) + (1 + plain_uses) * m_m_use
     spend_rate = cycle_mana / raw_cycle_s
 
     if stats.blood_magic or stats.has_infernal_flame or spend_rate <= 0.1:
@@ -1429,15 +1504,15 @@ def _paid_boss_cycle(
     if not stats.projectiles_not_fired:
         payoff_hit *= overlap_main * parts
 
+    unfrozen_hit = (
+        (unfrozen_fallback_dps / max(0.25, stats.speed))
+        if (unfrozen_fallback_dps and unfrozen_fallback_dps > 0)
+        else payoff_hit * (0.12 if stats.projectiles_not_fired else 0.35)
+    )
     if best_gw.index == 1:
-        unfrozen_hit = (
-            (unfrozen_fallback_dps / max(0.25, stats.speed))
-            if (unfrozen_fallback_dps and unfrozen_fallback_dps > 0)
-            else (payoff_hit * 0.35)
-        )
         cycle_dmg = max(0, k_uses - 1) * unfrozen_hit + payoff_hit
     else:
-        cycle_dmg = (k_uses * p_volley_dmg) + payoff_hit
+        cycle_dmg = (k_uses * p_volley_dmg) + plain_uses * unfrozen_hit + payoff_hit
 
     paid_cycle_s = raw_cycle_s / max(0.12, eta_mana * (1.0 - util_overhead))
     realized_dps = cycle_dmg / paid_cycle_s
@@ -1458,7 +1533,9 @@ def _paid_boss_cycle(
         switch_seconds=round(t_switch, 3),
         payoff_seconds=round(t_payoff, 3),
         cycle_mana=cycle_mana,
-        cycle_life=k_uses * l_p_use + l_m_use,
+        plain_seconds=round(frozen_s, 3),
+        plain_hit=round(unfrozen_hit, 1) if frozen_s else 0.0,
+        cycle_life=k_uses * l_p_use + (1 + plain_uses) * l_m_use,
         mana_throttle_mult=round(eta_mana, 4),
         utility_overhead_frac=round(util_overhead, 4),
         shotgun_overlap=round(overlap_main, 3),

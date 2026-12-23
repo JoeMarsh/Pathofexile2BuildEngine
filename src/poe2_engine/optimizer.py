@@ -1366,7 +1366,7 @@ def _pick_utility_skill_groups(
             groups.append({"label": f"Boss Payoff ({payoff_nm})", "enabled": True, "includeInFullDPS": False, "gems": sb_gems})
             added_gem_names.add(payoff_nm.lower())
     if allow_auto_combo and mlow in ("ice shot", "lightning arrow") and "snipe" not in added_gem_names:
-        sn_gems = _attach_supports("Snipe", ("Window of Opportunity II", "Ambush", "Execute II"), max_sups=3)
+        sn_gems = _attach_supports("Snipe", ("Window of Opportunity II", "Concentrated Area", "Elemental Armament II"), max_sups=3)
         if sn_gems:
             groups.append({"label": "Boss Payoff (Snipe)", "enabled": True, "includeInFullDPS": False, "gems": sn_gems})
             added_gem_names.add("snipe")

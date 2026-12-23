@@ -435,7 +435,7 @@ def _cycle_costs(gem, on, paid, mapping):
                     cycleLife=st.life_cost + placements * partner.life_cost, cycleRate=duty / period)
     primer = witnesses.get(paid.primer_group_index)
     if primer and paid.is_consume_payoff and paid.setup_uses:
-        period = max(.2, paid.setup_seconds + paid.switch_seconds + paid.payoff_seconds)
+        period = max(.2, paid.setup_seconds + paid.switch_seconds + paid.payoff_seconds + paid.plain_seconds)
         return dict(cycleMana=paid.cycle_mana, cycleLife=paid.cycle_life, cycleRate=duty / period)
     if "channelling" not in gem.tags or st.speed <= 0:
         return {}

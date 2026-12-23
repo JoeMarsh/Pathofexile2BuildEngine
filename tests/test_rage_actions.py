@@ -127,3 +127,7 @@ def test_primer_and_payoff_are_weighted_by_actual_damage(gd):
     assert seq.weights == (0.125, 0.125, 0.75)
     assert seq.cycle_seconds == 3.5
     assert [x.cost for x in seq.actions] == [10, 10, 0]
+    # While the boss is still Frozen the main skill goes on without the bonus.
+    longer = rage_schedule(gem, stats(), [primer], gd, paid=replace(paid, plain_seconds=2, plain_hit=100))
+    assert longer.indices == (2, 2, 1, 1) and longer.cycle_seconds == 5.5
+    assert longer.weights == (0.1, 0.1, 0.6, 0.2)
