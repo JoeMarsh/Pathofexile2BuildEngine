@@ -275,6 +275,7 @@ class BuildStats:
     trigger_source: str = ""
     allocated_keystones: list[str] = field(default_factory=list)
     totem_reservation: dict = field(default_factory=dict)
+    placement_share: float = 0.0  # of the player's time, spent on placing the totems of the main skill again
     # Life, mana and ES that a leech still restores after its hit: per second, and for how many seconds.
     running_leech: dict = field(default_factory=dict)
     disabled_item_slots: list[str] = field(default_factory=list)
@@ -1015,6 +1016,10 @@ class EvaluationResult:
             from .toads import price
 
             stats = price(stats, raw["stats"]["toads"])
+        if stats.totem_reservation:
+            from .totem_placement import price as totem_price
+
+            stats = totem_price(stats, stats.totem_reservation)
         if stats.untimed_ratio < 1:
             main = str(raw.get("mainSkillName", ""))
             stats = replace(stats, untimed_ratio=next(

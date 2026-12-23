@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from poe2_engine import discharge
+from poe2_engine import discharge, totem_placement
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
 from poe2_engine.gas_rotation import pustules_kept
@@ -288,7 +288,8 @@ class PaidBossRotationMetrics:
     plain_seconds: float = 0.0  # plain uses of the main skill until a Frozen boss collects buildup again
     plain_hit: float = 0.0
     mana_throttle_mult: float = 1.0
-    own_mana_only: bool = False  # the throttle waits for nothing but the main skill's own cost
+    own_mana_only: bool = False  # the throttle waits for nothing but the main skill's own cost and `partner_mana`
+    partner_mana: float = 0.0  # per second, for a combo partner whose casts the encounter still has to pay
     utility_overhead_frac: float = 0.0
     shotgun_overlap: float = 1.0
     realized_paid_dps: float = 0.0
@@ -637,6 +638,7 @@ def charge_totem_capacity(gem, stats):
     Only the effective reservation from this active socket and the charge
     waiver currently establish a sustained placement. Preview has already
     subtracted it. Socketed generators do not constitute a charge timeline.
+    A reservation that the registry does not pay for supports none either.
     """
     if not {"totem", "conditional"}.issubset(getattr(gem, "tags", None) or ()):
         return None
@@ -647,6 +649,8 @@ def charge_totem_capacity(gem, stats):
     paid = float(data.get("reserved") or 0)
     free = float(stats.spirit_unreserved)
     if count <= 0 or paid <= 0 or not math.isfinite(paid) or not math.isfinite(free):
+        return 0
+    if not totem_placement.paid(gem):
         return 0
     available = math.floor((free + paid) * count / paid + 1e-8)
     return max(0, min(available, int(stats.active_totem_limit)))
@@ -1163,7 +1167,7 @@ def _paid_boss_cycle(
         selected = next((g for g in (group_witnesses or ()) if g.index == 1
                          and g.gem_name == main_gem.name and getattr(g, "infusion_element", "")), None)
         priced_fire = selected and selected.infusion_element == "fire" and selected.infusion_base_dps > 0 and selected.own_dps > 0
-        partner_mult = 1.0
+        partner_mult, costed, paid_partner, before_partner = 1.0, stats, None, stats
         pair = None if one_button else single_charge_source(game_data, main_gem, main_supports, stats, group_witnesses)
         if opener and stats.speed > 0:
             partner_mult, costed = melee_setup_costs(
@@ -1178,14 +1182,24 @@ def _paid_boss_cycle(
                     continue  # paid by the witnessed infusion cycle below
                 if gw is opener or gw is pair or (oil and gw is oil.grenade):
                     continue
-                if storm_keeps_falling or requires_mana_fuel_spending(main_gem):
-                    break  # The storm falls on during the cast. The burn model pays for the casts that refuel Incinerate.
+                if requires_mana_fuel_spending(main_gem):
+                    break  # The burn model pays for the casts that refuel Incinerate.
                 if gw.index != 1 and gw.label.lower().startswith("combo (") and not gw.is_minion and not gw.is_meta:
                     # The speed of a skill with a cooldown includes the wait. Only the action takes the player's time.
                     p_dt = (1.0 / max(0.35, gw.speed, gw.action_rate)) + (CROSSBOW_AMMO_SWITCH_SECONDS * 2.0 if is_xbow_main else 0.0)
                     # Periodic 4.0s debuff/infusion/rod refresh overhead
                     interval = max(4.0, gw.cooldown)
+                    if storm_keeps_falling:
+                        p_dt = 0.0  # the storm falls on during the cast
                     partner_mult *= min(1.0, interval / (interval + p_dt))
+                    # A wall pays its trigger below. Curses, Marks and Offerings are upkeep already.
+                    if gw.mana_cost > 0 and not (gw.trigger_rate or shatter_pair or utility_upkeep([gw])):
+                        paid_partner = gw
+                        spent = stats.upkeep_mana + gw.mana_cost / (interval + p_dt)
+                        stats, costed = replace(stats, upkeep_mana=spent), replace(costed, upkeep_mana=spent)
+                        eta_mana_solo, _ = mana_sustainability_factor(
+                            activator.mana_cost if activator and not opener else costed.mana_cost,
+                            max(0.25, activator.speed if activator and not opener else stats.speed), costed)
                     break
 
         if oil:
@@ -1392,7 +1406,8 @@ def _paid_boss_cycle(
             rest = min(0.28, max(0.0, raw_util_overhead - 0.048 * (snipe.index in other_manual_utils)))
             own = realized / max(1e-9, eta_mana_solo * (1.0 - util_overhead))
             paid_dps, freeze_every, eta_snipe = snipe_for_each_freeze(
-                snipe, game_data.gems_by_name.get(snipe.gem_name) if game_data else None, stats, own_rate, own, rest)
+                snipe, game_data.gems_by_name.get(snipe.gem_name) if game_data else None,
+                before_partner if snipe is paid_partner else stats, own_rate, own, rest)
             if paid_dps > realized:
                 realized, util_overhead, eta_mana_solo = paid_dps, rest, min(eta_mana_solo, eta_snipe)
             else:
@@ -1402,13 +1417,13 @@ def _paid_boss_cycle(
         proxy_bonus_dps = 0.0
         proxy_trace: list = []
         if not shatter_pair and not one_button and group_witnesses:
-            proxy_res = evaluate_tier1_proxy_rotation(
-                main_gem, stats, group_witnesses, game_data, one_button=one_button, allow_tier2=False,
+            proxy_res = evaluate_tier1_proxy_rotation(  # pays the Mana of what it places by itself
+                main_gem, before_partner, group_witnesses, game_data, one_button=one_button, allow_tier2=False,
                 trace=proxy_trace,
             )
             if proxy_res is not None and proxy_res.active and proxy_res.tier == 1:
                 # The skills go on as priced. Shockwaves or bolts come on top, less the placement and its Mana.
-                proxy_realized = realized + proxy_res.bonus_dps * (1.0 - util_overhead)
+                proxy_realized = realized + proxy_res.bonus_dps * max(0.0, 1.0 - util_overhead - stats.placement_share)
                 if proxy_realized > realized:
                     proxy_bonus_dps = max(0.0, proxy_realized - realized)
                     realized = proxy_realized
@@ -1435,6 +1450,8 @@ def _paid_boss_cycle(
             opener or pair or shatter_pair or proxy_rule_id or priced_fire or activator or snipe or infusion_mult < 1
         ) else 0.0
         realized += oil_burn
+        # These prices keep their throttle in the encounter, so it holds the partner's Mana as well.
+        keeps_throttle = oil or activator or opener or shatter_group_index or proxy_rule_id or snipe
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
             freeze_release_index=snipe.index if snipe else 0,
@@ -1455,7 +1472,8 @@ def _paid_boss_cycle(
             primer_buildup_rate_pct_per_sec=round(best_rate, 3),
             setup_uses=max(1, math.ceil(100.0 / max(0.1, best_b_use))) if can_freeze else 0,
             mana_throttle_mult=round(eta_mana_solo, 4),
-            own_mana_only=not (oil or activator or opener or extra_mana or shatter_group_index or proxy_rule_id or snipe),
+            own_mana_only=not (keeps_throttle or extra_mana),
+            partner_mana=0.0 if keeps_throttle else round(stats.upkeep_mana - before_partner.upkeep_mana, 4),
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
             realized_paid_dps=round(realized, 2),

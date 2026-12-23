@@ -52,7 +52,7 @@ from poe2_engine.optimizer import (
     save_optimization_outputs,
     strip_rakiata_conflicting_utilities,
 )
-from poe2_engine import toads
+from poe2_engine import toads, totem_placement
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.rotation_payments import scored_evaluation
@@ -1032,7 +1032,7 @@ def resolve_totem_limit(
     if capacity is not None:
         # Keep a single proposal for tree search. The verifier rejects it
         # until the build can actually fund placement.
-        return max(1, min(3, capacity))
+        return max(1, min(totem_placement.MOST, capacity))
     return min(tot_lim, 6)
 
 
@@ -2655,7 +2655,7 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         rotation_notes = ", ".join(filter(None, (rotation_notes, f'{rp["mean"]:.1f} mean pre-use Rage')))
     # Map and boss encounters pay the skill's own mana from live pools each
     # tick. Only the steady-state scorer needs the long-horizon mana penalty.
-    # They don't charge a partner's mana, so a rotation with one keeps it.
+    # The Mana of a plain combo partner joins the upkeep below. Other rotations with one keep the penalty.
     pool_pays = False
     if ver_rep.valid and getattr(ver_rep.freeze_duty_cycle, "priced_infusion", False):
         from .combat_mechanics import infusion_encounter
@@ -2673,7 +2673,8 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
     if not ver_rep.rage_price.get("payment"):  # that replay already pays them
         from .rotation_optimizer import energy_shield_share, utility_upkeep
         boss_for_sim = replace(boss_for_sim, stats=replace(
-            boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button),
+            boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button)
+            + (ver_rep.freeze_duty_cycle.partner_mana if ver_rep.valid else 0.0),
             es_share=energy_shield_share(
                 boss_for_sim.stats, 1.0 if pool_pays else ver_rep.freeze_duty_cycle.mana_throttle_mult)))
     oil_burn = getattr(ver_rep.freeze_duty_cycle, "oil_burn_dps", 0.0) if ver_rep.valid else 0.0
@@ -2825,6 +2826,10 @@ def _run_loadout(
         if not (enable_uniques and toads.in_budget(tier)):
             raise ValueError(f"{gem.name} needs {toads.SUPPORT} and {toads.BOOTS}, which this budget cannot equip")
         bp_locked_uniques = [toads.BOOTS, *(u for u in bp_locked_uniques if u != toads.BOOTS)]
+    if totem_placement.paid(gem):
+        # Preview's damage does not depend on the keystone, so the search would not go there by itself.
+        bp_locked_keystones = [totem_placement.KEYSTONE,
+                               *(k for k in bp_locked_keystones if k != totem_placement.KEYSTONE)]
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     asc_low = asc.name.strip().lower()

@@ -68,21 +68,21 @@ def case(*witnesses):
     return SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=witnesses)
 
 
-def test_hazard_uses_spare_actions_and_one_trigger_output(gd):
+def test_hazard_of_the_main_trap_pays_one_trigger_output(gd):
     main = GroupWitness(1, "", "Shrapnel Trap", speed=2, cooldown=1, action_rate=2)
     extra = GroupWitness(2, "", "Cluster Trap", speed=2, action_rate=2, impale_applications_per_hit=3,
                          average_damage=50, mana_cost=5)
     proc = GroupWitness(3, "", "Dart Traps", projectile_count=4)
 
     def evaluate(config, active):
-        assert config == {"hazardTriggersPerSecond": 2}
-        return case(replace(proc, trigger_rate=1.5, own_dps=40))
+        assert config == {"hazardTriggersPerSecond": 1}, "no Trap weapon, so the second trap is not thrown"
+        return case(replace(proc, trigger_rate=0.75, own_dps=40))
 
     ev = case(main, extra, proc)
     st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate)
-    assert "1.500/s" in note
-    assert st.effective_dps == 190
-    assert st.effective_mana_drain_per_sec() == 25
+    assert "0.750/s" in note and "Cluster" not in note
+    assert st.effective_dps == 140
+    assert st.effective_mana_drain_per_sec() == 20
     assert ev.stats.effective_dps == 100
     # The same two subskills cannot be counted a second time.
     for bad in (replace(proc, included_in_full_dps=True), replace(proc, weapon_set=2)):
@@ -149,12 +149,13 @@ def test_vortex_replaces_shot_and_pays_for_one_setup(gd):
 
 
 def test_zero_cost_hazard_pays_the_full_cost_of_manual_setup(gd):
-    main = GroupWitness(1, "", "Shrapnel Trap", speed=1, action_rate=2)
-    extra = GroupWitness(2, "", "Cluster Trap", speed=1, action_rate=2, impale_applications_per_hit=3,
-                         average_damage=50, mana_cost=80)
+    main = GroupWitness(1, "", "Shrapnel Trap", speed=0.4, action_rate=2)
+    extra = GroupWitness(2, "", "Cluster Trap", speed=0.5, cooldown=2, stored_uses=2, action_rate=2,
+                         impale_applications_per_hit=3, average_damage=50, mana_cost=80)
     proc = GroupWitness(3, "", "Dart Traps")
     ev = case(main, extra, proc)
-    ev.stats = replace(ev.stats, mana_cost=0, mana_per_second_cost=0)
+    ev.stats = replace(ev.stats, speed=0.4, mana_cost=0, mana_per_second_cost=0, mana_regen=100,
+                       equipped_weapon1_type="Trap")
     st, _ = triggered_stats(gd, gd.find_gem(main.gem_name), ev,
-                            lambda *_: case(replace(proc, trigger_rate=2, own_dps=40)))
-    assert st.effective_mana_drain_per_sec() == 80
+                            lambda *_: case(replace(proc, trigger_rate=0.9, own_dps=40)))
+    assert st.effective_mana_drain_per_sec() == pytest.approx(0.5 * 80)

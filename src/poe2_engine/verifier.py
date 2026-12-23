@@ -129,6 +129,7 @@ class FreezeDutyCycle:
     payoff_seconds: float = 0.0
     mana_throttle_mult: float = 1.0
     own_mana_only: bool = False
+    partner_mana: float = 0.0
     shotgun_overlap: float = 1.0
     realized_paid_dps: float = 0.0
     burst_payoff_hit: float = 0.0
@@ -201,6 +202,7 @@ def compute_freeze_duty_cycle(
         payoff_seconds=paid.payoff_seconds,
         mana_throttle_mult=paid.mana_throttle_mult,
         own_mana_only=paid.own_mana_only,
+        partner_mana=paid.partner_mana,
         shotgun_overlap=paid.shotgun_overlap,
         realized_paid_dps=paid.realized_paid_dps,
         burst_payoff_hit=paid.burst_payoff_hit,

@@ -4683,48 +4683,139 @@
         "kind": "state",
         "name": "sustained charge or Spirit funded totem placements"
       },
-      "summary": "The initial placement cost does not establish repeatable boss placement. Charge supply, expiry, consumption and the effective reservation under Ancestral Bond need a shared time and resource budget.",
+      "summary": "An Ancestral Warrior Totem costs three Endurance Charges and no Mana to place. With the keystone Ancestral Bond it costs no charge, and every standing totem reserves 75 Spirit. Once this is verified, the engine pays the totems for a careful share of the time in which filmed totems stood and reached the boss, counts the pause of half an attack time after every slam, charges Mana for the slams of every totem, and takes the placement time from what the player does otherwise. At most ten stand. Placement by charges earns nothing, because no supply of Endurance Charges is proven. Spell Totem has not been filmed.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 active gem descriptions and Preview act_str.lua AncestralWarriorTotemPlayer and SummonMetaTotemSpellTotemPlayer, tree 1_0 node 45202, CalcDefence.lua reservation branch",
-        "url": "https://poe2db.tw/Ancestral_Bond",
+        "source": "PoE2 1.0 client: ActiveSkills 482, GrantedEffects 125, stat set 150 (three Endurance Charges, 8 seconds, limit 10 that nothing changes, 50% of the use time idle), passive keystone_ancestral_bond (node 45202). Spell Totem is stat set 152.",
+        "url": "https://poe2db.tw/us/Ancestral_Bond",
         "patch": "poe2_1.0",
         "stat_ids": [
           "active_skill_requires_X_endurance_charges",
           "active_skill_requires_X_power_or_endurance_charges",
-          "base_totem_duration"
+          "base_totem_duration",
+          "non_modifiable_totem_limit",
+          "ancestral_warrior_totem_total_use_time_%_as_idle_after_animation"
         ],
-        "validation": "1.0 stat sets 150 and 152 require three Endurance or three combined Power and Endurance charges respectively. Both have eight second base duration. At level 20 quality 0, Preview with connected Ancestral Bond reserved 75 Spirit per totem and waived charge cost. Two required 150, failing at 149. Without the waiver, spare Spirit and source names do not prove charge generation or sustained placement."
+        "validation": "Client data and three films of patch 1.0 by a Shaman and a Warbringer who pay with Spirit. Free Spirit falls by the same amount with every totem and comes back when it ends: 75 without reservation efficiency, 60 and 52 with it. The official 1.0.0 notes say that the player pays the cost of every skill that a totem uses. Preview reserves 75 for each totem as well, but lists every totem for the whole fight, leaves out the pause and shows the Mana of one totem."
       },
       "verification_questions": [
-        "From zero, two and three appropriate charges, compare first placement and a second after expiry with no replenishment, then with measured generation. Include inactive and disabled generators.",
-        "With and without Ancestral Bond compare otherwise identical setups around 75 and 150 available Spirit. Record per-socket effective reservation, count, charge spend, limit and release at expiry. Repeat with reservation modifiers."
+        "In which share of slam periods does a standing totem lower the life of the boss, for a third player of patch 1.0 or later?",
+        "How many slams a second does one totem make at a known attack time?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Measure charge generation, consumption, expiry and paid replacements in game. Compare effective reservation modifiers, both weapon sets and imported payload-selected groups. Do not credit socket names or unused Spirit as charge supply.",
+        "next": "Count slams that reach the boss for a third player, one window for each slam period. Prove a supply of Endurance Charges.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Names and spare Spirit cannot increase proposed count. A single unfunded search candidate receives no final placement credit. Repeat charge income is unresolved.",
-            "test": "tests/test_mark_charge_budget.py::test_mark_does_not_pay_for_conditional_totems"
+            "note": "While the part is supported by a verified rule, the search takes Ancestral Bond for an Ancestral Warrior Totem and asks for as many totems as the Spirit pays, ten at most. Until then it proposes one to three and finds the keystone by chance only.",
+            "test": "tests/test_totem_placement.py::test_the_search_asks_for_as_many_as_the_spirit_pays"
           },
           "engine": {
             "state": "partial",
-            "note": "The paid boss cycle and final verifier reject unfunded conditional main totems. Requested payload count cannot exceed the active reservation. Charge-only builds are conservatively excluded pending a shared ledger.",
-            "test": "tests/test_mark_charge_budget.py::test_conditional_totem_reservation_preview"
+            "note": "The paid boss cycle and the verifier refuse a totem without reserved Spirit. With the rule open the price counts the standing share, the pause, the Mana of every totem and the placement time. With the rule closed neither totem earns anything, so a build that rests on one is refused.",
+            "test": "tests/test_totem_placement.py::test_preview_builds"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge reads the active Ancestral Bond reservation. Preview tests cover both conditional totems with and without the waiver, the second placement threshold and stale payload count. Raw PoB DPS alone can include unfunded placements.",
-            "test": "tests/test_mark_charge_budget.py::test_conditional_totem_reservation_preview"
+            "note": "The bridge reads reservation, duration and placement time of the active totem. Preview does not read ancestral_warrior_totem_total_use_time_%_as_idle_after_animation and lists the slams 1.5 times too fast.",
+            "test": "tests/test_totem_placement.py::test_preview_builds"
           },
           "optimizer": {
             "state": "partial",
             "note": "The native imported-build optimizer uses the shared count helper. Compare charge and reservation witnesses on both weapon sets."
           }
+        }
+      },
+      "parts": {
+        "reserved_spirit": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Ancestral Warrior Totem with Ancestral Bond: 75 Spirit for each standing totem before reservation efficiency, no charge and no Mana for the placement, at most ten. Share of the wanted totems that stand: five boss fights 0.93, 0.99, 0.61, 0.95 and 0.90, low end of a 90% interval 0.72. Two map runs 0.79 and 0.59, low end over all seven 0.69. Standing totems do not always reach a boss that moves: half seconds in or next to which its life fell were 9 of 10 (Arbiter), 9 of 16 (Ravenlord) and 69 of 70 (The Beast). Standing times reach 0.85, 0.56 and 0.92, low end of a 90% interval 0.46, divided by the 0.90 that the boss fight already takes off. Counting only the half second itself gives 7 of 10, 5 of 16 and 56 of 70 and a share of 0.21 instead of 0.51. The count decides, so nothing is paid.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "AncestralWarriorTotemPlayer",
+              "stat_set": 150,
+              "ids": [
+                "active_skill_requires_X_endurance_charges",
+                "base_totem_duration",
+                "non_modifiable_totem_limit",
+                "ancestral_warrior_totem_total_use_time_%_as_idle_after_animation"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "PassiveSkills keystone_ancestral_bond",
+              "text": "Your Totem Limit is doubled. No Charge requirement for placing Totems. Totems reserve 75 Spirit each."
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://pathofexile2.com/community/post/683"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=7QNOLjFwyEs",
+              "conditions": "Shaman, 3:41 to 4:12 Arbiter of Divinity, 5:10 to 5:23, 6:23 to 7:23 and 26:09 to 26:34, one to two samples a second. Ten totems, free Spirit 537 falls by 52 with each. Nine placements in 2.95 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=1dfkTZMZTN8",
+              "conditions": "Warbringer, 0:16 to 1:27, The Beast, 72 samples. Four totems, free Spirit 343, 268, 193, 118 and 43."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=NfFtKElxC9s",
+              "conditions": "The Shaman of the first film in two maps, 0:50 to 2:15 and 2:21 to 3:48, 174 samples, nine totems at 60 Spirit"
+            }
+          ],
+          "next": "Count the share of slam periods in which a standing totem lowers the boss's life, with a third player. The length of a window is fixed before the count."
+        },
+        "endurance_charges": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Placement for three Endurance Charges each. One film shows ten totems without any reserved Spirit, but no verified rule supplies Endurance Charges.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=im-WxCxsiXo",
+              "conditions": "Warbringer, 0:14 to 1:07, 54 samples of a montage: ten totems in 53 of them, Spirit 10 of 100 throughout"
+            }
+          ],
+          "next": "Prove one supply of Endurance Charges and its rate."
+        },
+        "spell_totem": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Spell Totem with Ancestral Bond. Same keystone, other limit, spells instead of slams.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "SummonMetaTotemSpellTotemPlayer",
+              "stat_set": 152,
+              "ids": [
+                "active_skill_requires_X_power_or_endurance_charges",
+                "base_totem_duration"
+              ]
+            }
+          ],
+          "next": "Count a boss fight with Spell Totem."
         }
       }
     },
@@ -5360,7 +5451,7 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "The verifier rejects incompatible active weapons. Check swaps and final gear enrichment."
+            "note": "The verifier rejects incompatible active weapons. Check swaps and final gear enrichment. A second trap in turn needs the weapon too."
           },
           "optimizer": {
             "state": "partial",
@@ -10098,7 +10189,7 @@
         "kind": "skill",
         "name": "Dart Traps"
       },
-      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps the first time an enemy sets off a hazard of the player. One of the four darts can hit a lone boss. The engine keeps the cooldown, gives nothing for the six stored uses and counts 0.47 dart hits per activation, the low end of 4 out of 4 on film. It also throws other traps in the gaps of the cooldown, as players do. A trap that rearms and a hazard that only runs out fire no darts in the price.",
+      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps the first time an enemy sets off a hazard of the player. One of the four darts can hit a lone boss. The engine keeps the cooldown, gives nothing for the six stored uses and counts 0.47 dart hits per activation, the low end of 4 out of 4 on film. Other traps are thrown only under several_traps_in_turn. A trap that rearms and a hazard that only runs out fire no darts in the price.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -10110,7 +10201,7 @@
           "skill_is_triggered_when_your_hazard_triggers",
           "base_number_of_projectiles"
         ],
-        "validation": "Client text and two 1.0 films. Arbiter of Divinity, 0:36.4 to 0:37.4: a trap goes off, one extracting hit follows, and Impales stay on the boss unused. The Bodach, 0:20.47 to 0:20.83: one dart hit, seen by its Maim, and no second one. No film shows a trap that rearms and fires darts a second time: Living Lightning may extract too and blurs the count. Shrapnel Trap in endgame hardcore, raw boss damage: 68,919 without both rules, 165,495 when only first activations fire darts, 246,048 with rearms. The engine paid both effects without a rule until 22 December 2026. 30 saved builds use them. Repriced without both, three fell from 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points. 74% of 1,779 public Infiltrators with Dart Traps link Living Lightning II. On the Arbiter film its beams cross the boss at 0:37.05 to 0:37.35 without a damage step of their own or a lost Impale, so it earns nothing."
+        "validation": "Client text and two 1.0 films. Arbiter of Divinity, 0:36.4 to 0:37.4: a trap goes off, one extracting hit follows, and Impales stay on the boss unused. The Bodach, 0:20.47 to 0:20.83: one dart hit, seen by its Maim, and no second one. No film shows a trap that rearms and fires darts a second time: Living Lightning may extract too and blurs the count. Until rules v3.23 the price also held the other traps of the build in full, although nothing had proven them, which made the first figures for this rule too high. The engine paid both effects without a rule until 22 December 2026. 30 saved builds use them. Repriced without both, three fell from 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points. 74% of 1,779 public Infiltrators with Dart Traps link Living Lightning II. On the Arbiter film its beams cross the boss at 0:37.05 to 0:37.35 without a damage step of their own or a lost Impale, so it earns nothing."
       },
       "verification_questions": [
         "Does a trap that rearms and goes off again fire Dart Traps again?"
@@ -10684,7 +10775,7 @@
     },
     {
       "id": "several_traps_in_turn",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Two or more trap skills"
@@ -10693,7 +10784,7 @@
         "kind": "state",
         "name": "One player throwing them in turn"
       },
-      "summary": "Every trap skill has its own cooldown and stored uses, so a player can throw several of them in turn against a lone boss. The throws share the player's time, mana and one limit of five traps. The engine pays one main trap. Other traps only count as fuel for Dart Traps, whose rule is unverified, so a second trap earns nothing.",
+      "summary": "Every trap skill has its own cooldown and stored uses, so a player can throw several of them in turn at a lone boss. The throws share the player's time, mana and one trap limit, which the calculator supplies. The engine keeps the throws of the main trap and fits other traps of the build in between, at most 0.9 throws a second together, and counts half a hit for each throw. Extra traps of one throw, the second hit of a second trap that rearms and second traps against packs earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -10704,27 +10795,137 @@
         "stat_ids": [
           "base_number_of_traps_allowed"
         ],
-        "validation": "Two 1.0 films, skill counters read frame by frame. https://www.youtube.com/watch?v=cll27uP15aM 48:16.75 to 48:39, Arbiter of Divinity: at least 9 Freezing Traps, 8 Cluster Traps and 4 Shrapnel Traps in 22.25 seconds, both cooldowns refill side by side and mana stays above 640 of 979. https://www.youtube.com/watch?v=N0u30qGxu-g 0:24 to 0:47.8: 21 Shrapnel Traps and 4 throws of Weaver's Trap, about one throw per second. Five imported hardcore Freezing Trap characters, repriced with all their traps, 0.9 throws per second, own cooldowns, mana and limit: 1.7 to 3.3 times the damage of Freezing Trap alone over 20 seconds, 1.9 to 3.3 over 60."
+        "validation": "Two 1.0 films, skill counters read frame by frame. https://www.youtube.com/watch?v=cll27uP15aM 48:16.75 to 48:39, Arbiter of Divinity: at least 9 Freezing Traps, 8 Cluster Traps and 4 Shrapnel Traps in 22.25 seconds, both cooldowns refill side by side and mana stays above 640 of 979. https://www.youtube.com/watch?v=N0u30qGxu-g 0:24 to 0:47.8: 21 Shrapnel Traps and 4 throws of Weaver's Trap, about one throw per second. Five imported hardcore Freezing Trap characters, repriced with all their traps, 0.9 throws per second, own cooldowns, mana and limit: 1.7 to 3.3 times the damage of Freezing Trap alone over 20 seconds, 1.9 to 3.3 over 60. Counted again on 23 December 2026, every 0.05 seconds, on films from before patch 1.0.1 (17, 19 and 20 December). Arbiter of Divinity, first player: 8 of 9 traps hit, 0.45 to 1.1 seconds after the throw. Arbiter of Divinity, second player: 17 of 20 hit after 0.35 to 0.7 seconds, 0.94 traps per second. The Aberration, third player, a boss that moves: 17 hits for 30 traps when every trap of Weaver's Trap counts as a throw, up to 1.6 seconds after the throw. Together 42 of 59, low end of a 90% interval 0.60."
       },
       "verification_questions": [
-        "How long does a trap thrown at a moving boss wait until it is set off?"
+        "What share of traps hits a boss that moves, counted by a number of its own such as Impales?",
+        "Does a second trap that rearms hit a moving boss again?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Read the wait from more boss films, then build the rotation as designed.",
+        "next": "Patch 1.0.1 changes traps. Count throws, hits and the wait again on a 1.0.1 film, then read the distance between the traps of one throw.",
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "hazard_rotation fills cooldown gaps, but only to fire Dart Traps."
+            "state": "partial",
+            "note": "hazard_rotation.traps_in_turn pays it behind the gate. The main trap keeps its throws.",
+            "test": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs"
           },
           "trainer": {
-            "state": "missing",
-            "note": "A second trap earns nothing."
+            "state": "partial",
+            "note": "Bosses and rare monsters only. With the rule open the search adds two traps while skill slots are free.",
+            "test": "tests/test_traps_in_turn.py::test_search_offers_two_traps_only_with_the_rule"
           },
           "optimizer": {
             "state": "missing",
             "note": "The partner search does not try trap skills as damage partners."
           }
+        }
+      },
+      "parts": {
+        "throws": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Different trap skills thrown in turn at a lone boss with a Trap weapon in hand, each with its own cooldown and stored uses.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=cll27uP15aM",
+              "conditions": "48:16.40 to 48:39.50: Freezing, Cluster and Shrapnel Trap in turn. Their counters fall and refill side by side."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=N0u30qGxu-g",
+              "conditions": "0:26.40 to 0:33.80 and 0:39.00 to 0:45.30: Shrapnel Trap and Weaver's Trap in turn, both counters refill side by side."
+            }
+          ],
+          "control": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs",
+          "next": "A 1.0.1 film."
+        },
+        "boss_hits": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Traps thrown at a lone boss that hit it once, rearmed ones not counted, half of them.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=nnCVVi0Ka4A",
+              "conditions": "0:35.90 to 0:39.10: 9 traps, 8 hits"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=cll27uP15aM",
+              "conditions": "48:16.40 to 48:39.50: 20 traps, 17 hits"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=N0u30qGxu-g",
+              "conditions": "0:26.40 to 0:33.80 and 0:39.00 to 0:45.30: 30 traps with those of Weaver's Trap, 17 hits"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=N0u30qGxu-g",
+              "conditions": "Second auditor, this film and https://www.youtube.com/watch?v=cll27uP15aM together, only throws without other damage around them: 12 of 20 hit within 0.8 s, 16 of 20 within 1.3 s"
+            }
+          ],
+          "control": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs",
+          "next": "Thirty throws on a 1.0.1 film, counted by the Impale number."
+        },
+        "traps_of_one_throw": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Extra traps of the same throw that hit a lone boss, hazard_rotation.SPACING.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/24252",
+              "text": "thrown in an arc similar to multiple projectiles rather than grouped together, with a large minimum distance between where they land"
+            }
+          ],
+          "control": "tests/test_traps_in_turn.py::test_traps_of_one_throw_count_by_radius_and_spacing",
+          "next": "Read the distance from the 1.0.1 client data or measure it on a 1.0.1 film."
+        },
+        "rearmed_second_trap": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "The second activation of a second trap after it rearmed.",
+          "evidence": [],
+          "control": "tests/test_traps_in_turn.py::test_the_trap_limit_is_shared",
+          "next": "Count a film with Rearm on a second trap."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, cooldown and stored uses of the trap skills",
+          "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:35.90 to 0:39.10",
+          "https://www.youtube.com/watch?v=cll27uP15aM 48:16.40 to 48:39.50",
+          "https://www.youtube.com/watch?v=N0u30qGxu-g 0:26.40 to 0:33.80 and 0:39.00 to 0:45.30",
+          "https://www.youtube.com/watch?v=nHMdO_w_k7k, at least 25 throws in 22.7 s"
+        ],
+        "checked_by": "Two auditors, the second one with own frame counts of three players, one of them new, 23 December 2026. The second one had seen the counts of the first in the code. The integrator read both patches.",
+        "refutation": "Looked for a shared cooldown and found none. Shifted the throw times at random: a damage step follows 59 to 75% of them, against 70 to 76% of the real throws, so the count of 42 of 59 proves little and its rate of 0.6 does not stand. The count by the Impale number, 25 of 39, has no such problem but was not repeated by the second auditor. Throws in quiet stretches hit 16 of 20 times within 1.3 seconds. Found three ways past the first patch (wrong weapon, a trap inside Weaver's Trap, packs) and a way past the cap on throws, all closed.",
+        "score_effect": "11 saved Infiltrators, same seeds. Dart Traps no longer pay the other traps in full: the best Shrapnel Trap falls from 35.6 to 31.4 in endgame hardcore and from 30.7 to 29.2 in endgame. The open rule then moves a build by at most 1.4 points, measured at 0.6 hits.",
+        "overturned_by": "A film in which two trap skills share a cooldown. At least 30 throws at bosses, counted by the Impale number or in quiet stretches, with a low end under 0.5. A second boss that moves with fewer than 4 hits in 10. Patch 1.0.1 (https://pathofexile2.com/community/post/24252) changes several traps in one throw, rearming, the bombs of Cluster Trap and the limit, so every number here is read again after it.",
+        "rate": {
+          "value": 0.5,
+          "unit": "hits on a lone boss per thrown trap",
+          "basis": "25 of 39 throws counted by the Impale number, lower end of a 90% interval. 0.4 would fit a boss that keeps moving."
         }
       }
     },
@@ -10757,12 +10958,12 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Count the wait until a boss sets off a trap, see several_traps_in_turn.",
+        "next": "Settle whether a trap that waits to rearm counts against the limit.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Repeats after a rearm stop at the limit. Flight time and the wait for the boss are not counted, nor is Contingency Plan.",
-            "test": "tests/test_hazard_rotation.py::test_all_traps_share_the_limit_and_a_new_one_removes_the_oldest"
+            "note": "Repeats after a rearm stop at the limit. Second traps in turn share it with one second of waiting for each throw, behind their own rule. Contingency Plan is not counted.",
+            "test": "tests/test_hazard_rotation.py::test_the_limit_removes_the_oldest_trap_of_the_main_skill"
           },
           "pob2": {
             "state": "partial",
@@ -13272,12 +13473,13 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Client text: Take 30% less Damage. 4 seconds after being Damaged by an Enemy Hit, take Damage equal to 30% of that Hit's Damage. Boss fights and, since v3.21, maps charge the stricter reading: what comes back is 30/70 of the damage taken, so a hit costs as much as without the passive.",
+        "source": "Client text: Take 30% less Damage. 4 seconds after being Damaged by an Enemy Hit, take Damage equal to 30% of that Hit's Damage. Boss fights and, since v3.21, maps charge the stricter reading: what comes back is 30/70 of the damage taken, so a hit costs as much as without the passive. On one 1.0 film the loss comes 4.0 to 4.1 seconds after the hit and the clearer pairs show 1 to 23 percent of the damage taken coming back, not 43. The film does not show the type of the hits, so it cannot tell which reduction applies, and other pairs of the same player read about 32 percent.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "chronomancer_damage_taken_+%_final",
           "chronomancer_take_%_of_hit_damage_4_seconds_after_being_hit"
-        ]
+        ],
+        "url": "https://www.youtube.com/watch?v=Q0nxabRV4j4"
       },
       "verification_questions": [
         "Is the returned damage reduced by the 30% less damage as well, and by resistances and armour a second time?",
@@ -13292,10 +13494,10 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The best Chronomancer Flameblast survives 63 of 100 maps. With the returned part reduced as well it would be 74 and with nothing charged 93."
+            "note": "Paid at the strict reading. Read as 30% of the damage taken, a Chronomancer with Flameblast gains 5.3 points, one with Ice Nova 2.6 and a one-button Rapid Shot 2.1. If this is wrong, these builds are rated too low and never too high."
           }
         },
-        "next": "Find a 1.0 film of a Chronomancer that shows a hit and the life or Energy Shield lost 4 seconds later."
+        "next": "Find a second player with a hit whose damage type is known, best a physical or chaos hit, and the loss 4 seconds later. All at 30 percent or less would open the softer reading, about 43 would confirm the strict one."
       }
     },
     {

@@ -2124,7 +2124,12 @@ local function activeTotemReservation(env)
             local ge = skill.activeEffect.grantedEffect
             for _, gem in ipairs(grp.gemList or {}) do
                 if paid > 0 and gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect == ge then
-                    return { name = ge.name, reserved = paid, count = tonumber(gem.count) or 1 }
+                    local mods, cfg = skill.skillModList, skill.skillCfg
+                    local action = safeNum(env.player.output and env.player.output.ActionSpeedMod or 1)
+                    local speed = calcLib.mod(mods, cfg, "TotemPlacementSpeed") * (action > 0 and action or 1)
+                    return { name = ge.name, reserved = paid, count = tonumber(gem.count) or 1,
+                        duration = safeNum(mods:Sum("BASE", cfg, "TotemDuration")) * calcLib.mod(mods, cfg, "TotemDuration"),
+                        placement = safeNum(mods:Sum("BASE", cfg, "TotemPlacementTime")) / math.max(0.01, speed) }
                 end
             end
         end

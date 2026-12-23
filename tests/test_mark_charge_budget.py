@@ -53,7 +53,13 @@ def test_mark_does_not_pay_for_conditional_totems(gd):
 
 
 
-def test_charge_reservation_controls(gd):
+@pytest.fixture
+def reservation_counts(monkeypatch):
+    """The reservation itself, whatever the registry pays for it today."""
+    monkeypatch.setattr("poe2_engine.totem_placement.allowed", lambda *a, **k: True)
+
+
+def test_charge_reservation_controls(gd, reservation_counts):
     from poe2_engine.rotation_optimizer import charge_totem_capacity
 
     gem = gd.find_gem("Spell Totem")
@@ -71,7 +77,7 @@ def test_charge_reservation_controls(gd):
 
 
 @pytest.mark.parametrize("name,payload", [("Spell Totem", "Comet"), ("Ancestral Warrior Totem", "Sunder")])
-def test_conditional_totem_reservation_preview(gd, name, payload):
+def test_conditional_totem_reservation_preview(gd, reservation_counts, name, payload):
     from contextlib import closing
     import networkx as nx
     from poe2_engine.pob_runtime import PoBWorker

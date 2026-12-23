@@ -104,6 +104,8 @@ A fixed rule sets the status of a claim, so nobody has to approve claims one by 
 4. Fill in `checked`, `patch`, `sources` and `overturned_by`, the finding that would change the level. The coverage report lists level and date, so any rule can be looked up again.
 5. Check a rule again when a patch touches it, and when a build that relies on a `good` rule enters a top 20. A new patch takes the credit away until then. Downgrade by the same table, without asking.
 
+**Write down how to count before counting.** Two careful auditors read the same film and found that 21% or 51% of totem slams reached the boss, depending on which slams they counted as misses. Choosing between such numbers afterwards is choosing the result. State what counts as a try, what counts as a success and which tries are left out before the film is opened. Give the next auditor the same text. If two readings were already possible, the rule stays closed until another player's film is counted under one fixed text.
+
 ### Effort follows the damage a wrong rule could do
 
 | A leading or popular build could move by | Check |

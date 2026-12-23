@@ -7,7 +7,7 @@ import pytest
 
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.gear import GearPlan
-from poe2_engine.granted_synergies import append_granted_groups, discovery_blueprints, proven_notable
+from poe2_engine.granted_synergies import _TRAPS_IN_TURN, append_granted_groups, discovery_blueprints, proven_notable
 from poe2_engine.pob_optimizer import _infer_weapon_type, _main_weapon_set
 from poe2_engine.pob_runtime import BuildStats, GroupWitness
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
@@ -39,7 +39,9 @@ def test_ascendancy_source_required(gd, asc, main_name, grant, setup):
                if gd.nodes[n].get("name") == seed["required_ascendancy_notable"])
     assert not any(group.get("grantNode") for group in socket(gd, main))
     skills = socket(gd, main, nodes=[nid])
-    assert [group["gems"][0]["name"] for group in skills] == [grant, setup]
+    # A trap may bring up to two more traps, thrown in turn.
+    in_turn = [n for n in _TRAPS_IN_TURN if n != main_name][:2] if "trap" in main.tags else []
+    assert [group["gems"][0]["name"] for group in skills] == [grant, setup, *in_turn]
     assert skills[0]["grantNode"] == nid
     assert all(not group["includeInFullDPS"] for group in skills)
     for group in skills:
@@ -48,7 +50,7 @@ def test_ascendancy_source_required(gd, asc, main_name, grant, setup):
         assert all(gd.can_support_gem(gd.gems_by_name[active["name"]], gd.gems_by_name[s["name"]])
                    for s in supports)
     # Duplicating the same source must not duplicate groups.
-    assert len(socket(gd, main, nodes=[nid], groups=skills)) == 2
+    assert len(socket(gd, main, nodes=[nid], groups=skills)) == 2 + len(in_turn)
     automatic, = socket(gd, main, nodes=[nid], one_button=True)
     assert automatic["gems"][0]["name"] == grant
 

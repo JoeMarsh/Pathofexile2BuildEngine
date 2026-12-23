@@ -187,6 +187,23 @@ def _impale_setup(gd: GameData, main: GemInfo, level: int) -> GemInfo | None:
     return max(candidates, key=lambda skill: ("same target" in skill.description.lower(), skill.tier), default=None)
 
 
+# Damage of one throw in eight saved builds, best first. Preview priced every trap with the supports of the main skill.
+_TRAPS_IN_TURN = ("Null Trap", "Fire Trap", "Electrocution Trap", "Concussive Trap", "Freezing Trap")
+
+
+def _traps_in_turn(gd: GameData, main: GemInfo, level: int, skills: list[dict[str, Any]]) -> list[GemInfo]:
+    """The next best traps for the weapon of the main trap, up to three throws in turn. None while the rule is closed."""
+    from .official_credit import allowed
+
+    if not {"trap", "hazard"} <= set(main.tags) or not allowed(
+            "several_traps_in_turn", "throws", actor=main.name, source="search"):
+        return []
+    named = {g.get("name") for group in skills for g in group.get("gems", ())} | {main.name}
+    room = 2 - sum(n in named and n != main.name for n in _TRAPS_IN_TURN)
+    offers = [gd.gems_by_name[n] for n in _TRAPS_IN_TURN if n in gd.gems_by_name and n not in named]
+    return [g for g in offers if g.unlock_level <= level and set(g.weapon_types) & set(main.weapon_types)][:max(0, room)]
+
+
 # Candidates are preferences only. PoB support eligibility and family checks
 # still apply to each proposed combination.
 _PREFERENCES = {
@@ -196,6 +213,7 @@ _PREFERENCES = {
     "projectile copy": ("Multishot II", "Cooldown Recovery II", "Durability II", "Concentrated Area"),
     "hazard setup": ("Rearm II", "Cooldown Recovery II", "Concentrated Area"),
     "impale setup": ("Rapid Attacks II", "Ricochet II", "Fork", "Chain II"),
+    "trap in turn": ("Cooldown Recovery II", "Concentrated Area", "Elemental Armament II"),
 }
 
 
@@ -268,3 +286,7 @@ def append_granted_groups(
         setup = _impale_setup(gd, main, level)
         if setup:
             add(setup, "hazard setup" if "hazard" in setup.tags else "impale setup", "Setup")
+    for skill in _traps_in_turn(gd, main, level, skills):
+        from .optimizer import has_free_skill_slot
+        if has_free_skill_slot(dict(skills=skills, items=gear.items)):
+            add(skill, "trap in turn", "Setup")

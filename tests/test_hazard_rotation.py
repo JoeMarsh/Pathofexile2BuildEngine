@@ -55,13 +55,13 @@ def test_meta_throws_share_one_action_but_pay_each_payload(monkeypatch):
                          stats=BuildStats.from_dict({"speed": 1, "effectiveDPS": 100, "manaCost": 5}))
 
     def observe(config, active):
-        assert config["hazardTriggersPerSecond"] == pytest.approx(2.35 + 1.5 + 1)
+        assert config["hazardTriggersPerSecond"] == pytest.approx(2.35), "the main trap alone, see test_traps_in_turn.py"
         return ev
 
     monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda *_, **__: True)
     stats, _ = paid_hazards(gd, main, proc, ev, observe, False)
-    assert stats.effective_dps == 165  # main already includes all rearms
-    assert stats.effective_mana_drain_per_sec() == 15
+    assert stats.effective_dps == 140  # main already includes all rearms
+    assert stats.effective_mana_drain_per_sec() == 11
 
 
 def test_batches_free_actions_but_do_not_create_cooldown_charges():
@@ -93,7 +93,7 @@ def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():
     assert stats.total_dps == st.total_dps == 235
 
 
-def test_all_traps_share_the_limit_and_a_new_one_removes_the_oldest(monkeypatch):
+def test_the_limit_removes_the_oldest_trap_of_the_main_skill(monkeypatch):
     main = hazard("main", speed=2, action_rate=4, average_damage=100, hazard_rearm_chance=100, hazard_rearm_time=4)
     st = BuildStats.from_dict({"speed": 2, "totalDPS": 400, "effectiveDPS": 410})
     # Two throws a second lie 2 x (0.4 + 4) = 8.8 traps. Five leave 4.2 / 8 of the repeats.
@@ -108,7 +108,8 @@ def test_all_traps_share_the_limit_and_a_new_one_removes_the_oldest(monkeypatch)
         ev = SimpleNamespace(ok=True, active_weapon_set=1, stats=st, group_witnesses=[
             replace(main, trap_limit=limit), other, proc])
         paid_hazards(gd, ev.group_witnesses[0], proc, ev, lambda c, a: seen.append(c["hazardTriggersPerSecond"]) or ev, False)
-    assert seen == pytest.approx([2 + 4.2 / 4 + 1, 4 + 1 + (2.2 - .4) / 4, 6])
+    # The second trap is not thrown: its rule asks for a Trap weapon and leaves it no time beside two throws a second.
+    assert seen == pytest.approx([2 + 4.2 / 4, 4, 4])
 
 
 def test_preview_knows_the_trap_limit():

@@ -35,3 +35,40 @@ def test_every_use_costs_mana_once():
     assert utility_upkeep([main, cry()], one_button=True) == 0
     assert utility_upkeep([main, cry(label="Combo (Infernal Cry)")]) == 0, "the pair pays for its partner"
     assert utility_upkeep([GroupWitness(1, "", "Shield Wall", speed=2), cry()]) == 0, "the replay of a wall pays each cry"
+
+
+def nova(gd, *groups, name="Ice Nova", one_button=False, **st):
+    st = {**dict(effectiveDPS=100000, speed=2, hitChance=100, mana=600, manaRegen=100, manaCost=60), **st}
+    return evaluate_paid_boss_cycle(gd.find_gem(name), [], BuildStats.from_dict(st), [
+        GroupWitness(1, "", name, speed=2., stat_set=1), *groups], game_data=gd, one_button=one_button)
+
+
+def bomb(label="Combo (Frost Bomb)", name="Frost Bomb", mana=90., **more):
+    return GroupWitness(2, label, name, speed=.25, action_rate=2., cooldown=4., mana_cost=mana, **more)
+
+
+def test_a_combo_partner_costs_mana_and_not_only_time(gd):
+    alone, dear, free = nova(gd), nova(gd, bomb()), nova(gd, bomb(mana=0.))
+    # 100 a second and the pool over a minute feed 120. A bomb of 90 Mana every 4.5 seconds takes 20 of that.
+    assert alone.mana_throttle_mult == free.mana_throttle_mult == pytest.approx(110 / 120, abs=1e-4)
+    assert dear.mana_throttle_mult == pytest.approx(90 / 120, abs=1e-4)
+    assert dear.realized_paid_dps / free.realized_paid_dps == pytest.approx(90 / 110, abs=1e-3)
+    # The encounter takes both costs from the live pool, so it has to know the partner's.
+    assert dear.own_mana_only and dear.partner_mana == pytest.approx(20.) and free.partner_mana == alone.partner_mana == 0
+    cried = nova(gd, cry(label="Combo (Infernal Cry)", mana=90.))
+    assert cried.partner_mana > 0, "nobody else pays the cry of a combo"
+
+
+def test_a_partner_is_not_paid_twice(gd):
+    mark = nova(gd, bomb(label="Combo (Sniper's Mark)", name="Sniper's Mark", is_mark=True, duration=8.))
+    assert mark.partner_mana == 0 and mark.mana_throttle_mult < nova(gd).mana_throttle_mult, "a Mark is upkeep already"
+    assert nova(gd, bomb(trigger_rate=.2)).partner_mana == 0, "a triggered skill is not cast"
+    assert nova(gd, bomb(label="Clear (Frost Bomb)")).partner_mana == 0
+    assert nova(gd, bomb(), one_button=True).partner_mana == 0
+
+
+def test_a_storm_hides_the_time_of_its_partner_but_not_the_mana(gd):
+    storm = lambda *g: nova(gd, *g, name="Firestorm", skillDuration=6.)
+    alone, dear = storm(), storm(bomb())
+    assert storm(bomb(mana=0.)).realized_paid_dps == alone.realized_paid_dps
+    assert dear.partner_mana == pytest.approx(90 / 4) and dear.mana_throttle_mult <= alone.mana_throttle_mult

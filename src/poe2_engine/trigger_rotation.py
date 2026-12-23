@@ -74,8 +74,11 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
             updated = pack_copies(st, grant, gem)
             if updated is not st:
                 return updated, f"{grant.gem_name} pack copies"
+    from .hazard_rotation import pack_hazard_stats, paid_in_turn
+    paid = None if pack else paid_in_turn(gd, main, ev, one_button)
+    if paid:
+        return paid
     if main.hazard_rearm_time > 0:
-        from .hazard_rotation import pack_hazard_stats
         return pack_hazard_stats(st, main, pack), ""
     return st, ""
 
