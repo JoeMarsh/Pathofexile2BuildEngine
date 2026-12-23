@@ -228,6 +228,28 @@ def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return suspended
 
 
+def idle_warcries(witnesses: list[GroupWitness], payment: dict[str, Any] | None) -> set[str]:
+    """Socketed warcries that the paid wall rotation never shouts.
+
+    PoB grants the bonus of every socketed cry as if it were shouted on cooldown. A cry beside the wall is priced as one
+    of its triggers. If it sets off no wall, it costs no time and no Mana, so it may not empower anything either. A cry
+    of the other weapon set cannot set off the wall and pays the general share of the time instead.
+    """
+    wall = next((g for g in witnesses if g.index == 1), None)
+    if not payment or wall is None:
+        return set()
+    shouted = {payment["partner"], *(n for n, times in (payment.get("extra_triggers") or {}).items() if times > 0)}
+    return {g.gem_name for g in witnesses if g.warcry_cast_time > 0
+            and (not wall.weapon_set or g.weapon_set in (0, wall.weapon_set))} - shouted
+
+
+def _loud_warcries(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The warcry gems whose bonus PoB counts."""
+    return [g["gems"][0] for g in skills if g.get("enabled", True) and g.get("gems")
+            and g["gems"][0].get("enabled", True) and g["gems"][0].get("enableGlobal1", True)
+            and str(g["gems"][0].get("name", "")).endswith(" Cry")]
+
+
 def _activation_rates(stats: BuildStats, witnesses: list[GroupWitness], freeze: FreezeDutyCycle) -> dict[str, float]:
     freeze_rate = freeze.primer_buildup_rate_pct_per_sec if freeze.can_freeze_pinnacle else 0.0
     electro_rate = max([stats.electrocute_buildup_avg * stats.speed] + [
@@ -413,6 +435,8 @@ def witness_earned_config(
                 if g.get("enabled", True) is False:
                     continue
                 gn = str(g.get("name", "")).strip().lower()
+                if gn.endswith(" cry") and g.get("enableGlobal1", True) is False:
+                    continue  # The rotation never shouts it, see `idle_warcries`.
                 if gn:
                     util_gem_names.add(gn)
     equipped_names = {mlow} | sup_set | spirit_names | util_gem_names
@@ -566,7 +590,7 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     # snipers_mark_activation_reward cannot prove sustained charge supply.
     gen_frenzy = can_proc_cf
-    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy
+    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy, takes_found_frenzy
     if may_spend_frenzy(game_data, main_gem):
         source = None if one_button or stats.resonance_keystone else independent_source(witnesses)
         if source and stats.frenzy_capacity > 0:
@@ -603,7 +627,7 @@ def witness_earned_config(
         or has_combo_power_chimes
     )
     consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
-    consumes_frenzy_every_use = mlow in ("spiral volley",)
+    consumes_frenzy_every_use = takes_found_frenzy(game_data, main_gem, supports or ())
     if stats.resonance_keystone:
         if gen_frenzy and not consumes_power_every_use:
             cfg["usePowerCharges"] = True
@@ -1267,10 +1291,14 @@ def verify_build_spec(
         else (st.effective_dps * freeze_dc.duty_cycle_mult)
     )
     charge_payment = {}
-    if witnessed_cfg.get("overrideFrenzyCharges"):
+    from .charge_cycle import takes_one_charge
+    stock = witnessed_cfg.get("overrideFrenzyCharges")
+    if stock or takes_one_charge(main_gem):
         from dataclasses import asdict
         plan = evaluate_paid_boss_cycle(main_gem, main_sup_gems, st, groups, game_data, one_button=one_button).charge_cycle
-        if plan is None or plan.error or st.removable_frenzy != witnessed_cfg["overrideFrenzyCharges"]:
+        if not stock:
+            charge_payment = asdict(plan) if plan else {}  # without the pair, or if the plain use is stronger, none
+        elif plan is None or plan.error or st.removable_frenzy != witnessed_cfg["overrideFrenzyCharges"]:
             _add_violation("unpayable_charge_cycle", "check_producer_and_resources")
             warnings.append("charge_setup:" + ((plan.error if plan else "") or "inconsistent_charge_count"))
         else:
@@ -1295,6 +1323,17 @@ def verify_build_spec(
             _add_violation("unpayable_rotation", "repair_resource_costs")
             warnings.append(rage.rejection)
         witnessed_dps *= rage.factor
+        idle = idle_warcries(ev.group_witnesses, getattr(rage, "payment", None)) & {
+            g["name"] for g in _loud_warcries(skills_list)}
+        if idle:
+            quiet = copy.deepcopy(spec)
+            for gem in _loud_warcries(quiet["skills"]):
+                if gem["name"] in idle:
+                    gem["enableGlobal1"] = False
+            return verify_build_spec(
+                worker, game_data, quiet, main_gem, tier=tier, one_button=one_button,
+                run_partner_ablation=run_partner_ablation, inspect_roundtrip_xml=inspect_roundtrip_xml,
+                inspection_evidence=inspection_evidence, rotation_witness=rotation_witness)
     if charge_payment:
         from .charge_cycle import setup_crit_buff
         buff = setup_crit_buff(worker, work_spec, ev, charge_payment)
@@ -1421,7 +1460,10 @@ def verify_build_spec(
         warnings=warnings,
         repair_hints=hints,
         witnessed_config=witnessed_cfg,
-        suppressed_mark_buffs=[m["name"] for m in suspended_marks if not m["enableGlobal1"]],
+        # Warcries that the wall rotation never shouts go the same way, so every caller switches their bonus off too.
+        suppressed_mark_buffs=[m["name"] for m in suspended_marks if not m["enableGlobal1"]] + [
+            g["gems"][0]["name"] for g in skills_list if g.get("enabled", True) and g.get("gems")
+            and str(g["gems"][0].get("name", "")).endswith(" Cry") and g["gems"][0].get("enableGlobal1", True) is False],
         freeze_duty_cycle=freeze_dc,
         detonation_cycle=cycle,
         detonation_part=parts[1] if cycle else 0,

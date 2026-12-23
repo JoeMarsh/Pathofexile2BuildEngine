@@ -20,6 +20,7 @@ from . import mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
 from .boss_states import boss_in_presence
 from .rotation_optimizer import is_instant
+from .rotation_payments import scored_evaluation
 from .scoring import joint_fitness, score_evaluation
 from .support_recovery import _eligible
 from .tree_recovery import _graph, exchange_main_set_path, exchange_path, tree_issues
@@ -307,7 +308,8 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         ev = worker.evaluate_spec(dict(spec, includeExports=False))
         if not ev.ok:
             return None, ev
-        score = score_evaluation(ev, b.tier, b.gem, entry.estimated_divines + cost, combo_rotation_mult=b.mult,
+        scored, share = scored_evaluation(ev, b.report, b.mult, b.evaluation.stats)
+        score = score_evaluation(scored, b.tier, b.gem, entry.estimated_divines + cost, combo_rotation_mult=share,
                                  playstyle=entry.playstyle)
         if not score.feasible:
             return None, ev

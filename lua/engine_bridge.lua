@@ -2606,6 +2606,16 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			table.insert(appliedSupports, effect.srcInstance.nameSpec)
 		end
 	end
+	-- The part of each leech that runs for a second after the hit, per second.
+	local runningLeech = {}
+	for key, name in pairs({ life = "Life", mana = "Mana", es = "EnergyShield" }) do
+		local rate = safeNum(out[name .. "LeechRateTotal"]) - safeNum(out[name .. "LeechRateInstant"])
+		if name == "EnergyShield" and safeNum(out.LifeLeechRateTotal) == 0 then
+			rate = rate - safeNum(out.LifeLeechRateInstant) -- Immortal Ambition moves Life Leech here
+		end
+		local seconds = safeNum(out[name .. "LeechDuration"])
+		if rate > 0 and seconds > 0 then runningLeech[key] = { rate, seconds } end
+	end
 	local res = {
 		ok = true,
 		appliedSupports = appliedSupports,
@@ -2789,6 +2799,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			dealNoLightning = hasSkillOrGlobalFlag("DealNoLightning"),
 			activeTotemLimit = activeTotemLim,
 			totemReservation = activeTotemReservation(build.calcsTab.mainEnv),
+			runningLeech = runningLeech,
 			bleedDPS = safeNum(out.BleedDPS),
 			bleedDuration = safeNum(out.BleedDuration),
 			cullMultiplier = safeNum(out.CullMultiplier or 1),
@@ -3373,6 +3384,36 @@ local function collectGroupWitnesses()
 					frozenPartDamage = ok and other and safeNum(other.AverageDamage) or 0
 				end
 			end
+			-- The main skill takes a Frenzy Charge whenever Combat Frenzy or Engage has given one. That use has a part of its own.
+			local frenzyCooldown = gIdx == savedMainGrp and safeNum(build.calcsTab.mainEnv.modDB:Sum("BASE", nil, "CombatFrenzyCooldown")) or 0
+			local chargedPartDamage = 0
+			local refill = frenzyCooldown > 0
+			if not refill and gIdx == savedMainGrp and st1[SkillType.SkillConsumesFrenzyChargesOnUse] then
+				for _, other in ipairs(build.skillsTab.socketGroupList) do
+					local lead = other.enabled and other.gemList[1]
+					local effect = lead and lead.enabled and lead.gemData and lead.gemData.grantedEffect
+					refill = refill or effect and effect.skillTypes and effect.skillTypes[SkillType.SkillConsumesParried]
+						and effect.skillTypes[SkillType.GeneratesCharges]
+				end
+			end
+			if refill and gOut and ge and ge.statSets and gwGe == ge and gwSsIdx == 1
+				and st1[SkillType.SkillConsumesFrenzyChargesOnUse] then
+				local chargedSet
+				for i = 2, #ge.statSets do
+					local setLabel = tostring(ge.statSets[i].label)
+					if setLabel == "Frenzy-Charged" or setLabel == "Explosion" and not chargedSet then
+						chargedSet = i
+					end
+				end
+				local cf = chargedSet and ensureCalcFunc()
+				if cf then
+					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+					g1.statSet, g1.statSetCalcs = { [ge.id] = chargedSet }, { [ge.id] = chargedSet }
+					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+					chargedPartDamage = ok and other and safeNum(other.AverageDamage) or 0
+				end
+			end
 			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
@@ -3516,6 +3557,8 @@ local function collectGroupWitnesses()
 				timedPart = isTimedPart,
 				untimedDamage = untimedDamage,
 				frozenPartDamage = frozenPartDamage,
+				chargedPartDamage = chargedPartDamage,
+				frenzyCooldown = frenzyCooldown,
 				terminalStatSet = terminalStatSet,
 				terminalDPS = terminalDps,
 				terminalAverageDamage = terminalAvgDmg,

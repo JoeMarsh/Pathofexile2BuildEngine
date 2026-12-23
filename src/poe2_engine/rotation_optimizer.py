@@ -768,9 +768,13 @@ def snipe_for_each_freeze(
 
 def with_all_parts(stats: BuildStats, main_gem: GemInfo | None, group_witnesses, share: float) -> tuple[BuildStats, float]:
     """Move what the other hits of a use add beyond a full share into the damage. A share of time ends at 1."""
+    from .charge_cycle import charged_gain, found_charge_gain, independent_source
+
     if main_gem is None or share <= 1.0:
         return stats, share
-    more = share if frozen_snipe(main_gem, group_witnesses) else min(
+    own = next((g for g in group_witnesses or () if g.index == 1), None)
+    more = share if (frozen_snipe(main_gem, group_witnesses) or found_charge_gain(own, stats.speed, 0.0) > 1
+                     or charged_gain(own) > 1 and independent_source(group_witnesses)) else min(
         share, parts_at_once(main_gem, stats, group_witnesses))
     return (replace(stats, effective_dps=stats.effective_dps * more), 1.0) if more > 1.0 else (stats, share)
 
@@ -931,6 +935,8 @@ def _paid_boss_cycle(
             continue
         gw_low = str(gw.gem_name or "").strip().lower()
         lbl_low = str(gw.label or "").strip().lower()
+        if gw_low.endswith(" cry") and gw.warcry_cast_time <= 0 and gw.cooldown <= 0:
+            continue  # Switched off by `verifier.idle_warcries`: no bonus and no cast.
         # Triggers are automatic. Paid setup and projectile-copy actions
         # already contribute their own cast time to the rotation.
         if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator")):
@@ -1018,7 +1024,11 @@ def _paid_boss_cycle(
         stats,
     )
 
-    from .charge_cycle import cycle as charge_cycle, independent_source, may_spend_frenzy, needs_frenzy
+    from .charge_cycle import (
+        cycle as charge_cycle, found_charge_gain, independent_source, may_spend_frenzy, needs_frenzy, single_charge_source,
+        single_cycle)
+    from .combat_mechanics import freeze_interval
+    main_group = next((g for g in group_witnesses or () if g.index == 1), None)
     if main_gem.name == "Living Bomb":
         fill = living_bomb_cycle(stats, group_witnesses, one_button)
         if fill is None:
@@ -1084,6 +1094,7 @@ def _paid_boss_cycle(
                          and g.gem_name == main_gem.name and getattr(g, "infusion_element", "")), None)
         priced_fire = selected and selected.infusion_element == "fire" and selected.infusion_base_dps > 0 and selected.own_dps > 0
         partner_mult = 1.0
+        pair = None if one_button else single_charge_source(game_data, main_gem, main_supports, stats, group_witnesses)
         if opener and stats.speed > 0:
             partner_mult, costed = melee_setup_costs(
                 stats, main_gem, opener, opener_uses, fully_broken=bool(fracture),
@@ -1095,7 +1106,7 @@ def _paid_boss_cycle(
             for gw in group_witnesses or ():
                 if priced_fire and gw.gem_name == "Living Bomb":
                     continue  # paid by the witnessed infusion cycle below
-                if gw is opener:
+                if gw is opener or gw is pair:
                     continue
                 if storm_keeps_falling or requires_mana_fuel_spending(main_gem):
                     break  # The storm falls on during the cast. The burn model pays for the casts that refuel Incinerate.
@@ -1284,6 +1295,16 @@ def _paid_boss_cycle(
         )
         parts = parts_at_once(main_gem, stats, group_witnesses)
         realized *= parts
+        # The skill takes the charges that its own Freezes grant.
+        busy = eta_mana_solo * (1.0 - util_overhead)
+        found = found_charge_gain(main_group, stats.speed * busy, freeze_interval(own_rate * busy)) if can_freeze else 1.0
+        charged, charged_dps = None, 0.0
+        if pair and shatter_alt_base_dps is None:
+            # Uses in threes: a refill brings the charges, and its time, Life and Mana replace the plain share above.
+            charged = single_cycle(stats, pair, WEAPON_OR_SKILL_SWAP_SECONDS, 1 - (1 - util_overhead) * partner_mult, main_group)
+            if charged:
+                charged_dps = realized / max(1e-9, busy * partner_mult) * charged.gain * charged.uptime
+        realized *= found
         snipe, freeze_every = None, 0.0
         if own_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC and not one_button and not activator:
             snipe = frozen_snipe(main_gem, group_witnesses)
@@ -1318,9 +1339,20 @@ def _paid_boss_cycle(
                     proxy_tier = int(proxy_res.tier)
         delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
         base_unthrottled = max(1.0, overlapped, stats.effective_dps)
+        if charged_dps > realized:
+            return PaidBossRotationMetrics(
+                can_freeze_pinnacle=can_freeze, primer_group_index=1 if can_freeze else 0,
+                primer_skill_name=main_gem.name if can_freeze else "", primer_speed=stats.speed,
+                primer_buildup_per_use_pct=round(best_b_use, 3), primer_buildup_rate_pct_per_sec=round(best_rate, 3),
+                charge_cycle=charged, setup_uses=charged.uses, setup_seconds=charged.setup,
+                switch_seconds=charged.swap, payoff_seconds=charged.attack, cycle_mana=charged.mana,
+                cycle_life=charged.life, utility_overhead_frac=round(util_overhead, 4),
+                shotgun_overlap=round(overlap_main, 3), realized_paid_dps=round(charged_dps, 2),
+                duty_cycle_mult=round(charged_dps / base_unthrottled, 4),
+            )
         mult = max(0.02, realized / base_unthrottled)
         if not snipe:
-            mult = min(parts, mult)
+            mult = min(parts * found, mult)
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
             freeze_release_index=snipe.index if snipe else 0,
@@ -1728,10 +1760,19 @@ def _solo_pack_config(earned_cfg, level, main_skill):
 
 
 def _unspent_charges(cfg, game_data, gem):
-    """The main skill's charges are no supply for a pack skill that spends them all with every use."""
-    spent = {flag for flag, kind in (("usePowerCharges", "Power"), ("useFrenzyCharges", "Frenzy"))
-             if game_data.gem_has_skill_type(gem, f"SkillConsumes{kind}ChargesOnUse")}
+    """The configuration without the charges that this skill spends with its uses. A stock that is always full pays none."""
+    spent = {flag for kind in ("Power", "Frenzy", "Endurance") for flag in (f"use{kind}Charges", f"override{kind}Charges")
+             if flag in cfg and game_data.gem_has_skill_type(gem, f"SkillConsumes{kind}ChargesOnUse")}
     return {k: v for k, v in cfg.items() if k not in spent}
+
+
+def main_weapon_set(spec) -> int:
+    """The weapon set that the main skill's gem group is bound to."""
+    spec = spec or {}
+    active, groups = int(spec.get("activeWeaponSet") or 1), spec.get("skills") or [{}]
+    main = groups[int(spec.get("mainSocketGroup") or 1) - 1]
+    bound = [n for n in (1, 2, 3) if main.get(f"set{n}")]
+    return active if active in bound or not bound else bound[0]
 
 
 def optimize_clear_rotation(
@@ -1764,18 +1805,31 @@ def optimize_clear_rotation(
     if "minion" in {t.lower() for t in main_gem.tags}:
         return None, tree_sol.ws2_evaluation  # see trainer._army_against_packs
 
-    pack_cfg = _solo_pack_config(earned_cfg, tier.character_level, main_gem.name)
+    # Every use of the main skill pays for its charges, on packs as on bosses. Without a counted source it has none.
+    from poe2_engine.charge_cycle import (
+        found_charge_gain, independent_source, may_spend_frenzy, needs_frenzy, pack_stats, single_charge_source,
+        single_pack_stats, takes_found_frenzy)
+    pack_cfg = spare_cfg = _solo_pack_config(earned_cfg, tier.character_level, main_gem.name)
+    refill = refilled = None
+    if pack_cfg.get("overrideFrenzyCharges"):
+        spare_cfg = _unspent_charges(pack_cfg, game_data, main_gem)  # its refills are not there for another skill
+        if not one_button and (needs_frenzy(game_data, main_gem) or may_spend_frenzy(game_data, main_gem)):
+            refill = independent_source(tree_sol.evaluation.group_witnesses)
+    if refill is None:
+        pack_cfg = _unspent_charges(pack_cfg, game_data, main_gem)
 
-    clr_nodes = list(dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes]))
-    ws_map = {str(n): 1 for n in tree_sol.weapon_set1_nodes}
-    ws_map.update({str(n): 2 for n in tree_sol.weapon_set2_nodes})
-    active_ws = 2 if (enable_weapon_sets and ws_map) else 1
+    # Packs are attacked with the weapons and the passives of the set that the main skill is bound to. The other set can
+    # hold the weapons of a setup, and the gear plan of a fresh build does not even know them.
+    active_ws = main_weapon_set(verified_spec)
+    idle = set(tree_sol.weapon_set1_nodes if active_ws == 2 else tree_sol.weapon_set2_nodes)
+    clr_nodes = [n for n in dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes])
+                 if n not in idle]
 
     # 1. Baseline: Main skill solo pack-clear on Normal/Rare mobs (unfrozen 1-button pack clear)
     main_pack_spec = _build_spec_dict(
         cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
         clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-        pack_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+        pack_cfg, active_weapon_set=active_ws,
         utility_groups=[], game_data=game_data, main_count=1, one_button=True,
     )
     sync_main_skill_stat_set(main_pack_spec, main_gem, gear.offense_profile, game_data=game_data)
@@ -1808,7 +1862,23 @@ def optimize_clear_rotation(
         return replace(ev, stats=replace(ev.stats, effective_dps=ev.stats.effective_dps * price.factor))
 
     ev_main_pack = price_clear(main_gem, main_pack_spec, ev_main_pack, main_reference)
+    if ev_main_pack.ok and (refill or needs_frenzy(game_data, main_gem)):
+        paid = pack_stats(ev_main_pack.stats, refill, WEAPON_OR_SKILL_SWAP_SECONDS) if refill else None
+        ev_main_pack = replace(ev_main_pack, stats=paid or replace(ev_main_pack.stats, effective_dps=0.))
+    elif ev_main_pack.ok and takes_found_frenzy(game_data, main_gem, main_supports):
+        # Only the time in fights counts here, and only a pack that Freezes grants a charge.
+        from poe2_engine.sim import frozen_shares
+        st, groups = ev_main_pack.stats, tree_sol.evaluation.group_witnesses
+        own = next((g for g in groups or () if g.index == 1), None)
+        source = None if one_button else single_charge_source(game_data, main_gem, main_supports, st, groups)
+        paid = source and single_pack_stats(st, source, WEAPON_OR_SKILL_SWAP_SECONDS, own)
+        if paid:
+            refilled = replace(ev_main_pack, stats=paid)  # the maps decide between this and the plain use
+        frozen, _ = frozen_shares(st, main_gem.tags)
+        gain = found_charge_gain(own, st.speed, own.frenzy_cooldown / frozen) if own and frozen else 1.0
+        ev_main_pack = replace(ev_main_pack, stats=replace(st, effective_dps=st.effective_dps * gain)) if gain > 1 else ev_main_pack
     best_score = score_pack_clear_capability(main_gem, ev_main_pack, game_data)
+    also = [(score_pack_clear_capability(main_gem, refilled, game_data), None, refilled, False)] if refilled else []
     best_gem: GemInfo | None = None
     best_eval: EvaluationResult | None = ev_main_pack if ev_main_pack.ok else tree_sol.ws2_evaluation
     if requires_wall_shatter(main_gem):
@@ -1890,16 +1960,18 @@ def optimize_clear_rotation(
             if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
                 candidates.append(cg)
 
+    priced = [(best_score, best_gem, best_eval, False), *also] if best_eval is not None and best_eval.ok else []
     if not candidates:
+        if options is not None and also:
+            options += [p[1:] for p in priced]
         return best_gem, best_eval
 
-    priced = [(best_score, best_gem, best_eval, False)] if best_eval is not None and best_eval.ok else []
     max_sups = min(4, tier.support_slots)
     tried = 0
     for cand in candidates:
         if tried == 3:
             break
-        cand_cfg = _unspent_charges(pack_cfg, game_data, cand)
+        cand_cfg = _unspent_charges(spare_cfg, game_data, cand)
         already_equipped = cand.name.lower() in equipped_partner_supports
         if not enable_weapon_sets and not already_equipped:
             continue
@@ -1912,7 +1984,7 @@ def optimize_clear_rotation(
             cand_spec = _build_spec_dict(
                 cls, asc, tier.character_level, cand, eq_sups, spirit_gems, gear,
                 clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                cand_cfg, active_weapon_set=active_ws,
                 utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
         else:
@@ -1929,7 +2001,7 @@ def optimize_clear_rotation(
             cand_spec = _build_spec_dict(
                 cls, asc, tier.character_level, cand, seed_sups, spirit_gems, gear,
                 clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                cand_cfg, active_weapon_set=active_ws,
                 utility_groups=[], game_data=game_data, main_count=1, one_button=True,
             )
             try:
@@ -1974,7 +2046,7 @@ def optimize_clear_rotation(
                         cand_spec = _build_spec_dict(
                             cls, asc, tier.character_level, cand, chosen_sups, spirit_gems, gear,
                             clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                            cand_cfg, weapon_sets=ws_map or None, active_weapon_set=active_ws,
+                            cand_cfg, active_weapon_set=active_ws,
                             utility_groups=[], game_data=game_data, main_count=1, one_button=True,
                         )
             except Exception:

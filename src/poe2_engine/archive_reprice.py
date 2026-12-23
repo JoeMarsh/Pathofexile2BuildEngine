@@ -8,6 +8,7 @@ from typing import Any
 
 from . import mark_search, trainer
 from .config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+from .rotation_payments import scored_evaluation
 from .scoring import joint_fitness, score_evaluation
 from .rare_affix_optimizer import repair_saved_rares
 from .site_exporter import _parse_item_summary, _reconstruct_spec_and_gear
@@ -84,7 +85,9 @@ def _repriced_entry(a, report, ev, spec, score, encounter, sim):
         fitness=joint_fitness(score.overall, sim.combined_sim_score, valid=report.valid),
         clear_skill=clear.name if clear and clear.name != a.main_skill else "",
         freeze_duty_cycle_mult=round(float(encounter.eff_combo_mult), 4),
-        verified=True, verification_violations=[], partner_lift_pct=report.partner_lift_pct,
+        verified=True, verification_violations=[],
+        # Without its charge source the skill earns nothing, so there is no percentage. Training stores none either.
+        partner_lift_pct=None if report.charge_payment else report.partner_lift_pct,
         certified=False, certification_stage="",
     )
     trainer.preserve_verified_loadout(result, spec)
@@ -273,7 +276,8 @@ def _priced_encounter(worker, gd, a, b):
         ws2 = _set_two_clear(worker, spec)
         ev = worker.evaluate_spec(spec)
         _check_eval(ev)
-    b.score = score_evaluation(ev, b.tier, b.gem, a.estimated_divines, combo_rotation_mult=mult, playstyle=a.playstyle)
+    scored, share = scored_evaluation(ev, b.report, mult)
+    b.score = score_evaluation(scored, b.tier, b.gem, a.estimated_divines, combo_rotation_mult=share, playstyle=a.playstyle)
     tree = TreeSolution(a.main_nodes, a.ascendancy_nodes, a.attribute_choices, ev, b.score,
                         a.weapon_set1_nodes, a.weapon_set2_nodes, ws2)
     cfg = spec["config"]

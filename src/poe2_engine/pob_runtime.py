@@ -110,6 +110,9 @@ class BuildStats:
     # Fraction of a combined paid recovery budget actually banked above full.
     # None means the encounter is using unpriced native leech.
     paid_overflow_fraction: float | None = None
+    # Seconds of another skill before every use, such as the hit of Engage that refills the charges. A pack attack with
+    # such a setup also holds the mana and life of both in `mana_cost` and `life_cost`, see charge_cycle.pack_stats.
+    use_setup_seconds: float = 0.0
     # combat_mechanics.CompoundingBurn when the damage ramps up instead of landing at an average rate.
     burn: Any = None
     mana_leech_rate: float = 0.0
@@ -270,6 +273,8 @@ class BuildStats:
     trigger_source: str = ""
     allocated_keystones: list[str] = field(default_factory=list)
     totem_reservation: dict = field(default_factory=dict)
+    # Life, mana and ES that a leech still restores after its hit: per second, and for how many seconds.
+    running_leech: dict = field(default_factory=dict)
     disabled_item_slots: list[str] = field(default_factory=list)
     has_equipped_weapon: bool = True
     equipped_weapon1_type: str = ""
@@ -617,6 +622,7 @@ class BuildStats:
             trigger_source=str(d.get("triggerSource") or ""),
             skill_trigger_rate=max(0.0, float(d.get("skillTriggerRate", 0.0) or 0.0)),
             totem_reservation=dict(d.get("totemReservation") or {}),
+            running_leech={k: tuple(map(float, v)) for k, v in dict(d.get("runningLeech") or {}).items()},
             allocated_keystones=[str(x) for x in (d.get("allocatedKeystones") or [])],
             disabled_item_slots=[str(x) for x in (d.get("disabledItemSlots") or [])],
             has_equipped_weapon=bool(d.get("hasEquippedWeapon", True)),
@@ -694,6 +700,8 @@ class GroupWitness:
     uses_charge_move_speed: bool = False
     untimed_ratio: float = 1.0
     frozen_part_damage: float = 0.0  # Snipe as a second skill: its explosion on a Frozen enemy
+    charged_part_damage: float = 0.0  # the main skill's part that takes a Frenzy Charge, while Combat Frenzy is on
+    frenzy_cooldown: float = 0.0  # seconds between two charges of Combat Frenzy
     terminal_stat_set: int = 0
     terminal_dps: float = 0.0
     terminal_average_damage: float = 0.0
@@ -874,6 +882,8 @@ class GroupWitness:
             untimed_ratio=min(1.0, max(0.0, float(d.get("untimedDamage") or 0)) / max(1.0, float(d.get("averageDamage") or 0)))
             if d.get("timedPart") else 1.0,
             frozen_part_damage=max(0.0, float(d.get("frozenPartDamage") or 0)),
+            charged_part_damage=max(0.0, float(d.get("chargedPartDamage") or 0)),
+            frenzy_cooldown=max(0.0, float(d.get("frenzyCooldown") or 0)),
             terminal_stat_set=max(0, int(d.get("terminalStatSet") or 0)),
             terminal_dps=max(0.0, float(d.get("terminalDPS") or 0)),
             terminal_average_damage=max(0.0, float(d.get("terminalAverageDamage") or 0)),

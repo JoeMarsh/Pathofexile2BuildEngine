@@ -606,6 +606,30 @@ def _encounter_stats(stats, payment):
                    skill_flags=dict(stats.skill_flags, paid_contact_cycle=True), **life_changes)
 
 
+def scored_evaluation(ev, report, share, before=None):
+    """The evaluation and share of its damage that `score_evaluation` has to rate for a verified build.
+
+    The duty cycle alone leaves out Mana waits, missed shatters and Rage, so the score would rate damage that the
+    build does not deal and that its own fights do not use. An edited loadout that was not priced again keeps the paid
+    share it had: pass the stats that `report` belongs to as `before`.
+    """
+    from dataclasses import replace
+
+    price, paid = report.rage_price or {}, float(report.witnessed_effective_dps or 0.)
+    if not report.valid or paid <= 0:
+        return ev, share
+    if before is not None:
+        paid *= ev.stats.effective_dps / max(1., before.effective_dps)
+    if report.charge_payment:
+        from .charge_cycle import encounter_stats
+        return replace(ev, stats=encounter_stats(ev.stats, report.charge_payment, paid)), 1.
+    if price.get("payment"):
+        return replace(ev, stats=_encounter_stats(ev.stats, dict(price["payment"], dps=paid))), 1.
+    if price:
+        return replace(ev, stats=replace(ev.stats, effective_dps=ev.stats.effective_dps * price["factor"])), share
+    return ev, share
+
+
 def benchmark_rotation(worker, gd, spec, *, playstyle="hardcore", runs=1000, seed=3700022,
                        overlap_hits=None):
     """Cold-start solo sustain, phased contact sensitivity and matched encounter suites."""

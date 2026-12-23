@@ -158,6 +158,7 @@ def test_e18_eclipse_never_claims_stealth_and_eldritch_empowerment_is_wired():
 def test_e18_no_unearned_isolated_leak_in_optimizer():
     gem = MagicMock()
     gem.name = "Wild Protector"
+    gem.description = ""
     gem.tags = ("minion",)
     gem.tier = 1
     cfg = infer_earned_config({"enemyIsBoss": "Pinnacle"}, gem, [], [], eval_stats=_mk_stats())

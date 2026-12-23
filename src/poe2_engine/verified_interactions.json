@@ -30,18 +30,18 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s).",
-            "test": "tests/test_wall_trigger_turns.py::test_the_filmed_titan_gets_his_walls_and_no_more_than_his_hands_allow"
+            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s). A socketed cry that sets off no wall pays nothing: Preview counts its fire damage and Empowered bonus as if it were shouted on cooldown. Added to 49 saved builds it gave a median 1.5% and at most 7.75%, now 0.",
+            "test": "tests/test_idle_warcry.py::test_an_idle_cry_adds_nothing_and_a_used_one_keeps_its_bonus"
           },
           "trainer": {
             "state": "partial",
-            "note": "The swap trace records seeds, links and skipped partners. Stalled proposals require a fresh payment and matched candidates use common samples. Trigger timing and final-clear parity still need controls. A Kitava replay selected Sunder in 18 of 20 matched five-sample trials versus 10 with one. Checked on 22 December 2026: eight builds of 57.8 to 77.6 reprice within 0.01%, and a 60 second replay pays every wall and slam.",
+            "note": "The swap trace records seeds, links and skipped partners. Stalled proposals require a fresh payment and matched candidates use common samples. Trigger timing and final-clear parity still need controls. A Kitava replay selected Sunder in 18 of 20 matched five-sample trials versus 10 with one. Checked on 22 December 2026: eight builds of 57.8 to 77.6 reprice within 0.01%, and a 60 second replay pays every wall and slam. The score rates the damage that the wall replay pays, like the fights, and no longer the damage before the payment (Knight 58.4 to 57.5, Smith of Kitava 57.7 to 57.0, Titan 52.1 to 51.9).",
             "test": "tests/test_partner_retry.py::test_unpaid_proposal_only_has_value_after_earned_retry"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Paid finalists use the trainer's five matched samples and require a witnessed rotation. Recheck exported XML and browser execution for each release. Archived solo wall XML can report positive raw Preview damage but zero paid damage. Disabling the sole shatter partner removed paid damage in all six sampled partner types. Validate full affordability and variant identity before display.",
-            "test": "tests/test_pob_optimizer_geometry.py::test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verified_upgrades"
+            "note": "Paid finalists use the trainer's five matched samples and require a witnessed rotation. Recheck exported XML and browser execution for each release. Archived solo wall XML can report positive raw Preview damage but zero paid damage. Disabling the sole shatter partner removed paid damage in all six sampled partner types. Validate full affordability and variant identity before display. The Engine Score shown is calculation and fights together, as in the build list. Casts in the second weapon set take time and the share of the time counts once. Of 48 compared builds 27 still differ by more than a point, most of them with a clear skill of their own, which the optimizer does not pass to the map fights.",
+            "test": "tests/test_paid_score_parts.py::test_the_optimizer_shows_the_score_of_the_build_list"
           },
           "combat_lab": {
             "state": "partial",
@@ -5919,12 +5919,116 @@
             "test": "tests/test_audited_prices.py::test_eviscerate_without_a_counted_frenzy_source_earns_nothing",
             "patch": "poe2_1.0"
           },
+          "engine": {
+            "state": "tested",
+            "note": "The same holds on packs. Any main skill that spends its charges goes without them there unless the pair pays.",
+            "test": "tests/test_charge_cycle.py::test_a_skill_that_spends_charges_needs_a_counted_source_on_packs",
+            "patch": "poe2_1.0"
+          },
           "pob2": {
             "state": "partial",
             "note": "Preview prices each strike at full charges."
           }
         },
         "next": "Count parries in 1.0 footage of a buckler build. Low value: 97% of the players use the pair of swords."
+      }
+    },
+    {
+      "id": "combat_frenzy_supply",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Combat Frenzy"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Glacial Lance and other skills that take a Frenzy Charge with every use"
+      },
+      "summary": "Combat Frenzy grants one Frenzy Charge for a Freeze, an Electrocute or a Pin, at most one per cooldown. A skill that takes a charge with every use gets its stronger part only for that share of its uses, and never holds the charges for bonuses per charge.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 996 (Glacial Lance) and 946 (Combat Frenzy), KeywordPopups for Freeze.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_combat_frenzy_x_ms_cooldown"
+        ],
+        "validation": "Until v3.18 Combat Frenzy counted as a full stock that never ran out, so every Glacial Lance exploded and every charge also gave its bonuses. At gem level 20 the cooldown is 6.1 s and the builds throw 1.3 to 2.6 lances per second, so at most 6 to 13% of the uses can take a charge, about 5% on packs and nearly none on a lone boss."
+      },
+      "verification_questions": [
+        "How often per minute does a cold build gain a Frenzy Charge from Combat Frenzy on a lone boss and while clearing a map, Electrocute and Pin included?",
+        "Do the spear and the explosion of a charged Glacial Lance both hit the same enemy, and how many of the fragments?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Combat Frenzy no longer gives a skill that takes charges a permanent stock.",
+            "test": "tests/test_charge_cycle.py::test_combat_frenzy_never_fills_a_skill_that_takes_the_charges"
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The counted share is worked out for bosses and packs and pays nothing while the rule is unverified.",
+            "test": "tests/test_charge_cycle.py::test_a_found_charge_pays_for_one_use_per_freeze_and_cooldown"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview prices the part that is chosen, for every use."
+          }
+        },
+        "next": "Count the charges under the buff icon in 1.0 footage of a Glacial Lance build with Combat Frenzy. Most players' lances get them from the pair of Greentusks instead, rule greentusk_pair_refill, which the search tries for Glacial Lance since v3.19."
+      },
+      "parts": {
+        "source": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "One charge for a Freeze, an Electrocute or a Pin, once per cooldown of 8.0 s at level 1 and 6.1 s at level 20.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 946",
+              "text": "While active, grants you a [Charges|Frenzy Charge] when you [Freeze], [Electrocute] or [Pinned|Pin] an enemy. This can only occur once every few seconds."
+            }
+          ]
+        },
+        "consumption": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "One charge per use of Glacial Lance, which then explodes. Without one the use is a plain spear.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 996",
+              "text": "Consumes a [Charges|Frenzy Charge] if possible to cause the glacial fragments created by the first [Projectile] to explode outwards after a short duration"
+            }
+          ]
+        },
+        "charged_share": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Uses with a charge = 1 / (longer of the cooldown and the time between two Freezes x uses per second). On a boss the time between Freezes is that of rule boss_frozen_uptime. On packs it is the cooldown divided by the share of a pack's fight spent Frozen.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 946",
+              "text": "While active, grants you a [Charges|Frenzy Charge] when you [Freeze], [Electrocute] or [Pinned|Pin] an enemy. This can only occur once every few seconds."
+            }
+          ],
+          "next": "Film with the buff bar in view, Electrocute and Pin builds as well."
+        }
       }
     },
     {
@@ -6988,6 +7092,180 @@
       }
     },
     {
+      "id": "burst_around_player_contact",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Flameblast, Ice Nova, Bone Cage and the slams Furious Slam, Earthquake, Rolling Slam and Supercharged Slam"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "map pack"
+      },
+      "summary": "These skills burst around the player or right in front of him and not in the middle of the pack. At the first hit the middle of a pack is about 3.5 m away, so a small burst reaches only its near side. The slams land 0.7 to 1.9 m ahead of him. One use takes 8 monsters over the uses until the pack is dead, the same count as for every other burst. Flameblast has the radius of the ten stages that its damage is paid for, 6 m instead of 3.6 m. Leap Slam and Molten Crash land on a chosen place up to 8 m away and reach what any aimed burst reaches.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 151, 30 and 740 and their stat sets, contact points in the animation timelines of the slams. 1.0 footage of 58 fights (326 monsters) and of one more Ice Nova player (48 monsters in four frames).",
+        "url": "https://www.youtube.com/watch?v=4QyEm8YqJOg",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "vaal_flameblast_radius_+_per_stage",
+          "flameblast_maximum_stages",
+          "active_skill_base_area_of_effect_radius"
+        ],
+        "validation": "Of the monsters on film 25% stand within 2.5 m of the player at the first hit, 36% within 3.2 m, 52% within 4 m, 70% within 5 m and 84% within 6 m. A 3.2 m pack centred 3.5 m away gives 21, 34, 51, 72 and 92%. The second film (1202.2, 1213.7, 1215.2 and 1216.5 s) shows 27 to 35% within 3.2 m, read by eye. At normal area Ice Nova was paid 7.3 of 8 monsters before. Flameblast's true radius almost cancels its true place: five leading builds move by 0 to -0.7 points. Two Ice Nova builds change their clear skill and gain 0.3 and 2.0. Bone Cage as the only clear skill falls from 46.9 to 25.5 and from 42.4 to 38.1. Films of Flameblast show the blast centred on the player (https://www.youtube.com/watch?v=AsRlCGbPKdU, 2.0, 6.4, 32.0 and 36.5 s, https://www.youtube.com/watch?v=GvC2gQqdQFw, 102.9 and 110.6 s), but effects hide the monsters it hits. Until 23 December 2026 these three skills were priced by the first burst alone and all others by the uses until the pack is dead. Counted the second way on the 58 filmed fights, a burst around the player takes 2.0 to 2.5 of 8 at 2.5 m, 2.2 to 2.9 at 3.2 m, 2.7 to 3.2 at 4 m, 3.4 to 4.0 at 5 m and 4.5 to 5.0 at 6 m, standing still or stepping up to 1.4 m. Four of sixteen captured builds clear with one and move by -0.8 to +0.5 points. Slams, same count with the client's contact points: Earthquake 2.7 of 8 (4.5 before), Supercharged Slam 2.7 (4.1), Furious Slam 2.7 (6.0) and 3.2 while Enraged. Thirteen builds move by +0.2 to -1.0 points, several clear with a partner skill now."
+      },
+      "verification_questions": [
+        "How many monsters does one ring of Bone Cage hit in a 1.0 map? The share that walks into it is derived from monster speed, not counted.",
+        "Do players on 1.0 footage finish the last one or two monsters of a pack or walk on? Every burst is priced by the uses until the pack is dead, which takes a wide one down from 6.6 to 4.8 of 8 monsters."
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count on 1.0 footage how many monsters stay behind when a player with a wide burst walks on, then count a Bone Cage.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Reach is counted from the player, for the slams from the client's contact point. The range is held to 3.5 m in the map model, so a wide burst does not shorten the walk as well. With its true radius Flameblast loses Withering Presence at bosses from about 0.45 of the normal area on.",
+            "test": "tests/test_skill_geometry_sim.py::test_a_burst_around_the_player_reaches_the_near_side_of_the_pack"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The choice of the clear skill uses the same reach."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Live builds keep the old reach until the rules after v3.18 are published."
+          }
+        }
+      },
+      "parts": {
+        "place": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "The burst is centred on the player. Ice Nova cast near an own Frostbolt starts there and is not paid for it.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 151",
+              "text": "to build destructive energy around you"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 30",
+              "text": "enemies based on how close they are to you"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 740",
+              "text": "Raise a ring of bone spikes around you"
+            }
+          ]
+        },
+        "flameblast_radius": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "0.6 m for each of at most ten stages, the same stages as the damage.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "FlameblastPlayer",
+              "ids": [
+                "vaal_flameblast_radius_+_per_stage",
+                "flameblast_maximum_stages"
+              ]
+            }
+          ]
+        },
+        "pack_distance": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Middle of the pack 3.5 m from the player at the first hit. Mostly melee players and two Ice Nova players, monsters off screen not counted.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=4QyEm8YqJOg",
+              "conditions": "Four frames of an Ice Nova player before a nova, 200% delirium, read by eye"
+            }
+          ],
+          "next": "Count the monsters around a Flameblast player at the moment of release."
+        },
+        "bone_cage_walk_in": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Melee monsters that walk into the ring within 1.6 seconds or until the next ring.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "BoneCagePlayer",
+              "ids": [
+                "base_skill_effect_duration",
+                "active_skill_base_area_of_effect_radius",
+                "active_skill_base_secondary_area_of_effect_radius"
+              ]
+            }
+          ],
+          "next": "Count the monsters that one ring damages on 1.0 footage. The film 4MHEVkV1-fE cannot be used, a staff deals its damage."
+        },
+        "slam_contact": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Metres from the player to the middle of the area: Furious Slam 0.72, Earthquake 0.98, Rolling Slam 1.15 for both slams, Supercharged Slam 1.93. Rolling Slam is paid for the damage of its second slam and has that one's 1.8 m.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=IuzS1S8qSsY",
+              "conditions": "Supercharged Slam on 1.0 film, 92.9 to 97.7 s: four readable flashes 1.50, 1.78, 1.87 and 1.92 m ahead of the player. The client's animation timeline has the contact at 210 units of 0.0092 m, which is 1.93 m."
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "EarthquakePlayer",
+              "ids": [
+                "active_skill_base_area_of_effect_radius"
+              ]
+            }
+          ]
+        },
+        "uses_until_dead": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Eight monsters over the uses until the filmed pack is dead. The first burst takes more, the last ones find one or two monsters.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=4QyEm8YqJOg",
+              "conditions": "Places of 326 monsters in 58 fights of 1.0 footage at the first hit, this film among them. The uses after it are computed: 64% of the monsters walk up at 3.2 m a second."
+            }
+          ],
+          "next": "Watch whether players with a wide burst go back for the last monsters."
+        }
+      }
+    },
+    {
       "id": "overlap_single_ignite",
       "status": "unverified_hypothesis",
       "producer": {
@@ -7679,9 +7957,9 @@
       },
       "consumer": {
         "kind": "skill",
-        "name": "Eviscerate and other skills that spend all Frenzy Charges"
+        "name": "Eviscerate and other skills that spend Frenzy Charges, all at once or one per use"
       },
-      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage and the mana before every use. The changes of weapon set take no time. One sword of the pair, real parries and one-button builds earn nothing.",
+      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage, its life and mana before every use, on bosses and on packs. Glacial Lance takes one charge per use, so one Engage pays for up to three lances, one for each charge it brought. The changes of weapon set take no time. One sword of the pair, real parries and one-button builds earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -7694,7 +7972,7 @@
           "virtual_hits_count_as_consuming_parry",
           "local_unique_greentusk"
         ],
-        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence. Spiral Volley uses the same cycle since rules v3.17. It also works without charges, so it takes the pair only when the paid cycle is stronger. The best saved Deadeye goes from 183,000 to 477,000 damage per second. Since rules v3.18 a change of weapon set costs nothing, and the same cycle takes 1.82 seconds, a quarter less than the five refills on film. Those include walking and dodging."
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence. Spiral Volley uses the same cycle since rules v3.17. It also works without charges, so it takes the pair only when the paid cycle is stronger. The best saved Deadeye goes from 183,000 to 477,000 damage per second. Since rules v3.18 a change of weapon set costs nothing, and the same cycle takes 1.82 seconds, a quarter less than the five refills on film. Those include walking and dodging. Packs had free charges until rules v3.18. Since then the simulator pays 1.0 refill per pack, one per 2.6 to 2.7 seconds of mapping for the three best endgame builds, against one per 4.4 seconds in the film. On 23 December 2026 the owner extended the rule to Glacial Lance (part single_charge). Other skills that take one charge per use are not included."
       },
       "parts": {
         "charge_values": {
@@ -7793,15 +8071,47 @@
           "scope": "One Greentusk with another sword. Not paid.",
           "evidence": [],
           "next": "Find a 1.0 film with a readable tooltip of both swords."
+        },
+        "single_charge": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Glacial Lance with a spear in the other weapon set takes one charge per use. Every lance that a charge pays for is priced with its exploding fragments, every other lance as the plain spear. Passives that count held charges earn nothing.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 996",
+              "text": "Consumes a Frenzy Charge if possible to cause the glacial fragments created by the first Projectile to explode outwards"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=8gzArOc0wi0",
+              "conditions": "Glacial Lance Tactician, 1.0 film of 18 December 2026. Engage only in the set with two Greentusks (152 and 380 s), the lance only in the set with a spear and a sceptre (168 and 376 s). In a map the charges appear while the buffs of the lance set are off and stay when they return, then every lance takes one: 87.88 to 89.28 s and 76.16 to 77.70 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0RVKJt0RekY",
+              "conditions": "936 to 944 s: Engage brings 0 to 3 charges in one use, two Rains of Arrows with the bow then take one each."
+            }
+          ],
+          "control": "tests/test_charge_cycle.py::test_one_engage_pays_for_three_charged_lances",
+          "depends_on": [
+            "refill",
+            "engage_rate"
+          ]
         }
       },
       "verification_questions": [
         "With the Parried bonus the price would be 1.8 times the film. Which part of the damage does not arrive on the boss? The bonus is not paid.",
-        "Does a single Greentusk in the main hand refill as well? The text allows it, no film shows it, and it earns nothing."
+        "Does a player with the pair clear more than one pack with one Eviscerate? The film shows one refill per 4.4 seconds of mapping, the simulator needs one per 2.7 because it meets packs more often."
       ],
       "coverage": {
         "priority": 1,
-        "next": "Time more refills on a boss that lets the player stand still. Price Rain of Arrows and Spiral Volley as one rotation: one charge gives a rain more arrows (client text) and seems to shorten the delay between them (client stat rain_of_arrows_arrow_delay_%_multiplier_if_consumed_frenzy_charge, size unknown), and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
+        "next": "Time more refills on a boss that lets the player stand still. Price Rain of Arrows and Spiral Volley as one rotation: one charge gives a rain more arrows (client text) and seems to shorten the delay between them (client stat rain_of_arrows_arrow_delay_%_multiplier_if_consumed_frenzy_charge, size unknown), and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times). Look for film of a single Greentusk in the main hand. The text allows a refill, no film shows it, and it earns nothing. Price the charged use of Explosive Spear, Lightning Spear, Storm Lance and Whirlwind Lance, the calculator shows no single part for it. In the lance film an Engage brings two charges and a second one the third. Read the level of that gem in game, the client gives one charge up to level 7, two up to 15 and three from 16.",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -7811,8 +8121,8 @@
           },
           "engine": {
             "state": "tested",
-            "note": "The paid cycle holds setup and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use.",
-            "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
+            "note": "The paid cycle holds setup and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use. Packs pay the same seconds, life and mana as a boss for every whole use.",
+            "test": "tests/test_charge_cycle.py::test_a_use_costs_the_same_on_a_pack_as_on_a_boss",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -10388,6 +10698,99 @@
           "scope": "How often a channel pays.",
           "evidence": [],
           "next": "Watch Life during a channel of Soul Extraction with the passive on 1.0 film."
+        }
+      }
+    },
+    {
+      "id": "leech_outlives_its_target",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Life, Mana and Energy Shield Leech"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "The way to the next enemy"
+      },
+      "summary": "A leech runs for one second after its hit, also when that hit killed the target, and ends sooner only when its pool is full. The pack model lets the last leech of a pack or of a rare monster run on during the way to the next one. A hit leeches from no more life than the monster had, which is the cautious reading of an open question.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: KeywordPopups 28, 36, 147 and 402 (Leech), Stats 29460 and 29463 (Leech on the killing blow).",
+        "url": "https://poe2db.tw/us/Leech",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "leech_%_blood_loss_of_target_on_kill",
+          "skill_grants_leech_%_blood_loss_of_target_on_kill"
+        ],
+        "validation": "Not paid while the rule is unverified. With the rule open, 88 saved builds were simulated again on 23 December 2026: all 13 Eviscerates with a score above zero, the 9 Blood Mages and the best others with Leech. Nine move by 0.3 points or more, all through survival in maps. In the endgame Master at Arms goes from 50.8 to 60.0, Witchhunter from 66.2 to 71.2 and Tactician from 44.0 to 47.1. Of the 79 that stay, 68 already survive 99% of their maps, and the other 11 leech at most 2% of their life per second."
+      },
+      "verification_questions": [
+        "Does a hit that deals more damage than the monster has life leech from all of it?",
+        "On film the life was full after 0.3 seconds. Does the leech of a last kill run its whole second on a character that is far from full life?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Packs and rare monsters, every build with Leech. Nothing changes while the rule is unverified. Bosses already let each leech run its second between two uses.",
+            "test": "tests/test_running_leech.py::test_the_last_leech_bridges_the_way_to_the_next_pack"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview gives the rate, the instant part and the duration of a leech, for steady hits on a target that lives."
+          }
+        },
+        "next": "Film the life number after the last kill of a pack with a large character at low life, then compare a hit that kills with one that does not."
+      },
+      "parts": {
+        "after_kill": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Leech lasts one second. The only end the client names is a full pool. One of its sources starts with the killing blow, so a dead target does not stop it.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 28",
+              "text": "You can only recover from a single instance of Life Leech at a time, and all Life Leech is removed when Life is filled."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "Stats 29460",
+              "text": "{0}% of Blood Loss on enemies Leeched as Life on Killing Blow"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+              "conditions": "Master at Arms with Eviscerate, 1.0 film with the life number on screen. The number climbs evenly by 1,700 to 2,000 per second, not in jumps, for example 2,318 to 3,004 from 488.20 to 488.50 s. From 535.50 to 535.80 s it climbs from 2,595 to 3,005 while no monster with a life bar is left in the picture. The film cannot rule out one outside of it."
+            }
+          ]
+        },
+        "overkill": {
+          "kind": "fixed_value",
+          "state": "unresolved",
+          "scope": "Whether the damage beyond the monster's remaining life counts. The engine leaves it out.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 28",
+              "text": "Hits that deal more than 40,000 total damage are treated as though they only dealt 40,000 damage"
+            }
+          ],
+          "next": "Compare one hit that kills with one that does not, on the same monster, with the life bar in view."
         }
       }
     }

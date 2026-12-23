@@ -162,8 +162,9 @@ def rage_schedule(
             sequence.extend(_use(source, interval, _contact(source, interval)) for _ in range(plan.uses))
             if plan.swap:
                 sequence.append(RageAction(plan.swap / 2))
-            return finish("charges", (*sequence, _payoff(main_gem, stats, main, 1., hold)),
-                          (source.index,) * len(sequence) + (main_index,), (0,) * len(sequence) + (1,))
+            n = max(1, plan.charges)
+            return finish("charges", (*sequence, *(_payoff(main_gem, stats, main, 1., hold),) * n),
+                          (source.index,) * len(sequence) + (main_index,) * n, (0,) * len(sequence) + (1,) * n)
     trigger = next((w for w in partners if paid and w.index == paid.shatter_group_index), None)
     if trigger:
         # Wall placement costs Rage immediately. Damage and on-hit generation

@@ -75,6 +75,202 @@ def test_leech_tail_and_burst_startup():
     assert strike_times(stats(burst_more_speed=100), 4, 2) == (3, 4)
 
 
+def test_a_use_costs_the_same_on_a_pack_as_on_a_boss():
+    from poe2_engine.charge_cycle import pack_stats
+    build = stats(life_cost=100, rage_life_loss_on_use=60, mana_cost=10, life_per_second_cost=100, mana_per_second_cost=5)
+    pair = source(hit_chance=50, life_cost=10, mana_cost=5)
+    boss, pack = cycle(build, pair, .18), pack_stats(build, pair, .18)
+    assert pack.use_setup_seconds == pytest.approx(boss.setup + boss.swap)
+    assert (pack.life_cost, pack.mana_cost) == (boss.life, boss.mana) == (180, 20)
+    assert pack.life_per_second_cost == pack.mana_per_second_cost == 0, "no payment counts twice"
+    for change, other in ((dict(removable_frenzy=0), {}), (dict(life=180), {}), (dict(mana_unreserved=19), {}),
+                          ({}, dict(hit_chance=0)), ({}, dict(speed=.05)), (dict(eternal_life=True, energy_shield=1), {})):
+        assert pack_stats(replace(build, **change), replace(pair, **other), .18) is None
+
+
+def test_the_simulator_pays_the_setup_before_every_use_on_a_pack(gd):
+    from poe2_engine.sim import MAP_PROFILES, _uses_on_pack, simulate_map_run
+    safe = dict(phys_max_hit=1e6, min_ele_max_hit=1e6, fire_res=75, cold_res=75, lightning_res=75, chaos_res=60)
+    burst = stats(speed=10, average_burst_hits=10, effective_dps=5e6, total_dps=5e6, life=1e6, **safe)
+    assert [_uses_on_pack(t, .3, burst) for t in (.3, 1.2, 1.3, 2.2, 2.3)] == [1, 1, 2, 2, 3]
+    packs = MAP_PROFILES["waystone_t10"].num_packs
+
+    def seconds(**change):
+        return simulate_map_run(replace(burst, **change), main_gem=gd.find_gem("Eviscerate"), profile="waystone_t10",
+                                runs=40, seed=3).pack_clear_seconds
+    assert seconds(use_setup_seconds=.5) - seconds() == pytest.approx(.5 * packs, rel=.02), "one use kills a pack"
+    weak = dict(effective_dps=4e4, total_dps=4e4)
+    assert seconds(use_setup_seconds=.5, **weak) - seconds(**weak) > 2 * .5 * packs, "a weak one needs several"
+
+
+def pack_options(gd, monkeypatch, skill, groups, earned, supports=()):
+    """What the maps may choose between, and the settings that each skill was priced with."""
+    from types import SimpleNamespace as NS
+    from poe2_engine import optimizer, trainer
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.rotation_optimizer import optimize_clear_rotation
+    asked, options = {}, []
+
+    def evaluate(spec):
+        asked.setdefault(spec["skills"][0]["gems"][0]["name"], spec["config"])
+        return EvaluationResult(True, 95, "", "", "", 0, 0, stats(
+            effective_dps=1e6, removable_frenzy=spec["config"].get("overrideFrenzyCharges", 0), life_cost=100,
+            frenzy_capacity=3))
+    monkeypatch.setattr(optimizer, "_build_spec_dict", lambda cls, asc, level, main, supports, *a, **k: {
+        "skills": [{"gems": [{"name": main.name}]}], "config": a[6]})
+    monkeypatch.setattr(trainer, "sync_main_skill_stat_set", lambda *a, **k: None)
+    monkeypatch.setattr("poe2_engine.melee_cadence.spec_attack", lambda worker, spec, ev, *a, **k: (ev, None))
+    optimize_clear_rotation(
+        NS(evaluate_spec=evaluate, score_supports=lambda **_: {}), gd, None, None, BUDGET_TIERS["endgame"],
+        gd.find_gem(skill), list(supports), [], NS(offense_profile=""),
+        NS(main_nodes=[1], weapon_set1_nodes=[], weapon_set2_nodes=[], ascendancy_nodes=[], attribute_choices={},
+           ws2_evaluation=None, evaluation=NS(group_witnesses=groups)), earned, options=options)
+    return options, asked
+
+
+@pytest.mark.parametrize("skill, flag, paid", [
+    ("Eviscerate", "useFrenzyCharges", True), ("Eviscerate", "useFrenzyCharges", False), ("Spiral Volley", "useFrenzyCharges", True),
+    ("Spiral Volley", "useFrenzyCharges", False), ("Glacial Lance", "useFrenzyCharges", False), ("Flame Breath", "usePowerCharges", False),
+    ("Ancestral Cry", "useEnduranceCharges", False), ("Tempest Flurry", "useFrenzyCharges", None)])
+def test_a_skill_that_spends_charges_needs_a_counted_source_on_packs(gd, monkeypatch, skill, flag, paid):
+    from poe2_engine.trainer import _pack_pair
+    pair = source(gem_name="Engage", life_cost=20)
+    earned = {flag: True, **({"overrideFrenzyCharges": 3} if paid else {})}
+    options, asked = pack_options(gd, monkeypatch, skill, [pair] if paid else [], earned)
+    alone = next((ev.stats for gem, ev, _ in options if gem is None), None)
+    other = [cfg for name, cfg in asked.items() if name != skill]
+    if paid:
+        assert asked[skill][flag] and asked[skill]["overrideFrenzyCharges"] == 3
+        assert (alone.use_setup_seconds, alone.life_cost) == (.5, 120), "one Engage before every use"
+        assert other and not any(flag in cfg or "overrideFrenzyCharges" in cfg for cfg in other), "they are for this skill"
+    elif paid is None:
+        assert asked[skill][flag] and alone.use_setup_seconds == 0, "a skill that spends none keeps what the build earns"
+    else:
+        assert flag not in asked[skill]
+        assert alone is None if skill == "Eviscerate" else alone.effective_dps == 1e6 and alone.use_setup_seconds == 0
+    # The pair is priced with the charges of the boss fight.
+    boss = object()
+    assert _pack_pair(gd, gd.find_gem(skill), {"config": earned}, boss) is (boss if paid is None else None)
+
+
+@pytest.mark.parametrize("skill, holds", [("Glacial Lance", False), ("Spiral Volley", False), ("Fragmentation Rounds", True)])
+def test_combat_frenzy_never_fills_a_skill_that_takes_the_charges(gd, skill, holds):
+    from poe2_engine.optimizer import infer_earned_config
+    from poe2_engine.verifier import witness_earned_config
+    gem, buff = gd.find_gem(skill), [gd.find_gem("Combat Frenzy")]
+    build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, pin_buildup_avg=50.)
+    witnessed, _ = witness_earned_config({}, gem, buff, [], build, group_witnesses=[], game_data=gd)
+    for earned in (infer_earned_config({}, gem, buff, [], build), witnessed):
+        assert bool(earned.get("useFrenzyCharges")) == holds
+    if holds:
+        ferocity, _ = witness_earned_config({}, gem, buff, [], build, group_witnesses=[], game_data=gd,
+                                            supports=[gd.find_gem("Ferocity")])
+        assert not ferocity.get("useFrenzyCharges"), "the support takes them instead"
+
+
+def test_a_found_charge_pays_for_one_use_per_freeze_and_cooldown(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.charge_cycle import found_charge_gain
+    from poe2_engine.combat_mechanics import freeze_interval
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, with_all_parts
+    lance, build = gd.find_gem("Glacial Lance"), stats(speed=2., average_burst_hits=1, effective_dps=1e5, mana_regen=1000)
+    main = GroupWitness(index=1, label="Main", gem_name="Glacial Lance", speed=2., average_damage=5e4,
+                        charged_part_damage=15e4, frenzy_cooldown=6., freeze_buildup_per_use=30.)
+    assert found_charge_gain(main, 2., 0.) == 1, "nothing while the rule is unverified"
+
+    def paid():
+        cycle_ = evaluate_paid_boss_cycle(lance, [], build, [main], gd)
+        return with_all_parts(build, lance, [main], cycle_.duty_cycle_mult)
+    plain = paid()
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == "combat_frenzy_supply")
+    assert found_charge_gain(main, 2., 0.) == pytest.approx(1 + 2 / 12), "one of twelve uses does three times the damage"
+    assert found_charge_gain(main, 2., 12.) == pytest.approx(1 + 2 / 24), "Freezes are rarer than the cooldown"
+    assert found_charge_gain(main, .1, 0.) == 3, "never more than every use"
+    for weak in (dict(frenzy_cooldown=0.), dict(charged_part_damage=0.), dict(charged_part_damage=4e4)):
+        assert found_charge_gain(replace(main, **weak), 2., 0.) == 1
+    counted = paid()
+    ratio = counted[0].effective_dps * counted[1] / (plain[0].effective_dps * plain[1])
+    assert ratio == pytest.approx(1 + 2 / (2 * freeze_interval(60.)), rel=.02) and freeze_interval(60.) > 6
+
+
+def lance(**changes):
+    return replace(GroupWitness(index=1, label="Main", gem_name="Glacial Lance", speed=2., average_damage=5e4,
+                                charged_part_damage=15e4), **changes)
+
+
+def test_one_engage_pays_for_three_charged_lances(gd, monkeypatch):
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, with_all_parts
+    skill, pair = gd.find_gem("Glacial Lance"), source(gem_name="Engage", mana_cost=60, life_cost=9)
+    build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, effective_dps=1e5, mana_cost=40, life_cost=10,
+                  removable_frenzy=0, mana_regen=1000)
+
+    def paid(groups, st=build, **options):
+        return evaluate_paid_boss_cycle(skill, options.pop("supports", []), st, groups, gd, **options)
+    both = paid([lance(), pair])
+    plan, busy = both.charge_cycle, 1 - both.utility_overhead_frac
+    assert (plan.uses, plan.charges, plan.gain) == (1, 3, 3)
+    assert (plan.setup, plan.attack, plan.mana, plan.life) == (.5, 1.5, 180, 39), "half a second of Engage and three lances"
+    assert both.realized_paid_dps == pytest.approx(1e5 * 3 * 1.5 / 2 * busy)
+    st, share = with_all_parts(build, skill, [lance(), pair], both.duty_cycle_mult)
+    assert st.effective_dps * share == pytest.approx(both.realized_paid_dps, rel=1e-3), "the score sees the same damage"
+    fight = encounter_stats(build, vars(plan), both.realized_paid_dps)
+    assert fight.speed == pytest.approx(3 / plan.period), "every lance is a hit of its own"
+    assert fight.speed * fight.mana_cost == pytest.approx(180 / plan.period)
+    assert fight.speed * fight.life_cost == pytest.approx(39 / plan.period)
+
+    ferocity = [gd.find_gem("Ferocity")]
+    for name, other in dict(
+            one_button=paid([lance(), pair], one_button=True), one_sword=paid([lance(), replace(pair, counts_as_consuming_parried=False)]),
+            resonance=paid([lance(), pair], replace(build, resonance_keystone=True)),
+            the_support_takes_them=paid([lance(), pair], supports=ferocity), no_charged_part=paid([lance(charged_part_damage=0), pair]),
+            slower_than_plain=paid([lance(), replace(pair, speed=.2)])).items():
+        assert other.charge_cycle is None, name
+        assert other.realized_paid_dps == pytest.approx(1e5 * (1 - other.utility_overhead_frac)), name
+    from poe2_engine import official_credit
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **k: part != "single_charge" and real(rule, part, **k))
+    assert paid([lance(), pair]).charge_cycle is None, "the part of the rule can be switched off apart from Eviscerate"
+
+
+def test_the_pools_limit_the_lances_of_a_refill(gd):
+    from poe2_engine.charge_cycle import single_cycle, single_pack_stats
+    build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, effective_dps=1e5, mana_cost=40, mana_regen=1000)
+    pair = source(mana_cost=60)
+    for mana, uses in ((200, 3), (150, 2), (110, 1)):
+        poor = replace(build, mana_unreserved=mana)
+        assert single_cycle(poor, pair, 0., 0., lance()).charges == uses
+        pack = single_pack_stats(poor, pair, 0., lance())
+        assert pack.mana_cost == pytest.approx(40 + 60 / uses) and pack.use_setup_seconds == pytest.approx(.5 / uses)
+        assert (pack.effective_dps, pack.average_burst_hits) == (3e5, 1)
+    dry = replace(build, mana_regen=0, mana=200)
+    waits, flows = single_cycle(dry, pair, 0., 0., lance()), single_cycle(build, pair, 0., 0., lance())
+    assert waits.period > flows.period == 2, "empty Mana makes the refill and the lances wait"
+    assert single_cycle(replace(build, mana_unreserved=90), pair, 0., 0., lance()) is None
+    assert single_pack_stats(replace(build, mana_unreserved=90), pair, 0., lance()) is None
+    assert single_cycle(replace(build, frenzy_capacity=2), pair, 0., 0., lance()).charges == 2
+    assert single_cycle(replace(build, frenzy_duration=1.2), pair, 0., 0., lance()).charges == 1, "the charges run out"
+
+
+def test_packs_choose_between_the_plain_and_the_refilled_lance(gd, monkeypatch):
+    pair = source(gem_name="Engage", life_cost=30, mana_cost=0)
+    options, asked = pack_options(gd, monkeypatch, "Glacial Lance", [lance(), pair], {})
+    plain, refilled = [ev.stats for gem, ev, _ in options if gem is None]
+    if plain.use_setup_seconds:
+        plain, refilled = refilled, plain
+    assert (plain.effective_dps, plain.use_setup_seconds, plain.life_cost) == (1e6, 0, 100)
+    assert refilled.effective_dps == 3e6 and refilled.use_setup_seconds == pytest.approx(.5 / 3)
+    assert refilled.life_cost == pytest.approx(110), "a third of an Engage with every lance"
+    assert not any("overrideFrenzyCharges" in cfg or cfg.get("useFrenzyCharges") for cfg in asked.values()), "no charge is held"
+    from poe2_engine.trainer import _pack_pair
+    boss = object()
+    assert _pack_pair(gd, gd.find_gem("Glacial Lance"), {}, boss) is boss
+    assert _pack_pair(gd, gd.find_gem("Glacial Lance"), {}, boss, {"charges": 3}) is None, "not with the price of the boss"
+    for groups, supports in (([lance()], ()), ([lance(), pair], [gd.find_gem("Ferocity")])):
+        alone, _ = pack_options(gd, monkeypatch, "Glacial Lance", groups, {}, supports)
+        assert [ev.stats.use_setup_seconds for gem, ev, _ in alone if gem is None] == [0]
+
+
 def test_consumer_must_fund_itself_and_obey_cooldown():
     build = stats(life_cost=100, life_regen=0, total_dps=500, blood_loss_hit_dps=500)
     consumer = source(action_rate=2, cooldown=5, life_cost=10, blood_loss_consumed=1.,

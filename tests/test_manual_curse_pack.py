@@ -93,7 +93,7 @@ def test_only_packs_use_verified_witness(monkeypatch, valid, has_solo):
     result = trainer.price_encounter(None, Record(gems_by_name={}), None, None, None, None, [], [],
                                     None, Tree(raw), spec["config"], one_button=False,
                                     enable_weapon_sets=True, combo_pair=Record(partner_skill="Foo"),
-                                    pruned_partner_name="", ver_rep=Record(valid=True), final_spec=spec,
+                                    pruned_partner_name="", ver_rep=Record(valid=True, charge_payment={}), final_spec=spec,
                                     has_melee_setup=False, eff_combo_mult=1, playstyle="softcore",
                                     budget_name="endgame")
     assert result.boss_for_sim is boss and result.rare_stats is rare

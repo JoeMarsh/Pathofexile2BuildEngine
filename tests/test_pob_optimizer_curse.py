@@ -116,7 +116,9 @@ def test_import_uses_paid_rare_rotation_independently_of_manual_pack_ablation(wo
         assert (kwargs["map_evaluation"] is not None) == manual
         rare = kwargs["rare_stats"]
         assert rare is not None
-        expected = rare_rotation_stats(boss.stats, kwargs["main_gem"], 1.0, boss.stats.effective_dps)
+        # The fights charge the duty cycle, so the boss gets the damage before it and rares the paid damage.
+        paid = boss.stats.effective_dps * kwargs["combo_rotation_mult"]
+        expected = rare_rotation_stats(boss.stats, kwargs["main_gem"], 1.0, paid)
         assert rare.effective_dps == pytest.approx(expected.effective_dps)
         assert ("Elemental Weakness" in rare.active_buffs) == manual
         observed.append(kwargs["combo_rotation_mult"])

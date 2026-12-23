@@ -93,6 +93,54 @@ def test_charge_proposal_needs_actual_hit_eligibility(gd):
 
 
 
+@pytest.mark.parametrize("skill, paid", [("Eviscerate", True), ("Eviscerate", False), ("Glacial Lance", False)])
+def test_training_and_rescoring_attack_packs_with_the_same_weapons_and_charges(gd, skill, paid):
+    """A fresh gear plan repeats the main weapons in the second set, a restored one holds those of the charge setup."""
+    from poe2_engine.charge_discovery import equip_charge_setup
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.rotation_optimizer import main_weapon_set, optimize_clear_rotation
+
+    gem, engage = gd.find_gem(skill), gd.find_gem("Engage")
+    fresh = synthesize_gear_plan(gd, gd.find_gem("Eviscerate"), "endgame", 95, dual_wield=True,
+                                 weapon_type_override="One Hand Sword")
+    shared, first, second = (int(n) for n in list(gd.main_graph)[:3])
+    spec = {"skills": [{"gems": [{"name": gem.name}]}, {"gems": [{"name": engage.name}]}], "config": {}, "level": 95,
+            "items": deepcopy(fresh.items), "weaponSets": {str(first): 1, str(second): 2}}
+    assert main_weapon_set(None) == main_weapon_set(spec) == 1
+    assert equip_charge_setup(gd, spec, {"item": "Greentusk", "weapon_set": 2, "skill": engage.name})
+    assert main_weapon_set(spec) == 1 and main_weapon_set({"skills": [{"set1": False, "set2": True}]}) == 2
+    restored = replace(fresh, items=deepcopy(spec["items"]))
+    asked = []
+
+    def evaluate(s):
+        suffix = {1: "", 2: " Swap"}[s["activeWeaponSet"]]
+        weapons = [i["raw"] for i in s["items"] if i["slot"] in (f"Weapon 1{suffix}", f"Weapon 2{suffix}")]
+        asked.append((s["skills"][0]["gems"][0]["name"], weapons, sorted(s["nodes"]), s["config"]))
+        return EvaluationResult(True, 95, "", "", "", 0, 0, BuildStats.from_dict({
+            "speed": 2, "effectiveDPS": 1e6, "life": 2000, "removableFrenzy": s["config"].get("overrideFrenzyCharges", 0)}))
+    source = GroupWitness(index=2, label="", gem_name="Engage", weapon_set=2, speed=2, hit_chance=100, life_cost=50,
+                          counts_as_consuming_parried=True, applies_parried_on_hit=True, frenzy_on_parried_consumption=3)
+    earned = {"useFrenzyCharges": True, **({"overrideFrenzyCharges": 3} if paid else {})}
+
+    def pack_inputs(plan):
+        asked.clear()
+        options = []
+        optimize_clear_rotation(
+            NS(evaluate_spec=evaluate, score_supports=lambda **_: {}), gd, gd.find_class(9),
+            gd.find_ascendancy(gd.find_class(9), "Tactician"), BUDGET_TIERS["endgame"], gem, [], [], plan,
+            NS(main_nodes=[shared, first], weapon_set1_nodes=[first], weapon_set2_nodes=[second], ascendancy_nodes=[],
+               attribute_choices={}, ws2_evaluation=None, evaluation=NS(group_witnesses=[source] if paid else [])),
+            earned, kept_partner_gem=engage, verified_spec=spec, options=options)
+        return deepcopy(asked), [(o[0] and o[0].name, o[1].stats, o[2]) for o in options]
+
+    trained, options = pack_inputs(fresh)
+    assert trained and (trained, options) == pack_inputs(restored)
+    assert [st.use_setup_seconds > 0 for name, st, _ in options if name is None] == ([paid] if paid or skill != "Eviscerate" else [])
+    own = [i["raw"] for i in fresh.items if i["slot"] in ("Weapon 1", "Weapon 2")]
+    assert all(weapons == own and nodes == sorted([shared, first]) for _, weapons, nodes, _ in trained)
+
+
 def test_reassign_shared_attribute_only_if_every_occupied_set_can_afford_it():
     from poe2_engine.charge_discovery import _repair_travel
     probe = {"items": [{"slot": "Weapon 1 Swap"}], "weaponSets": {"1": 1}, "activeWeaponSet": 3,

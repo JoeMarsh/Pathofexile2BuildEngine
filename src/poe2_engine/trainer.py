@@ -52,6 +52,7 @@ from poe2_engine.optimizer import (
 )
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
+from poe2_engine.rotation_payments import scored_evaluation
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
 from poe2_engine.sim import PackClearOption, SimSuiteReport, simulate_build_suite
 from poe2_engine.synergy import (
@@ -1871,8 +1872,9 @@ def _verify_best_combo_partner_swap(
             one_button=one_button,
             geometry_resolver=eff_geo_resolver,
         )
+        scored_ev, scored_mult = scored_evaluation(cand_ev, cand_ver, float(cand_ver.freeze_duty_cycle.duty_cycle_mult))
         pob_sc = score_evaluation(
-            cand_ev, tier, gem, cand_divines, combo_rotation_mult=eff_mult, playstyle=playstyle,
+            scored_ev, tier, gem, cand_divines, combo_rotation_mult=scored_mult, playstyle=playstyle,
         )
         main_geo = None
         partner_geo = None
@@ -2438,10 +2440,11 @@ def price_encounter(
         )
 
     encounter = price_routes(tree_sol, ver_rep, final_spec, eff_combo_mult, map_eval_for_sim)
+    pack_pair = _pack_pair(game_data, gem, final_spec, combo_pair, ver_rep.charge_payment)
     if len(clear_options) > 1 and ver_rep.valid:
         encounter = _fastest_clear(encounter, clear_options, lambda clear, solo: _build_pack_clear_options(
             gem, encounter.boss_for_sim, solo, combo_rotation_mult=encounter.eff_combo_mult, active_clear_gem=clear,
-            combo_pair=combo_pair, game_data=game_data, one_button=one_button, geometry_resolver=_resolve_geo))
+            combo_pair=pack_pair, game_data=game_data, one_button=one_button, geometry_resolver=_resolve_geo))
         active_clear_gem, map_eval_for_sim = encounter.active_clear_gem, encounter.map_eval_for_sim
     # The independent solo calculation already omits manual utilities.
     # Only the alternatives built from the boss snapshot need a new witness.
@@ -2480,6 +2483,15 @@ def price_encounter(
     return encounter
 
 
+def _pack_pair(game_data, gem, spec, pair, payment=None):
+    """The pair attacks packs with the numbers of the boss fight. Where those hold charges that the main skill spends,
+    only its own pack price counts, because that one pays for them or goes without."""
+    from poe2_engine.rotation_optimizer import _unspent_charges
+
+    cfg = spec.get("config") or {}
+    return pair if pair is None or not payment and _unspent_charges(cfg, game_data, gem) == cfg else None
+
+
 def _manual_curse_pack_spec(spec, *, imported=False):
     """Clone one standalone utility. Imported XML may omit the trainer label."""
     indices = []
@@ -2508,6 +2520,20 @@ def _manual_curse_pack_spec(spec, *, imported=False):
     trial["config"] = {k: v for k, v in (trial.get("config") or {}).items()
                        if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")}
     return trial
+
+
+def _refresh_set_two(worker, gem, tree_sol, spec):
+    """Minions fight packs in the second weapon set as the finished build has it, the same reading as for a saved build.
+    The one from the choice of the split is older than the final gear, links and Spirit, and lacks the other Minions."""
+    if "minion" not in gem.tags or not tree_sol.weapon_set2_nodes:
+        return
+    from .archive_reprice import Rejected, _set_two_clear
+
+    try:
+        tree_sol.ws2_evaluation = _set_two_clear(worker, spec)
+    except Rejected:
+        tree_sol.ws2_evaluation = None
+    worker.evaluate_spec(spec)  # back to the first set
 
 
 def _army_against_packs(worker, gem, spec, boss, base):
@@ -2577,7 +2603,8 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         encounter = encounter_stats(tree_sol.evaluation.stats, ver_rep.charge_payment, witnessed)
         boss_for_sim = replace(tree_sol.evaluation, stats=encounter)
         eff_combo_mult = 1.0
-        rotation_notes = f'Charge setup plus attack every {ver_rep.charge_payment["period"]:.2f}s'
+        uses = ver_rep.charge_payment.get("charges") or 1
+        rotation_notes = f'Charge setup plus {f"{uses} attacks" if uses > 1 else "attack"} every {ver_rep.charge_payment["period"]:.2f}s'
     elif ver_rep.valid and ver_rep.rage_price.get("payment"):
         from .rotation_payments import _encounter_stats
         # The replay already includes utility seconds, mana waits, landed hits
@@ -2630,7 +2657,8 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         map_eval_for_sim,
         combo_rotation_mult=eff_combo_mult,
         active_clear_gem=active_clear_gem,
-        combo_pair=combo_pair,
+        combo_pair=combo_pair if is_stage1_screen else _pack_pair(
+            game_data, gem, final_spec, combo_pair, ver_rep.charge_payment),
         game_data=game_data,
         one_button=one_button,
         geometry_resolver=_resolve_geo,
@@ -5336,8 +5364,9 @@ def _run_loadout(
                 ver_rep.witnessed_effective_dps = choice["dps"]
     if ev_fin2.ok:
         tree_sol.evaluation = ev_fin2
+        scored_ev, scored_mult = scored_evaluation(ev_fin2, ver_rep, eff_combo_mult)
         tree_sol.score = score_evaluation(
-            ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+            scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
         )
 
     # 5a-ii-b. Generic Partner Sustain-Support Optimization when the incumbent partner is resource-starved
@@ -5369,8 +5398,9 @@ def _run_loadout(
             eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
             chosen_sockets = None  # Rebuilt links and the plain verifier price replace the socket comparison.
             tree_sol.evaluation = ev_fin2
+            scored_ev, scored_mult = scored_evaluation(ev_fin2, ver_rep, eff_combo_mult)
             tree_sol.score = score_evaluation(
-                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+                scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
             )
 
     # 5a-iii. Deterministic Final Combo Partner Swap Verification on the winning tree/gear/EHP build
@@ -5408,8 +5438,9 @@ def _run_loadout(
             eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
             chosen_sockets = None
             tree_sol.evaluation = ev_fin2
+            scored_ev, scored_mult = scored_evaluation(ev_fin2, ver_rep, eff_combo_mult)
             tree_sol.score = score_evaluation(
-                ev_fin2, tier, gem, gear.estimated_divines, combo_rotation_mult=eff_combo_mult, playstyle=playstyle
+                scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
             )
 
     # Persist ALL modified rare item slots (rebalanced resistances, repaired attributes, live affix swaps) for 0.00% drift!
@@ -5421,6 +5452,8 @@ def _run_loadout(
         if raw_fin and (raw_fin != base_synth_slot_raws.get(sl_fin, "") or (explore_offhand and sl_fin == "Weapon 2")):
             saved_custom_rare_items[sl_fin] = raw_fin
 
+    if not is_stage1_screen:
+        _refresh_set_two(worker, gem, tree_sol, final_spec)
     encounter = price_encounter(
         worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol, earned_cfg,
         one_button=one_button, enable_weapon_sets=enable_weapon_sets, combo_pair=combo_pair,

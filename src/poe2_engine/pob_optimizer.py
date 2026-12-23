@@ -427,6 +427,23 @@ def _infer_weapon_type(insp_raw: dict[str, Any], main_gem: GemInfo | None, activ
     return "Any"
 
 
+def _fight_share(ev: EvaluationResult) -> float:
+    """Share of the time that the fights still have to charge. A replayed payment holds it already."""
+    if getattr(ev, "_has_payment", False):
+        return 1.0
+    return min(1.0, float(getattr(ev, "_paid_duty_mult", 1.0) or 1.0))
+
+
+def _before_duty(ev: EvaluationResult) -> EvaluationResult:
+    """The damage before the duty cycle, as in training. The fights multiply by the share themselves, only once."""
+    share = _fight_share(ev)
+    if share >= 1.0:
+        return ev
+    raw = copy.copy(ev)
+    raw.stats = replace(ev.stats, effective_dps=ev.stats.effective_dps / share)
+    return raw
+
+
 def _serialize_build_snapshot(
     *,
     label: str,
@@ -464,7 +481,9 @@ def _serialize_build_snapshot(
         "level": ev.character_level,
         "pob_code": encode_pob_code(xml_text),
         "has_build_json": has_build_json,
-        "score": round(float(score_overall), 1),
+        # The Engine Score of the build list: the calculation and the fights together, never one part alone.
+        "score": round(joint_fitness(float(score_overall), float(sim_dict["combined_sim_score"])), 1),
+        "calculation_score": round(float(score_overall), 1),
         "warnings": warnings,
         "passives_used": len(parsed["active_main_nodes"]),
         "asc_nodes_used": int(parsed.get("spent_asc_points", len(parsed["asc_nodes"]))),
@@ -1370,10 +1389,10 @@ def _granted_pack(worker, gd, gem, xml_text, boss_pays):
 
 def _swaps_weapons(gd, gem):
     """Skills whose paid cycle may need a skill of the other weapon set. The cycle itself pays for the swap."""
-    from .charge_cycle import may_spend_frenzy, needs_frenzy
+    from .charge_cycle import may_spend_frenzy, needs_frenzy, takes_one_charge
 
     return (requires_mana_fuel_spending(gem) or requires_crystal_break(gem)
-            or needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem))
+            or needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem) or takes_one_charge(gem))
 
 
 def _worn_items(xml_text):
@@ -1404,14 +1423,14 @@ def _full_charge_xml(xml: str, gd: GameData) -> tuple[str, list[str]]:
 def _bind_worn_pair_xml(xml_text, gd):
     """Players leave the skill that refills Frenzy Charges enabled in every weapon set. Without this it is measured in
     the set of the main skill, where its pair of weapons is missing, and the spender seems to have no charges at all."""
-    from .charge_cycle import may_spend_frenzy, needs_frenzy
+    from .charge_cycle import may_spend_frenzy, needs_frenzy, takes_one_charge
     from .charge_discovery import bind_worn_pair
 
     parsed = _parse_xml_tree_and_skills(xml_text, gd)
     groups, main = parsed["skill_groups"], parsed["main_group_idx"]
     head = groups[main - 1].find("Gem") if 0 < main <= len(groups) else None
     gem = gd.find_gem(head.get("nameSpec", "")) if head is not None else None
-    if not (needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem)):
+    if not (needs_frenzy(gd, gem) or may_spend_frenzy(gd, gem) or takes_one_charge(gem)):
         return xml_text
     worn = _worn_items(xml_text)
     skills = _xml_skills_to_payload(groups, gd)
@@ -1533,6 +1552,32 @@ def _earned_part(worker, gd, xml_text, ev):
     return xml_text, ev, ""
 
 
+def _loud_warcries(groups):
+    """The warcry gems in these socket groups whose bonus PoB counts."""
+    heads = [g.find("Gem") for g in groups if str(g.get("enabled", "true")).lower() != "false"]
+    return [h for h in heads if h is not None and str(h.get("nameSpec", "")).strip().endswith(" Cry")
+            and str(h.get("enabled", "true")).lower() != "false" and str(h.get("enableGlobal1", "true")).lower() != "false"]
+
+
+def _without_idle_warcries(xml_text, gd, main_index, witnesses, payment):
+    """Switch off the bonus of cries that the paid wall rotation never shouts, by the verifier's rule. None if all are used."""
+    from .verifier import idle_warcries
+
+    groups = _parse_xml_tree_and_skills(xml_text, gd)["skill_groups"]
+    loud = _loud_warcries(groups)
+    idle = idle_warcries(witnesses, payment) & {h.get("nameSpec").strip() for h in loud}
+    if not idle:
+        return None
+    for head in loud:
+        if head.get("nameSpec").strip() in idle:
+            head.set("enableGlobal1", "false")
+    xml_text = _replace_xml_skill_groups(xml_text, groups, main_group_idx=main_index)
+    if not _loud_warcries(groups):
+        xml_text = _upsert_xml_config_inputs(
+            xml_text, {"conditionUsedWarcryRecently": False, "conditionUsedWarcryInPast8Seconds": False})
+    return xml_text
+
+
 def _wear(items, weapon_set):
     if items is not None:
         for node in (items, *(s for s in items.findall("ItemSet") if s.get("id") == items.get("activeItemSet", "1"))):
@@ -1579,6 +1624,16 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
             dict(rage, dps=rage["dps"] * factor) if rage else rage)
 
 
+_SUPPORTING_CASTS = ("curse (", "mark (", "warcry (", "empower (", "exposure (", "buff (", "combo (", "pain offering")
+
+
+def _cast_from_the_other_set(group: GroupWitness) -> bool:
+    """A skill that only supports the main one. The exports keep these in the other weapon set, where PoB still counts
+    what they do, so the rotation has to pay for their casts as it does in training."""
+    return (group.is_curse or group.is_mark or group.warcry_cast_time > 0
+            or str(group.label or "").strip().lower().startswith(_SUPPORTING_CASTS))
+
+
 def _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None):
     """Reopen the concrete build and price its own active rotation, including Rage.
 
@@ -1593,7 +1648,8 @@ def _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
         if not ev.ok:
             raise ValueError(ev.error or "Could not inspect PoB XML")
         groups = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main_index)
-        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set) or both_sets]
+        ev.group_witnesses = [g for g in groups if g.weapon_set in (0, ev.active_weapon_set) or both_sets
+                              or _cast_from_the_other_set(g)]
         return ev
 
     base = inspect(xml_text, inspection)
@@ -1641,6 +1697,9 @@ def _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
             except UnaffordableAction as exc:
                 raise _PartnerRetry(name, True, True) from exc
             _check_partner_payment(payment, name, payment.get("dps") if payment else None)
+            quiet = _without_idle_warcries(xml_text, gd, main_index, base.group_witnesses, payment)
+            if quiet:
+                return _price_own_rotation(worker, gd, gem, supports, quiet, main_index)
 
     if not payment and not has_rage(base.stats, base.group_witnesses):
         paid = evaluate_paid_boss_cycle(gem, supports, base.stats, base.group_witnesses, game_data=gd)
@@ -2720,10 +2779,7 @@ def optimize_pob_xml(
                 if combo_pair_override is not None
                 else _detect_active_partner(eff_wits)
             )
-            duty_sim = float(getattr(ev_sim, "_paid_duty_mult", 1.0) or 1.0)
-            # A replayed payment already accounts for action time and resource stalls.
-            if getattr(ev_sim, "_has_payment", False):
-                duty_sim = 1.0
+            duty_sim = _fight_share(ev_sim)
             # Every confirmed import carries paid DPS, even without a payment
             # schedule. Select rare damage independently of any pack-only
             # curse ablation and never apply setup time or overlap twice.
@@ -2743,11 +2799,11 @@ def optimize_pob_xml(
             )
             pack_duty = duty_sim
             if pack_ev is not None:
+                pack_duty = _fight_share(pack_ev)
                 ev_for_opts = pack_ev
-                pack_duty = 1.0 if pack_ev._has_payment else pack_ev._paid_duty_mult
             pack_opts = _build_pack_clear_options(
                 main_gem,
-                ev_for_opts,
+                _before_duty(ev_for_opts),
                 None,
                 combo_rotation_mult=pack_duty,
                 combo_pair=cp_sim,
@@ -2756,8 +2812,8 @@ def optimize_pob_xml(
                 geometry_resolver=_resolve_geo_opt,
             )
             return simulate_build_suite(
-                ev_sim,
-                map_evaluation=pack_ev,
+                _before_duty(ev_sim),
+                map_evaluation=_before_duty(pack_ev) if pack_ev is not None else None,
                 rare_stats=rare_stats,
                 main_gem=main_gem,
                 boss_runs=boss_runs,
@@ -2811,6 +2867,9 @@ def optimize_pob_xml(
         if offerings and not any(g.skewered for g in norm_witnesses):
             auto_filled_notes.append("Your Offering is priced as switched off. "
                                      "Its casts would keep more than half of your Skeletons out of the fight.")
+        if len(_loud_warcries(_parse_xml_tree_and_skills(orig_xml, gd)["skill_groups"])) < len(
+                _loud_warcries(orig_parsed["skill_groups"])):
+            auto_filled_notes.append("Your warcry is priced without its bonus. Your wall rotation has no use for it.")
         _update_paid_scale(ev_orig_raw, orig_supports, norm_witnesses, original_dps)
         try:
             ev_orig = _encounter_view(ev_orig_raw, original_dps, base_duty_mult, original_rage, orig_xml)

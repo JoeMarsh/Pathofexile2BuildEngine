@@ -3011,11 +3011,12 @@ def infer_earned_config(
         or "siphoning strike" in equipped_names
         or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
     )
-    # Per-swing / per-volley charge-draining attacks (Falling Thunder, Flicker Strike, Bonestorm, Spiral Volley)
+    # Per-swing / per-volley charge-draining attacks (Falling Thunder, Flicker Strike, Bonestorm, Glacial Lance)
     # consume all charges on EVERY attack (1.5-2.5/s = 6-12 charges/s) — low-rate procs like Lingering Illusion
     # (~0.3/s on dodge roll) or Sniper's Mark (~0.4/s cooldown) cannot sustain max-charge PoB2 DPS on bosses!
     consumes_power_every_use = mname in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
-    consumes_frenzy_every_use = mname in ("spiral volley",)
+    consumes_frenzy_every_use = mname != "eviscerate" and bool(
+        re.search(r"\bconsumes? (?:a |all |your )?frenzy charges?\b", main_desc_low))
     if has_resonance:
         if gen_frenzy and not consumes_power_every_use:
             cfg["usePowerCharges"] = True

@@ -327,10 +327,10 @@ def _clear_the_way(gd, spec, gem):
 
 def try_charge_setup(worker, gd, spec, gem, tier, economy, remaining, *, allow_recovery=True):
     from dataclasses import asdict
-    from .charge_cycle import may_spend_frenzy, needs_frenzy
+    from .charge_cycle import may_spend_frenzy, needs_frenzy, takes_one_charge
     from .verifier import verify_build_spec
 
-    optional = may_spend_frenzy(gd, gem)
+    optional = may_spend_frenzy(gd, gem) or takes_one_charge(gem)
     if not (needs_frenzy(gd, gem) or optional) or tier.is_ssf or not tier.allow_uniques or remaining < 0:
         return
     plain, original = None, spec
@@ -357,7 +357,7 @@ def try_charge_setup(worker, gd, spec, gem, tier, economy, remaining, *, allow_r
                 trial["config"] = report.witnessed_config
                 removed = next((g.get("label") for g in candidate["skills"] if g not in trial["skills"]), "")
                 best = trial, report, dict(setup, recovery_group=group, replaced_group=removed,
-                                           funded_charges=report.witnessed_config["overrideFrenzyCharges"])
+                                           funded_charges=report.witnessed_config.get("overrideFrenzyCharges"))
 
         assess(candidate, None)
         if allow_recovery and (not best or (best[1].charge_payment["life"] > 0 and not spec.get("one_button"))):
@@ -379,7 +379,7 @@ def try_charge_setup(worker, gd, spec, gem, tier, economy, remaining, *, allow_r
                         and report.witnessed_effective_dps > best[1].witnessed_effective_dps):
                     trial["config"] = report.witnessed_config
                     best = trial, report, dict(details, producer_group=group,
-                                               funded_charges=report.witnessed_config["overrideFrenzyCharges"])
+                                               funded_charges=report.witnessed_config.get("overrideFrenzyCharges"))
         if best and optional:
             if plain is None:
                 plain = verify_build_spec(worker, gd, copy.deepcopy(original), gem, tier=tier, inspect_roundtrip_xml=False)

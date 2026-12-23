@@ -1,6 +1,6 @@
 """Price a mandatory charge spender and a separately witnessed charge source."""
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, floor
 
 
@@ -15,6 +15,55 @@ def may_spend_frenzy(gd, gem):
     return bool(gd and gem and not needs_frenzy(gd, gem) and gd.gem_has_skill_type(gem, "SkillConsumesFrenzyChargesOnUse")
                 and gd.gem_has_skill_type(gem, "Attack")
                 and re.search(r"\bconsumes? (?:all |your )?frenzy charges\b", gem.description or "", re.I))
+
+
+def takes_found_frenzy(gd, gem, supports=()):
+    """A skill, or a support like Ferocity, that works without Frenzy Charges but takes them with every use. It never
+    holds the charges that something else grants now and then, `found_charge_gain` counts them."""
+    return bool(gd and gem and not needs_frenzy(gd, gem) and any(
+        gd.gem_has_skill_type(g, "SkillConsumesFrenzyChargesOnUse") for g in (gem, *supports)))
+
+
+def takes_one_charge(gem):
+    """Works without Frenzy Charges and takes a single one for a stronger use. Rain of Arrows and the other spears do so
+    as well, but the calculator does not show their charged use as one part that replaces the plain one."""
+    return bool(gem and gem.name == "Glacial Lance")
+
+
+def single_charge_source(gd, gem, supports, stats, groups):
+    """The pair of swords for a skill that takes one charge. A support like Ferocity would take the charges as well."""
+    if not takes_one_charge(gem) or stats.resonance_keystone or any(gd.gem_has_skill_type(
+            gd.gems_by_name.get(s) if isinstance(s, str) else s, "SkillConsumesFrenzyChargesOnUse") for s in supports or ()):
+        return None
+    from .official_credit import allowed
+
+    source, gain = independent_source(groups), charged_gain(next((g for g in groups or () if g.index == 1), None))
+    return source if source and gain > 1 and allowed(
+        "greentusk_pair_refill", "single_charge", actor=source.gem_name, action=gem.name, amount=gain,
+        source="charge_cycle") else None
+
+
+def charged_gain(main):
+    """How much stronger a use is with its Frenzy Charge. 1 if the calculator shows no such part."""
+    return main.charged_part_damage / main.average_damage if (
+        main and main.charged_part_damage > main.average_damage > 0) else 1.
+
+
+def found_charge_gain(main, uses_per_second, seconds_between_freezes):
+    """Factor on the damage of a skill that takes a Frenzy Charge whenever Combat Frenzy has granted one.
+
+    A Freeze grants one charge, at most one per cooldown. The use that takes it is paid its stronger part in place of
+    the plain one. Electrocute and Pin grant charges as well, but their rate on a boss is not known.
+    """
+    from .official_credit import allowed
+
+    if not main or main.frenzy_cooldown <= 0 or uses_per_second <= 0:
+        return 1.
+    share = min(1., 1 / (max(main.frenzy_cooldown, seconds_between_freezes) * uses_per_second))
+    gain = 1 + share * (charged_gain(main) - 1)
+    return gain if gain > 1 and allowed(
+        "combat_frenzy_supply", "charged_share", actor="Combat Frenzy", action=main.gem_name, amount=gain,
+        source="charge_cycle") else 1.
 
 
 def charge_regulation_interval_s(skills_or_gems) -> float:
@@ -68,6 +117,8 @@ class ChargeCycle:
     recovery_seconds: float = 0.
     life_overflow: float = 0.
     life_overflow_limit: float = 0.
+    charges: int = 0  # uses of the main skill that each take one charge of the refill, 0 if one use spends them all
+    gain: float = 1.  # and how much stronger such a use is than one without a charge
 
     @property
     def uptime(self):
@@ -80,19 +131,44 @@ def strike_times(stats, seconds, strikes):
     return tuple(seconds * (start + i) / (start + strikes) for i in range(1, strikes + 1))
 
 
-def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
-    """Reserve a repeatable burst. Only the strongest timed leech continues after a hit."""
-    from .rotation_payments import _Pool, EPS
-
+def use_cost(stats, source, swap_seconds):
+    """What one use pays with its charges: refills, their seconds, seconds of swaps, mana and life."""
     required = stats.removable_frenzy
     per = source.frenzy_on_parried_consumption
     uses = ceil(required / per) if per > 0 and required > 0 else 0
     attempts = uses / max(.0001, min(1., source.hit_chance / 100))
     swap = 2 * swap_seconds if source.weapon_set not in (0, 1) else 0.
-    setup = attempts / max(.0001, source.speed)
+    return (uses, attempts / max(.0001, source.speed), swap, stats.mana_cost + attempts * source.mana_cost,
+            stats.life_cost + stats.rage_life_loss_on_use + attempts * source.life_cost)
+
+
+def _unpayable(stats, source, uses, setup, swap, life):
+    if stats.eternal_life and stats.energy_shield > 0 and life > 0:
+        return "life_payment_blocked"
+    if not uses or source.hit_chance <= 0 or source.speed <= 0 or stats.speed <= 0:
+        return "no_charge_sequence"
+    if stats.frenzy_duration and setup - 1 / source.speed + swap / 2 >= stats.frenzy_duration:
+        return "charge_expiry"
+    return ""
+
+
+def pack_stats(stats, source, swap_seconds):
+    """The same payment for packs. The simulator counts the uses, and life and mana come from the pools of the map.
+    None if a use cannot be paid."""
+    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds)
+    if (_unpayable(stats, source, uses, setup, swap, life) or life + mana * stats.blood_magic >= stats.life
+            or (not stats.blood_magic and mana > stats.mana_unreserved)):
+        return None
+    return replace(stats, use_setup_seconds=setup + swap, mana_cost=mana, mana_per_second_cost=0.,
+                   life_cost=life, life_per_second_cost=0.)
+
+
+def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
+    """Reserve a repeatable burst. Only the strongest timed leech continues after a hit."""
+    from .rotation_payments import _Pool, EPS
+
+    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds)
     attack = stats.hits_per_use() / max(.0001, stats.speed)
-    mana = stats.mana_cost + attempts * source.mana_cost
-    life = stats.life_cost + stats.rage_life_loss_on_use + attempts * source.life_cost
     # A consumption hit occurs after the burst. Never count an on-kill effect
     # or reuse the same stored loss for a subsequent burst.
     action = 0.
@@ -105,13 +181,7 @@ def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
     duration = (attack + setup + swap + action) / max(.01, 1 - overhead)
     if consumer:
         duration = max(duration, consumer.cooldown, 1 / consumer.speed)
-    error = ""
-    if stats.eternal_life and stats.energy_shield > 0 and life > 0:
-        error = "life_payment_blocked"
-    elif not uses or source.hit_chance <= 0 or source.speed <= 0 or stats.speed <= 0:
-        error = "no_charge_sequence"
-    elif stats.frenzy_duration and setup - 1 / source.speed + swap / 2 >= stats.frenzy_duration:
-        error = "charge_expiry"
+    error = _unpayable(stats, source, uses, setup, swap, life)
     recovery = main.recovery if main else {}
     times = strike_times(stats, attack, max(1, int(stats.hits_per_use())))
     rec = {}
@@ -178,16 +248,64 @@ def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
                        overflow, limit)
 
 
+def _uses(stats, n):
+    """Several uses in a row as one burst that takes `n` charges."""
+    return replace(stats, removable_frenzy=n, average_burst_hits=n * stats.hits_per_use(),
+                   mana_cost=n * stats.mana_cost, life_cost=n * stats.life_cost,
+                   rage_life_loss_on_use=n * stats.rage_life_loss_on_use)
+
+
+def _charges_brought(stats, source):
+    return int(min(stats.frenzy_capacity, source.frenzy_on_parried_consumption))
+
+
+def single_cycle(stats, source, swap_seconds, overhead, main):
+    """One refill, then one stronger use for each of its charges, as many as pay off. Mana counts over the length of a fight
+    as for the plain use, and the simulator spends the pools. None if they cannot hold a refill and one use."""
+    from .rotation_optimizer import mana_sustainability_factor
+
+    best = None
+    for n in range(1, _charges_brought(stats, source) + 1):
+        paid = pack_stats(_uses(stats, n), source, swap_seconds)
+        attack = n * stats.hits_per_use() / stats.speed if paid else 0.
+        if not paid or stats.frenzy_duration and paid.use_setup_seconds + attack >= stats.frenzy_duration:
+            continue
+        uses, setup, swap, mana, life = use_cost(_uses(stats, n), source, swap_seconds)
+        period = (setup + swap + attack) / max(.01, 1 - overhead)
+        period /= mana_sustainability_factor(mana, 1 / period, stats)[0]
+        if best is None or attack / period > best.uptime:
+            best = ChargeCycle(source.index, uses, setup, swap, attack, mana, life, period, charges=n, gain=charged_gain(main))
+    return best
+
+
+def single_pack_stats(stats, source, swap_seconds, main):
+    """The same for packs. Every use carries its share of the refill."""
+    for n in range(_charges_brought(stats, source), 0, -1):
+        paid = pack_stats(_uses(stats, n), source, swap_seconds)
+        if paid:
+            return replace(paid, effective_dps=stats.effective_dps * charged_gain(main),
+                           use_setup_seconds=paid.use_setup_seconds / n, mana_cost=paid.mana_cost / n,
+                           life_cost=paid.life_cost / n, average_burst_hits=stats.average_burst_hits,
+                           removable_frenzy=stats.removable_frenzy, rage_life_loss_on_use=stats.rage_life_loss_on_use)
+    return None
+
+
 def rage_loss_at(stats, rage):
     return floor(stats.life * stats.life_loss_percent_per_five_rage * floor(rage / 5) / 100)
 
 
 def encounter_stats(stats, payment, dps):
     """Simulate a single combined payment at the measured cycle rate."""
-    from dataclasses import replace
-
     rate = 1 / payment["period"]
     active = payment["attack"] * rate
+    if n := payment.get("charges"):
+        # Each use pays its share. The pools of the fight pay and recover as they do for a plain use.
+        return replace(stats, effective_dps=dps, speed=n * rate, average_burst_hits=1.,
+                       skill_flags=dict(stats.skill_flags, paid_contact_cycle=True),
+                       mana_cost=payment["mana"] / n, mana_per_second_cost=0.,
+                       life_cost=payment["life"] / n, life_per_second_cost=0.,
+                       **{k: getattr(stats, k) * active for k in (
+                           "mana_leech_rate", "mana_on_hit_rate", "life_leech_rate", "life_on_hit_rate")})
     fraction = None
     if payment["life"]:
         # The discrete balance already applied the full-life rate and capped
@@ -228,7 +346,7 @@ def setup_crit_buff(worker, spec, ev, payment):
     if (not source or not source.blazing_critical_duration or source.index != payment["index"]
             or source.crit_chance <= 0 or ev.stats.effective_dps <= 0):
         return {}
-    times = strike_times(ev.stats, payment["attack"], max(1, int(ev.stats.hits_per_use())))
+    times = strike_times(ev.stats, payment["attack"], max(1, int(ev.stats.hits_per_use())) * max(1, payment.get("charges", 0)))
     share = trigger_share(source.crit_chance, source.blazing_critical_duration, payment["period"],
                           [payment["swap"] / 2 + t for t in times])
     if not share:
@@ -254,6 +372,6 @@ def timed_support(worker, spec, ev, payment):
             or result.active_weapon_set != ev.active_weapon_set
             or result.stats.vampiric_support_interval != interval):
         return {"error": "unverified_periodic_boost"}
-    share = periodic_share(interval, payment["period"])
+    share = periodic_share(interval, payment["period"] / max(1, payment.get("charges", 0)))
     ratio = result.stats.effective_dps / ev.stats.effective_dps
     return dict(interval=interval, share=share, boosted_ratio=ratio, factor=1 + share * (ratio - 1))

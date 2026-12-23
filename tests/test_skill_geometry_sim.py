@@ -757,3 +757,68 @@ def test_conditional_backflip_is_not_a_defensive_witness(skill):
     for candidate in (geo, replace(geo, backflip_displacement_m=2.0)):
         assert _single_skill_dodge_profile(stats, None, geometry=candidate) == _single_skill_dodge_profile(stats, None, geometry=neutral)
         assert _compute_exposure_profile(stats, None, 1, geometry=candidate) == _compute_exposure_profile(stats, None, 1, geometry=neutral)
+
+
+def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
+    from poe2_engine.sim import _burst_reach, _pack_range, _skill_coverage_factor
+    from poe2_engine.skill_geometry import PACK_FROM_PLAYER_M, resolve_skill_geometry
+
+    def reached(name, aoe=1.0, **stats):
+        geo = resolve_skill_geometry(name, aoe_mod=aoe)
+        return _skill_coverage_factor(None, aoe, _base_stats(area_of_effect_mod=aoe, **stats) if stats else None, geo)
+
+    # Eight over the uses until the monsters of 58 filmed 1.0 fights are dead, standing still and stepping up to 1.4 m.
+    nova = resolve_skill_geometry("Ice Nova", aoe_mod=1.0)
+    for radius, still, stepping in ((2.5, 1.97, 2.51), (3.2, 2.19, 2.90), (4.0, 2.67, 3.23), (5.0, 3.43, 4.01),
+                                    (6.0, 4.46, 4.99), (8.0, 6.90, 7.04)):
+        monsters = _skill_coverage_factor(None, 1.0, None, replace(nova, radius_m=radius))
+        assert still <= monsters <= stepping, radius
+        assert radius > 6 or monsters < _burst_reach(radius), "no better than a burst on the best place"
+
+    # Ten stages of 0.6 m, like the damage. The player still walks up to the pack.
+    blast = resolve_skill_geometry("Flameblast", aoe_mod=1.0)
+    assert (blast.radius_m, blast.range_m, _pack_range(blast)) == (6.0, 6.0, PACK_FROM_PLAYER_M)
+    assert reached("Ice Nova") < reached("Flameblast") and reached("Ice Nova") < reached("Ice Nova", 2.0)
+    assert reached("Bone Cage", speed=1.0) == pytest.approx(2.95, abs=0.15), "a ring of 2.8 m that monsters walk into"
+    assert reached("Bone Cage", speed=4.0) < reached("Bone Cage", speed=1.0), "a new ring replaces the last one"
+
+    # An orb bursts where it was put, and so does a Comet: these reach what they did before.
+    for name, before in (("Frost Bomb", 2.91), ("Orb of Storms", 9.2), ("Comet", 7.37)):
+        assert reached(name) == pytest.approx(before, abs=0.01), name
+
+
+def test_a_slam_reaches_what_stands_in_front_of_the_player():
+    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import LEAPS_TO_A_PLACE, SLAM_CONTACT_M, resolve_skill_geometry
+
+    def reached(name, aoe=1.0, radius=0.0):
+        geo = resolve_skill_geometry(name, aoe_mod=aoe)
+        return _skill_coverage_factor(None, aoe, None, replace(geo, radius_m=radius) if radius else geo), geo
+
+    slams = ("Furious Slam", "Earthquake", "Rolling Slam", "Supercharged Slam")
+    assert {reached(name)[1].granted_effect_id for name in slams} == set(SLAM_CONTACT_M)
+    # Uses until the monsters of filmed 1.0 fights are dead, with the contact points of the client. Between a player who
+    # stands still and one who steps for the best place before each use.
+    for name, radius, low, high in (("Earthquake", 1.8, 1.9, 2.7), ("Supercharged Slam", 1.6, 1.9, 2.6),
+                                    ("Furious Slam", 2.0, 2.0, 2.7), ("Furious Slam", 3.0, 2.6, 3.3),
+                                    ("Furious Slam", 3.6, 3.0, 3.6)):
+        assert low <= reached(name, radius=radius)[0] <= high, (name, radius)
+    for name in slams:
+        small, wide = reached(name, 0.6), reached(name, 1.5)
+        assert 1.0 < small[0] < wide[0], "more area still reaches more"
+        for monsters, geo in (small, wide):
+            assert monsters < _burst_reach(geo.radius_m or geo.secondary_radius_m) + 0.1, "no better than any place"
+
+    second = resolve_skill_geometry("Rolling Slam", aoe_mod=1.0)
+    assert (second.radius_m or second.secondary_radius_m) == 1.8, "paid for the second slam, not the first of 1.4 m"
+
+    # A leap lands on the place it is aimed at, like any burst on a place.
+    for name in ("Leap Slam", "Molten Crash"):
+        monsters, geo = reached(name)
+        assert geo.granted_effect_id in LEAPS_TO_A_PLACE and monsters == pytest.approx(_burst_reach(geo.radius_m))
+
+    # These do not burst at one contact in front of the player or were not checked: they reach what they did before.
+    for name, before in (("Sunder", 4.14), ("Shield Wall", 6.36), ("Volcanic Fissure", 4.18), ("Boneshatter", 1.75),
+                         ("Perfect Strike", 1.75), ("Hammer of the Gods", 5.38), ("Detonate Dead", 5.8),
+                         ("Shield Charge", 4.80), ("Thunderous Leap", 5.1)):
+        assert reached(name)[0] == pytest.approx(before, abs=0.01), name

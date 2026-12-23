@@ -79,6 +79,30 @@ def test_utility_swap_checks_reservation_without_claiming_clear_damage():
         reprice._set_two_clear(worker, spec)
 
 
+def test_training_reads_set_two_of_a_minion_build_as_the_archive_does():
+    import inspect
+    from poe2_engine.pob_runtime import BuildStats
+
+    read = []
+    def evaluate(spec):
+        read.append((spec["mainSocketGroup"], spec["activeWeaponSet"]))
+        return NS(ok=True, active_weapon_set=spec["activeWeaponSet"], stats=BuildStats.from_dict({}))
+    worker, minion = NS(evaluate_spec=evaluate), NS(tags=["minion"])
+
+    def refreshed(gem=minion, nodes=(13,), **main):
+        spec = dict(mainSocketGroup=1, activeWeaponSet=1, skills=[
+            dict(gems=[dict(name="Skeletal Reaver")], **main), dict(set2=True, gems=[dict(name="Despair")])])
+        tree = NS(weapon_set2_nodes=list(nodes), ws2_evaluation="from the choice of the split")
+        trainer._refresh_set_two(worker, gem, tree, spec)
+        return tree.ws2_evaluation
+    assert refreshed(set2=False) is None, "the army fights in set one, so set two only holds the curse"
+    assert read[-1] == (1, 1), "the next reader finds the first set again"
+    assert refreshed().active_weapon_set == 2
+    assert refreshed(nodes=()) == refreshed(NS(tags=["attack"])) == "from the choice of the split"
+    body = inspect.getsource(trainer._run_loadout)
+    assert 0 < body.index("_refresh_set_two(") < body.index("encounter = price_encounter("), "before the maps are priced"
+
+
 def test_canonical_identity_and_deduplication(tmp_path):
     entry = {"main_skill": "Sündér", "fitness": 12}
     file = tmp_path / "source.json"
@@ -128,6 +152,23 @@ def test_verification_fails_closed(valid, checked, ok, reason):
     report = NS(valid=valid, hard_violations=[], xml_roundtrip_checked=checked, xml_roundtrip_ok=ok)
     with pytest.raises(reprice.Rejected, match=reason):
         reprice._require_verified(report)
+
+
+@pytest.mark.parametrize("payment, lift", [({"uses": 1}, None), ({}, 12.5)])
+def test_a_paid_charge_source_has_no_percentage(monkeypatch, payment, lift):
+    monkeypatch.setattr(reprice, "replace", lambda a, **kw: NS(to_dict=lambda: {}, **kw))
+    monkeypatch.setattr(trainer, "_behavior_cell", lambda sim: "")
+    monkeypatch.setattr(trainer, "preserve_verified_loadout", lambda *a: None)
+
+    class Any:
+        def __getattr__(self, name):
+            return 1.0
+    report = NS(charge_payment=payment, partner_lift_pct=12.5, witnessed_effective_dps=1.0, valid=True)
+    entry = reprice._repriced_entry(NS(main_skill="Eviscerate"), report, NS(stats=Any()), {}, Any(),
+                                    NS(active_clear_gem=None, eff_combo_mult=1.0),
+                                    NS(pinnacle_boss=Any(), t15_map=Any(), hc_stress=None, combined_sim_score=1.0,
+                                       bosser_sim_score=1.0, mapper_sim_score=1.0, tank_sim_score=1.0))
+    assert entry.partner_lift_pct == lift
 
 
 def test_empty_socket_choice_and_late_combo():

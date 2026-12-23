@@ -93,6 +93,20 @@ def default_skill_geometry_json_path(explicit: Path | str | None = None) -> Path
     return None
 
 
+# These burst around the player, says the client: "around you" (Flameblast, Bone Cage), "in all directions" by how close
+# enemies "are to you" (Ice Nova). An orb (Frost Bomb, Orb of Storms) bursts where it was put.
+AROUND_PLAYER = frozenset({"FlameblastPlayer", "IceNovaPlayer", "BoneCagePlayer"})
+# These slams burst where the weapon or paw meets the ground. The client puts that contact this many metres ahead of the
+# player. He can turn and step, but he cannot put the area on the middle of a pack that he has not walked into.
+SLAM_CONTACT_M = {"FuriousSlamPlayer": 0.72, "EarthquakePlayer": 0.98, "RollingSlamPlayer": 1.15,
+                  "SuperchargedSlamPlayer": 1.93}
+# These jump to a place up to 8 m away and burst there, so they reach what any burst aimed at a place reaches.
+LEAPS_TO_A_PLACE = frozenset({"LeapSlamPlayer", "MoltenCrashPlayer"})
+# From the player to the middle of the pack he fights. Counted on 1.0 footage: a quarter of the monsters stand within
+# 2.5 m of him at the first hit, 36% within 3.2 m, 52% within 4 m, 70% within 5 m and 84% within 6 m.
+PACK_FROM_PLAYER_M = 3.5
+
+
 def calc_poe2_radius_m(base_radius_m: float, aoe_mod: float = 1.0, radius_mod: float = 1.0) -> float:
     """Exact PoE2 / PoB2 `CalcOffence.lua:calcRadius` decimetre-breakpoint radius scaling."""
     if base_radius_m <= 0.0:
@@ -606,8 +620,8 @@ class BaseSkillGeometry:
         est_fields: set[str] = set(self.estimated_fields)
         base_rad = self.base_radius_m
         if base_rad <= 0.0 and self.radius_per_stage_m > 0.0 and self.max_stages > 0:
-            # Stage-growing AoE (e.g. Flameblast): average mid-to-full stage radius
-            base_rad = round(self.radius_per_stage_m * max(1.0, self.max_stages * 0.6), 2)
+            # A stage-growing area (Flameblast) has the radius of the stages that its damage is paid for: all of them.
+            base_rad = round(self.radius_per_stage_m * self.max_stages, 2)
             est_fields.add("radiusM")
 
         live_rad_dm = _num(_attr_or_key(src, "area_radius", "areaRadius", default=0.0), 0.0)
@@ -1643,7 +1657,8 @@ class SkillGeometryIndex:
         sec_rad_m = stat_sets[0].secondary_radius_m if stat_sets else 0.0
         tert_rad_m = stat_sets[0].tertiary_radius_m if stat_sets else 0.0
         if sec_rad_m <= 0.0:
-            for ss in stat_sets[1:]:
+            # A Rolling Slam is paid for the damage of its second slam, so that one's radius goes first.
+            for ss in sorted(stat_sets[1:], key=lambda ss: ss.label != "DSSecondImpact"):
                 if ss.secondary_radius_m > 0.0:
                     sec_rad_m = ss.secondary_radius_m
                     break

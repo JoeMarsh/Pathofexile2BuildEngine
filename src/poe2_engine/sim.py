@@ -22,10 +22,11 @@ from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
+from .skill_geometry import AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 
-SIM_VERSION = "v3.18"
-ENCOUNTER_RULES_VERSION = "v3.18"
+SIM_VERSION = "v3.19"
+ENCOUNTER_RULES_VERSION = "v3.19"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -56,6 +57,35 @@ def _recover_life(stats, life, maximum, net_gain, leech=0.):
         return min(1.5 * maximum, ordinary + extra)
     extra = min(leech, target - ordinary)
     return min(1.5 * maximum, ordinary + extra * stats.life_leech_full_factor)
+
+
+LEECH_DAMAGE_LIMIT = 40_000.0  # "Hits that deal more than 40,000 total damage are treated as though they only dealt 40,000 damage"
+
+
+class _RunningLeech:
+    """Leech after the last hit on a target that died. It lasts a second or until its pool is full, so it bridges the way
+    to the next one. Only one instance runs at a time, hence nothing is added while the next hit is less than that away.
+    A hit leeches from no more life than the monster had."""
+
+    def __init__(self, stats: BuildStats, use_s: float = 0.0):
+        from .official_credit import allowed
+
+        self.rates = {k: rate for k, (rate, _) in stats.running_leech.items()}
+        between = max(1.0 / max(0.05, stats.speed), use_s / stats.hits_per_use())
+        self.left = {k: max(0.0, seconds - between) for k, (_, seconds) in stats.running_leech.items()}
+        self.hit = min(LEECH_DAMAGE_LIMIT, stats.average_damage)
+        self.runs = any(self.left.values()) and allowed(
+            "leech_outlives_its_target", "after_kill", actor="Leech", action="kill", amount=max(self.rates.values()),
+            unit="per_second", source="sim")
+
+    def after(self, key: str, *gaps: float) -> float:
+        """Recovery of the `key` pool in the pauses that follow the last hit of a use."""
+        left = self.left.get(key, 0.0) if self.runs else 0.0
+        return self.rates[key] * sum(min(left, gap) for gap in gaps) if left else 0.0
+
+    def share(self, life: float) -> float:
+        """Share of a full leech that a monster with so much life gives."""
+        return min(1.0, life / self.hit) if self.runs and self.hit > 0 else 1.0
 
 
 def _constants():
@@ -1138,10 +1168,41 @@ def _army_damage(stats: BuildStats | None) -> bool:
     return stats is not None and stats.minion_hit_dps > 0 and stats.minion_speed > 0 and stats.average_damage <= 0
 
 
+def _pack_range(geometry: Any) -> float:
+    """How far from a pack the player attacks. The reach of a burst around him is counted from near the pack's middle, so
+    a wide one does not let him stand further away as well."""
+    reach = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+    around = getattr(geometry, "granted_effect_id", "") in AROUND_PLAYER
+    return min(reach, PACK_FROM_PLAYER_M) if around else reach
+
+
 def _burst_reach(radius_m: float, angle: float = 360.0) -> float:
     """Monsters one burst takes a share of a pack from: 8 over the uses until the pack is dead, counted on packs of two
     clusters. A burst wider than the monster it hits gains one and a quarter monsters per metre."""
     return 1.0 + 1.25 * radius_m * math.sqrt(angle / 360.0)
+
+
+# Metres around the player, and the monsters that a burst with this radius takes.
+_AROUND_REACH = ((1.2, 1.86), (1.6, 1.93), (2.0, 2.06), (2.5, 2.24), (3.2, 2.55), (4.0, 2.97), (5.0, 3.75), (6.0, 4.75),
+                 (7.0, 5.95), (8.0, 6.97), (9.0, 7.65), (10.0, 8.0))
+
+
+def _around_reach(radius_m: float) -> float:
+    """Monsters one burst around the player takes: 8 over the uses until the pack is dead, like every other burst. Counted
+    on the monsters of 58 filmed 1.0 fights. The first burst takes more than that, the last ones find one or two."""
+    low = _AROUND_REACH[0]
+    for high in _AROUND_REACH:
+        if radius_m <= high[0]:
+            return low[1] + (high[1] - low[1]) * max(0.0, radius_m - low[0]) / max(1e-9, high[0] - low[0])
+        low = high
+    return low[1]
+
+
+def _slam_reach(radius_m: float) -> float:
+    """Monsters one slam in front of the player takes: 8 over the uses until the pack is dead. Counted on the monsters
+    of 58 filmed 1.0 fights with the contact points of the client. The player turns and steps for the best place and
+    melee monsters walk up to him. Up to a radius of 3 m, contacts 0.7 to 1.9 m ahead differ by less than 15%."""
+    return 1.5 + 0.57 * radius_m
 
 
 def _length_reach(shape: tuple[str, float], length_m: float, second_m: float) -> float:
@@ -1280,6 +1341,18 @@ def _skill_coverage_factor(
             eff_blast = max(1.2, rad or sec_rad or 1.6)
             strip_frac = min(1.0, (eff_len * eff_blast * 1.55) / a_pack)
             base = 2.0 + 4.8 * (strip_frac ** 0.82)
+        elif rad > 0.0 and getattr(geometry, "granted_effect_id", "") in AROUND_PLAYER:
+            reach, walked = rad, 0.0
+            if geometry.granted_effect_id == "BoneCagePlayer":
+                # Its spikes burst where the ring is touched. Monsters that fight in melee walk into it until it ends
+                # after 1.6 seconds or the next ring replaces it.
+                uses = (stats.speed if stats is not None else 0.0) or geometry.attack_rate or 1.0
+                reach, walked = rad + sec_rad, MONSTER_SPEED * min(1.6, 1.0 / uses)
+            base = _around_reach(reach + 0.3 * walked)  # counted: of each metre they walk, 0.3 m count as reach
+        elif (rad or sec_rad) > 0.0 and getattr(geometry, "granted_effect_id", "") in SLAM_CONTACT_M:
+            base = _slam_reach(rad or sec_rad)
+        elif rad > 0.0 and getattr(geometry, "granted_effect_id", "") in LEAPS_TO_A_PLACE:
+            base = _burst_reach(rad)
         elif arch in ("slam_aoe", "nova_ring", "sky_drop", "ground_hazard"):
             if getattr(geometry, "granted_effect_id", "") in ("FirestormPlayer", "IcestormPlayer", "RainOfArrowsPlayer"):
                 # The damage is what one enemy takes from bolts all over the storm, so count the enemies in the storm.
@@ -3784,6 +3857,17 @@ def _simulate_interleaved_waystone_route(
     )
 
 
+def frozen_shares(stats: BuildStats, tags) -> tuple[float, float]:
+    """Share of a normal pack and of a rare monster's fight that a cold build spends Frozen, zero if it does not Freeze."""
+    total = stats.physical_dps + stats.fire_dps + stats.cold_dps + stats.lightning_dps + stats.chaos_dps
+    cold = stats.cold_dps / total if total > 1.0 else (1.0 if "cold" in tags else 0.0)
+    if stats.cannot_freeze or not (
+            stats.freeze_chance >= 15.0 or (cold >= 0.35 and "cold" in tags and not stats.cold_cannot_freeze)):
+        return 0.0, 0.0
+    chance = float(stats.freeze_chance or 20.0)
+    return min(0.78, 0.56 + min(0.22, chance / 220.0)), min(0.45, 0.28 + min(0.17, chance / 300.0))
+
+
 def _compute_exposure_profile(
     stats: BuildStats,
     pack_gem: GemInfo | None,
@@ -3852,16 +3936,12 @@ def _compute_exposure_profile(
 
     # 3. Early crowd-control / meatshield neutralization (Freeze, Electrocute, Heavy Stun, Minion/Totem)
     tot_dps = max(1e-6, stats.physical_dps + stats.fire_dps + stats.cold_dps + stats.lightning_dps + stats.chaos_dps)
-    cold_share = stats.cold_dps / tot_dps if tot_dps > 1.0 else (1.0 if "cold" in tags else 0.0)
     phys_share = stats.physical_dps / tot_dps if tot_dps > 1.0 else (1.0 if "physical" in tags else 0.0)
 
     cc_pack_layers: list[float] = []
     cc_rare_layers: list[float] = []
-    if not stats.cannot_freeze and (
-        stats.freeze_chance >= 15.0 or (cold_share >= 0.35 and "cold" in tags and not stats.cold_cannot_freeze)
-    ):
-        f_p = min(0.78, 0.56 + min(0.22, float(stats.freeze_chance or 20.0) / 220.0))
-        f_r = min(0.45, 0.28 + min(0.17, float(stats.freeze_chance or 20.0) / 300.0))
+    f_p, f_r = frozen_shares(stats, tags)
+    if f_p:
         cc_pack_layers.append(f_p)
         cc_rare_layers.append(f_r)
     if "electrocute" in buffs_low or "electrocute" in desc_low:
@@ -3890,7 +3970,7 @@ def _compute_exposure_profile(
         if g_travel in ("charge", "leap", "flicker"):
             range_buffer_s = 0.0
         else:
-            g_range = max(0.0, float(getattr(geometry, "range_m", 0.0) or 0.0))
+            g_range = _pack_range(geometry)
             g_lunge = max(0.0, float(getattr(geometry, "lunge_m", 0.0) or 0.0))
             g_backflip = _credited_backflip_m(geometry)
             standoff_m = max(0.0, g_range - g_lunge + g_backflip * 0.85)
@@ -4091,6 +4171,13 @@ def _attackers_left(first_hit: float, seconds: float, reaches: float) -> float:
     return 1.0 - (0.5 - 0.5 / reaches) * (1.0 - first_hit / seconds)
 
 
+def _uses_on_pack(attack_s: float, first: float, stats: BuildStats) -> int:
+    """Whole uses in the seconds of attacking a pack, the first strike of which lands at `first`. For skills that need a
+    setup before every use. PoB lists the rate of the strikes, and a use is several of them."""
+    strikes = (attack_s - first) * stats.speed + 1.0
+    return max(1, math.ceil(strikes / stats.hits_per_use() - 1e-6))
+
+
 def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, delay: float, mode: str) -> float:
     """Shortest time a skill needs on a pack: a curse has to expire, a charge has to fill, a setup has to be paid.
     Quick skills that cover the screen go down to 0.18 seconds."""
@@ -4228,16 +4315,22 @@ def _select_best_pack_clear_option(
         elif use_s:
             est_clear = max(est_clear, _whole_uses(min_s, use_s, mp.mob_hp, dps * curse_f * use_s, mp.mobs_per_pack / cov,
                                                    _only_runs(st), _crits(opt.gem, st, sg)))
+        uses = 0
+        if st.use_setup_seconds:
+            attack_s = attack_s or est_clear
+            uses = _uses_on_pack(attack_s, min_s, st)
+            est_clear += uses * st.use_setup_seconds
 
         # Account for mana starvation throttle on the pack contact
         unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
         if unres_mana > 0.0 and not getattr(st, "blood_magic", False) and not getattr(st, "has_infernal_flame", False):
-            m_need = st.effective_mana_drain_per_sec(max(0.2, st.speed), every_use=True) * (attack_s or est_clear)
+            m_need = (uses * st.mana_cost if uses else
+                      st.effective_mana_drain_per_sec(max(0.2, st.speed), every_use=True) * (attack_s or est_clear))
             m_avail = unres_mana * 0.5 + (max(0.0, st.mana_regen) + max(0.0, st.mana_leech_rate) + max(0.0, st.mana_on_hit_rate)) * est_clear
             if m_need > m_avail + 1e-6:
                 est_clear = est_clear / max(0.28, m_avail / max(1e-6, m_need))
 
-        first_hit = exp["first_hit_s"] + max(0.0, float(opt.action_delay_s or 0.0)) * 0.5
+        first_hit = exp["first_hit_s"] + max(0.0, float(opt.action_delay_s or 0.0)) * 0.5 + st.use_setup_seconds
         range_buf = exp["range_buffer_s"] * sc_range_comp / sc_mspd
         neutralize = first_hit + (1.0 - exp["init_cov_frac"]) * 0.45 * est_clear
         melee_w = max(0.0, min(est_clear, neutralize) - range_buf) + max(0.0, est_clear - max(neutralize, range_buf)) * (
@@ -4472,7 +4565,7 @@ def simulate_map_run(
     if pack_geometry is not None and str(getattr(pack_geometry, "archetype", "") or ""):
         p_arch = str(getattr(pack_geometry, "archetype", "") or "")
         p_travel = str(getattr(pack_geometry, "travel", "") or "")
-        p_range = max(0.0, float(getattr(pack_geometry, "range_m", 0.0) or 0.0))
+        p_range = _pack_range(pack_geometry)
         if p_travel == "flicker" or is_flicker_teleporter:
             engage_dist_mult = 0.78
         elif p_travel in ("charge", "leap"):
@@ -4602,7 +4695,8 @@ def simulate_map_run(
         setup.exposure[option_key] = _compute_exposure_profile(
             stats, pack_gem, coverage, geometry=pack_geometry)
     exp_prof = setup.exposure[option_key]
-    first_hit_s = exp_prof["first_hit_s"]
+    use_setup_s = stats.use_setup_seconds
+    first_hit_s = exp_prof["first_hit_s"] + use_setup_s
     init_cov_frac = exp_prof["init_cov_frac"]
     cc_pack_frac = exp_prof["cc_pack_frac"]
     if device:
@@ -4736,13 +4830,13 @@ def simulate_map_run(
     pack_mana_income = mana_regen + max(0.0, stats.mana_leech_rate) + max(0.0, stats.mana_on_hit_rate)
     passive_life_regen = 0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_regen)
     life_kill = 0.0 if stats.no_life_flask_recovery else max(0.0, stats.life_on_kill)
-    pack_life_income = max(0.0, stats.life_leech_rate) + max(0.0, stats.life_on_hit_rate)
     es_regen = max(0.0, stats.es_regen)
     es_leech = max(0.0, stats.es_leech_rate)
     es_kill = max(0.0, stats.es_on_kill)
     rare_life_income = max(0.0, rare_source.life_leech_rate) + max(0.0, rare_source.life_on_hit_rate)
     rare_es_leech = max(0.0, rare_source.es_leech_rate)
     rare_mana_regen = max(0.0, rare_source.mana_regen)
+    pack_leech, rare_leech = _RunningLeech(stats, pack_use_s), _RunningLeech(rare_source, rare_use_s)
 
     def _apply_discrete_hit(
         raw_base: float,
@@ -4922,13 +5016,21 @@ def simulate_map_run(
                     est_clear = whole
             if attack_s is None:
                 attack_s = est_clear
+            if use_setup_s:
+                uses = _uses_on_pack(attack_s, pack_min_clear_s, stats)
+                est_clear += uses * use_setup_s
+            leeched, pauses = 1.0, (step_travel,)
+            if pack_leech.runs:
+                leeched = pack_leech.share(pack_hp / mobs)
+                if use_setup_s:
+                    pauses = (step_travel + use_setup_s, *[use_setup_s] * int(uses - 1))
 
             # Mana sustain check BEFORE completing pack kills (mana-starved builds slow down & stay exposed!)
             t_clear = est_clear
             if uses_mana:
-                mana_need = mana_drain_ps_map * attack_s
+                mana_need = uses * stats.mana_cost if use_setup_s else mana_drain_ps_map * attack_s
                 # Cap stored mana, not the cumulative recovery spent while attacking.
-                mana_avail = mana + pack_mana_income * est_clear
+                mana_avail = mana + (pack_mana_income - (1.0 - leeched) * max(0.0, stats.mana_leech_rate)) * est_clear
                 if mana_need > mana_avail and mana_flask_charges >= mf.cost:
                     mana_flask_charges -= mf.cost
                     mana_avail += mana_flask_total * mf.fraction(est_clear + step_travel)
@@ -4955,6 +5057,8 @@ def simulate_map_run(
             if pack_upfront or life < 1.0:
                 life = max(1.0, life - pack_upfront)
             extra_spend = max(0.0, pack_life_drain * attack_s - pack_upfront) if pack_life_drain else 0.0
+            if use_setup_s:
+                extra_spend = (uses - 1) * pack_upfront
             pack_t += t_clear
             shock_m = 1.20 if (sc_shock_p > 0.0 and roll() < sc_shock_p) else 1.0
 
@@ -5040,7 +5144,7 @@ def simulate_map_run(
                 if mana_flask_charges < mf.capacity or mana_charge_loss:
                     mana_flask_charges = min(mf.capacity, mana_flask_charges + mf.gain * mobs * flask_gain + mf.regen * dt_step)
                 if mana < max_mana:
-                    mana_gain = mana_regen * step_travel + mana_kill * mobs
+                    mana_gain = mana_regen * step_travel + mana_kill * mobs + leeched * pack_leech.after("mana", *pauses)
                     mana = min(max_mana, mana + mana_gain)
             if has_ghost_dance:
                 ghost_shroud_timer += dt_step
@@ -5059,14 +5163,14 @@ def simulate_map_run(
             es_recharge_delay = max(0.0, es_recharge_delay - quiet - step_travel)
 
             if not chaos_immune:
+                life_leech = leeched * (max(0.0, stats.life_leech_rate) * attack_s + pack_leech.after("life", *pauses))
                 life_gain = (
                     passive_life_regen * (t_clear + step_travel * 0.65)
-                    + pack_life_income * attack_s
+                    + max(0.0, stats.life_on_hit_rate) * attack_s + life_leech
                     + life_kill * mobs
                     + life_recharge_map_ps * rech_win_step
                 ) * sc_rec
-                life = max(1., _recover_life(stats, life, max_life, life_gain - extra_spend,
-                                                stats.life_leech_rate * attack_s * sc_rec))
+                life = max(1., _recover_life(stats, life, max_life, life_gain - extra_spend, life_leech * sc_rec))
                 if not stats.no_life_flask_recovery:
                     if life_flask_charges < lf.capacity or life_charge_loss:
                         life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * mobs * flask_gain + lf.regen * dt_step)
@@ -5082,7 +5186,7 @@ def simulate_map_run(
                 es_gain = (
                     stats.evasion * 0.02 * min(dt_step, ghost_regen_timer)
                     + es_regen * dt_step
-                    + es_leech * attack_s
+                    + leeched * (es_leech * attack_s + pack_leech.after("es", *pauses))
                     + es_kill * mobs
                     + es_recharge_map_ps * rech_win_step
                 ) * sc_rec
@@ -5251,7 +5355,7 @@ def simulate_map_run(
                         ghost_shroud_timer -= 10.1
                         ghost_shrouds = min(3, ghost_shrouds + 1)
                 if not chaos_immune:
-                    life_gain = life_recharge_map_ps * rech_win_r
+                    life_gain = life_recharge_map_ps * rech_win_r + rare_leech.after("life", step_travel)
                     if not stats.no_life_flask_recovery:
                         life_gain += passive_life_regen * step_travel + max(0.0, rare_source.life_on_kill)
                         life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * FLASK_CHARGES["rare"] * flask_mult)
@@ -5262,7 +5366,7 @@ def simulate_map_run(
                         life_gain += life_flask_total * (1 - lf.instant) * min(step_travel, flask_left) / lf.duration
                     life = min(max(max_life, life), life + life_gain * sc_rec)
                 if max_es > 0.0:
-                    es_gain = es_regen * step_travel + max(0.0, rare_source.es_on_kill)
+                    es_gain = es_regen * step_travel + max(0.0, rare_source.es_on_kill) + rare_leech.after("es", step_travel)
                     es_gain += stats.evasion * 0.02 * min(step_travel, ghost_regen_timer)
                     ghost_regen_timer = max(0.0, ghost_regen_timer - step_travel)
                     es = min(es_cap, es + (es_gain + es_recharge_map_ps * rech_win_r) * sc_rec)
@@ -5275,7 +5379,8 @@ def simulate_map_run(
                         es = min(es_cap, es + es_recharge_map_ps * sc_rec * 2.2)
                 if uses_mana:
                     mana_flask_charges = min(mf.capacity, mana_flask_charges + mf.gain * FLASK_CHARGES["rare"] * flask_mult)
-                    mana_gain = mana_regen * step_travel + max(0.0, rare_source.mana_on_kill)
+                    mana_gain = (mana_regen * step_travel + max(0.0, rare_source.mana_on_kill)
+                                 + rare_leech.after("mana", step_travel))
                     mana = min(max_mana, mana + mana_gain)
 
         # 4. Map Boss encounter with CONTINUOUS carried-over resources & remaining unified portal budget!

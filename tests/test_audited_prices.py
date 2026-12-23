@@ -795,6 +795,16 @@ def test_the_bridge_reports_what_a_second_snipe_does_to_a_frozen_enemy(worker):
     assert alone.frozen_part_damage == 0
 
 
+def test_the_bridge_reports_what_a_frenzy_charge_does_to_a_lance(worker):
+    spear = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nHardwood Spear\nImplicits: 0"}
+    lance = lambda *more: price(worker, group("Glacial Lance"), *more, items=[spear], includeGroupWitness=True).group_witnesses
+    main = next(g for g in lance(group("Combat Frenzy")) if g.index == 1)
+    assert 1.5 < main.charged_part_damage / main.average_damage < 3.5
+    assert 6 < main.frenzy_cooldown < 8.1, "8 s at level 1, 6.1 s at level 20"
+    alone = lance()[0]
+    assert alone.charged_part_damage == alone.frenzy_cooldown == 0
+
+
 def test_a_timed_part_brings_the_damage_of_its_plain_release():
     from poe2_engine.pob_runtime import EvaluationResult
     def ratio(stats, *witnesses):
