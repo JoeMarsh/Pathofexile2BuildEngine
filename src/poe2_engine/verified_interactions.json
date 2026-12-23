@@ -26,11 +26,11 @@
       "id": "shield_wall_slam_shatter",
       "coverage": {
         "priority": 1,
-        "next": "Replay paid partner timing before and after 500 ms in trainer, optimizer and Lab. Compare remaining capped routes across attempts and final-gear support refinement under identical budgets. Separate witnessed one-button map clear from paid boss shatter. Test insufficient resources at acceptance, enemy break timing and overlap separately.",
+        "next": "Count 20 walls broken by a Slam on 1.0 film, Earthquake first, best on a boss with a readable attack speed. Then: Replay paid partner timing before and after 500 ms in trainer, optimizer and Lab. Compare remaining capped routes across attempts and final-gear support refinement under identical budgets. Separate witnessed one-button map clear from paid boss shatter. Test insufficient resources at acceptance, enemy break timing and overlap separately.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s). A socketed cry that sets off no wall pays nothing: Preview counts its fire damage and Empowered bonus as if it were shouted on cooldown. Added to 49 saved builds it gave a median 1.5% and at most 7.75%, now 0.",
+            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s). A socketed cry that sets off no wall pays nothing: Preview counts its fire damage and Empowered bonus as if it were shouted on cooldown. Added to 49 saved builds it gave a median 1.5% and at most 7.75%, now 0. Since rules v3.20 the parts of the rule decide which triggers are paid, and every tenth wall counts as lost time.",
             "test": "tests/test_idle_warcry.py::test_an_idle_cry_adds_nothing_and_a_used_one_keeps_its_bonus"
           },
           "trainer": {
@@ -112,7 +112,201 @@
           "base_number_of_shield_walls_allowed"
         ]
       },
-      "verification_questions": []
+      "verification_questions": [],
+      "parts": {
+        "slam": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Skills of the Slam type that the player uses. Sunder is filmed. Earthquake counts by its type and its reach, a first circle of 1.8 m against 0.9 m for Sunder.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 860",
+              "text": "your [Slam|Slams], [Warcry|Warcries], and Shield Charge will instantly shatter them all"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=OiTRX8kTTQ8",
+              "conditions": "Boss, 141.6 to 145.0 s: the wall breaks on the impact of Sunder in three uses in a row, 1.70 s apart."
+            }
+          ]
+        },
+        "warcry": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Warcries of the player that have a cooldown or spend an Endurance Charge.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 860",
+              "text": "your [Slam|Slams], [Warcry|Warcries], and Shield Charge will instantly shatter them all"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=eNCgovtyfzM",
+              "conditions": "9.25, 42.20 and 43.60 s: the ring of the shout and the explosion share a frame. The skill bar shows a Warcry and Shield Wall and no known Slam."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=FMKabMYBYjA",
+              "conditions": "12.45 to 106.3 s: 14 of 18 walls are set off by three Warcries in turn."
+            }
+          ]
+        },
+        "shield_charge": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Shield Charge, by the client text. Not seen on film.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 860",
+              "text": "your [Slam|Slams], [Warcry|Warcries], and Shield Charge will instantly shatter them all"
+            }
+          ]
+        },
+        "totem_slam": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Slams of a Totem such as Shockwave Totem. The text says your Slams.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 860",
+              "text": "your [Slam|Slams], [Warcry|Warcries], and Shield Charge will instantly shatter them all"
+            }
+          ],
+          "next": "Film of a Totem that slams next to a standing Shield Wall."
+        },
+        "once_per_enemy": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One explosion for each wall and enemy, however many segments reach it.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_0.3",
+              "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+              "text": "Shield Wall segments can no longer hit the same target with more than one explosion"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=yyCWAMp7BFQ",
+              "conditions": "14 of 14 walls that the player broke on a boss took one step of its life."
+            }
+          ]
+        },
+        "slammed_bonus": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "100% more damage when the player breaks the wall, before quality.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 8888",
+              "stat_id": "shield_wall_damage_+%_final_when_slammed",
+              "value": 100
+            }
+          ]
+        },
+        "break_rate": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Share of the placed walls that the player's own next trigger breaks. All 29 filmed walls broke, 26 by a Warcry and 3 by Sunder. The client text treats both alike and says instantly, so they are counted together. Paid as 0.9 of the build's own pace.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=eNCgovtyfzM",
+              "conditions": "5.0 to 12.8, 20.0 to 29.8 and 30.0 to 49.6 s: 26 of 26 walls, Warcry."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=OiTRX8kTTQ8",
+              "conditions": "140.9 to 145.0 s: 3 of 3 walls, Sunder."
+            }
+          ]
+        },
+        "pace": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Walls a minute at the attack times of the build, 35 to 66 in saved builds. Film shows no pause by the player: 0.98 to 1.33 s between explosions while standing with a Warcry, 1.70 s with Sunder. The fastest filmed group reached 57 a minute.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=eNCgovtyfzM",
+              "conditions": "5.8 to 59.3 s, 35 cycles, median 1.53 s with walking and 1.20 s without."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=yyCWAMp7BFQ",
+              "conditions": "238.5 to 242.7 s, 4 cycles, median 1.05 s."
+            }
+          ],
+          "next": "A boss fight with a Slam as the only trigger and a readable attack speed."
+        },
+        "enemy_in_reach": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Whether the boss stands in the 4 m in front of the wall at every break. Only the hit chance and the time on target of the fights reduce it.",
+          "evidence": [],
+          "next": "Compare walls broken with steps of the boss's life on 1.0 film."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 860, 227 and 238, GrantedEffectStatSets 8888",
+          "https://www.pathofexile.com/forum/view-thread/3826682",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=eNCgovtyfzM 0:04 to 1:57",
+          "https://www.youtube.com/watch?v=OiTRX8kTTQ8 2:18 to 2:28",
+          "https://www.youtube.com/watch?v=yyCWAMp7BFQ 3:58 to 4:03",
+          "https://www.youtube.com/watch?v=FMKabMYBYjA 0:12 to 1:46"
+        ],
+        "checked_by": "Several auditors, the last one from the sources alone. The integrator compared the claims with the client rows and the code.",
+        "refutation": "Looked for a wall that still stands after its trigger, a change in 1.0 and a bug report. None in 29 explosions, the 1.0.0 notes, 19 later patch posts or a video search. Weak spots: only 3 of the 29 are Slams seen by the auditor, 4 more were taken over from an earlier one. Slams alone give a low end of 0.65, or 0.37 without those four. A guide of 1.0 kills bosses with one prepared explosion and not with a nonstop cycle.",
+        "score_effect": "600 fights and 420 maps, full rate against 0.9 against 0.65: hardcore Acolyte 68.2, 67.5, 65.8, hardcore Chronomancer 68.1, 67.6, 42.8, endgame Infernalist 62.8, 61.6, 57.4, league start Ritualist 71.1, 69.8, 65.1, endgame Knight 57.5, 56.1, 51.1. Without the rule these builds have no damage. The Chronomancer falls off a cliff below 0.9, so it needs a second look.",
+        "overturned_by": "Film of a wall that stays up after an Earthquake or Sunder impact, a hotfix that names Shield Wall, or a boss fight where the same character breaks clearly fewer walls than it places.",
+        "rate": {
+          "value": 0.9,
+          "unit": "share of the placed walls that are broken, at the build's own pace",
+          "basis": "29 of 29 with the player's own triggers, low end of a 90% interval 0.90. Slams alone 7 of 7, low end 0.65."
+        }
+      }
     },
     {
       "id": "tempest_bell_strike_shockwave",
@@ -132,7 +326,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The paid boss cycle rejects Molten Forge on a bell at any damage and keeps the denial trace. Ice Strike keeps bounded credit with a combo payment per placement. The hook does not pass the unlimited-hit flag. Full trainer scoring on a bell finalist is not replayed yet. A partner Bell is now paid from its third part, Shockwave. Until v3.17 it used the first, which deals no damage, and never earned anything. The shockwaves are added to the priced strike: 3 to 6% on four saved builds.",
+            "note": "The paid boss cycle rejects Molten Forge on a bell at any damage and keeps the denial trace. Ice Strike keeps bounded credit with a combo payment per placement. The hook does not pass the unlimited-hit flag. Full trainer scoring on a bell finalist is not replayed yet. A partner Bell is now paid from its third part, Shockwave. Until v3.17 it used the first, which deals no damage, and never earned anything. The shockwaves are added to the priced strike: 3 to 6% on four saved builds. The final loadout and the saved builds now keep that part too (v3.20). Before, only the verifier chose it and 33 saved builds were priced with the part of 0 damage.",
             "test": "tests/test_bell_forge_exclusions.py::test_shockwaves_come_on_top_of_the_priced_strike"
           },
           "optimizer": {
@@ -545,13 +739,13 @@
     {
       "id": "hollow_focus_bell_strike",
       "coverage": {
-        "priority": 2,
-        "next": "Declare parts so fixed values, eligibility, frequency and benefit are evidenced separately. Capture a real reserved Hollow Focus witness and compare attack, damaging spell and non-hit use. Test stored bells, expiry and critical hits against the bell.",
+        "priority": 3,
+        "next": "Martial Artist with Hollow Focus is among the 50 most played builds. Count bells on film, then let the bridge report the granted skill and pay it at the counted rate.",
         "systems": {
           "engine": {
             "state": "partial",
             "note": "Periodic rate is bounded by the spawn interval. Stored bells, guaranteed critical hits and primed stun need controls.",
-            "test": "tests/test_mechanic_primitives.py::test_tier1_hollow_focus_periodic_spawn_rate_bound"
+            "test": "tests/test_mechanic_primitives.py::test_hollow_focus_waits_for_its_rule_and_is_bound_by_the_spawn_rate"
           },
           "pob2": {
             "state": "partial",
@@ -581,9 +775,14 @@
             "state": "missing",
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
-      "status": "verified",
+      "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
         "name": "Hollow Focus",
@@ -622,13 +821,98 @@
         "scope": "Client build 27491293. HollowFocusPlayer effect 9183, stat sets 9095 and 9096, level 20, quality 0, no supports: three bells, hit limit 1, 2,050 ms repeat interval, 300 ms shockwave cooldown.",
         "validation": "Client parameter resolution only. Which strikes are eligible, the realised shockwave rate and the damage share are not separately evidenced."
       },
-      "verification_questions": []
+      "verification_questions": [
+        "How many bells a minute burst within reach of a boss, and how many reach a pack?"
+      ],
+      "parts": {
+        "hit_destroys_bell": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Any Hit of the player destroys a bell, and the bell sends out a shockwave.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 957",
+              "text": "Your [Hit|Hits] immediately destroy the bells, creating a shockwave that damages nearby enemies"
+            }
+          ],
+          "next": "None."
+        },
+        "bell_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "A bell every 2,050 ms, at most three, one hit each, 300 ms between shockwaves.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 9095",
+              "stat_ids": [
+                "spectral_bells_maximum_active_bells",
+                "bell_hit_limit",
+                "base_cooldown_modifiable_repeat_interval_ms"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 9096",
+              "stat_ids": [
+                "bell_shockwave_cooldown_ms"
+              ]
+            }
+          ],
+          "next": "None."
+        },
+        "bells_near_enemy": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Bells whose shockwave reaches the enemy. They appear near the player.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 957",
+              "text": "ethereal bells periodically appear near you"
+            }
+          ],
+          "next": "Count on film how many bells burst within reach of a boss."
+        },
+        "strike_rate": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How soon a bell is struck after it appears.",
+          "evidence": [],
+          "next": "Count bells and shockwaves a minute on 1.0 footage of a Martial Artist."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 957, stat sets 9095 and 9096"
+        ],
+        "checked_by": "Two auditors. The second one read the client rows, the 1.0.0 notes, 19 hotfix pages and the films alone. The integrator compared the rows.",
+        "refutation": "Looked for any payment. None of 474 repriced builds reports the granted skill, because the bridge leaves it out of the groups, so the bells underpay today.",
+        "score_effect": "Rules v3.20: 0.0 points on three Martial Artists that hold the passive.",
+        "overturned_by": "Nothing to overturn while it pays nothing."
+      }
     },
     {
       "id": "frost_wall_explicit_crystal_destroyer",
       "coverage": {
-        "priority": 2,
-        "next": "The only matching saved build (36.9) gains nothing from the rule. At most 1.4%, so other rules come first.",
+        "priority": 3,
+        "next": "Nothing until a build uses it.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -667,9 +951,14 @@
             "state": "missing",
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           }
+        },
+        "parked": {
+          "effect": "0.0 points, rule on against off",
+          "measured_on": "Three builds of the 215 that carry Frost Wall, rules v3.20",
+          "returns_when": "A saved or popular build breaks Frost Walls with one of the named skills"
         }
       },
-      "status": "verified",
+      "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
         "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars|Fangs of Agnar",
@@ -705,13 +994,127 @@
         "scope": "Client build 27491293. FrostWallPlayer set 48 (crystal life 12,714 at level 20), FangsOfAgnarDividePlayer set 781 (destroy_frost_wall_segment_on_hit), SupportVruunsAftermath set 9587 (support_warcries_explode_ice_crystals), quality 0.",
         "validation": "Client parameter resolution only. Explicit destroyer stats are present on the named effects. Segment contact counts and realised explosion damage are not separately evidenced."
       },
-      "verification_questions": []
+      "verification_questions": [
+        "How many crystals of one Frost Wall reach the same enemy?"
+      ],
+      "parts": {
+        "named_destroyers": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Hits of Fragmentation Rounds, the last spike of Glacial Cascade, Embrace the Fall, Fangs of Agnar and Gelid Palm destroy an ice crystal at once.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 211",
+              "stat_ids": [
+                "destroy_frost_wall_segment_on_hit"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 252",
+              "stat_ids": [
+                "destroy_frost_wall_segment_on_hit"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 765",
+              "stat_ids": [
+                "destroy_frost_wall_segment_on_hit"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 781",
+              "stat_ids": [
+                "destroy_frost_wall_segment_on_hit"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 802",
+              "stat_ids": [
+                "destroy_frost_wall_segment_on_hit"
+              ]
+            }
+          ],
+          "next": "None."
+        },
+        "warcry_support": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Warcries with Vruun's Aftermath explode ice crystals.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 9587",
+              "stat_ids": [
+                "support_warcries_explode_ice_crystals"
+              ]
+            }
+          ],
+          "next": "None."
+        },
+        "crystals_per_enemy": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Crystals whose explosion reaches one enemy. The engine counts one.",
+          "evidence": [],
+          "next": "Count on film. One is the cautious value."
+        },
+        "cycle": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Frost Wall placed and broken again and again. Since 1.0.0 it has one use and a cooldown.",
+          "evidence": [
+            {
+              "kind": "official_text",
+              "namespace": "official",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "1.0.0 patch notes, Frost Wall"
+            }
+          ],
+          "next": "Find a build that breaks Frost Walls with one of these skills on film."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, stat sets 211, 252, 765, 781, 802 and 9587",
+          "https://pathofexile2.com/community/post/683"
+        ],
+        "checked_by": "Two auditors. The second one read the client rows, the 1.0.0 notes, 19 hotfix pages and the films alone. The integrator compared the rows.",
+        "refutation": "Looked for a build that gains from it. 215 saved builds carry Frost Wall, always as a utility skill, one of them with a listed skill, and it gains nothing.",
+        "score_effect": "Rules v3.20: 0.0 points on three builds, rule on against off.",
+        "overturned_by": "A build with Frost Wall as main skill or partner that players use. Then the cycle needs film."
+      }
     },
     {
       "id": "lightning_rod_chain_burst",
       "coverage": {
-        "priority": 2,
-        "next": "Find how many rods one Lightning Arrow chains to beside a lone boss. With one burst the best build keeps 0.75, without rods 0.63. Then declare parts for fixed values, eligibility, frequency and benefit.",
+        "priority": 1,
+        "next": "Count bursts per arrow on 1.0 footage of a boss. Worth up to 5 points for Deadeye Lightning Arrow, a popular build.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -753,7 +1156,7 @@
           }
         }
       },
-      "status": "verified",
+      "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
         "name": "Lightning Rod",
@@ -788,13 +1191,112 @@
         "scope": "Client build 27491293. LightningRodPlayer set 448 (ten rods, eight chains) and LightningArrowPlayer set 62 (100 ms burst delay override), level 20, quality 0, no supports.",
         "validation": "Client parameter resolution only. Chain targeting between rods and the realised burst count per cast are not separately evidenced. Shockchain Arrow was removed on 2026-12-22 because it lacks the client flag is_source_of_chaining_lightning_damage that the other four carry. Players confirm Arc, Orb of Storms and Lightning Arrow."
       },
-      "verification_questions": []
+      "verification_questions": [
+        "How many rods does one Lightning Arrow set off beside a lone boss?",
+        "How many planted rods reach the boss with their burst?"
+      ],
+      "parts": {
+        "beams_reach_rods": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The beams of the player's Lightning Arrow chain to the player's own planted rods, and a rod then bursts again.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 749",
+              "text": "any [Chain|Chaining] [Lightning|Lightning] beams can [Chain|Chain] to it. When [Chain|Chained] to, the arrows charge up for a brief period before releasing another [Lightning|Lightning] burst. The Lightning Arrow Skill reduces this delay"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 93",
+              "text": "On hitting an enemy or wall, the arrow will fire [Chain|Chaining] [Lightning] beams at nearby enemies."
+            }
+          ],
+          "next": "None."
+        },
+        "rod_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Ten rods, eight chains for each rod, 100 ms delay with Lightning Arrow.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 448",
+              "stat_ids": [
+                "number_of_lightning_rods_allowed",
+                "lightning_rod_number_of_chains_allowed"
+              ]
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 62",
+              "stat_ids": [
+                "skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod"
+              ]
+            }
+          ],
+          "next": "None."
+        },
+        "bursts_per_arrow": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Rods that one arrow sets off beside a lone boss. The engine assumed two, and the client gives only a ceiling of 2 to 4 more targets.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uCVqS-EywuU",
+              "conditions": "0 to 35 s, 1.0 boss fight. Rods and bursts cannot be told apart at 0.2 s a frame"
+            }
+          ],
+          "next": "Find a boss fight in which the bursts of single arrows can be counted."
+        },
+        "rods_on_boss": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Rods whose burst reaches the boss. The engine assumed all ten.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uCVqS-EywuU",
+              "conditions": "0 to 35 s, too crowded to measure the distance of the rods"
+            }
+          ],
+          "next": "Measure on film how far the rods stand from the boss."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 749 and 93, stat sets 448 and 62",
+          "https://www.youtube.com/watch?v=uCVqS-EywuU 0:00 to 0:35"
+        ],
+        "checked_by": "Two auditors. The second one read the client rows, the 1.0.0 notes, 19 hotfix pages and the films alone. The integrator compared the rows.",
+        "refutation": "No change or bug in the notes. What the skill does holds. How often it does it is an assumption of the engine, and no film allowed a count.",
+        "score_effect": "Rules v3.20, 600 fights and 420 maps, Deadeye Lightning Arrow with the rule and without it: endgame 60.8 and 56.8, league start 61.5 and 59.7, endgame hardcore 42.3 and 37.0. None of these builds stands in a top 20.",
+        "overturned_by": "A boss fight on film in which the bursts per arrow can be counted, or damage numbers with and without rods."
+      }
     },
     {
       "id": "earthshatter_warcry_shatter",
       "coverage": {
-        "priority": 2,
-        "next": "The price never beats plain slamming, so the rule earns nothing. It assumes three pillars from one slam, although each slam makes one, and uses the slam's hit instead of the explosion, which is 3.9 to 4.3 times larger. Use the explosion's stat set in proxy_rotation.py and find how many pillars reach a boss.",
+        "priority": 3,
+        "next": "Use the damage of the explosion instead of the slam in proxy_rotation.py if the rule returns.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -833,9 +1335,14 @@
             "state": "missing",
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           }
+        },
+        "parked": {
+          "effect": "0.0 points, rule on against off",
+          "measured_on": "Titan and Assassin Sunder with Earthshatter, Lich Earthshatter with Infernal Cry, rules v3.20",
+          "returns_when": "The Warcry cycle of a build beats its plain slams, or a popular build uses it"
         }
       },
-      "status": "verified",
+      "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
         "name": "Earthshatter",
@@ -868,7 +1375,94 @@
         "scope": "Client build 27491293. EarthshatterPlayer sets 141 and 8788, level 20, quality 0, no supports: nine spikes, base radius 10.",
         "validation": "Client parameter resolution only. The cited stats fix spike count and radius. They do not by themselves show that a warcry shatters every spike, and the realised hit count is not separately evidenced."
       },
-      "verification_questions": []
+      "verification_questions": [
+        "How many pillars reach a boss when a Warcry shatters them?"
+      ],
+      "parts": {
+        "warcry_shatters": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A Warcry of the player near the pillars shatters all that stand, and each damages the enemies around it.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 454",
+              "text": "[Warcry|Warcries] performed near the [Earthen] pillar will cause it to shatter, damaging surrounding enemies."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=mfUpPtXwl_Q",
+              "conditions": "386.3 to 390.6 s, five or six pillars stand, the fire ring of a Warcry spreads at 390.0 s and all are broken at 390.3 s"
+            }
+          ],
+          "next": "None."
+        },
+        "pillar_values": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One pillar for each slam, at most nine at level 20.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 141",
+              "stat_ids": [
+                "spike_slam_max_spikes"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 454",
+              "text": "thrusts an [Earthen] pillar from the ground when it ends"
+            }
+          ],
+          "next": "None."
+        },
+        "pillars_on_enemy": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Pillars that reach one enemy. The engine assumed three.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=mfUpPtXwl_Q",
+              "conditions": "386.3 to 390.6 s, the pillars stand in a line several metres long and no enemy is there"
+            }
+          ],
+          "next": "Count the pillars beside a boss on film."
+        },
+        "cycle": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Slams until the pillars stand, then one Warcry.",
+          "evidence": [],
+          "next": "Find a boss fight with this cycle."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 454, stat sets 141 and 8788",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=mfUpPtXwl_Q 6:26 to 6:31"
+        ],
+        "checked_by": "Two auditors. The second one read the client rows, the 1.0.0 notes, 19 hotfix pages and the films alone. The integrator compared the rows.",
+        "refutation": "Checked that no other part of the engine pays broken pillars. One-button builds are priced by the slam and its Aftershocks only.",
+        "score_effect": "Rules v3.20: 0.0 points on three builds. Plain slams are always worth more, so the cycle is never chosen.",
+        "overturned_by": "A build whose Warcry cycle beats plain slams. Then the pillars beside a boss need film."
+      }
     },
     {
       "id": "orb_of_storms_cast_trigger",
@@ -1136,12 +1730,12 @@
           "herald_of_chayula_active_maximum_proliferation_depth"
         ],
         "patch": "poe2_1.0",
-        "scope": "Client build 27491293. HeraldOfChayulaPlayer sets 559 and 562, HeraldOfChayulaActivePlayer set 561, level 20, quality 0: one decay per non-herald attack hit, one chaos damage unit per decay consumed, proliferation depth 20.",
+        "scope": "Client build 27491293. HeraldOfChayulaPlayer sets 559 and 562, HeraldOfChayulaActivePlayer set 561, level 20, quality 0. Decay per hit and damage per Decay are weights that grow with the gem level. The engine counts the grown amounts. Proliferation depth 20.",
         "validation": "The cycle is priced by blade_rotation.py. A pack gets one setup for each explosion. A lone boss gets setups for up to 15 seconds and one second of immunity after each explosion. Every setup pays its mana. Fourteen films of eleven players show 26 explosions on bosses, none on the same boss within nine seconds of the last. The earlier price of one explosion every 0.70 to 1.49 seconds had no support."
       },
       "verification_questions": [
         "Is an enemy really immune to new Decay in the second after its Decay was consumed? The keyword Consume says so. The client has an immunity buff for each of the other debuffs that can be consumed, but none for Decay.",
-        "Does Decay last through a pause of more than ten seconds without hits?"
+        "Does a player use Dreamer's Wrath on every pack, as the engine pays it?"
       ],
       "parts": {
         "eligibility": {
@@ -1196,6 +1790,12 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=XOjfC_FUMC0",
               "conditions": "Same boss, 3,859,850 after 15.1 s and 4,095,447 after 15.9 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=dopntn2t-fs",
+              "conditions": "66 to 93.9 s: the boss is away for about nine seconds. The next explosion, at 91.9 s, still takes it from full life to a few percent, so Decay outlasts the pause."
             }
           ],
           "control": "tests/test_blade_rotation.py::test_a_lone_boss_is_immune_once_per_build_and_every_setup_is_paid",
@@ -1258,6 +1858,27 @@
           ],
           "control": "tests/test_blade_rotation.py::test_alternate_payoff_requires_legal_weapon_both_swaps_and_ailment_uptime",
           "next": "None."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 938, 939 and 261, stat sets 559, 561 and 562, KeywordPopups 176",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=G9D6zo-1jMg",
+          "https://www.youtube.com/watch?v=XOjfC_FUMC0",
+          "https://www.youtube.com/watch?v=dopntn2t-fs"
+        ],
+        "checked_by": "First auditor on 22 December 2026, second auditor on 23 December 2026",
+        "refutation": "Tried: Decay that runs out during a pause, a maximum that makes a long build-up worthless, a price that needs explosions close together. None holds. Nobody has filmed one use of Dreamer's Wrath per pack.",
+        "score_effect": "Not measured yet. The best saved Acolyte with Blade Vortex has 18.9 points.",
+        "overturned_by": "A film in which a longer build-up gives no larger explosion, or a patch that gives Decay a duration or a maximum.",
+        "rate": {
+          "value": 1,
+          "unit": "explosion for each build-up of up to 15 seconds on a boss",
+          "basis": "26 explosions of eleven players, build-ups of 5 to 27 seconds. A shorter build-up gives a smaller explosion, so a lower rate would not be more careful."
         }
       }
     },
@@ -1495,7 +2116,7 @@
     {
       "id": "frost_wall_multi_segment_overlap",
       "coverage": {
-        "priority": 3,
+        "priority": 1,
         "systems": {
           "engine": {
             "state": "partial",
@@ -1658,7 +2279,12 @@
             "note": "Attack Decay on hit is separate from calculated per-second supply. Raw level coefficients are not final drain rates."
           }
         },
-        "next": "Compare a paid Herald attack, missed attack, Herald off and Essence Drain control. Measure residual Decay and extra DoT over time for each consumer separately, then together."
+        "next": "Compare a paid Herald attack, missed attack, Herald off and Essence Drain control. Measure residual Decay and extra DoT over time for each consumer separately, then together.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1715,7 +2341,12 @@
             "note": "Normal bell proxy pricing returned zero bonus. Exploratory overlap does not establish object persistence or status consumption."
           }
         },
-        "next": "First verify the object survives the spear swap. Compare one ignited anvil, one ignited bell and a real ignited enemy. Measure removal and secondary explosions separately with an unailmented control."
+        "next": "First verify the object survives the spear swap. Compare one ignited anvil, one ignited bell and a real ignited enemy. Measure removal and secondary explosions separately with an unailmented control.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1774,7 +2405,12 @@
             "note": "Bell text permits cull and primed interactions. Targetability defaults off and charge payoffs use monster rarity."
           }
         },
-        "next": "Directly cull one targetable bell from zero charges with no Charged Staff, compare spear and palm separately. For Boneshatter subtract the bell's own shockwave and check Endurance gain. Repeat with targetability off and adjacent bells."
+        "next": "Directly cull one targetable bell from zero charges with no Charged Staff, compare spear and palm separately. For Boneshatter subtract the bell's own shockwave and check Endurance gain. Repeat with targetability off and adjacent bells.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1997,7 +2633,7 @@
     {
       "id": "ice_bite_linked_freeze_buff",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "combat_lab": {
             "state": "partial",
@@ -2022,7 +2658,12 @@
             "note": "The tag filter of data_extractor.py keeps Ice Bite II, Overpowering Fury and Bhatair's Vengeance from skills that are no Warcry, although all three accept any Hit."
           }
         },
-        "next": "Measure Living Bomb self-cast and triggered freeze versus unlinked and unrelated freezes. Test a later Comet, unique versus normal duration and refresh just before expiry."
+        "next": "Measure Living Bomb self-cast and triggered freeze versus unlinked and unrelated freezes. Test a later Comet, unique versus normal duration and refresh just before expiry.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2056,7 +2697,7 @@
     {
       "id": "unbound_cross_ailments",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "combat_lab": {
             "state": "partial",
@@ -2087,7 +2728,12 @@
             "note": "Practice logs simulated Fury increments, without validating per-hit limits."
           }
         },
-        "next": "Trace Fury increments per hit and per ailment on one boss, including simultaneous types, repeated applications, Elemental Focus and the active buff."
+        "next": "Trace Fury increments per hit and per ailment on one boss, including simultaneous types, repeated applications, Elemental Focus and the active buff.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2184,7 +2830,7 @@
     {
       "id": "living_bomb_fire_pickup",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "partial",
@@ -2204,7 +2850,12 @@
             "note": "Seed and detonation events identify practice actions. Check collection order on death and replacement."
           }
         },
-        "next": "Compare two targets with a seed each. Test below and above threshold, killing hit, expiry, first eligible Comet after automatic collection and very distant despawn on 1.0.0c."
+        "next": "Compare two targets with a seed each. Test below and above threshold, killing hit, expiry, first eligible Comet after automatic collection and very distant despawn on 1.0.0c.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2241,7 +2892,7 @@
     {
       "id": "siphon_fire_pickup",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "partial",
@@ -2275,7 +2926,12 @@
             "note": "Practice draws remnant events without proof of actual collection range."
           }
         },
-        "next": "Count remnant spawns on fresh and repeated ignites separately, then time first eligible Comet consumption against a shock-only control."
+        "next": "Count remnant spawns on fresh and repeated ignites separately, then time first eligible Comet consumption against a shock-only control.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2795,7 +3451,7 @@
     {
       "id": "comet_close_cast_control",
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "systems": {
           "engine": {
             "state": "partial",
@@ -2853,7 +3509,7 @@
     {
       "id": "comet_repeat_immobilisation",
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "systems": {
           "combat_lab": {
             "state": "partial",
@@ -2898,7 +3554,7 @@
     {
       "id": "comet_simultaneous_buffs",
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "next": "Repeat the four-state test with same-bucket additive modifiers and an ineligible freeze source. Compare typed hit damage, crit, costs and overlap against actual activation events.",
         "systems": {
           "engine": {
@@ -2950,7 +3606,7 @@
     {
       "id": "comet_charged_payoffs",
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "next": "Compare the grant present and absent with zero and one actual power charge. Cast twice without replenishment. Count spends and separate clone hits. Exclude triggered, cooldown and power-consuming spells.",
         "systems": {
           "pob2": {
@@ -2998,7 +3654,7 @@
     {
       "id": "kelari_command_hits",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -3021,7 +3677,12 @@
             "note": "Costs, windups and estimated amounts appear in six variants. Individual minion hits need a verified trace."
           }
         },
-        "next": "Isolate the equipped command. Compare absent grant, insufficient mana, idle, interrupted and paid casts. Record knife and eruption hits separately, test clone recast and one versus four channel stages."
+        "next": "Isolate the equipped command. Compare absent grant, insufficient mana, idle, interrupted and paid casts. Record knife and eruption hits separately, test clone recast and one versus four channel stages.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3050,7 +3711,7 @@
     {
       "id": "kelari_beetle_supply",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -3075,7 +3736,12 @@
             "test": "tests/test_audited_prices.py::test_a_lone_boss_leaves_no_corpse"
           }
         },
-        "next": "Test zero, one and two consumable corpses in Presence, two beetles per corpse up to cap, recovery speed versus duration, then paid command with moving targets."
+        "next": "Test zero, one and two consumable corpses in Presence, two beetles per corpse up to cap, recovery speed versus duration, then paid command with moving targets.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3104,7 +3770,7 @@
     {
       "id": "demon_form_weapon_transition",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "combat_lab": {
             "state": "partial",
@@ -3124,7 +3790,12 @@
             "note": "One-life rejection is visible. Weapon state and stack transitions need a legal example."
           }
         },
-        "next": "Compare an eligible caster with identifiable weapon and offhand spell bonuses before, during and after transformation. Test non-spell exit, one-life rejection and uncapped stacks."
+        "next": "Compare an eligible caster with identifiable weapon and offhand spell bonuses before, during and after transformation. Test non-spell exit, one-life rejection and uncapped stacks.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3153,7 +3824,7 @@
     {
       "id": "breach_flame_uptime",
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "next": "Measure flame spawn, pickup and expiry over 60 seconds standing still and moving, with mixed and single-colour branches. Reprice older archives before publication.",
         "systems": {
           "engine": {
@@ -3180,6 +3851,11 @@
             "note": "Stale enriched snapshots are re-evaluated before the site export fast path. No browser validation.",
             "test": "tests/test_breach_credit.py::test_site_rechecks_stale_export_before_early_return"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "status": "unverified_hypothesis",
@@ -3209,7 +3885,7 @@
     {
       "id": "visage_overlap",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -3228,7 +3904,12 @@
             "note": "The visage event identifies the target but does not independently attribute redirected hits."
           }
         },
-        "next": "Compare primed Stun, Freeze and Electrocution against unprimed targets, recording visage offset, duration and original damage when only the visage is hit."
+        "next": "Compare primed Stun, Freeze and Electrocution against unprimed targets, recording visage offset, duration and original damage when only the visage is hit.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -4197,7 +4878,7 @@
         "Which direct and triggered critical hits start a storm? Compare tied elements, no crit, insufficient mana and target exit, then count paid overlapping ticks."
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "systems": {
           "combat_lab": {
             "state": "partial",
@@ -4271,7 +4952,7 @@
         "Compare zero and one undead sacrifice, pinned and unpinned enemies, inside and outside the zone. What persists after mana exhaustion or recasting?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -4281,6 +4962,11 @@
             "state": "partial",
             "note": "Practice checks zone presence and mana drain. Sacrifice benefits need independent controls."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -4313,12 +4999,17 @@
         "Compare blocked, absorbed and damaging contacts during a paid channel at partial and full shield. When does recharge stop and how long does overflow persist?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "combat_lab": {
             "state": "partial",
             "note": "Practice tracks channel state and a shield ceiling. Interruption and retention require measurement."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -4352,12 +5043,17 @@
         "Compare normal and boss targets just before and after the resistance window using a legal cooldown reset. Do already emitted attacks and phase timers pause?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "combat_lab": {
             "state": "partial",
             "note": "Practice halves repeat duration and removes pending threats. Check projectile and phase behaviour."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -4387,7 +5083,7 @@
         "Compare ordinary roll, spent Blink, triggered storm, paused Convalescence and a skill with multiple stored uses. Which timers reset, and is Time Snap itself excluded?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "pob2": {
             "state": "partial",
@@ -4397,13 +5093,18 @@
             "state": "partial",
             "note": "Practice resets generic cooldowns and several separate timers including AI readiness."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
     {
       "id": "alchemists_boon_passive_charge_income",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "next": "Record both equipped flask counters from empty without kills at levels 4 and 20, quality 0 and 20. Compare disabled, wrong weapon set, partial charge carry, full caps and reduced charge gain.",
         "systems": {
           "engine": {
@@ -4426,6 +5127,11 @@
             "state": "partial",
             "note": "The aura and periodic use count are visible. Confirm per-slot charge deltas, eligibility and overflow."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "status": "unverified_hypothesis",
@@ -4655,7 +5361,7 @@
         "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -4677,7 +5383,12 @@
             "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
           }
         },
-        "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
+        "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -4810,7 +5521,7 @@
         "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -4831,7 +5542,12 @@
             "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
           }
         },
-        "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
+        "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -4947,7 +5663,7 @@
         "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 1,
         "systems": {
           "optimizer": {
             "state": "tested",
@@ -5169,7 +5885,7 @@
     },
     {
       "id": "crossbow_cost_per_bolt",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Rapid Shot"
@@ -5178,7 +5894,7 @@
         "kind": "state",
         "name": "Mana or life per bolt"
       },
-      "summary": "Since 1.0 crossbow ammunition skills pay their cost on use, not on reload. Each bolt is read as one use, so Rapid Shot at 17 bolts per second and 15 mana drains about 263 mana per second.",
+      "summary": "Since 1.0 crossbow ammunition skills pay their cost on use, not on reload. Each bolt of Rapid Shot is one use, so 17 bolts per second at 15 mana drain about 263 mana per second. Hailstorm Rounds fires all bolts for one payment.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5192,12 +5908,10 @@
         ],
         "validation": "Saved leaders fell from 72 to 86 points to 11 to 58 once every bolt paid. Two 1.0 films show one payment per bolt: life falls in steps of 24, Preview's cost for that build, 39 bolts in 1.5 s (https://www.youtube.com/watch?v=2SeqjhqeLYE, 204 s), and mana falls by 14 a bolt over 26 bolts (https://www.youtube.com/watch?v=TmUiMz1GQZs, 38 s). A 15 December 2026 post announces lower costs for fast-firing crossbow skills, with no numbers yet."
       },
-      "verification_questions": [
-        "Which cost per bolt does the announced reduction for fast-firing crossbow skills bring?"
-      ],
+      "verification_questions": [],
       "coverage": {
         "priority": 1,
-        "next": "The payment per bolt is settled by film. Refresh the costs when the announced reduction ships. The rule can go to the owner for verification.",
+        "next": "Read the costs again with the next patch. Lower costs for fast crossbow skills are announced.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -5213,6 +5927,49 @@
             "note": "Generated and saved builds pay per bolt in the calculator score and in the simulator."
           }
         }
+      },
+      "parts": {
+        "cost_per_use": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Every use of a crossbow ammunition skill pays its cost, a reload pays nothing. A use that fires all loaded bolts at once, as Hailstorm Rounds does, or several projectiles pays once.",
+          "evidence": [
+            {
+              "kind": "official_text",
+              "namespace": "official",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "Crossbow Ammo Skills now pay their costs on skill use (previously on reload)"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=2SeqjhqeLYE",
+              "conditions": "203.8 to 205.5 s, life falls from 3,043 to 2,128 in steps of 23 to 24 with no reload in between"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=TmUiMz1GQZs",
+              "conditions": "38.75 to 40.3 s, 15 bolts take mana from 415 to 213, the reload of 100 bolts takes none, 8 more bolts take it from 224 to 131"
+            }
+          ],
+          "next": "None."
+        }
+      },
+      "validation": {
+        "level": "strong",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GrantedEffects 164 to 223",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=2SeqjhqeLYE 3:23.8 to 3:25.5",
+          "https://www.youtube.com/watch?v=TmUiMz1GQZs 0:38.75 to 0:40.3"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with each other, the client rows and the code.",
+        "refutation": "Looked for a cost on reload. A second film shows 100 bolts loaded next to the mana globe, and mana rises. None of the 19 later patch posts changes a crossbow cost.",
+        "score_effect": "None in rules v3.20. The cost has been charged since v3.10, when leaders fell from 72 to 86 points to 11 to 58.",
+        "overturned_by": "A patch that moves the cost, or a skill whose reload lowers mana."
       }
     },
     {
@@ -5226,7 +5983,7 @@
         "kind": "skill",
         "name": "Gas Arrow"
       },
-      "summary": "A Blazing Vortex swallows an arrow, a spear or a bolt and spits out a ring of copies. On a pack two of them hit different monsters. Each copied Gas Arrow also leaves its own gas cloud, and clouds that explode one after another hit the same enemy again. Nothing is paid while the rule is unverified. Then the engine pays two targets of each ring on a pack, or two explosions on one enemy, and charges every cast, its mana and a change of weapon.",
+      "summary": "A Blazing Vortex swallows an arrow, a spear or a bolt and spits out a ring of copies. On a pack two of them hit different monsters. Each copied Gas Arrow also leaves its own gas cloud, and clouds that explode one after another hit the same enemy again. Nothing is paid while the rule is unverified. Then the engine pays two targets of each ring on a pack, or two explosions on one enemy, where films support only 1.5, and charges every cast, its mana and a change of weapon.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5245,12 +6002,12 @@
         "url": "https://www.youtube.com/watch?v=MU7l-Sujm-8"
       },
       "verification_questions": [
-        "How many of the seven clouds of one ring hit a single boss?",
+        "How many explosions of one ring hit a lone boss when only one vortex stands?",
         "Is active_skill_fire_tornado_cooldown_ms the shortest time between two shots that one vortex swallows?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Count the damage steps on a boss after one Gas Arrow into one Blazing Vortex on 1.0 footage.",
+        "next": "Wait for the rule on ignited ground. Without it this one is worth nothing on the builds of today.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -5272,7 +6029,62 @@
             "state": "missing",
             "note": "Combat Lab does not show copied clouds."
           }
+        },
+        "depends_on": [
+          "ignited_ground_gas_explosion"
+        ]
+      },
+      "parts": {
+        "one_enemy": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Explosions of one ring that hit the same enemy one after another. The films support 1.5 for each ring, the engine has 2 behind the closed gate.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=qqWsTjb9jJs",
+              "conditions": "0:44.75 to 0:48.9 and 1:01.4 to 1:03.6, after patch 1.0.0c, one boss: 3, 7, 6, 3, 2, 4 and 2 large steps for each shot into one to four vortices"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=MU7l-Sujm-8",
+              "conditions": "0:11.6 to 0:12.8: 6 and 3 large steps. All nine shots together average 4.0, at least 2.8 at the low end of a 90% interval, with two vortices or more"
+            }
+          ],
+          "next": "Film one arrow into a single vortex on a lone boss, then let the engine read 1.5 from the registry instead of its fixed 2."
+        },
+        "pack": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Monsters of a pack that one ring reaches.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=WXt5l0Glz7Q",
+              "conditions": "0:12 to 0:48: the fire covers the pack, single monsters cannot be counted"
+            }
+          ],
+          "next": "Find a film with few monsters and one vortex."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 174, StatSets 533 and 535",
+          "https://www.youtube.com/watch?v=qqWsTjb9jJs",
+          "https://www.youtube.com/watch?v=MU7l-Sujm-8",
+          "https://www.youtube.com/watch?v=hn118Bfq03c",
+          "https://www.youtube.com/watch?v=QHYDtJbFYqE"
+        ],
+        "checked_by": "First auditor on 22 December 2026, second auditor on 23 December 2026",
+        "refutation": "The ring and its separate clouds stand: 7 copies at level 20 in the client, at least six landing spots on film. The number of hits does not stand as entered. No film shows a single vortex, so 2 for each ring is too high and 1.5 is an estimate by eye.",
+        "score_effect": "Nothing alone. On top of the rule for ignited ground 2 more points for five real Infiltrators.",
+        "overturned_by": "Up to good: a film of single rings with a count of their hits. Down: a film in which one ring hits a boss only once."
       }
     },
     {
@@ -5303,7 +6115,7 @@
         "Do several gas clouds on one enemy each explode under one Explosive Demise?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "next": "Only stacking clouds would make the cycle with Explosive Demise worth pricing.",
         "systems": {
           "engine": {
@@ -5321,6 +6133,11 @@
             "note": "Verification and pricing now use the same test for a Detonator. Detonate Dead, Detonate Minion and Skeletal Arsonist are not assumed on a boss.",
             "test": "tests/test_paid_triggers.py::test_pestilent_volley_gas_needs_a_poisoned_enemy"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -5335,7 +6152,7 @@
         "kind": "skill",
         "name": "Gas Arrow and Gas Grenade"
       },
-      "summary": "Ignited ground that the player drops while moving sets off the Gas Arrow clouds it touches, without a Detonator skill. The engine has the paid cycle: one cloud per shot, the walk to its edge, time and mana. It pays nothing while the rule is unverified, and Gas Grenade asks for a part of its own.",
+      "summary": "On film, ignited ground that the player drops while moving sets off the Gas Arrow clouds it touches, without a Detonator skill. No client or official text says so, and it may not be intended. The engine has the paid cycle: one cloud per shot, the walk to its edge, time and mana. It pays nothing while the rule is unverified, and Gas Grenade asks for a part of its own.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5344,7 +6161,7 @@
         "url": "https://www.youtube.com/watch?v=zhEqJPoNNBs",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Films of patch 1.0 read frame by frame on 23 December 2026. Two players show single clouds that explode where only the trail can be the cause, and clouds away from the trail stay whole. A Blazing Vortex inside a cloud does nothing for 8 seconds, and Leave No Trace does not make a Gas Arrow set off its own cloud. On film a lone boss sees 2.0 and a hideout 2.2 explosions per second, the engine pays 0.98 to 1.08 for five real Infiltrators because it charges the walk for every shot. With this cycle those five go from 13,000 to 45,000 damage per second to 127,000 to 517,000, maps from mostly unfinished to 148 to 199 seconds. None of the 50 gas builds of two campaigns had a trail, so no saved score changes."
+        "validation": "Films of patch 1.0 read frame by frame on 23 December 2026. Two players show single clouds that explode where only the trail can be the cause, and clouds away from the trail stay whole. A Blazing Vortex inside a cloud does nothing for 8 seconds, and Leave No Trace does not make a Gas Arrow set off its own cloud. On film a lone boss sees 2.0 and a hideout 2.2 explosions per second, the engine pays 0.98 to 1.08 for five real Infiltrators because it charges the walk for every shot. Another count of the lone boss gives 49 large steps in 17.2 seconds, or 130 per minute at the low end of a 90% interval. With this cycle those five go from 28,000 to 80,000 damage per second under rules v3.20 to 127,000 to 517,000, maps from mostly unfinished to 148 to 199 seconds. None of the 50 gas builds of two campaigns had a trail, so no saved score changes."
       },
       "verification_questions": [
         "Does the trail set off the cloud of a Gas Grenade as well?",
@@ -5352,7 +6169,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Ask the project owner for a decision on the part explosion. Then teach the engine Beira's Anguish as a source of the trail and charge the walk once per life of the trail.",
+        "next": "Look for official text on Ignited Ground and gas after each patch. With it the rule reaches the level strong. Then teach the engine Beira's Anguish as a source of the trail and charge the walk once per life of the trail.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -5372,7 +6189,7 @@
       "parts": {
         "explosion": {
           "kind": "eligibility",
-          "state": "supported",
+          "state": "unresolved",
           "scope": "The player's own trail (Flamewalker of Birth of Fury, or Beira's Anguish with Pragmatism) sets off the player's own Gas Arrow clouds as soon as they touch. No Detonator skill, enemy or Leave No Trace is needed. Without contact the cloud stays.",
           "evidence": [
             {
@@ -5391,7 +6208,7 @@
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=QjVrU9OseM4",
-              "conditions": "0:36.06, Assassin, lone boss, no Blazing Vortex. The arrow lands on empty floor and the fire starts at the end of the trail. 0:33.13: a cloud that stood for 1.5 s explodes in the frame in which the newest step burns"
+              "conditions": "0:36.06, Assassin, lone boss, no Blazing Vortex. The arrow lands on empty floor and the fire starts at the end of the trail."
             },
             {
               "kind": "observed",
@@ -5404,8 +6221,21 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=hn118Bfq03c",
               "conditions": "Control, 3:03.3 to 3:06.2: Leave No Trace is allocated, a second Gas Arrow lands in the cloud and nothing explodes"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=hn118Bfq03c",
+              "conditions": "Second auditor, films of four players: 21 of 21 clouds or groups that touch the trail explode within 0.1 s, at least 87% at the low end of a 90% interval. Nine of them are shots at a boss with a vortex and the boss's own fire on screen."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=QHYDtJbFYqE",
+              "conditions": "Control, 0:37.3 to 0:44.8: a Blazing Vortex burns inside its own ring of clouds, the player stands still and nothing explodes for 7 s"
             }
-          ]
+          ],
+          "next": "Find a client line, an official note or a developer reply that names Ignited Ground for gas."
         },
         "grenade_explosion": {
           "kind": "eligibility",
@@ -5433,10 +6263,31 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=QjVrU9OseM4",
               "conditions": "0:02 to 0:05 all explosions hit the boss. At 0:07, 0:10, 0:13 and 0:36 the arrow flew past it"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=QjVrU9OseM4",
+              "conditions": "0:03.1 to 0:16.4 and 0:29.3 to 0:33.2: 30 of 37 beats of 0.48 s bring a large step of the damage counter, at least 67% at the low end of a 90% interval. One player, beats and not arrows."
             }
           ],
           "next": "Count hits over a whole boss fight."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=zhEqJPoNNBs 11:40.90 to 11:54.6",
+          "https://www.youtube.com/watch?v=QjVrU9OseM4 0:01.6 to 0:36.35",
+          "Client build 27491293, ActiveSkills 750 and KeywordPopups rows 194, 200 and 293: gas names Detonator skills only, oil names Ignited Ground",
+          "https://pathofexile2.com/community/post/683 (1.0.0 notes: poison clouds no longer detonate when touching an ignited enemy)"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
+        "refutation": "The effect itself stands on two players' films with a control cloud away from the trail. What fails is the text: the evidence table asks for client or official text, and there is none. A player thread calls it a bug. The second auditor found no touching cloud that stays whole, and ruled out the arrow itself, Leave No Trace and Blazing Vortex as the cause.",
+        "score_effect": "None of the 6,171 saved builds has a trail, so no saved score changes. Five real Infiltrators would gain 39 to 53 points. Four in five of these players use Beira's Anguish with Pragmatism, which the engine does not know as a trail.",
+        "overturned_by": "Up to strong: a client line, an official note or a developer reply. Down to against: a patch note that removes it, or a film in which a trail touches a Gas Arrow cloud and nothing happens."
       }
     },
     {
@@ -5621,7 +6472,7 @@
         "Does a fourth Brand replace the oldest one or fail while three are active?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -5638,7 +6489,12 @@
             "note": "The mana of his Command is still free. It is 29 at level 20."
           }
         },
-        "next": "Offer the limit to PoB2 as a fix and charge the Command's mana."
+        "next": "Offer the limit to PoB2 as a fix and charge the Command's mana.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -5775,7 +6631,12 @@
             "test": "tests/test_minion_conditions.py::test_ravenous_swarm_spends_the_free_spirit_on_an_army"
           }
         },
-        "next": "Source the share of attacks an army draws away from the player. A lone Companion in hardcore maps is open."
+        "next": "Source the share of attacks an army draws away from the player. A lone Companion in hardcore maps is open.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6057,7 +6918,7 @@
         "Do two strikes in a row on a training target show one explosion or two?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -6070,7 +6931,12 @@
             "note": "Preview prices more than one explosion per strike."
           }
         },
-        "next": "Check frames of a 1.0 clip with a slow attack speed. PR #2772 does not cover it."
+        "next": "Check frames of a 1.0 clip with a slow attack speed. PR #2772 does not cover it.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6122,7 +6988,7 @@
     },
     {
       "id": "open_weakness_window",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "passive",
         "name": "Predatory Instinct"
@@ -6131,14 +6997,17 @@
         "kind": "state",
         "name": "Open Weakness"
       },
-      "summary": "Only 45% of an enemy's life bar is an Open Weakness. Bonuses against it would count for about a third of the fight. Until this is verified they earn nothing.",
+      "summary": "45% of a Rare or Unique enemy's life bar is an Open Weakness for a character that Reveals Weaknesses. Bonuses against it count for about a third of the fight. The inherent 20% is not paid.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
         "source": "PoE2 1.0 client, Steam 27491293: GameConstants OpenWeaknessHealthPercentage 45 and OpenWeaknessInherentDamageBonus 20, PassiveSkills 55796.",
         "patch": "poe2_1.0",
-        "stat_ids": [],
+        "stat_ids": [
+          "bloodlust_reveal_weakness",
+          "damage_+%_final_against_bloodlusting_enemies"
+        ],
         "validation": "45% of the life falls faster than the rest, which leaves 34% of the time at typical bonuses. The inherent 20% is not credited. Ten saved Amazon builds used full uptime."
       },
       "verification_questions": [
@@ -6158,13 +7027,13 @@
             "note": "Preview offers an on or off switch without the inherent bonus."
           }
         },
-        "next": "Watch an Amazon's boss life bar in 1.0 footage."
+        "next": "Watch an Amazon against a boss that refills its life."
       },
       "parts": {
         "share_of_life": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "The Weaknesses are fixed segments that cover 45% of the enemy's maximum life, and one is Open while the current life lies inside it. Time share with a bonus of m times the damage: (0.45/m) / (0.55 + 0.45/m).",
+          "scope": "A character with Predatory Instinct, against Rare and Unique enemies. The Weaknesses are fixed segments that cover 45% of the enemy's maximum life, and one is Open while the current life lies inside it. Each bonus counts for 34%.",
           "evidence": [
             {
               "namespace": "client",
@@ -6192,6 +7061,12 @@
                 "bloodlust_reveal_weakness",
                 "damage_+%_final_against_bloodlusting_enemies"
               ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=-Dnku7Ov4OY",
+              "conditions": "Amazon, 1.0, three map bosses at 424 to 438, 446 to 456.5 and 461 to 479 s. Segments of 44.5%, 45.0% and 44.9% of the life bar, life inside one for 48%, 25% and 39% of the time. Rare enemies show segments at 208, 224 and 396 s, normal ones none."
             }
           ]
         },
@@ -6210,6 +7085,31 @@
             }
           ],
           "next": "Preview has no switch for it."
+        },
+        "after_refill": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Segments after a boss refills its life in a new phase.",
+          "evidence": [],
+          "next": "Film of an Amazon against a boss with several life bars."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GameConstants 139 and 234, KeywordPopups 429 and 431, PassiveSkills graph id 55796",
+          "https://www.youtube.com/watch?v=-Dnku7Ov4OY 7:04 to 7:59"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with each other, the client rows and the code.",
+        "refutation": "Looked for bars without segments, another total or segments that move, and found none. For 25% more damage the exact gain is 1.099 and the engine pays 1.085. One of the three fights lies below 34% of the time, so for bonuses that do not speed up the kill 0.28 would be safe.",
+        "score_effect": "Rules v3.20, 60 fights and maps, ten Amazon builds of the league start list: 1.3 to 2.9 points more (Galvanic Rounds 73.2 against 71.9, Shield Wall 71.9 against 69.8). One weak Perfect Strike build that dies in half of its maps moves by 4 points either way with the drawn maps. Counted on Rare and Unique enemies only: a first run also paid ordinary packs and gave that build 18 points too many.",
+        "overturned_by": "A 1.0 boss that shows no segments to such a character, or loses them when its life refills.",
+        "rate": {
+          "value": 0.34,
+          "unit": "weight on each bonus against an Open Weakness",
+          "basis": "45% of the life by client text, which gives 0.35 to 0.40 of the time at 20% to 25% more damage. 0.385 on film."
         }
       }
     },
@@ -6239,7 +7139,7 @@
         "Does a poison applied in the same instant as the first one get the bonus?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -6252,12 +7152,17 @@
             "note": "Preview keeps the bonus unless the user types a poison count."
           }
         },
-        "next": "Offer the condition to PoB2 as a fix."
+        "next": "Offer the condition to PoB2 as a fix.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
       "id": "boss_frozen_uptime",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "primitive",
         "name": "Freeze buildup"
@@ -6266,7 +7171,7 @@
         "kind": "state",
         "name": "Frozen boss"
       },
-      "summary": "A Freeze lasts four seconds and raises the next threshold, so a boss is Frozen for a fraction of the fight. Permanent Frozen bonuses are credited only above 70% uptime. A skill that uses up the Freeze is paid once for each Freeze, and not faster than the growing threshold allows. One Snipe beside another main skill would be paid for half of the Freezes, nothing while the rule is unverified.",
+      "summary": "A Freeze lasts four seconds and raises the next threshold, so a boss is Frozen for a fraction of the fight. Permanent Frozen bonuses are credited only above 70% uptime. A skill that uses up the Freeze is paid once for each Freeze, and not faster than the growing threshold allows. One Snipe beside a bow attack that Freezes is paid for half of the Freezes.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6274,7 +7179,8 @@
         "source": "PoE2 1.0 client, Steam 27491293: GameConstants FreezeThresholdModifier 500, FreezeModifierDuration 14000 and FreezeDuration 4000.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "The formula is Preview's own for Cast on Freeze. In 15 films of 1.0 a lone boss was Frozen 41 times by 11 players, every 31 seconds (median of 19 intervals, 17.8 to 117). At the same buildup these intervals are 1.35 times as long as the formula, which knows no boss phases. Preview's threshold factor for a pinnacle boss is 9.38, the mean of the five ladder bosses in the client is 9.34 (Hask and Sevira 2.5, Xesht 17, both Arbiters 12.35)."
+        "validation": "The formula is Preview's own for Cast on Freeze. In 15 films of 1.0 a lone boss was Frozen 41 times by 11 players, every 31 seconds (median of 19 intervals, 17.8 to 117). At the same buildup these intervals are 1.35 times as long as the formula, which knows no boss phases. Preview's threshold factor for a pinnacle boss is 9.38, the mean of the five ladder bosses in the client is 9.34 (Hask and Sevira 2.5, Xesht 17, both Arbiters 12.35).",
+        "url": "https://pathofexile2.com/community/post/683"
       },
       "verification_questions": [
         "For what share of a long 1.0 boss fight is the boss Frozen by a cold build, unedited?",
@@ -6301,7 +7207,7 @@
             "test": "tests/test_audited_prices.py::test_a_payoff_never_comes_faster_than_the_boss_can_be_frozen_again"
           }
         },
-        "next": "Show the owner the wording of snipe_release together with perfect_timing_release. Then credit Frozen bonuses for their share of the time, price the three Consumptions of other skills and Barrage's repeated release."
+        "next": "Credit Frozen bonuses for their share of the time, price the three Consumptions of other skills and Barrage's repeated release."
       },
       "parts": {
         "freeze_state": {
@@ -6329,7 +7235,7 @@
         "snipe_release": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "Players' Snipe used 24 of 33 Freezes of a lone boss. Every unclear use counts as a miss, lower 95% bound 0.545, the code pays 0.5 of one Icy Blast for each Freeze of the main skill. The main skill rests while Snipe charges.",
+          "scope": "A bow attack that Freezes the boss by itself, with Snipe in the same weapon set. Players' Snipe used 31 of 43 Freezes of a lone boss, low end of a 90% interval 0.59, on unedited film 12 of 18. The code pays 0.5 of one Icy Blast for each Freeze. The main skill rests while Snipe charges. Nearly all of the film shows Ice Shot.",
           "evidence": [
             {
               "namespace": "observation",
@@ -6351,6 +7257,18 @@
               "patch": "poe2_1.0",
               "url": "https://pathofexile2.com/community/post/683",
               "text": "Snipe, like other Freeze Consumption skills, can now consume Freezes multiple times"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=IsRjCaqYJM4",
+              "conditions": "Unedited 1.0 stream, The Beast, 11991 to 12158 s, every Freeze of the fight. Used at 11994.7, 12013.4, 12034.2, 12097.3, 12117.8, 12137.1 and 12157.3 s, ran out at 12047.9 and 12082.0 s, boss without life at 12060.6 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=dLsOmF9LyFE",
+              "conditions": "Unedited 1.0 stream. Used at 836.1, 864.24, 3454.7, 4463.1 and 4500.2 s, ran out at 3416.8, 5735.7 and 5796.3 s."
             }
           ]
         },
@@ -6385,6 +7303,27 @@
             }
           ],
           "next": "Film with the number under the icon."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 441, KeywordPopups 22",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=dLsOmF9LyFE",
+          "https://www.youtube.com/watch?v=IsRjCaqYJM4 3:19:51 to 3:22:38",
+          "https://www.youtube.com/watch?v=L5Bg6hOwXmI 0:01 to 1:07"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with each other, the client rows and the code.",
+        "refutation": "Kill videos pick good fights, so the second auditor counted a further unedited stream, 7 of 10. The one player left out of the count carries no Snipe. Unedited film alone has a low end of 0.45, so the claim holds at 0.5 and not above, and only for bow attacks.",
+        "score_effect": "Rules v3.20: 0.0 points on eight Ice Shot builds, because none carries a Snipe yet. The search can add one from now on.",
+        "overturned_by": "Further unedited 1.0 film that takes the unedited total below half.",
+        "rate": {
+          "value": 0.5,
+          "unit": "Consumptions paid for each Freeze of a lone boss",
+          "basis": "31 of 43 Freezes, low end of a 90% interval 0.59, rounded down because films are chosen"
         }
       }
     },
@@ -6472,7 +7411,7 @@
         "Does an Ember that was cast on the way wait for a pack that is still out of reach?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "partial",
@@ -6485,7 +7424,12 @@
             "test": "tests/test_audited_prices.py::test_embers_wait_until_the_player_stops_casting"
           }
         },
-        "next": "Watch what an eleventh Ember does. The engine never casts beyond the limit."
+        "next": "Watch what an eleventh Ember does. The engine never casts beyond the limit.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6565,7 +7509,7 @@
         "Which skill can Shock or Ignite a pinnacle boss often enough to feed it?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -6578,7 +7522,12 @@
             "note": "No route looks for a partner that Freezes for it."
           }
         },
-        "next": "Credit three Cold explosions for one Freeze, then search for a partner that supplies it."
+        "next": "Credit three Cold explosions for one Freeze, then search for a partner that supplies it.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6648,7 +7597,7 @@
         "How many bursts for each pack does a 1.0 map film without Herald of Plague show?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 1,
         "systems": {
           "engine": {
             "state": "tested",
@@ -6689,7 +7638,7 @@
         "Do players keep part of the shield while they channel, and how long do they pause on 1.0 footage?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "partial",
@@ -6702,7 +7651,12 @@
             "test": "tests/test_audited_prices.py::test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge"
           }
         },
-        "next": "Charge time for partners of a channelled skill and price stat set 2 of Essence Drain in the same change."
+        "next": "Charge time for partners of a channelled skill and price stat set 2 of Essence Drain in the same change.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6732,7 +7686,7 @@
         "Do the Shades of Shadow Assault survive area attacks of a boss?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -6744,7 +7698,12 @@
             "note": "Preview has no condition for these triggers."
           }
         },
-        "next": "Watch Shades beside a 1.0 boss. Credit Duplicity and Engulf in Darkness as sources for Shadow Extraction."
+        "next": "Watch Shades beside a 1.0 boss. Credit Duplicity and Engulf in Darkness as sources for Shadow Extraction.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -6784,7 +7743,7 @@
         "How often does a player cast a new storm early because the boss has moved out of the old one?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "next": "Count the damage numbers of one Firestorm and one arrow rain on a lone boss in 1.0 footage.",
         "systems": {
           "engine": {
@@ -6802,6 +7761,11 @@
             "note": "Pack coverage counts the storm area once. Other casts cost no time while a Firestorm, an Icestorm or a Rain of Arrows goes on falling.",
             "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -6834,7 +7798,7 @@
         "Does Herald of Plague also pass on a Poison when the Poison itself kills, and how long does each jump take?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "next": "Settle the first question on 1.0 footage, then pay Herald of Ice by its own weapon hit and radius.",
         "systems": {
           "engine": {
@@ -6852,6 +7816,11 @@
             "note": "The search plans without ailments of the main skill for both supports.",
             "test": "tests/test_audited_prices.py::test_every_support_that_blocks_elemental_ailments_is_known_to_the_search"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -6893,7 +7862,12 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Training and rescoring use the same check."
+            "note": "Training and rescoring use the same check. Until v3.19 the final loadout only silenced a Mark that led its group, so Freezing or Voltaic Mark behind Hand of Chayula or Called Shots counted all the time, 5 to 34% too much damage. 61 saved builds of 45 points or more carry such a Mark. Fixed in v3.20."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "An imported file keeps the bonus of a Mark only where the verifier would, and the page says so. Sniper's Mark is weighed by the time until it is back. 27 saved Sniper's Mark builds were never searched by states and still count the Mark all the time in the list.",
+            "test": "tests/test_unearned_marks.py::test_the_final_price_has_no_unearned_mark_in_any_socket"
           }
         }
       }
@@ -7031,6 +8005,11 @@
             "note": "The bridge exports the burn of the partner and the life of the Totem. Preview is unchanged.",
             "test": "tests/test_paid_debuff.py::test_the_burn_of_the_partner_and_the_life_of_the_totem_come_from_preview"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -7058,7 +8037,7 @@
           "burst_shot_cone_angle",
           "support_chain_hit_damage_+%_final_after_chaining"
         ],
-        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points. Fourteen more skills state a length: Wind Blast, Wave of Frost, Wing Blast, Lightning Conduit, Spearfield, Bonespear Field, Conductive Runes and Falling Thunder as cones, Cross Slash, Entangle, Rain of Steel, Primal Strikes and Wind Serpent's Fury as lines. Counted from standing packs to packs that walk in, Wind Blast at 4.2 m reaches 2.2 to 2.7 of 8 monsters (6.25 before), Lightning Conduit 6.05 (9.2), Cross Slash 1.7 to 2.4 (6.9), Entangle 2.6 to 3.4 (5.65). Blade Plunge hits 1.1 m around the blade, 1.5 to 2.2 monsters (7.0). Nine of twenty repriced builds change, by +0.3 to -20.9 points (one-button Wind Blast), the others keep their score. A pack skill no longer inherits Power or Frenzy Charges that it spends with every use: 23 of 39 builds clearing with Falling Thunder had three free Power Charges, 360,000 damage per use instead of 83,000. It also needs the weapon of the client's list: 27 of 56 builds used Blade Plunge with one-handed swords. Since 23 December 2026 a chained or forked Hit counts for what it still deals: client stats support_chain_hit_damage_+%_final_after_chaining -30, -50 and -40 for Chain I to III and 30% less for Fork. The number of monsters for each chain (0.85) stays an estimate. Skills without a client radius, about 30 with Blade of Night among them, ignore area, so Concentrated Area costs them nothing."
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts on simulated packs gave Fireball 3.05 and Explosive Shot 5.0 (paid 3.1 and 4.75). On the filmed packs below Fireball counts less. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points. Fourteen more skills state a length: Wind Blast, Wave of Frost, Wing Blast, Lightning Conduit, Spearfield, Bonespear Field, Conductive Runes and Falling Thunder as cones, Cross Slash, Entangle, Rain of Steel, Primal Strikes and Wind Serpent's Fury as lines. Counted from standing packs to packs that walk in, Wind Blast at 4.2 m reaches 2.2 to 2.7 of 8 monsters (6.25 before), Lightning Conduit 6.05 (9.2), Cross Slash 1.7 to 2.4 (6.9), Entangle 2.6 to 3.4 (5.65). Blade Plunge hits 1.1 m around the blade, 1.5 to 2.2 monsters (7.0). Nine of twenty repriced builds change, by +0.3 to -20.9 points (one-button Wind Blast), the others keep their score. A pack skill no longer inherits Power or Frenzy Charges that it spends with every use: 23 of 39 builds clearing with Falling Thunder had three free Power Charges, 360,000 damage per use instead of 83,000. It also needs the weapon of the client's list: 27 of 56 builds used Blade Plunge with one-handed swords. Since 23 December 2026 a chained or forked Hit counts for what it still deals: client stats support_chain_hit_damage_+%_final_after_chaining -30, -50 and -40 for Chain I to III and 30% less for Fork. The number of monsters for each chain (0.85) stays an estimate. Skills without a client radius, about 30 with Blade of Night among them, ignore area, so Concentrated Area costs them nothing. Since 23 December 2026 the second skills of slam and burst builds are counted like the slams: 8 over the uses until the monsters of the 44 filmed 1.0 fights with at least four of them are dead (part uses_until_dead of burst_around_player_contact). Comet has one burst of 2.8 m and reaches 4.5 of 8 (7.4 before, with the 3.4 m of its Fire-infused version as a second area of the same use). All three shots of an Oil Barrage hit the same monsters and are already in the damage of a use: 3.6 (5.1 before, counted 3.6 to 4.0). Rolling Magma 4.3 (4.9), and an area below 1.3 m no longer counts as 1.3 m. Molten Blast 3.0 at any place (3.4 whatever its area, counted 2.7 to 2.9 without its shrapnel). Fireball bursts at the first monster it meets: 2.6 (3.1). Ball Lightning keeps 4.25 at 1.8 m: it is taken from the radius of the Fire-infused explosion, which is wrong, but a ball that moves through a pack counts 3.9 to 6.8."
       },
       "verification_questions": [
         "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
@@ -7068,8 +8047,8 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack.",
-            "test": "tests/test_skill_geometry_sim.py::test_every_length_in_the_client_text_has_a_shape",
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. The second skills of slam and burst builds are counted on filmed packs. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack.",
+            "test": "tests/test_skill_geometry_sim.py::test_a_second_skill_for_packs_reaches_what_one_use_hits",
             "state": "partial"
           },
           "trainer": {
@@ -7088,7 +8067,170 @@
             "test": "tests/test_tune_search.py::test_a_link_for_packs_is_listed_apart_from_links_for_one_enemy"
           }
         },
-        "next": "Price the explosion part of Fireball and Explosive Shot on packs, so that area supports change their reach. Then look for packs at the moment of the first hit on 1.0 footage."
+        "next": "Check which explosions stop at the first monster (part fireball_first_monster) and count them all alike. Then look for packs at the moment of the first hit on 1.0 footage."
+      },
+      "parts": {
+        "comet_single_burst": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One burst of 2.8 m at the targeted location. The 3.4 m belong to the stat set of the Fire-infused Comet, which is another use.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "CometPlayer",
+              "ids": [
+                "active_skill_base_area_of_effect_radius",
+                "comet_fall_time_ms"
+              ]
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 624",
+              "text": "at the targeted location"
+            }
+          ]
+        },
+        "oil_barrage_same_target": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "The three shots of one ordinary Oil Barrage burst at the same place and hit the same monsters. They do not reach three groups.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 1037",
+              "text": "allowing multiple Projectiles to Hit the same target"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=Xj3ueb5Dzb8",
+              "conditions": "45.50, 45.63 and 45.75 s: hit flashes on the same three of about five monsters. 103.80 to 104.00 s: the first shot flashes on four of about seven, the next two on the same group. 37.25 to 37.50 s: three monsters. The film shows no life bars, and the player's area is not known."
+            }
+          ]
+        },
+        "oil_barrage_weak_shots": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The reach is counted for shots that kill alone, as in the best builds. With two shots needed a use of 2.1 m counts 2.6 to 3.2 of 8, with three 1.8 to 2.7. The price pays 3.6 for all.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "OilBarragePlayer",
+              "ids": [
+                "barrage_base_spread_arc_override",
+                "base_number_of_projectiles"
+              ]
+            }
+          ],
+          "next": "Price the reach by the shots that one monster needs, as Sunder's shockwave does."
+        },
+        "rolling_magma_bounces": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "One use lands several times in a line, 0.55 to 0.6 s and 1.3 to 2.2 m apart. Only one impact on each monster is paid, on packs and on bosses. If a monster needs two or more, the later bounces would take more monsters than is paid.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 210",
+              "text": "bouncing forward to deal damage multiple times"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "RollingMagmaPlayer",
+              "ids": [
+                "number_of_chains",
+                "active_skill_base_area_of_effect_radius"
+              ]
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=Xj3ueb5Dzb8",
+              "conditions": "43.05 to 45.30 s: one use lands at 43.65, 44.17, 44.70 and 45.30 s. The second impact flashes on three monsters. At 90.3 and 90.9 s a lone rare monster flashes twice, but two orbs are in the air."
+            }
+          ],
+          "next": "Find a film with one Rolling Magma on a lone monster and a readable life bar, and count the hits of one use."
+        },
+        "molten_blast_shrapnel": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Eight fragments fly in a cone behind the burst. With a cone of 60 degrees and 3 m, and fragments that kill, a use counts 2.8 to 3.6 of 8 instead of 2.7 to 2.9. They earn nothing.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 850",
+              "text": "scattering shrapnel in a cone behind it"
+            }
+          ],
+          "next": "Read the cone and the share of the damage from the client or from film."
+        },
+        "fireball_first_monster": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Fireball bursts at the first monster on its way. The count is computed from the places of filmed monsters. Explosive Shot, Explosive Spear, Poisonburst Arrow and others still count as if the player chose the place: at 3 m the same count gives 3.85 instead of 4.75.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 754",
+              "text": "explodes on impact"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "Projectiles 0",
+              "text": "UseTargetLocation false, ProjectileSpeed 1040"
+            }
+          ],
+          "next": "Check for each skill with an explosion whether its projectile flies to a place or stops at the first monster, then count all of them alike."
+        },
+        "ball_lightning_path": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The ball flies at 3.7 m a second and deals a bolt every 0.2 s to what is within 1.8 m. If every bolt hits all of them, a use counts 3.9 to 6.8 of 8 at 1.8 m and 3.1 to 4.5 at 1.2 m. Paid are 4.25 and 3.2.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "BallLightningPlayer",
+              "ids": [
+                "ball_lightning_base_hit_frequency_ms",
+                "active_skill_base_area_of_effect_radius",
+                "active_skill_base_secondary_area_of_effect_radius"
+              ]
+            }
+          ],
+          "next": "Count the monsters that one ball hits at the same moment on 1.0 footage, then price the path instead of a radius."
+        }
       }
     },
     {
@@ -7267,7 +8409,7 @@
     },
     {
       "id": "overlap_single_ignite",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Incendiary Shot"
@@ -7276,7 +8418,7 @@
         "kind": "state",
         "name": "Ignite"
       },
-      "summary": "Projectiles that hit one monster together multiply the damage of the hit, but only the strongest Ignite burns, so the burn is paid once. Fragments that merge are one Hit, and its Ignite grows with every fragment that landed.",
+      "summary": "Projectiles that hit one monster together multiply the damage of the hit, but only the strongest Ignite burns, so the burn is paid once. Fragments of one shot that arrive at the same moment merge into one Hit, and the largest such Hit sizes the Ignite. The engine counts 0.46 of the fired fragments for it, the low end of 26 shots on film.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7297,7 +8439,7 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "note": "Boss price, simulator and score multiply the burn only for skills that merge, and only when the rule is verified. The share of 60% is a fixed estimate without distance or boss size. 26 shots on film give 68% at about 4 m, so it is fair and rather low.",
+            "note": "Boss price, simulator and score let the burn of merging skills grow with 0.46 of the fired fragments, and only while the rule is verified. The hit keeps the older estimate of 60% landed fragments, which 26 shots on film confirm as rather low (68% at about 4 m).",
             "test": "tests/test_audited_prices.py::test_merged_fragments_are_one_hit_with_one_large_ignite",
             "state": "partial"
           },
@@ -7307,13 +8449,13 @@
             "state": "partial"
           }
         },
-        "next": "Project owner decides on the part merged_hit. Then size the chance to Ignite by the whole Hit as well (a tested patch exists)."
+        "next": "Count shots of a second player. Then size the chance to Ignite by the whole Hit as well (a tested patch exists)."
       },
       "parts": {
         "merged_hit": {
           "kind": "benefit",
           "state": "supported",
-          "scope": "Fragments that merge are one Hit, and its whole Fire damage sizes the Ignite.",
+          "scope": "Fragments that merge are one Hit, and its whole Fire damage sizes the Ignite. Fragments that arrive a moment later are a Hit of their own.",
           "evidence": [
             {
               "kind": "client_text",
@@ -7364,6 +8506,26 @@
           ],
           "next": "Count shots of a second player who shows the Incendiary Shot panel."
         }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, KeywordPopups rows 24, 174 and 618, stat set 205: incendiary_shot_ignite_duration_+%_final_per_shotgun_pellet_hit",
+          "https://pathofexile2.com/community/post/683 (1.0.0 notes: 30% more Ignite duration for each Fragment in a single Hit)",
+          "https://www.youtube.com/watch?v=k8j2E-AEsCM 28:14 to 29:30",
+          "https://www.youtube.com/watch?v=8i1njaoGMx4 2:33:46 to 3:54:24"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
+        "refutation": "Tried 14 small Ignites that add up: the third shot did not raise the burn. Tried burning oil: its debuff appears only later. Tried a support gem: the sockets are empty. What did not hold is the merging of the whole shot, one shot landed in three steps.",
+        "score_effect": "Rules v3.20, 60 fights and maps each: Deadeye with Incendiary Shot at league start 74.2 points with the rule and 65.6 without, Spirit Walker 60.9 and 58.3. The large step comes from the skill's own Ignite, which outweighs its hits. On film a shot without supports burns at about 2.1 times the skill's own values for the whole Hit, so a step of this size is plausible. The Deadeye reaches the edge of the top 20 (74.4).",
+        "overturned_by": "A film in which the burn after a shot with many fragments fits one fragment, or a patch that changes Merging.",
+        "rate": {
+          "value": 0.46,
+          "unit": "share of the fired fragments in the Hit that sizes the Ignite",
+          "basis": "6.5 of 14, lower end of the 90% range over 26 shots of one player in 7 fights"
+        }
       }
     },
     {
@@ -7392,7 +8554,7 @@
         "How often does one Ball Lightning Shock a lone boss on its way past?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "note": "The boss price pays the supplier's time and mana and weights each blast.",
@@ -7405,7 +8567,12 @@
             "state": "partial"
           }
         },
-        "next": "Price Snap on a Frostbolt and several blasts from one Freeze behind a rule of their own. Choose Snap's stat set in the search from the Ailment that is supplied."
+        "next": "Price Snap on a Frostbolt and several blasts from one Freeze behind a rule of their own. Choose Snap's stat set in the search from the Ailment that is supplied.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
@@ -7634,7 +8801,7 @@
         "How often do the spear and the explosion of an uncharged Explosive Spear both hit one boss?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "next": "Find films with the long delays of our builds. A price needs its own field with damage, delay, limit and a share for the delay.",
         "systems": {
           "trainer": {
@@ -7646,6 +8813,11 @@
             "state": "partial",
             "note": "Preview shows each part on its own. The bridge returns the delayed hit for skills like Earthquake, and only partners are paid for it. Long Fuse no longer raises the hit before the detonation."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "parts": {
@@ -7722,8 +8894,8 @@
         "How many hits does one Molten Crash deal to a boss, and how large is each next to the first?"
       ],
       "coverage": {
-        "priority": 2,
-        "next": "Decide on Glacial Cascade, Earthrend and Stampede. Then find a second player with Rolling Slam on a boss, a Molten Crash without falling meteors and any 1.0 film of Rapid Assault.",
+        "priority": 3,
+        "next": "Best saved builds with these skills score 48 (Earthrend) and 45 (Glacial Cascade), so other rules come first. Then have a second auditor check Rolling Slam and Stampede.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -7740,6 +8912,11 @@
             "test": "tests/test_audited_prices.py::test_a_buried_blade_is_not_paid_on_every_use",
             "patch": "poe2_1.0"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "parts": {
@@ -7825,7 +9002,7 @@
         "glacial_cascade": {
           "kind": "eligibility",
           "state": "supported",
-          "scope": "The final spike next to the wave on a lone boss, 3.74 against 1.25 of base damage, for a player who stands about 5 m away. Its share on packs is not counted and not paid.",
+          "scope": "The final spike next to the wave on a lone boss, 3.74 against 1.25 of base damage, for a player who stands about 5 m away. In 1.0 both parts hit in 4 of 7 readable uses, low end of a 90% interval 0.23. The other 44 counted uses are from before release. Not counted on packs and not paid there.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -7851,12 +9028,12 @@
               "conditions": "Arena boss and Paulius alone, 0:06 to 0:15. 7 uses: the spike hits in 5, in 4 of them after the wave. A Frozen boss takes 13 to 25 times the wave."
             }
           ],
-          "next": "Film of a release build against a boss of human size, and the uses on a pack that end in the spike."
+          "next": "Film of a 1.0 build with 20 uses on a lone boss."
         },
         "earthrend": {
           "kind": "eligibility",
-          "state": "supported",
-          "scope": "The Buried Blade at the end of the fissure next to the fissure on a lone boss. It is a triggered skill of its own with a radius of 1 m. A share of 0.73 is priced, not every use.",
+          "state": "unresolved",
+          "scope": "The Buried Blade at the end of the fissure next to the fissure on a lone boss, a triggered skill of its own with a radius of 1 m. It can hit, but how often is not known. The counted player links Upheaval, which adds a second fissure and blade, and no saved Earthrend build does.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -7881,7 +9058,7 @@
               "conditions": "Earthrend and Blade Plunge mixed. The Executioner, 1:38 to 1:59: 15 of 17 clear uses with two steps. Candlemass, 2:18.7 to 2:22.9: 5 of 6."
             }
           ],
-          "next": "Count a second player who uses Earthrend alone, and a boss of human size."
+          "next": "Count 20 uses of a 1.0 player without Upheaval on a lone boss."
         },
         "blade_plunge": {
           "kind": "eligibility",
@@ -7959,7 +9136,7 @@
         "kind": "skill",
         "name": "Eviscerate and other skills that spend Frenzy Charges, all at once or one per use"
       },
-      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage, its life and mana before every use, on bosses and on packs. Glacial Lance takes one charge per use, so one Engage pays for up to three lances, one for each charge it brought. The changes of weapon set take no time. One sword of the pair, real parries and one-button builds earn nothing.",
+      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage, its life and mana before every use, on bosses and on packs. Glacial Lance takes one charge per use, so one Engage pays for up to three lances, one for each charge it brought. A refill in a boss fight costs 0.9 seconds beyond the two attack times. The changes of weapon set take no time. One sword of the pair, real parries and one-button builds earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -7978,7 +9155,7 @@
         "charge_values": {
           "kind": "fixed_value",
           "state": "supported",
-          "scope": "Frenzy Charges per Engage that consumes Parried, read from the gem at its level.",
+          "scope": "Frenzy Charges per Engage that consumes Parried, read from the gem at its level: 1, from level 8 on 2, from level 16 on 3.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -8020,16 +9197,22 @@
         "engage_rate": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "Each use of the spender pays for its Engages and the mana of both skills.",
+          "scope": "Each use of the spender pays for its Engages and the mana of both skills. On a boss a refill also costs 0.9 seconds, on packs the simulator counts the refills.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
-              "conditions": "One refill per 2.4 seconds on bosses over five refills, with walking and dodging. The engine's cycle takes 1.82 seconds, 2.18 until rules v3.17."
+              "conditions": "One refill per 2.4 seconds on bosses, intervals 2.5, 2.1 and 2.75. The two attack times add up to about 1.75 seconds."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=osO-zyuq-BE",
+              "conditions": "Second player, 137 to 178 s, one boss, 14 refills without a parry, read every 0.2 s: intervals 2.4 5.6 2.4 2.2 2.4 2.2 3.0 2.2 2.2 2.2 4.8 2.2 2.8. In 5.6 and 4.8 the boss moved. The panels add up to 1.60 s."
             }
           ],
-          "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
+          "control": "tests/test_charge_cycle.py::test_a_refill_on_a_boss_costs_the_filmed_pause",
           "depends_on": [
             "refill"
           ]
@@ -8136,6 +9319,28 @@
             "test": "tests/test_pob_optimizer_rage.py::test_an_import_gets_the_charges_of_one_refill"
           }
         }
+      },
+      "validation": {
+        "level": "strong",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, stat sets 738 and 739, Greentusk item lines",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=FnsUk4cGOmA",
+          "https://www.youtube.com/watch?v=osO-zyuq-BE",
+          "https://www.youtube.com/watch?v=8gzArOc0wi0",
+          "https://www.youtube.com/watch?v=dbE8x8u_7Us"
+        ],
+        "checked_by": "First auditor on 22 December 2026, second auditor on 23 December 2026",
+        "refutation": "Tried: a hidden parry, a cooldown on Engage, a full use for fewer charges, a cycle that only works on paper. The refill stands. The pace did not: no filmed cycle is as short as the two attack times, so a refill now costs 0.9 seconds more. One player with the pair spends the charges only three times in 44 seconds.",
+        "score_effect": "With the 0.9 seconds: Witchhunter Eviscerate 83.4 to 79.8, Martial Artist 57.2 to 51.0, Deadeye Glacial Lance 76.8 to 73.7, Knight and Ritualist unchanged. With the rule off the three best Eviscerate builds lose all their points.",
+        "overturned_by": "A patch that gives Engage a cooldown or changes the sword's text, or a film of steady cycles on a boss within 0.3 seconds of the sum of the two attack times.",
+        "rate": {
+          "value": 0.9,
+          "unit": "extra seconds for each refill on a boss",
+          "basis": "14 cycles of two players, mean 0.76, standard deviation 0.28, one-sided 95% limit 0.89"
+        }
       }
     },
     {
@@ -8212,7 +9417,7 @@
         "Do Shadow Extraction and Bloodied Blade hit twice with one weapon, as their animations suggest?"
       ],
       "coverage": {
-        "priority": 3,
+        "priority": 1,
         "next": "Read a hit counter such as Impale on Shadow Extraction and Bloodied Blade.",
         "systems": {
           "engine": {
@@ -8327,6 +9532,11 @@
             "state": "partial",
             "note": "The search uses the same seconds once a first evaluation has shown the stage rate, before that three."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -8359,7 +9569,7 @@
         "Does a boss take new Decay within a second after Dreamer's Wrath consumed it?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 1,
         "next": "Price volleys behind the gate with the cycle that Blade Vortex now uses.",
         "systems": {
           "engine": {
@@ -8471,7 +9681,7 @@
         "How many seconds pass on 1.0 footage between the first Ignite on a T10 pack and the death of its last monster?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "next": "Price whole uses for traps and warcries on packs. Find 1.0 footage of a build that clears packs with an Ignite and time five packs.",
         "systems": {
           "engine": {
@@ -8496,6 +9706,11 @@
             "note": "Attacks with a triggered second part pay whole uses in search and verification.",
             "test": "tests/test_audited_prices.py::test_a_strike_with_a_triggered_second_part_pays_whole_uses"
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -8574,7 +9789,7 @@
         "Do the ailments on a boss end when its phase changes?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -8587,12 +9802,17 @@
             "test": "tests/test_audited_prices.py::test_a_burn_on_a_boss_starts_weak_and_outlasts_a_dodge"
           }
         },
-        "next": "Find 1.0 footage of a player who rolls during a charge with the stage counter in view."
+        "next": "Find 1.0 footage of a player who rolls during a charge with the stage counter in view.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
       "id": "dart_traps_on_hazards",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Trap and hazard skills"
@@ -8601,7 +9821,7 @@
         "kind": "skill",
         "name": "Dart Traps"
       },
-      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps each time a hazard of the player is set off. One of the four darts can hit a lone boss. The engine counts one hit per activation, keeps the cooldown and gives nothing for the six stored uses. It also throws other traps in the gaps of the cooldown, as players do. Open: whether a rearmed trap fires the darts again. Nothing is paid while the rule is unverified.",
+      "summary": "The Infiltrator passive Target: The Lord's Labyrinth fires Dart Traps the first time an enemy sets off a hazard of the player. One of the four darts can hit a lone boss. The engine keeps the cooldown, gives nothing for the six stored uses and counts 0.47 dart hits per activation, the low end of 4 out of 4 on film. It also throws other traps in the gaps of the cooldown, as players do. A trap that rearms and a hazard that only runs out fire no darts in the price.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -8620,7 +9840,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Project owner decides on the parts trigger, dart_values and hits_per_cross. Find a film of one trap that goes off twice, without Living Lightning.",
+        "next": "Find a film of one trap that goes off twice, without Living Lightning.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -8742,11 +9962,32 @@
           ],
           "next": "Find a film of one trap going off twice, without Living Lightning."
         }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, PassiveSkills graph id 38263 and stat set 1011: skill_is_triggered_when_your_hazard_triggers",
+          "Client KeywordPopups row 76, one projectile of a group per target",
+          "https://pathofexile2.com/community/post/683 (1.0.0 notes, hazards can only be triggered while armed)",
+          "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:36.37 to 0:37.00",
+          "https://www.youtube.com/watch?v=nHMdO_w_k7k 0:20.45 to 0:20.95"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
+        "refutation": "Looked for a chance or a condition in the passive, the skill, its tags and stats, for a change in 20 official 1.0 posts and for reports that darts do not fire. None found. Living Lightning can explain some later hits, but not the visible cross of darts nor the Maim.",
+        "score_effect": "Rules v3.20, 60 fights and maps each, with the rule against without: Shrapnel Trap in endgame hardcore 34.4 against 30.8 points, Poison Trap 31.2 against 29.9, Fire Trap 36.3 against 35.6, Null Trap unchanged. No Infiltrator with traps is near a top 20.",
+        "overturned_by": "A film or a patch note of 1.0 in which an armed hazard of the player goes off with Dart Traps ready and no darts appear.",
+        "rate": {
+          "value": 0.47,
+          "unit": "dart hits on a lone boss per activation",
+          "basis": "4 of 4 clean activations in films of two players, lower end of a 90% interval"
+        }
       }
     },
     {
       "id": "spectral_impale_extraction",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "passive",
         "name": "Target: Maligaro's Workshop"
@@ -8755,7 +9996,7 @@
         "kind": "skill",
         "name": "Dart Traps"
       },
-      "summary": "With Target: Maligaro's Workshop the player's Impales are spectral. An Attack hit that cannot Impale, such as a dart, takes one Impale plus its extra extractions. Each gives its stored damage as Chaos damage on the hit and an explosion of 60% of it, which also hits the impaled enemy. The engine is limited by the Impales made and by the hits that extract. It does not pay the Poison eruption of 20%. Nothing is paid while the rule is unverified.",
+      "summary": "With Target: Maligaro's Workshop the player's Impales are spectral. An Attack hit that cannot Impale, such as a dart, takes one Impale plus its extra extractions. Each gives its stored damage as Chaos damage on the hit and an explosion of 60% of it, which also hits the impaled enemy. The engine is limited by the Impales made and by the hits that extract, and counts 0.25 extractions per activation, the low end of 3 out of 4 on film. It does not pay the Poison eruption of 20%.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -8771,7 +10012,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Project owner decides on the parts stored_values and extraction. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps. Whirling Blades beside Ethereal Knives and Bonestorm beside Exsanguinate Impale and earn nothing by it.",
+        "next": "Read the extractions per second on a film without Living Lightning. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps. Whirling Blades beside Ethereal Knives and Bonestorm beside Exsanguinate Impale and earn nothing by it.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -8850,6 +10091,27 @@
           ],
           "next": "Depends on the rearm part of dart_traps_on_hazards."
         }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, KeywordPopups rows 441 and 442, GameConstants 83 to 87, PassiveSkills graph id 29322",
+          "https://pathofexile2.com/community/post/683 (1.0.0 notes: Hits that can inflict Impale are now always prevented from extracting Impale)",
+          "https://pathofexile2.com/community/post/12865 (1.0.0c names several Impales extracted in a single hit)",
+          "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:36.38 to 0:38.54",
+          "https://www.youtube.com/watch?v=nHMdO_w_k7k 0:20.45 to 0:20.85"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
+        "refutation": "Living Lightning is the best other explanation and cannot be excluded for most extractions. It fails for 0:20.82 of the second film, where its orb is far from the boss. At 0:20.45 a dart took no Impale out, so a flat rate of one per dart is wrong. The film fits a 60% explosion but does not prove it, the client does.",
+        "score_effect": "Rules v3.20, 60 fights and maps each: Shrapnel Trap in endgame hardcore 34.4 points with the rule and 31.7 without. Fire, Null and Poison Trap make no Impales and stay the same.",
+        "overturned_by": "A film without Living Lightning in which darts hit a boss with Impales and the Impales stay, or a patch note that changes extraction.",
+        "rate": {
+          "value": 0.25,
+          "unit": "extracting dart hits per activation set off by the boss",
+          "basis": "3 of 4 clean activations in films of two players, lower end of a 90% interval"
+        }
       }
     },
     {
@@ -8923,12 +10185,11 @@
         "validation": "Client text: \"explode if they are killed or Immobilised, or if the Debuff is Consumed\". Preview pays the explosion on every strike, also on a boss that meets none of it. That was 44% of the damage of two saved Blade of Night builds. The explosion of a killed monster reaches 1.8 m and would help on packs. It earns nothing either."
       },
       "verification_questions": [
-        "How often does a rotation Immobilise a boss or Consume the Debuff?",
-        "How many monsters of a pack does the explosion of a killed one reach on 1.0 film?"
+        "How often does a rotation Immobilise a boss or Consume the Debuff?"
       ],
       "coverage": {
-        "priority": 2,
-        "next": "Pay one explosion for each kill on packs behind this rule.",
+        "priority": 3,
+        "next": "Nothing now. Pay one explosion for each kill on packs behind this rule when it comes back.",
         "systems": {
           "engine": {
             "state": "tested",
@@ -8940,6 +10201,35 @@
             "state": "partial",
             "note": "Preview has no condition for the trigger. Candidate for a pull request."
           }
+        },
+        "parked": {
+          "effect": "0 points on the three best Blade of Night builds for packs, because another skill clears them, and under 0.5 for one explosion every five seconds on a boss.",
+          "measured_on": "The builds with 44.9, 36.1 and 35.3 points under rules v3.20, 23 December 2026",
+          "returns_when": "A build that clears packs with Blade of Night enters a top 20, or a patch changes the skill."
+        }
+      },
+      "parts": {
+        "on_kill": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Other monsters within 1.8 m of a killed one.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "text": "explode if they are killed or Immobilised, or if the Debuff is Consumed",
+              "row": "EngulfedInDarknessPlayer"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0M1GTFDKyiA",
+              "conditions": "Positions of health bars on nine films of patch 1.0, 58 fights: 1.2 others at first contact, at least 0.97 at the low end of a 90% interval, and 0.9 half a second later"
+            }
+          ],
+          "next": "Pay it behind this rule once a leading build clears packs with Blade of Night."
         }
       }
     },
@@ -9062,7 +10352,7 @@
         "Does Long Fuse raise a Gas Cloud that a Detonator lights?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "next": "Find a boss film of Cluster Trap with and without Long Fuse and compare the damage counter.",
         "systems": {
           "engine": {
@@ -9074,6 +10364,11 @@
             "state": "partial",
             "note": "Preview raises every part. Needs the same split upstream."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       }
     },
@@ -9088,7 +10383,7 @@
         "kind": "skill",
         "name": "Blade of Night|Eclipse"
       },
-      "summary": "Shroud puts the player into Stealth. An attack from Stealth is an Ambush, which can use up Darkness and fill the Glory of Eclipse. No path of the engine pays any of this.",
+      "summary": "Shroud puts the player into Stealth. An attack from Stealth is an Ambush, which uses up Darkness for more damage. Under Eclipse every attack counts as an Ambush at full Darkness. Together that is 2.37 times the normal damage of Blade of Night, without the Echoes of the Shades. No path of the engine pays any of this.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -9099,8 +10394,8 @@
         "url": "https://poe2db.tw/us/Shroud"
       },
       "verification_questions": [
-        "How many Blades of Night does one Stealth strengthen on 1.0 footage of a map and of a boss?",
-        "How often is Eclipse ready in a boss fight?"
+        "How many Shades reach a boss, and does each Echo hit it?",
+        "How often does a player use Shroud on a lone boss?"
       ],
       "coverage": {
         "priority": 2,
@@ -9119,7 +10414,87 @@
             "note": "No credit."
           }
         },
-        "next": "Read uses of Shroud on film, then price the Ambush by use behind this rule."
+        "next": "Read the hits of single Echoes on a boss. Without them the rule is worth less than two points on the builds of today."
+      },
+      "parts": {
+        "eclipse_on_bosses": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of a boss fight in which Eclipse runs.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=LcNGqRenWeA",
+              "conditions": "158 to 240 s, 383 to 395 s and 425 to 433 s, bosses of an Assassin. Two of the fights have no Eclipse, 158 to 167 s and 425 to 433 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Besrwij--yc",
+              "conditions": "395 to 451 s and 1226 to 1242 s, bosses of an Assassin"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=m0lMqZPNV1w",
+              "conditions": "11 to 54 s. All 13 fights of four Assassins together: 14 uses, Eclipse runs 63 of 174 s, 36%, at least 24% at the low end of a 90% interval. Films of highlights, partly cut"
+            }
+          ],
+          "next": "Read six more uses in uncut boss fights. The guide asks for 20."
+        },
+        "shades_reach_boss": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Echoes of an Ambush by the Shades in range, 50% of its damage each.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=m0lMqZPNV1w",
+              "conditions": "36 s: six to seven Shades stand. The boss loses life faster with more Shades in four Eclipses of three players"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Besrwij--yc",
+              "conditions": "Counter-example, 1229 and 1240 s: six Shades and two Shades take the same share of the boss bar per second"
+            }
+          ],
+          "next": "Read the hits of single Echoes on a boss from a slow film. One reliable Echo lifts the rule above two points."
+        },
+        "shroud_uses": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Uses of Shroud per minute. Its cooldown of 9 seconds allows 6.7 on a lone boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=m0lMqZPNV1w",
+              "conditions": "9 s: seven ways into Stealth outside Eclipse in about 23 s. Shroud cannot be told from the others, such as Bloodstalker"
+            }
+          ],
+          "next": "Find a film that shows the skill bar while Shroud is used."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, KeywordPopups 1098, 1099, 1108, 1109 and 1147",
+          "https://www.youtube.com/watch?v=LcNGqRenWeA",
+          "https://www.youtube.com/watch?v=Besrwij--yc",
+          "https://www.youtube.com/watch?v=820iMQC4EsA",
+          "https://www.youtube.com/watch?v=m0lMqZPNV1w",
+          "https://www.youtube.com/watch?v=0M1GTFDKyiA",
+          "https://www.youtube.com/watch?v=7mu6r4c7dNw"
+        ],
+        "checked_by": "First auditor on 23 December 2026. No second auditor, because the effect is under two points.",
+        "refutation": "The first auditor compared the damage to a boss with and without Eclipse in six pairs: about 1, 1.7, 3.4, 8, 14 and 19 times. The large ones come from a player who barely attacks between two Eclipses, so none of them is a multiplier.",
+        "score_effect": "At the low end and without Shades 1.1, 1.8 and 1.3 points on the three best Blade of Night builds (44.9, 36.1 and 35.3). With one Echo that hits 2.2 to 3.1, with three 3.8 to 4.7. The skills and the Mana it needs are not taken off.",
+        "overturned_by": "Up: a count of Echoes that hit a boss. Down: uncut films in which Eclipse runs less than a quarter of a boss fight."
       }
     },
     {
@@ -9184,7 +10559,7 @@
         "Which Spells do players socket, and with which damage and speed does the Magus cast them?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "pob2": {
             "state": "missing",
@@ -9199,12 +10574,17 @@
             "note": "No credit."
           }
         },
-        "next": "Give the Minion its skills in Preview first."
+        "next": "Give the Minion its skills in Preview first.",
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+        }
       }
     },
     {
       "id": "perfect_timing_release",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "action",
         "name": "Release of Snipe, Perfect Strike or Gathering Storm inside the Perfect Timing window"
@@ -9213,7 +10593,7 @@
         "kind": "skill",
         "name": "The strong part of that release, such as Snipe's Explosion"
       },
-      "summary": "A release with Perfect Timing deals 3 to 7 times the damage of any other release. Players hit the window in most uses. Until rules v3.17 the engine paid Snipe for it on every use and never paid Perfect Strike or Gathering Storm. All three now ask this rule. Until it is verified each is paid for a plain release. Once verified the counted share pays the timed part and every other release the plain one.",
+      "summary": "A release with Perfect Timing deals 3 to 7 times the damage of any other release. Players hit the window in most uses. The counted share of the uses pays the timed part and every other release the plain one. Perfect Strike is paid for a plain release, because all its film is older than 1.0. How often a skill is released is a part of its own.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -9234,7 +10614,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Decide on the shares of Snipe and Gathering Storm for bosses. Their paid rates now agree with film, each with one player.",
+        "next": "Find a second 1.0 player of Gathering Storm, and any 1.0 film of Perfect Strike.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -9307,7 +10687,7 @@
         "gathering_storm": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "Share of Gathering Storm uses on a boss released inside the window: 25 of 29, every unclear use a miss, four of them in patch 1.0. Lower 95% bound 0.65 as rounded down. On packs 40 of 44 by two players, bound of the weaker one 0.55.",
+          "scope": "Share of Gathering Storm uses on a boss released inside the window: 22 of 24 by one player of patch 1.0, every use of six boss stretches, low end of a 90% interval 0.76, paid as 0.65. On packs 27 of 29 by the same player, paid as 0.55. Uses from before 1.0 do not count, because 1.0.0 changed the attack time.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -9323,16 +10703,16 @@
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=bFYJGPqT4Rw",
-              "conditions": "Unedited 1.0 stream. Boss 4629.5 to 4645 s, 3 of 4. Packs 4390 to 4411.5, 4470 to 4491.4 and 4562 to 4608 s, 27 of 29."
+              "conditions": "Unedited 1.0 stream. Perfect at 4634.25, 4638.5, 4640.8, 5515.4, 5518.6, 9127.2, 9134.2, 9159.5, 9166.5, 9171.4, 9174.8, 9489.4, 9495.6, 9498.2, 9501.0, 9507.2, 9993.2, 9994.8, 9998.0, 10001.2, 10012.2 and 10026.0 s, broken off at 4636.6 and 9162.9 s. Packs 4390 to 4608 s, 27 of 29."
             },
             {
-              "kind": "observed",
-              "namespace": "observation",
-              "source": "https://www.youtube.com/watch?v=YRU9jhOsElE",
-              "conditions": "Patch 0.4, boss, 15 to 126 s, 14 of 15. The release at 59.45 s came 0.6 s after the window opened and landed the plain part."
+              "kind": "official_text",
+              "namespace": "official",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "Gathering Storm: 0.8 seconds Added Attack Time"
             }
           ],
-          "next": "Count a third player on packs."
+          "next": "Count a second player of patch 1.0."
         },
         "rate_of_uses": {
           "kind": "frequency",
@@ -9359,6 +10739,27 @@
             }
           ],
           "next": "Time a second player of Gathering Storm and of Snipe with a readable attack time."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GrantedEffects 462, stat sets 576 to 579, perfect_strike_timing_window_base_ms",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=bFYJGPqT4Rw",
+          "https://www.youtube.com/watch?v=9cTi8EzZYpA 1:10 to 2:40",
+          "https://www.youtube.com/watch?v=dLsOmF9LyFE"
+        ],
+        "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with each other, the client rows and the code.",
+        "refutation": "Dropped every use from before 1.0 and counted each use of six boss stretches again. The player's window is shorter than that of the saved builds, so an easier window is no explanation. Three releases that earlier counts called misses belong to another skill. No second 1.0 player of Gathering Storm was found.",
+        "score_effect": "Rules v3.20, 60 fights and maps, eight Gathering Storm builds with the rule and without it: 2 to 12 points more, best league start 60.0 against 48.5, endgame Witchhunter 43.8 against 38.6. No saved build uses Snipe or Perfect Strike in a way that this changes.",
+        "overturned_by": "A second 1.0 player who releases below 65% inside the window over 20 or more uses on a boss.",
+        "rate": {
+          "value": 0.65,
+          "unit": "share of uses released inside the window",
+          "basis": "Gathering Storm 22 of 24 on bosses, low end 0.76, held at 0.65 because it is one practised player. Snipe has 12 of 12 by six players and is paid as 0.7."
         }
       }
     },
@@ -9392,7 +10793,7 @@
         "Does the player's Shock Magnitude change the Shock of the ground?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "next": "Find a 1.0 boss fight with Sniper's Mark and Charged Mark and read the Shock icon. The other four Marks stay unpaid until then.",
         "systems": {
           "trainer": {
@@ -9404,6 +10805,11 @@
             "state": "partial",
             "note": "The combo card names the ground and says that moving off it can interrupt the Shock. Its words \"against a stationary target\" have to change when the rule is verified, because the share already counts a moving boss."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "parts": {
@@ -10141,6 +11547,11 @@
             "state": "missing",
             "note": "Preview maps the older stat names alone."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "parts": {
@@ -10210,7 +11621,7 @@
         "Does the Presence reach the edge of a boss or its centre?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "next": "Decide on 0.62 for ranged players. Film shows melee players outside for a part of the fight too, 4 of 7 seconds in one short fight.",
         "systems": {
           "trainer": {
@@ -10564,7 +11975,7 @@
         "How many fissures of one Volcanic Fissure Aftershock beneath a boss at the same time? Since 1.0.0 each of them can hit it."
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "next": "Send the stat to official PoB2. Count the simultaneous Aftershocks beneath a boss on film.",
         "systems": {
           "engine": {
@@ -10581,6 +11992,11 @@
             "state": "partial",
             "note": "Live builds keep the old values until the next export."
           }
+        },
+        "parked": {
+          "effect": "None on the builds that count today, because none of them names it.",
+          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
+          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
       },
       "parts": {

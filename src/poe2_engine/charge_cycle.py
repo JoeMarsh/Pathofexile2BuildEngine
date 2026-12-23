@@ -3,6 +3,10 @@ import re
 from dataclasses import dataclass, replace
 from math import ceil, floor
 
+# Seconds that a refill in a boss fight costs beyond the two attack times, half before the first strike and half after the
+# last one. 14 filmed cycles of two players take 0.76 s more than their panels add up to, at most 0.89 s (90% interval).
+REFILL_PAUSE = 0.9
+
 
 def needs_frenzy(gd, gem):
     return bool(gd and gem and gd.gem_has_skill_type(gem, "RequiresCharges")
@@ -168,6 +172,7 @@ def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
     from .rotation_payments import _Pool, EPS
 
     uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds)
+    swap += REFILL_PAUSE
     attack = stats.hits_per_use() / max(.0001, stats.speed)
     # A consumption hit occurs after the burst. Never count an on-kill effect
     # or reuse the same stored loss for a subsequent burst.
@@ -271,6 +276,7 @@ def single_cycle(stats, source, swap_seconds, overhead, main):
         if not paid or stats.frenzy_duration and paid.use_setup_seconds + attack >= stats.frenzy_duration:
             continue
         uses, setup, swap, mana, life = use_cost(_uses(stats, n), source, swap_seconds)
+        swap += REFILL_PAUSE
         period = (setup + swap + attack) / max(.01, 1 - overhead)
         period /= mana_sustainability_factor(mana, 1 / period, stats)[0]
         if best is None or attack / period > best.uptime:

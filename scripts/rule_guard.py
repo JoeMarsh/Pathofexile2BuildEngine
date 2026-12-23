@@ -5,7 +5,9 @@ also checks bosses, maps and mana with every less certain rule switched off at o
 
   pick     the builds to test: the top of every list, plus builds named with --also
   off      a registry with the named rules (or every rule of a level) switched off, for a frozen engine copy
-  compare  two `reprice_archives.py` results of the same builds and seeds, rules on and rules off
+  freeze   an engine copy to rescore with: the working files or a commit, with that registry in its place if given
+  rescore  the picked builds in one frozen copy. Exit code 75 means low memory, the same command goes on
+  compare  two results of the same builds, rules on and rules off, or the new code and the old
 
 Switching a rule off for good is the same edit: its status in the registry. This tool changes no status.
 """
@@ -13,8 +15,13 @@ Switching a rule off for good is the same edit: its status in the registry. This
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -24,6 +31,7 @@ if str(ROOT / "src") not in sys.path:
 
 MOVE_LIMIT = 5.0  # a leading build that moves more is checked before the rule counts
 TOP = 20
+SOURCE = ("src", "scripts", "lua")
 # Enough to keep playing, far below what qualification asks for. A build already below one of these with the rules
 # on is not blamed on the rules unless it also loses more than SLACK.
 PLAYABLE = {"pinnacle_kill_rate": 0.5, "map_survival_rate": 0.8, "mana_uptime": 0.8}
@@ -54,6 +62,8 @@ def leaders(rows: Iterable[dict[str, Any]], top: int = TOP) -> dict[str, list[st
 
 
 def pick(rows: list[dict[str, Any]], also: Iterable[str] = (), top: int = TOP) -> list[dict[str, Any]]:
+    if any("status" in r for r in rows):
+        raise ValueError("Pick from the entries.jsonl of a cohort (scripts/reprice_cohort.py collect), not from results")
     keep = {i for ids in leaders(rows, top).values() for i in ids}
     named = set(also)
     missing = named - {str(r.get("key")) for r in rows}
@@ -128,6 +138,39 @@ def compare(on: list[dict[str, Any]], off: list[dict[str, Any]], *, limit: float
                 flags=sorted(flags, key=lambda f: (-f["unplayable"], -abs(f["delta"]), f["id"])))
 
 
+def freeze(dest: Path, *, commit: str | None = None, registry: Path | None = None, cache: Path | None = None) -> int:
+    """Copy the engine and its extracted game data, without archives. Returns the number of source files."""
+    dest.mkdir(parents=True)
+    if commit:
+        raw = subprocess.check_output(["git", "archive", "--format=tar", commit, *SOURCE], cwd=ROOT)
+        with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+            tar.extractall(dest, filter="data")
+    else:
+        names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z", *SOURCE], cwd=ROOT)
+        for name in filter(None, names.decode("utf-8").split("\0")):
+            if (ROOT / name).is_file():
+                (dest / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / name, dest / name)
+    shutil.copytree(cache or ROOT / "data/cache", dest / "data/cache",
+                    ignore=shutil.ignore_patterns("map_elites*", "site_eval_cache*"))
+    if registry:
+        shutil.copy2(registry, dest / "src/poe2_engine/verified_interactions.json")
+    return sum(p.is_file() for p in (dest / "src").rglob("*"))
+
+
+def rescore(engine: Path, picked: Path, out: Path, *, workers: int, boss_runs: int, map_runs: int, seed: int) -> int:
+    from poe2_engine.config import POB_ROOT
+
+    engine = engine.resolve()
+    env = dict(os.environ, POE2_POB_ROOT=str(Path(POB_ROOT).resolve()),
+               PYTHONPATH=os.pathsep.join([str(engine / "src"), str(engine / "scripts")]))
+    return subprocess.call([
+        sys.executable, str(engine / "scripts/reprice_archives.py"), "--input", str(picked.resolve()),
+        "--out", str(out.resolve()), "--cache-dir", str(engine / "data/cache"), "--workers", str(workers),
+        "--min-free-gb", "6", "--seed", str(seed), "--boss-runs", str(boss_runs), "--map-runs", str(map_runs),
+    ], cwd=engine, env=env)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
@@ -140,6 +183,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rule", action="append", default=[])
     p.add_argument("--level", choices=("strong", "good"))
     p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("freeze")
+    p.add_argument("--dest", type=Path, required=True)
+    p.add_argument("--commit", help="Copy this commit instead of the working files")
+    p.add_argument("--registry", type=Path)
+    p.add_argument("--cache", type=Path, help="Extracted game data and prices, by default data/cache")
+    p = sub.add_parser("rescore")
+    p.add_argument("--engine", type=Path, required=True)
+    p.add_argument("--picked", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--boss-runs", type=int, default=1200)
+    p.add_argument("--map-runs", type=int, default=840)
+    p.add_argument("--seed", type=int, default=50000)
     p = sub.add_parser("compare")
     p.add_argument("--on", type=Path, required=True)
     p.add_argument("--off", type=Path, required=True)
@@ -147,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--playable", action="store_true", help="Also ask whether each build still works without the rules")
     p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
+    if a.command in ("pick", "off"):
+        a.out.parent.mkdir(parents=True, exist_ok=True)
     if a.command == "pick":
         rows = pick(read_rows(a.cohort), a.also, a.top)
         with a.out.open("x", encoding="utf-8", newline="\n") as file:
@@ -161,6 +219,12 @@ def main(argv: list[str] | None = None) -> int:
             file.write(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
         print("off: " + (", ".join(done) or "none"))
         return 0
+    if a.command == "freeze":
+        print(f"{freeze(a.dest, commit=a.commit, registry=a.registry, cache=a.cache)} source files")
+        return 0
+    if a.command == "rescore":
+        return rescore(a.engine, a.picked, a.out, workers=a.workers, boss_runs=a.boss_runs, map_runs=a.map_runs,
+                       seed=a.seed)
     found = compare(read_rows(a.on), read_rows(a.off), limit=a.limit, playable=a.playable)
     text = json.dumps(found, indent=1, ensure_ascii=False)
     if a.out:

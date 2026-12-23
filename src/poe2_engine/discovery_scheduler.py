@@ -1,6 +1,8 @@
 """Time-balanced discovery policies. Search hints never change fitness."""
 from collections import Counter, defaultdict
+import json
 import math
+from pathlib import Path
 import random
 import shutil
 
@@ -15,6 +17,7 @@ POLICIES = ("current", "evolution", "coverage", "packages", "hybrid")
 SHARES = {"evolution": 0.35, "coverage": 0.10, "packages": 0.05, "refine": 0.20, "tune": 0.30}
 TUNE_WITHIN = 15.0  # Tune builds at most this far below the best one of the lane.
 TUNE_DEPTH = 2  # Give up on a loadout after this many tries in a row without a gain.
+HOPELESS = 30.0  # Below this the lane has no build of a pair worth keeping, so one more idea costs little.
 
 
 def isolated_cache(source, target):
@@ -60,6 +63,47 @@ def retain_tradeoffs(frontier, entry, concept, limit=8):
         extremes = {id(max(rows, key=lambda row: row["metrics"][i])) for i in range(len(metrics))}
         rows.sort(key=lambda r: (id(r) in extremes, r["fitness"]), reverse=True)
         del rows[limit:]
+
+
+def played_pairs(playstyle):
+    """Pairs many players use, most used first. A hardcore lane starts with what hardcore players use."""
+    leagues = json.loads(Path(__file__).with_name("played_pairs.json").read_bytes())["leagues"]
+    order = ("hardcore", "softcore") if playstyle == "hardcore" else ("softcore", "hardcore")
+    return list(dict.fromkeys(pair for league in order for pair, _ in leagues[league]))
+
+
+class FirstLooks:
+    """Pairs many players use, each tried at most once in the life of an archive and before the ordinary search.
+
+    A rescored archive counts every old build as a try, and the search does not come back to a pair with a bad one.
+    The old try may have failed on a rule that has changed since. So a pair gets one more look if the lane has nothing
+    above HOPELESS for it. This decides the order of tries and never a score.
+    """
+
+    def __init__(self, archive, candidates, played=()):
+        self.archive = archive
+        self.state = archive.discovery_state.setdefault("first_looks", {})
+        for key, empty in (("started", {}), ("done", {})):
+            self.state.setdefault(key, empty)
+        eligible = set(candidates)
+        self.played = [k for k in played if k in eligible]
+
+    def _due(self, key, busy):
+        best = self.archive.archetypes.get(key)
+        # A try can be lost when its lane gives way to another program, so it may start twice.
+        return (key not in busy and key not in self.state["done"] and self.state["started"].get(key, 0) < 2
+                and (best is None or best.verified is not True or best.fitness < HOPELESS))
+
+    def next(self, busy=()):
+        """The next pair, or None for a try of the ordinary search."""
+        key = next((k for k in self.played if self._due(k, busy)), None)
+        if key is not None:
+            self.state["started"][key] = self.state["started"].get(key, 0) + 1
+        return key
+
+    def done(self, key, fitness=None):
+        if key in self.state["started"]:
+            self.state["done"].setdefault(key, fitness)
 
 
 class DiscoveryScheduler:
@@ -134,6 +178,10 @@ class DiscoveryScheduler:
                   and self.tuning.get(k, {}).get("depth", 0) < TUNE_DEPTH):
                 out[k] = dict(entry=best.to_dict(), depth=self.tuning.get(k, {}).get("depth", 0), rival=False)
         return out
+
+    def adopt(self, seq, key):
+        """Book a try that somebody else chose. It pays into the plain search, which it replaces."""
+        self.pending[seq] = (key, "evolution", None)
 
     def tuning_source(self, seq):
         return self.sources[seq]

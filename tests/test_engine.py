@@ -1289,8 +1289,8 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
         cache_dir=tmp_path, out_dir=tmp_path / "out",
     )
     ent = summary.top_elites[0][1]
-    assert ent.combo_partner == "Lightning Rod"
-    assert len(ent.partner_supports) >= 3
+    assert ent.combo_partner != "Lightning Rod", "how many rods an arrow sets off is not proven, so they earn nothing"
+    assert not ent.combo_partner or len(ent.partner_supports) >= 3
     assert ent.effective_dps > 50_000.0
 
 

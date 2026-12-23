@@ -19,6 +19,7 @@ def open_rules(request, monkeypatch):
     """The arithmetic of hazards is tested with open gates, whatever the registry says about their rules today."""
     if "hazard" in request.node.name or "zero_trigger" in request.node.name:
         monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda *_, **__: True)
+        monkeypatch.setattr("poe2_engine.official_credit.cautious_rate", lambda _: 1.0)
 
 
 def test_unverified_partners_earn_nothing(gd, monkeypatch):
@@ -47,6 +48,19 @@ def test_hazard_spectral_impales_need_their_own_rule(gd, monkeypatch):
     monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda rule, *_, **__: rule == "dart_traps_on_hazards")
     bare, _ = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
     assert (full.effective_dps, bare.effective_dps) == (pytest.approx(100 + 40 + 1.5 * 50), 140)
+
+
+def test_hazard_darts_and_extractions_are_paid_at_the_low_rate_of_their_rules(gd, monkeypatch):
+    from poe2_engine.hazard_rotation import paid_hazards
+    main = GroupWitness(1, "", "Shrapnel Trap", speed=2, action_rate=2, impale_applications_per_hit=1,
+                        stored_impale_damage=50, impale_source_weight=1, impale_chance=1)
+    dart = GroupWitness(3, "", "Dart Traps", trigger_rate=1.5, own_dps=40, hit_chance=100, average_damage=10,
+                        spectral_hit_multiplier=0.75, spectral_area_multiplier=0.25, impale_extractions_per_hit=1)
+    ev = case(main, dart)
+    rates = {"dart_traps_on_hazards": 0.5, "spectral_impale_extraction": 0.2}
+    monkeypatch.setattr("poe2_engine.official_credit.cautious_rate", rates.get)
+    paid, note = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
+    assert paid.effective_dps == pytest.approx(100 + 40 * 0.5 + 1.5 * 0.2 * 50) and "50% hit" in note
 
 
 def case(*witnesses):

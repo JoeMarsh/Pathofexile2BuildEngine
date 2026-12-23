@@ -30,7 +30,7 @@ from poe2_engine.mark_search import select_mark_herald, sync_stage_loadout
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.rage_pricing import paid_spec, snapshot_stacks
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
-from poe2_engine.scoring import score_evaluation
+from poe2_engine.scoring import joint_fitness, score_evaluation
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.skill_geometry import get_skill_geometry_index
 from poe2_engine.synergy import get_synergy_graph
@@ -1660,7 +1660,7 @@ def evaluate_lifecycle_stages_in_pob(
                     "mapsPerHour": stg["mapsPerHour"],
                     "mapSurvivalPct": stg["mapSurvivalPct"],
                     "manaPct": stg["manaPct"],
-                    "score": round(0.55 * sc_s5.overall + 0.45 * sim_s5.combined_sim_score, 2),
+                    "score": joint_fitness(sc_s5.overall, sim_s5.combined_sim_score),
                     "divines": 0.0,
                     "uniquesCount": 0,
                 }
@@ -1718,7 +1718,7 @@ def evaluate_lifecycle_stages_in_pob(
                     "mapsPerHour": stg["mapsPerHour"],
                     "mapSurvivalPct": stg["mapSurvivalPct"],
                     "manaPct": stg["manaPct"],
-                    "score": round(0.55 * sc_s6.overall + 0.45 * sim_s6.combined_sim_score, 2),
+                    "score": joint_fitness(sc_s6.overall, sim_s6.combined_sim_score),
                     "divines": stg["divines"],
                     "uniquesCount": stg["uniquesCount"],
                 }

@@ -56,7 +56,8 @@ def test_manual_cry_uses_activation_time_and_cooldown_without_bypass():
     assert shatter_period(.5, .4, cry, "warcry") is None
 
 
-def test_unwitnessed_proxy_cannot_use_placement_rate_or_generate_player_rage():
+def test_unwitnessed_proxy_cannot_use_placement_rate_or_generate_player_rage(monkeypatch):
+    from poe2_engine import official_credit
     gd = load_game_data(auto_extract=False)
     stats, wall, proxy = _kit()
     gem = gd.find_gem(wall.gem_name)
@@ -64,13 +65,16 @@ def test_unwitnessed_proxy_cannot_use_placement_rate_or_generate_player_rage():
         return evaluate_paid_boss_cycle(gem, [], stats, [wall, partner], gd)
     assert not price(replace(proxy, totem_attack_speed=0)).shatter_group_index
     assert not price(replace(proxy, is_meta=True)).shatter_group_index
+    assert not price(proxy).shatter_group_index, "nothing shows that a Totem's slam breaks the wall"
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **k: part == "totem_slam" or real(rule, part, **k))
     paid = price(proxy)
     assert paid.shatter_group_index == 2
     assert paid.shatter_cycle_seconds == 1.125
     assert paid.realized_paid_dps == price(replace(proxy, own_dps=0)).realized_paid_dps
     schedule = rage_schedule(gem, stats, [wall, proxy], gd, paid=paid)
     assert schedule.weights == (1., 0.)
-    assert schedule.cycle_seconds == pytest.approx(1.125)
+    assert schedule.cycle_seconds == pytest.approx(1.125 / 0.9), "every tenth wall is lost time"
     assert len(schedule.actions[1].hits) == 1
 
 

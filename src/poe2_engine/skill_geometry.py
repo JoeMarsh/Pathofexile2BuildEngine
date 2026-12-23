@@ -102,6 +102,10 @@ SLAM_CONTACT_M = {"FuriousSlamPlayer": 0.72, "EarthquakePlayer": 0.98, "RollingS
                   "SuperchargedSlamPlayer": 1.93}
 # These jump to a place up to 8 m away and burst there, so they reach what any burst aimed at a place reaches.
 LEAPS_TO_A_PLACE = frozenset({"LeapSlamPlayer", "MoltenCrashPlayer"})
+# One use of these is one burst of the first radius, aimed at a place. Comet's second radius belongs to its Fire-infused
+# version. All three shots of an Oil Barrage hit the same monsters, and the damage of a use already holds all three.
+# The shrapnel of Molten Blast is not credited: nobody has shown how wide its cone is or what it kills.
+AIMED_BURSTS = frozenset({"CometPlayer", "OilBarragePlayer", "MoltenBlastPlayer"})
 # From the player to the middle of the pack he fights. Counted on 1.0 footage: a quarter of the monsters stand within
 # 2.5 m of him at the first hit, 36% within 3.2 m, 52% within 4 m, 70% within 5 m and 84% within 6 m.
 PACK_FROM_PLAYER_M = 3.5

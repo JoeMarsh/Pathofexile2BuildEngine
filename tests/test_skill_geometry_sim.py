@@ -617,16 +617,15 @@ def test_tier1_proxy_rotation_hook_enforces_strict_tier_gate():
     assert m_bell.proxy_bonus_dps > 0.0
     assert "tempest_bell" in m_bell.proxy_rule_id
 
-    # 4. Verified Tier 1 stat-matched rule (Frost Wall + Fragmentation Rounds -> destroy_frost_wall_segment_on_hit)
+    # 4. What Fragmentation Rounds do to a Frost Wall is proven, how often is not, so the pair earns nothing
     st_fw_big = _base_stats(effective_dps=300_000, speed=1.4, average_damage=900_000, mana_cost=40, mana_regen=200)
     gws_frag = [
         GroupWitness(index=1, label="Main Skill", gem_name="Frost Wall", own_dps=300_000.0, average_damage=900_000.0, speed=1.4, mana_cost=40.0),
         GroupWitness(index=2, label="Co-DPS (Fragmentation Rounds)", gem_name="Fragmentation Rounds", own_dps=240_000.0, average_damage=160_000.0, speed=1.5, mana_cost=30.0),
     ]
     m_frag = evaluate_paid_boss_cycle(fw, [], st_fw_big, gws_frag, gd, one_button=False)
-    assert m_frag.proxy_tier == 1
-    assert m_frag.proxy_rule_id == "frost_wall_explicit_crystal_destroyer"
-    assert m_frag.proxy_bonus_dps > 0.0
+    assert m_frag.proxy_tier == 0
+    assert m_frag.proxy_bonus_dps == 0.0
 
 
 def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organically():
@@ -782,8 +781,8 @@ def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
     assert reached("Bone Cage", speed=1.0) == pytest.approx(2.95, abs=0.15), "a ring of 2.8 m that monsters walk into"
     assert reached("Bone Cage", speed=4.0) < reached("Bone Cage", speed=1.0), "a new ring replaces the last one"
 
-    # An orb bursts where it was put, and so does a Comet: these reach what they did before.
-    for name, before in (("Frost Bomb", 2.91), ("Orb of Storms", 9.2), ("Comet", 7.37)):
+    # An orb bursts where it was put: these reach what they did before.
+    for name, before in (("Frost Bomb", 2.91), ("Orb of Storms", 9.2)):
         assert reached(name) == pytest.approx(before, abs=0.01), name
 
 
@@ -822,3 +821,39 @@ def test_a_slam_reaches_what_stands_in_front_of_the_player():
                          ("Perfect Strike", 1.75), ("Hammer of the Gods", 5.38), ("Detonate Dead", 5.8),
                          ("Shield Charge", 4.80), ("Thunderous Leap", 5.1)):
         assert reached(name)[0] == pytest.approx(before, abs=0.01), name
+
+
+def test_a_second_skill_for_packs_reaches_what_one_use_hits():
+    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import AIMED_BURSTS, resolve_skill_geometry
+
+    def reached(name, radius=0.0, stats=None, **change):
+        geo = resolve_skill_geometry(name, aoe_mod=1.0)
+        if radius:
+            change["radius_m" if geo.radius_m else "secondary_radius_m"] = radius
+        return _skill_coverage_factor(None, 1.0, stats, replace(geo, **change))
+
+    # Eight over the uses until the monsters of 58 filmed 1.0 fights are dead, for hits that kill. The lowest and the
+    # highest count over the ways to aim, the time between uses and, for the oil, where the shots stop.
+    for name, radius, low, high in (
+            ("Comet", 1.8, 3.2, 3.4), ("Comet", 2.8, 4.2, 4.6), ("Fireball", 1.2, 1.8, 2.15), ("Fireball", 1.7, 2.25, 2.65),
+            ("Fireball", 2.3, 2.9, 3.2), ("Oil Barrage", 1.4, 2.4, 3.3), ("Oil Barrage", 2.1, 3.1, 4.1),
+            ("Rolling Magma", 1.1, 3.2, 3.35), ("Rolling Magma", 1.4, 3.6, 3.8), ("Rolling Magma", 1.8, 4.2, 4.35),
+            ("Molten Blast", 1.2, 2.2, 3.15), ("Molten Blast", 1.6, 2.65, 3.55)):
+        assert low <= reached(name, radius) <= high, (name, radius)
+
+    # Less area reaches less, also below the 1.3 m that Rolling Magma got for free. Half of the builds use Concentrated Area.
+    for name in ("Comet", "Fireball", "Oil Barrage", "Rolling Magma", "Molten Blast"):
+        assert reached(name, 1.0) < reached(name, 1.2) < reached(name, 1.6), name
+        assert reached(name, 1.2) < reached(name), name
+
+    assert {resolve_skill_geometry(n).granted_effect_id for n in ("Comet", "Oil Barrage", "Molten Blast")} == AIMED_BURSTS
+    assert reached("Comet", secondary_radius_m=9.0) == reached("Comet"), "the Fire-infused area is another use"
+    shots = [reached("Oil Barrage", projectiles=n) for n in (1, 3, 5)]
+    assert shots == [pytest.approx(_burst_reach(2.1))] * 3, "every shot hits the same monsters and is in the damage"
+    assert reached("Oil Barrage", stats=_base_stats(projectile_count=3.0, chain_count=1.0)) > shots[0], "a chain moves on"
+
+    # Not counted, or right as they were: these reach what they did before.
+    for name, before in (("Ball Lightning", 4.25), ("Explosive Shot", 4.75), ("Firestorm", 6.72), ("Explosive Grenade", 5.33),
+                         ("Rain of Arrows", 7.48), ("Volcano", 2.5)):
+        assert reached(name) == pytest.approx(before, abs=0.01), name

@@ -602,6 +602,15 @@ class ProducerConsumerGraph:
                     earned_config={"useFrenzyCharges": True},
                 )
 
+        # Toxic Pustules grow only on Poison from another skill. A detonator does nothing for them, so the pair that
+        # the price counts is a gas cloud cast by hand with the same bow.
+        from .gas_rotation import growing_cloud
+
+        cloud = growing_cloud(self.game_data, main_gem)
+        if cloud:
+            return ComboPair(main_skill=main_gem.name, partner_skill=cloud.name, mechanic="pustule_growth",
+                             role="producer", include_partner_in_full_dps=False, rotation_dps_mult=0.88)
+
         # Druid Werewolf Cross Slash -> Lunar Assault (Cold Freeze + Shred Ice Fragments enabler)
         if main_gem.name.lower() == "cross slash":
             la = self.game_data.gems_by_name.get("Lunar Assault")
@@ -1246,6 +1255,25 @@ def resolve_clear_skill(
     return None
 
 
+def clears_packs_alone(gem: GemInfo, game_data: GameData) -> bool:
+    """Whether this skill can be repeated on packs without the help of another button."""
+    if gem.is_support or gem.is_spirit or gem.spirit_cost > 0 or gem.tier <= 0:
+        return False
+    if gem.cooldown > 1.5 or is_slow_boss_nuke(gem) or not is_one_button_skill(gem, game_data=game_data)[0]:
+        return False
+    tags = {t.lower() for t in gem.tags}
+    return not tags & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"} and bool(
+        tags & {"area", "projectile", "chaining", "nova"})
+
+
+def own_clear_skills(main_gem: GemInfo, game_data: GameData, skill_groups: list[dict[str, Any]]) -> list[GemInfo]:
+    """The skills of a finished build that could clear its packs. The one that was added for packs comes first."""
+    on = [g for g in skill_groups if g.get("enabled", True) and g.get("gems") and g["gems"][0].get("enabled", True)]
+    on.sort(key=lambda g: not str(g.get("label") or "").lower().startswith(("set-2 clear", "clear")))
+    gems = [game_data.gems_by_name.get(n) for n in dict.fromkeys(g["gems"][0]["name"] for g in on)]
+    return [g for g in gems if g is not None and g.name != main_gem.name and clears_packs_alone(g, game_data)]
+
+
 def candidate_clear_skills(
     main_gem: GemInfo,
     game_data: GameData,
@@ -1264,15 +1292,9 @@ def candidate_clear_skills(
 
     scored: list[tuple[float, GemInfo]] = []
     for g in game_data.active_gems:
-        if g.is_support or g.is_spirit or g.spirit_cost > 0 or g.tier <= 0 or g.name == main_gem.name:
-            continue
-        if g.cooldown > 1.5 or is_slow_boss_nuke(g) or not is_one_button_skill(g, game_data=game_data)[0]:
+        if g.name == main_gem.name or not clears_packs_alone(g, game_data):
             continue
         gt = {t.lower() for t in g.tags}
-        if gt & {"curse", "mark", "warcry", "buff", "offering", "minion", "meta"}:
-            continue
-        if not (gt & {"area", "projectile", "chaining", "nova"}):
-            continue
         gw = {w.lower() for w in (g.weapon_types or [])}
         if mw:
             if not (mw & gw):

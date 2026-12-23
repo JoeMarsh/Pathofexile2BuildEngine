@@ -202,3 +202,15 @@ def test_copy_window_does_not_store_unused_hits_between_vortices():
     # 0.1 setups/s with 1s lifetime allow 0.2 intercepts/s at 2 shots/s.
     # 95% of the original action budget remains after setup.
     assert copied_pack_stats(source.stats, grant).effective_dps == pytest.approx(50 * (0.95 + 0.08))
+
+
+def test_toxic_growth_gets_its_cloud_in_every_try_unless_the_rule_is_unverified(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.synergy import get_synergy_graph
+    graph, main = get_synergy_graph(gd), gd.find_gem("Toxic Growth")
+    pick = lambda **k: graph.resolve_combo_partner(main, **k)
+    assert (pick().partner_skill, pick().mechanic, pick().include_partner_in_full_dps) == ("Gas Arrow", "pustule_growth", False)
+    assert {p.partner_skill for p in graph.candidate_combo_partners(main, weapon_type="Bow", limit=6)} == {"Gas Arrow"}
+    assert pick(one_button=True) is None
+    monkeypatch.setattr(official_credit, "allowed", lambda *a, **k: False)
+    assert pick() is None or pick().partner_skill != "Gas Arrow"

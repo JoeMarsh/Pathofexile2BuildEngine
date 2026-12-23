@@ -44,6 +44,17 @@ def has_direct_cloud(gd: GameData, gem: GemInfo) -> bool:
                 and not needs_poisoned_target(gem))
 
 
+def growing_cloud(gd: GameData, main: GemInfo) -> GemInfo | None:
+    """The skill whose cloud makes Toxic Pustules grow, if the rule that pays for it is open."""
+    from .official_credit import allowed
+
+    if main.name != "Toxic Growth" or not allowed("toxic_growth_outside_poison", "growth", action=main.name,
+                                                  source="search"):
+        return None
+    return max((g for g in gd.active_gems if set(g.weapon_types) & set(main.weapon_types) and has_direct_cloud(gd, g)),
+               key=lambda g: (g.tier, g.name), default=None)
+
+
 PUSTULES_ALIVE = 12
 PUSTULE_SECONDS = 1.6  # until the Poison of a gas cloud has set one off
 

@@ -22,11 +22,11 @@ from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
-from .skill_geometry import AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M
+from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 
-SIM_VERSION = "v3.19"
-ENCOUNTER_RULES_VERSION = "v3.19"
+SIM_VERSION = "v3.20"
+ENCOUNTER_RULES_VERSION = "v3.20"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1205,6 +1205,19 @@ def _slam_reach(radius_m: float) -> float:
     return 1.5 + 0.57 * radius_m
 
 
+def _first_met_reach(radius_m: float) -> float:
+    """Monsters one Fireball takes. It bursts at the first monster on its way, at the edge of the pack, so it takes fewer
+    than a burst that is put on the best place. Counted like the slams: 2.1 at 1.2 m, 2.6 at 1.7 m, 3.1 at 2.3 m."""
+    return 1.0 + 0.93 * radius_m
+
+
+def _rolling_reach(radius_m: float) -> float:
+    """Monsters one Rolling Magma takes, if one impact kills. Counted like the slams, for 4 to 8 impacts in a line. The
+    film (https://www.youtube.com/watch?v=Xj3ueb5Dzb8, 0:43) shows bounces of 1.3 to 2.2 m, and any from 1.0 to 2.5 m give
+    the same count: 3.2 at 1.1 m, 3.7 at 1.4 m, 4.3 at 1.8 m, 4.8 at 2.1 m."""
+    return 1.75 + 1.42 * radius_m
+
+
 def _length_reach(shape: tuple[str, float], length_m: float, second_m: float) -> float:
     """Monsters that a cone or a line from the player takes of a pack: the share of the pack's disc that it covers,
     counted on packs of two clusters like the bursts."""
@@ -1303,6 +1316,11 @@ def _skill_coverage_factor(
             fork = fork or (float(stats.fork_count or 0.0) > 0.0)
             if _projectiles_overlap(stats):
                 proj = 1  # priced as several hits on one monster, so they cannot reach others as well
+        effect = getattr(geometry, "granted_effect_id", "")
+        if effect in AIMED_BURSTS:
+            sec_rad, secondary = 0.0, None
+            if effect == "OilBarragePlayer":
+                proj = 1
 
         a_pack = math.pi * 3.2 * 3.2  # Canonical T15 pack disc (R=3.2m, ~32.17 m^2)
         pattern = None
@@ -1351,7 +1369,7 @@ def _skill_coverage_factor(
             base = _around_reach(reach + 0.3 * walked)  # counted: of each metre they walk, 0.3 m count as reach
         elif (rad or sec_rad) > 0.0 and getattr(geometry, "granted_effect_id", "") in SLAM_CONTACT_M:
             base = _slam_reach(rad or sec_rad)
-        elif rad > 0.0 and getattr(geometry, "granted_effect_id", "") in LEAPS_TO_A_PLACE:
+        elif rad > 0.0 and (effect in LEAPS_TO_A_PLACE or effect == "CometPlayer"):
             base = _burst_reach(rad)
         elif arch in ("slam_aoe", "nova_ring", "sky_drop", "ground_hazard"):
             if getattr(geometry, "granted_effect_id", "") in ("FirestormPlayer", "IcestormPlayer", "RainOfArrowsPlayer"):
@@ -1366,6 +1384,8 @@ def _skill_coverage_factor(
             base = 2.0 + 5.2 * (disc_frac ** 0.75) + spillover
             if proj > 1:
                 base += min(2.0, (proj - 1) * 0.45)
+        elif rad > 0.0 and effect == "RollingMagmaPlayer":
+            base = _rolling_reach(rad)
         elif arch == "ballistic_grenade":
             eff_r = max(1.3, rad or 1.8)
             single_frac = min(0.90, (math.pi * eff_r * eff_r) / a_pack)
@@ -1384,9 +1404,10 @@ def _skill_coverage_factor(
         elif arch == "straight_projectile":
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
-            effect = getattr(geometry, "granted_effect_id", "")
             if effect in _BURSTS_ON_TERRAIN:
                 base = PIERCED_IN_A_PACK
+            elif effect == "FireballPlayer":
+                base = _first_met_reach(max(rad, sec_rad))
             elif kind == "split_bolts":
                 base = 1.0
             else:
@@ -2017,11 +2038,11 @@ def simulate_boss_encounter(
     base_uptime = min(0.97, base_up) * cadence * mob_up
     life_spend_ps = stats.effective_life_drain_per_sec(eff_cast_spd)
     from poe2_engine.rotation_optimizer import merged_ignite
-    dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps - merged_ignite(stats))))
+    dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps - merged_ignite(stats, sg_boss))))
     hit_dps_boss = max(0.0, stats.effective_dps - dot_dps_boss)
     delivered_dps_base = max(0.0, (hit_dps_boss * sg_boss + dot_dps_boss) * meta_dps_mult)
 
-    merged = min(ailments, merged_ignite(stats))
+    merged = min(ailments, merged_ignite(stats, sg_boss))
     ailments_base = min(delivered_dps_base, (ailments - merged + merged * sg_boss) * meta_dps_mult)
     delivered_dps_base -= ailments_base
 
@@ -4099,12 +4120,12 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     Only the strongest Ignite or Bleeding counts, so each further use is another chance of a critical one. A monster waits
     longer for an ordinary burn than it saves with a critical one, so the mean is that of the waiting times. Poisons of
     different uses add up to a limit."""
-    from poe2_engine.rotation_optimizer import one_large_ignite
+    from poe2_engine.rotation_optimizer import ignite_growth
 
     total, first = stats.ailment_dps, stats.first_ailment_dps
     if min(total, first, stats.effective_dps, stats.ailment_seconds) <= 0 or stats.burn is not None:
         return None
-    share = min(1.0, total / stats.effective_dps / (1.0 if one_large_ignite(stats) else max(0.01, overlap)))
+    share = min(1.0, total / stats.effective_dps * ignite_growth(stats, overlap) / max(0.01, overlap))
     crit, bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier)
     ordinary = first / (1.0 + crit * (bonus - 1.0)) / total * share
     none = [(1.0 - crit) ** uses for uses in range(1, FRESH_USES + 1)]

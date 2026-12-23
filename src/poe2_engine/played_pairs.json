@@ -1,0 +1,44 @@
+{
+  "about": "Pairs of Ascendancy and main skill that many players use, with the number of characters. They only decide what a lane tries first. No number here reaches a score. null means nobody counted the pair.",
+  "source": "docs/research/ninja-top20.csv, public totals of poe.ninja",
+  "leagues": {
+    "softcore": [
+      ["Master at Arms::Eviscerate", 19435],
+      ["Infiltrator::Gas Arrow", 6705],
+      ["Deadeye::Ice Shot", 6642],
+      ["Gemling Legionnaire::Incendiary Shot", 4591],
+      ["Infernalist::Ravenous Swarm", 3579],
+      ["Acolyte of Chayula::Ice Shot", 3520],
+      ["Titan::Sunder", 3330],
+      ["Infiltrator::Shrapnel Trap", 3324],
+      ["Acolyte of Chayula::Blade Vortex", 3242],
+      ["Assassin::Blade of Night", 3233],
+      ["Spirit Walker::Wild Protector", 3226],
+      ["Acolyte of Chayula::Ethereal Knives", 2902],
+      ["Master at Arms::Cyclone", 2702],
+      ["Blood Mage::Exsanguinate", 2330],
+      ["Stormweaver::Comet", 2238],
+      ["Master at Arms::Bloodied Blade", 2119],
+      ["Lich::Essence Drain", 1962],
+      ["Assassin::Viper Strike", 1853],
+      ["Master at Arms::Perforate", 1824],
+      ["Acolyte of Chayula::Blade of Night", 1745],
+      ["Knight::Charged Slash", 1304],
+      ["Pathfinder::Poisonburst Arrow", 1176],
+      ["Tactician::Glacial Lance", 972],
+      ["Chronomancer::Ice Nova", 923],
+      ["Titan::Shield Wall", null],
+      ["Knight::Shield Wall", null],
+      ["Smith of Kitava::Shield Wall", null],
+      ["Warbringer::Shield Wall", null]
+    ],
+    "hardcore": [
+      ["Master at Arms::Bloodied Blade", 338],
+      ["Infernalist::Ravenous Swarm", 213],
+      ["Master at Arms::Eviscerate", 211],
+      ["Lich::Essence Drain", 198],
+      ["Infiltrator::Freezing Trap", 166],
+      ["Titan::Sunder", 148]
+    ]
+  }
+}

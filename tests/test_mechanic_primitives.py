@@ -345,7 +345,7 @@ def test_proxy_actor_from_witness_no_aoe_double_scaling():
         destroy_on_hit=True,
         stat_ids=("destroy_frost_wall_segment_on_hit",),
     )
-    res = price_proxy_rotation(fw, spawner, consumer, registry=reg, allow_tier2=False)
+    res = price_proxy_rotation(fw, spawner, consumer, registry=reg, allow_tier2=True)
     assert res.active is True
     # Must stay 2.6m, NOT 2.6 * sqrt(1.69) = 3.38m
     assert res.effective_blast_radius_m == pytest.approx(2.6, rel=1e-3)
@@ -453,15 +453,16 @@ def test_tier1_tempest_bell_respects_300ms_cd_hit_limit_and_akos_answer():
     assert res_akos.realized_dps > res_capped.realized_dps
 
 
-def test_tier1_hollow_focus_periodic_spawn_rate_bound():
+def test_hollow_focus_waits_for_its_rule_and_is_bound_by_the_spawn_rate():
     reg = load_verified_interactions()
     hf = _make_hollow_focus_obj()
     spawner = ProxyActor(name="Hollow Focus", average_hit=100_000.0, speed=1.0, mana_cost=0.0)
     striker = ProxyActor(name="Tempest Flurry", average_hit=20_000.0, own_dps=100_000.0, speed=5.0, tags=("attack", "strike"))
 
-    res = price_proxy_rotation(hf, spawner, striker, registry=reg, allow_tier2=False)
+    assert price_proxy_rotation(hf, spawner, striker, registry=reg, allow_tier2=False).bonus_dps == 0.0
+    res = price_proxy_rotation(hf, spawner, striker, registry=reg, allow_tier2=True)
     assert res.active is True
-    assert res.tier == 1
+    assert res.tier == 2
     assert res.hits_to_break == 1
     # Bounded strictly by 1 bell per 2.05s (~48,780 bonus DPS), NOT by striker's 5.0/s speed!
     assert res.bonus_dps == pytest.approx(100_000.0 / 2.05, rel=1e-2)

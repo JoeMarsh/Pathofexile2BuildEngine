@@ -14,7 +14,7 @@ from .rare_affix_optimizer import repair_saved_rares
 from .site_exporter import _parse_item_summary, _reconstruct_spec_and_gear
 from .synergy import get_synergy_graph
 from .tree_optimizer import TreeSolution
-from .verifier import missing_passive_allocations, verify_build_spec
+from .verifier import select_bell_shockwaves, silence_buffs, missing_passive_allocations, verify_build_spec
 
 
 class Rejected(Exception):
@@ -228,9 +228,8 @@ def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
         trainer.sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
         if report.detonation_part:
             spec["skills"][0]["gems"][0]["statSet"] = report.detonation_part
-        for group in spec["skills"]:
-            if group.get("gems") and group["gems"][0]["name"] in report.suppressed_mark_buffs:
-                group["gems"][0]["enableGlobal1"] = False
+        silence_buffs(spec["skills"], report.suppressed_mark_buffs)
+        select_bell_shockwaves(spec["skills"][1:])
 
     report = verify(spec)
     cleared_conditions = []
@@ -356,7 +355,7 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
     result.qualification = None
     if qualify:
         from .finalist_qualification import assess
-        with_file = worker.evaluate_spec({**spec, "includeExports": True})  # the assessed build's own file
+        with_file = worker.evaluate_spec({**encounter.published(spec), "includeExports": True})  # the assessed build's file
         _check_eval(with_file)
         result.qualification = assess(encounter, with_file, role=a.playstyle, stage=qualification_stage, inputs=inputs,
                                       cache=qualification_cache, selection_seeds={"replay": seed}, worker=worker)

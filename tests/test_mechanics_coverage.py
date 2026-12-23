@@ -54,8 +54,11 @@ def test_bad_tracking_fails_audit(tmp_path, change):
 
 
 def test_dependency_and_review_do_not_promote(tmp_path):
+    urgent = {r["rule_id"] for r in coverage.report()["rules"] if r["priority"] == 1}
+    probe = [r for r in coverage.report()["queue"] if r in urgent][-1]  # Attempts lift a rule within its priority.
+
     def edit(rows):
-        rows[0]["coverage"]["depends_on"] = ["comet_close_cast_control"]
+        rows[0]["coverage"]["depends_on"] = [probe]
 
     path = fixture(tmp_path, edit)
     data = coverage.report(path)
@@ -63,10 +66,10 @@ def test_dependency_and_review_do_not_promote(tmp_path):
     assert data["tasks"]["blocked"] >= 1
     review = dict(game_patch=data["game_patch"], registry_sha256=data["registry_sha256"],
                   training_credit=False, attempts=101, rules=[
-        dict(rule_id="comet_close_cast_control", attempts=100, arms={"one": 100}),
+        dict(rule_id=probe, attempts=100, arms={"one": 100}),
         dict(rule_id="new_probe", registry_status="unregistered", attempts=1)])
     report = coverage.report(path, review)
-    assert report["queue"][0] == "comet_close_cast_control"
+    assert report["queue"][0] == probe
     assert report["discovery_leads"] == [review["rules"][1]]
     assert report["evidence"] == data["evidence"]
     assert all(r["ranking_impact"] is None for r in report["rules"])

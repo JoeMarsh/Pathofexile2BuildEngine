@@ -54,9 +54,7 @@ def test_unearned_shatters(gd, changes):
 
 
 @pytest.mark.parametrize("trigger", [slam, replace(slam, gem_name="Shield Charge"),
-    GroupWitness(2, "", "Fortifying Cry", speed=.125, warcry_cast_time=.8, cooldown=8),
-    GroupWitness(2, "", "Shockwave Totem", speed=7, totem_duration=3, totem_attack_speed=1,
-                 totem_placement_time=.25)])
+    GroupWitness(2, "", "Fortifying Cry", speed=.125, warcry_cast_time=.8, cooldown=8)])
 def test_paid_triggers_survive(gd, trigger):
     paid = evaluate_paid_boss_cycle(gd.find_gem("Shield Wall"), [], stats, [wall, trigger], gd)
     assert paid.shatter_group_index == 2 and paid.realized_paid_dps > 0

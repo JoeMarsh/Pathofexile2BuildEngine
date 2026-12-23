@@ -228,6 +228,21 @@ def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return suspended
 
 
+def silence_buffs(skills: list[dict[str, Any]], names: Any) -> None:
+    """Switch the bonus of these gems off. Hand of Chayula and Called Shots carry the Mark in a later socket."""
+    for group in skills:
+        for gem in group.get("gems") or ():
+            if gem.get("name") in names:
+                gem["enableGlobal1"] = False
+
+
+def select_bell_shockwaves(skills: list[dict[str, Any]]) -> None:
+    """Strikes pay for the Bell's shockwaves. They are its third part, and the first deals no damage."""
+    for gem in (g for group in skills for g in group.get("gems") or ()):
+        if gem.get("name") == "Tempest Bell":
+            gem["statSet"] = 3
+
+
 def idle_warcries(witnesses: list[GroupWitness], payment: dict[str, Any] | None) -> set[str]:
     """Socketed warcries that the paid wall rotation never shouts.
 
@@ -892,10 +907,7 @@ def verify_build_spec(
 
     if skills_list and main_grp.get("gems"):
         _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
-    for g_entry in (g for group in util_groups for g in group.get("gems", ())):
-        if g_entry.get("name") == "Tempest Bell":
-            # Strikes pay for the Bell's shockwaves. They are its third part, and the first deals no damage.
-            g_entry["statSet"] = 3
+    select_bell_shockwaves(util_groups)
 
     # A paid detonation needs a separate usable skill. A trail or the cloud
     # itself is insufficient to enable the ascendancy's Detonator modifier.

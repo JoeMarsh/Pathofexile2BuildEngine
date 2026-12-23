@@ -80,7 +80,7 @@ from poe2_engine.uniques import (
     rebalance_spec_for_uniques,
     repair_rare_item_attributes,
 )
-from poe2_engine.verifier import verify_build_spec
+from poe2_engine.verifier import select_bell_shockwaves, silence_buffs, verify_build_spec
 from poe2_engine.mark_search import ICE, THUNDER, restore_sockets, saved_sockets, select_mark_herald
 
 
@@ -2287,6 +2287,20 @@ class PricedEncounter:
     clear_geometry: Any
     partner_geometry: Any
     pack_clear_options: list[PackClearOption]
+    clear_group: dict[str, Any] | None = None
+
+    def published(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """The loadout with the clear skill of these maps, in the weapon set it was priced in. The priced loadout lacks
+        a skill that training only added for packs, so a file of it would describe a slower build."""
+        if not self.clear_group or self.active_clear_gem is None:
+            return spec
+        main = spec["skills"][int(spec.get("mainSocketGroup") or 1) - 1]
+        name = self.clear_group["gems"][0]["name"]
+        group = dict({k: main[k] for k in ("set1", "set2", "set3") if k in main}, label=f"Set-2 Clear ({name})",
+                     enabled=True, includeInFullDPS=False, gems=copy.deepcopy(self.clear_group["gems"]))
+        # PoB would count its debuff, such as the Oil of Oil Barrage, on the boss at all times.
+        group["gems"][0]["enableGlobal1"] = False
+        return dict(spec, skills=[*spec["skills"], group])
 
     def simulate(self, *, seed: int, boss_runs: int, map_runs: int) -> SimSuiteReport:
         return simulate_build_suite(
@@ -2411,23 +2425,26 @@ def price_encounter(
     one_button: bool, enable_weapon_sets: bool, combo_pair: Any,
     pruned_partner_name: str, ver_rep: Any, final_spec: dict[str, Any],
     has_melee_setup: bool, eff_combo_mult: float, playstyle: str, budget_name: str,
-    is_stage1_screen: bool = False,
+    is_stage1_screen: bool = False, imported: Any | None = None,
 ) -> PricedEncounter:
-    """Price boss and pack actions once, independent of the simulation budget."""
+    """Price boss and pack actions once, independent of the simulation budget.
+
+    `imported` is a finished PoB file (`pob_optimizer._ImportedLoadout`), which also takes the place of the worker.
+    """
     from poe2_engine.rotation_optimizer import optimize_clear_rotation
 
     # 5b. Independent Pack-Clear Sequence Optimizer (Set 2 / fast same-weapon or kept primer clear setup)
     cand_partner_for_clear = game_data.gems_by_name.get(
         combo_pair.partner_skill if combo_pair is not None else pruned_partner_name
     )
-    clear_options = []
+    clear_options, clear_links = [], {}
     active_clear_gem, map_eval_for_sim = (
         optimize_clear_rotation(
             worker, game_data, cls, asc, tier, gem, supports, spirit_gems, gear, tree_sol,
             earned_cfg, one_button=one_button, enable_weapon_sets=enable_weapon_sets,
             kept_partner_gem=cand_partner_for_clear,
             verified_spec=final_spec if ver_rep.valid else None,
-            options=clear_options,
+            options=clear_options, links=clear_links, imported=imported,
         )
         if not is_stage1_screen
         else (None, tree_sol.ws2_evaluation)
@@ -2446,11 +2463,12 @@ def price_encounter(
             gem, encounter.boss_for_sim, solo, combo_rotation_mult=encounter.eff_combo_mult, active_clear_gem=clear,
             combo_pair=pack_pair, game_data=game_data, one_button=one_button, geometry_resolver=_resolve_geo))
         active_clear_gem, map_eval_for_sim = encounter.active_clear_gem, encounter.map_eval_for_sim
+    encounter.clear_group = clear_links.get(active_clear_gem.name) if active_clear_gem else None
     # The independent solo calculation already omits manual utilities.
     # Only the alternatives built from the boss snapshot need a new witness.
     if one_button or combo_pair is None or not ver_rep.valid or is_stage1_screen:
         return encounter
-    trial = _manual_curse_pack_spec(final_spec)
+    trial = _manual_curse_pack_spec(final_spec, imported=imported is not None)
     if trial is None:
         return encounter
     solo = map_eval_for_sim
@@ -2458,9 +2476,9 @@ def price_encounter(
             or "Elemental Weakness" in solo.stats.active_buffs):
         solo = None
     witness = {}
-    report = verify_build_spec(worker, game_data, trial, gem, tier=tier, one_button=False,
-                               run_partner_ablation=False, inspect_roundtrip_xml=False,
-                               rotation_witness=witness)
+    report = imported.without_curse(trial, witness) if imported else verify_build_spec(
+        worker, game_data, trial, gem, tier=tier, one_button=False, run_partner_ablation=False,
+        inspect_roundtrip_xml=False, rotation_witness=witness)
     if report.valid and witness and "Elemental Weakness" not in witness["evaluation"].stats.active_buffs:
         trial_tree = replace(tree_sol, evaluation=witness["evaluation"])
         paid = price_routes(trial_tree, report, witness["spec"],
@@ -3621,6 +3639,7 @@ def _run_loadout(
             worker, game_data, cls, asc, tier.character_level, gem, supports, spirit_gems,
             gear, sup_seed_nodes, {}, tier, config=earned_cfg, utility_groups=utility_groups,
             one_button=one_button, rng=rng, top_k_finalists=5, full_catalog=False,
+            support_allowance=support_allowance(), economy=economy,
         )
         if best_cm is not None:
             selected_minion_obj = best_cm
@@ -5321,9 +5340,8 @@ def _run_loadout(
         # Herald comparison below only adds it for some skills (never minions, traps or totems).
         final_spec["includeGroupWitness"] = True
     # Config flags alone cannot turn off PoB's automatic post-activation Mark buffs.
-    for group in final_spec.get("skills", []):
-        if group.get("gems") and group["gems"][0].get("name") in ver_rep.suppressed_mark_buffs:
-            group["gems"][0]["enableGlobal1"] = False
+    silence_buffs(final_spec.get("skills", []), ver_rep.suppressed_mark_buffs)
+    select_bell_shockwaves(final_spec.get("skills", [])[1:])
     ev_fin2 = worker.evaluate_spec(final_spec)
     if playstyle == "hardcore" and not is_stage1_screen and spirit_gems and ver_rep.valid and ev_fin2.ok:
         repair = _repair_hc_reservations(
@@ -5658,7 +5676,7 @@ def _run_loadout(
     if (task.get("qualify_finalists") and is_finals_task(task) and ver_rep.valid
             and trials.get("kind") == "finals_promotion" and not task.get("experimental_search")):
         from .finalist_qualification import assess as assess_finalist
-        plain_ev = worker.evaluate_spec({**final_spec, "includeExports": True})  # its own file, for the fingerprint
+        plain_ev = worker.evaluate_spec({**encounter.published(final_spec), "includeExports": True})  # its own file
         if plain_ev.ok:
             entry.qualification = assess_finalist(
                 encounter, plain_ev, role=playstyle, inputs=task.get("run_identity"), worker=worker,
@@ -6312,6 +6330,7 @@ def train_on_simulator(
     qualify_finalists: bool = True,
     hints: dict[str, dict[str, float]] | None = None,
     known_parents: dict[str, dict[str, Any]] | None = None,
+    played_pairs: list[str] | None = None,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator.
 
@@ -6320,6 +6339,7 @@ def train_on_simulator(
     checks its loaded inputs against that manifest, and proposals are recorded to the run's stream.
     Without it the run is unpinned: it works as before, and nothing it produces can qualify.
     `hints` are the other lanes' ranks (`arm_hints.load`). They order new tries and never touch a score.
+    `played_pairs` go ahead of the ordinary search in their order (`discovery_scheduler.FirstLooks`).
     """
     if run is None:
         return _train_on_simulator(
@@ -6329,7 +6349,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, None, stream_path,
-            qualify_finalists, hints, known_parents)
+            qualify_finalists, hints, known_parents, played_pairs)
     from .run_context import check_private
     cache_dir = run.cache_dir if Path(cache_dir) == CACHE_DIR else Path(cache_dir)
     experience_path = run.experience_path if Path(experience_path) == EXPERIENCE_PATH else Path(experience_path)
@@ -6351,7 +6371,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, run, stream_path,
-            qualify_finalists, hints, known_parents)
+            qualify_finalists, hints, known_parents, played_pairs)
 
 
 def _stream_fields(task: dict[str, Any], res: dict[str, Any] | None, entry: "ArchiveEntry | None",
@@ -6448,6 +6468,7 @@ def _train_on_simulator(
     qualify_finalists: bool = True,
     hints: dict[str, dict[str, float]] | None = None,
     known_parents: dict[str, dict[str, Any]] | None = None,
+    played_pairs: list[str] | None = None,
 ) -> TrainingSummary:
     from .discovery_scheduler import DiscoveryScheduler, POLICIES
     from .discovery_log import RunLog
@@ -6674,6 +6695,14 @@ def _train_on_simulator(
     scheduler = None
     if scheduled:
         scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed, hints, known_parents)
+    looks = None
+    if played_pairs is not None:
+        from .charge_cycle import needs_frenzy
+        from .discovery_scheduler import FirstLooks
+        # A skill that must spend Frenzy Charges gets them from a pair of uniques and a second button.
+        starved = tier.is_ssf or one_button
+        possible = [k for k in candidate_keys if not (starved and needs_frenzy(game_data, arch_map[k][2]))]
+        looks = FirstLooks(archive, possible, played_pairs)
     audit.log("start", cache=cache_audit, hints={k: len(v) for k, v in (hints or {}).items()}, observations=skipped, proposals=len(legal_seed_pool),
               discovery_only=discovery_only, tree_version=game_data.tree_version,
               filters=dict(ascendancy=ascendancy_filter, skill=skill_filter, cls=class_filter, tag=tag_filter),
@@ -6809,6 +6838,19 @@ def _train_on_simulator(
                                                if donors and enable_crossover else None)
         return task
 
+    def first_look(seq, busy=()):
+        """A try of a pair that jumps the queue, or None. It is priced and scored like any other."""
+        key = looks.next(busy) if looks else None
+        if key is None:
+            return None
+        task = _make_task(seq, key)
+        # The lane's own build of this pair is missing or a failure, so it is no starting point.
+        task.update(parent=None, search_lane="first_look", package_search=False, early_partner_search=False,
+                    discovery_base_source=False)
+        if scheduler:
+            scheduler.adopt(seq, key)
+        return task
+
     if eff_workers <= 1:
         worker = PoBWorker()
         try:
@@ -6817,8 +6859,9 @@ def _train_on_simulator(
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 bp_for_ep: dict[str, Any] | None = None
-                if scheduler:
-                    task = planned_task(ep)
+                early = first_look(ep)
+                if scheduler or early:
+                    task = early or planned_task(ep)
                     arm_key, bp_for_ep = task["arm_key"], task["blueprint"]
                     is_finals = task["is_finals_polish"]
                 elif bp_queue:
@@ -6836,7 +6879,7 @@ def _train_on_simulator(
                     st_prefix = f"[{tourn.status_dict()['stage_short']}] " if tourn is not None else ""
                     bp_lbl = f" ⚡{bp_for_ep.get('label', 'Combo')}" if bp_for_ep else ""
                     progress_cb(ep + 1, episodes, f"{st_prefix}[{mode}] {cls.name}/{asc.name} — {gem.name}{bp_lbl}")
-                if not scheduler:
+                if not (scheduler or early):
                     task = _make_task(ep, arm_key, wave_iters, is_finals, is_s1, blueprint_dict=bp_for_ep)
                 audit.begin(task)
                 stream_begin(task)
@@ -6851,6 +6894,8 @@ def _train_on_simulator(
                 entry = ArchiveEntry.from_dict(res["entry"])
                 prev_arch = archive.archetypes.get(entry.archetype_key)
                 improved_cell, improved_arch = archive.record(entry)
+                if looks:
+                    looks.done(arm_key, entry.fitness)
                 audit.finish(ep, game_data, res, scheduler, entry)
                 stream_finish(ep, res, entry)
                 if candidate_cb is not None:
@@ -6932,8 +6977,9 @@ def _train_on_simulator(
 
                 # Keep all `eff_workers` slots continuously saturated
                 while len(in_flight) < eff_workers and ep_submitted < episodes and not closing():
-                    if scheduler:
-                        task = planned_task(ep_submitted)
+                    early = first_look(ep_submitted, {arm for arm, _ in in_flight.values()})
+                    if scheduler or early:
+                        task = early or planned_task(ep_submitted)
                         arm_k, w_fin = task["arm_key"], task["is_finals_polish"]
                     else:
                         if not pending_specs:
@@ -6981,6 +7027,8 @@ def _train_on_simulator(
                         completed += 1
                         continue
 
+                    if looks:
+                        looks.done(_done_arm, ((res or {}).get("entry") or {}).get("fitness"))
                     if not res or res.get("ok") is False:
                         audit.finish(seq, game_data, res or {}, scheduler)
                         stream_finish(seq, None, None, str((res or {}).get("error") or "no_result"))

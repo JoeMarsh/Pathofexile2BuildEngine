@@ -343,10 +343,10 @@ def test_grasp_of_darkness_does_not_explode_on_every_strike(worker):
 
 
 def test_a_buried_blade_is_not_paid_on_every_use(worker, gd, monkeypatch):
-    """It erupts where a fissure ends and can miss a lone boss. Its rule pays the share that films show."""
+    """It erupts where a fissure ends and can miss a lone boss. Its rule pays the share that films show, none for Earthrend."""
     from poe2_engine import official_credit
     sword = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sword\nCorroded Longsword\nImplicits: 0\nAdds 50 to 90 Physical Damage"}
-    for name, part, share in (("Earthrend", "earthrend", .4), ("Blade Plunge", "blade_plunge", .3)):
+    for name, part, share in (("Earthrend", "earthrend", 0.), ("Blade Plunge", "blade_plunge", .3)):
         ev = price(worker, group(name), items=[sword])
         main = next(g for g in worker.witness_groups() if g.index == 1)
         assert any(i["name"] == "Buried Blade" for i in worker.skill_instances()), name
@@ -707,6 +707,8 @@ def test_perfect_timing_is_paid_by_one_rule(gd, monkeypatch):
     from poe2_engine import official_credit
     part = lambda name, **k: _default_stat_set_for_gem(gd.find_gem(name), **k)
     names = ("Snipe", "Perfect Strike", "Gathering Storm", "Glacial Cascade")
+    assert [part(n, has_freeze_enabler=True) for n in names] == [3, 1, 2, 1], "no 1.0 film counts Perfect Strike"
+    monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: False)
     assert [part(n, has_freeze_enabler=True) for n in names] == [1, 1, 1, 1]
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "perfect_timing_release")
     assert [part(n) for n in names] == [2, 2, 2, 1] and part("Snipe", has_freeze_enabler=True) == 3
@@ -720,6 +722,7 @@ def test_only_the_counted_share_of_releases_lands_the_timed_part(gd, monkeypatch
     snipe, bow = gd.find_gem("Snipe"), gd.find_gem("Ice Shot")
     factor = lambda ratio, gem=snipe, target="boss": rot.timed_release_factor(gem, S(untimed_ratio=ratio), target)
     assert factor(1.0) == 1.0, "a plain release is paid as before"
+    monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: False)
     assert factor(0.25) == 0.25, "until the rule is verified a timed part earns no more than the plain one"
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "perfect_timing_release")
     monkeypatch.setitem(rot.TIMED_RELEASES, "Snipe", (0.6, 0.2))
@@ -737,8 +740,14 @@ def test_one_snipe_for_each_freeze_waits_for_its_rules(gd, monkeypatch):
                          average_damage=5e5, frozen_part_damage=4e6, consumes_freeze=True)
     pay = lambda *groups, bow=main, **kw: evaluate_paid_boss_cycle(gem, [], st, [bow, *groups], gd, **kw)
     plain = pay(replace(snipe, frozen_part_damage=0.))
+    assert pay(snipe).freeze_release_index == 2, "both rules are verified"
+    spell = replace(main, gem_name="Frostbolt")
+    assert rot.frozen_snipe(gd.find_gem("Frostbolt"), [spell, snipe]) is None, "films show bow attacks only"
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **k: real(rule, part, **k) and rule not in (
+        "boss_frozen_uptime", "perfect_timing_release"))
     with official_credit.trace() as asked:
-        assert pay(snipe) == plain, "nothing is paid until both rules are verified"
+        assert pay(snipe) == plain, "nothing is paid with both rules closed"
     assert {row.rule_id for row in asked} & {"boss_frozen_uptime", "perfect_timing_release"}
     for closed in ("boss_frozen_uptime", "perfect_timing_release"):
         monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, closed=closed, **__: rule != closed)
@@ -828,7 +837,7 @@ WEAKER_PART = {
     "needs a Detonator": "Gas Arrow, Rapid Assault, Storm Lance, Stormblast Bolts",
     "lands later, waits for own_second_part": """Earthquake, Explosive Spear, Ice Shards, Siege Cascade, Stormcaller Arrow,
         Toxic Growth""",
-    "waits for perfect_timing_release": "Gathering Storm, Perfect Strike, Snipe",
+    "waits for perfect_timing_release, or for a Freeze": "Perfect Strike, Snipe",
     "ends a series, waits for own_parts_at_once": "Ice Strike, Perforate, Primal Strikes, Tempest Flurry",
     "only at the end of its reach, waits for own_parts_at_once": "Glacial Cascade",
     "comes once per charge, waits for own_parts_at_once": "Stampede",
@@ -1150,13 +1159,13 @@ def test_the_first_ignite_is_weaker_than_the_strongest_of_many(worker):
 
 
 def test_a_bolt_that_bursts_on_terrain_does_not_burst_in_a_pack(gd):
-    from poe2_engine.sim import _burst_reach, _skill_coverage_factor
+    from poe2_engine.sim import _first_met_reach, _skill_coverage_factor
     from poe2_engine.skill_geometry import resolve_skill_geometry
     piercing = stats(pierceCount=100)
     reach = lambda name, s: _skill_coverage_factor(gd.find_gem(name), 1., s, resolve_skill_geometry(name, eval_stats=s))
     assert reach("Frostbolt", piercing) == reach("Plasma Blast", piercing) == pytest.approx(2.2)
     assert reach("Frostbolt", stats(pierceCount=100, projectileCount=3)) > 2.2, "more bolts reach more"
-    assert reach("Fireball", stats()) == pytest.approx(_burst_reach(1.7)), "Fireball explodes on impact"
+    assert reach("Fireball", stats()) == pytest.approx(_first_met_reach(1.7)), "Fireball explodes on impact"
 
 
 def test_a_chained_or_forked_hit_counts_for_what_it_still_deals(gd):
@@ -1328,8 +1337,14 @@ def test_merged_fragments_are_one_hit_with_one_large_ignite(gd, monkeypatch):
     monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: False)
     assert pay(apart).realized_paid_dps == pay(merged).realized_paid_dps, "one fragment sizes it while the rule is open"
     monkeypatch.setattr(official_credit, "allowed", lambda *_, **__: True)
-    assert pay(apart).realized_paid_dps < pay(merged).realized_paid_dps
-    assert pay(merged).realized_paid_dps == pytest.approx(pay(replace(merged, ignite_dps=0.)).realized_paid_dps)
+    # The film shows less than half of the fired fragments in the largest Hit of a shot. That many size the Ignite.
+    rate = official_credit.cautious_rate("overlap_single_ignite")
+    full = pay(replace(merged, ignite_dps=0.))
+    assert 0 < rate < 0.5 and pay(apart).realized_paid_dps < pay(merged).realized_paid_dps < full.realized_paid_dps
+    hit, growth = full.shotgun_overlap, rate * 6
+    assert pay(merged).realized_paid_dps == pytest.approx(full.realized_paid_dps * (hit + growth) / 2 / hit, rel=1e-3)
+    monkeypatch.setattr(official_credit, "cautious_rate", lambda _: 1.0)
+    assert pay(merged).realized_paid_dps == pytest.approx(full.realized_paid_dps)
     damage = lambda s: _prepare_clear_option(PackClearOption(gem=gem, stats=s, geometry=None, mode="main"))[1]
     assert damage(apart) < damage(merged)
     boss = lambda flags: simulate_boss_encounter(
@@ -1377,7 +1392,7 @@ def test_the_final_spike_of_glacial_cascade_waits_for_its_rule(gd, monkeypatch):
     wave = pay()
     assert wave <= stats().effective_dps and engage_distance(gem) == 10
     monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **_: (rule, part) == ("own_parts_at_once", "glacial_cascade"))
-    assert pay() == pytest.approx(3 * wave)
+    assert pay() == pytest.approx(1.7 * wave)
     assert engage_distance(gem) == 48, "Close Combat ends at 3.5 m"
     assert engage_distance(gd.find_gem("Ice Strike")) == 10
 

@@ -29,6 +29,16 @@ def cry(index, name="Infernal Cry", cooldown=8., cast=.5, **changes):
                                 stored_uses=1, mana_cost=20, weapon_set=1), **changes)
 
 
+COUNTED = official_credit.cautious_rate
+
+
+@pytest.fixture(autouse=True)
+def every_wall_breaks(monkeypatch):
+    """The expected numbers below are the clock alone. The counted share of the walls has a test of its own."""
+    monkeypatch.setattr(official_credit, "cautious_rate",
+                        lambda rule: 1.0 if rule == "shield_wall_slam_shatter" else COUNTED(rule))
+
+
 @pytest.fixture(scope="module")
 def gd():
     return load_game_data(auto_extract=False)
@@ -60,6 +70,8 @@ def minute(gd, *groups):
 ])
 def test_one_trigger_keeps_its_clock_and_a_single_warcry_beside_it_adds_nothing(gd, main, impacts):
     assert walls(main) == pytest.approx([t for t in impacts if t <= 60])
+    if main is TOTEM:
+        return  # its clock is known, but nothing shows that it breaks the wall
     alone = price(gd, main)
     assert alone.shatter_group_index == 2 and alone.shatter_extras == () and alone.shatter_gain == 1
     if main.warcry_cast_time:
@@ -261,3 +273,57 @@ def test_the_guide_names_the_further_warcries(gd):
 
     assert "Set off further walls" not in boss(cry(2))
     assert "Set off further walls with Fortifying Cry whenever they are ready." in boss(cry(2), cry(3, "Fortifying Cry"))
+
+
+# 6. The registry pays the explosion
+
+def closed_parts(monkeypatch, *parts):
+    """Close the rule, or only the named ways to set off the wall. The rest of the registry stays as it is."""
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **k: real(rule, part, **k) and not (
+        rule == "shield_wall_slam_shatter" and (not parts or part in parts)))
+
+
+CHARGE = replace(SLAM, gem_name="Shield Charge")
+
+
+def test_every_tenth_wall_is_lost_time(gd, monkeypatch):
+    full, full_trace = price(gd, SLAM), minute(gd, SLAM)
+    monkeypatch.setattr(official_credit, "cautious_rate", COUNTED)
+    assert COUNTED("shield_wall_slam_shatter") == 0.9
+    paid, trace = price(gd, SLAM), minute(gd, SLAM)
+    assert paid.realized_paid_dps == pytest.approx(0.9 * full.realized_paid_dps, rel=1e-3)
+    assert 1 - paid.utility_overhead_frac == pytest.approx(0.9 * (1 - full.utility_overhead_frac), rel=1e-3)
+    assert trace["dps"] < full_trace["dps"]
+
+
+def test_nothing_shows_that_a_totem_breaks_the_wall(gd):
+    assert price(gd, TOTEM).shatter_group_index == 0 and price(gd, TOTEM).realized_paid_dps == 0
+    assert price(gd, TOTEM, cry(3)).shatter_group_index == 3
+
+
+@pytest.mark.parametrize("trigger", [SLAM, CHARGE, cry(2)])
+def test_without_the_rule_a_wall_that_somebody_must_break_pays_nothing(gd, monkeypatch, trigger):
+    assert price(gd, trigger).realized_paid_dps > 0 and minute(gd, trigger)["dps"] > 0
+    closed_parts(monkeypatch)
+    paid = price(gd, trigger)
+    assert paid.shatter_group_index == 0 and paid.duty_cycle_mult == 0 and paid.realized_paid_dps == 0
+    assert minute(gd, trigger) is None
+
+
+@pytest.mark.parametrize("trigger, part", [
+    (SLAM, "slam"), (CHARGE, "shield_charge"), (cry(2), "warcry")])
+def test_every_way_to_break_the_wall_is_its_own_part(gd, monkeypatch, trigger, part):
+    closed_parts(monkeypatch, *{"slam", "shield_charge", "totem_slam", "warcry"} - {part})
+    assert price(gd, trigger).shatter_group_index == 2
+    monkeypatch.undo()
+    closed_parts(monkeypatch, part)
+    assert price(gd, trigger).realized_paid_dps == 0
+
+
+def test_a_closed_trigger_leaves_the_wall_to_the_open_one(gd, monkeypatch):
+    closed_parts(monkeypatch, "slam")
+    both = price(gd, SLAM, cry(3))
+    assert both.shatter_group_index == 3
+    # The idle slam still costs its share of the hands, so it can only take from what the cry earns alone.
+    assert 0 < both.realized_paid_dps <= price(gd, cry(3)).realized_paid_dps

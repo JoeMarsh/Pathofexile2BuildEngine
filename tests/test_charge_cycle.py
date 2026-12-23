@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from poe2_engine.charge_cycle import cycle, encounter_stats, independent_source, rage_loss_at, strike_times
+from poe2_engine.charge_cycle import cycle, encounter_stats, independent_source, pack_stats, rage_loss_at, strike_times
 from poe2_engine.pob_runtime import BuildStats, GroupWitness
 
 
@@ -52,6 +52,28 @@ def test_pay_once_per_burst_and_account_for_misses_and_both_swaps():
     assert cycle(build, source(weapon_set=1), .18).swap == 0
     assert cycle(build, source(frenzy_on_parried_consumption=1, speed=.1), .18).error == "charge_expiry"
     assert cycle(build, source(), .18).setup == .5
+
+
+@pytest.fixture(autouse=True)
+def no_pause(request, monkeypatch):
+    """The arithmetic below is easier to follow without the pause that a refill costs in a boss fight."""
+    if "filmed_pause" not in request.node.name:
+        monkeypatch.setattr("poe2_engine.charge_cycle.REFILL_PAUSE", 0.)
+
+
+def test_a_refill_on_a_boss_costs_the_filmed_pause(monkeypatch):
+    from poe2_engine import charge_cycle
+
+    def periods():
+        build, pair = stats(life_regen=1e6, mana_regen=1e6), source()
+        lances = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, effective_dps=1e5, mana_regen=1e6)
+        return (cycle(build, pair, 0.).period, charge_cycle.single_cycle(lances, pair, 0., 0., lance()).period,
+                pack_stats(build, pair, 0.).use_setup_seconds)
+
+    slow = periods()
+    monkeypatch.setattr(charge_cycle, "REFILL_PAUSE", 0.)
+    fast = periods()
+    assert [round(a - b, 6) for a, b in zip(slow, fast)] == [.9, .9, 0], "packs count their refills in the simulator"
 
 
 def test_sustainable_period_and_transfer_into_encounter():

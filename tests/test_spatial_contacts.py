@@ -70,7 +70,8 @@ def test_sunder_takes_more_of_a_pack_with_area_and_when_its_shockwaves_kill(pair
 
 def test_pack_opener_does_not_inherit_boss_conditions():
     flags = dict(conditionShieldWallSlammed=True, conditionEnemyArmourBroken=True,
-                 conditionEnemySunderedArmour=True)
+                 conditionEnemySunderedArmour=True, conditionEnemyHasOpenWeakness=True,
+                 conditionOpenWeaknessEnemyPresence=True)
     for name in ("Shield Wall", "Sunder"):
         assert _solo_pack_config(flags, 95, name) == dict(enemyLevel=82, enemyIsBoss="None")
     assert all(flags.values())

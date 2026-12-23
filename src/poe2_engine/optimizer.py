@@ -3167,6 +3167,14 @@ def infer_earned_config(
     return cfg
 
 
+def has_free_skill_slot(spec: dict[str, Any] | None) -> bool:
+    """PoE2 has nine skill slots, and one more per Unset Ring. Skills of the ascendancy or of an item need none."""
+    used = sum(1 for g in (spec or {}).get("skills") or ()
+               if g.get("gems") and g.get("enabled", True) and not (g.get("grantSlot") or g.get("grantNode"))
+               and not str(g.get("label") or "").startswith(("Mirage Deadeye", "Called Shots", "Ascendancy (")))
+    return used < 9 + sum("unset ring" in str(i.get("raw", "")).lower() for i in (spec or {}).get("items") or ())
+
+
 def _build_spec_dict(
     cls: ClassInfo,
     asc: AscendancyInfo,
@@ -5329,6 +5337,8 @@ def optimize_captured_minion_and_supports(
     rng: Any | None = None,
     top_k_finalists: int = 5,
     full_catalog: bool = False,
+    support_allowance: float | None = None,
+    economy: EconomySnapshot | None = None,
 ) -> tuple[Any | None, list[GemInfo], int, list[dict[str, Any]], EvaluationResult | None, list[dict[str, Any]]]:
     """Jointly discover the mathematically optimal `(Spectre/Beast, 5-Link Supports, Army Count, Matched Curse)`.
 
@@ -5486,7 +5496,7 @@ def optimize_captured_minion_and_supports(
                 worker, game_data, cls, asc, level, main_gem, spirit_gems, gear,
                 nodes, attribute_choices, tier, max_supports=tier.support_slots,
                 candidate_limit=32, config=cfg_base, utility_groups=probe_utils_f,
-                one_button=one_button, main_count=1,
+                one_button=one_button, main_count=1, support_allowance=support_allowance, economy=economy,
             )
             has_rak = any(s.name.lower() == "rakiata's flow" for s in f_sups)
             final_utils_f = (

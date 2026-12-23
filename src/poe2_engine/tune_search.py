@@ -283,10 +283,12 @@ def _wither_aura(worker, gd, b, spec):
 
 
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,
-               seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+               seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None,
+               supports_first: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the entry, rescored with `seed`, or a better edited version of it, and what was tried.
 
     `depth` counts earlier calls on this same loadout that found nothing. Each one looks further down the lists.
+    `supports_first` suits a build that fell with a rules change: its links were chosen for the old rules.
     """
     start = time.perf_counter()
     left = lambda: seconds - (time.perf_counter() - start)
@@ -344,7 +346,8 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         row = dict(family="spirit", tried=1, steps=[f"with {WITHER}"])
         log.append(row)
         settle(trial, spent, [("with", WITHER)], row)
-    plan = ("numbers", *(() if depth else ("skills",)), "supports", "numbers", "supports", "numbers")
+    plan = (*(("supports",) if supports_first else ()), "numbers", *(() if depth else ("skills",)),
+            "supports", "numbers", "supports", "numbers")
     for family in plan:
         if left() < FULL_PRICE + 5:
             break

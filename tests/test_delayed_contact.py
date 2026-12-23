@@ -70,7 +70,9 @@ def test_patch_cost_uses_the_balance_at_launch_even_during_warmup():
     assert out.spend_per_second == 0
 
 
-def test_shatter_costs_both_actions_and_never_multiplies_delayed_damage_by_wall_overlap(gd):
+def test_shatter_costs_both_actions_and_never_multiplies_delayed_damage_by_wall_overlap(gd, monkeypatch):
+    from poe2_engine import official_credit
+    monkeypatch.setattr(official_credit, "cautious_rate", lambda rule: 1.0)  # the counted share has its own test
     gem = gd.find_gem("Shield Wall")
     stats = replace(BuildStats.from_dict(dict(speed=1, hitChance=100, effectiveDPS=100)),
                     mana_cost=80, mana_regen=50, rage_on_hit=1)

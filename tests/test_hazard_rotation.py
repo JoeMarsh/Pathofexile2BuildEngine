@@ -11,6 +11,12 @@ from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
 from poe2_engine.trigger_rotation import apply_granted_rotation
 
 
+@pytest.fixture(autouse=True)
+def full_rates(monkeypatch):
+    """These tests are about limits and costs. The low rates of the rules have a test in test_trigger_rotation.py."""
+    monkeypatch.setattr("poe2_engine.official_credit.cautious_rate", lambda _: 1.0)
+
+
 def hazard(name, **kwargs):
     return GroupWitness(1, "", name, **kwargs)
 

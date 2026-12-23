@@ -37,6 +37,13 @@ def status_of(rule_id: str) -> tuple[Any, str]:
     return rule, (rule.status if rule is not None else "unknown")
 
 
+def cautious_rate(rule_id: str) -> float:
+    """The low rate at which a rule with counted footage is paid, `validation.rate` of the registry. 1 without one."""
+    rule, _ = status_of(rule_id)
+    rate = (getattr(rule, "validation", None) or {}).get("rate") if rule is not None else None
+    return float(rate["value"]) if rate else 1.0
+
+
 def allowed(rule_id: str, component: str, *, actor: str = "", action: str = "", amount: float = 0.0,
             unit: str = "multiplier", source: str = "") -> bool:
     """True when official evaluation may apply this favourable effect, or a listed experiment is active."""

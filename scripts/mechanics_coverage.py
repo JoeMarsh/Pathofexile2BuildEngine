@@ -89,7 +89,8 @@ def check_change(base, rule_ids, unchanged):
     after = {r["id"]: r for r in json.loads(DEFAULT_INTERACTIONS_PATH.read_bytes())["interactions"]}
     require(not before.keys() - after.keys(), "Do not silently remove or rename canonical IDs")
     changed = {key for key, row in after.items() if row != before.get(key)}
-    reviewed = {key for key in changed if after[key].get("coverage") != before.get(key, {}).get("coverage")}
+    reviewed = {key for key in changed if any(after[key].get(part) != before.get(key, {}).get(part)
+                                              for part in ("coverage", "validation"))}
     require(not set(rule_ids) - after.keys(), "Unknown affected rule ID")
     pending = (changed | set(rule_ids)) - reviewed
     require(not pending or text(unchanged), f"Update coverage or explain unchanged scope: {sorted(pending)}")

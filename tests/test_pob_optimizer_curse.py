@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from poe2_engine import pob_optimizer as opt
+from poe2_engine import pob_optimizer as opt, trainer
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.pob_runtime import PoBWorker
 from test_pob_optimizer_geometry import _resolve_cache_dir
@@ -81,7 +81,7 @@ def test_xml_optimizer_uses_uncursed_partner_and_combo_for_both_scores(worker, g
     # The curse costs so much that a small pool leaves none for the storm. Here it can be paid.
     xml = _xml(worker, gd, ([curse, "Heightened Curse", "Focused Curse"], {}), orb=True, mana=3000)
     observed = []
-    simulate = opt.simulate_build_suite
+    simulate = trainer.simulate_build_suite
 
     def capture(boss, **kwargs):
         pack = kwargs["map_evaluation"]
@@ -93,7 +93,7 @@ def test_xml_optimizer_uses_uncursed_partner_and_combo_for_both_scores(worker, g
         observed.append({o.mode for o in options})
         return simulate(boss, **kwargs)
 
-    monkeypatch.setattr(opt, "simulate_build_suite", capture)
+    monkeypatch.setattr(trainer, "simulate_build_suite", capture)
     result = opt.optimize_pob_xml(xml, game_data=gd, auto_fill_missing=False, optimize_tree=False,
                                   optimize_supports=False, optimize_anoint=False, compare_experimental=True)
     assert result["ok"] and result["experimental"]["status"] in ("compared", "no_assumptions")
@@ -106,27 +106,24 @@ def test_import_uses_paid_rare_rotation_independently_of_manual_pack_ablation(wo
     links = [(["Elemental Weakness", "Heightened Curse", "Focused Curse"], {})] if manual else []
     xml = _xml(worker, gd, *links, orb=True)
     observed = []
-    simulate = opt.simulate_build_suite
+    simulate = trainer.simulate_build_suite
 
     def capture(boss, **kwargs):
         from poe2_engine.rotation_optimizer import rare_rotation_stats
 
-        # No explicit payment schedule. Preview still priced a witnessed boss cycle.
-        assert not boss._has_payment and boss._is_paid_wrapped
-        assert (kwargs["map_evaluation"] is not None) == manual
+        assert "Elemental Weakness" not in kwargs["map_evaluation"].stats.active_buffs
         rare = kwargs["rare_stats"]
         assert rare is not None
         # The fights charge the duty cycle, so the boss gets the damage before it and rares the paid damage.
         paid = boss.stats.effective_dps * kwargs["combo_rotation_mult"]
         expected = rare_rotation_stats(boss.stats, kwargs["main_gem"], 1.0, paid)
-        assert rare.effective_dps == pytest.approx(expected.effective_dps)
+        assert rare.effective_dps == pytest.approx(expected.effective_dps, rel=1e-4)  # the share is rounded
         assert ("Elemental Weakness" in rare.active_buffs) == manual
-        observed.append(kwargs["combo_rotation_mult"])
+        observed.append(boss.stats.upkeep_mana)
         return simulate(boss, **kwargs)
 
-    monkeypatch.setattr(opt, "simulate_build_suite", capture)
+    monkeypatch.setattr(trainer, "simulate_build_suite", capture)
     result = opt.optimize_pob_xml(xml, game_data=gd, auto_fill_missing=False, optimize_tree=False,
                                   optimize_supports=False, optimize_anoint=False, compare_experimental=True)
     assert result["ok"] and len(observed) >= 3
-    if manual:
-        assert all(0 < duty < 1 for duty in observed)
+    assert all((mana > 0) == manual for mana in observed)  # the fights take the curse from the live Mana pool

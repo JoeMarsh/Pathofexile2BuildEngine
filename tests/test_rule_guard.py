@@ -58,9 +58,32 @@ def test_unmatched_results_are_refused(off):
 
 def test_pick_takes_the_top_of_every_list_and_the_named_builds():
     rows = [_row(f"n{i}", i) for i in range(6)] + [_row("other", 1, source="b\\map_elites_hc.json")]
+    for row in rows:
+        del row["status"]
     assert {r["id"] for r in rg.pick(rows, ["Titan::n0"], top=2)} == {"n5", "n4", "n0", "other"}
     with pytest.raises(ValueError):
         rg.pick(rows, ["Titan::nothing"])
+
+
+def test_pick_refuses_results_because_they_hold_no_saved_xml():
+    with pytest.raises(ValueError, match="entries.jsonl"):
+        rg.pick([_row("a", 1)])
+
+
+def test_a_frozen_copy_holds_the_working_files_and_the_given_registry(tmp_path):
+    cache, off = tmp_path / "cache", tmp_path / "off.json"
+    cache.mkdir()
+    (cache / "tree.json").write_text("{}", encoding="utf-8")
+    (cache / "map_elites_endgame.json").write_text("{}", encoding="utf-8")
+    off.write_text('{"interactions": []}', encoding="utf-8")
+    dest = tmp_path / "engine"
+    assert rg.freeze(dest, registry=off, cache=cache) > 50
+    for name in ("scripts/reprice_archives.py", "lua/engine_bridge.lua", "src/poe2_engine/sim.py"):
+        assert (dest / name).read_bytes() == (rg.ROOT / name).read_bytes()
+    assert (dest / "src/poe2_engine/verified_interactions.json").read_bytes() == off.read_bytes()
+    assert [p.name for p in (dest / "data/cache").iterdir()] == ["tree.json"]
+    with pytest.raises(FileExistsError):
+        rg.freeze(dest, cache=cache)
 
 
 def test_switching_off_takes_the_credit_of_that_rule_alone(tmp_path, monkeypatch):
@@ -80,18 +103,20 @@ def test_every_good_rule_goes_off_together():
     raw = json.loads(json.dumps(RAW))
     named = ["greentusk_pair_refill", "toxic_growth_outside_poison"]
     for row in raw["interactions"]:
-        if row["id"] in named:
-            row["validation"] = {"level": "good"}
+        if row["status"] == "verified":
+            row["validation"] = {"level": "good" if row["id"] in named else "strong"}
     assert sorted(rg.switch_off(raw, level="good")[1]) == sorted(named)
 
 
 def test_a_blocked_rule_without_parts_earns_nothing(tmp_path, monkeypatch):
     """A verified rule whose own evidence is incomplete loads with a blocker and may not pay."""
     rid = "shield_wall_slam_shatter"
-    assert official_credit.allowed(rid, "any")
     raw = json.loads(json.dumps(RAW))
-    next(r for r in raw["interactions"] if r["id"] == rid)["evidence"]["patch"] = "poe2_0.1"
+    rule = next(r for r in raw["interactions"] if r["id"] == rid)
+    del rule["parts"]
     path = tmp_path / "registry.json"
-    path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr(mp, "_DEFAULT_REGISTRY_CACHE", mp.load_verified_interactions(path))
-    assert not official_credit.allowed(rid, "any")
+    for patch, pays in ((rule["evidence"]["patch"], True), ("poe2_0.1", False)):
+        rule["evidence"]["patch"] = patch
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        monkeypatch.setattr(mp, "_DEFAULT_REGISTRY_CACHE", mp.load_verified_interactions(path))
+        assert official_credit.allowed(rid, "any") is pays

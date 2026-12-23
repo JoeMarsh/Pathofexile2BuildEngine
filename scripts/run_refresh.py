@@ -352,6 +352,8 @@ def run_lane(name, info, start, end, iterations, cap=None, run=None, rank=0):
             log("progress", episodes=archive.total_episodes, archetypes=len(archive.archetypes))
 
     parents = {row["arm_key"]: row["parent"] for row in known}
+    from poe2_engine.discovery_scheduler import played_pairs
+    played = None if info.get("experimental_search") else played_pairs(info["playstyle"])
     while not deadline.closing():
         result = train_on_simulator(
             gd, economy, episodes=10000, workers=workers, top_n=0, tree_iterations=iterations,
@@ -359,7 +361,8 @@ def run_lane(name, info, start, end, iterations, cap=None, run=None, rank=0):
             all_skills=True, search_policy=info.get("policy", "hybrid"), reset_archive=False, cache_dir=cache,
             archive_path=path, experience_path=run.experience_path, out_dir=run.output_dir, run=run,
             experimental_search=info.get("experimental_search", False),
-            cancel_event=deadline, episode_cb=report, hints=hints, known_parents=parents)
+            cancel_event=deadline, episode_cb=report, hints=hints, known_parents=parents,
+            played_pairs=played)
         if shadow is not None:
             shadow.save()
         log("saved", completed=result.episodes_run)

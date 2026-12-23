@@ -182,6 +182,7 @@ def test_name_multipliers_need_a_verified_rule(buff, edited_registry):
 
     def promote(by):
         by[rule_id]["status"] = "verified"
+        by[rule_id]["coverage"].pop("parked", None)
         _support(by[rule_id]["parts"]["uptime_multiplier"])
         by[rule_id]["evidence"]["url"] = "https://example.invalid/fixture-recording"
     edited_registry(promote)

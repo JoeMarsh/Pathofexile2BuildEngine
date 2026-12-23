@@ -26,6 +26,7 @@ from poe2_engine.data_extractor import ClassInfo, GameData, GemInfo, load_game_d
 from poe2_engine.economy import EconomySnapshot, load_economy_snapshot
 from poe2_engine.gear import synthesize_gear_plan
 from poe2_engine.lifecycle_curve import _ev_with_paid_dps
+from poe2_engine.mark_search import SNIPER, measure_socket_setup
 from poe2_engine.milp_tree_solver import _scalarize_node_vectors, is_mechanical_qol_notable
 from poe2_engine.partner_screen import payment_failure, payment_pressure, repair_finalists, repair_priority, weakest_slot
 from poe2_engine.optimizer import (
@@ -44,16 +45,16 @@ from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
 from poe2_engine.rage_pricing import ContactPrice, RageCurve, has_rage
 from poe2_engine.rotation_optimizer import (
     candidate_partner_sustain_supports,
-    rare_rotation_stats,
     requires_crystal_break,
     requires_wall_shatter,
     evaluate_paid_boss_cycle,
 )
 from poe2_engine.scoring import joint_fitness, normalize_playstyle, score_evaluation
-from poe2_engine.sim import simulate_build_suite
 from poe2_engine.site_exporter import _reconstruct_spec_and_gear
 from poe2_engine.synergy import get_synergy_graph
 from poe2_engine.trainer import (
+    PROMOTION_SEED,
+    STANDARD_PROMOTION_TRIALS,
     ArchiveEntry,
     _resolve_tier_with_level,
     _paid_partner,
@@ -66,7 +67,14 @@ from poe2_engine.trainer import (
     sync_main_skill_stat_set,
     train_on_simulator,
 )
+from poe2_engine.verifier import (
+    ACTIVATION_BUFF_MARKS,
+    compute_freeze_duty_cycle,
+    restore_earned_mark_buffs,
+    suspend_mark_buffs,
+)
 from poe2_engine.tree_optimizer import (
+    TreeSolution,
     _asc_point_cost,
     _keywords_for_skill,
     optimize_passive_tree,
@@ -1186,7 +1194,8 @@ def _auto_select_primary_dps_group(
     best_rank: tuple[int, float, int] = (-1, -1.0, -1)
     best_gem_label = ""
     for xml_i, sg_el in enumerate(s_groups, start=1):
-        if str(sg_el.attrib.get("enabled", "true")).lower() == "false":
+        if (str(sg_el.attrib.get("enabled", "true")).lower() == "false"
+                or sg_el.get("label", "").lower().startswith(("clear", "set-2 clear"))):
             continue
         en_gem_els = [
             ge
@@ -1248,8 +1257,9 @@ def _auto_select_primary_dps_group(
     best_dps_val = best_rank[1]
     best_sup_cnt = best_rank[2]
     min_switch_dps = 50.0 if (cur_sup_cnt == 0 and best_sup_cnt >= 2) else (100.0 if cur_own_dps < 250.0 else 500.0)
+    leaps = "travel" in cur_tags and cur_own_dps > best_dps_val  # Molten Crash moves the player and is still the main skill
     should_switch = bool(
-        cur_is_utility
+        (cur_is_utility and not leaps)
         or (best_dps_val >= max(min_switch_dps, cur_own_dps * 3.0) and best_sup_cnt >= cur_sup_cnt)
         or (cur_sup_cnt == 0 and best_sup_cnt >= 2 and cur_own_dps < 500.0 and best_dps_val > cur_own_dps * 1.5)
     )
@@ -1385,6 +1395,144 @@ def _granted_pack(worker, gd, gem, xml_text, boss_pays):
     _, raw, *paid = _price_xml_rotation(worker, gd, gem, [s for s in supports if s], xml_text, active, pack=True)
     worker.evaluate_xml(xml_text)
     return (raw, *paid) if boss_pays or raw.stats.skill_flags.get("granted_rotation") else None
+
+
+# The fights behind every score that is shown. The build list runs the same ones, so its builds score the same here.
+LIST_FIGHTS = dict(seed=PROMOTION_SEED, boss_runs=STANDARD_PROMOTION_TRIALS["boss"], map_runs=STANDARD_PROMOTION_TRIALS["map"])
+
+
+class _ImportedLoadout:
+    """A finished PoB file that `trainer.price_encounter` can price like a loadout of its own, so both fight by the same rules."""
+
+    def __init__(self, worker, gd, gem, xml_text):
+        parsed = _parse_xml_tree_and_skills(xml_text, gd)
+        groups = _xml_skills_to_payload(parsed["skill_groups"], gd)
+        for number, (group, element) in enumerate(zip(groups, parsed["skill_groups"]), 1):
+            group.update(xmlGroup=number, source=element.get("source"))
+        main, _, _, links = _find_main_skill_group(parsed["skill_groups"], parsed["main_group_idx"], gem.name, gd)
+        lead = groups.pop(main if main >= 0 else parsed["main_group_idx"] - 1)
+        config = parsed["root"].find("Config")
+        sets = config.findall("ConfigSet") if config is not None else []
+        chosen = next((s for s in sets if s.get("id") == config.get("activeConfigSet", "1")), sets[0] if sets else config)
+        self.worker, self.gd, self.xml, self.gem = worker, gd, xml_text, gem
+        self.supports = [s for g in links if (s := gd.support_gems_by_name.get(g.get("nameSpec")))]
+        self.level = int(parsed["root"].find("Build").get("level") or 1)
+        self.second_tree = bool(parsed["ws2_nodes"])
+        self.spec = dict(
+            skills=[lead, *(g for g in groups if g["gems"])], mainSocketGroup=1,
+            activeWeaponSet=parsed["active_weapon_set"], config={
+                i.get("name"): i.get("boolean") == "true" if i.get("boolean") is not None else
+                float(i.get("number")) if i.get("number") is not None else i.get("string")
+                for i in (chosen.findall("Input") if chosen is not None else ())})
+
+    def alone(self, gem, supports, config):
+        """This skill with its own links, the auras, the granted skills and what triggers the main skill."""
+        groups = copy.deepcopy(self.spec["skills"])
+        lead = groups[0] if gem.name == self.gem.name else next(
+            g for g in groups[1:] if g["enabled"] and g["gems"][0]["name"] == gem.name)
+        kept = {s.name for s in supports}
+        for group in groups:  # PoB counts what a skill triggers, such as an explosion, only in its Full DPS
+            group["includeInFullDPS"] = group is lead
+        lead["gems"] = [g for g in lead["gems"] if g["name"] not in self.gd.support_gems_by_name or g["name"] in kept]
+        if gem.name != self.gem.name:
+            lead["gems"][0]["enableGlobal1"] = True  # `PricedEncounter.published` holds its debuff back from the boss
+
+        def stays(group):
+            head = self.gd.gems_by_name.get(group["gems"][0]["name"])
+            return (group["source"] or group["label"].startswith("Trigger Activator")
+                    or (head is not None and head.spirit_cost > 0))
+        return dict(self.spec, skills=[lead, *(g for g in groups if g is not lead and stays(g))], config=dict(config))
+
+    def evaluate_spec(self, spec):
+        """Price exactly these gem groups under exactly this configuration."""
+        from .rotation_optimizer import main_weapon_set
+        from .trainer import resolve_main_gem_index
+
+        parsed = _parse_xml_tree_and_skills(self.xml, self.gd)
+        kept = {g["xmlGroup"]: g for g in spec["skills"] if g.get("enabled", True)}
+        for number, element in enumerate(parsed["skill_groups"], 1):
+            group = kept.get(number)
+            element.set("enabled", "true" if group else "false")
+            if group:
+                element.set("includeInFullDPS", str(group["includeInFullDPS"]).lower())
+                linked = {g["name"]: g for g in group["gems"] if g.get("enabled", True)}
+                for link in element.findall("Gem"):
+                    name = link.get("nameSpec", "").strip()
+                    if name in linked:
+                        link.set("enableGlobal1", str(linked[name].get("enableGlobal1", True)).lower())
+                    elif name in self.gd.support_gems_by_name:
+                        link.set("enabled", "false")
+        lead = spec["skills"][int(spec.get("mainSocketGroup") or 1) - 1]
+        root, main = parsed["root"], lead["xmlGroup"]
+        root.find("Build").set("mainSocketGroup", str(main))
+        _wear(root.find("Items"), main_weapon_set(spec))
+        for node in root.iter("ConfigSet"):
+            for old in node.findall("Input"):
+                node.remove(old)
+        config = spec["config"]
+        if config.get("enemyIsBoss") == "None":  # the file names the resistances of its boss
+            config = {k: v for k, v in config.items() if not (k.startswith("enemy") and k.endswith("Resist"))}
+        text = _upsert_xml_config_inputs(ET.tostring(root, encoding="unicode"), config)
+        part = lead["gems"][resolve_main_gem_index(dict(skills=[lead]), self.gd)].get("statSet")
+        if part:
+            text = _set_main_gem_stat_set_index(text, main, part)
+        raw = self.worker.inspect_xml(text)
+        ev = EvaluationResult.from_raw(raw)
+        ev.group_witnesses = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main)
+        return ev
+
+    def report(self, ev, dps, rage):
+        """What `verify_build_spec` reports about this file, whose rotation `_price_xml_rotation` has already paid."""
+        paid = evaluate_paid_boss_cycle(self.gem, self.supports, ev.stats, ev.group_witnesses, game_data=self.gd)
+        plan, share = paid.charge_cycle, dps / max(1., paid.realized_paid_dps)
+        return SimpleNamespace(
+            valid=True, witnessed_effective_dps=dps, freeze_duty_cycle=paid, detonation_cycle=None,
+            charge_payment=asdict(plan) if plan and not plan.error else {},
+            rage_price=dict(rage, factor=share) if rage else {}, share=1. if rage else share)
+
+    def without_curse(self, trial, witness):
+        """The report about `trial`, this file without the curse that the player casts by hand."""
+        priced = _pack_without_elemental_weakness(self.worker, self.gd, self.gem, self.xml)
+        if priced is None:
+            return SimpleNamespace(valid=False)
+        ev, dps, _, rage = priced
+        witness.update(evaluation=ev, spec=dict(trial, config=dict(
+            self.spec["config"], conditionEnemyCursed=False, conditionCursedEnemyRecently=False)))
+        return self.report(ev, dps, rage)
+
+
+def _imported_fights(worker, gd, gem, tier, xml_text, ev, dps, rage, pair, playstyle, budget):
+    """The boss and map fights of a finished file, priced by training's own steps."""
+    from .archive_reprice import Rejected, _set_two_clear
+    from .trainer import _build_pack_clear_options, _resolve_geo, price_encounter
+
+    build = _ImportedLoadout(worker, gd, gem, xml_text)
+    config, report, army = build.spec["config"], build.report(ev, dps, rage), None
+    detonator = next((g.name for s in build.spec["skills"][1:] if s["enabled"]
+                      and (g := gd.gems_by_name.get(s["gems"][0]["name"])) and "detonator" in g.tags), "")
+    try:
+        if "minion" in gem.tags and build.second_tree:
+            try:
+                army = _set_two_clear(build, build.spec)
+            except Rejected:
+                pass
+        fights = price_encounter(
+            build, gd, None, None, replace(tier, character_level=build.level), gem, build.supports, [],
+            SimpleNamespace(offense_profile=_infer_offense_profile_from_eval(ev, gem)),
+            TreeSolution([], [], {}, ev, None, ws2_evaluation=army), config, one_button=False, enable_weapon_sets=False,
+            combo_pair=pair, pruned_partner_name=detonator, ver_rep=report, final_spec=build.spec,
+            has_melee_setup=bool(config.get("conditionUsedSkillFromReadyStanceRecently")
+                                 or config.get("conditionEnemySunderedArmour")),
+            eff_combo_mult=report.freeze_duty_cycle.duty_cycle_mult * report.share, playstyle=playstyle, budget_name=budget, imported=build)
+        granted = _granted_pack(worker, gd, gem, xml_text, ev.stats.skill_flags.get("granted_rotation"))
+        if granted:  # what the main skill feeds counts on packs as well
+            pack = replace(granted[0], stats=replace(granted[0].stats, effective_dps=granted[1]))
+            fights.active_clear_gem, fights.map_eval_for_sim = None, pack
+            fights.pack_clear_options = _build_pack_clear_options(
+                gem, None, pack, game_data=gd, geometry_resolver=_resolve_geo)
+        return fights
+    finally:
+        worker.evaluate_xml(xml_text)
 
 
 def _swaps_weapons(gd, gem):
@@ -1584,11 +1732,56 @@ def _wear(items, weapon_set):
             node.set("weaponSet", str(weapon_set))
 
 
+def _silenced_marks(xml_text):
+    """The Marks whose bonus is switched off in this file."""
+    return {g.get("nameSpec") for g in ET.fromstring(xml_text).iter("Gem")
+            if g.get("nameSpec") in ACTIVATION_BUFF_MARKS and g.get("enableGlobal1") == "false"}
+
+
+def _without_unearned_marks(worker, gd, gem, supports, xml_text, main_index):
+    """PoB counts the bonus of an activated Mark at all times. Keep it only where the verifier would."""
+    def silence(names):
+        groups = _parse_xml_tree_and_skills(xml_text, gd)["skill_groups"]
+        for link in (g for group in groups for g in group.findall("Gem") if g.get("nameSpec", "").strip() in names):
+            link.set("enableGlobal1", "false")
+        return _replace_xml_skill_groups(xml_text, groups, main_group_idx=main_index)
+
+    marks = suspend_mark_buffs(_xml_skills_to_payload(_parse_xml_tree_and_skills(xml_text, gd)["skill_groups"], gd))
+    if not marks:
+        return xml_text
+    raw = worker.inspect_xml(silence({m["name"] for m in marks}))
+    neutral = EvaluationResult.from_raw(raw)
+    if not neutral.ok:
+        return xml_text
+    neutral.group_witnesses = _normalize_witnesses_for_main(raw.get("groupWitnesses") or [], main_index)
+    restore_earned_mark_buffs(marks, compute_freeze_duty_cycle(
+        gem, supports, neutral.stats, neutral.group_witnesses, game_data=gd), neutral, False)
+    unearned = {m["name"] for m in marks if not m["enableGlobal1"]}
+    return silence(unearned) if unearned else xml_text
+
+
+def _with_sniper_states(worker, gd, gem, supports, priced):
+    """PoB counts Sniper's Mark on every hit. Training weighs the time until the Mark is back, so an import does too."""
+    xml_text, ev, dps, duty, rage = priced
+    if dps <= 0 or (rage or {}).get("payment") or not any(
+            g.gem_name == SNIPER and g.index != 1 for g in ev.group_witnesses):
+        return priced
+    measured = measure_socket_setup(worker, gd, _ImportedLoadout(worker, gd, gem, xml_text).spec, gem, supports, False,
+                                    ev.main_skill_name, SNIPER)
+    worker.evaluate_xml(xml_text)
+    share = min(1., measured[1] / dps * ev.stats.effective_dps / measured[0].stats.effective_dps) if measured else 1.
+    return xml_text, ev, dps * share, duty * share, dict(rage, dps=dps * share) if rage else rage
+
+
 def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None, *, pack=False):
     """Price the build's own rotation, then the granted skill it feeds by the rule that training uses."""
+    quiet = _without_unearned_marks(worker, gd, gem, supports, xml_text, main_index)
+    if quiet != xml_text:
+        xml_text, inspection = quiet, None
     parsed = _parse_xml_tree_and_skills(xml_text, gd) if 'source="' in xml_text else None
     if parsed is None or not any(_pays_with(gd, gem, g) for g in parsed["skill_groups"]):
-        return _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspection)
+        return _with_sniper_states(worker, gd, gem, supports, _price_own_rotation(
+            worker, gd, gem, supports, xml_text, main_index, inspection))
     if pack:
         from .rotation_optimizer import _solo_pack_config
 
@@ -2051,13 +2244,12 @@ def _research_comparison(simulate, finalists, *, trainer_status):
     from .research_search import ASSUMPTIONS, experiment
 
     rows = []
-    for source, evaluation, witnesses, calculation, official in finalists:
-        settings = dict(wits_for_sim=witnesses, seed=2026, boss_runs=24, map_runs=24)
+    for source, evaluation, calculation, official in finalists:
         if official is None:
-            official = simulate(evaluation, **settings).combined_sim_score
+            official = simulate(evaluation, **LIST_FIGHTS).combined_sim_score
         verified = joint_fitness(calculation, official)
         with experiment() as applied:
-            trial = simulate(evaluation, **settings)
+            trial = simulate(evaluation, **LIST_FIGHTS)
         rules = sorted(applied)
         estimate = joint_fitness(calculation, trial.combined_sim_score) if rules else verified
         rows.append(dict(source=source, verified_fitness=verified, experimental_fitness=estimate, rules=rules))
@@ -2640,14 +2832,16 @@ def optimize_pob_xml(
             setattr(ev_w, "_has_payment", bool(summary and summary.get("payment")))
             return ev_w
 
-        def _encounter_view(ev_in, dps, duty, summary, xml):
+        def _encounter_view(ev_in, dps, duty, summary, xml, pair=None):
             result = _paid_view(ev_in, dps, duty, summary)
-            trial = _pack_without_elemental_weakness(w, gd, main_gem, xml)
-            if trial is None:
-                trial = _granted_pack(w, gd, main_gem, xml, ev_in.stats.skill_flags.get("granted_rotation"))
-            if trial is not None:
-                result._pack_evaluation = _paid_view(*trial)
+            result._fights = _imported_fights(w, gd, main_gem, tier, xml, ev_in, dps, summary,
+                                              pair or _detect_active_partner(ev_in.group_witnesses), eff_ps, eff_budget)
             return result
+
+        def _calc_score(ev_in):
+            """The calculation score, which has to know the measured share. Without it some skills pay for time twice."""
+            return score_evaluation(_before_duty(ev_in), tier, main_gem, est_div,
+                                    combo_rotation_mult=_fight_share(ev_in), playstyle=eff_ps).overall
 
         active_sup_names_ref: list[list[str]] = [list(orig_supports)]
         est_div = float(tier.max_divines or 0.0) * 0.5
@@ -2699,133 +2893,27 @@ def optimize_pob_xml(
             wits: list[GroupWitness] | None = None,
         ) -> tuple[EvaluationResult, float]:
             ev_p, _ = _wrap_paid_ev(ev_in, s_names, wits=wits)
-            sc_v = score_evaluation(ev_p, tier, main_gem, est_div, playstyle=eff_ps).overall if ev_p.ok else -1e9
+            sc_v = _calc_score(ev_p) if ev_p.ok else -1e9
             return ev_p, sc_v
 
-        def _resolve_geo_opt(
-            g_obj: GemInfo | str | None,
-            eval_st: BuildStats | None = None,
-            wit: GroupWitness | None = None,
-            *,
-            move_speed_mod: float | None = None,
-        ) -> Any | None:
-            if g_obj is None:
-                return None
-            g_name = g_obj.name if isinstance(g_obj, GemInfo) else str(g_obj)
-            if not g_name:
-                return None
-            try:
-                from poe2_engine.skill_geometry import resolve_skill_geometry
-                ms_m = (
-                    float(move_speed_mod)
-                    if move_speed_mod is not None and float(move_speed_mod) > 0.0
-                    else (float(getattr(eval_st, "move_speed_mod", 0.0) or 0.0) if eval_st is not None else None)
-                )
-                return resolve_skill_geometry(
-                    g_name,
-                    eval_stats=None if wit is not None else eval_st,
-                    witness=wit,
-                    move_speed_mod=ms_m if (ms_m and ms_m > 0.0) else None,
-                )
-            except Exception:
-                return None
-
-        def _detect_active_partner(wits_in: list[GroupWitness] | None) -> tuple[Any | None, GroupWitness | None]:
+        def _detect_active_partner(wits_in: list[GroupWitness] | None) -> Any | None:
             wits_list = list(wits_in or ())
             if not wits_list:
-                return None, None
+                return None
             sg = get_synergy_graph(gd)
             cand_pairs = list(sg.candidate_combo_partners(main_gem, one_button=False, limit=12))
             by_partner_low = {c.partner_skill.strip().lower(): c for c in cand_pairs}
             for gw in wits_list:
-                if gw.index == 1 or gw.is_reservation or gw.is_curse or gw.is_mark:
+                if (gw.index == 1 or gw.is_reservation or gw.is_curse or gw.is_mark
+                        or gw.label.lower().startswith(("clear", "set-2 clear"))):
                     continue
                 gl = (gw.gem_name or "").strip().lower()
                 if gl in by_partner_low:
-                    return by_partner_low[gl], gw
-            return None, None
+                    return by_partner_low[gl]
+            return None
 
-        def _sim_with_geometry(
-            ev_sim: EvaluationResult,
-            *,
-            wits_for_sim: list[GroupWitness] | None = None,
-            boss_runs: int = 24,
-            map_runs: int = 24,
-            seed: int = 2026,
-            combo_pair_override: Any | None = None,
-        ) -> Any:
-            from poe2_engine.trainer import _build_pack_clear_options
-
-            pack_ev = getattr(ev_sim, "_pack_evaluation", None)
-            if pack_ev is not None:
-                wits_for_sim = pack_ev.group_witnesses
-            eff_wits = wits_for_sim if wits_for_sim is not None else getattr(ev_sim, "group_witnesses", None)
-            if eff_wits and not getattr(ev_sim, "group_witnesses", None):
-                ev_for_opts = copy.copy(ev_sim)
-                ev_for_opts.group_witnesses = list(eff_wits)
-            else:
-                ev_for_opts = ev_sim
-            cp_sim, p_gw = (
-                (
-                    combo_pair_override,
-                    next(
-                        (
-                            g for g in (eff_wits or ())
-                            if g.index != 1 and g.gem_name.strip().lower() == combo_pair_override.partner_skill.strip().lower()
-                        ),
-                        None,
-                    ),
-                )
-                if combo_pair_override is not None
-                else _detect_active_partner(eff_wits)
-            )
-            duty_sim = _fight_share(ev_sim)
-            # Every confirmed import carries paid DPS, even without a payment
-            # schedule. Select rare damage independently of any pack-only
-            # curse ablation and never apply setup time or overlap twice.
-            rare_stats = rare_rotation_stats(
-                ev_sim.stats, main_gem, duty_sim, ev_sim.stats.effective_dps,
-            )
-            ms_sim = float(getattr(ev_sim.stats, "move_speed_mod", 1.0) or 1.0)
-            main_geo = _resolve_geo_opt(main_gem, ev_sim.stats, None)
-            partner_geo = (
-                _resolve_geo_opt(p_gw.gem_name, None, p_gw, move_speed_mod=ms_sim)
-                if p_gw is not None
-                else (
-                    _resolve_geo_opt(cp_sim.partner_skill, None, None, move_speed_mod=ms_sim)
-                    if cp_sim is not None
-                    else None
-                )
-            )
-            pack_duty = duty_sim
-            if pack_ev is not None:
-                pack_duty = _fight_share(pack_ev)
-                ev_for_opts = pack_ev
-            pack_opts = _build_pack_clear_options(
-                main_gem,
-                _before_duty(ev_for_opts),
-                None,
-                combo_rotation_mult=pack_duty,
-                combo_pair=cp_sim,
-                game_data=gd,
-                one_button=False,
-                geometry_resolver=_resolve_geo_opt,
-            )
-            return simulate_build_suite(
-                _before_duty(ev_sim),
-                map_evaluation=_before_duty(pack_ev) if pack_ev is not None else None,
-                rare_stats=rare_stats,
-                main_gem=main_gem,
-                boss_runs=boss_runs,
-                map_runs=map_runs,
-                seed=seed,
-                combo_rotation_mult=duty_sim,
-                playstyle=eff_ps,
-                tier_name=eff_budget,
-                main_geometry=main_geo,
-                partner_geometry=partner_geo,
-                pack_clear_options=pack_opts,
-            )
+        def _sim_with_geometry(ev_sim: EvaluationResult, **fights: int) -> Any:
+            return ev_sim._fights.simulate(**(fights or LIST_FIGHTS))
 
         def _price_and_cache_xml(
             cand_xml_p: str,
@@ -2870,6 +2958,8 @@ def optimize_pob_xml(
         if len(_loud_warcries(_parse_xml_tree_and_skills(orig_xml, gd)["skill_groups"])) < len(
                 _loud_warcries(orig_parsed["skill_groups"])):
             auto_filled_notes.append("Your warcry is priced without its bonus. Your wall rotation has no use for it.")
+        for mark in sorted(_silenced_marks(orig_xml) - _silenced_marks(imported_xml)):
+            auto_filled_notes.append(f"{mark} is priced without its bonus. Your hits do not activate it often enough.")
         _update_paid_scale(ev_orig_raw, orig_supports, norm_witnesses, original_dps)
         try:
             ev_orig = _encounter_view(ev_orig_raw, original_dps, base_duty_mult, original_rage, orig_xml)
@@ -2886,8 +2976,8 @@ def optimize_pob_xml(
                 f"Boss DPS uses simulated Rage from a cold start ({original_rage['mean']:.1f} average). "
                 "The optimized PoB stores a representative whole number."
             )
-        sim_orig = _sim_with_geometry(ev_orig, wits_for_sim=norm_witnesses, boss_runs=24, map_runs=24).to_dict()
-        score_orig = score_evaluation(ev_orig, tier, main_gem, est_div, playstyle=eff_ps).overall
+        sim_orig = _sim_with_geometry(ev_orig).to_dict()
+        score_orig = _calc_score(ev_orig)
 
         orig_snap = _serialize_build_snapshot(
             label="Your Tree + Auto-Filled Gear" if hydrated_baseline else "Original Build",
@@ -3923,17 +4013,14 @@ def optimize_pob_xml(
                                     return None, ev_p0, False
                             verified_cache[trial_p_xml] = verified_cache[priced[0]] = priced
                             try:
-                                paid_p_ev = _encounter_view(raw_p_ev, dps_p, duty_p, rage_p, conf_p_xml)
+                                paid_p_ev = _encounter_view(raw_p_ev, dps_p, duty_p, rage_p, conf_p_xml, _cand_cp)
                             except ValueError:
                                 return None, ev_p0, False
-                            pob_sc_p = score_evaluation(paid_p_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
-                            comparison = (score_evaluation(raw_p_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                            pob_sc_p = _calc_score(paid_p_ev)
+                            comparison = (_calc_score(raw_p_ev)
                                           if needs_wall_shatter else pob_sc_p)
                             joint_p = _partner_comparison(
-                                lambda **runs: _sim_with_geometry(
-                                    paid_p_ev, wits_for_sim=raw_p_ev.group_witnesses,
-                                    combo_pair_override=_cand_cp, **runs,
-                                ),
+                                lambda **runs: _sim_with_geometry(paid_p_ev, **runs),
                                 comparison, paid=needs_wall_shatter, seed=70_000 + int(rng_seed or 0),
                             )
                             return (
@@ -4158,7 +4245,7 @@ def optimize_pob_xml(
                     )
                     new_wits = ev_kit_raw.group_witnesses
                     ev_kit_ver = _paid_view(ev_kit_raw, kit_dps, kit_duty, kit_rage)
-                    kit_ver_score = score_evaluation(ev_kit_ver, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    kit_ver_score = _calc_score(ev_kit_ver)
                 except ValueError:
                     ev_kit_raw = None
                     ev_kit_ver = None
@@ -4518,7 +4605,7 @@ def optimize_pob_xml(
                         return cur_xml, cur_ev, cur_score
                     if ev_ver_raw.main_skill_name == cur_ev.main_skill_name:
                         ev_ver_sup = _paid_view(ev_ver_raw, dps, duty, summary)
-                        sc_ver_sup = score_evaluation(ev_ver_sup, tier, main_gem, est_div, playstyle=eff_ps).overall
+                        sc_ver_sup = _calc_score(ev_ver_sup)
                         if replaced_disallowed_lineage or (
                             sc_ver_sup > cur_score + 0.15
                             and (
@@ -4656,7 +4743,7 @@ def optimize_pob_xml(
                     except ValueError:
                         return False, cand_xml_g, ev_fw, sc_fw, fresh_wits
                     paid_g_ev = _paid_view(raw_g_ev, g_dps, g_duty, g_rage)
-                    sc_g_real = score_evaluation(paid_g_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    sc_g_real = _calc_score(paid_g_ev)
                     r_dps = float(paid_g_ev.stats.effective_dps or 0.0)
                     r_ehp = float(paid_g_ev.stats.total_ehp or 0.0)
                     verified_ok = bool(
@@ -4904,7 +4991,7 @@ def optimize_pob_xml(
                 ev_pre_tree_raw = w.evaluate_xml(working_xml)
                 if ev_pre_tree_raw.ok:
                     ev_pre_tree, pre_tree_duty = _wrap_paid_ev(ev_pre_tree_raw)
-                    pre_tree_score = score_evaluation(ev_pre_tree, tier, main_gem, est_div, playstyle=eff_ps).overall
+                    pre_tree_score = _calc_score(ev_pre_tree)
                     def_prof = _infer_defense_profile(ev_pre_tree_raw, orig_parsed["keystones"])
                     char_lvl_t = max(
                         1,
@@ -5141,7 +5228,7 @@ def optimize_pob_xml(
                             try:
                                 tr_conf_xml, tr_raw_ev, tr_dps_v, tr_duty_v, tr_rage_v = _price_and_cache_xml(cand_tree_xml)
                                 tr_paid_ev = _paid_view(tr_raw_ev, tr_dps_v, tr_duty_v, tr_rage_v)
-                                tr_real_sc = score_evaluation(tr_paid_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                                tr_real_sc = _calc_score(tr_paid_ev)
                                 if tr_real_sc > best_score + 0.10 and _passes_regression_guardrails(tr_paid_ev, tr_real_sc):
                                     opt_xml = tr_conf_xml
                                     opt_build_json = exp_ev.poe2_build_json or ""
@@ -5291,7 +5378,7 @@ def optimize_pob_xml(
                                 try:
                                     an_conf_xml, an_raw_ev, an_dps, an_duty, an_rage = _price_and_cache_xml(an_best_xml)
                                     an_paid_ev = _paid_view(an_raw_ev, an_dps, an_duty, an_rage)
-                                    an_real_sc = score_evaluation(an_paid_ev, tier, main_gem, est_div, playstyle=eff_ps).overall
+                                    an_real_sc = _calc_score(an_paid_ev)
                                     if an_real_sc > best_score + 0.05:
                                         opt_xml = an_conf_xml
                                         best_score = an_real_sc
@@ -5362,13 +5449,13 @@ def optimize_pob_xml(
             except ValueError as exc:
                 auto_filled_notes.append(f"Skipped a build without a verified pack rotation ({exc}).")
                 continue
-            score = score_evaluation(verified, tier, main_gem, est_div, playstyle=eff_ps).overall
+            score = _calc_score(verified)
             if not (_passes_regression_guardrails(verified, score, compare_damage=False) if affordable
                     else _is_acceptable_upgrade(verified, score)):
                 continue
             rank = score
             if trainer_xml:
-                report = _sim_with_geometry(verified, wits_for_sim=raw.group_witnesses)
+                report = _sim_with_geometry(verified)
                 rank = joint_fitness(score, report.combined_sim_score)
                 if not affordable and rank < joint_fitness(score_orig, sim_orig["combined_sim_score"]):
                     continue
@@ -5403,13 +5490,7 @@ def optimize_pob_xml(
             opt_parsed["skill_groups"], opt_parsed["main_group_idx"], main_gem.name, gd
         )
         opt_supports = [str(g.attrib.get("nameSpec", "")).strip() for g in opt_sup_els if g.attrib.get("nameSpec")]
-        opt_wits = _normalize_witnesses_for_main(
-            insp_opt.get("groupWitnesses") or [],
-            opt_g_idx + 1 if opt_g_idx >= 0 else opt_parsed["main_group_idx"],
-        )
-        sim_opt = sim_orig if opt_xml == orig_xml else _sim_with_geometry(
-            ev_opt, wits_for_sim=opt_wits, boss_runs=24, map_runs=24,
-        ).to_dict()
+        sim_opt = sim_orig if opt_xml == orig_xml else _sim_with_geometry(ev_opt).to_dict()
 
         orig_items_map = _extract_equipped_items_summary(orig_xml)
         opt_items_map = _extract_equipped_items_summary(opt_xml)
@@ -5693,8 +5774,8 @@ def optimize_pob_xml(
             # Only run after the official search, replay, exports and diffs are
             # complete. Constrained modes may not introduce a new loadout.
             finalists = [
-                ("original", ev_orig, ev_orig_raw.group_witnesses, score_orig, sim_orig["combined_sim_score"]),
-                ("optimized", ev_opt, opt_wits, score_opt, sim_opt["combined_sim_score"]),
+                ("original", ev_orig, score_orig, sim_orig["combined_sim_score"]),
+                ("optimized", ev_opt, score_opt, sim_opt["combined_sim_score"]),
             ]
             trainer_status = "constrained"
             research_xml = None
@@ -5731,8 +5812,8 @@ def optimize_pob_xml(
                         elif not _passes_regression_guardrails(paid):
                             trainer_status = "guardrails"
                         else:
-                            calc = score_evaluation(paid, tier, main_gem, est_div, playstyle=eff_ps).overall
-                            finalists.append(("experimental", paid, raw.group_witnesses, calc, None))
+                            calc = _calc_score(paid)
+                            finalists.append(("experimental", paid, calc, None))
                             research_xml = confirmed
                 except Exception as exc:
                     # A failed optional search cannot invalidate the completed

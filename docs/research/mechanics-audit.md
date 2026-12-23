@@ -6,17 +6,19 @@ This document holds the process. What is running, what comes next and what is bl
 
 To pick up the work in a fresh session:
 
-1. Read `build/STATE.md`. Check that the processes it names still run before you start anything beside them. Leave a running campaign alone.
+1. Read `build/STATE.md` in the main checkout. It names the worktree with the current engine, the session that writes there, the batch folder and the virtual environment. Use this document from that worktree, because the copy in the main checkout can be older. Check that the processes it names still run before you start anything beside them. Leave a running campaign alone.
 2. Run `python scripts/mechanics_coverage.py check` and `python scripts/registry_migration.py --strict`. Both must be clean.
-3. Take the first open task that nobody holds. Claim a rule with `python scripts/mechanics_coverage.py claim --run $batch --agent $agent --rule $id`, which refuses a rule that someone else holds. Read its registry entry and its records in `build/audit-evidence`, then follow [Evidence levels decide the status](#evidence-levels-decide-the-status).
-4. Log the result in three places: the claim's `validation`, `parts` and `coverage` in the registry, the evidence records in `build/audit-evidence`, and one dated line in the ledger. A record that exists only in a temporary folder does not count, because nobody can check it later.
-5. Close the claim with `finish`, run the change check with the affected rule IDs, then the tests, then commit locally. The commands stand under [Agent commands](#agent-commands).
+3. Take the first open task that nobody holds. Claim a rule with `python scripts/mechanics_coverage.py claim --run $batch --agent $agent --rule $id`, where `$batch` is the batch folder from `build/STATE.md`. `"ticket": null` means that someone else holds the rule or that it does not fit, so take another one. Read its registry entry and its records in `build/audit-evidence`, then follow [Evidence levels decide the status](#evidence-levels-decide-the-status).
+4. Log the result in three places: the claim's `validation`, `parts` and `coverage` in the registry, the evidence records in `build/audit-evidence`, and one dated line in the ledger. A record that exists only in a temporary folder does not count, because nobody can check it later. An auditor hands over the proposed registry entry and its evidence records. Only the integrating session writes the registry, the ledger and the engine.
+5. Close the claim with `finish`, run the change check with the affected rule IDs, then the tests, then commit locally. The check wants a changed `coverage` or `validation` for each affected rule, or `--unchanged` with a reason. The commands stand under [Agent commands](#agent-commands).
 
 | Needs the owner's OK each time | Goes ahead without asking |
 |---|---|
 | Publishing or changing the website | Research, evidence and rule status by the table below |
 | Pushing to GitHub, opening, merging or closing a pull request | Fixes in the engine worktree with tests, local commits |
 | Downloading files, stopping programs that others started | Rescoring, training runs and private exports |
+
+Words used here and in the private files: a **list** is one ranking of saved builds, one per budget and mode such as endgame, hardcore or league start. A **popular build** is an Ascendancy with a main skill among the 50 most played. **work-xx** is the folder of one audit package. A training run **trains** when its log shows new tries and its first hourly checkpoint exists.
 
 ### Goals for a game patch
 
@@ -53,7 +55,7 @@ separate from official ranking and do not infer a benefit from an unmatched name
    for exploratory evolution with a second archive retaining baseline winners
    from the same attempts. Use `--search split` for two independent populations
    of ten workers each, or `--search official` for baseline only. Run the
-   prepared supervisor with `--check` and `--smoke` before an authorised start.
+   prepared supervisor with `--check` and `--smoke` before the start.
    The exploratory population can miss a family that baseline selection would
    retain. Compare independent searches at equal worker time before changing
    long-term allocation. Hourly checkpoints preserve the populations separately.
@@ -118,16 +120,26 @@ A wrong rule may cost a build some points. It may not carry a build to the top o
 
 ~~~powershell
 $guard = "scripts/rule_guard.py"
-python $guard pick --cohort $cohort --out "$batch/guard.jsonl"
-python $guard off --rule $id --out "$batch/registry-off.json"
-python $guard compare --on "$batch/on/results.jsonl" --off "$batch/off/results.jsonl"
+$run = "$batch/guard-1"   # a new folder
+python $guard pick --cohort "$cohort/entries.jsonl" --also "Deadeye::Rapid Shot" --out "$run/picked.jsonl"
+python $guard off --rule $id --out "$run/off.json"
+python $guard freeze --dest "$run/on"
+python $guard freeze --dest "$run/off" --registry "$run/off.json"
+python $guard rescore --engine "$run/on" --picked "$run/picked.jsonl" --out "$run/on-result"
+python $guard rescore --engine "$run/off" --picked "$run/picked.jsonl" --out "$run/off-result"
+python $guard compare --on "$run/on-result/results.jsonl" --off "$run/off-result/results.jsonl"
 ~~~
 
-Rescore `guard.jsonl` twice with `scripts/reprice_archives.py`, same seeds and run counts, once in a frozen engine copy with the new registry and once in a second copy that has `registry-off.json` in its place. Repeat `--rule` to switch off several rules. Never put that file into a working checkout.
+`$cohort` is the folder that `scripts/reprice_cohort.py collect` wrote. Name every popular build with `--also ASCENDANCY::SKILL`. `off` takes `--rule` several times and accepts verified rules only. `freeze` copies the working files as they are, uncommitted edits included, with the game data and prices from `data/cache` or `--cache`. `rescore` uses the same seed and run counts on both sides, needs `POE2_GAME_INDEX_DB`, and stops with exit code 75 when memory gets low. Run the same command again to continue. Never put `off.json` into a working checkout.
+
+A batch with code changes needs a third comparison. Freeze the last scored version with `freeze --commit <commit>`, rescore the same builds in it and pass its result as `--off`. That shows what the whole batch does, corrections included.
+
+Switching a verified rule off must take its score away. When the damage of a build that uses it stays the same, some code pays for the mechanic without asking the registry. Find that path and put it behind the rule before anything else.
 
 - **Moves and leaders.** `compare` flags a build that moves more than 5 points and a build that leads its list only with the rules. Find the cause before the rule counts. The same numbers go into `score_effect`.
 - **Does the build still work?** Before an export run `off --level good`, which switches off every less certain rule at once, and `compare --playable`. A build passes when it still kills bosses in half of the fights, survives 80% of its maps and keeps 80% mana uptime, even with a lower score, or was that weak already with the rules. These floors only find builds that fall apart. Qualification thresholds stay as they are. Keep a build that fails out of the default list.
 - **Removing a bad rule.** Change its status in the registry, which takes away its credit everywhere, and rescore the builds that used it. The rest of the batch stays.
+- **Builds that fall with a correct rule.** Their links were chosen for the old rules. Between the rescoring and the next run `scripts/retune_fallen.py` tunes every build that lost 3 points or more, supports first, and adds the better versions to the archives. Name each older archive with `--before`.
 - **Spot checks.** After each batch check a small random sample of `good` rules again from the sources. If more than about 1 in 10 is wrong, tighten the `good` level.
 
 The guard cannot see a rule that is wrong by 2 or 3 points, a wrong `strong` rule or a simulator that is too kind. The spot checks, the recheck after a patch and the comparison with played builds are there for those.
@@ -137,6 +149,8 @@ This rule covers mechanics only. Publishing the website, pushing to GitHub and o
 ### Which claims are worth researching
 
 Research an unproven claim only if it could move a leading or popular build by 2 points or more. Set `coverage.priority` to 1 for these, to 2 while the effect is unknown and to 3 for the rest. Mechanics that players use a lot count as 1 or 2 even when none of our builds uses them. A claim of priority 3 stays unproven, earns nothing and is parked with `coverage.parked`: `effect` (the estimate), `measured_on` (which builds) and `returns_when` (a patch change, a build that uses it entering a top 20 or becoming popular, or several small claims that add up to 2 points on one build).
+
+Sort the open rules again after each rescoring, in this order. First compare our builds with the most played ones of the league and note for each gap which unproven rule causes it. Weigh a rule by the players behind its gaps. Then count how many of the 20 best builds of each list name its skill, support, unique or notable. A rule with neither is priority 3, unless it concerns every boss or map. Rules that many leading builds touch need a measured effect before anyone looks for film.
 
 ### Parts, credit decisions and strict loading
 
@@ -253,9 +267,9 @@ The third round found six skills paid for a prerequisite nobody supplied: Elemen
 
 ### Close gaps as they appear
 
-An audit that logs an open question is not finished. Keep one rolling list of gaps in the private batch folder beside `queue.json` and work on it for as long as training runs.
+An audit that logs an open question is not finished, unless the [effort table](#effort-follows-the-damage-a-wrong-rule-could-do) says that the question is too small. Keep one rolling list of gaps in the private batch folder beside `queue.json` and work on it for as long as training runs.
 
-1. The agent that finds a gap tries to close it before reporting, with at least two independent kinds of source. A gap stays open only with the exact missing evidence, the sources that failed and the lowest and highest price it allows.
+1. The agent that finds a gap which could move a leading or popular build by 2 points or more tries to close it before reporting, with at least two independent kinds of source. A gap stays open only with the exact missing evidence, the sources that failed and the lowest and highest price it allows.
 2. When an agent reports, the integrator checks the deciding claims, applies or queues the fix, moves the remaining gaps to the list and starts the next package at once.
 3. Order the list by risk. First come gaps where a build earns score today on an unproven point, then the number of good builds the rule touches, then the possible price change. `queue.json` shows every hypothesis as excluded from credit, so check the pricing code for the first group.
 4. While such a gap is open, the next rescore pays the supported parts only.
@@ -270,7 +284,7 @@ An audit that logs an open question is not finished. Keep one rolling list of ga
 4. **Measure impact and assign work.** Compare fixed builds under verified, estimated and favourable assumptions where supported. Drop each assumption in turn, use matched seeds, test shared prerequisites together and repeat close races on fresh seeds. Measure score deltas, strict pair reversals, winner and top-cutoff changes, and affected distinct profiles. Separate gameplay replay and training results. Mark missing measurements explicitly. The three-score adapter currently covers Comet. Reuse the scoring utilities and add family-specific witnesses before claiming wider coverage.
 5. **Research and repair one claim.** Follow the evidence procedure below. Correct the earliest faulty layer, then downstream consumers. Prefer extraction, PoB calculations, bridge, shared engine mechanics and scoring over presentation patches. Check candidate selection, earned configuration, paid rotations, recovery, simulator, archive eligibility, export and Lab. Exit with a reproducer and tests or a precise blocker and next experiment.
 6. **Review and integrate.** A separate review checks version applicability, controls, hidden credit and affected consumers. Set the status by the evidence levels above. Never promote a claim based on ranking impact or automatically from a passing test. One integrator merges registry changes and checks conflicting IDs. Re-run the original case, negative controls and all affected families, then the repository test suites. Preserve both results. Failures remain visible.
-7. **Re-evaluate the search.** Rescore the frozen cohort first. After the accepted rule changes, run a separate authorised training campaign on matched inputs and evaluate an unseen family with held-out seeds. Keep reference choices out of generation. Compare legality, resource use, build diversity, rank changes and reproducibility. Preserve historical campaigns. Publication is separate.
+7. **Re-evaluate the search.** Rescore the frozen cohort first. After the accepted rule changes, run a separate training campaign on matched inputs and evaluate an unseen family with held-out seeds. Keep reference choices out of generation. Compare legality, resource use, build diversity, rank changes and reproducibility. Preserve historical campaigns. Publication is separate.
 8. **Expand and maintain.** Pick the next family that covers the most material untested rules. Include spells, attacks and movement, persistent damage, triggered and spawned objects, companions, then hybrids as coverage warrants. Revisit low-impact and blocked claims each cycle. On a patch, invalidate affected evidence and repeat the affected checks. Track build coverage, rule coverage and search transfer separately. Report remaining unknowns even when a family passes.
 
 ## Build checklist
@@ -290,22 +304,13 @@ Record four separate questions where relevant. What is the value? What triggers 
 1. Check [the local index and matching installed files](local-game-index.md). The index covers a small part of the client, so read the [installed tables and object files](local-game-index.md#when-the-index-has-no-answer) before estimating a value or calling a claim blocked. Match internal IDs, exact stat set, quality, support, level and units. Save relevant values and provenance.
 2. Search official descriptions, patch notes, hotfixes and developer replies. Cross-check wiki histories, databases, forum posts, community experiments, issue discussions, guides and videos. Search aliases, internal names and counterexamples. Follow citations back to their source. Repeated copies count once.
 3. For older evidence, establish the original tested patch. Check changes from then through **1.0.0** and onward to the target, including lettered patches and changes to parent systems. Compare old and current fields when possible. Record sources searched, versions, dates and differences. Keep historical results pinned.
-4. Treat silence as supporting continuity when the original result was demonstrated, comparable fields and prerequisites still match and there is no contradictory evidence. Record exactly which checks support carrying an existing verified rule forward. Retain its provenance. Older sources alone cannot establish a new verified interaction. A missing changelog, unknown version or contradictory evidence warrants an explicit gap. Prioritise rechecking high-impact carryovers.
+4. Treat silence as supporting continuity when the original result was demonstrated, comparable fields and prerequisites still match and there is no contradictory evidence. Record exactly which checks support carrying an existing verified rule forward, and set a new `validation` date and patch. Until then the rule earns nothing on the new patch. Retain its provenance. Older sources alone cannot establish a new verified interaction. A missing changelog, unknown version or contradictory evidence warrants an explicit gap. Prioritise rechecking high-impact carryovers.
 5. Reproduce with pinned Preview and engine controls. For uncertain server behaviour inspect existing footage first. Record URL, timestamp, patch evidence, visible loadout, sequence and confounders. Seek both a success and a failed condition. An inaccessible clip, title or description is only a lead.
 6. Before proposing a character build, try existing recordings, comparable builds, shared setups and the cheapest controlled test that isolates the rule. If blocked, record what was tried, the remaining question and the minimum capture needed. Continue another task. Never infer disproof from an absent proc.
 
 ## Scheduling and handoff
 
 First contain illegal or unearned score credit. Next prioritise winner changes, widespread dependencies and cutoff changes. Then handle local score differences and unresolved coverage gaps. Sort by likely effort inside each group. Batch simple file checks, then isolated probes, then multi-system and gameplay questions. Start a difficult high-impact investigation alongside quick checks. Revisit the oldest deferred claim each batch. Avoid treating an unmeasured mechanism as low impact.
-
-Suggested first batch for Comet
-
-| Owner | Assignment | Return |
-|---|---|---|
-| Evidence agent | `breach_flame_uptime` | Compare default, zero and observed stack counts. Find versioned stack and uptime evidence. |
-| Rotation agent | `living_bomb_fire_pickup` | Trace threshold, paid casts, detonation, collection and first eligible consuming cast. |
-| Gameplay agent | `comet_close_cast_control` | Compare near and far single casts, first free movement, release and impact. Exclude queued casts and dodges. |
-| Integrator | Baselines, conflicts and independent review | Check negative controls, rerun affected profiles and update the shared registry and priorities. |
 
 Assign one claim and one writable area per agent. Parallel researchers can return proposed registry edits keyed by ID. Use separate worktrees for overlapping code changes. A later agent can independently review the same claim. Keep private inputs and generated reports outside the public repository.
 

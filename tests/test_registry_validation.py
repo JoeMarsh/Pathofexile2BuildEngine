@@ -38,7 +38,7 @@ def test_original_registry_is_clean_and_every_verified_rule_can_be_enforced():
     found = rv.validate(RAW, root=ROOT)
     assert found.errors == [] and found.credit_blockers == {}
     reg = mp.load_verified_interactions()
-    assert len(reg.verified()) == 11 and reg.credit_blocked() == []
+    assert len(reg.verified()) == 14 and reg.credit_blocked() == []
     assert all(r.evidence.get("patch") == reg.game_patch for r in reg.verified())
 
 
@@ -172,9 +172,9 @@ def test_migration_report_runs_and_lists_each_verified_rule(tmp_path):
     assert done.returncode == 0, done.stderr
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["client_index_checked"] is False and report["errors"] == []
-    assert len(report["verified_rules"]) == 11 and all(r["safe_to_enforce"] for r in report["verified_rules"])
+    assert len(report["verified_rules"]) == 14 and all(r["safe_to_enforce"] for r in report["verified_rules"])
     undeclared = [r["id"] for r in report["verified_rules"] if not r["parts"]]
-    assert len(undeclared) == 5, "five verified rules still price without separated parts; listed for Phase B"
+    assert undeclared == [], "every verified rule names its parts"
 
 
 LOG = {"level": "strong", "checked": "2026-12-23", "patch": RAW["game_patch"], "sources": ["client row 1", "film A"],

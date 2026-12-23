@@ -1466,11 +1466,15 @@ def _build_stage_play_tip(
             f"{pivot_prefix}Cast Unearth{extra} into packs to deal immediate AoE damage and raise temporary Bone Construct minions alongside {active_gem.name}."
         )
 
+    clear_name = next((str(g["name"]) for g in sec_groups if g.get("role") == "clear" and g.get("name")), "")
     combo_names = [
         str(g.get("name") or "")
         for g in sec_groups
         if g.get("role") in ("combo", "co_dps") and g.get("name")
     ]
+    if clear_name and clear_name != active_gem.name:
+        weave = f", weaving {combo_names[0]}" if combo_names else ""
+        return f"{pivot_prefix}Clear packs with {clear_name}. Use {active_gem.name} on bosses and tanky rares{weave}."
     if combo_names:
         c0 = combo_names[0]
         if c0 == "Tempest Bell":
@@ -3066,7 +3070,7 @@ def _priced_site_build(worker, gd, econ, e, budget_name, one_button):
     try:
         build: PricedBuild = simulate_restored(worker, gd, e, restore_priced_build(worker, gd, econ, e),
                                                seed=PAGE_SEED, boss_runs=60, map_runs=50)
-        build.spec["includeExports"] = True
+        build.spec = dict(build.encounter.published(build.spec), includeExports=True)
         build.evaluation = worker.evaluate_spec(build.spec)
         _check_eval(build.evaluation)
     except Rejected as exc:

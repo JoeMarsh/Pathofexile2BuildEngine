@@ -664,6 +664,16 @@ def test_full_catalog_spectre_support_joint_discovery_and_hotfix9_invariants(env
     assert win_cnt >= 1
     assert win_ev.stats.spirit_unreserved >= -1e-4
 
+    # With nothing left to spend, no finalist may carry a support that has to be bought
+    from poe2_engine.optimizer import _affordable_supports
+    *_, poor = optimize_captured_minion_and_supports(
+        worker, gd, witch, infernalist, tier.character_level, spec_gem,
+        [], sp_spirits, sp_gear, [witch.start_node_id], {}, tier,
+        config=dict(HONEST_BOSS_CONFIG), utility_groups=sp_utils,
+        top_k_finalists=2, support_allowance=0.0, economy=econ,
+    )
+    assert poor and all(_affordable_supports([gd.find_gem(n) for n in row["supports"]], 0.0, econ) for row in poor)
+
     # Verify full Spectre build passes PoB2-Witnessed Mechanical Verifier + XML round-trip!
     full_sp_spec = _build_spec_dict(
         witch, infernalist, tier.character_level, spec_gem, win_sups, sp_spirits, sp_gear,

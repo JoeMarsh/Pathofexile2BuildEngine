@@ -114,8 +114,9 @@ def test_states_without_numbers_ask_their_rule(gd):
         cfg, rules = earned(gd, skill, st, *groups)
         return rule in rules and not cfg.get(key)
 
-    assert asks("open_weakness_window", "conditionEnemyHasOpenWeakness", "Maul",
-                stats(allocatedAscNotables=["Predatory Instinct"]))
+    cfg, _ = earned(gd, "Maul", stats(allocatedAscNotables=["Predatory Instinct"]))
+    assert cfg["conditionEnemyHasOpenWeakness"], "verified, the bridge counts it for 34%"
+    assert "conditionEnemyHasOpenWeakness" not in earned(gd, "Maul", stats())[0]
     assert asks("critical_weakness_from_mark", "enemyCriticalWeaknessStacks", "Ice Shot",
                 stats(allocatedAscNotables=["Bullseye"], canApplyCriticalWeakness=True))
     slam = group("Earthquake", "Exploit Weakness", consumes_armour_break=True)

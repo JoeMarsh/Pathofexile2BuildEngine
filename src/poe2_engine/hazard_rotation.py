@@ -76,8 +76,8 @@ def hazard_actions(gd, main, witnesses, one_button):
     return actions
 
 
-def spectral_damage(events):
-    """Limit extraction by both landed attack capacity and available stacks.
+def spectral_damage(events, share=1.0):
+    """Limit extraction by both landed attack capacity and available stacks. `share` of the attacks extract.
 
     A producer's source weight already includes accuracy and Impale chance.
     Mix stored damage by actual stack production. Each extraction adds the
@@ -92,7 +92,7 @@ def spectral_damage(events):
         # One skill can apply on crit and extract on its noncritical hits.
         # Preview weights capacity by eligible outcomes before accuracy.
         if w.spectral_hit_multiplier and not w.impale_chance and w.average_damage > 0:
-            consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit
+            consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit * share
             demand += consumes
             capacity += consumes * (w.spectral_hit_multiplier + w.spectral_area_multiplier)
     if stacks <= 0 or demand <= 0:
@@ -102,7 +102,7 @@ def spectral_damage(events):
 
 
 def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
-    from .official_credit import allowed
+    from .official_credit import allowed, cautious_rate
     from .trigger_rotation import _compatible, _with_costs
 
     actions = hazard_actions(gd, main, ev.group_witnesses, one_button)
@@ -124,10 +124,12 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     dart = darts[0]
     if dart.included_in_full_dps or dart.own_dps <= 0:
         return st, ""
-    dps = st.effective_dps + dart.own_dps + sum(w.average_damage * n for w, n in events[1:])
-    note = [f"{grant.gem_name} {dart.trigger_rate:.3f}/s"]
+    # One dart of a cross can hit a target, and not every cross sends one its way.
+    hits = cautious_rate("dart_traps_on_hazards")
+    dps = st.effective_dps + dart.own_dps * hits + sum(w.average_damage * n for w, n in events[1:])
+    note = [f"{grant.gem_name} {dart.trigger_rate:.3f}/s, {hits:.0%} hit"]
     note.extend(f"{w.gem_name} {n:.3f}/s" for w, n in actions)
-    spectral, count = spectral_damage(events + [(dart, dart.trigger_rate)])
+    spectral, count = spectral_damage(events + [(dart, dart.trigger_rate)], cautious_rate("spectral_impale_extraction"))
     if spectral and not allowed("spectral_impale_extraction", "extraction", actor=grant.gem_name, action=main.gem_name,
                                 source="hazard_rotation"):
         spectral = 0.0

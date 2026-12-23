@@ -41,7 +41,8 @@ def test_full_leech_retention_is_not_an_overflow_grant():
     assert p.balance == 85
 
 
-def test_cold_life_cycle_and_tail_across_mana_wait():
+def test_cold_life_cycle_and_tail_across_mana_wait(monkeypatch):
+    monkeypatch.setattr("poe2_engine.charge_cycle.REFILL_PAUSE", 0.)  # The numbers below are easier to follow without it.
     s = replace(BuildStats.from_dict({}), life=100, average_burst_hits=1, speed=2,
                 hit_chance=100, removable_frenzy=1, mana_unreserved=100, mana_regen=10, mana_cost=20)
     main = GroupWitness(1, "Main", "Strike", recovery=hit(100))

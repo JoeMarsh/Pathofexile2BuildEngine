@@ -155,10 +155,21 @@ def _is_barricade(gem, stats, gd):
     return gem.name.strip().lower() == "shield wall"
 
 
+def warcry_period(gw: GroupWitness) -> float:
+    """Seconds from one use of a warcry to the next, or 0 for other skills. PoB counts the bonus of a cry that is used
+    whenever it is ready, so every use has to be paid: its own cast (0.8 seconds in the client) and then the cooldown."""
+    return gw.cooldown + gw.warcry_cast_time if gw.cooldown > 0 and gw.gem_name.strip().lower().endswith(" cry") else 0.0
+
+
 def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) -> float:
-    """Mana per second for curses, Marks and Offerings that stay up for the whole fight."""
+    """Mana per second for curses, Marks, Offerings and warcries that are kept up for the whole fight."""
     total = 0.0
+    wall = any(g.index == 1 and g.gem_name.strip().lower() == "shield wall" for g in groups or ())
     for g in () if one_button else groups or ():
+        if warcry_period(g) and g.index != 1 and not wall and not g.label.lower().startswith(
+                ("combo (", "clear", "set-2 clear", "travel (")):  # a wall and a combo pay their own cries
+            total += g.mana_cost / warcry_period(g)
+            continue
         if (g.index == 1 or g.is_reservation or g.is_meta or g.is_herald or g.trigger_rate or g.mana_cost <= 0
                 or not (g.is_curse or g.is_mark or "offering" in g.gem_name.lower())
                 or g.label.lower().startswith(("clear", "set-2 clear", "travel ("))):
@@ -640,7 +651,8 @@ def charge_totem_capacity(gem, stats):
 # Share of releases that land in the timing window, on a boss and on a pack. Lower 95% bound of the uses counted on
 # film, every unclear use a miss, rounded down. The pack share is that of the weaker of two players, 0 is not counted.
 TIMED_RELEASES = {"Snipe": (0.7, 0.0), "Perfect Strike": (0.65, 0.0), "Gathering Storm": (0.65, 0.55)}
-# Share of a boss's Freezes that the player's Snipe Consumes before they end. Same bound, 24 of 33 on film in patch 1.0.
+# Share of a boss's Freezes that the player's Snipe Consumes before they end. 31 of 43 on film in patch 1.0, 12 of 18 on
+# unedited film. Nearly all of them are bow attacks that Freeze by themselves.
 CONSUMED_FREEZES = 0.5
 # Time from the start of a Freeze until the player begins to charge Snipe.
 FREEZE_REACTION_SECONDS = 0.5
@@ -686,14 +698,28 @@ def one_large_ignite(stats: BuildStats) -> bool:
         "overlap_single_ignite", "merged_hit", source="rotation_optimizer")
 
 
-def merged_ignite(stats: BuildStats) -> float:
-    """The Ignite that grows with the overlap."""
-    return max(0.0, stats.ignite_dps) if one_large_ignite(stats) else 0.0
+def ignite_growth(stats: BuildStats, overlap: float) -> float:
+    """How many projectiles size the Ignite of a use whose projectiles hit `overlap` times in all.
+
+    Fragments of one shot land in up to four steps on film, each a Hit of its own, and only the largest one burns.
+    """
+    if overlap <= 1.0 or not one_large_ignite(stats):
+        return 1.0
+    from poe2_engine.official_credit import cautious_rate
+
+    return min(overlap, max(1.0, cautious_rate("overlap_single_ignite") * float(stats.projectile_count or 1.0)))
+
+
+def merged_ignite(stats: BuildStats, overlap: float) -> float:
+    """The part of the Ignite to multiply by the overlap, so that all of it comes to `ignite_growth`."""
+    if overlap <= 1.0:
+        return 0.0
+    return max(0.0, stats.ignite_dps) * (ignite_growth(stats, overlap) - 1.0) / (overlap - 1.0)
 
 
 def overlapped_dps(stats: BuildStats, overlap: float) -> float:
     """Damage per second of a use whose projectiles hit together. Separate hits leave only their strongest Ignite burning."""
-    burn = min(stats.effective_dps, max(0.0, stats.ignite_dps - merged_ignite(stats)))
+    burn = min(stats.effective_dps, max(0.0, stats.ignite_dps - merged_ignite(stats, overlap)))
     return (stats.effective_dps - burn) * overlap + burn
 
 
@@ -706,13 +732,14 @@ def overlap_gain(stats: BuildStats, overlap: float) -> float:
 # relative to that part. The client keeps the first slam at half of the second on every level.
 # Tempest Flurry strikes 1, 1, 3 and 1 times in four uses. The last has 4.52 against 1.4 of base damage. The third and
 # fourth run at 65% and 55% of the speed.
-# The blade at the end of Earthrend's fissure deals 0.55 of the fissure and hit a lone boss in 22 of 30 uses. Blade Plunge
+# The blade at the end of Earthrend's fissure deals 0.55 of the fissure. How often it hits is not known, the counted player
+# has two of them. Blade Plunge
 # sends its three fissures to three sides. Its blade deals 0.89 of the plunge and hit a boss of human size in 2 of 6 uses.
-# The final spike of Glacial Cascade has 3.74 against 1.25 of base damage and hit a lone boss next to the wave in 35 of 51
-# uses, with the player about 5 m away.
+# The final spike of Glacial Cascade has 3.74 against 1.25 of base damage and hit a lone boss next to the wave in 4 of 7
+# uses of patch 1.0, low end 0.23, with the player about 5 m away.
 PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5), "Tempest Flurry": ("tempest_flurry", 1, 0.54),
-                 "Earthrend": ("earthrend", 1, 0.4), "Blade Plunge": ("blade_plunge", 1, 0.3),
-                 "Glacial Cascade": ("glacial_cascade", 1, 2.0)}
+                 "Earthrend": ("earthrend", 1, 0.0), "Blade Plunge": ("blade_plunge", 1, 0.3),
+                 "Glacial Cascade": ("glacial_cascade", 1, 0.7)}
 
 
 def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[GroupWitness] | None) -> float:
@@ -736,7 +763,7 @@ def frozen_snipe(main_gem: GemInfo, group_witnesses: list[GroupWitness] | None) 
     ready = [g for g in group_witnesses or () if g.index != 1 and g.gem_name == "Snipe" and g.frozen_part_damage > 0
              and not (g.is_meta or g.is_reservation or g.is_minion or g.trigger_rate)
              and main and g.weapon_set in (0, main.weapon_set)]
-    if not ready or main_gem.name == "Snipe" or not allowed(
+    if not ready or main_gem.name == "Snipe" or "attack" not in (main_gem.tags or ()) or not allowed(
             "perfect_timing_release", "snipe", actor="Snipe", action=main_gem.name, amount=TIMED_RELEASES["Snipe"][0],
             unit="share", source="rotation_optimizer") or not allowed(
             "boss_frozen_uptime", "snipe_release", actor="Snipe", action=main_gem.name, amount=CONSUMED_FREEZES,
@@ -896,12 +923,21 @@ def _paid_boss_cycle(
             return []
         return found
 
+    def _may_shatter(gw: GroupWitness, kind: str) -> bool:
+        """The explosion is paid by the registry. Every way to set it off stands there as its own part."""
+        from poe2_engine.official_credit import allowed
+
+        name = str(gw.gem_name or "").strip().lower()
+        part = "shield_charge" if name == "shield charge" else {"attack": "slam", "totem": "totem_slam"}.get(kind, kind)
+        return allowed("shield_wall_slam_shatter", part, actor=main_gem.name, action=gw.gem_name,
+                       source="rotation_optimizer")
+
     shatter_gws: list[tuple[GroupWitness, str]] = (
-        [(gw, k) for gw in (group_witnesses or ()) if (k := _gw_shatter_kind(gw))]
-        if not one_button
+        [(gw, k) for gw in (group_witnesses or ()) if (k := _gw_shatter_kind(gw)) and _may_shatter(gw, k)]
+        if not one_button and _is_barricade(main_gem, stats, game_data)
         else []
     )
-    shatter_pair = bool(shatter_gws) and _is_barricade(main_gem, stats, game_data)
+    shatter_pair = bool(shatter_gws)
     # A direct slam alternates with placement. A deployed totem has an
     # independent attack clock. Warcry activation and cooldown are distinct.
     shatter_alt_base_dps: float | None = None
@@ -916,6 +952,8 @@ def _paid_boss_cycle(
     # - Manual self-cast Curses: 0.068 (cast + 1.5s ground activation delay), or 0.095 each when >=2 manual
     #   curses require Whispers of Doom ("Double Activation Delay of Curses" -> ~3.0s delay).
     # - Manual Marks: 0.050; other manual utility/exposure/empower casts: 0.048.
+    # - Warcries: their measured cast time once per cooldown.
+    warcry_time = 0.0
     n_manual_curses = 0
     n_manual_marks = 0
     n_meta_wrappers = 0
@@ -949,7 +987,11 @@ def _paid_boss_cycle(
             n_manual_curses += 1
         elif gw.is_mark:
             n_manual_marks += 1
-        elif not lbl_low.startswith("combo (") and not is_instant(game_data, gw.gem_name):
+        elif lbl_low.startswith("combo (") or is_instant(game_data, gw.gem_name):
+            continue
+        elif warcry_period(gw):
+            warcry_time += gw.warcry_cast_time / warcry_period(gw)
+        else:
             other_manual_utils.add(gw.index)
     curse_per_btn = 0.095 if n_manual_curses >= 2 else 0.068
     raw_util_overhead = (
@@ -957,6 +999,7 @@ def _paid_boss_cycle(
         + n_manual_marks * 0.050
         + n_meta_wrappers * 0.030
         + len(other_manual_utils) * 0.048
+        + warcry_time
     )
     util_overhead = min(0.28, raw_util_overhead)
     storm_keeps_falling = False
@@ -979,6 +1022,8 @@ def _paid_boss_cycle(
             continue
         if one_button and gw.index != 1 and not gw.is_minion and not gw.is_meta:
             continue
+        if gw.index != 1 and gw.label.lower().startswith(("clear", "set-2 clear")):
+            continue  # only used on packs
         if gw.consumes_freeze:
             continue
         if game_data is not None and len(gw.gems) > 1:
@@ -1216,6 +1261,9 @@ def _paid_boss_cycle(
             wall_speed = max(0.25, (wall and wall.speed) or stats.speed or 1.0)
             wall_dps = (wall and wall.own_dps) or stats.combined_dps or stats.total_dps or stats.effective_dps
             wall_hit = wall_dps / wall_speed
+            if requires_wall_shatter(main_gem):  # a wall that stays up is lost time, in the damage and in every replay
+                from .official_credit import cautious_rate
+                util_overhead = 1.0 - (1.0 - util_overhead) * cautious_rate("shield_wall_slam_shatter")
             best_paid = 0.0
             from .shatter_timing import shatter_period
             try:
@@ -1748,10 +1796,11 @@ def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo
 
 
 def _solo_pack_config(earned_cfg, level, main_skill):
-    """A fresh pack has not paid for a boss opener or a wall trigger."""
+    """A fresh pack has not paid for a boss opener or a wall trigger, and only Rare and Unique enemies have Weaknesses."""
     cfg = dict(earned_cfg or HONEST_BOSS_CONFIG)
     for key in ("conditionEnemyFrozen", "ascDetonatedByDetonator", "conditionShieldWallSlammed",
-                "conditionEnemySunderedArmour", "pustuleDamageTaken"):
+                "conditionEnemySunderedArmour", "pustuleDamageTaken", "conditionEnemyHasOpenWeakness",
+                "conditionOpenWeaknessEnemyPresence"):
         cfg.pop(key, None)
     if main_skill in ("Shield Wall", "Sunder"):
         cfg.pop("conditionEnemyArmourBroken", None)
@@ -1792,15 +1841,19 @@ def optimize_clear_rotation(
     kept_partner_gem: GemInfo | None = None,
     verified_spec: dict[str, Any] | None = None,
     options: list | None = None,
+    links: dict[str, dict[str, Any]] | None = None,
+    imported: Any | None = None,
 ) -> tuple[GemInfo | None, EvaluationResult | None]:
     """Independently select the highest-throughput pack-clear skill & PoB2-scored supports for Mapping (Set 2).
 
     The ranking is an estimate. `options` collects every priced skill as (gem, evaluation, needs its own gem group),
-    best first and with None for the main skill, so that the caller can compare them in maps.
+    best first and with None for the main skill, so that the caller can compare them in maps. `links` collects the gem
+    group that was priced for each new skill. `imported` is a finished build (`pob_optimizer._ImportedLoadout`). Then
+    only the skills that it holds compete, with their own links.
     """
-    from poe2_engine.optimizer import _build_spec_dict
+    from poe2_engine.optimizer import _build_spec_dict, has_free_skill_slot
     from poe2_engine.trainer import sync_main_skill_stat_set
-    from poe2_engine.synergy import candidate_clear_skills, is_one_button_skill, is_slow_boss_nuke
+    from poe2_engine.synergy import candidate_clear_skills, is_one_button_skill, is_slow_boss_nuke, own_clear_skills
 
     if "minion" in {t.lower() for t in main_gem.tags}:
         return None, tree_sol.ws2_evaluation  # see trainer._army_against_packs
@@ -1821,17 +1874,29 @@ def optimize_clear_rotation(
     # Packs are attacked with the weapons and the passives of the set that the main skill is bound to. The other set can
     # hold the weapons of a setup, and the gear plan of a fresh build does not even know them.
     active_ws = main_weapon_set(verified_spec)
-    idle = set(tree_sol.weapon_set1_nodes if active_ws == 2 else tree_sol.weapon_set2_nodes)
-    clr_nodes = [n for n in dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes])
+    auras = {g["gems"][0]["name"]: g["gems"] for g in (verified_spec or {}).get("skills", ())[1:]
+             if g.get("gems") and g.get("enabled", True)}
+
+    def alone(gem, supports, config):
+        """The loadout with this one skill and the auras."""
+        if imported is not None:
+            return imported.alone(gem, supports, config)
+        idle = set(tree_sol.weapon_set1_nodes if active_ws == 2 else tree_sol.weapon_set2_nodes)
+        nodes = [n for n in dict.fromkeys([*tree_sol.main_nodes, *tree_sol.weapon_set2_nodes, *tree_sol.ascendancy_nodes])
                  if n not in idle]
+        spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
+            config, active_weapon_set=active_ws,
+            utility_groups=[], game_data=game_data, main_count=1, one_button=True,
+        )
+        for group in spec["skills"][1:]:  # with their own links, and without the bonus of an unearned Mark
+            if group["gems"][0]["name"] in auras:
+                group["gems"] = copy.deepcopy(auras[group["gems"][0]["name"]])
+        return spec
 
     # 1. Baseline: Main skill solo pack-clear on Normal/Rare mobs (unfrozen 1-button pack clear)
-    main_pack_spec = _build_spec_dict(
-        cls, asc, tier.character_level, main_gem, main_supports, spirit_gems, gear,
-        clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-        pack_cfg, active_weapon_set=active_ws,
-        utility_groups=[], game_data=game_data, main_count=1, one_button=True,
-    )
+    main_pack_spec = alone(main_gem, main_supports, pack_cfg)
     sync_main_skill_stat_set(main_pack_spec, main_gem, gear.offense_profile, game_data=game_data)
     main_reference = ev_main_pack = worker.evaluate_spec(main_pack_spec)
     from poe2_engine.trigger_rotation import apply_granted_rotation
@@ -1948,13 +2013,16 @@ def optimize_clear_rotation(
             equipped_partner_supports[lead_name.lower()] = lead_sups
     # A retained boss payoff (e.g. Snipe for Ice Shot) must pass the same
     # pack-clear timing constraints as independently discovered candidates.
-    if (
+    if imported is not None:
+        candidates = own_clear_skills(main_gem, game_data, verified_spec["skills"][1:])
+        enable_weapon_sets = False
+    elif (
         kept_partner_gem is not None and kept_partner_gem.name != main_gem.name
         and not is_slow_boss_nuke(kept_partner_gem) and kept_partner_gem.cooldown <= 1.5
         and is_one_button_skill(kept_partner_gem, game_data=game_data)[0]
     ):
         candidates.append(kept_partner_gem)
-    if enable_weapon_sets:
+    if enable_weapon_sets and has_free_skill_slot(verified_spec):
         # Some may need attributes that the build lacks, so there are more than get priced.
         for cg in candidate_clear_skills(main_gem, game_data, limit=6):
             if all(cg.name != x.name for x in candidates) and cg.name != main_gem.name:
@@ -1981,12 +2049,7 @@ def optimize_clear_rotation(
                 if game_data.can_support_gem(cand, s)
                 and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
             ]
-            cand_spec = _build_spec_dict(
-                cls, asc, tier.character_level, cand, eq_sups, spirit_gems, gear,
-                clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                cand_cfg, active_weapon_set=active_ws,
-                utility_groups=[], game_data=game_data, main_count=1, one_button=True,
-            )
+            cand_spec = alone(cand, eq_sups, cand_cfg)
         else:
             # Lineage supports are left out. Nothing here pays for them or sees one that the build already uses.
             pool = [
@@ -1998,12 +2061,7 @@ def optimize_clear_rotation(
                 and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
             ]
             seed_sups = pool[:max_sups]
-            cand_spec = _build_spec_dict(
-                cls, asc, tier.character_level, cand, seed_sups, spirit_gems, gear,
-                clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                cand_cfg, active_weapon_set=active_ws,
-                utility_groups=[], game_data=game_data, main_count=1, one_button=True,
-            )
+            cand_spec = alone(cand, seed_sups, cand_cfg)
             try:
                 ev_seed = worker.evaluate_spec(cand_spec)
                 if ev_seed.ok and not _attributes_met(ev_seed.stats):
@@ -2043,12 +2101,7 @@ def optimize_clear_rotation(
                         if len(chosen_sups) >= max_sups:
                             break
                     if chosen_sups:
-                        cand_spec = _build_spec_dict(
-                            cls, asc, tier.character_level, cand, chosen_sups, spirit_gems, gear,
-                            clr_nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
-                            cand_cfg, active_weapon_set=active_ws,
-                            utility_groups=[], game_data=game_data, main_count=1, one_button=True,
-                        )
+                        cand_spec = alone(cand, chosen_sups, cand_cfg)
             except Exception:
                 pass
         # Charge-then-slam skills (e.g. Stampede) deliver their terminal slam statSet
@@ -2078,6 +2131,8 @@ def optimize_clear_rotation(
         c_score = score_pack_clear_capability(cand, ev_cand, game_data)
         threshold = 1.00 if already_equipped else 1.18
         priced.append((c_score, cand, ev_cand, not already_equipped))
+        if links is not None and not already_equipped:
+            links[cand.name] = cand_spec["skills"][0]
         if c_score > best_score * threshold:
             best_score = c_score
             best_gem = cand

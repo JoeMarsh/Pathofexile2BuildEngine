@@ -22,12 +22,11 @@ def test_experimental_finalist_is_replayed_with_same_seed_and_rules_reset():
         return SimpleNamespace(combined_sim_score=value)
 
     report = opt._research_comparison(
-        simulate, [("optimized", "build", [], 50, 45), ("experimental", "candidate", [], 50, None)],
+        simulate, [("optimized", "build", 50, 45), ("experimental", "candidate", 50, None)],
         trainer_status="experimental",
     )
     assert [active for _, active, _ in calls] == [True, False, True]
-    assert all(settings == dict(wits_for_sim=[], seed=2026, boss_runs=24, map_runs=24)
-               for _, _, settings in calls)
+    assert all(settings == opt.LIST_FIGHTS for _, _, settings in calls)
     assert report["selected"] == "experimental"
     assert report["rows"][1]["verified_fitness"] == joint_fitness(50, 20)
     assert report["rows"][1]["experimental_fitness"] == joint_fitness(50, 90)
@@ -38,7 +37,7 @@ def test_experimental_finalist_is_replayed_with_same_seed_and_rules_reset():
 def test_no_active_assumptions_has_no_research_winner():
     report = opt._research_comparison(
         lambda *args, **kw: SimpleNamespace(combined_sim_score=95),
-        [("optimized", None, [], 40, 30)], trainer_status="constrained",
+        [("optimized", None, 40, 30)], trainer_status="constrained",
     )
     assert report["status"] == "no_assumptions" and report["selected"] is None
     assert report["rows"][0]["experimental_fitness"] == joint_fitness(40, 30)
@@ -50,7 +49,7 @@ def test_experimental_tie_retains_verified_choice():
         return SimpleNamespace(combined_sim_score=50)
 
     report = opt._research_comparison(
-        simulate, [(key, None, [], 50, 45) for key in ("original", "optimized", "experimental")],
+        simulate, [(key, None, 50, 45) for key in ("original", "optimized", "experimental")],
         trainer_status="experimental",
     )
     assert report["selected"] == "optimized"
@@ -62,7 +61,7 @@ def test_research_exception_cannot_leave_assumption_enabled():
         raise RuntimeError("failed replay")
 
     with pytest.raises(RuntimeError, match="failed replay"):
-        opt._research_comparison(simulate, [("original", None, [], 40, 30)], trainer_status="constrained")
+        opt._research_comparison(simulate, [("original", None, 40, 30)], trainer_status="constrained")
     assert not applying(RULE)
 
 

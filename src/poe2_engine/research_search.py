@@ -15,16 +15,12 @@ ASSUMPTIONS = {
     "infusion_remnant_supply_rates": "Named suppliers create and deliver infusion remnants at fixed estimated rates.",
     "shard_scavenger_reload_lift": "Shard Scavenger removes 55% of reload time whenever an ailment is consumed.",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
-    "overlap_single_ignite": "The Ignite of a merged Hit grows with every fragment that landed.",
-    "dart_traps_on_hazards": "Each activation of a hazard fires Dart Traps, within their cooldown and stored uses.",
-    "spectral_impale_extraction": "Dart Traps extract spectral Impales, each with its stored damage and one Chaos explosion.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
     "tailwind_between_hits": "Every bolt of a fast skill adds its own Tailwind, up to ten.",
     "critical_weakness_from_mark": "A Mark is consumed at least every 8 seconds, so ten Critical Weakness stay up.",
     "armour_between_consumptions": "The Armour is broken for every hit of the main skill although another skill consumes it.",
     "withering_presence_boss_contact": "The boss stays within 4 metres of the player with every skill.",
-    "open_weakness_window": "A boss has an Open Weakness for about a third of the fight.",
     "ignited_ground_gas_explosion": "Ignited ground dropped while moving sets off gas clouds without a Detonator.",
 }
 _active = ContextVar("research_scenario", default=None)
