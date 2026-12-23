@@ -77,7 +77,8 @@ def test_a_closed_rule_offers_nothing_and_pays_nothing(gd, rule):
     assert is_viable_main_skill(curse) is is_open
     links = [s.name for s in gd.get_compatible_supports(curse)]
     assert (toads.SUPPORT in links) is is_open and (not is_open or links[0] == toads.SUPPORT)
-    assert [s.name for s in toads.with_support(gd, curse, [], tier.support_slots)] == [toads.SUPPORT] * is_open
+    linked = [s.name for s in toads.with_support(gd, curse, [], tier.support_slots)]
+    assert linked[:1] == [toads.SUPPORT] * is_open and set(linked[1:]) <= set(toads.DOOM_LINKS)  # test_doom_blast.py
     pairs = {g.name for _, _, g in enumerate_archetypes(gd, ascendancy_filter="Blood Mage")}
     assert ({"Despair", "Elemental Weakness"} <= pairs) is is_open
     paid = toads.price(LISTED, TOADS)

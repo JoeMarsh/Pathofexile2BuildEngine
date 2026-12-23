@@ -1596,7 +1596,8 @@ def _bind_worn_pair_xml(xml_text, gd):
 # A granted or triggered partner earns damage only through a rule the registry has verified for this main skill. Decay
 # from other attacks (herald_of_chayula_decay_any_attack), Dart Traps (dart_traps_on_hazards) and the copies of Blazing
 # Vortex (blazing_vortex_copies) are unverified. An import earns nothing for any of them.
-_GRANT_RULES = {("Blade Vortex", "decay"): "blade_vortex_herald_of_chayula_decay"}
+_GRANT_RULES = {("Blade Vortex", "decay"): "blade_vortex_herald_of_chayula_decay",
+                ("Ethereal Knives", "decay"): "herald_of_chayula_decay_any_attack"}
 
 
 def _pays_with(gd, gem, group):

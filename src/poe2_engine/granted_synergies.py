@@ -72,6 +72,20 @@ def _copy_candidate(main: GemInfo) -> bool:
     return "projectile" in main.tags and "detonator" in main.description.lower()
 
 
+# The share of one volley that adds Decay, for volleys whose hits were counted on film. Three volleys of Ethereal Knives
+# showed at least 0.99, 0.79 and 0.43 of the largest volley possible. The low end of the 90% interval of their mean is
+# 0.26. Every other attack still waits for its own count.
+DECAY_VOLLEYS = {"Ethereal Knives": 0.25}
+
+
+def feeds_decay_by_volley(main: GemInfo) -> bool:
+    """May this volley earn the Decay explosion? Without the rule a build with the herald is written as before."""
+    from .official_credit import allowed
+
+    return main.name in DECAY_VOLLEYS and allowed(
+        "herald_of_chayula_decay_any_attack", "decay", actor="Herald of Chayula", action=main.name, source="search")
+
+
 def _role(main: GemInfo, grant: GemInfo) -> str:
     if main.id == grant.id or "attack" not in main.tags:
         return ""
@@ -80,7 +94,8 @@ def _role(main: GemInfo, grant: GemInfo) -> str:
     desc = grant.description.lower()
     if "hazard" in main.tags and "triggered when your hazards" in desc:
         return "hazard trigger"
-    if "sustained" in main.tags and "herald" not in main.tags and "attack hits inflict decay" in desc:
+    if "herald" not in main.tags and "attack hits inflict decay" in desc and (
+            "sustained" in main.tags or feeds_decay_by_volley(main)):
         return "decay"
     if _copy_candidate(main) and "attack" in grant.tags and "copied projectiles" in desc:
         return "projectile copy"
@@ -92,6 +107,10 @@ def proven_notable(gd: GameData, asc_name: str, main: GemInfo) -> str:
     from .official_credit import allowed
     from .pob_optimizer import _GRANT_RULES
 
+    if main.name in DECAY_VOLLEYS:
+        # The knives also do well without the herald. A saved build tuned with it ended at 49.4 points and at 50.1 without,
+        # so `discovery_blueprints` offers it as one way among others.
+        return ""
     for nid in sorted(gd.ascendancy_graphs.get(asc_name, ())):
         node = gd.nodes[nid]
         for grant in _grants(gd, "\n".join(node.get("stats") or ())):
@@ -109,7 +128,7 @@ def discovery_blueprints(gd: GameData, asc_name: str, main_gem: GemInfo) -> list
     variants = melee_blueprints(gd, main_gem)
     if "attack" not in main_gem.tags:
         return variants
-    eligible = {"hazard", "sustained"}.intersection(main_gem.tags)
+    eligible = {"hazard", "sustained"}.intersection(main_gem.tags) or feeds_decay_by_volley(main_gem)
     for nid in sorted(gd.ascendancy_graphs.get(asc_name, ())) if eligible else ():
         node = gd.nodes[nid]
         for grant in _grants(gd, "\n".join(node.get("stats") or ())):
@@ -124,7 +143,7 @@ def discovery_blueprints(gd: GameData, asc_name: str, main_gem: GemInfo) -> list
                 offense_profile="elemental_hit" if elemental else "hit_crit",
                 defense_profile="ci_evasion_es",
             )
-            if role == "decay":
+            if role == "decay" and "sustained" in main_gem.tags:
                 seed["locked_supports"] = ["Rapid Attacks II", "Excision", "Durability II"]
             elif role == "hazard trigger":
                 seed["locked_supports"] = ["Cooldown Recovery II", "Multitrap"]
@@ -209,7 +228,7 @@ def append_granted_groups(
         if role == "decay" and gear.searched_payoff:
             skills[-1].update(includeInFullDPS=True, mainActiveSkill=2, searchedPayoff=list(gear.searched_payoff))
 
-    if "sustained" in main.tags or "hazard" in main.tags:
+    if "sustained" in main.tags or "hazard" in main.tags or feeds_decay_by_volley(main):
         for nid in nodes:
             node = gd.nodes.get(nid, {})
             if not node.get("ascendancyName"):

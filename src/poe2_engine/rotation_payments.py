@@ -625,6 +625,10 @@ def scored_evaluation(ev, report, share, before=None):
         return replace(ev, stats=encounter_stats(ev.stats, report.charge_payment, paid)), 1.
     if price.get("payment"):
         return replace(ev, stats=_encounter_stats(ev.stats, dict(price["payment"], dps=paid))), 1.
+    cycle = getattr(report, "freeze_duty_cycle", None)
+    if getattr(cycle, "oil_burn_dps", 0.) > 0:
+        from .oil_rotation import oil_boss_stats
+        ev = replace(ev, stats=oil_boss_stats(ev.stats, cycle))
     if price:
         return replace(ev, stats=replace(ev.stats, effective_dps=ev.stats.effective_dps * price["factor"])), share
     return ev, share

@@ -205,6 +205,8 @@ class BuildStats:
     first_ailment_dps: float = 0.0  # the same after one use, critical or not
     ailment_seconds: float = 0.0
     ignite_dps: float = 0.0
+    ignite_per_damage: float = 0.0  # burn per second for each point of unmitigated Fire damage added to the Hit
+    ignite_duration: float = 0.0
     poison_dps: float = 0.0
     impale_dps: float = 0.0
     physical_dps: float = 0.0
@@ -299,6 +301,7 @@ class BuildStats:
     spread_std_dev: float = 0.0
     consumes_freeze: bool = False
     discharge_hit: float = 0.0  # average blast of Elemental Discharge on the main skill after a consumed Ignite
+    pack_share: float = 1.0  # of effective_dps that also counts against packs and rare monsters
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
     minion_area_radius: float = 0.0  # of the Minion's priced skill, in PoB units of 0.1 m
@@ -561,6 +564,8 @@ class BuildStats:
             first_ailment_dps=max(0.0, float(d.get("firstAilmentDPS") or 0)),
             ailment_seconds=max(0.0, float(d.get("ailmentSeconds") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
+            ignite_per_damage=max(0.0, float(d.get("ignitePerDamage") or 0)),
+            ignite_duration=max(0.0, float(d.get("igniteDuration") or 0)),
             poison_dps=max(0.0, float(d.get("poisonDPS", 0.0) or 0.0)),
             impale_dps=max(0.0, float(d.get("impaleDPS", 0.0) or 0.0)),
             physical_dps=max(0.0, float(d.get("physicalDPS", 0.0) or 0.0)),
@@ -725,6 +730,8 @@ class GroupWitness:
     trap_limit: float = 0.0
     ignite_dps: float = 0.0
     ignite_duration: float = 0.0
+    oil_ignite_damage: float = 0.0  # what the Oil Ground of this skill adds to the Ignite that lights it
+    oil_seconds: float = 0.0
     poison_dps: float = 0.0
     poison_duration: float = 0.0
     poison_stacks_max: float = 0.0
@@ -907,6 +914,8 @@ class GroupWitness:
             trap_limit=max(0.0, float(d.get("trapLimit") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDps") or 0)),
             ignite_duration=max(0.0, float(d.get("igniteDuration") or 0)),
+            oil_ignite_damage=max(0.0, float(d.get("oilIgniteDamage") or 0)),
+            oil_seconds=max(0.0, float(d.get("oilSeconds") or 0)),
             poison_dps=max(0.0, float(d.get("poisonDps") or 0)),
             poison_duration=max(0.0, float(d.get("poisonDuration") or 0)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax") or 0)),
@@ -1079,6 +1088,15 @@ def register_wasm_bridge(fn: Any) -> None:
     _WASM_BRIDGE = fn
 
 
+# Skills whose client text names more strikes per use than Preview pays: the id and the part of the registry rule that has
+# to be open. lua/engine_bridge.lua holds the counts.
+STRIKES_PER_USE = {
+    "Bloodied Blade": ("ChannelledBloodiedBladePlayer", "strikes_per_use"),
+    "Shadow Extraction": ("ShadowExtractionPlayer", "strikes_per_use"),
+    "Shadow Assault": ("ShadowAssaultPlayer", "shadow_assault"),
+}
+
+
 class PoBWorker:
     """In-process warm Path of Building 2 LuaJIT (or browser WASM) evaluator."""
 
@@ -1095,6 +1113,7 @@ class PoBWorker:
         self._L: int | None = None
         self._dll_dir_handle: Any = None
         self._use_wasm: bool = _WASM_BRIDGE is not None
+        self._strikes_open = ""
         self._boot()
 
     def _boot(self) -> None:
@@ -1174,7 +1193,19 @@ class PoBWorker:
         self._dll.lua_settop(self._L, 0)
         return val
 
+    def _open_strikes(self) -> None:
+        """Let the bridge pay every strike of one use, but only while the registry rule does."""
+        from .official_credit import allowed
+
+        ids = ",".join(sorted(i for i, part in STRIKES_PER_USE.values()
+                              if allowed("dual_wield_hits_per_attack", part, source="pob_runtime")))
+        if ids != self._strikes_open:
+            self._strikes_open = ids
+            self._call_json("ENGINE_STRIKES_PER_USE", ids)
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
+        if arg and any(name in arg for name in STRIKES_PER_USE):
+            self._open_strikes()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

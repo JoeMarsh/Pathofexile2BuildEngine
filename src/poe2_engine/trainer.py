@@ -2676,8 +2676,9 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
             boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button),
             es_share=energy_shield_share(
                 boss_for_sim.stats, 1.0 if pool_pays else ver_rep.freeze_duty_cycle.mana_throttle_mult)))
+    oil_burn = getattr(ver_rep.freeze_duty_cycle, "oil_burn_dps", 0.0) if ver_rep.valid else 0.0
     rare_stats = rare_rotation_stats(
-        boss_for_sim.stats, gem, eff_combo_mult, witnessed,
+        boss_for_sim.stats, gem, eff_combo_mult, max(0.0, witnessed - oil_burn),
     ) if ver_rep.valid else None
     if map_eval_for_sim is None and "minion" in gem.tags and ver_rep.valid and not is_stage1_screen:
         map_eval_for_sim = _army_against_packs(worker, gem, final_spec, boss_for_sim, tree_sol.evaluation)
@@ -2693,6 +2694,11 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         one_button=one_button,
         geometry_resolver=_resolve_geo,
     )
+    if oil_burn > 0:
+        # The grenade is priced for one boss. Packs and rares share the time it takes and get no larger Ignite.
+        from .oil_rotation import oil_boss_stats
+        map_eval_for_sim = map_eval_for_sim or boss_for_sim
+        boss_for_sim = replace(boss_for_sim, stats=oil_boss_stats(boss_for_sim.stats, ver_rep.freeze_duty_cycle))
     main_geo_sim = _resolve_geo(gem, boss_for_sim.stats)
     clear_geo_sim = _resolve_geo(
         active_clear_gem,

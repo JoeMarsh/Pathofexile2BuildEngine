@@ -1135,7 +1135,7 @@ class GameData:
         allowed_tier0_non_lineage: frozenset[str] = frozenset()
         # Signature PoE2 0.5 Lineage supports whose grants_active_skill is a core scaling mechanic
         from . import discharge
-        from .toads import SUPPORT as toad_support, carries as carries_toads
+        from .toads import DOOM_LINKS, SUPPORT as toad_support, carries as carries_toads, doom_open
 
         discharge_offered = discharge.offered(active_gem)
 
@@ -1144,6 +1144,7 @@ class GameData:
             "trickster's shard",
             *([toad_support.lower()] if carries_toads(active_gem) else ()),
         })
+        doom_links = DOOM_LINKS if doom_open(active_gem) else ()
         # In PoE2 0.5, these Tier-II supports are unconditional DPS multipliers while their Tier-III counterparts
         # are conditional/tradeoff sidegrades (e.g. Rapid Casting III needs multiple different spells; Rapid Attacks III
         # lowers Damage; Elemental Armament III blocks ailments; Crescendo III changes Final Strike; Eternal Flame III needs Crit).
@@ -1183,7 +1184,7 @@ class GameData:
                 continue
             # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers,
             # while allowing verified PoE2 0.5 Lineage supports (Paquate's Pact for Warcries, Trickster's Shard for Spells).
-            if "grants_active_skill" in sup_tags and not is_discharge and not (
+            if "grants_active_skill" in sup_tags and not is_discharge and sup.name not in doom_links and not (
                 sup.is_lineage
                 and name_low in allowed_grants_active_lineage
                 and (name_low != "trickster's shard" or is_spell)

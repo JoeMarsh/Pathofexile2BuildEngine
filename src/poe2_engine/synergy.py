@@ -950,6 +950,13 @@ class ProducerConsumerGraph:
             return []
         out: list[ComboPair] = [primary]
         seen_p = {primary.partner_skill.lower()}
+        from .oil_rotation import oil_partner
+
+        oil = oil_partner(self.game_data, main_gem)
+        if oil and limit > 1 and oil.name.lower() not in seen_p and (not weapon_type or weapon_type in oil.weapon_types):
+            out.append(ComboPair(main_skill=main_gem.name, partner_skill=oil.name, mechanic="oil_ground",
+                                 role="producer", include_partner_in_full_dps=False, rotation_dps_mult=0.88))
+            seen_p.add(oil.name.lower())
         sm = self.mechanics.get(main_gem.name)
         if sm is None:
             return out
@@ -986,9 +993,9 @@ class ProducerConsumerGraph:
                     if wt_l not in g_wts and not ("shield" in g_wts and "shield" in {w.lower() for w in (main_gem.weapon_types or ())}):
                         continue
                 cp = self.resolve_combo_partner(main_gem, one_button=False, preferred_partner=g.name, weapon_type=weapon_type)
-                if cp is None:
-                    continue
-                seen_p.add(g.name.lower())
+                if cp is None or cp.partner_skill.lower() in seen_p:
+                    continue  # a pair with a fixed partner answers every proposal with the same one
+                seen_p.add(cp.partner_skill.lower())
                 out.append(cp)
             if len(out) >= limit:
                 break

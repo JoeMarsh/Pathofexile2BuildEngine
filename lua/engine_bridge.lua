@@ -495,6 +495,9 @@ end]]
 -- on the part with the fissures. Preview has no mapping for the stat and pays every Aftershock like the first hit.
 local AFTERSHOCK_FULL = "output.AftershockEffect = 1 + output.AftershockChance / 100"
 local AFTERSHOCK_PAID = AFTERSHOCK_FULL .. [[ * skillModList:More(cfg, "AftershockDamage")]]
+-- Preview reads the DPS multiplier of a skill without the hand. Extra strikes can belong to one hand (STRIKES_PER_USE).
+local HAND_DPS = [[calcLib.mod(skillModList, skillCfg, "DPS") * output.AftershockEffect]]
+local HAND_STRIKES = [[calcLib.mod(skillModList, skillCfg, "DPS") * skillModList:More(cfg, "StrikesPerUse") * output.AftershockEffect]]
 local function exactAilments()
 	local name = "Modules.CalcOffence"
 	if package.preload[name] or package.loaded[name] then
@@ -515,7 +518,8 @@ local function exactAilments()
 		return true
 	end
 	local ailments, aftershocks = swap(AILMENT_BASE, AILMENT_EXACT), swap(AFTERSHOCK_FULL, AFTERSHOCK_PAID)
-	if not ailments and not aftershocks then
+	local strikes = swap(HAND_DPS, HAND_STRIKES)
+	if not ailments and not aftershocks and not strikes then
 		return
 	end
 	local chunk = loadstring(source, "@Modules/CalcOffence.lua")
@@ -691,8 +695,8 @@ local function releasesPerSecond(skill, o)
 end
 
 -- The toads of Doedre's Undoing count only as the main skill, where the engine prices them. They would enter Full DPS
--- as a second effect of any curse that holds the support.
-local TOADS = "ChaosFrogExplosionPlayer"
+-- as a second effect of any curse that holds the support. So would the Doom Blasts of Imminent Doom.
+local TOADS, DOOM = "ChaosFrogExplosionPlayer", "DoomBlastPlayerTwo"
 
 local function resolveChannelAdjustedDps(o)
 	local totalDps = safeNum(o.TotalDPS)
@@ -708,7 +712,8 @@ local function resolveChannelAdjustedDps(o)
 		end
 	end
 	for _, part in ipairs(o.SkillDPS or {}) do
-		if data.skills[TOADS] and part.name == data.skills[TOADS].name then
+		if data.skills[TOADS] and part.name == data.skills[TOADS].name
+				or data.skills[DOOM] and part.name == data.skills[DOOM].name then
 			fullDps = math.max(0, fullDps - safeNum(part.dps) * (part.count or 1))
 		end
 	end
@@ -791,6 +796,34 @@ function ENGINE_SET_SAVINGS(mode)
 	ENGINE_INIT()
 	ENGINE_SKIP_SCREEN_WORK(mode ~= "off")
 	return dkjson.encode({ ok = true, savings = _skipScreenWork })
+end
+
+-- Strikes of one use that the client text names and Preview pays once: { part, with one weapon, of the main hand with two, of
+-- the off hand with two }. Bloodied Blade performs "two slashing Strikes", Shadow Extraction hits "targets around you twice",
+-- and both perform "an additional main hand Hit while Dual Wielding": the animations strike main, off, main. Shadow Assault:
+-- "First and third Attack Hit separately with both weapons", so three attacks are 3 main and 2 off hand Hits. The engine names
+-- the skills that the registry rule pays (dual_wield_hits_per_attack), the others keep the one Hit of Preview.
+local STRIKES_PER_USE = { ChannelledBloodiedBladePlayer = { 1, 2, 2, 1 }, ShadowExtractionPlayer = { 1, 2, 2, 1 },
+	ShadowAssaultPlayer = { 1, 1, 1, 2 / 3 } }
+function ENGINE_STRIKES_PER_USE(open)
+	ENGINE_INIT()
+	for id, row in pairs(STRIKES_PER_USE) do
+		local set = data.skills[id].statSets[row[1]]
+		set.baseMods = set.baseMods or { }
+		for i = #set.baseMods, 1, -1 do
+			if set.baseMods[i].strikesPerUse then table.remove(set.baseMods, i) end
+		end
+		-- Preview halves the sum of both hands, so the strikes of each hand count double.
+		for i, strikes in ipairs((open or ""):find(id, 1, true) and { row[2], 2 * row[3], 2 * row[4] } or { }) do
+			local more = modLib.createMod("StrikesPerUse", "MORE", 100 * (strikes - 1), "", 0, 0,
+				{ type = "Condition", var = "DualWielding", neg = i == 1 or nil },
+				i > 1 and { type = "Condition", var = i == 2 and "MainHandAttack" or "OffHandAttack" } or nil)
+			more.strikesPerUse = true
+			table.insert(set.baseMods, more)
+		end
+	end
+	wipeGlobalCache()
+	return dkjson.encode({ ok = true, open = open })
 end
 
 -- Percent of hits that Chill. The client ignores a Chill below 30% (KeywordPopups 13), Preview counts any above 1%.
@@ -1047,11 +1080,7 @@ function ENGINE_INIT()
 		local some = "display_attack_X_hits_with_both_weapons_while_dual_wielding"
 		average("PerforatePlayer", 1, some, 50) -- the second of two strikes, the Drill is the third
 		average("HaemorrhagePlayer", 1, some, 50) -- the first of two
-		average("ShadowAssaultPlayer", 1, some, 200 / 3) -- the first and third of three
 		average("ChargedSlashPlayer", 2, "display_hits_X_additional_times_while_dual_wielding", 200 / 3) -- five hits, not three
-		local drill = data.skills["PerforatePlayer"].statSets[2]
-		drill.baseMods = drill.baseMods or { }
-		table.insert(drill.baseMods, modLib.createMod("SkillData", "LIST", { key = both, value = true }, "", 0, 0))
 	end)
 	-- A captured monster acts for as long as its animation plays. The client's monster.ot sets
 	-- action_attack_or_cast_time_uses_animation_length = 1 for every monster, and playersummonedminionbase.ot takes it
@@ -2117,6 +2146,21 @@ local function laterHitShare(skill, stat)
 	return first > 0 and later / first or 1
 end
 
+-- The average hit of another skill in the main group, which the shown skill sets off.
+local function hitBeside(id, conditions)
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	for i, skill in ipairs(group and group.displaySkillList or {}) do
+		if skill.activeEffect.grantedEffect.id == id then
+			local shown = group.mainActiveSkill
+			group.mainActiveSkill = i
+			local out = build.calcsTab:GetMiscCalculator()({ conditions = conditions }, false)
+			group.mainActiveSkill = shown
+			return safeNum(out.AverageDamage)
+		end
+	end
+	return 0
+end
+
 -- Doedre's Undoing lets a curse spawn toads. Path of Building lists 4 of them a second for each area, whatever the client's
 -- limit of 4 living toads and the activation delay of the curse say, and charges nothing for the curse. Return what the
 -- engine needs to price them itself. The curse stays the main skill, the toads are only its damage.
@@ -2127,30 +2171,31 @@ local function toadCurse(skill, out)
 	local cached = uuid and GlobalCache.cachedData[build.calcsTab.mainEnv.mode][uuid]
 	local curse = cached and cached.Env.player.output or {}
 	local interval = skill.skillModList:Sum("BASE", skill.skillCfg, "ToadSpawnInterval") / 1000
+	local cascade = false
+	for _, link in ipairs(cached and cached.ActiveSkill.effectList or {}) do
+		cascade = cascade or link.grantedEffect.id == "SupportSpellCascadePlayer"
+	end
+	local name = cached and cached.ActiveSkill.activeEffect.grantedEffect.name or ""
+	local limit = cached and (cached.ActiveSkill.skillData.curseZoneLimit or 1)
+		+ cached.ActiveSkill.skillModList:Sum("BASE", cached.ActiveSkill.skillCfg, "SkillLimit", "AdditionalSkillLimit")
+	local others = 0
+	for _, slot in ipairs(build.calcsTab.mainEnv.curseSlots or {}) do
+		if not slot.isMark and slot.name ~= name then others = others + 1 end
+	end
 	return {
-		curse = cached and cached.ActiveSkill.activeEffect.grantedEffect.name or "",
+		curse = name, areaLimit = safeNum(limit), otherCurses = others,
 		areas = safeNum(out.Speed) * interval, castRate = safeNum(cached and cached.Speed),
 		duration = safeNum(curse.Duration), delay = safeNum(curse.CurseDelay),
 		manaCost = safeNum(curse.ManaCost), lifeCost = safeNum(curse.LifeCost), esCost = safeNum(curse.ESCost),
 		lifePercentCost = safeNum(curse.LifePercentCost), dps = safeNum(out.TotalDPS),
+		doomHit = cascade and hitBeside(DOOM) or 0,
 	}
 end
 
 -- Elemental Discharge on the main skill: the average blast after it consumed an Ignite. Path of Building leaves it to a
 -- check box whether anything was consumed. The box stays empty and the engine pays for the Ignite.
 local function igniteDischarge()
-	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
-	for i, skill in ipairs(group and group.displaySkillList or {}) do
-		if skill.activeEffect.grantedEffect.id == "TriggeredElementalDischargePlayer" then
-			local shown = group.mainActiveSkill
-			group.mainActiveSkill = i
-			local calc = build.calcsTab:GetMiscCalculator()
-			local out = calc({ conditions = { "IgniteConsumed" } }, false)
-			group.mainActiveSkill = shown
-			return safeNum(out.AverageDamage)
-		end
-	end
-	return 0
+	return hitBeside("TriggeredElementalDischargePlayer", { "IgniteConsumed" })
 end
 
 local function collectBuildMetrics(includeExports, exportMeta)
@@ -2178,6 +2223,15 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
 	local ailmentDps, firstAilmentDps, ailmentSeconds = ailmentsOfOneUse(out)
+	-- Burn per second that one more point of unmitigated Fire damage of the Hit would add to its Ignite.
+	local ignitePerDamage = 0
+	if mainSkill and mainSkill.igniteCfg and safeNum(out.IgniteMagnitudeEffect) > 0 then
+		local mods, enemyDB = mainSkill.skillModList, build.calcsTab.mainEnv.enemyDB
+		local cfg = mainSkill.weapon1Cfg or mainSkill.skillCfg
+		local rate = (calcLib.mod(mods, cfg, "IgniteFaster") + enemyDB:Sum("INC", nil, "SelfIgniteFaster") / 100) / calcLib.mod(mods, cfg, "IgniteSlower")
+		ignitePerDamage = data.misc.IgnitePercentBase * out.IgniteMagnitudeEffect * rate
+			* calcLib.mod(mods, mainSkill.igniteCfg, "AilmentEffect") * safeNum(out.IgniteEffMult or 1)
+	end
 	local armourTarget = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
 	local minCombDps = (out.Minion and safeNum(out.Minion.CombinedDPS)) or 0
 	local playerEffDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
@@ -2864,6 +2918,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			firstAilmentDPS = firstAilmentDps,
 			ailmentSeconds = ailmentSeconds,
 			igniteDPS = safeNum(out.IgniteDPS),
+			ignitePerDamage = safeNum(ignitePerDamage),
+			igniteDuration = safeNum(out.IgniteDuration),
 			poisonDPS = safeNum(out.PoisonDPS),
 			impaleDPS = safeNum(out.ImpaleDPS),
 			physicalDPS = physicalDps,
@@ -3460,6 +3516,25 @@ local function collectGroupWitnesses()
 					chargedPartDamage = ok and other and safeNum(other.AverageDamage) or 0
 				end
 			end
+			-- Oil Ground adds a share of the Fire damage of the attack that left it to the Ignite that lights it.
+			-- That damage belongs to another part of the skill. Preview does not map the stat.
+			local oilIgniteDamage, oilSeconds = 0, 0
+			for setIdx, set in ipairs(gOut and ge and gwGe == ge and ge.statSets or {}) do
+				for _, stat in ipairs(set.constantStats or {}) do
+					if stat[1] == "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite" then
+						local cf = ensureCalcFunc()
+						local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+						local alt = { [ge.id] = setIdx }
+						g1.statSet, g1.statSetCalcs = alt, alt
+						local ok, oil = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+						g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+						if ok and oil and oil.MainHand then
+							oilIgniteDamage = safeNum(oil.MainHand.FireStoredHitAvg) * stat[2] / 10000
+							oilSeconds = safeNum(oil.DurationSecondary or oil.Duration)
+						end
+					end
+				end
+			end
 			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
@@ -3626,6 +3701,8 @@ local function collectGroupWitnesses()
 				trapLimit = safeNum(gOut and gOut.ActiveTrapLimit),
 				igniteDps = safeNum(gOut and (gOut.IgniteDPS)),
 				igniteDuration = safeNum(gOut and (gOut.IgniteDuration)),
+				oilIgniteDamage = oilIgniteDamage,
+				oilSeconds = oilSeconds,
 				poisonDps = safeNum(gOut and gOut.PoisonDPS),
 				poisonDuration = safeNum(gOut and gOut.PoisonDuration),
 				poisonStacksMax = safeNum(gOut and gOut.PoisonStacksMax),
@@ -4238,16 +4315,23 @@ local function resolveAutoBestMinionSkill()
 	build.calcsTab:BuildOutput()
 end
 
--- A curse that spawns toads deals its damage through them, so they are the part to read.
+-- A curse that spawns toads deals its damage through them, so they are the part to read. Doom Blast is never the part:
+-- without toads the curse itself is.
 local function showToads()
 	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	local show
 	for i, skill in ipairs(group and group.displaySkillList or {}) do
-		if skill.activeEffect.grantedEffect.id == TOADS and group.mainActiveSkill ~= i then
-			group.mainActiveSkill, group.mainActiveSkillCalcs = i, i
-			build.buildFlag = true
-			build.calcsTab:BuildOutput()
-			return
+		local id = skill.activeEffect.grantedEffect.id
+		if id == TOADS then
+			show = i
+		elseif id == DOOM and group.mainActiveSkill == i then
+			show = show or 1
 		end
+	end
+	if show and group.mainActiveSkill ~= show then
+		group.mainActiveSkill, group.mainActiveSkillCalcs = show, show
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
 	end
 end
 

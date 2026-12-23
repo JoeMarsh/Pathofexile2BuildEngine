@@ -5,7 +5,7 @@ from dataclasses import replace
 from functools import partial
 from math import ceil, isfinite
 
-from .granted_synergies import _role
+from .granted_synergies import DECAY_VOLLEYS, _role, feeds_decay_by_volley
 from .rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS, shotgun_overlap_factor
 
 # "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second" (keyword Consume).
@@ -98,6 +98,12 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes, parts=Non
     consumed. The player repeats the setup for as long as that is known to work, and pays the immunity once.
     """
     st = ev.stats
+    # PoB rates a single projectile of the main volley and the simulator multiplies that by the projectiles that hit
+    # together, so the paid rotation is handed back for one projectile again. Decay counts for fewer of them.
+    volley = shotgun_overlap_factor(
+        st.projectile_count, st.can_shotgun, st.projectiles_not_fired, st.spread_std_dev, "pack" if pack else "pinnacle",
+        gd.gems_by_name.get(main.gem_name)) if main.gem_name in DECAY_VOLLEYS else 1.0
+    fed = min(volley, max(1.0, DECAY_VOLLEYS.get(main.gem_name, 0.0) * st.projectile_count))
     primer = None
     contacts = born = spent = 0.0
     channel = 1.0
@@ -129,8 +135,8 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes, parts=Non
         landed = 1 - min(build, max(0.0, immune - swap)) / build
         orbiting = 1 - min(cycle, immune) / cycle
         blade_hits = setups * _orbit_contacts(main, born, cycle / setups, channel, pack)
-        weapon_hits = setups * channel * (main.blade_hit_rate or _rate(main))
-        amount = main.decay_on_hit * _chance(main) * (blade_hits * orbiting + weapon_hits * landed)
+        weapon_hits = setups * channel * (main.blade_hit_rate or _rate(main)) * volley
+        amount = main.decay_on_hit * _chance(main) * (blade_hits * orbiting + weapon_hits * fed / volley * landed)
         direct = main.average_damage * weapon_hits
         if primer:
             amount += setups * primer.decay_on_hit * _chance(primer) * contacts * landed
@@ -146,8 +152,10 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes, parts=Non
         poison = (blast.poison_dps / max(1, blast.poison_stacks_max)
                   * min(1, blast.poison_chance / 100) * min(1, blast.poison_duration / cycle))
         dps = (direct + blast.average_damage) / cycle + ignite + poison
-        if not isfinite(dps) or dps <= best.effective_dps:
+        if not isfinite(dps) or dps / volley <= best.effective_dps:
             continue
+        if volley > 1:  # an Ignite of its own would be spared by the overlap that follows
+            ignite = 0.0
 
         def cost(resource):
             per_use = resource + "_cost"
@@ -155,9 +163,10 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes, parts=Non
             per_sec = max(getattr(st, per_use) * st.speed, getattr(st, resource + "_per_second_cost"))
             return (manual + per_sec * setups * channel) / (cycle * st.speed)
 
-        best = replace(st, effective_dps=dps, mana_cost=cost("mana"), life_cost=cost("life"),
-                       mana_per_second_cost=0, life_per_second_cost=0, ignite_dps=ignite, poison_dps=poison)
-        note = f"{amount:.0f} Decay every {cycle:.2f}s, {born:.2f} blades/use, payoff set {weapon}"
+        best = replace(st, effective_dps=dps / volley, mana_cost=cost("mana"), life_cost=cost("life"),
+                       mana_per_second_cost=0, life_per_second_cost=0, ignite_dps=ignite, poison_dps=poison / volley)
+        source = f"{fed:.2f} Decay hits/volley" if volley > 1 else f"{born:.2f} blades/use"
+        note = f"{amount:.0f} Decay every {cycle:.2f}s, {source}, payoff set {weapon}"
         if parts is not None:
             parts.update(amount=amount, direct=direct / cycle, payoff=dps - direct / cycle,
                          rate=blast.average_damage * blast.speed)
@@ -176,6 +185,8 @@ def searched_payoff(worker, gd, gem, spec):
     from .trigger_rotation import granted_probe
 
     rule = _GRANT_RULES.get((gem.name, "decay"))
+    if gem.name in DECAY_VOLLEYS and not feeds_decay_by_volley(gem):
+        return None
     ev = worker.evaluate_spec(dict(spec, includeGroupWitness=True)) if rule else None
     if not ev or not ev.ok or ev.stats.effective_dps <= 0:
         return None

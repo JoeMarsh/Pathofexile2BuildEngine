@@ -286,7 +286,7 @@ def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worke
     claws = paid("Shred", items=[talisman])
     assert paid("Shred", True, [talisman]) > claws * 1.2, "control: a Frozen boss gets the fragments"
     assert claws == pytest.approx(1, rel=.02)
-    assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(1, rel=.02)
+    assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(2, rel=.02), "two Hits a use, no Backstab"
 
 
 @pytest.mark.parametrize("name,weapon", [
@@ -1269,7 +1269,7 @@ def test_a_boss_takes_little_damage_when_the_fight_begins():
 
 
 @pytest.mark.parametrize("skill, part, hits", [
-    ("Eviscerate", 1, 2), ("Perforate", 1, 1.5), ("Perforate", 2, 2), ("Haemorrhage", 1, 1.5), ("Haemorrhage", 2, 2),
+    ("Eviscerate", 1, 2), ("Perforate", 1, 1.5), ("Perforate", 2, 1), ("Haemorrhage", 1, 1.5), ("Haemorrhage", 2, 2),
     ("Haemorrhage", 3, 1), ("Charged Slash", 1, 2), ("Charged Slash", 2, 5 / 3)])
 def test_both_weapons_hit_only_where_the_client_says_so(worker, gd, skill, part, hits):
     """Client: "Second and third Attack Hit separately with both weapons", "Performs 2 additional Hits while Dual Wielding"."""
@@ -1285,6 +1285,80 @@ def test_both_weapons_hit_only_where_the_client_says_so(worker, gd, skill, part,
         assert r.ok, r.error
         return r.stats.total_dps / r.stats.average_damage / r.stats.speed
     assert per_use(sword) / per_use(shield) == pytest.approx(hits, rel=.02)
+
+
+@pytest.mark.parametrize("skill, base, part, one, two", [
+    ("Bloodied Blade", "Messer", "strikes_per_use", 2, 3), ("Shadow Extraction", "Glass Shank", "strikes_per_use", 2, 3),
+    ("Shadow Assault", "Glass Shank", "shadow_assault", 1, 5 / 3)])
+def test_strikes_beyond_the_first_wait_for_their_rule(worker, gd, monkeypatch, skill, base, part, one, two):
+    """Client: "perform two slashing Strikes", "targets around you twice", "an additional main hand Hit while Dual Wielding",
+    "First and third Attack Hit separately with both weapons"."""
+    from poe2_engine import official_credit
+
+    weapon = f"Rarity: RARE\nTest\n{base}\nQuality: 20\nLevelReq: 0\nImplicits: 0"
+    shield = "Rarity: RARE\nTest\nBlacksteel Tower Shield\nQuality: 0\nLevelReq: 0\nImplicits: 0"
+    gem = gd.find_gem(skill)
+
+    def strikes(second):
+        r = worker.evaluate_spec(dict(
+            classId=2, level=95, nodes=[], mainSocketGroup=1, config=dict(enemyIsBoss="None", enemyDistance=100),
+            items=[dict(slot="Weapon 1", raw=weapon), dict(slot="Weapon 2", raw=second)],
+            skills=[dict(enabled=True, includeInFullDPS=True, gems=[dict(id=gem.id, name=gem.name, level=20, statSet=1)])]))
+        assert r.ok, r.error
+        return r.stats.total_dps / r.stats.average_damage / r.stats.speed
+
+    def rule(on):
+        monkeypatch.setattr(official_credit, "allowed", lambda rule, p="", **_: on and (rule, p) == (
+            "dual_wield_hits_per_attack", part))
+    rule(False)
+    assert strikes(shield) == strikes(weapon) == pytest.approx(1, rel=.02)
+    rule(True)
+    assert strikes(shield) == pytest.approx(one, rel=.02) and strikes(weapon) == pytest.approx(two, rel=.02)
+    rule(False)
+    assert strikes(shield) == strikes(weapon) == pytest.approx(1, rel=.02), "closing the rule takes the strikes back"
+
+
+@pytest.mark.parametrize("skill, base, main, off", [
+    ("Bloodied Blade", "Messer", 2, 1), ("Shadow Extraction", "Glass Shank", 2, 1), ("Shadow Assault", "Glass Shank", 1, 2 / 3)])
+def test_extra_strikes_belong_to_their_hand(worker, gd, monkeypatch, skill, base, main, off):
+    """The animations strike main, off, main, and Shadow Assault 3 times with the main and 2 times with the off hand."""
+    from poe2_engine import official_credit
+
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, p="", **_: rule == "dual_wield_hits_per_attack")
+    strong = f"Rarity: RARE\nTest\n{base}\nQuality: 20\nLevelReq: 0\nImplicits: 0\n200% increased Physical Damage"
+    weak = f"Rarity: RARE\nTest\n{base}\nQuality: 20\nLevelReq: 0\nImplicits: 0"
+    gem = gd.find_gem(skill)
+
+    def use(first, second):
+        r = worker.evaluate_spec(dict(
+            classId=2, level=95, nodes=[], mainSocketGroup=1, config=dict(enemyIsBoss="None", enemyDistance=100),
+            items=[dict(slot="Weapon 1", raw=first), dict(slot="Weapon 2", raw=second)],
+            skills=[dict(enabled=True, includeInFullDPS=True, gems=[dict(id=gem.id, name=gem.name, level=20, statSet=1)])]))
+        assert r.ok, r.error
+        return r.stats.total_dps / r.stats.speed
+    a, b = use(strong, strong) / (main + off), use(weak, weak) / (main + off)
+    assert a > 1.5 * b
+    assert use(strong, weak) == pytest.approx(main * a + off * b, rel=.02)
+    assert use(weak, strong) == pytest.approx(main * b + off * a, rel=.02), "a strong off hand earns only its own strikes"
+
+
+@pytest.mark.parametrize("part, hits", [(1, 1), (2, 2)])
+def test_blade_of_night_hits_with_both_daggers_only_from_an_ambush(worker, gd, part, hits):
+    """Client, Ambushing: "While Dual Wielding, both weapons Hit separately with 35% less damage"."""
+    gem = gd.find_gem("Blade of Night")
+    dagger = "Rarity: RARE\nTest\nGlass Shank\nQuality: 20\nLevelReq: 0\nImplicits: 0"
+    shield = "Rarity: RARE\nTest\nBlacksteel Tower Shield\nQuality: 0\nLevelReq: 0\nImplicits: 0"
+
+    def price_with(second):
+        r = worker.evaluate_spec(dict(
+            classId=1, level=95, nodes=[], mainSocketGroup=1, config=dict(enemyIsBoss="None", enemyDistance=100),
+            items=[dict(slot="Weapon 1", raw=dagger), dict(slot="Weapon 2", raw=second)],
+            skills=[dict(enabled=True, includeInFullDPS=True, gems=[dict(id=gem.id, name=gem.name, level=20, statSet=part)])]))
+        assert r.ok, r.error
+        return r.stats
+    one, two = price_with(shield), price_with(dagger)
+    assert two.total_dps / two.average_damage / two.speed == pytest.approx(hits, rel=.02)
+    assert two.average_damage / one.average_damage == pytest.approx(.65 if part == 2 else 1, abs=.06)
 
 
 def test_life_counts_before_a_build_waits_for_its_shield(gd):

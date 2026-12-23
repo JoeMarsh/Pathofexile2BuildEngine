@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.21"
-ENCOUNTER_RULES_VERSION = "v3.21"
+SIM_VERSION = "v3.22"
+ENCOUNTER_RULES_VERSION = "v3.22"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1545,7 +1545,7 @@ def _skill_pack_uptime_factor(gem: GemInfo | None, stats: BuildStats) -> float:
     share = _skill_boss_uptime_factor(gem, stats)
     if gem is not None and gem.name == "Living Bomb":
         share /= 1.0 + 1.5 * max(0.25, stats.speed)
-    return share
+    return share * stats.pack_share
 
 
 def _is_offensive_melee_travel(geometry: Any, tags: set[str] | None = None, action_t: float = 0.0) -> bool:
@@ -3398,7 +3398,7 @@ def _simulate_interleaved_waystone_route(
     if rotation_accounted or stats.skill_flags.get("paid_contact_cycle"):
         # Candidate probes already paid for setup and single-target projectile overlap.
         # Mana is simulated on the route and only pack hits receive area coverage.
-        delivered_pack_dps = max(1.0, stats.effective_dps * pack_curse_factor * pack_res_mult * meta_dps_pack)
+        delivered_pack_dps = max(1.0, stats.effective_dps * stats.pack_share * pack_curse_factor * pack_res_mult * meta_dps_pack)
         delivered_boss_dps = max(1.0, b_stats.effective_dps * boss_res_mult * meta_dps_boss)
 
     pack_burn = _map_burn(clear_gem or main_gem, stats, boss_stats)

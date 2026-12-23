@@ -294,6 +294,9 @@ class PaidBossRotationMetrics:
     realized_paid_dps: float = 0.0
     burst_payoff_hit: float = 0.0
     duty_cycle_mult: float = 1.0
+    oil_group_index: int = 0
+    oil_period: float = 0.0
+    oil_burn_dps: float = 0.0  # part of realized_paid_dps, not of duty_cycle_mult
     shatter_group_index: int = 0
     shatter_cycle_seconds: float = 0.0
     shatter_overlap: float = 1.0
@@ -682,10 +685,16 @@ def evaluate_paid_boss_cycle(
     unfrozen_fallback_dps: float | None = None,
 ) -> PaidBossRotationMetrics:
     """The paid boss rotation, cut to the time in which the main skill can also pay its Energy Shield cost."""
-    paid = _paid_boss_cycle(
-        main_gem, main_supports, stats, group_witnesses, game_data, one_button, unfrozen_fallback_dps)
+    from .oil_rotation import oil_ground_plan
+
+    args = main_gem, main_supports, stats, group_witnesses, game_data, one_button, unfrozen_fallback_dps
+    paid = _paid_boss_cycle(*args)
+    oil = oil_ground_plan(main_gem, stats, group_witnesses, paid.shotgun_overlap, one_button)
+    if oil:
+        lit = _paid_boss_cycle(*args, oil=oil)
+        paid = lit if lit.oil_burn_dps > 0 and lit.realized_paid_dps > paid.realized_paid_dps else paid
     blasts = discharge.blasts(main_gem.name, stats, group_witnesses, one_button)
-    if blasts and paid.realized_paid_dps > 0:
+    if blasts and paid.realized_paid_dps > 0 and not paid.oil_burn_dps:
         # The igniting casts take time from the main skill, and both have to be paid from the same Mana.
         eta, _ = mana_sustainability_factor(
             stats.mana_cost * blasts.main_share + blasts.mana_per_second / stats.speed, stats.speed, stats)
@@ -699,6 +708,7 @@ def evaluate_paid_boss_cycle(
     share = energy_shield_share(stats, paid.mana_throttle_mult) * timed_release_factor(main_gem, stats, "boss")
     if share < 1:
         paid = replace(paid, realized_paid_dps=round(paid.realized_paid_dps * share, 2),
+                       oil_burn_dps=round(paid.oil_burn_dps * share, 2),
                        duty_cycle_mult=round(paid.duty_cycle_mult * share, 4))
     return paid
 
@@ -842,6 +852,7 @@ def _paid_boss_cycle(
     game_data: GameData | None = None,
     one_button: bool = False,
     unfrozen_fallback_dps: float | None = None,
+    oil=None,
 ) -> PaidBossRotationMetrics:
     """Compute PoB2-witnessed paid Pinnacle boss DPS and duty-cycle multiplier with zero named skill rules."""
     stats = replace(stats, upkeep_mana=utility_upkeep(group_witnesses, one_button))
@@ -977,7 +988,7 @@ def _paid_boss_cycle(
     fracture = None if one_button else armour_opener(main_gem, group_witnesses or [])
     opener, opener_uses = fracture or (stance, 1)
     for gw in group_witnesses or ():
-        if gw is opener or gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
+        if gw is opener or (oil and gw is oil.grenade) or gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
             continue
         # A paid shatter already takes its entire action. Unselected
         # alternatives do not get a share of the rotation.
@@ -1165,7 +1176,7 @@ def _paid_boss_cycle(
             for gw in group_witnesses or ():
                 if priced_fire and gw.gem_name == "Living Bomb":
                     continue  # paid by the witnessed infusion cycle below
-                if gw is opener or gw is pair:
+                if gw is opener or gw is pair or (oil and gw is oil.grenade):
                     continue
                 if storm_keeps_falling or requires_mana_fuel_spending(main_gem):
                     break  # The storm falls on during the cast. The burn model pays for the casts that refuel Incinerate.
@@ -1176,6 +1187,12 @@ def _paid_boss_cycle(
                     interval = max(4.0, gw.cooldown)
                     partner_mult *= min(1.0, interval / (interval + p_dt))
                     break
+
+        if oil:
+            partner_mult *= oil.work
+            uses = stats.speed * oil.work
+            eta_mana_solo, _ = mana_sustainability_factor(
+                stats.mana_cost + oil.grenade.mana_cost / (uses * oil.period), uses, stats)
 
         # Incinerate burns fuel, which it gets from mana spent on other skills.
         fuel_mult = 1.0
@@ -1413,6 +1430,11 @@ def _paid_boss_cycle(
         mult = max(0.02, realized / base_unthrottled)
         if not snipe:
             mult = min(parts * found, mult)
+        # A skill with its own setup, a shatter partner or a second clock knows no grenade.
+        oil_burn = oil.burn * eta_mana_solo * (1.0 - util_overhead) if oil and not (
+            opener or pair or shatter_pair or proxy_rule_id or priced_fire or activator or snipe or infusion_mult < 1
+        ) else 0.0
+        realized += oil_burn
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
             freeze_release_index=snipe.index if snipe else 0,
@@ -1433,12 +1455,15 @@ def _paid_boss_cycle(
             primer_buildup_rate_pct_per_sec=round(best_rate, 3),
             setup_uses=max(1, math.ceil(100.0 / max(0.1, best_b_use))) if can_freeze else 0,
             mana_throttle_mult=round(eta_mana_solo, 4),
-            own_mana_only=not (activator or opener or extra_mana or shatter_group_index or proxy_rule_id or snipe),
+            own_mana_only=not (oil or activator or opener or extra_mana or shatter_group_index or proxy_rule_id or snipe),
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
             realized_paid_dps=round(realized, 2),
             burst_payoff_hit=round(stats.average_damage * overlap_main, 1),
             duty_cycle_mult=round(mult, 4),
+            oil_group_index=oil.grenade.index if oil_burn else 0,
+            oil_period=round(oil.period, 3) if oil_burn else 0.0,
+            oil_burn_dps=round(oil_burn, 2),
             proxy_rule_id=proxy_rule_id,
             proxy_tier=proxy_tier,
             proxy_bonus_dps=round(proxy_bonus_dps, 2),
@@ -1686,7 +1711,7 @@ def rare_rotation_stats(
         dps = overlapped_dps(stats, overlap) * max(0.0, min(1.0, combo_rotation_mult))
     dps *= honest_meta_dps_multiplier(main_gem, stats)
     dps *= realized_cycle_dps_multiplier(main_gem, stats.speed, lasting_share(stats))
-    return replace(stats, effective_dps=dps)
+    return replace(stats, effective_dps=dps * stats.pack_share, pack_share=1.0)  # what only a lone boss takes stays out
 
 
 def swarm_pack_seconds(

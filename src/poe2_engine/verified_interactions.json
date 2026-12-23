@@ -9471,7 +9471,7 @@
     },
     {
       "id": "dual_wield_hits_per_attack",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "state",
         "name": "a weapon in each hand"
@@ -9480,7 +9480,7 @@
         "kind": "tag",
         "name": "attack"
       },
-      "summary": "Hits per attack with two weapons follow the text of each part. Both weapons on every attack: 2, for example Eviscerate. On some attacks: Perforate and Haemorrhage strikes 1.5, Charged Slash's Readied Spin 1.67, Shadow Assault 1.67. The explosion of Haemorrhage has no such text and counts once.",
+      "summary": "Hits per use follow the client text of each part. Both weapons on every attack: 2, for example Eviscerate and the Ambush of Blade of Night. On some attacks: Perforate and Haemorrhage strikes 1.5. Bloodied Blade and Shadow Extraction hit twice in one use with one weapon. With two weapons they strike main, off, main hand. Shadow Assault with two weapons deals 5 Hits in 3 attacks, 3 of the main and 2 of the off hand. Each Hit deals the attack damage of its own weapon. Parts without such a text, for example the explosion of Haemorrhage and the Drill of Perforate, count once. Path of Building pays Shadow Assault, Bloodied Blade and Shadow Extraction once, the engine adds the missing strikes to the hand that deals them.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -9493,27 +9493,127 @@
           "display_hits_X_additional_times_while_dual_wielding",
           "display_skill_hits_with_both_weapons_when_dual_wielding"
         ],
-        "validation": "On the linked film every strike of Eviscerate adds two Impale stacks, on all ten strikes read. No saved build uses Perforate or Haemorrhage with two weapons. Five use Shadow Assault."
+        "validation": "On the linked film every strike of Eviscerate adds two Impale stacks, on all ten strikes read. Films of patch 1.0 show three strikes in 4 of 4 uses of Bloodied Blade with two swords, three hits in three separate uses of Shadow Extraction with two daggers, and two, one and two hits in the rows of Shadow Assault. The animations hold the same number of hits. Two auditors."
       },
       "verification_questions": [
-        "Does the explosion of Haemorrhage hit once or once per weapon?",
-        "Do Shadow Extraction and Bloodied Blade hit twice with one weapon, as their animations suggest?"
+        "Which hand deals the third hit of Bloodied Blade or Shadow Extraction, seen with two unequal weapons?",
+        "Does Shadow Extraction hit twice with a dagger and a shield on film?"
       ],
       "coverage": {
-        "priority": 1,
-        "next": "Read a hit counter such as Impale on Shadow Extraction and Bloodied Blade.",
+        "priority": 2,
+        "next": "Read stat sets 717, 974 and 977 again in the client of patch 1.0.1.",
         "systems": {
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Override in lua/engine_bridge.lua.",
-            "test": "tests/test_audited_prices.py::test_both_weapons_hit_only_where_the_client_says_so"
+            "note": "Override in lua/engine_bridge.lua, strikes counted by hand. The three skills with more strikes than in Path of Building stay at one while their part is closed.",
+            "test": "tests/test_audited_prices.py::test_extra_strikes_belong_to_their_hand"
           },
           "pob2": {
             "state": "partial",
             "note": "Preview pays 2 for every part with the damage penalty. See docs/research/pob2-changes.md."
           }
         }
+      },
+      "parts": {
+        "strikes_per_use": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Bloodied Blade part 1 and Shadow Extraction: 2 main hand Hits with one weapon, 2 main and 1 off hand Hit with two. Not the explosion of Bloodied Blade and not the Backstab. Shadow Extraction with one dagger rests on client text and animation, not on film.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "row": "ActiveSkills 1155",
+              "text": "Whirl forward and perform two slashing Strikes",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_text",
+              "row": "ActiveSkills 1357",
+              "text": "Hitting targets around you twice",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_stat",
+              "row": "stat sets 717 and 977",
+              "stat_id": "display_hits_X_additional_times_while_dual_wielding",
+              "value": 1,
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=UExLPQ77nWM&t=78",
+              "conditions": "Bloodied Blade, two equal swords, level 1, one boss, nothing else deals damage: three strikes in 4 of 4 uses, 11 of 12 hit, every hit 4 or 5"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=LksPP24thQk&t=321",
+              "conditions": "Bloodied Blade with a two-handed sword: two drops of the life bar .70 s apart in one use"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=Ds74bechHKM&t=1124",
+              "conditions": "Shadow Extraction with two daggers, one boss: three hits in each of the uses at 1124.13, 1129.23 and 1132.03 s, which stand alone"
+            }
+          ]
+        },
+        "shadow_assault": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Shadow Assault with two weapons in full rows of three attacks: 3 main and 2 off hand Hits. One weapon: 1 Hit for each attack.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "row": "ActiveSkills 1354, stat set 974",
+              "stat_id": "display_attack_X_hits_with_both_weapons_while_dual_wielding",
+              "value": 13,
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=DYQ7n7NT5Mc&t=15",
+              "conditions": "Two daggers, one boss, three rows: the first attack hits twice, the second once, 3 of 3. The two hits of the third attack share a frame and show as 1.6 to 2.9 times a single hit"
+            }
+          ]
+        },
+        "text_missing": {
+          "kind": "fixed_value",
+          "state": "unresolved",
+          "scope": "The explosion of Haemorrhage and the Drill of Perforate have no text about both weapons. Both count once.",
+          "next": "Parked, under 2 points."
+        }
+      },
+      "validation": {
+        "level": "strong",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, ActiveSkills 1155, 1354 and 1357, stat sets 717, 974 and 977, animation files of the three skills",
+          "https://www.youtube.com/watch?v=UExLPQ77nWM 1:18",
+          "https://www.youtube.com/watch?v=LksPP24thQk 5:21",
+          "https://www.youtube.com/watch?v=Ds74bechHKM 18:44 to 18:52",
+          "https://www.youtube.com/watch?v=DYQ7n7NT5Mc 0:15"
+        ],
+        "checked_by": "Two auditors, the second one from the client files and films first and the work of the first one last, 23 December 2026.",
+        "refutation": "Looked for a use with fewer strikes, a weaker strike, a target that the later strikes miss, an attack time that covers one strike only, a double payment in the engine and a change up to patch 1.0.1. Found one missed strike with a visible swing, and a wrong share of the off hand in the bridge, which is corrected.",
+        "score_effect": "13 saved builds, measured with the mean of both weapons: Bloodied Blade +5.1 to +11.5, Shadow Extraction +7.3 and +11.7, Shadow Assault up to +6.2. Paying each hand its own strikes moves the damage of 23 builds with two weapons by -7.3 to +9.9% against that. Rescored with rules v3.22 against v3.21: three Bloodied Blade builds gain 5.3, 5.7 and 10.5 points, no other of 250 leading and popular builds moves by more than 2.",
+        "overturned_by": "A film of the current patch in which an uninterrupted use on one target makes fewer strikes than named here, a client build that changes the three stat sets or their texts, or a film with two unequal weapons in which the third hit has the size of the off hand."
       }
     },
     {
@@ -9628,15 +9728,25 @@
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
-        "name": "Herald of Chayula"
+        "name": "Herald of Chayula",
+        "primitive": "produces_state"
       },
       "consumer": {
         "kind": "skill",
-        "name": "Dreamer's Wrath"
+        "name": "Dreamer's Wrath",
+        "primitive": "consumes_debuff"
       },
-      "summary": "Herald of Chayula adds Decay to every Attack Hit that is not a Herald's own, whatever the skill, so a volley of Ethereal Knives feeds the payoff too. Knives thrown from Stealth do not Hit and give none. The engine pays the Decay rotation for Blade Vortex only, by the verified rule blade_vortex_herald_of_chayula_decay.",
+      "summary": "Herald of Chayula adds Decay to every Attack Hit that is not a Herald's own, whatever the skill. A volley of Ethereal Knives hits a lone boss with several knives, and each adds its own Decay for the explosion of Dreamer's Wrath. Knives thrown from Stealth do not Hit and give none. Paid for Ethereal Knives only, because no other attack has been counted.",
       "pricing_constraints": {
-        "interaction_mode": "decay_detonation"
+        "interaction_mode": "decay_detonation",
+        "friendly_hit_allowed": false,
+        "shatter_all_at_once": false,
+        "destroy_on_single_hit": false,
+        "max_overlapping_explosions_per_target": 1,
+        "counts_as_killing_blow": false,
+        "can_receive_debuff": true,
+        "requires_enemy_kill": false,
+        "default_segment_spacing_m": 1.0
       },
       "evidence": {
         "source": "PoE2 1.0 client text of Herald of Chayula: makes your non-Herald Attack Hits inflict Decay.",
@@ -9644,25 +9754,26 @@
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks"
         ],
-        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound. Until 22 December 2026 the engine also paid 38 other sustained attacks without asking this rule. No build of the two running campaigns used it. Film of 1.0: 16 knives of one volley hit a lone boss at point blank, and after a swap Dreamer's Wrath lifts the damage counter from 163,365 to 613,584. Four public characters get 236 to 10,087 damage a second today and 11,646 to 65,276 with one hit for each volley, 75,362 to 366,343 with 5.7 knives. The film averages about 284,000 with other gear. No saved build takes the passive that grants the herald. If the rule is opened, granted_synergies._role, _GRANT_RULES in pob_optimizer.py and the hits per volley in blade_rotation.decay_rotation have to change.",
+        "validation": "The price counts Decay for a quarter of a volley. Five public characters move from 1,824 to 25,044 damage a second on a boss to 104,442 to 356,360, the film averages about 284,000 with other gear. Three counted volleys show at least 20, 16 and 7 hits. No saved build takes the passive that grants the herald, the search offers it once the rule is open.",
         "url": "https://www.youtube.com/watch?v=ggL6UQpM9uA"
       },
       "verification_questions": [
-        "How many knives of one volley hit a lone boss at normal distance, and does each add its own Decay?",
-        "Does a boss take new Decay within a second after Dreamer's Wrath consumed it?"
+        "How many knives of Whirling Blades hit a lone boss for each use? It feeds most Decay of the players' builds and is not paid.",
+        "Does a player use Dreamer's Wrath on every pack, as the engine pays it?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Price volleys behind the gate with the cycle that Blade Vortex now uses.",
+        "next": "Count volleys of Whirling Blades on lone bosses and pay them behind the same gate.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Every attack but Blade Vortex asks this rule and earns nothing. Volleys without the sustained tag are not priced at all.",
-            "test": "tests/test_trigger_rotation.py::test_unverified_partners_earn_nothing"
+            "note": "Ethereal Knives are priced behind the gate with the cycle of Blade Vortex. Every other attack earns nothing.",
+            "test": "tests/test_knife_decay.py::test_the_cautious_share_of_a_volley_adds_decay_and_the_explosion_is_paid_once"
           },
           "trainer": {
-            "state": "missing",
-            "note": "Dagger builds with other attacks are rated without the payoff."
+            "state": "partial",
+            "note": "With the rule open the search offers the herald as one start among others and does not lock it.",
+            "test": "tests/test_knife_decay.py::test_open_rule_reaches_only_counted_volleys"
           }
         }
       },
@@ -9705,22 +9816,56 @@
         },
         "hits_per_volley": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Knives of one volley that hit a lone boss at normal distance, each with Decay of its own.",
+          "state": "supported",
+          "scope": "Knives of one volley that hit a lone boss. The engine pays Decay for a quarter of the volley, 3.75 of 15, less than the 5.7 for which it pays the knives themselves. Ethereal Knives only.",
+          "unit": "hits per use",
           "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 1345",
+              "text": "multiple of which can Hit the same target"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 441",
+              "text": "By default, a maximum of 20 Impale Debuffs can be inflicted on a target at once"
+            },
             {
               "kind": "observed",
               "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=RSi_xSDDbNk",
+              "conditions": "6:54.27 to 6:54.53, lone boss Kosis, The Revelation, about 4 to 6 m away by the picture. One fan is thrown. Its Impale counter goes from none to the maximum of 20 in five frames."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
               "source": "https://www.youtube.com/watch?v=ggL6UQpM9uA",
-              "conditions": "8:10.80 to 8:10.87, 16 Impales from one volley at point blank"
+              "conditions": "8:10.80 to 8:10.87, lone boss of size 14 at point blank, Impale from none to 16. No fan is visible. The player moves away from the boss as the skill does."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=Zp-MRDAAv_A",
+              "conditions": "3:35.4 to 3:35.7, a normal monster next to others, Impale from none to 7 after the flip backwards"
             }
           ],
-          "next": "Count volleys at fighting distance."
+          "control": "tests/test_knife_decay.py::test_the_cautious_share_of_a_volley_adds_decay_and_the_explosion_is_paid_once",
+          "assumptions": "Each Impale stands for one Hit (inflict_impale_X_times_on_hit 1), and each Hit adds Decay. Decay has no counter on screen.",
+          "next": "Count volleys of Whirling Blades before it is paid too."
         },
         "timing": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "A lone boss takes one explosion for each build-up of 5 to 27 seconds on film. Consume makes the enemy immune to new Decay for a second.",
+          "state": "supported",
+          "scope": "One explosion for each build-up of up to 15 seconds on a boss, as for Blade Vortex. One use of Dreamer's Wrath and one second without new Decay are paid.",
           "evidence": [
             {
               "kind": "client_text",
@@ -9729,9 +9874,58 @@
               "patch": "poe2_1.0",
               "row": "KeywordPopups 176",
               "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 1069",
+              "text": "Decay is a [Debuff]"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=RSi_xSDDbNk",
+              "conditions": "6:54.4 to 7:03.2, first knife to the kill: 8.7 s of build-up, then the bar falls from about three quarters to nothing within 0.07 s and the purple dome shows"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=ggL6UQpM9uA",
+              "conditions": "8:10.8 to 8:16.45, one explosion after 5.6 s, counter 163,365 to 613,584"
             }
           ],
-          "next": "Find two explosions on one boss within two seconds."
+          "control": "tests/test_knife_decay.py::test_the_cautious_share_of_a_volley_adds_decay_and_the_explosion_is_paid_once",
+          "assumptions": "Nobody has filmed whether a boss takes Decay within the second. Paying the second costs at most a fifteenth of the Decay, and without it the price would be higher.",
+          "next": "None."
+        },
+        "decay": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The paid rotation itself, for Ethereal Knives. The engine asks for this part before it pays.",
+          "depends_on": [
+            "eligibility",
+            "lone_boss",
+            "hits_per_volley",
+            "timing"
+          ],
+          "evidence": [
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_knife_decay.py::test_the_cautious_share_of_a_volley_adds_decay_and_the_explosion_is_paid_once"
+            },
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_knife_decay.py::test_closed_rule_leaves_search_groups_and_price_alone"
+            }
+          ],
+          "control": "tests/test_knife_decay.py::test_open_rule_reaches_only_counted_volleys",
+          "next": "A second auditor tries to refute the volley count. Then set this part to supported and the rule to verified."
         }
       }
     },
@@ -10199,7 +10393,7 @@
     },
     {
       "id": "oil_ground_ignite",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Oil Grenade"
@@ -10208,7 +10402,7 @@
         "kind": "state",
         "name": "Ignite"
       },
-      "summary": "An Ignite that lights Oil Ground grows by 150% of the Fire damage of the Oil Grenade. On film the addition counts for every fragment of a merged Incendiary Shot. The engine pays nothing for it.",
+      "summary": "An Ignite that lights Oil Ground grows by 150% of the Fire damage of the Oil Grenade, and a merged Hit of several fragments brings that more than once. The magnitude and speed of the Ignite apply to it, damage modifiers and critical hits do not. The engine throws one grenade for each large Ignite, pays its time, ammo switches and Mana, and counts a tenth of the full formula, below the weakest of six films. Bosses only.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -10219,28 +10413,200 @@
         "stat_ids": [
           "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite"
         ],
-        "validation": "Same film, 29:31.4 to 29:40.8: the burn rises from 2,805 to 54,955 a second when the oil catches fire, 19.6 times, of which the Exposure shown is 1.21. Panel: Oil Grenade 937, fragment 95. Added to every fragment the formula gives 19.5 to 21.8, added once to the merged Hit 2.7 to 3.6. 99% of 4,591 Gemlings with Incendiary Shot also link Oil Grenade. By formula five real characters would go from 0.08 to 0.45 up to 1.6 to 6.4 million damage a second, grenade time not charged."
+        "validation": "Same film, 29:31.4 to 29:40.8: the burn rises from 2,805 to 54,955 a second when the oil catches fire, 19.6 times, of which the Exposure shown is 1.21. Panel: Oil Grenade 937, fragment 95. Added to every fragment the formula gives 19.5 to 21.8, added once to the merged Hit 2.7 to 3.6. 99% of 4,591 Gemlings with Incendiary Shot also link Oil Grenade. By formula five real characters would go from 0.08 to 0.45 up to 1.6 to 6.4 million damage a second, grenade time not charged. Six films of at least four players show 2 to 20 additions for one lit pool, never one. In one of them Rage stays at 50 while the burn climbs from 0.15 to 3.19 million a second. The notes of 1.0.0 fix merged Crossbow Hits that kept unscalable damage of only one of their Hits, without naming a skill."
       },
       "verification_questions": [
-        "Does a second film with both panel values show the addition for every fragment again?",
-        "Do the supports of Incendiary Shot change the part that comes from the oil?"
+        "How many additions does one lit pool give for a known number of landed fragments, with Heat and Rage on screen?",
+        "Is the burn that Preview gives for each point of damage right for a filmed player whose full build is known?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Find a second fight with both panel values visible, then price a rotation with the time of the grenade behind this rule.",
+        "next": "Price a filmed player whose full build is known.",
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "No credit. Real players of the skill are priced about ten times too low."
+            "state": "partial",
+            "note": "Bosses only, behind the gate. Pays the time, ammo switches and Mana of the grenade.",
+            "test": "tests/test_oil_ground_ignite.py::test_the_burn_is_paid_and_the_throw_is_charged"
           },
           "pob2": {
-            "state": "missing",
-            "note": "Preview and Official do not map the stat. Candidate for a pull request."
+            "state": "partial",
+            "note": "Preview and Official do not map the stat, the bridge reads it. Candidate for a pull request.",
+            "test": "tests/test_oil_ground_ignite.py::test_preview_supplies_the_fire_damage_of_the_oil"
           },
           "trainer": {
+            "state": "partial",
+            "note": "The search sees the paid damage when a build carries the grenade.",
+            "test": "tests/test_oil_ground_ignite.py::test_boss_stats_deliver_what_the_rotation_pays"
+          },
+          "combat_lab": {
             "state": "missing",
-            "note": "The search cannot see why players carry the grenade."
+            "note": "Combat Lab does not enlarge the Ignite."
           }
+        }
+      },
+      "parts": {
+        "addition": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "150% of the Fire damage of the grenade is added to the Ignite of the skill that lights the oil. The oil is gone then.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Oil Grenade",
+              "stat_set": 394,
+              "ids": [
+                "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 294",
+              "text": "[Ignite|Ignited] enemies, [IgnitedGround|Ignited Ground], or [Detonator] Skills that touch the Oil cause it to catch fire, [Ignite|Igniting] enemies instead of [Slow|Slowing] them, but still inflicting the [Exposure]."
+            },
+            {
+              "kind": "official_text",
+              "namespace": "official",
+              "url": "https://pathofexile2.com/community/post/683"
+            }
+          ],
+          "next": "None."
+        },
+        "boss_ignite": {
+          "kind": "benefit",
+          "state": "supported",
+          "unit": "share of 1.5 x Fire damage of the grenade x burn for each point of damage x 0.46 x fired fragments",
+          "range": [
+            0.1,
+            1.0
+          ],
+          "scope": "A boss, one grenade for each large Ignite, over the whole phase.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Oil Grenade",
+              "stat_set": 394,
+              "ids": [
+                "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 618",
+              "text": "Merging [Crossbow] bolts have fragments that can hit the same target at the same time to combine their damage into a single [Hit]."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=sAtE28mheuk",
+              "conditions": "2:58 to 3:15.5, panel 5:42: Oil Grenade 8,020, Incendiary Shot 647. Without Rage 0.48 to 0.84 million a second, 0.44 on average over the phase. That is 1.9 to 6.3 additions"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=9CpMJurMbp0",
+              "conditions": "0:24.8 to 0:26.2, panel 4:50 and 6:00 to 6:16: Oil Grenade 3,455, Incendiary Shot 848 with 15 fragments, 1.142 million a second or 6 to 20 additions"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=qA_UQ_HT4aY",
+              "conditions": "0:17 to 0:25.5, Arbiter of Ash: Rage stays 50 of 50 while the burn climbs from 0.15 to 3.19 million a second"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=OM0LQPA0hd8",
+              "conditions": "0:30 to 0:41: charges stay 10 to 11 while the burn climbs from 0.32 to 2.08 million a second"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
+              "conditions": "29:31.4 to 29:40.8, panel Oil Grenade 937, fragment 95: the burn rises from 2,805 to 54,955 a second"
+            }
+          ],
+          "depends_on": [
+            "addition"
+          ],
+          "next": "None."
+        },
+        "packs": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Packs and rare monsters. No credit.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Oil Grenade",
+              "stat_set": 394,
+              "ids": [
+                "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite"
+              ]
+            }
+          ],
+          "next": "Watch how often a mapping player throws the grenade and how many monsters stand in the oil."
+        },
+        "exposure_and_flammability": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The Exposure of the oil and its 200% more Flammability. Not paid by this rule.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 293",
+              "text": "Enemies covered in Oil have their movement speed [Slow|Slowed], are inflicted with [Exposure] and have 200% more [BuffMagnitude|Magnitude] of [Flammability] inflicted on them."
+            }
+          ],
+          "next": "Check whether the build already pays another Exposure, then price the stronger one."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, stat set 394 and KeywordPopups 24, 174, 293, 294, 618 and 674",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=sAtE28mheuk 2:58 to 3:15.5 and 5:42",
+          "https://www.youtube.com/watch?v=9CpMJurMbp0 0:24.8 to 0:26.2",
+          "https://www.youtube.com/watch?v=qA_UQ_HT4aY 0:17 to 0:25.5",
+          "https://www.youtube.com/watch?v=OM0LQPA0hd8 0:30 to 0:41"
+        ],
+        "checked_by": "Two rounds of auditors, the last one from the sources on 23 December 2026. The integrator checked the client stat, the keyword text and the rate.",
+        "refutation": "Tried and failed: Rage and charges do not explain the growth of the burn, Heat explains a factor of 2 at most. The full formula is too high for the weakest film. The proposed rate of 0.15 compared the whole damage of that film with the oil part. Without the hits and the own Ignite of the skill about 0.12 is left, so the engine pays 0.10.",
+        "score_effect": "Estimate without new tuning, best saved Gemling Legionnaire with Incendiary Shot: 57.6 for the best variant without the rule, 58.9 at a rate of 0.15. Five public characters are priced at 14 to 256 thousand a second without the rule and at 138 to 929 thousand at 0.15. Films show 440 thousand and more.",
+        "overturned_by": "A film with both panel values and Heat on screen in which the burn after the oil equals one addition or less, or an official note that the oil counts once for each Hit.",
+        "rate": {
+          "value": 0.1,
+          "unit": "share of the full formula over a whole boss phase",
+          "basis": "Weakest of six films at the highest burn for each point of damage among five public characters, less the damage of the skill itself. With 15 fragments it is 1.5 to 1.8 additions while the oil burns, the weakest film shows at least 1.9"
         }
       }
     },
@@ -12598,7 +12964,7 @@
         "kind": "skill",
         "name": "Dark Consequences"
       },
-      "summary": "A Curse with the lineage support Doedre's Undoing leaves cursed areas that spawn Witchtoads. They leap at enemies and explode, which is the damage of the build. The engine counts 1.35 explosions a second on a lone boss for each of at most two cursed areas while the Curse is cast without a break, below the low end of six filmed boss fights. It charges Mana, Life and time of every cast. Path of Building lists 4 a second for each area and charges nothing. A Curse with an activation delay earns nothing, because the fights behind the rate wear the boots Windscream, which remove it. Neither do areas beyond the second, more than four casts a second, areas that are not cast again, nor Doom Blast of the support Imminent Doom.",
+      "summary": "A Curse with the lineage support Doedre's Undoing leaves cursed areas that spawn Witchtoads. They leap at enemies and explode, which is the damage of the build. The engine counts 1.35 explosions a second on a lone boss for each of at most two cursed areas while the Curse is cast without a break, below the low end of six filmed boss fights. It charges Mana, Life and time of every cast. Path of Building lists 4 a second for each area and charges nothing. A Curse with an activation delay earns nothing, because the fights behind the rate wear the boots Windscream, which remove it. Neither do areas beyond the second, more than four casts a second, areas that are not cast again. Doom Blast of the support Imminent Doom has its own rule, doom_blast_on_recast.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -12843,7 +13209,7 @@
         "doom_blast": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "Imminent Doom, which triggers Doom Blast at every new Curse.",
+          "scope": "Imminent Doom, which triggers Doom Blast when a Curse is removed. Paid by its own rule, not by this one.",
           "evidence": [
             {
               "kind": "observed",
@@ -12852,7 +13218,7 @@
               "conditions": "2:42.90 to 2:44.47, one Doom Blast for every cast"
             }
           ],
-          "next": "Audit it as a rule of its own. 70% of the public toad builds link it."
+          "next": "Priced by its own rule, doom_blast_on_recast."
         },
         "supports_of_the_explosion": {
           "kind": "eligibility",
@@ -12930,6 +13296,251 @@
           }
         },
         "next": "Find a 1.0 film of a Chronomancer that shows a hit and the life or Energy Shield lost 4 seconds later."
+      }
+    },
+    {
+      "id": "doom_blast_on_recast",
+      "status": "verified",
+      "producer": {
+        "kind": "support",
+        "name": "Imminent Doom"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Doom Blast"
+      },
+      "summary": "Imminent Doom sets off a Doom Blast up to 0.4 seconds after a Curse is removed from an enemy. Doedre's Undoing allows two cursed areas at once and Spell Cascade makes three with one cast, so nearly every new cast takes the Curse off the boss for a moment and the blast follows. On a lone boss the engine counts 0.7 blasts for each cast, on top of the toads and without extra cost, because the toads already pay for every cast. It pays nothing without Spell Cascade, with a raised limit of areas, with an activation delay, with a second Curse, against packs and rare monsters, nor for casts beyond 2.7 a second.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client. GemEffects 1318, the support's own text. Stat set 1703: the Curse lasts 60% less, the blast follows within 400 ms. Stat set 148, Doom Blast: Chaos spell damage in a radius of 2 m, no cooldown.",
+        "url": "https://poe2db.tw/us/Imminent_Doom",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_impending_doom_curse_duration_+%_final",
+          "vicious_hex_explosion_delay_ms_maximum",
+          "maximum_curse_zones_allowed",
+          "spell_minimum_base_chaos_damage"
+        ],
+        "validation": "Client data, the explanation of four players and three boss fights of two players, counted twice by different auditors. The icon of the Curse drops off the boss for a moment at nearly every cast, and a hit follows 0.23 to 0.26 seconds later. That clock does not need the amounts of the hits. The game's own panels show 1.75 times the damage of a toad. Without the blasts 4.2 to 6.4 hits a second remain, and the toads are paid for 2.7. Preview pays one blast for each cast, also without Spell Cascade and with a raised limit. In a solo fight with a raised limit the Curse stayed on the boss through three casts."
+      },
+      "verification_questions": [
+        "Does a Curse with areas but without Spell Cascade set off a Doom Blast on a lone boss when it is cast again on the same spot?",
+        "Does a second Curse on the boss stop the removal and with it the blasts?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count a second solo player with a limit of two areas.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate. Adds the blasts to the toads of the same casts, for bosses only. Path of Building's own blasts no longer enter Full DPS.",
+            "test": "tests/test_doom_blast.py::test_blasts_come_on_top_of_the_toads_without_another_cost"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "With an open rule a Curse with toads always gets Imminent Doom and Spell Cascade, because neither helps without the other.",
+            "test": "tests/test_doom_blast.py::test_the_search_links_both_supports_only_with_an_open_rule"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "An imported Curse with the support is read with its toads. While the rule is closed the blasts have no damage.",
+            "test": "tests/test_doom_blast.py::test_blasts_never_leak_into_another_skill"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab shows no Doom Blast."
+          }
+        }
+      },
+      "parts": {
+        "trigger": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The blast follows when the Curse is removed from the enemy, up to 0.4 seconds later. It has no cooldown. The support fits only Curses that the player casts. Impending Doom is another support and needs the cursed enemy to die.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GemEffects 1318",
+              "text": "trigger Doom Blast shortly after their Curses are removed from targets"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Imminent Doom",
+              "stat_set": 1703,
+              "ids": [
+                "support_impending_doom_curse_duration_+%_final",
+                "vicious_hex_explosion_delay_ms_maximum"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=4KAbESGDyNI",
+              "conditions": "2:47 to 3:20, a player shows and explains it: three areas against a limit of two, the first one goes and sets off the blast"
+            }
+          ],
+          "next": "None."
+        },
+        "damage": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One Chaos hit of a spell in a radius of 2 m before area bonuses, at the level of the Curse without a level from corruption. Spell Cascade's lower damage does not reach it, because the blast cannot cascade.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Doom Blast",
+              "stat_set": 148,
+              "ids": [
+                "spell_minimum_base_chaos_damage",
+                "is_area_damage"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=4KAbESGDyNI",
+              "conditions": "4:30 to 4:49, the game's own panels at equal buffs, Spell Cascade linked: a Doom Blast deals exactly 1.75 times a toad"
+            }
+          ],
+          "next": "None."
+        },
+        "blasts_on_a_boss": {
+          "kind": "frequency",
+          "state": "supported",
+          "unit": "blasts for each cast of the Curse",
+          "range": [
+            0.7,
+            1.0
+          ],
+          "scope": "A lone boss, Doedre's Undoing with Spell Cascade, a limit of two areas, no activation delay, no second Curse, 2.7 casts a second at most.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XCcyPQKHwN8",
+              "conditions": "2:40.40 to 2:44.43, first player: 11 blasts for 11 casts, each a fixed time after the icon of the Curse has dropped off the boss"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XCcyPQKHwN8",
+              "conditions": "0:10.53 to 0:16.87, same player, another boss: 15 blasts for about 17 casts"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uALUDetU_3w",
+              "conditions": "0:46.07 to 0:51.0, second player in a party of six, 30 frames a second: 14 blasts for about 18 casts"
+            }
+          ],
+          "depends_on": [
+            "trigger",
+            "damage"
+          ],
+          "next": "None."
+        },
+        "other_areas": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Curses with areas but without Spell Cascade, with a limit above two, or with an activation delay. With a raised limit the Curse stayed on the boss through three casts in one fight and left it 9 times in 15 casts in another.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=p_iXVxcdQ7U",
+              "conditions": "a player explains that a higher limit of areas gives fewer Doom Blasts"
+            }
+          ],
+          "next": "Find a 1.0 boss fight without Spell Cascade."
+        },
+        "plain_curse": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Imminent Doom without toads, as the main damage of a Curse with Cursed Ground or without any area.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wbFuCO7DYrc",
+              "conditions": "12:16 to 12:31, a player says that Cursed Ground also triggers it. No boss fight"
+            }
+          ],
+          "next": "Find a 1.0 boss fight of such a build and count its hits."
+        },
+        "on_packs": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Packs, and rare monsters among them. Every cursed monster can set off its own blast. Not paid.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Doom Blast",
+              "stat_set": 148,
+              "ids": [
+                "is_area_damage"
+              ]
+            }
+          ],
+          "next": "Count the blasts on a pack."
+        },
+        "second_curse": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Another Curse on the same boss, cast or through Blasphemy. Not paid.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GemEffects 1318",
+              "text": "trigger Doom Blast shortly after their Curses are removed from targets"
+            }
+          ],
+          "next": "Find a fight with both icons on the boss."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GemEffects 181, 643, 644 and 1318, GrantedEffects 122, 123, 957, 1078, 1087 and 1476, stat sets 147, 148, 1189, 1303, 1312, 1313 and 1703",
+          "https://www.youtube.com/watch?v=XCcyPQKHwN8 0:10.53 to 0:16.87, 2:40.40 to 2:44.43 and 2:50.56 to 2:51.93",
+          "https://www.youtube.com/watch?v=4KAbESGDyNI 2:47 to 3:20 and 4:30 to 4:49"
+        ],
+        "checked_by": "Two auditors, the second one from the films first and the notes of the first one last, 23 December 2026. The integrator closed the four gaps the second one found in the code.",
+        "refutation": "The amounts of the hits alone cannot tell toads and blasts apart, and the first count rested on one player. The icon of the Curse gives a second clock: all 41 removals seen in the three fights are followed by a hit at the same distance, which chance gives with 0.02 to 1.6%. It holds for the second player too. With a raised limit the claim is wrong, so that earns nothing. The first rate of 0.8 became 0.7.",
+        "score_effect": "At the first rate of 0.8, each build tuned for 150 seconds without and with the rule: Lich 35.6 to 42.3, Infernalist 17.6 to 20.4, Blood Mage 24.3 to 42.9, Acolyte of Chayula 22.2 to 39.3. At 0.7 the blasts deal one eighth less.",
+        "overturned_by": "A 1.0 boss fight with Spell Cascade, a limit of two areas and no activation delay in which the Curse stays on a boss within reach through three casts in a row, or fewer than 0.7 blasts for each cast hit it over 15 casts or more.",
+        "rate": {
+          "value": 0.7,
+          "unit": "Doom Blasts on a lone boss for each cast of the Curse",
+          "basis": "Three fights of two players with a limit of two areas and no activation delay: 11 of 11, 15 of 17 and 14 of 18 casts. Low end of a 90% interval by fight 0.70, over all 46 casts 0.76"
+        }
       }
     }
   ]

@@ -134,6 +134,7 @@ class FreezeDutyCycle:
     burst_payoff_hit: float = 0.0
     duty_cycle_mult: float = 1.0
     infusion_mana_per_use: float = 0.0
+    oil_burn_dps: float = 0.0
     priced_infusion: bool = False
     shatter_group_index: int = 0
 
@@ -207,6 +208,7 @@ def compute_freeze_duty_cycle(
         priced_infusion=paid.priced_infusion,
         shatter_group_index=paid.shatter_group_index,
         infusion_mana_per_use=paid.infusion_mana_per_use,
+        oil_burn_dps=paid.oil_burn_dps,
     )
 
 

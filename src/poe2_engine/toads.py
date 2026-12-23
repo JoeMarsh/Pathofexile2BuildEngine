@@ -4,6 +4,10 @@ The support turns the Curse into a cursed area that spawns Witchtoads. They leap
 Consequences). That explosion is the damage of the build, the casts of the Curse are its price. Path of Building lists
 four explosions a second for each area, for free. The engine pays the lower rate counted on film, charges every cast,
 and pays nothing where the footage does not reach: a Curse that still has its activation delay.
+
+Imminent Doom adds Doom Blast, rule `doom_blast_on_recast`. It goes off when the Curse is removed from an enemy. With
+Spell Cascade one cast makes three areas where two may stand, so an area goes at every cast and takes its Curse along.
+The casts are the ones the toads already pay for.
 """
 
 from __future__ import annotations
@@ -29,6 +33,9 @@ FIRST_BURST = 1.5
 # Supports can raise the limit of areas, but no film shows a third one. A faster Curse could replace an area before its
 # first toad appears.
 MOST_AREAS, MOST_CASTS = 2.0, 4.0
+DOOM_RULE, DOOM_PART = "doom_blast_on_recast", "blasts_on_a_boss"
+DOOM_LINKS = ("Imminent Doom", "Spell Cascade")  # neither does anything for the toads without the other
+DOOM_CASTS = 2.7  # a second, the fastest filmed. More casts earn no more blasts.
 
 
 def carries(gem: GemInfo | None) -> bool:
@@ -46,7 +53,23 @@ def with_support(gd: GameData, gem: GemInfo, supports: list[GemInfo], slots: int
     """The links of a main skill. A Curse always holds the support that gives it damage, and it comes first."""
     if not carries(gem):
         return supports
-    return [gd.support_gems_by_name[SUPPORT], *(s for s in supports if s.name != SUPPORT)][:max(1, slots)]
+    needed = [SUPPORT, *(DOOM_LINKS if slots > len(DOOM_LINKS) and doom_open(gem) else ())]
+    return [*(gd.support_gems_by_name[n] for n in needed), *(s for s in supports if s.name not in needed)][:max(1, slots)]
+
+
+def doom_open(gem: GemInfo) -> bool:
+    return carries(gem) and allowed(DOOM_RULE, DOOM_PART, actor=gem.name)
+
+
+def doom_blasts(toads: dict[str, Any]) -> float:
+    """Doom Blasts a second on a lone boss. The bridge reports no hit without Spell Cascade. With a raised limit the old
+    areas stay and keep the Curse on the boss, and nobody filmed a second Curse. Neither earns anything."""
+    casts = float(toads["castRate"])
+    filmed = (float(toads.get("doomHit") or 0) > 0 and 0 < float(toads.get("areaLimit") or 0) <= MOST_AREAS
+              and not toads.get("otherCurses"))
+    if not filmed or not allowed(DOOM_RULE, DOOM_PART, actor=str(toads["curse"])):
+        return 0.0
+    return min(casts, DOOM_CASTS) * cautious_rate(DOOM_RULE)
 
 
 def price(stats: BuildStats, toads: dict[str, Any]) -> BuildStats:
@@ -58,13 +81,18 @@ def price(stats: BuildStats, toads: dict[str, Any]) -> BuildStats:
     rate = min(areas * cautious_rate(RULE), 4.0 * casts) if paid else 0.0
     share, dps = rate / listed if listed > 0 else 0.0, float(toads["dps"])
     per_hit = casts / rate if rate > 0 else 1.0
+    doom = doom_blasts(toads) * float(toads.get("doomHit") or 0) if paid else 0.0
+    more = 1 + doom / (dps * share) if doom > 0 and dps * share > 0 else 1.0  # both are Chaos hits at the Curse's level
     slower = {k: getattr(stats, k) * share for k in (
-        "physical_dps", "fire_dps", "cold_dps", "lightning_dps", "chaos_dps", "life_leech_rate", "mana_leech_rate",
-        "es_leech_rate", "life_on_hit_rate", "mana_on_hit_rate")}
+        "life_leech_rate", "mana_leech_rate", "es_leech_rate", "life_on_hit_rate", "mana_on_hit_rate")}
+    slower |= {k: getattr(stats, k) * share * more for k in (
+        "physical_dps", "fire_dps", "cold_dps", "lightning_dps", "chaos_dps")}
+    dealt = dps * share * more
     return replace(
-        stats, **slower, effective_dps=dps * share, total_dps=dps * share, combined_dps=dps * share,
-        full_dps=dps * share, total_dot_dps=0.0, ignite_dps=0.0, poison_dps=0.0, bleed_dps=0.0, impale_dps=0.0,
-        ailment_dps=0.0, first_ailment_dps=0.0, average_damage=stats.average_damage if paid else 0.0,
+        stats, **slower, effective_dps=dealt, total_dps=dealt, combined_dps=dealt, full_dps=dealt,
+        pack_share=1 / more,  # Doom Blast was filmed on lone bosses only
+        total_dot_dps=0.0, ignite_dps=0.0, poison_dps=0.0, bleed_dps=0.0, impale_dps=0.0,
+        ailment_dps=0.0, first_ailment_dps=0.0, average_damage=stats.average_damage * more if paid else 0.0,
         speed=rate or casts, skill_trigger_rate=0.0, trigger_source="", skill_duration=float(toads["duration"]),
         mana_cost=float(toads["manaCost"]) * per_hit, life_cost=float(toads["lifeCost"]) * per_hit,
         es_cost=float(toads["esCost"]) * per_hit, es_lost_pct_on_use=stats.es_lost_pct_on_use * per_hit,
