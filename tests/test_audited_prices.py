@@ -292,6 +292,37 @@ def test_long_fuse_raises_the_detonation_and_not_the_first_hit(worker, name, wea
     assert hit(2, "Long Fuse II") == pytest.approx(1.35 * hit(2), rel=.01)
 
 
+CROSSBOW, TRAP = (f"Rarity: RARE\nTest Weapon\n{base}\n--------\nImplicits: 0\nAdds 1000 to 2000 Cold Damage\n"
+                  for base in ("Tense Crossbow", "Heavy Trap"))
+
+
+@pytest.mark.parametrize("name,weapon,support,more,raised,unraised", [
+    ("Pestilent Volley", DAGGER["raw"], "Long Fuse II", 1.35, (), (1, 3)),
+    ("Cluster Trap", TRAP, "Long Fuse II", 1.35, (2,), (1,)),
+    ("Gas Grenade", CROSSBOW, "Planned Fuse", 1.4, (1,), (3,)),
+    ("Oil Grenade", CROSSBOW, "Planned Fuse", 1.4, (1,), ()),
+    ("Cluster Grenade", CROSSBOW, "Planned Fuse", 1.4, (1, 2), ())])
+def test_fuse_supports_raise_only_parts_that_detonate(worker, name, weapon, support, more, raised, unraised):
+    def hit(part, *supports):
+        built = group(name, *supports)
+        built["gems"][0]["statSet"] = part
+        return price(worker, built, items=[{"slot": "Weapon 1", "raw": weapon}]).stats.average_damage
+
+    for part in raised:
+        assert hit(part, support) == pytest.approx(more * hit(part), rel=.01) and hit(part) > 0
+    for part in unraised:
+        assert hit(part, support) == pytest.approx(hit(part)) and hit(part) > 0
+
+
+def test_a_fuse_support_does_not_raise_the_poison_of_a_gas_cloud(worker):
+    def poison(*supports):
+        built = group("Gas Grenade", *supports)
+        built["gems"][0]["statSet"] = 2
+        return price(worker, built, items=[{"slot": "Weapon 1", "raw": CROSSBOW}]).stats.poison_dps
+
+    assert poison() > 0 and poison("Planned Fuse") == pytest.approx(poison())
+
+
 def test_grasp_of_darkness_does_not_explode_on_every_strike(worker):
     """"explode if they are killed or Immobilised, or if the Debuff is Consumed". A strike alone does none of it."""
     strike = price(worker, group("Blade of Night"), items=[DAGGER], class_id=1)
@@ -828,6 +859,22 @@ def test_a_pack_dies_after_whole_uses():
     assert _whole_uses(.4, 1., 29e3, 1e6, 1.) == .4, "one use for the whole pack"
     assert _whole_uses(.4, 1., 29e3, 1e6, 8 / 3) == pytest.approx(.4 + 5 / 3), "the rest of the damage helps nobody else"
     assert _whole_uses(.4, 1., 29e3, 28e3, 1.) == 1.4
+    # An ordinary Hit deals two thirds of the mean and leaves the monster alive, a critical one kills it.
+    assert _whole_uses(.4, 1., 28e3, 29e3, 1., crit=(.25, 2., 1)) == pytest.approx(1.15)
+    assert _whole_uses(.4, 1., 15e3, 29e3, 1., crit=(.25, 2., 1)) == .4, "even an ordinary Hit kills"
+    # Two knives in the same monster roll one by one, and one critical of the two is enough.
+    assert _whole_uses(.4, 1., 28e3, 29e3, 1., crit=(.25, 2., 2)) == pytest.approx(.4 + .75 ** 2)
+
+
+def test_a_skill_rolls_its_criticals_as_the_client_says(gd):
+    from poe2_engine.sim import _crits
+    st = stats(critChance=25., critMultiplier=3.)
+    rolls = lambda name, overlap=1.: _crits(gd.find_gem(name), st, overlap)
+    assert rolls("Sunder") == (.25, 2., 1), "one roll for a use"
+    assert rolls("Rain of Arrows", 3.) == rolls("Oil Barrage") == (0., 0., 1), "Sustained skills roll each time they hit"
+    assert rolls("Ethereal Knives", 5.7) == (.25, 2., 6), "projectiles of a player roll one by one"
+    assert rolls("Incendiary Shot", 8.4) == (.25, 2., 1), "merged fragments are one Hit"
+    assert _crits(gd.find_gem("Skeletal Brute"), replace(st, minion_hit_dps=st.effective_dps, minion_speed=1.), 1.)[0] == 0.
 
 
 def test_a_burn_needs_its_time_on_a_fresh_pack():
@@ -847,6 +894,13 @@ def test_a_burn_needs_its_time_on_a_fresh_pack():
     assert _hit_and_burn(.4, .7, 60e3, 0., flat, 2., 1.)[1] > .4 + 4 * .7, "an Ignite that runs out has to be renewed"
     assert _hit_and_burn(.4, .1, 1e6, 1e3, [1.] * 40, 5., 1.)[0] == pytest.approx(_whole_uses(.4, .1, 1e6, 1e3, 1.)), "a trace of burning"
     assert _hit_and_burn(.4, 2., 20e3, 21e3, [1.] * 40, 5., 1., 1.9) == (1.9, 1.9), "and it does not shorten a slow attack"
+    # A quarter of the Hits is critical and deals three times as much. The mean Hit kills, an ordinary one of 14e3 does not.
+    crits = (.25, 2., 1)
+    assert _hit_and_burn(.4, 1., 20e3, 21e3, [1.] * 40, 5., 1., 0., crits)[0] == pytest.approx(_whole_uses(.4, 1., 20e3, 21e3, 1., crit=crits)) == pytest.approx(1.15)
+    # With an ordinary burn of 12e3 a second the three quarters that took no critical Hit wait half a second.
+    burns = [12e3 / ((1 - none) / 3 + none) for none in (.75 ** uses for uses in range(1, 41))]
+    assert _hit_and_burn(.4, 1., 20e3, 21e3, burns, 5., 1., 0., crits) == (pytest.approx(.4 + .75 * .5), .4)
+    assert _hit_and_burn(.4, .7, 20e3, 0., flat, 5., 1., 0., (0., 2., 1)) == (2.4, .4)
 
 
 def test_a_burning_pack_takes_longer_than_a_struck_one(gd):
@@ -875,6 +929,28 @@ def test_a_bolt_that_bursts_on_terrain_does_not_burst_in_a_pack(gd):
     assert reach("Frostbolt", piercing) == reach("Plasma Blast", piercing) == pytest.approx(2.2)
     assert reach("Frostbolt", stats(pierceCount=100, projectileCount=3)) > 2.2, "more bolts reach more"
     assert reach("Fireball", stats()) == pytest.approx(_burst_reach(1.7)), "Fireball explodes on impact"
+
+
+def test_a_chained_or_forked_hit_counts_for_what_it_still_deals(gd):
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+    knives = gd.find_gem("Ethereal Knives")
+    for by_geometry in (True, False):
+        def reach(**kw):
+            s = stats(projectileCount=5, **kw)
+            return _skill_coverage_factor(knives, 1., s, resolve_skill_geometry(knives.name, eval_stats=s) if by_geometry else None)
+        for count, share in (("chainCount", "chainedDamage"), ("forkCount", "forkedDamage")):
+            none, full, less = reach(), reach(**{count: 1}), reach(**{count: 1, share: .6})
+            assert none < less < full
+            assert less - none == pytest.approx(.6 * (full - none))
+
+
+def test_the_calculator_tells_what_a_later_hit_deals(worker):
+    read = lambda *links: price(worker, group("Spark", *links), class_id=7).stats
+    plain, chain, fork = read(), read("Chain III"), read("Fork")
+    assert (plain.chained_damage, plain.forked_damage) == (1., 1.)
+    assert chain.chain_count == 2 and chain.chained_damage == pytest.approx(.6)
+    assert fork.fork_count >= 1 and fork.forked_damage == pytest.approx(.7)
 
 
 def test_monsters_walk_up_and_hit_as_in_the_client():
@@ -1032,6 +1108,26 @@ def test_merged_fragments_are_one_hit_with_one_large_ignite(gd, monkeypatch):
         replace(_make_stats(), effective_dps=5e5, total_dot_dps=4e5, ignite_dps=4e5, can_shotgun=True, projectile_count=6,
                 skill_flags=flags), main_gem=gem, runs=30, seed=5).avg_ttk_seconds
     assert boss({"merging": True}) < boss({})
+
+
+def test_the_first_slam_of_rolling_slam_waits_for_its_rule(gd, monkeypatch):
+    """One use slams twice. The second slam is paid, the first at half its damage earns only behind the rule."""
+    from poe2_engine import official_credit
+    gem, st = gd.find_gem("Rolling Slam"), stats()
+    main = GroupWitness(index=1, label="Main", gem_name=gem.name, speed=2., stat_set=3)
+    pay = lambda s=st, g=main: evaluate_paid_boss_cycle(gem, [], s, [g], gd)
+    with official_credit.trace() as asked:
+        one = pay()
+    assert one.realized_paid_dps <= st.effective_dps and one.duty_cycle_mult <= 1
+    assert [(d.rule_id, d.allowed) for d in asked if d.rule_id == "own_parts_at_once"] == [("own_parts_at_once", False)]
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
+    both = pay()
+    assert both.realized_paid_dps == pytest.approx(1.5 * one.realized_paid_dps)
+    assert both.duty_cycle_mult == pytest.approx(1.5 * one.duty_cycle_mult, abs=1e-4)
+    assert pay(g=replace(main, stat_set=2)).realized_paid_dps == one.realized_paid_dps, "only next to the second slam"
+    assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == one.realized_paid_dps, "two slams leave one Ignite"
+    comet = GroupWitness(index=1, label="Main", gem_name="Comet", speed=2., stat_set=3)
+    assert evaluate_paid_boss_cycle(gd.find_gem("Comet"), [], st, [comet], gd).duty_cycle_mult <= 1
 
 
 def test_only_the_skills_own_mana_leaves_the_throttle(gd):
@@ -1321,6 +1417,7 @@ def test_poisons_of_different_uses_add_up_on_a_fresh_monster():
                   poison_stacks_max=4., poison_chance=100., crit_chance=0., crit_multiplier=1.)
     hit, burns = _fresh_burn(bow, 1.)
     assert hit == 0. and burns[:5] == pytest.approx([.25, .5, .75, 1., 1.])
+    assert _fresh_burn(replace(bow, poisons_per_use=2), 1.)[1][:3] == pytest.approx([.5, 1., 1.]), "two daggers, two Poisons"
     single = replace(bow, poison_dps=0., ignite_dps=40e3)
     assert _fresh_burn(single, 1.)[1][:3] == pytest.approx([.25] * 3), "only the strongest Ignite burns"
     # 5e3 from the first half second, then two Poisons of 10e3.
@@ -1334,3 +1431,15 @@ def test_a_strike_with_a_triggered_second_part_pays_whole_uses(gd):
     strike = next(g for g in gd.active_gems if g.name == "Viper Strike")
     assert "trigger" in strike.tags and _use_seconds(strike, twice, 1.) == .5
     assert _use_seconds(replace(strike, skill_types=strike.skill_types | {37}), twice, 1.) == 0., "others use it"
+
+
+def test_a_fixed_fan_angle_sets_the_spread(worker, gd):
+    """The client fixes the fan of Ethereal Knives at 60 degrees. Without it the engine guessed a fan twice as wide."""
+    from poe2_engine.rotation_optimizer import shotgun_overlap_factor
+
+    knives = price(worker, group("Ethereal Knives"), items=(DAGGER,)).stats
+    assert knives.can_shotgun and knives.spread_std_dev == pytest.approx(60 / 12 ** .5)
+    assert price(worker, group("Viper Strike"), items=(DAGGER,)).stats.spread_std_dev == 0
+    gem = gd.find_gem("Ethereal Knives")
+    hits = lambda spread, target: shotgun_overlap_factor(15, True, False, spread, target, gem)
+    assert hits(0, "pinnacle") < 3 < 5 < hits(knives.spread_std_dev, "pinnacle") < hits(knives.spread_std_dev, "pack") < 15

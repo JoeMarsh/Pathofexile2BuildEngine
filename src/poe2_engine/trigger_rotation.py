@@ -74,9 +74,9 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
             updated = pack_copies(st, grant, gem)
             if updated is not st:
                 return updated, f"{grant.gem_name} pack copies"
-    if pack and main.hazard_rearm_time > 0:
+    if main.hazard_rearm_time > 0:
         from .hazard_rotation import pack_hazard_stats
-        return pack_hazard_stats(st, main), ""
+        return pack_hazard_stats(st, main, pack), ""
     return st, ""
 
 
@@ -117,7 +117,7 @@ def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=
     from copy import deepcopy
     from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
 
-    if not (pack and "trap" in gem.tags and "hazard" in gem.tags) and not any(
+    if not ("trap" in gem.tags and "hazard" in gem.tags) and not any(
         g.get("grantNode") or g.get("grantSlot") for g in spec["skills"]
     ):
         return ev, ""

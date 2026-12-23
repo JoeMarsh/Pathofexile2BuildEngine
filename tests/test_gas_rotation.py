@@ -162,10 +162,10 @@ def test_copied_clouds_hit_one_enemy_again_and_pay_for_the_vortex(gd):
         assert paid.effective_dps == pytest.approx(300 * 11 / 12 * 1.8)
         assert paid.effective_mana_drain_per_sec() == pytest.approx(30 + 100 / 6)
         assert "Blazing Vortex copies" in note
-        # A vortex on the other weapon set also pays for the change of weapons there and back.
+        # A vortex on the other weapon set pays the same. The change of weapons takes no time.
         blast.group_witnesses[0] = vortex(weapon_set=1)
         other, _ = paid_ground_stats(*args, copies=True)
-        assert other.effective_dps == pytest.approx(300 * (1 - (0.5 + 0.36) / 6) * 1.8)
+        assert other.effective_dps == pytest.approx(300 * 11 / 12 * 1.8)
         # Its text names arrows, spears and bolts, not grenades.
         assert paid_ground_stats(gd, replace(args[1], tags={*args[1].tags, "grenade"}), *args[2:], copies=True) == plain
         # Without a trail no cloud explodes, so there is nothing to copy.

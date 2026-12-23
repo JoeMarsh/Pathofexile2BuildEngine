@@ -50,9 +50,9 @@ def test_freeze_cycle_charges_release_drain_and_excludes_primer_from_utility(gd)
     paid = evaluate_paid_boss_cycle(gem, [], st, on.group_witnesses, gd)
     assert paid.setup_uses == 2 and paid.payoff_seconds == 2
     assert paid.utility_overhead_frac == 0
-    # Two 13-mana primers, one 2s release, plus the 0.36s swap.
-    assert paid.mana_throttle_mult == pytest.approx((600 / 60) * 4.36 / 50)
-    assert _cycle_costs(gem, on, paid, False) == pytest.approx(dict(cycleRate=1 / 4.36, cycleMana=50, cycleLife=6))
+    # Two 13-mana primers and one 2s release. The change of skill takes no time.
+    assert paid.mana_throttle_mult == pytest.approx((600 / 60) * 4 / 50)
+    assert _cycle_costs(gem, on, paid, False) == pytest.approx(dict(cycleRate=1 / 4, cycleMana=50, cycleLife=6))
 
 
 def test_route_channels_charge_startup_and_drain_once(gd):

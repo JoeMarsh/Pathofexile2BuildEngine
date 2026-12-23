@@ -16,7 +16,7 @@ from typing import Any
 
 import networkx as nx
 
-from . import trainer
+from . import sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
 from .scoring import joint_fitness, score_evaluation
 from .support_recovery import _eligible
@@ -28,7 +28,7 @@ TILTS = (2.0, 9.0)  # Points per e-fold of survival when ranking ideas, against 
 DAMAGE = 7.0
 SCREEN_RUNS = {"boss_runs": 400, "map_runs": 280}
 SCREEN_SEED = 73_000  # Not the seed that decides, so an edit cannot win by fitting the deciding fights.
-PER_KIND = {"affix": 10, "anoint": 6, "tree": 14, "support": 8}
+PER_KIND = {"affix": 10, "anoint": 6, "tree": 14, "support": 8, "pack": 4}
 ANOINT = re.compile(r"Allocates ([^\n]+)")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
@@ -183,6 +183,15 @@ def _affix_edits(worker, gd, spec, tier):
                         yield value[new] - value.get(known[_family(old)], 0.0), "affix", f"{slot}: {old} > {new}", trial, 0.0
 
 
+def _reach(b, stats, row):
+    """Monsters of a pack that one use of the main skill hits with the reach that `row` reads. A guess for the order."""
+    keys = {"projectile_count": "projectileCount", "chain_count": "chainCount", "pierce_count": "pierceCount", "fork_count": "forkCount"}
+    area = float(row.get("areaOfEffectMod") or stats.area_of_effect_mod)
+    options = [o.geometry for o in b.encounter.pack_clear_options if o.gem.name == b.gem.name]
+    return sim._skill_coverage_factor(b.gem, area, replace(stats, **{k: float(row.get(v, getattr(stats, k))) for k, v in keys.items()}),
+                                      options[0] if options else None)
+
+
 def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
     """Replacement of one support on the main skill, ranked by the calculator with that slot empty."""
     index = int(spec.get("mainSocketGroup") or 1) - 1
@@ -206,7 +215,12 @@ def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
                 gem, cost = options[row["name"]]
                 trial = deepcopy(spec)
                 trial["skills"][index]["gems"][i] = dict(id=gem.id, name=gem.name, level=1, quality=0)
-                yield row["dps"] / max(1.0, ev.stats.effective_dps) - 1.0, "support", f"{old.name} > {gem.name}", trial, cost
+                change = f"{old.name} > {gem.name}"
+                yield row["dps"] / max(1.0, ev.stats.effective_dps) - 1.0, "support", change, trial, cost
+                # A link that chains, forks or widens deals no more to one enemy, so the list above never gets to it.
+                reach = _reach(b, ev.stats, row) / _reach(b, ev.stats, {})
+                if reach > 1.01:
+                    yield reach * row["dps"] / max(1.0, ev.stats.effective_dps) - 1.0, "pack", change, trial, cost
 
 
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,

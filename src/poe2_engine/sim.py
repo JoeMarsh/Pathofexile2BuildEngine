@@ -24,8 +24,8 @@ from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 
-SIM_VERSION = "v3.17"
-ENCOUNTER_RULES_VERSION = "v3.17"
+SIM_VERSION = "v3.18"
+ENCOUNTER_RULES_VERSION = "v3.18"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1056,7 +1056,8 @@ class _UseClock:
                                 (stats.poison_dps, stats.poison_chance, stats.poison_stacks_max)), key=lambda kind: kind[0])
         self.chance, self.limit = min(1.0, (chance or 100.0) / 100.0), max(1, round(limit))
         self.steps = max(1, round(stats.ailment_seconds / dt))
-        self.many = many = self.rate * stats.ailment_seconds
+        self.each = stats.poisons_per_use if stats.poison_dps > max(stats.ignite_dps, stats.bleed_dps) else 1
+        self.many = many = self.rate * stats.ailment_seconds * self.each
         mean = 1.0 + self.crit * self.bonus
         if many <= 1.0:  # each one runs out before the next, and the price is that of the time it burns
             self.ordinary, self.chance, self.rolls = 1.0 / many / mean, 1.0, 0.0
@@ -1089,8 +1090,8 @@ class _UseClock:
             crit = self.rng.random() < self.crit
             hits += 1.0 + self.bonus * crit
             if self.ailments and (self.chance >= 1.0 or self.rng.random() < self.chance):
-                new += 1
-                critical += crit
+                new += self.each
+                critical += crit * self.each
         burns = 0.0
         if self.ailments:
             burns, (gone, gone_critical) = self.now, self.recent.popleft()
@@ -1187,6 +1188,8 @@ def _skill_coverage_factor(
     chain/pierce/fork, bounces, summon counts) against a canonical R=3.2m T15 pack disc.
     Falls back to live PoB2 tag/stat heuristics when `geometry is None`.
     """
+    # A chained or forked hit often deals less (Chain III 40%, Fork 30%), so it kills less of the pack.
+    chained, forked = (min(1.0, stats.chained_damage), min(1.0, stats.forked_damage)) if stats is not None else (1.0, 1.0)
     used_geometry = False
     if geometry is not None and str(getattr(geometry, "archetype", "") or ""):
         used_geometry = True
@@ -1297,11 +1300,11 @@ def _skill_coverage_factor(
             if proj > 1:
                 base += min(3.4, (proj - 1) * 0.72)
             if chain > 0:
-                base += min(5.5, chain * 0.85)
+                base += min(5.5, chain * 0.85) * chained
             if pierce > 0 and effect not in _BURSTS_ON_TERRAIN:
                 base += 0.5
             if fork:
-                base += 1.2
+                base += 1.2 * forked
             sec_proj = max(0, int(secondary.get("count", secondary.get("projectiles", 0)) or 0)) if kind else 0
             if kind == "split_bolts":
                 base += 0.3 * sec_proj
@@ -1334,7 +1337,7 @@ def _skill_coverage_factor(
             if proj > 1:
                 base += min(2.5, (proj - 1) * 0.60)
             if chain > 0:
-                base += min(2.5, chain * 0.75)
+                base += min(2.5, chain * 0.75) * chained
     elif gem is None:
         base = 3.5
     elif _army_damage(stats):
@@ -1365,11 +1368,11 @@ def _skill_coverage_factor(
             if extra_proj > 0.0:
                 base += min(3.5, extra_proj * 0.75)
             if float(stats.chain_count or 0.0) > 0.0:
-                base += min(3.0, float(stats.chain_count) * 0.85)
+                base += min(3.0, float(stats.chain_count) * 0.85) * chained
             if float(stats.pierce_count or 0.0) > 0.0:
                 base += min(2.5, min(5.0, float(stats.pierce_count)) * 0.55)
             if float(stats.fork_count or 0.0) > 0.0:
-                base += min(2.0, float(stats.fork_count) * 1.1)
+                base += min(2.0, float(stats.fork_count) * 1.1) * forked
 
         base += _spread_reach(gem, stats, base)
 
@@ -3926,13 +3929,48 @@ def _use_seconds(gem: GemInfo | None, stats: BuildStats, share: float) -> float:
     return steps / (stats.speed * share)
 
 
-def _whole_uses(first: float, use: float, life: float, hit: float, reaches: float, runs: bool = False) -> float:
+@lru_cache(maxsize=8192)
+def _uses_to_kill(life: float, crit: float, bonus: float, rolls: int = 1) -> float:
+    """Mean number of whole uses until a monster dies. `life` counts the mean damage of a use. Each of its `rolls` Hits
+    can be a critical one, which deals `bonus` more."""
+    if crit <= 0.0 or bonus <= 0.0 or life > 25.0:
+        return float(math.ceil(life - 1e-6))
+    ordinary, total, uses = 1.0 / (1.0 + crit * bonus) / rolls, 1.0, 1
+    while uses * rolls * ordinary < life - 1e-6:  # with fewer criticals than this the monster still stands
+        fewer = math.ceil(((life - 1e-6) / ordinary - uses * rolls) / bonus)
+        total += sum(_critical_hits(uses * rolls, crit)[:fewer])
+        uses += 1
+    return total
+
+
+@lru_cache(maxsize=8192)
+def _critical_hits(hits: int, crit: float) -> tuple[float, ...]:
+    """Chance that 0, 1, 2, ... of these Hits are critical."""
+    return tuple(math.comb(hits, k) * crit**k * (1.0 - crit) ** (hits - k) for k in range(hits + 1))
+
+
+def _whole_uses(first: float, use: float, life: float, hit: float, reaches: float, runs: bool = False,
+                crit: tuple[float, float, int] = (0.0, 0.0, 1)) -> float:
     """Shortest time to clear a pack with whole uses. What a use does beyond a monster's life is lost, and each use
-    reaches only a part of the pack, 1 / `reaches`. Damage over time that `runs` kills no monster on arrival."""
+    reaches only a part of the pack, 1 / `reaches`. Damage over time that `runs` kills no monster on arrival. `hit` is
+    a mean, `crit` comes from `_crits`."""
     if life <= 0:
         return first
-    uses = math.ceil(life / hit - 1e-6)
+    uses = math.ceil(life / hit - 1e-6) if runs else _uses_to_kill(round(life / hit, 3), *crit)
     return first + (max(1.0, reaches) * uses - 1.0) * use + ((life / hit - uses + 1) * use if runs else 0.0)
+
+
+def _crits(gem: GemInfo | None, stats: BuildStats, overlap: float = 1.0) -> tuple[float, float, int]:
+    """Chance of a critical Hit, what it deals more than an ordinary one, and the rolls on one monster in one use.
+
+    A skill rolls once for a use, a Sustained one "independently each time they damage enemies" (client keyword), which
+    comes close to the mean. Projectiles of a player roll one by one, but merged ones are a single Hit. The criticals of
+    Minions are not the player's."""
+    tags = set(gem.tags) if gem is not None else set()
+    if _army_damage(stats) or "sustained" in tags:
+        return 0.0, 0.0, 1
+    rolls = 1 if "merging" in tags or stats.skill_flags.get("merging") else max(1, round(overlap))
+    return min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier) - 1.0, rolls
 
 
 def _only_runs(stats: BuildStats) -> bool:
@@ -3968,19 +4006,22 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     poison = max(0.0, 1.0 - (stats.ignite_dps + stats.bleed_dps) / first) if stats.poison_dps > 0 else 0.0
     limit, chance = max(1, round(stats.poison_stacks_max)), min(1.0, (stats.poison_chance or 100.0) / 100.0)
     strongest = [ordinary / (miss + (1.0 - miss) / bonus) for miss in none]
-    together = [strongest[0] * _mean_smaller(limit, uses, chance) for uses in range(1, FRESH_USES + 1)]
+    together = [strongest[0] * _mean_smaller(limit, uses * stats.poisons_per_use, chance) for uses in range(1, FRESH_USES + 1)]
     return 1.0 - share, [min(share, one + poison * max(0.0, many - one)) for one, many in zip(strongest, together)]
 
 
 def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list[float], lasts: float,
-                  reaches: float, least: float = 0.0) -> tuple[float, float]:
+                  reaches: float, least: float = 0.0, crit: tuple[float, float, int] = (0.0, 0.0, 1)) -> tuple[float, float]:
     """Like `_whole_uses` for a skill that also sets monsters alight. The Hits count when they land, the burn needs its
-    time, but all monsters burn at once. The attacks take at least `least`. Returns the time until the last monster is
-    dead and the time spent attacking."""
+    time, but all monsters burn at once. A monster that took no critical Hit has more life left and the weaker burn, so
+    the wait is the mean over the number of criticals. The attacks take at least `least`. Returns the time until the
+    last monster is dead and the time spent attacking."""
     if life <= 0:
         return max(first, least), max(first, least)
     best = attack = math.inf
     reaches, top = max(1.0, reaches), burns[-1]
+    chance, bonus, rolls = crit
+    ordinary = hit / (1.0 + chance * bonus) / rolls
     # Fewer uses cannot kill, not even with the strongest burn.
     uses = max(1, math.ceil((life - top * (lasts - use)) / (hit + top * use) - 1e-6))
     burnt = sum(burns[:uses - 1]) * min(use, lasts)  # before the last use lands
@@ -3988,7 +4029,11 @@ def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list
         busy = first + (reaches * uses - 1.0) * use
         if busy >= best:
             break
-        wait = max(0.0, life - uses * hit - burnt) / burns[uses - 1]
+        none, *some = _critical_hits(uses * rolls, chance)
+        weakest = burns[uses - 1] * (none + (1.0 - none) / (1.0 + bonus))
+        wait = (none * max(0.0, life - uses * rolls * ordinary - burnt) + sum(
+            share * max(0.0, life - (uses * rolls + k * bonus) * ordinary - burnt) for k, share in enumerate(some, 1)
+        ) / (1.0 + bonus)) / weakest
         if wait <= lasts:
             if busy + wait >= best:
                 break
@@ -3996,7 +4041,10 @@ def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list
         burnt += burns[uses - 1] * min(use, lasts)
         uses += 1
     if best == math.inf:
-        best = attack = _whole_uses(first, use, life, hit + top * use, reaches)
+        best = attack = _whole_uses(first, use, life, hit + top * use, reaches,
+                                    crit=(chance, bonus * hit / (hit + top * use), rolls))
+    if hit > 0.0 and (plain := _whole_uses(first, use, life, hit, reaches, crit=crit)) < best:
+        best = attack = plain  # who took a critical Hit is dead, only the others are hit again
     return max(best, least), min(max(best, least), max(attack, least))
 
 
@@ -4095,7 +4143,7 @@ def _prepare_clear_option(opt):
     curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else 0.82)
     min_s = _first_clear_seconds(gem, st, cov, opt.geometry, opt.action_delay_s, opt.mode)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
-    return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot), _fresh_burn(st, sg), sk_up * rot
+    return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot), _fresh_burn(st, sg), sk_up * rot, sg
 
 
 def _select_best_pack_clear_option(
@@ -4133,7 +4181,7 @@ def _select_best_pack_clear_option(
             prepared = _prepare_clear_option(opt)
             if setup:
                 setup.options[id(opt)] = prepared
-        cov, dps, curse_f, min_s, exp, use_s, fresh, used = prepared
+        cov, dps, curse_f, min_s, exp, use_s, fresh, used, sg = prepared
         if opt.mode != "partner":
             min_s = max(min_s, _cooldown_clear_seconds(opt.gem, st, mp.distance_between_packs / max(2.0, base_speed * max(0.6, st.move_speed_mod))))
         if sc_extra_res > 0.0:
@@ -4150,10 +4198,10 @@ def _select_best_pack_clear_option(
             rate = dps * curse_f
             est_clear, attack_s = _hit_and_burn(min_s, use_s, mp.mob_hp, rate * use_s * fresh[0],
                                                 [rate / used * share for share in fresh[1]], st.ailment_seconds,
-                                                mp.mobs_per_pack / cov, est_clear * fresh[0])
+                                                mp.mobs_per_pack / cov, est_clear * fresh[0], _crits(opt.gem, st, sg))
         elif use_s:
             est_clear = max(est_clear, _whole_uses(min_s, use_s, mp.mob_hp, dps * curse_f * use_s, mp.mobs_per_pack / cov,
-                                                   _only_runs(st)))
+                                                   _only_runs(st), _crits(opt.gem, st, sg)))
 
         # Account for mana starvation throttle on the pack contact
         unres_mana = max(0.0, float(getattr(st, "mana_unreserved", 0.0) or 0.0))
@@ -4646,14 +4694,14 @@ def simulate_map_run(
     pack_use_s = _use_seconds(pack_gem, stats, sk_up_pack * pack_rot)
     pack_use_hit = pack_base_dps * pack_use_s
     pack_burn = _map_burn(clear_gem or main_gem, stats, boss_stats)
-    pack_runs = _only_runs(stats)
+    pack_runs, pack_crits = _only_runs(stats), _crits(pack_gem, stats, sg_pack)
     pack_fresh = _fresh_burn(stats, sg_pack) if pack_use_s and pack_burn is None else None
     if pack_fresh:
         fresh_hit = pack_use_hit * pack_fresh[0]
         fresh_burns = [pack_base_dps / (sk_up_pack * pack_rot) * share for share in pack_fresh[1]]
     rare_burn = _map_burn(main_gem if rare_stats else clear_gem or main_gem, boss_stats, stats)
     rare_use_s = _use_seconds(rare_gem, rare_source, 1.0) if rare_burn is None else 0.0
-    rare_fresh = _fresh_burn(rare_source, 1.0) if rare_use_s else None
+    rare_fresh, rare_crits = _fresh_burn(rare_source, 1.0) if rare_use_s else None, _crits(rare_gem, rare_source)
     uses_mana = max_mana > 0.0 and not blood_magic and not has_infernal_flame
     mana_regen = max(0.0, stats.mana_regen)
     mana_kill = max(0.0, stats.mana_on_kill)
@@ -4836,9 +4884,10 @@ def simulate_map_run(
             attack_s = None
             if pack_fresh:
                 est_clear, attack_s = _hit_and_burn(pack_min_clear_s, pack_use_s, pack_hp / mobs, fresh_hit, fresh_burns,
-                                                    stats.ailment_seconds, mobs / coverage, est_clear * pack_fresh[0])
+                                                    stats.ailment_seconds, mobs / coverage, est_clear * pack_fresh[0],
+                                                    pack_crits)
             elif pack_use_s:
-                whole = _whole_uses(pack_min_clear_s, pack_use_s, pack_hp / mobs, pack_use_hit, mobs / coverage, pack_runs)
+                whole = _whole_uses(pack_min_clear_s, pack_use_s, pack_hp / mobs, pack_use_hit, mobs / coverage, pack_runs, pack_crits)
                 if whole > est_clear:
                     est_clear = whole
             if attack_s is None:
@@ -5026,7 +5075,7 @@ def simulate_map_run(
                 if rare_fresh:
                     est_rare = max(est_rare, _hit_and_burn(0.35, rare_use_s, r_hp, rare_dps * rare_use_s * rare_fresh[0],
                                                            [rare_dps * share for share in rare_fresh[1]],
-                                                           rare_source.ailment_seconds, 1.0)[0])
+                                                           rare_source.ailment_seconds, 1.0, 0.0, rare_crits)[0])
                 est_rare = max(0.35, est_rare)
                 t_rare = est_rare
                 mana_flask_used = 0.0

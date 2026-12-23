@@ -33,11 +33,11 @@ def combat_parameters(instances):
 
 
 def training_verified(rule_id):
-    """Only registry-confirmed interactions may earn resources or damage."""
+    """Only registry-confirmed interactions may earn resources or damage. The caller names no part, so an open one blocks."""
     from .mechanic_primitives import load_verified_interactions
 
     rule = load_verified_interactions().get(rule_id)
-    return bool(rule and rule.is_verified)
+    return bool(rule and rule.is_verified and not any(p.state == "unresolved" for p in rule.parts))
 
 
 def illusion_charges(names):

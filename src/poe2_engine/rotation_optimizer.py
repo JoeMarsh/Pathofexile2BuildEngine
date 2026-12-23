@@ -22,7 +22,9 @@ from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, 
 
 MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC = 2.20
 CROSSBOW_AMMO_SWITCH_SECONDS = 0.36  # change_ammo.atl: the new bolt is ready, the player is free after 0.58
-WEAPON_OR_SKILL_SWAP_SECONDS = 0.18
+# A change of weapon set or skill takes no time of its own. The client has base_weapon_swap_duration_ms = 0 and the
+# patch notes of 0.3.0 say "Swapping weapons is now instant". Before that patch it was 250 ms.
+WEAPON_OR_SKILL_SWAP_SECONDS = 0.0
 SUSTAINED_BOSS_HORIZON_SECONDS = 60.0
 
 
@@ -39,8 +41,9 @@ def shotgun_overlap_factor(
     PoB2 reports `CombinedDPS` and `AverageDamage` for `1` single projectile even when a
     statSet carries `"projectiles_can_shotgun"` / `SkillType.Merging` (e.g. 10-16 knives/fragments).
     Conversely, assuming 100% of wide-cone fragments hit a boss overcounts wide spreads.
-    This models target angular capture directly from PoB2's `spread_standard_deviation` (with
-    data-driven wide-fan fallback when PoB2 omits `spread_standard_deviation`).
+    The share is an estimate from PoB2's `spread_standard_deviation`, without distance or boss size (with
+    data-driven wide-fan fallback when PoB2 omits it). Its constants have no source. For Incendiary Shot
+    (spread 9) it pays 60%, and 26 shots at bosses on 1.0 film give 68% at about 4 m, 35% beyond 5 m.
     """
     n_proj = max(1.0, float(projectile_count or 1.0))
     if not can_shotgun or projectiles_not_fired or n_proj <= 1.5:
@@ -671,6 +674,24 @@ def overlap_gain(stats: BuildStats, overlap: float) -> float:
     return overlapped_dps(stats, overlap) / stats.effective_dps if stats.effective_dps > 0 else overlap
 
 
+# Hits of the same use on the same enemy next to the part that is paid: rule part, paid stat set, their base damage
+# relative to that part. The client keeps the first slam at half of the second on every level.
+PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5)}
+
+
+def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[GroupWitness] | None) -> float:
+    """Factor for the other hits of one use. Until the rule is verified only the paid part earns."""
+    from poe2_engine.official_credit import allowed
+
+    part, stat_set, extra = PARTS_AT_ONCE.get(main_gem.name, ("", 0, 0.0))
+    paid = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
+    if not part or paid != stat_set or not allowed(
+            "own_parts_at_once", part, actor=main_gem.name, action=main_gem.name, amount=extra,
+            source="rotation_optimizer"):
+        return 1.0
+    return overlap_gain(stats, 1.0 + extra)
+
+
 # Base damage of Snap's blasts, as the client scales them at every level. Shock, Ignite and Freeze each set off their own.
 SNAP_BLASTS = {"Lightning": 2.03, "Fire": 1.81, "Cold": 4.45}
 
@@ -1137,6 +1158,8 @@ def _paid_boss_cycle(
             * infusion_mult
             * pustules_kept(main_gem, stats, group_witnesses)
         )
+        parts = parts_at_once(main_gem, stats, group_witnesses)
+        realized *= parts
         proxy_rule_id = ""
         proxy_tier = 0
         proxy_bonus_dps = 0.0
@@ -1158,7 +1181,7 @@ def _paid_boss_cycle(
                     proxy_tier = int(proxy_res.tier)
         delayed_dps = delayed_rate * realized / shatter_alt_base_dps if shatter_alt_base_dps else 0
         base_unthrottled = max(1.0, overlapped, stats.effective_dps)
-        mult = min(1.0, max(0.02, realized / base_unthrottled))
+        mult = min(parts, max(0.02, realized / base_unthrottled))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=can_freeze,
             is_consume_payoff=False,

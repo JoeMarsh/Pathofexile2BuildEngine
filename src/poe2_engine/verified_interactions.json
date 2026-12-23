@@ -1067,12 +1067,12 @@
       "id": "blade_vortex_herald_of_chayula_decay",
       "coverage": {
         "priority": 2,
-        "next": "Declare parts so fixed values, eligibility, frequency and benefit are evidenced separately. Compare a paid direct hit with a Herald-only hit, then vary Impale supply, enemy survival and manual extraction cost on matched weapon sets.",
+        "next": "Film two explosions on one boss within two seconds, and one after a pause of more than ten seconds.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Manual Decay pricing accounts for hit chance, payment and weapon swaps. Added attack damage on rings or gloves no longer cancels the payoff. The cycle and the blade contacts on moving packs are not compared with a film.",
-            "test": "tests/test_blade_rotation.py::test_added_attack_damage_does_not_cancel_the_decay_payoff"
+            "note": "A lone boss gets setups for up to 15 seconds for each explosion, and one second without new Decay after it. Every setup pays its mana. A pack gets one setup. The changes of weapon set take no time. Added attack damage on rings or gloves does not cancel the payoff. The average holds over whole cycles, a fight shorter than one build-up is not priced apart.",
+            "test": "tests/test_blade_rotation.py::test_a_lone_boss_is_immune_once_per_build_and_every_setup_is_paid"
           },
           "pob2": {
             "state": "partial",
@@ -1100,7 +1100,7 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "An imported Blade Vortex character is priced with the payoff as in training. Before, the import paid it nothing: five real characters went from 42 to 3,385 boss damage to 22,462 to 213,653.",
+            "note": "An imported Blade Vortex character is priced with the payoff as in training. Before, the import paid it nothing: five real characters went from 42 to 3,385 boss damage to 22,462 to 213,653. With the cycle seen on film the same five now get 89,907 to 768,659 (35,210 to 423,824 with the earlier cycle).",
             "test": "tests/test_pob_optimizer_rage.py::test_an_import_and_training_price_the_same_herald"
           }
         }
@@ -1137,9 +1137,298 @@
         ],
         "patch": "poe2_1.0",
         "scope": "Client build 27491293. HeraldOfChayulaPlayer sets 559 and 562, HeraldOfChayulaActivePlayer set 561, level 20, quality 0: one decay per non-herald attack hit, one chaos damage unit per decay consumed, proliferation depth 20.",
-        "validation": "Client parameter resolution only. Decay application rate and consumption timing are priced by blade_rotation.py and are not separately evidenced."
+        "validation": "The cycle is priced by blade_rotation.py. A pack gets one setup for each explosion. A lone boss gets setups for up to 15 seconds and one second of immunity after each explosion. Every setup pays its mana. Fourteen films of eleven players show 26 explosions on bosses, none on the same boss within nine seconds of the last. The earlier price of one explosion every 0.70 to 1.49 seconds had no support."
       },
-      "verification_questions": []
+      "verification_questions": [
+        "Is an enemy really immune to new Decay in the second after its Decay was consumed? The keyword Consume says so. The client has an immunity buff for each of the other debuffs that can be consumed, but none for Decay.",
+        "Does Decay last through a pause of more than ten seconds without hits?"
+      ],
+      "parts": {
+        "eligibility": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Hits of Blade Vortex and its orbiting blades add Decay to a living enemy. Dreamer's Wrath makes the Herald consume it.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 939",
+              "text": "make Herald of Chayula [Consume] [Decay] to cause an explosion on a living target"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=G9D6zo-1jMg",
+              "conditions": "0:52.89, blades orbit the player for 9.7 s before, one explosion adds 5,022,609 to the damage counter of the boss"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XOjfC_FUMC0",
+              "conditions": "0:50.83 and 1:28.17, blades orbit the player for 15 s and 16 s before"
+            }
+          ],
+          "next": "None."
+        },
+        "size": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "One explosion takes the whole amount and grows with the build-up of up to 16 seconds. The client names no maximum and no duration of Decay.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "stat_id": "skill_deal_X_chaos_damage_per_decay_consumed",
+              "value": 1
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=G9D6zo-1jMg",
+              "conditions": "Same boss, 5,022,609 after 9.7 s and 7,164,043 after 14.7 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XOjfC_FUMC0",
+              "conditions": "Same boss, 3,859,850 after 15.1 s and 4,095,447 after 15.9 s"
+            }
+          ],
+          "control": "tests/test_blade_rotation.py::test_a_lone_boss_is_immune_once_per_build_and_every_setup_is_paid",
+          "next": "None."
+        },
+        "frequency": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "One explosion for each build-up of up to 15 seconds on a living boss. One use of Dreamer's Wrath and one second without new Decay are paid. The changes of weapon set take no time.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 176",
+              "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=CuhlDaqN4-E",
+              "conditions": "0:41.3 and 0:50.4, the shortest time between two explosions on the same boss, another attack than Blade Vortex"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=YO7z_GSzQrU",
+              "conditions": "0:08.9 to 0:24.3, blades hit the boss for 15.4 s, then one explosion kills it"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=G9D6zo-1jMg",
+              "conditions": "The change to the other weapon set is seen at 0:52.60 and 1:21.63, the explosion at 0:52.93 and 1:21.93. The blades keep orbiting for more than one second after both changes."
+            }
+          ],
+          "next": "None."
+        },
+        "decay": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "The paid rotation itself. The engine asks for this part before it pays.",
+          "depends_on": [
+            "eligibility",
+            "size",
+            "frequency"
+          ],
+          "evidence": [
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_blade_rotation.py::test_a_lone_boss_is_immune_once_per_build_and_every_setup_is_paid"
+            },
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_trigger_rotation.py::test_decay_requires_payment_and_hit_chance"
+            }
+          ],
+          "control": "tests/test_blade_rotation.py::test_alternate_payoff_requires_legal_weapon_both_swaps_and_ailment_uptime",
+          "next": "None."
+        }
+      }
+    },
+    {
+      "id": "weapon_set_and_skill_change_time",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "Weapon set"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Next skill used"
+      },
+      "summary": "A change of weapon set takes no time of its own, and neither does a change of skill. The engine charged 0.18 seconds for each from its first paid rotation on, without a source. The change of crossbow ammunition is a separate action and keeps its own time.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Client metadata/characters/character.ot, patch notes of 0.3.0 and four films of patch 1.0.",
+        "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_weapon_swap_duration_ms",
+          "weapon_swap_speed_+%",
+          "total_weapon_swap_duration_ms"
+        ],
+        "validation": "18 changes of weapon set with the same first skill also timed inside one set: the next skill starts 0.00 seconds later on average (standard error 0.03). A cost of 0.18 seconds is excluded for spells."
+      },
+      "parts": {
+        "weapon_change": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "unit": "seconds",
+          "range": [
+            0.0,
+            0.05
+          ],
+          "scope": "Time between the change of weapon set and the start of the skill that asked for it. Spells, both directions.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "ids": [
+                "base_weapon_swap_duration_ms"
+              ],
+              "effect": "metadata/characters/character.ot",
+              "value": 0
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups Weapon Sets",
+              "text": "By default your Skills will use the currently active Weapon Set if possible, or automatically swap to your other Weapon Set if required to use the Skill."
+            },
+            {
+              "kind": "official_text",
+              "namespace": "official",
+              "url": "https://www.pathofexile.com/forum/view-thread/3826682",
+              "text": "Swapping weapons is now instant."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=fKcpr7tJ1yQ",
+              "conditions": "60 fps. Maximum mana changes from 854 to 985 with the weapon set. The next skill is paid 0 to 0.05 s after the change in 17 of 19 cases, for example 1:28.48 to 1:28.50 and 3:08.57 to 3:08.60."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=1lUg1TJ7rDM",
+              "conditions": "30 fps. Maximum mana 947 and 1,100. Paid 0 to 0.07 s after the change in 19 of 22 cases, for example 3:39.87 to 3:39.90 and 8:46.57 to 8:46.60."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=VwEhVQJh7HA",
+              "conditions": "Maximum mana 1,131 and 1,404. Paid 0 to 0.04 s after the change in 5 of 6 cases, for example 2:04.57 to 2:04.58."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=G9D6zo-1jMg",
+              "conditions": "30 fps. Maximum mana 597 and 606. Blade Vortex is paid in the same frame as the change at 0:41.30, 0:55.93 and 1:29.27."
+            }
+          ],
+          "assumptions": [
+            "Maximum mana on the screen changes with the weapon set, not later"
+          ],
+          "control": "tests/test_paid_debuff.py::test_a_change_of_weapon_set_or_skill_costs_no_time",
+          "next": "None."
+        },
+        "skill_change": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "unit": "seconds",
+          "range": [
+            0.0,
+            0.05
+          ],
+          "scope": "Time between two different skills of one weapon set beyond the use time of the first one. Spells.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=fKcpr7tJ1yQ",
+              "conditions": "60 fps. The cheap spell repeats every 0.33 to 0.38 s. The other spell follows it after 0.18 to 0.50 s, median 0.30 s, 11 cases, for example 2:43.10 to 2:43.43."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=1lUg1TJ7rDM",
+              "conditions": "30 fps. The cheap spell repeats every 0.60 s. The other spell follows it after 0.33 to 0.70 s, median 0.53 s, 6 cases, for example 1:18.30 to 1:18.80."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=VwEhVQJh7HA",
+              "conditions": "The cheap spell follows the costly one after 0.37 to 0.53 s, median 0.43 s, 12 cases, for example 1:47.07 to 1:47.57."
+            }
+          ],
+          "assumptions": [
+            "Mana is paid from the start of the use on"
+          ],
+          "control": "tests/test_paid_debuff.py::test_a_change_of_weapon_set_or_skill_costs_no_time",
+          "next": "None."
+        },
+        "melee_and_channelled": {
+          "kind": "fixed_value",
+          "state": "unresolved",
+          "unit": "seconds",
+          "scope": "The same for melee attacks and channelled skills, and the way back from a curse of the other weapon set. The engine charges nothing for them either.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=fKcpr7tJ1yQ",
+              "conditions": "The way back to the first set takes 0.45 s after a curse that repeats every 0.33 s, six cases. No curse of the same set is there to compare."
+            }
+          ],
+          "next": "Time a melee attack or a channelled skill of the other weapon set on 1.0 film."
+        }
+      },
+      "verification_questions": [
+        "After a curse of the second weapon set, does a skill of the first set start as soon as it does after the same curse in its own set? On one film the way back is 0.12 seconds slower than the curse repeated, but no curse in the same set is there to compare.",
+        "Does a melee attack or a channelled skill of the other weapon set also start within 0.05 seconds of the change? The chained uses on film are spells."
+      ],
+      "coverage": {
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "One shared constant is 0. The charges stay in the cycles, so a later value needs one edit.",
+            "test": "tests/test_paid_debuff.py::test_a_change_of_weapon_set_or_skill_costs_no_time",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "16 of 49 leading builds repriced offline paid the old charge. Their damage changes by -0.2 to +4.7 percent, median +1.0 percent."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches fitness through the paid boss cycle. No replay of a training run yet."
+          }
+        },
+        "next": "After a curse of the second weapon set, does a skill of the first set start as soon as it does after the same curse in its own set? On one film the way back is 0.12 seconds slower than the curse repeated, but no curse in the same set is there to compare."
+      }
     },
     {
       "id": "frost_wall_friendly_hit_herald_of_chayula_decay",
@@ -1310,7 +1599,7 @@
             "note": "Trampletoe item text describes a nearby enemy payoff. It does not establish that an ice crystal is an enemy kill."
           }
         },
-        "next": "Check every producer is an ice crystal before excluding this pair from exploration. Compare one crystal and one real enemy using separate Herald and Trampletoe controls."
+        "next": "Mark as disproved once the owner agrees."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -1338,12 +1627,13 @@
       },
       "evidence": {
         "source": "PoE2 1.0 Trampletoe unique + HeraldOfAshPlayer + FrostWallPlayer (server-unconfirmed in 1.0)",
-        "url": "",
+        "url": "https://www.pathofexile.com/forum/view-thread/3740562",
         "stat_ids": [
           "frost_wall_maximum_life",
           "herald_of_ash_overkill_threshold_%",
           "herald_of_ash_%_overkill_damage_as_fire_attack_damage"
-        ]
+        ],
+        "validation": "Official notes of 0.2.0: \"Ice crystals can no longer apply on kill effects such as Herald of Ash and Trampletoe's overkill.\" The main notes from 0.3.0 to 1.0.0c take nothing back. The claim is refuted, its status waits for the owner."
       },
       "verification_questions": [
         "Equip Trampletoe (or activate Herald of Ash), cast Frost Wall beside a lone boss, and one-shot a crystal with a high-damage hit: does the boss take the 30% Overkill splash / Herald of Ash Ignite?",
@@ -1726,6 +2016,10 @@
           "trainer": {
             "state": "partial",
             "note": "The registry excludes the hypothesis. Research estimates depend on paid bomb uses and positive freeze buildup."
+          },
+          "optimizer": {
+            "state": "missing",
+            "note": "The tag filter of data_extractor.py keeps Ice Bite II, Overpowering Fury and Bhatair's Vengeance from skills that are no Warcry, although all three accept any Hit."
           }
         },
         "next": "Measure Living Bomb self-cast and triggered freeze versus unlinked and unrelated freezes. Test a later Comet, unique versus normal duration and refresh just before expiry."
@@ -1740,7 +2034,7 @@
         "kind": "skill",
         "name": "Comet"
       },
-      "summary": "Preview measures a Comet gain after a linked freeze. A socketed support alone supplies no uptime.",
+      "summary": "Ice Bite II gives any linked skill that hits a share of its damage as extra Cold after that skill Froze an enemy, 6 seconds, or 9 after a Unique. Preview measures the gain on a Comet. A socketed support alone supplies no uptime.",
       "pricing_constraints": {
         "interaction_mode": "conditional_buff"
       },
@@ -1752,9 +2046,10 @@
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions. With the buff forced on all the time, an upper bound, three saved builds gain 2.8 (Ice Shot, 68.1), 1.2 (Ice Nova) and 1.1 points (Glacial Lance). By the engine's own Freeze formula it would be up 17% of a boss fight for Ice Shot and 60% for Glacial Lance. The search never offers the support to other skills, because data_extractor.py refuses every support tagged Warcry on them. Film qDwLWa-AIDo of 1.0, 0:10 to 4:50: a buff of at most 6 seconds shows in 35 of 40 readings, and 9 seconds after a boss was Frozen at 6:10. The links of that player could not be read."
       },
       "verification_questions": [
+        "Does the icon with 6 and 9 seconds on a 1.0 film belong to Ice Bite II, with the player's links shown?",
         "Can a Living Bomb freeze grant the buff to a subsequent Comet and refresh its duration?"
       ]
     },
@@ -5172,7 +5467,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "A build pays the ramp, the refuelling casts and the weapon swap. Without another skill to spend mana on it deals no damage.",
+            "note": "A build pays the ramp and the refuelling casts. Without another skill to spend mana on it deals no damage.",
             "test": "tests/test_paid_triggers.py::test_incinerate_waits_for_the_mana_and_the_casts_that_make_its_fuel"
           },
           "optimizer": {
@@ -5743,7 +6038,7 @@
         "source": "PoE2 1.0 client, Steam 27491293: GameConstants FreezeThresholdModifier 500, FreezeModifierDuration 14000 and FreezeDuration 4000.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "The formula is Preview's own for Cast on Freeze. It gives 7% to 40% on saved builds. 15 of them claimed a permanently frozen boss."
+        "validation": "The formula is Preview's own for Cast on Freeze. It gives 7% to 40% on saved builds. 15 of them claimed a permanently frozen boss. Film 7TpaXyxXT9s of 1.0: a boss is Frozen at 0:12 to 0:15, 1:12 to 1:14 and 1:44 to 1:46, about 10% of 112 seconds. That speaks for a share of the time and against a limit of 70%."
       },
       "verification_questions": [
         "How many seconds per minute is Sevira frozen in a 1.0 kill by a cold build?"
@@ -6432,9 +6727,10 @@
         "stat_ids": [
           "active_skill_base_area_of_effect_radius",
           "active_skill_cone_angle",
-          "burst_shot_cone_angle"
+          "burst_shot_cone_angle",
+          "support_chain_hit_damage_+%_final_after_chaining"
         ],
-        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points. Fourteen more skills state a length: Wind Blast, Wave of Frost, Wing Blast, Lightning Conduit, Spearfield, Bonespear Field, Conductive Runes and Falling Thunder as cones, Cross Slash, Entangle, Rain of Steel, Primal Strikes and Wind Serpent's Fury as lines. Counted from standing packs to packs that walk in, Wind Blast at 4.2 m reaches 2.2 to 2.7 of 8 monsters (6.25 before), Lightning Conduit 6.05 (9.2), Cross Slash 1.7 to 2.4 (6.9), Entangle 2.6 to 3.4 (5.65). Blade Plunge hits 1.1 m around the blade, 1.5 to 2.2 monsters (7.0). Nine of twenty repriced builds change, by +0.3 to -20.9 points (one-button Wind Blast), the others keep their score. A pack skill no longer inherits Power or Frenzy Charges that it spends with every use: 23 of 39 builds clearing with Falling Thunder had three free Power Charges, 360,000 damage per use instead of 83,000. It also needs the weapon of the client's list: 27 of 56 builds used Blade Plunge with one-handed swords."
+        "validation": "The client gives MinionMeleeStep and MinionMeleeBow no area, the shard of a Frost Mage 0.8 m and a Fire Bomb 1.6 m. The old estimate gave every Minion attack 5.2 to 5.9 monsters. Counted on 250 simulated packs the reach is 1.0, 1.5 and 3.2. Cones: Incinerate 20 degrees (2.3 counted, 6.4 before), Permafrost Bolts 40, Incendiary Shot 220. Six Minion builds lose 3 to 5 points and an Incinerate build 2. Frostbolt \"explodes on colliding with terrain\" and counts 2.2 monsters instead of 4.5: three builds that clear with it lose 3.1 to 3.4 points. Counts of Fireball (3.05 against 3.1) and Explosive Shot (5.0 against 4.75) confirm the formula for bursts on impact. Storm Wave: the client calls its radii \"Wave length\" (8 m) and \"Wave width\" (1 m, 2 m with quality). The length used to count as the width, 5.6 of 8 monsters. Now it reaches 1.7 to 2.6 (counted 1.6 to 3.0), and 16 leaders lose 1.9 to 9.7 points. Fourteen more skills state a length: Wind Blast, Wave of Frost, Wing Blast, Lightning Conduit, Spearfield, Bonespear Field, Conductive Runes and Falling Thunder as cones, Cross Slash, Entangle, Rain of Steel, Primal Strikes and Wind Serpent's Fury as lines. Counted from standing packs to packs that walk in, Wind Blast at 4.2 m reaches 2.2 to 2.7 of 8 monsters (6.25 before), Lightning Conduit 6.05 (9.2), Cross Slash 1.7 to 2.4 (6.9), Entangle 2.6 to 3.4 (5.65). Blade Plunge hits 1.1 m around the blade, 1.5 to 2.2 monsters (7.0). Nine of twenty repriced builds change, by +0.3 to -20.9 points (one-button Wind Blast), the others keep their score. A pack skill no longer inherits Power or Frenzy Charges that it spends with every use: 23 of 39 builds clearing with Falling Thunder had three free Power Charges, 360,000 damage per use instead of 83,000. It also needs the weapon of the client's list: 27 of 56 builds used Blade Plunge with one-handed swords. Since 23 December 2026 a chained or forked Hit counts for what it still deals: client stats support_chain_hit_damage_+%_final_after_chaining -30, -50 and -40 for Chain I to III and 30% less for Fork. The number of monsters for each chain (0.85) stays an estimate. Skills without a client radius, about 30 with Blade of Night among them, ignore area, so Concentrated Area costs them nothing."
       },
       "verification_questions": [
         "How far apart do the monsters of an ordinary T15 pack stand when the first hit lands on 1.0 footage?",
@@ -6457,6 +6753,11 @@
             "note": "The bridge reports radius and chains of the Minion skill that Preview prices.",
             "test": "tests/test_audited_prices.py::test_the_bridge_reports_the_radius_of_the_minions_own_skill",
             "state": "partial"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "The fine search tries four supports ranked by reach times damage. Ranked by damage to one enemy, Chain III was 23rd of 221 and never tried. It adds 10.4 points to the best Ethereal Knives build.",
+            "test": "tests/test_tune_search.py::test_a_link_for_packs_is_listed_apart_from_links_for_one_enemy"
           }
         },
         "next": "Price the explosion part of Fireball and Explosive Shot on packs, so that area supports change their reach. Then look for packs at the moment of the first hit on 1.0 footage."
@@ -6487,14 +6788,14 @@
         "url": "https://www.youtube.com/watch?v=k8j2E-AEsCM"
       },
       "verification_questions": [
-        "How many fragments of one Incendiary Shot hit a boss from normal range? The price uses the overlap that Preview's geometry gives.",
+        "How many fragments of one Incendiary Shot hit a boss from normal range? The price takes 60%. Two films of one player give 58% to 80%.",
         "Does a later patch give players number_of_additional_ignites_allowed, and does one shot then fill the extra places?"
       ],
       "coverage": {
         "priority": 2,
         "systems": {
           "engine": {
-            "note": "Boss price, simulator and score multiply the burn only for skills that merge, and only when the rule is verified.",
+            "note": "Boss price, simulator and score multiply the burn only for skills that merge, and only when the rule is verified. The share of 60% is a fixed estimate without distance or boss size. 26 shots on film give 68% at about 4 m, so it is fair and rather low.",
             "test": "tests/test_audited_prices.py::test_merged_fragments_are_one_hit_with_one_large_ignite",
             "state": "partial"
           },
@@ -6525,6 +6826,12 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
               "conditions": "29:29.6 to 29:31.0, 2,805 a second after a shot of about 1,400 damage, no support gems"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=8i1njaoGMx4",
+              "conditions": "About half of 26 shots land in 2 to 4 steps of 33 ms. The largest step holds 81% of the landed damage, 95% up to 3 m, and the burn follows it. It is worth 8.1 of 14 fired fragments"
             }
           ],
           "next": "None."
@@ -6532,16 +6839,28 @@
         "fragments_on_boss": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "How many of the fragments of one shot reach a lone boss. The price uses the geometry of Preview, 8.4 of 14.",
+          "scope": "How many of the fragments of one shot reach a lone boss. The price takes 60%, 8.4 of 14, from a fixed estimate without distance or boss size. Film gives 68% at about 4 m, 9.6 of 14, range 8.1 to 11.3.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=k8j2E-AEsCM",
-              "conditions": "Three shots of 807, about 1,400 and about 1,250 damage at 95 a fragment, so about 8.5, 14.7 and 13.2 fragments"
+              "conditions": "Three shots at 29:28.8 to 29:30.1 of 807, about 1,400 and about 1,250 damage at 95 a fragment, so about 8.5, 14.7 and 13.2 of 14 fragments, at about 2.7, 4.0 and 4.3 m"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=8i1njaoGMx4",
+              "conditions": "23 shots at five campaign bosses between 2:33:46 and 3:54:24, 10 fragments, 19 to 23 damage each by the panel: 66% land on average, 72% up to 3 m, 35% beyond 5 m. The small boss Balbala takes 44% and 54%. Same player as the first film"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Jp_uVHW75rk",
+              "conditions": "Control with Permafrost Bolts, spread value 14, another player: 16 shots, those at about 4 m deal 67% of those up to 2.5 m. The price pays 45%"
             }
           ],
-          "next": "Measure the distance on film."
+          "next": "Count shots of a second player who shows the Incendiary Shot panel."
         }
       }
     },
@@ -6556,7 +6875,7 @@
         "kind": "skill",
         "name": "Snap"
       },
-      "summary": "Snap deals damage only by consuming Freeze, Shock or Ignite, and the enemy cannot suffer that Ailment again for a second. Its rate is therefore the rate at which other skills supply Ailments, and each Ailment sets off a blast of its own strength.",
+      "summary": "Snap consumes Freeze, Shock or Ignite, and the enemy cannot suffer that Ailment again for a second. A Freeze can be consumed several times on Rare and Unique enemies. The paid rate is the rate at which other skills supply Ailments, and each Ailment sets off a blast of its own strength. By the client text Snap \"can also be cast on a Frostbolt to create a larger cold blast\", which the engine does not pay.",
       "pricing_constraints": {
         "interaction_mode": "ailment_consume"
       },
@@ -6584,7 +6903,7 @@
             "state": "partial"
           }
         },
-        "next": "Choose Snap's stat set in the search from the Ailment that is supplied."
+        "next": "Price Snap on a Frostbolt and several blasts from one Freeze behind a rule of their own. Choose Snap's stat set in the search from the Ailment that is supplied."
       }
     },
     {
@@ -6871,6 +7190,114 @@
       }
     },
     {
+      "id": "own_parts_at_once",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "One use of a skill with several damaging parts, such as Rolling Slam"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "The other hits of that use on the same enemy, such as the first of the two slams"
+      },
+      "summary": "Some skills hit one enemy more than once in a single use. The engine pays one part. Until this is verified the other parts earn nothing. Only Rolling Slam has a price, half of its second slam for the first. A second hit after a delay belongs to own_second_part.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: gem texts and stat sets. Rolling Slam \"Slam the ground to Stun enemies and knock them away, then continue forward and perform a devastating second Slam\", 272% and 543% of base at level 20 and one to two on every level.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_damage_+%_final_against_heavy_stunned_enemies",
+          "never_ignite",
+          "inflict_%_of_damage_as_corrupted_blood_on_hit"
+        ],
+        "validation": "Damage counter of a lone boss read frame by frame by an audit. Rolling Slam: three uses with two steps 0.6 seconds apart, two uses with one step, two that missed. Best saved Titan 118,487 to 177,730 damage per second, 61.1 to 63.7 points at the same seed. Fireball: one step for an uninfused cast, so its projectile and explosion do not add up. Exsanguinate: its own hits cannot use the Corrupted Blood they inflict.",
+        "url": "https://www.youtube.com/watch?v=3qHs9wkLvRk"
+      },
+      "verification_questions": [
+        "In what share of its uses do both slams of Rolling Slam hit a boss that moves?",
+        "How many hits does one Molten Crash deal to a boss, and how large is each next to the first?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Find a second player with Rolling Slam on a boss, a Molten Crash without falling meteors and any 1.0 film of Rapid Assault.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "One part per use. The first slam of Rolling Slam waits for this rule.",
+            "test": "tests/test_audited_prices.py::test_the_first_slam_of_rolling_slam_waits_for_its_rule"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview shows each part on its own and adds none of them up. It counts one slam for Molten Crash, whose text says two."
+          }
+        }
+      },
+      "parts": {
+        "rolling_slam": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The first slam next to the second. The share of uses that misses is open.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=3qHs9wkLvRk",
+              "conditions": "Draven alone, 17:19.9 to 17:20.6 steps of 23 and 71, 17:26.1 to 17:26.8 steps of 33 and 72. Lachlann alone, 24:14.8 to 24:15.4 steps of 43 and 85."
+            }
+          ],
+          "next": "Count uses of a second player."
+        },
+        "molten_crash": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Two slams and a fissure in one landing. Three to five steps within 0.15 seconds, their sizes do not yet tell the parts apart.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=nraPxzsGUUg",
+              "conditions": "Map boss alone, 1:51.5 to 1:54.6, five uses 0.75 seconds apart. Second use: steps of 168,000, 22,000, 166,000 and 63,000. Another effect drops meteors."
+            }
+          ],
+          "next": "Find a film without other hits."
+        },
+        "rapid_assault": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Five stabs and the final strike next to the explosion, which needs a Detonator.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "RapidAssaultPlayer",
+              "ids": [
+                "rapid_assault_attached_spear_limit"
+              ]
+            }
+          ],
+          "next": "Find a 1.0 film. All films found are older."
+        },
+        "fireball": {
+          "kind": "eligibility",
+          "state": "excluded",
+          "scope": "Projectile and explosion on the struck enemy. An uninfused cast hits once.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Z2jo7PekrEM",
+              "conditions": "Draven alone, 1:51.28, 61 to 128 in one step, then an Ignite of 14 per second, a fifth of one hit."
+            }
+          ],
+          "next": "None."
+        }
+      }
+    },
+    {
       "id": "greentusk_pair_refill",
       "status": "verified",
       "producer": {
@@ -6881,7 +7308,7 @@
         "kind": "skill",
         "name": "Eviscerate and other skills that spend all Frenzy Charges"
       },
-      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage, two weapon swaps and the mana before every use. One sword of the pair, real parries and one-button builds earn nothing.",
+      "summary": "With a Greentusk in each hand one hit of Engage applies Parried and counts as consuming it, so every Engage refills the Frenzy Charges without a parry and without a cooldown. The engine pays Eviscerate for one Engage and the mana before every use. The changes of weapon set take no time. One sword of the pair, real parries and one-button builds earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -6894,7 +7321,7 @@
           "virtual_hits_count_as_consuming_parry",
           "local_unique_greentusk"
         ],
-        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence. Spiral Volley uses the same cycle since rules v3.17. It also works without charges, so it takes the pair only when the paid cycle is stronger. The best saved Deadeye goes from 183,000 to 477,000 damage per second."
+        "validation": "Three 1.0 films. The linked one shows 36 refills in 160 seconds of mapping and one per 2.4 seconds on bosses, the engine's cycle takes 2.18 seconds. Two refills in 2.5 seconds on a boss that attacks every 2 seconds rule out parries as the source. The public build of that film is priced at 1.21 million damage per second. With the reduced damage at the start of a fight it kills the filmed boss in 4.7 seconds, on film it took 3.9. Its T15 map takes 188 seconds against 199. With the rule open, six isolated training attempts found the pair by themselves: Master at Arms 51 to 71 points in the third weapon set, Titan 54 to 66 in the second. Status set by the project owner on 22 December 2026 on this evidence. Spiral Volley uses the same cycle since rules v3.17. It also works without charges, so it takes the pair only when the paid cycle is stronger. The best saved Deadeye goes from 183,000 to 477,000 damage per second. Since rules v3.18 a change of weapon set costs nothing, and the same cycle takes 1.82 seconds, a quarter less than the five refills on film. Those include walking and dodging."
       },
       "parts": {
         "charge_values": {
@@ -6942,13 +7369,13 @@
         "engage_rate": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "Each use of the spender pays for its Engages, two weapon swaps and the mana of both skills.",
+          "scope": "Each use of the spender pays for its Engages and the mana of both skills.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=FnsUk4cGOmA",
-              "conditions": "One refill per 2.4 seconds on bosses over five refills. The engine's cycle takes 2.18 seconds."
+              "conditions": "One refill per 2.4 seconds on bosses over five refills, with walking and dodging. The engine's cycle takes 1.82 seconds, 2.18 until rules v3.17."
             }
           ],
           "control": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
@@ -7001,7 +7428,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Price Rain of Arrows and Spiral Volley as one rotation: one charge gives a rain more arrows (client text) and seems to shorten the delay between them (client stat rain_of_arrows_arrow_delay_%_multiplier_if_consumed_frenzy_charge, size unknown), and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
+        "next": "Time more refills on a boss that lets the player stand still. Price Rain of Arrows and Spiral Volley as one rotation: one charge gives a rain more arrows (client text) and seems to shorten the delay between them (client stat rain_of_arrows_arrow_delay_%_multiplier_if_consumed_frenzy_charge, size unknown), and the player fires charged volleys meanwhile. Settle whether Heightened Charges doubles the fixed 100% bonus of Spiral Volley (at most 1.13 times).",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -7011,7 +7438,7 @@
           },
           "engine": {
             "state": "tested",
-            "note": "The paid cycle holds setup, swaps and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use.",
+            "note": "The paid cycle holds setup and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use.",
             "test": "tests/test_charge_cycle.py::test_sustainable_period_and_transfer_into_encounter",
             "patch": "poe2_1.0"
           },
@@ -7231,7 +7658,7 @@
         "kind": "skill",
         "name": "Dreamer's Wrath"
       },
-      "summary": "Herald of Chayula adds Decay to every attack hit that is not its own, so a volley such as Ethereal Knives feeds the payoff too. The engine pays the Decay rotation for Blade Vortex only, by the verified rule blade_vortex_herald_of_chayula_decay.",
+      "summary": "Herald of Chayula adds Decay to every Attack Hit that is not a Herald's own, whatever the skill, so a volley of Ethereal Knives feeds the payoff too. Knives thrown from Stealth do not Hit and give none. The engine pays the Decay rotation for Blade Vortex only, by the verified rule blade_vortex_herald_of_chayula_decay.",
       "pricing_constraints": {
         "interaction_mode": "decay_detonation"
       },
@@ -7241,14 +7668,16 @@
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks"
         ],
-        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound. Until 22 December 2026 the engine also paid 38 other sustained attacks without asking this rule. No build of the two running campaigns used it."
+        "validation": "In a copy that counts one hit per volley, two public dagger builds move from 2.4 to 15.1 and from 20.3 to 18.7 map points. The knives of one volley that overlap on a boss were not counted, so this is a lower bound. Until 22 December 2026 the engine also paid 38 other sustained attacks without asking this rule. No build of the two running campaigns used it. Film of 1.0: 16 knives of one volley hit a lone boss at point blank, and after a swap Dreamer's Wrath lifts the damage counter from 163,365 to 613,584. Four public characters get 236 to 10,087 damage a second today and 11,646 to 65,276 with one hit for each volley, 75,362 to 366,343 with 5.7 knives. The film averages about 284,000 with other gear. No saved build takes the passive that grants the herald. If the rule is opened, granted_synergies._role, _GRANT_RULES in pob_optimizer.py and the hits per volley in blade_rotation.decay_rotation have to change.",
+        "url": "https://www.youtube.com/watch?v=ggL6UQpM9uA"
       },
       "verification_questions": [
-        "How many knives of one Ethereal Knives volley hit a lone boss, and does each add its own Decay?"
+        "How many knives of one volley hit a lone boss at normal distance, and does each add its own Decay?",
+        "Does a boss take new Decay within a second after Dreamer's Wrath consumed it?"
       ],
       "coverage": {
         "priority": 2,
-        "next": "Count knife hits per volley on 1.0 film, then price the rotation behind the gate.",
+        "next": "Price volleys behind the gate with the cycle that Blade Vortex now uses.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -7259,6 +7688,74 @@
             "state": "missing",
             "note": "Dagger builds with other attacks are rated without the payoff."
           }
+        }
+      },
+      "parts": {
+        "eligibility": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Attack Hits of any skill, not Heralds, Spells or the explosion itself.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffect HeraldOfChayulaPlayer",
+              "text": "non-Herald Attack Hits inflict Decay"
+            }
+          ],
+          "next": "None."
+        },
+        "lone_boss": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Dreamer's Wrath consumes the Decay of a living boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=ggL6UQpM9uA",
+              "conditions": "8:16.45, counter 163,365 to 613,584 after a weapon swap"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=g_7L_zWQ2E8",
+              "conditions": "3:57.8 to 3:58.0, Whirling Blades, other monsters near the boss"
+            }
+          ],
+          "next": "None."
+        },
+        "hits_per_volley": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Knives of one volley that hit a lone boss at normal distance, each with Decay of its own.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=ggL6UQpM9uA",
+              "conditions": "8:10.80 to 8:10.87, 16 Impales from one volley at point blank"
+            }
+          ],
+          "next": "Count volleys at fighting distance."
+        },
+        "timing": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "A lone boss takes one explosion for each build-up of 5 to 27 seconds on film. Consume makes the enemy immune to new Decay for a second.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 176",
+              "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            }
+          ],
+          "next": "Find two explosions on one boss within two seconds."
         }
       }
     },
@@ -7284,7 +7781,7 @@
           "ignite_duration_+%",
           "active_skill_ignite_duration_+%_final"
         ],
-        "validation": "37 leading builds of five searches, each priced with and without the rule on the same map seeds: the four that cleared packs with Flame Wall or the burn of Fireball lose 2.4 to 3.9 points, all others 0.5 or less. Preview counts 8 to 14 overlapping Ignites for Flame Wall, and one of them averages 34 to 41% of the strongest. Three searches found no 1.0 footage of a pack that dies in a Flame Wall. Ten Poisonburst Arrow leaders move by -0.14 to +0.02 points through Poisons that add up, and lose 0.11 to 0.73 on rares that start clean. Every gem with the tag trigger used to skip whole uses and burn time on packs: eight monsters died to Viper Strike in 0.35 seconds instead of 1.6. Repriced from the export: Viper Strike 75.4 to 35.6, 57.7 to 47.0 and 68.8 to 67.8, Shattering Palm 56.5 to 47.6, Blade of Night 52.1 to 50.1, Earthrend 53.1 to 52.8. The large losses are deaths in maps that now take longer. The client type Triggered (37) sits on the second part only."
+        "validation": "37 leading builds of five searches, each priced with and without the rule on the same map seeds: the four that cleared packs with Flame Wall or the burn of Fireball lose 2.4 to 3.9 points, all others 0.5 or less. Preview counts 8 to 14 overlapping Ignites for Flame Wall, and one of them averages 34 to 41% of the strongest. Three searches found no 1.0 footage of a pack that dies in a Flame Wall. Ten Poisonburst Arrow leaders move by -0.14 to +0.02 points through Poisons that add up, and lose 0.11 to 0.73 on rares that start clean. Every gem with the tag trigger used to skip whole uses and burn time on packs: eight monsters died to Viper Strike in 0.35 seconds instead of 1.6. Repriced from the export: Viper Strike 75.4 to 35.6, 57.7 to 47.0 and 68.8 to 67.8, Shattering Palm 56.5 to 47.6, Blade of Night 52.1 to 50.1, Earthrend 53.1 to 52.8. The large losses are deaths in maps that now take longer. The client type Triggered (37) sits on the second part only. Since 23 December 2026 whole uses count criticals one by one instead of the mean Hit, which could kill where an ordinary Hit does not. Client keyword Sustained (265): such skills \"roll for Critical Hits independently each time they damage enemies, rather than rolling once for the entire skill as other skills do\", so they keep the mean. Projectiles of a player roll one by one by the community wiki (https://www.poe2wiki.net/wiki/Critical_hit, which cites a post on X from December 2024), merged ones count as a single Hit. Of 48 best builds 25 of the first 44 move by less than 0.1 points, the largest losses are 3 to 6 points."
       },
       "verification_questions": [
         "How often does one Flame Wall ignite a monster that stands in it? The price takes one Ignite for each cast.",
@@ -7297,7 +7794,7 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Map runs and the choice of the clear skill use the same model. Rares start without Poison, bosses keep the steady burn. Traps and warcries with the tag are still left out.",
+            "note": "Map runs and the choice of the clear skill use the same model. Rares start without Poison, bosses keep the steady burn. Traps and warcries with the tag are still left out. Criticals are counted one by one, once for a use, or once for each projectile that hits the same monster.",
             "test": "tests/test_audited_prices.py::test_a_burn_needs_its_time_on_a_fresh_pack"
           },
           "pob2": {
@@ -7433,7 +7930,7 @@
           "skill_is_triggered_when_your_hazard_triggers",
           "base_number_of_projectiles"
         ],
-        "validation": "Client text and two 1.0 films. Arbiter of Divinity, 0:36.4 to 0:37.4: a trap goes off, one extracting hit follows, and Impales stay on the boss unused. The Bodach, 0:20.47 to 0:20.83: one dart hit, seen by its Maim, and no second one. No film shows a trap that rearms and fires darts a second time: Living Lightning may extract too and blurs the count. Shrapnel Trap in endgame hardcore, raw boss damage: 68,919 without both rules, 165,495 when only first activations fire darts, 246,048 with rearms. The engine paid both effects without a rule until 22 December 2026. 30 saved builds use them. Repriced without both, three fell from 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points."
+        "validation": "Client text and two 1.0 films. Arbiter of Divinity, 0:36.4 to 0:37.4: a trap goes off, one extracting hit follows, and Impales stay on the boss unused. The Bodach, 0:20.47 to 0:20.83: one dart hit, seen by its Maim, and no second one. No film shows a trap that rearms and fires darts a second time: Living Lightning may extract too and blurs the count. Shrapnel Trap in endgame hardcore, raw boss damage: 68,919 without both rules, 165,495 when only first activations fire darts, 246,048 with rearms. The engine paid both effects without a rule until 22 December 2026. 30 saved builds use them. Repriced without both, three fell from 36.6 to 14.3, 42.8 to 30.6 and 25.9 to 23.5 points. 74% of 1,779 public Infiltrators with Dart Traps link Living Lightning II. On the Arbiter film its beams cross the boss at 0:37.05 to 0:37.35 without a damage step of their own or a lost Impale, so it earns nothing."
       },
       "verification_questions": [
         "Does a trap that rearms and goes off again fire Dart Traps again?"
@@ -7444,7 +7941,7 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Behind the gate, limited by cooldown and activations. The engine does not check the limit of five traps at once.",
+            "note": "Behind the gate, limited by cooldown, activations and the limit of five traps at once.",
             "test": "tests/test_hazard_rotation.py::test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill"
           },
           "trainer": {
@@ -7759,6 +8256,140 @@
           "pob2": {
             "state": "partial",
             "note": "Preview has no condition for the trigger. Candidate for a pull request."
+          }
+        }
+      }
+    },
+    {
+      "id": "several_traps_in_turn",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Two or more trap skills"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "One player throwing them in turn"
+      },
+      "summary": "Every trap skill has its own cooldown and stored uses, so a player can throw several of them in turn against a lone boss. The throws share the player's time, mana and one limit of five traps. The engine pays one main trap. Other traps only count as fuel for Dart Traps, whose rule is unverified, so a second trap earns nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, throw skills at level 20: Shrapnel Trap 3 seconds and 4 uses, Cluster 8 and 1, Concussive 6 and 3, Freezing 6 and 2, Electrocution 5 and 2, Null 5 and 1, Fire 6 and 2, Poison 3 and 3. Throw time 1 second before attack speed. Arming 0.4 seconds.",
+        "url": "https://poe2db.tw/us/Freezing_Trap",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_number_of_traps_allowed"
+        ],
+        "validation": "Two 1.0 films, skill counters read frame by frame. https://www.youtube.com/watch?v=cll27uP15aM 48:16.75 to 48:39, Arbiter of Divinity: at least 9 Freezing Traps, 8 Cluster Traps and 4 Shrapnel Traps in 22.25 seconds, both cooldowns refill side by side and mana stays above 640 of 979. https://www.youtube.com/watch?v=N0u30qGxu-g 0:24 to 0:47.8: 21 Shrapnel Traps and 4 throws of Weaver's Trap, about one throw per second. Five imported hardcore Freezing Trap characters, repriced with all their traps, 0.9 throws per second, own cooldowns, mana and limit: 1.7 to 3.3 times the damage of Freezing Trap alone over 20 seconds, 1.9 to 3.3 over 60."
+      },
+      "verification_questions": [
+        "How long does a trap thrown at a moving boss wait until it is set off?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Read the wait from more boss films, then build the rotation as designed.",
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "hazard_rotation fills cooldown gaps, but only to fire Dart Traps."
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "A second trap earns nothing."
+          },
+          "optimizer": {
+            "state": "missing",
+            "note": "The partner search does not try trap skills as damage partners."
+          }
+        }
+      }
+    },
+    {
+      "id": "trap_limit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "tag",
+        "name": "trap"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Five traps lying at the same time"
+      },
+      "summary": "A player can have five traps lying at once, all trap skills together. One more trap removes the oldest one. A trap that rearms lies four seconds longer, so rearming builds reach the limit first. The trap weapon base with this implicit, two affixes and one passive raise it, Contingency Plan by four for six seconds.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: KeywordPopups 104 \"Your Trap Limit is 5\", KeywordPopups 416 on shared limits, GameConstants TrapBaseLimit, Mods 1531, 1532, 1929 and 15757, passive 707 Clever Construction, GrantedEffectStatSets 988.",
+        "url": "https://poe2db.tw/us/Contingency_Plan",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_number_of_traps_allowed"
+        ],
+        "validation": "105 different saved trap builds repriced. The paid trap alone needs at most 4.74 at once. With a Cluster Trap as partner two builds need 5.02 and 6.51. No saved price changes while the partner is unpaid. Preview looks for the constant in the wrong table and shows a limit of zero. The bridge corrects it."
+      },
+      "verification_questions": [
+        "Does a trap that waits to rearm count against the limit?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count the wait until a boss sets off a trap, see several_traps_in_turn.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Repeats after a rearm stop at the limit. Flight time and the wait for the boss are not counted, nor is Contingency Plan.",
+            "test": "tests/test_hazard_rotation.py::test_all_traps_share_the_limit_and_a_new_one_removes_the_oldest"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge sets the constant. Preview and Official need the fix.",
+            "test": "tests/test_hazard_rotation.py::test_preview_knows_the_trap_limit"
+          }
+        }
+      }
+    },
+    {
+      "id": "long_fuse_detonation_only",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Long Fuse and Planned Fuse"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Skills with a detonation time"
+      },
+      "summary": "Long Fuse and Planned Fuse raise the damage of the detonation, not of every part. Raised: the explosion of Graven Stakes, Gas Grenade and Oil Grenade, both parts of Cluster Grenade, the clusters of Cluster Trap. Not raised: a first hit by stake, spear, knife or slam, the hit of the Cluster Trap itself, Gas Clouds and burning Oil. A Gas Cloud lit by a Detonator stays unraised until a source counts it. Short Fuse lowers all damage, as its text says.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client gem text: \"Detonations from supported Skills deal 35% more Damage\", Planned Fuse \"deal more damage when exploding\", Short Fuse II \"Supported Skills deal 30% less Damage\". Stat sets of the skills named.",
+        "url": "https://poe2db.tw/us/Long_Fuse_II",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_long_fuse_detonation_damage_+%_final"
+        ],
+        "validation": "Preview raised every part. Repriced without that: 17 different Pestilent Volley builds fall to 0.689 to 0.741 of their damage, 8 with Cluster Trap to 0.711 to 0.742, 9 with Gas Grenade to 0.714 to 0.717."
+      },
+      "verification_questions": [
+        "Does Long Fuse raise the hit of the Cluster Trap itself?",
+        "Does Long Fuse raise a Gas Cloud that a Detonator lights?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Find a boss film of Cluster Trap with and without Long Fuse and compare the damage counter.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The bridge marks the parts before or after the detonation.",
+            "test": "tests/test_audited_prices.py::test_fuse_supports_raise_only_parts_that_detonate"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview raises every part. Needs the same split upstream."
           }
         }
       }

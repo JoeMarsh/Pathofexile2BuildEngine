@@ -31,8 +31,8 @@ from poe2_engine.mechanic_primitives import (
     load_verified_interactions,
     rule_eligibility,
 )
+from poe2_engine.rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
 
-WEAPON_SWAP_SECONDS = 0.18
 DEFAULT_BOSS_HITBOX_RADIUS_M = 0.50
 SUSTAINED_HORIZON_SECONDS = 60.0
 
@@ -508,7 +508,7 @@ def price_proxy_rotation(
     else:
         hits_to_break = 1
 
-    swap_s = (2.0 * WEAPON_SWAP_SECONDS) if (spawner.weapon_set != consumer.weapon_set and spawner.weapon_set > 0 and consumer.weapon_set > 0) else 0.0
+    swap_s = (2.0 * WEAPON_OR_SKILL_SWAP_SECONDS) if (spawner.weapon_set != consumer.weapon_set and spawner.weapon_set > 0 and consumer.weapon_set > 0) else 0.0
     spawner_mana = spawner.mana_cost if spawner.mana_cost > 0 else obj.mana_cost
     spawner_life = spawner.life_cost
 

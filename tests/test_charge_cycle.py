@@ -136,8 +136,8 @@ def test_every_charged_volley_pays_for_its_own_refill(gd):
     main = GroupWitness(index=1, label="Main", gem_name=volley.name, speed=1.25)
     pair = source(gem_name="Engage", weapon_set=2)
     paid = evaluate_paid_boss_cycle(volley, [], charged, [main, pair], gd)
-    # 0.8 s for the volley, 0.5 s for Engage and 0.36 s for both weapon swaps.
-    assert paid.charge_cycle.period * (1 - paid.utility_overhead_frac) == pytest.approx(.8 + .5 + .36)
+    # 0.8 s for the volley and 0.5 s for Engage. The two weapon swaps take no time.
+    assert paid.charge_cycle.period * (1 - paid.utility_overhead_frac) == pytest.approx(.8 + .5)
     assert paid.duty_cycle_mult == pytest.approx(.8 / paid.charge_cycle.period)
     plain = evaluate_paid_boss_cycle(volley, [], replace(charged, removable_frenzy=0), [main], gd)
     assert plain.charge_cycle is None and plain.duty_cycle_mult > paid.duty_cycle_mult

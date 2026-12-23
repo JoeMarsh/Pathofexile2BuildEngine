@@ -572,6 +572,11 @@ function ENGINE_INIT()
 			modLib.createMod("Damage", "MORE", nil, "", bit.bor(ModFlag.Hit, ModFlag.Spell), 0),
 		}
 	end)
+	-- "Your Trap Limit is 5". Preview looks for the constant in the wrong table and starts at zero.
+	pcall(function()
+		local constants = data.characterConstants
+		constants.base_number_of_traps_allowed = constants.base_number_of_traps_allowed or data.gameConstants.TrapBaseLimit
+	end)
 	-- The strike has 25% less attack speed, its explosion inherits none of it, so Preview pays more explosions than
 	-- strikes. A strike that breaks the ice cannot apply new ice (0.2.0), so one explosion needs two strikes.
 	pcall(function()
@@ -595,15 +600,20 @@ function ENGINE_INIT()
 			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
 		end
 	end)
-	-- Long Fuse: "Detonations from supported Skills deal 35% more Damage". Preview raises the slam of Earthquake, the
-	-- thrown spear of Explosive Spear and the impact of Toxic Growth as well, and all three land before the detonation.
+	-- Long Fuse and Planned Fuse: "Detonations from supported Skills deal 35% more Damage". Preview raises every part. The
+	-- first hit of a spear, stake, knife, pustule or slam lands before the detonation, a trap is set off by an enemy, and
+	-- Gas Clouds and burning Oil outlast it. A cloud lit by a Detonator stays unraised until a source counts it.
 	pcall(function()
 		data.skillStatMap["support_long_fuse_detonation_damage_+%_final"] = {
 			modLib.createMod("Damage", "MORE", nil, "", 0, 0, { type = "Condition", var = "BeforeDetonation", neg = true }) }
-		for _, id in ipairs({ "EarthquakePlayer", "ExplosiveSpearPlayer", "ToxicGrowthPlayer" }) do
-			local set = data.skills[id].statSets[1]
-			set.baseMods = set.baseMods or { }
-			table.insert(set.baseMods, modLib.createMod("Condition:BeforeDetonation", "FLAG", true, "", 0, 0))
+		for id, parts in pairs({ EarthquakePlayer = { 1 }, ExplosiveSpearPlayer = { 1 }, ToxicGrowthPlayer = { 1 },
+				GravenStakesPlayer = { 1 }, PestilentVolleyPlayer = { 1, 2, 3 }, ClusterTrapPlayer = { 1 },
+				ToxicGrenadePlayer = { 2, 3 }, OilGrenadePlayer = { 2 } }) do
+			for _, part in ipairs(parts) do
+				local set = data.skills[id].statSets[part]
+				set.baseMods = set.baseMods or { }
+				table.insert(set.baseMods, modLib.createMod("Condition:BeforeDetonation", "FLAG", true, "", 0, 0))
+			end
 		end
 	end)
 	-- Preview lets every strike hit with both weapons if the skill only has the dual wield damage penalty. The client says
@@ -966,6 +976,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 								ssBaseProj = math.max(ssBaseProj, tonumber(cs[2]) or 0)
 							elseif cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
 								ssSpreadStd = tonumber(cs[2]) or 0
+							elseif cs[1] == "total_projectile_spread_angle_override" then
+								ssSpreadStd = (tonumber(cs[2]) or 0) / math.sqrt(12) -- an even fan of this total angle
 							end
 						end
 					end
@@ -1620,6 +1632,21 @@ local function activeTotemReservation(env)
     end
 end
 
+-- What a hit deals after the projectile chained or forked, as a share of the first hit (Chain III: 40% less).
+local function laterHitShare(skill, stat)
+	local mods, cfg = skill and skill.skillModList, skill and skill.skillCfg
+	local values = mods and cfg and mods.actor and mods.actor.output
+	if not values then return 1 end
+	local hit = setmetatable({ flags = bit.bor(cfg.flags or 0, ModFlag.Hit) }, { __index = cfg })
+	local old = values[stat]
+	values[stat] = 0
+	local first = mods:More(hit, "Damage")
+	values[stat] = 1
+	local later = mods:More(hit, "Damage")
+	values[stat] = old
+	return first > 0 and later / first or 1
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -1822,6 +1849,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			if cs[1] == "perforate_drill_hit_frequency_ms" then pulseMs = cs[2] end
 			if type(cs) == "table" and cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
 				mainSpreadStdDev = tonumber(cs[2]) or 0
+			elseif type(cs) == "table" and cs[1] == "total_projectile_spread_angle_override" then
+				mainSpreadStdDev = (tonumber(cs[2]) or 0) / math.sqrt(12) -- an even fan of this total angle
 			end
 		end
 	end
@@ -2209,6 +2238,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			secondaryAreaRadiusM = safeNum(out.AreaOfEffectRadiusSecondaryMetres),
 			projectileCount = safeNum(out.ProjectileCount),
 			chainCount = safeNum(out.ChainMax),
+			chainedDamage = laterHitShare(mainSkill, "Chain"),
+			forkedDamage = laterHitShare(mainSkill, "ForkedCount"),
 			pierceCount = safeNum(out.PierceCount),
 			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
@@ -2362,6 +2393,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			canIntimidate = canIntimidate,
 			cannotApplyCurses = hasFlag("CannotApplyCurses"),
 			poisonStacksMax = safeNum(out.PoisonStacksMax),
+			-- A strike that hits with both weapons poisons twice. PoisonDPS counts that, the damage of one Poison cannot.
+			poisonsPerUse = mainSkill and (mainSkill.activeEffect.statSet.skillFlags or {}).bothWeaponAttack
+				and mainSkill.skillData.doubleHitsWhenDualWielding and 2 or 1,
 			moveSpeedMod = safeNum(out.EffectiveMovementSpeedMod),
 			str = safeNum(out.Str),
 			dex = safeNum(out.Dex),
@@ -2660,6 +2694,8 @@ local function collectGroupWitnesses()
 				for _, cs in ipairs(gwSs.constantStats or {}) do
 					if type(cs) == "table" and cs[1] == "projectiles_normal_distribution_spread_standard_deviation" then
 						gwSpreadStd = tonumber(cs[2]) or 0
+					elseif type(cs) == "table" and cs[1] == "total_projectile_spread_angle_override" then
+						gwSpreadStd = (tonumber(cs[2]) or 0) / math.sqrt(12) -- an even fan of this total angle
 					end
 				end
 			end
@@ -3001,6 +3037,7 @@ local function collectGroupWitnesses()
 				spectralArea = safeNum(gOut and (gOut.AscSpectralArea)),
 				triggerDamage = safeNum(gOut and (gOut.TriggerDPS)),
 				trapBatch = safeNum(gOut and (gOut.TrapBatchSize)),
+				trapLimit = safeNum(gOut and gOut.ActiveTrapLimit),
 				igniteDps = safeNum(gOut and (gOut.IgniteDPS)),
 				igniteDuration = safeNum(gOut and (gOut.IgniteDuration)),
 				poisonDps = safeNum(gOut and gOut.PoisonDPS),
@@ -5651,6 +5688,11 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							manaPerSecondCost = safeNum(costPerSecond(o, "Mana")),
 							lifePerSecondCost = safeNum(costPerSecond(o, "Life")),
 							speed = safeNum(o.Speed),
+							areaOfEffectMod = safeNum(o.AreaOfEffectMod),
+							projectileCount = safeNum(o.ProjectileCount),
+							chainCount = safeNum(o.ChainMax),
+							pierceCount = safeNum(o.PierceCount),
+							forkCount = safeNum(o.ForkCountMax),
 							spiritUnreserved = safeNum(o.SpiritUnreserved),
 							freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),
 							shockChance = safeNum(o.ShockChance),

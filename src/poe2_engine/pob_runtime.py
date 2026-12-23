@@ -127,6 +127,8 @@ class BuildStats:
     chain_count: float = 0.0
     pierce_count: float = 0.0
     fork_count: float = 0.0
+    chained_damage: float = 1.0  # share of the first hit that a hit after a chain still deals
+    forked_damage: float = 1.0
     active_buffs: list[str] = field(default_factory=list)
     blasphemy_curses: list[str] = field(default_factory=list)
     element_rolls: dict[str, tuple[float, float]] = field(default_factory=dict)  # lowest and highest roll of one hit
@@ -255,6 +257,7 @@ class BuildStats:
     can_intimidate: bool = False
     cannot_apply_curses: bool = False
     poison_stacks_max: float = 0.0
+    poisons_per_use: int = 1  # 2 for a strike that hits with both weapons
     skill_trigger_rate: float = 0.0
     trigger_energy_per_second: float = 0.0
     trigger_max_energy: float = 0.0
@@ -463,6 +466,8 @@ class BuildStats:
             chain_count=max(0.0, float(d.get("chainCount", 0.0) or 0.0)),
             pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
+            chained_damage=float(d.get("chainedDamage", 1.0)),
+            forked_damage=float(d.get("forkedDamage", 1.0)),
             active_buffs=[str(b) for b in buffs],
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
             element_rolls={str(k): (float(v[0]), float(v[1])) for k, v in (d.get("elementRolls") or {}).items()},
@@ -588,6 +593,7 @@ class BuildStats:
             can_intimidate=bool(d.get("canIntimidate", False)),
             cannot_apply_curses=bool(d.get("cannotApplyCurses", False)),
             poison_stacks_max=max(0.0, float(d.get("poisonStacksMax", 0.0) or 0.0)),
+            poisons_per_use=max(1, int(d.get("poisonsPerUse") or 1)),
             trigger_energy_per_second=max(0.0, float(d.get("triggerEnergyPerSecond") or 0)),
             trigger_max_energy=max(0.0, float(d.get("triggerMaxEnergy") or 0)),
             trigger_source=str(d.get("triggerSource") or ""),
@@ -685,6 +691,7 @@ class GroupWitness:
     spectral_area: float = 0.0
     trigger_damage: float = 0.0
     trap_batch: float = 0.0
+    trap_limit: float = 0.0
     ignite_dps: float = 0.0
     ignite_duration: float = 0.0
     poison_dps: float = 0.0
@@ -858,6 +865,7 @@ class GroupWitness:
             spectral_area=max(0.0, float(d.get("spectralArea") or 0)),
             trigger_damage=max(0.0, float(d.get("triggerDamage") or 0)),
             trap_batch=max(0.0, float(d.get("trapBatch") or 0)),
+            trap_limit=max(0.0, float(d.get("trapLimit") or 0)),
             ignite_dps=max(0.0, float(d.get("igniteDps") or 0)),
             ignite_duration=max(0.0, float(d.get("igniteDuration") or 0)),
             poison_dps=max(0.0, float(d.get("poisonDps") or 0)),

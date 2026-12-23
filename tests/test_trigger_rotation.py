@@ -100,12 +100,18 @@ def test_decay_requires_payment_and_hit_chance(gd):
         if active:
             assert active == grant.gem_name
             return case(replace(grant, speed=2))
-        assert config == {"decayConsumed": 100}
-        return case(replace(grant, average_damage=400, own_dps=800))
+        # Two hits a second, half of them land. A pack gets one second of them, a lone boss 15 less one of immunity.
+        assert config == {"decayConsumed": 100 if pack else 1400}
+        return case(replace(grant, average_damage=400 if pack else 5600, own_dps=800))
 
-    st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate)
+    pack = True
+    st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate, pack=True)
     assert "1.50s" in note
     assert st.effective_dps == 320
+    pack = False
+    st, note = triggered_stats(gd, gd.find_gem(main.gem_name), ev, evaluate)
+    assert "15.50s" in note
+    assert st.effective_dps == pytest.approx((5600 + 15 * 80) / 15.5)
     assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None, one_button=True) == (ev.stats, "")
     ev.stats.spirit_unreserved = -1
     assert triggered_stats(gd, gd.find_gem(main.gem_name), ev, None) == (ev.stats, "")

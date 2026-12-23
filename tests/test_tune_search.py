@@ -127,6 +127,23 @@ def test_two_edits_merge_only_when_they_touch_different_things(gd):  # noqa: F81
     assert tune_search._merge(gd, spec, dict(spec, jewelTemplate="x"), one)["jewelTemplate"] == "x"
 
 
+def test_a_link_for_packs_is_listed_apart_from_links_for_one_enemy(gd, monkeypatch):  # noqa: F811
+    """Chain deals nothing more to a boss. Ranked by damage alone it stands behind all links that do, and is never tried."""
+    knives, stats = gd.find_gem("Ethereal Knives"), BuildStats.from_dict(dict(effectiveDPS=100., projectileCount=5))
+    reading = {"Chain III": dict(dps=100., chainCount=2), "Elemental Armament II": dict(dps=130.), "Fork": dict(dps=1., forkCount=1)}
+    worker = NS(evaluate_spec=lambda spec: NS(ok=True),
+                score_supports=lambda ids, **_: {"scores": {n: dict(name=n, projectileCount=5, areaOfEffectMod=1., **r) for n, r in reading.items()}})
+    b = NS(gem=knives, tier=NS(character_level=95), encounter=NS(pack_clear_options=[]))
+    links = [dict(name=n) for n in (knives.name, "Elemental Focus")]
+    offered = [(gd.gems_by_name[n], 0.) for n in reading]
+    monkeypatch.setattr(tune_search, "_eligible", lambda *_: offered)
+    edits = list(tune_search._support_edits(worker, gd, b, dict(skills=[dict(gems=links)]), NS(stats=stats), None, 0., set()))
+    pack = {name: gain for gain, kind, name, *_ in edits if kind == "pack"}
+    assert "Elemental Focus > Chain III" in pack and pack["Elemental Focus > Chain III"] > .2
+    assert not any("Armament" in name for name in pack)
+    assert sum(e[1] == "support" for e in edits) == len(reading)
+
+
 def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "tree": 2, "support": 1})
     monkeypatch.setattr(trainer, "FINALS_PROMOTION_TRIALS", {"boss": 40, "map": 28})

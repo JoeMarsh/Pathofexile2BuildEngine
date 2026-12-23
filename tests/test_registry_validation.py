@@ -133,6 +133,15 @@ def test_incomplete_verified_rule_keeps_its_status_but_loses_credit(label, tmp_p
     assert other.is_verified and other.part_supported("shockwave_rate"), "one blocked rule does not affect another"
 
 
+def test_a_caller_without_a_part_gets_no_credit_while_one_is_open(tmp_path, monkeypatch):
+    """Older callers ask for the whole rule. Verifying a rule with an open part must not pay that part."""
+    rid = "blade_vortex_herald_of_chayula_decay"
+    assert training_verified(rid)
+    reg = _load(_doc(lambda row, doc: row["parts"].update(
+        pause=dict(row["parts"]["frequency"], state="unresolved", next="Find a film.")), rid), tmp_path, monkeypatch)
+    assert reg.get(rid).is_verified and not training_verified(rid)
+
+
 def test_scheduling_blocker_is_not_a_credit_blocker(tmp_path, monkeypatch):
     """`coverage.blocker` says when a review can happen. It neither grants nor removes credit."""
     reg = _load(_doc(lambda row, doc: row["coverage"].update(blocker="waiting for a recording session")),
@@ -165,4 +174,4 @@ def test_migration_report_runs_and_lists_each_verified_rule(tmp_path):
     assert report["client_index_checked"] is False and report["errors"] == []
     assert len(report["verified_rules"]) == 11 and all(r["safe_to_enforce"] for r in report["verified_rules"])
     undeclared = [r["id"] for r in report["verified_rules"] if not r["parts"]]
-    assert len(undeclared) == 6, "six verified rules still price without separated parts; listed for Phase B"
+    assert len(undeclared) == 5, "five verified rules still price without separated parts; listed for Phase B"

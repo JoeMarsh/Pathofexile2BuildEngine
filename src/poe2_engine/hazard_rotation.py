@@ -6,6 +6,8 @@ from math import floor
 
 from .pob_runtime import GroupWitness
 
+ARMING = 0.4  # Seconds from landing to armed, client constant TrapBaseArmingTimeMs.
+
 
 def _rate(w: GroupWitness) -> float:
     # Preview Speed already includes the batch. CastRate is the action rate.
@@ -16,22 +18,26 @@ def _rate(w: GroupWitness) -> float:
     return min(rate, 1 / w.cooldown) if w.cooldown > 0 else rate
 
 
-def _events(w, throws, pack):
+def _events(w, throws, pack, room=None):
     # Use the same one-second pack contact window as moving attacks. When
     # PoB has no interval, keep its activation estimate. Sustained encounters
     # keep the steady-state rate since successive throws can overlap.
     repeats = w.hazard_rearm_chance / 100
     if pack and w.hazard_rearm_time > 0:
         repeats = min(repeats, floor(1.0 / w.hazard_rearm_time))
+    elif room is not None and throws > 0 and w.hazard_rearm_time > 0:
+        # A trap above the limit removes the oldest one, which still waits to rearm.
+        repeats = min(repeats, max(0.0, (room / throws - ARMING) / w.hazard_rearm_time))
     return throws * (1 + repeats)
 
 
-def pack_hazard_stats(st, main):
-    """Remove only late primary hit damage, preserving DoTs and other groups."""
-    lost = _events(main, 1, False) - _events(main, 1, True)
+def pack_hazard_stats(st, main, pack=True):
+    """Remove primary hits that come too late for a pack or exceed the trap limit, preserving DoTs and other groups."""
+    rate = _rate(main)
+    lost = _events(main, rate, False) - _events(main, rate, pack, main.trap_limit or None)
     if lost <= 0:
         return st
-    excess = min(st.total_dps, main.average_damage * _rate(main) * lost)
+    excess = min(st.total_dps, main.average_damage * lost)
     return replace(st, effective_dps=max(0, st.effective_dps - excess))
 
 
@@ -100,9 +106,13 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     from .trigger_rotation import _compatible, _with_costs
 
     actions = hazard_actions(gd, main, ev.group_witnesses, one_button)
-    st = pack_hazard_stats(ev.stats, main) if pack else ev.stats
-    events = [(main, _events(main, _rate(main), pack))]
-    events.extend((w, _events(w, n, pack)) for w, n in actions)
+    st = pack_hazard_stats(ev.stats, main, pack)
+    # All trap skills share one limit.
+    events, room = [], main.trap_limit or None
+    for w, n in [(main, _rate(main)), *actions]:
+        events.append((w, _events(w, n, pack, room)))
+        if room is not None:
+            room -= n * ARMING + (events[-1][1] - n) * w.hazard_rearm_time
     # Whether a rearmed hazard fires the triggered skill again is a claim of its own.
     rearmed = allowed("dart_traps_on_hazards", "rearm", actor=grant.gem_name, action=main.gem_name,
                       source="hazard_rotation")

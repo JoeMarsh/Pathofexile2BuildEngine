@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import pytest
 
+from poe2_engine import proxy_rotation, rotation_optimizer
 from poe2_engine.pob_runtime import BuildStats, GroupWitness
 from poe2_engine.rotation_optimizer import paid_debuff_cycle
 from poe2_engine.verifier import periodic_wither
@@ -41,13 +42,24 @@ def test_refresh_not_cast_speed_and_finite_payment():
     assert paid_debuff_cycle(stats(), [replace(spell(), chaos_debuff_dps=0)], False) is None
 
 
-def test_curse_delay_swap_and_placement_are_paid():
+def test_a_change_of_weapon_set_or_skill_costs_no_time():
+    # Client base_weapon_swap_duration_ms = 0, patch notes 0.3.0 "Swapping weapons is now instant".
+    assert rotation_optimizer.WEAPON_OR_SKILL_SWAP_SECONDS == 0
+    assert proxy_rotation.WEAPON_OR_SKILL_SWAP_SECONDS == 0
+    curse = GroupWitness(2, "Curse", "Utility", speed=2, duration=20, mana_cost=5, is_curse=True, weapon_set=2)
+    assert paid_debuff_cycle(stats(), [spell(), curse], False, 4) == paid_debuff_cycle(
+        stats(), [spell(), replace(curse, weapon_set=1)], False, 4)
+
+
+@pytest.mark.parametrize("swap", [0, 0.18])
+def test_curse_delay_swap_and_placement_are_paid(monkeypatch, swap):
+    monkeypatch.setattr(rotation_optimizer, "WEAPON_OR_SKILL_SWAP_SECONDS", swap)
     curse = GroupWitness(2, "Curse", "Utility", speed=2, duration=20, mana_cost=5,
                          is_curse=True, weapon_set=2, curse_delay=1.5)
     plan = paid_debuff_cycle(stats(), [spell(), curse], False, 4)
     assert plan.cycle_mana == 15
-    assert plan.switch_seconds == pytest.approx(0.36)
-    assert plan.realized_paid_dps == pytest.approx((4 - 2.18 - 0.18 - 0.5) * 100 / 4)
+    assert plan.switch_seconds == pytest.approx(2 * swap)
+    assert plan.realized_paid_dps == pytest.approx((4 - 2 - 2 * swap - 0.5) * 100 / 4)
     assert paid_debuff_cycle(stats(), [spell(), curse], True, 4).cycle_mana == 10
 
 

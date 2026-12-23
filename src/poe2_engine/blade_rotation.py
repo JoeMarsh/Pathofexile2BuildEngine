@@ -8,6 +8,12 @@ from math import ceil, isfinite
 from .granted_synergies import _role
 from .rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS, shotgun_overlap_factor
 
+# "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second" (keyword Consume).
+CONSUMED_IMMUNITY_SECONDS = 1.0
+# The client names no duration and no maximum of Decay. The longest builds on film whose explosion was read off the
+# boss's damage counter took 14.7 to 15.9 seconds, and the damage still grew in step with the time.
+DECAY_BUILD_SECONDS = 15.0
+
 
 def _rate(w):
     return min(w.speed, 1 / w.cooldown) if w.cooldown > 0 else w.speed
@@ -86,7 +92,11 @@ def _one(ev, name, weapon):
 
 
 def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
-    """Compare affordable manual explosions on witnessed weapon sets."""
+    """Compare manual explosions on witnessed weapon sets.
+
+    A pack dies to the explosion, so each target gets a single setup. A lone boss keeps its Decay until it is
+    consumed. The player repeats the setup for as long as that is known to work, and pays the immunity once.
+    """
     st = ev.stats
     primer = None
     contacts = born = spent = 0.0
@@ -103,21 +113,28 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
             if blades > born:
                 primer, contacts, born, spent, channel = w, n, blades, stock, seconds
 
+    setup = channel + (1 / _rate(primer) if primer else 0)
+    setups = 1 if pack else max(1, int(DECAY_BUILD_SECONDS / setup))
+    build = setups * setup
     best, note = st, ""
     for weapon, probe in [(ev.active_weapon_set, evaluate), *payoff_probes]:
         action = _one(probe({}, grant.gem_name), grant.gem_name, weapon)
         if not action or _rate(action) <= 0:
             continue
-        cycle = channel + 1 / _rate(action) + (1 / _rate(primer) if primer else 0)
-        if weapon != ev.active_weapon_set:
-            cycle += 2 * WEAPON_OR_SKILL_SWAP_SECONDS
-        blade_hits = _orbit_contacts(main, born, cycle, channel, pack)
-        weapon_hits = channel * (main.blade_hit_rate or _rate(main))
-        amount = main.decay_on_hit * _chance(main) * (blade_hits + weapon_hits)
+        swap = WEAPON_OR_SKILL_SWAP_SECONDS if weapon != ev.active_weapon_set else 0.0
+        cycle = build + 1 / _rate(action) + 2 * swap
+        # Hits during the immunity still deal damage but add no Decay. Part of it passes on the way back to the
+        # first weapon set. The blades orbit all the time. The next target of a pack is not immune.
+        immune = 0.0 if pack else CONSUMED_IMMUNITY_SECONDS
+        landed = 1 - min(build, max(0.0, immune - swap)) / build
+        orbiting = 1 - min(cycle, immune) / cycle
+        blade_hits = setups * _orbit_contacts(main, born, cycle / setups, channel, pack)
+        weapon_hits = setups * channel * (main.blade_hit_rate or _rate(main))
+        amount = main.decay_on_hit * _chance(main) * (blade_hits * orbiting + weapon_hits * landed)
         direct = main.average_damage * weapon_hits
         if primer:
-            amount += primer.decay_on_hit * _chance(primer) * contacts
-            direct += primer.average_damage * contacts
+            amount += setups * primer.decay_on_hit * _chance(primer) * contacts * landed
+            direct += setups * primer.average_damage * contacts
             scale = 1 + max(0, spent / born - 1) * main.blade_damage_per_additional_impale
             direct += main.average_damage * blade_hits * scale
         blast = _one(probe({"decayConsumed": amount}, None), grant.gem_name, weapon)
@@ -134,9 +151,9 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
 
         def cost(resource):
             per_use = resource + "_cost"
-            manual = getattr(action, per_use) + (getattr(primer, per_use) if primer else 0)
+            manual = getattr(action, per_use) + (setups * getattr(primer, per_use) if primer else 0)
             per_sec = max(getattr(st, per_use) * st.speed, getattr(st, resource + "_per_second_cost"))
-            return (manual + per_sec * channel) / (cycle * st.speed)
+            return (manual + per_sec * setups * channel) / (cycle * st.speed)
 
         best = replace(st, effective_dps=dps, mana_cost=cost("mana"), life_cost=cost("life"),
                        mana_per_second_cost=0, life_per_second_cost=0, ignite_dps=ignite, poison_dps=poison)

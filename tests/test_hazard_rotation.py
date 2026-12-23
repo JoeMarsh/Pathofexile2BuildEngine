@@ -87,6 +87,34 @@ def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():
     assert stats.total_dps == st.total_dps == 235
 
 
+def test_all_traps_share_the_limit_and_a_new_one_removes_the_oldest(monkeypatch):
+    main = hazard("main", speed=2, action_rate=4, average_damage=100, hazard_rearm_chance=100, hazard_rearm_time=4)
+    st = BuildStats.from_dict({"speed": 2, "totalDPS": 400, "effectiveDPS": 410})
+    # Two throws a second lie 2 x (0.4 + 4) = 8.8 traps. Five leave 4.2 / 8 of the repeats.
+    assert pack_hazard_stats(st, replace(main, trap_limit=5), False).effective_dps == pytest.approx(410 - 200 * (1 - 4.2 / 8))
+    assert pack_hazard_stats(st, replace(main, trap_limit=9), False) is st
+    assert pack_hazard_stats(st, main, False) is st, "control: no known limit"
+    other = hazard("d", speed=1, cooldown=1, action_rate=4, average_damage=10, hazard_rearm_chance=100, hazard_rearm_time=4)
+    gd = SimpleNamespace(gems_by_name={"d": SimpleNamespace(tags={"trap", "hazard"})})
+    proc, seen = hazard("dart", own_dps=1, trigger_rate=1), []
+    monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda *_, **__: True)
+    for limit in (5, 11, 20):
+        ev = SimpleNamespace(ok=True, active_weapon_set=1, stats=st, group_witnesses=[
+            replace(main, trap_limit=limit), other, proc])
+        paid_hazards(gd, ev.group_witnesses[0], proc, ev, lambda c, a: seen.append(c["hazardTriggersPerSecond"]) or ev, False)
+    assert seen == pytest.approx([2 + 4.2 / 4 + 1, 4 + 1 + (2.2 - .4) / 4, 6])
+
+
+def test_preview_knows_the_trap_limit():
+    weapon = lambda *lines: {"slot": "Weapon 1", "raw": "\n".join(("Rarity: Normal\nHeavy Trap", f"Implicits: {len(lines)}", *lines))}
+    with closing(PoBWorker()) as worker:
+        for lines, limit in (((), 5), (("+1 to Trap Limit",), 6)):
+            ev = worker.evaluate_spec(dict(
+                classId=2, ascendancyId=0, level=90, nodes=[], items=[weapon(*lines)], config={}, mainSocketGroup=1,
+                skills=[{"gems": [{"name": "Freezing Trap", "level": 20}], "includeInFullDPS": True}], includeGroupWitness=True))
+            assert ev.ok and ev.group_witnesses[0].trap_limit == limit
+
+
 def test_native_rearm_interval_expiry_and_weapon_set_buffs():
     weapon = {"slot": "Weapon 1", "raw": (
         "Rarity: Normal\nHeavy Trap\nImplicits: 2\nTrap Rearm time is 4 seconds\n"

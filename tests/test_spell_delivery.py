@@ -61,7 +61,9 @@ def test_repeat_payment_and_swap_setup():
     assert alone["above90_before"] == 1 and not alone["above90_after"]
     utility = spell_screen(st, [main, curse], seconds=4, utilities=True)
     assert utility["paid"] == 1 and utility["spent"] == 30
-    assert spell_screen(st, [main, curse], seconds=2.6, utilities=True)["paid"] == 0
+    # Half a second for the curse and two for the spell. The change of weapon set takes no time.
+    assert spell_screen(st, [main, curse], seconds=2.6, utilities=True)["paid"] == 1
+    assert spell_screen(st, [main, curse], seconds=2.4, utilities=True)["paid"] == 0
 
 
 def test_reserving_mana_can_prevent_unpaid_trigger():
