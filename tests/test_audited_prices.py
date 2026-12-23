@@ -278,6 +278,14 @@ def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worke
     assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(1, rel=.02)
 
 
+def test_grasp_of_darkness_does_not_explode_on_every_strike(worker):
+    """"explode if they are killed or Immobilised, or if the Debuff is Consumed". A strike alone does none of it."""
+    strike = price(worker, group("Blade of Night"), items=[DAGGER], class_id=1)
+    main = next(g for g in worker.witness_groups() if g.index == 1)
+    assert any(i["name"] == "Grasp of Darkness" for i in worker.skill_instances())
+    assert strike.stats.effective_dps == pytest.approx(main.average_damage * main.speed, rel=.02)
+
+
 def rate(result):
     return result.stats.total_dps / result.stats.average_damage
 

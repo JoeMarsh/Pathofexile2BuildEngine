@@ -582,12 +582,14 @@ function ENGINE_INIT()
 		ge.statSets[1].baseMods = ge.statSets[1].baseMods or { }
 		table.insert(ge.statSets[1].baseMods, modLib.createMod("DPS", "MORE", -50, "", 0, 0))
 	end)
-	-- Three triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
+	-- Four triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
 	-- target or an Ambush from Stealth. The backstab of Shadow Extraction needs an enemy Engulfed in Darkness, which no
-	-- counted source supplies. Ice Fragments of Shred need a Frozen enemy.
+	-- counted source supplies. Ice Fragments of Shred need a Frozen enemy. Grasp of Darkness of Blade of Night explodes if
+	-- the enemy is killed or Immobilised or the Debuff is Consumed.
 	pcall(function()
 		local frozen = { type = "ActorCondition", actor = "enemy", var = "Frozen", neg = true }
-		for id, tag in pairs({ TriggeredViperStrikeNovaPlayer = false, ShadowExtractionBackstabPlayer = false, IceFragmentsPlayer = frozen }) do
+		for id, tag in pairs({ TriggeredViperStrikeNovaPlayer = false, ShadowExtractionBackstabPlayer = false,
+				EngulfedInDarknessPlayer = false, IceFragmentsPlayer = frozen }) do
 			local set = data.skills[id].statSets[1]
 			set.baseMods = set.baseMods or { }
 			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))

@@ -6010,7 +6010,7 @@
         "kind": "state",
         "name": "Virulent Burst"
       },
-      "summary": "Viper Strike triggers Virulent Burst when it dashes to a further target or after an Ambush from Stealth. A player beside a boss does neither.",
+      "summary": "Viper Strike triggers Virulent Burst when it dashes to a further target, and on the first Hits of the next Melee Attacks after an Ambush from Stealth. Beside a boss only the Ambush can do it.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6018,10 +6018,11 @@
         "source": "PoE2 1.0 client, Steam 27491293: skill text of ViperStrikePlayer and KeywordPopups 1099.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Preview pays the burst on every stab. Without it the saved leaders keep 0.94 and 0.98 of their damage. Bursts on dashes between packs are not credited either."
+        "validation": "Preview pays the burst on every stab. Without it the saved leaders keep 0.94 and 0.98 of their damage. One burst is worth 0.18 to 0.30 of the Hit of the stab and 0.24 to 0.41 of its Poison. An offline count on 150 packs of the engine gives about one dash for each pack, with an assumed distance. With it one saved Pathfinder would gain 2 to 10 points and five other builds 1 or less. None of the priced builds has a source of Stealth, though nearly all players of the skill use Shroud. The burst earns nothing."
       },
       "verification_questions": [
-        "Does a stab right after a boss moves away count as a dash?"
+        "From which distance does the stab become a dash?",
+        "How many bursts for each pack does a 1.0 map film without Herald of Plague show?"
       ],
       "coverage": {
         "priority": 2,
@@ -6037,7 +6038,7 @@
             "note": "Preview has no condition for the trigger."
           }
         },
-        "next": "Credit the burst for dashes between packs in maps. Packs now pay whole strikes, so the missing burst matters more."
+        "next": "Find the dash distance and a map film without Herald of Plague, then pay one burst on the opening dash behind this rule. Give the search a way to find Shroud."
       }
     },
     {
@@ -7671,6 +7672,50 @@
           "trainer": {
             "state": "missing",
             "note": "The search cannot see why players carry the grenade."
+          }
+        }
+      }
+    },
+    {
+      "id": "grasp_of_darkness_explosion",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Blade of Night"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Grasp of Darkness"
+      },
+      "summary": "Grasp of Darkness explodes when the Engulfed enemy is killed or Immobilised, or when the Debuff is Consumed. A strike alone does not set it off. The engine pays no explosion.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: skill text of EngulfedInDarknessPlayer.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_consume_engulfed_in_darkness_on_hit"
+        ],
+        "validation": "Client text: \"explode if they are killed or Immobilised, or if the Debuff is Consumed\". Preview pays the explosion on every strike, also on a boss that meets none of it. That was 44% of the damage of two saved Blade of Night builds. The explosion of a killed monster reaches 1.8 m and would help on packs. It earns nothing either."
+      },
+      "verification_questions": [
+        "How often does a rotation Immobilise a boss or Consume the Debuff?",
+        "How many monsters of a pack does the explosion of a killed one reach on 1.0 film?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Pay one explosion for each kill on packs behind this rule.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The explosion deals no damage.",
+            "test": "tests/test_audited_prices.py::test_grasp_of_darkness_does_not_explode_on_every_strike",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has no condition for the trigger. Candidate for a pull request."
           }
         }
       }
