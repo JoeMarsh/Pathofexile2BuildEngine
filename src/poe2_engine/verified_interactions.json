@@ -8738,6 +8738,96 @@
           "next": "Count releases on film."
         }
       }
+    },
+    {
+      "id": "charged_mark_shocked_ground",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Charged Mark on a Mark that the player's own hits activate"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Damage against a boss that counts as Shocked"
+      },
+      "summary": "An activated Mark with Charged Mark leaves Shocked Ground at the target for 6 seconds. Until rules v3.17 the engine counted a boss as Shocked for the whole fight when crits renew the ground for 70% of the time, without asking a rule. Nothing shows how long a moving boss stays on it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: support text, stat set of the triggered skill (100% chance, 6,000 ms) and the keyword Shocked Ground, \"Shocks those standing in it\".",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "chance_to_trigger_shocked_ground_on_mark_activated_%",
+          "support_trigger_shocked_ground_on_mark_activate"
+        ],
+        "validation": "130 saved builds at 55 points or more link Charged Mark. Where the ground alone pays, it is worth 1.16 to 1.34 times the damage, mostly in league start (Rapid Shot, Maul, Fragmentation Rounds, Armour Piercing Rounds, Rend, Shred). 48 of them are paid by the ground alone. At one seed closing it costs 1.4 to 6.9 points (Rapid Shot of a Titan 80.7 to 79.3, of an Infernalist 78.8 to 73.3).",
+        "url": "https://poe2db.tw/us/Charged_Mark"
+      },
+      "verification_questions": [
+        "For what share of a boss fight does the boss stand on the Shocked Ground of Charged Mark?",
+        "Does the Shock end at once when the boss leaves the ground?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Read 1.0 boss fights with Charged Mark: share of time with the Shock icon and time after leaving the ground. Then pay that share.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Shock from the ground pays nothing on a boss until the rule is verified. Shock of the player's own hits is paid as before.",
+            "test": "tests/test_mark_search.py::test_shocked_ground_of_a_mark_asks_its_rule"
+          },
+          "website": {
+            "state": "partial",
+            "note": "The combo card names the ground and says that moving off it can interrupt the Shock."
+          }
+        }
+      },
+      "parts": {
+        "ground": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Every activation of the supported Mark leaves Shocked Ground at the target for 6 seconds. Those who stand in it are Shocked.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 1166",
+              "text": "Charged Mark creates [ShockedGround|Shocked Ground] at the target's location."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "TriggeredChargedMarkPlayer",
+              "ids": [
+                "chance_to_trigger_shocked_ground_on_mark_activated_%",
+                "base_skill_effect_duration",
+                "active_skill_base_area_of_effect_radius"
+              ]
+            }
+          ]
+        },
+        "boss_on_ground": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the fight in which a pinnacle or map boss stands on the ground. Its radius is 1.4 m at level 1 of the triggered skill and 2.3 m at level 20, so a boss leaves it within a few steps.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 146",
+              "text": "Shocked Ground [Shock|Shocks] those standing in it, and lasts 6 seconds by default."
+            }
+          ],
+          "next": "Measure it on film."
+        }
+      }
     }
   ]
 }

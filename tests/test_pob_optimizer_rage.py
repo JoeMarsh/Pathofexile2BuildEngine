@@ -143,6 +143,16 @@ def test_an_imported_eviscerate_finds_the_pair_that_refills_it(gd):
     assert _bind_worn_pair_xml(other, gd) == other, "without the pair nothing changes"
 
 
+def test_an_imported_charge_skill_is_priced_at_its_full_charge(gd):
+    """All five Flameblast players had left the number of stages empty, which Preview reads as one of ten."""
+    from poe2_engine.pob_optimizer import _full_charge_xml
+    xml = "<Skill><Gem nameSpec=\"Flameblast\"{}/><Gem nameSpec=\"Sigil of Power\"/><Gem nameSpec=\"\"/><Gem nameSpec=\"Unknown\"/></Skill>"
+    text, notes = _full_charge_xml(xml.format(""), gd)
+    assert [g.get("skillStageCount") for g in ET.fromstring(text)] == ["10", None, None, None] and notes == ["Flameblast at 10 stages"]
+    typed = xml.format(' skillStageCount="4"')
+    assert _full_charge_xml(typed, gd) == (typed, [])
+
+
 def test_an_import_gets_the_charges_of_one_refill(gd):
     class Worker:
         pair = True

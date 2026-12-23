@@ -349,14 +349,17 @@ def has_sustained_shock(
     freeze: FreezeDutyCycle,
     one_button: bool,
 ) -> bool:
-    """Direct Shock and triggered ground are independent routes to the same condition."""
+    """Direct Shock and triggered ground are independent routes to the same condition. The ground asks its own rule,
+    because a boss that walks off it is no longer Shocked."""
     if stats.cannot_shock:
         return False
     if _probabilistic_uptime(stats.shock_chance, max(0.25, stats.speed), 8.0) >= 0.70:
         return True
     if any(_probabilistic_uptime(gw.shock_chance, max(0.25, gw.speed), 8.0) >= 0.70 for gw in active_witnesses):
         return True
-    return bool(_charged_mark_source(utility_groups, stats, active_witnesses, freeze, one_button))
+    from .official_credit import allowed
+    mark = _charged_mark_source(utility_groups, stats, active_witnesses, freeze, one_button)
+    return bool(mark) and allowed("charged_mark_shocked_ground", "boss_on_ground", actor=mark, source="verifier")
 
 
 def witness_earned_config(

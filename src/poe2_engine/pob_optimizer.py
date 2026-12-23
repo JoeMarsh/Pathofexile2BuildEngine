@@ -1385,6 +1385,22 @@ def _worn_items(xml_text):
             for s in _active(items, "ItemSet", "activeItemSet").findall("Slot") if s.get("itemId") in raws]
 
 
+def _full_charge_xml(xml: str, gd: GameData) -> tuple[str, list[str]]:
+    """Preview counts one stage while the field is empty, as on poe.ninja. A skill that charges while it is held is
+    priced at its full charge like in training. Stages from other sources, as of Sigil of Power, stay as imported."""
+    from .optimizer import _default_stage_count_for_gem
+
+    root, charged = ET.fromstring(xml), []
+    for gem in root.iter("Gem"):
+        info = gd.gems_by_name.get(gem.get("nameSpec", ""))
+        stages = _default_stage_count_for_gem(info) if info and {"channelling", "stages"} <= set(info.tags) else None
+        if stages and not gem.get("skillStageCount", "").isdigit():
+            gem.set("skillStageCount", str(stages))
+            gem.set("skillStageCountCalcs", str(stages))
+            charged.append(f"{info.name} at {stages} stages")
+    return (ET.tostring(root, encoding="unicode") if charged else xml), charged
+
+
 def _bind_worn_pair_xml(xml_text, gd):
     """Players leave the skill that refills Frenzy Charges enabled in every weapon set. Without this it is measured in
     the set of the main skill, where its pair of weapons is missing, and the spender seems to have no charges at all."""
@@ -2128,6 +2144,9 @@ def optimize_pob_xml(
     except Exception:
         pass
 
+    orig_xml, charged = _full_charge_xml(orig_xml, gd)
+    if charged:
+        auto_filled_notes.append(f"Priced {', '.join(dict.fromkeys(charged))}, because the import leaves the number empty")
     orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
 
     # If the user explicitly locked a Target Main Skill that exists in the imported PoB2 XML,

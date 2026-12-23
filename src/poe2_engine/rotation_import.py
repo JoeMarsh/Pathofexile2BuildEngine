@@ -5,6 +5,7 @@ from itertools import combinations
 from xml.etree import ElementTree as ET
 
 from .guide_progression import _active
+from .optimizer import _default_stage_count_for_gem
 from .pob_optimizer import _xml_skills_to_payload
 from .pob_xml import decode_pob_code, encode_pob_code
 from .progression_gear import _attribute_margins, _reallocate
@@ -94,6 +95,12 @@ def _seed(gd, doc, *, enemy_level=82, enemy_is_boss="Pinnacle"):
     config = dict(_quest_config(doc), enemyIsBoss=enemy_is_boss, enemyLevel=enemy_level,
                   multiplierRage=0, enemyDistance=10)
     primary = gd.find_gem(skills[0]["gems"][0]["name"])
+    # Preview counts one stage while the field is empty. Training prices the full charge.
+    typed = next((g.get("skillStageCount", "") for g in main.findall("Gem")
+                  if g.get("nameSpec") == skills[0]["gems"][0]["name"]), "")
+    stages = int(typed) if typed.isdigit() else _default_stage_count_for_gem(primary) if primary else None
+    if stages:
+        skills[0]["gems"][0]["skillStageCount"] = stages
     if primary and gd.gem_has_skill_type(primary, "Wall") and any(
         g.get(f"set{active}") and (gem := gd.find_gem(g["gems"][0]["name"])) and "slam" in gem.tags
         for g in skills[1:]

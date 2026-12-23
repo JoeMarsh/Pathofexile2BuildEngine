@@ -50,6 +50,26 @@ def test_crit_consumes_mark_before_ground_and_refresh_requires_another_crit():
     assert not any(s and v for (_, s), v in sniper_states(100, .1, True).items())
 
 
+def test_shocked_ground_of_a_mark_asks_its_rule(gd):
+    """Nothing shows how long a boss stays on the ground, so only the player's own Shock counts against it."""
+    from poe2_engine.official_credit import trace
+    from poe2_engine.research_search import experiment
+    from poe2_engine.verifier import has_sustained_shock
+    ev = attack()
+    ev.stats.crit_chance, links = 60, [group(SNIPER, "Charged Mark")]
+
+    def shocked(**stats):
+        for key, value in stats.items():
+            setattr(ev.stats, key, value)
+        return has_sustained_shock(ev.stats, ev.group_witnesses[:2], links, None, False)
+    with trace() as rows:
+        assert not shocked()
+    assert [(r.rule_id, r.component, r.allowed) for r in rows] == [("charged_mark_shocked_ground", "boss_on_ground", False)]
+    with experiment({"charged_mark_shocked_ground"}):
+        assert shocked()
+    assert shocked(shock_chance=50)
+
+
 @pytest.mark.parametrize("mapping, uses", [(False, 60), (True, 30)])
 def test_socket_trials_price_rage_in_each_mark_state(gd, monkeypatch, mapping, uses):
     from poe2_engine import mark_search, rage_pricing

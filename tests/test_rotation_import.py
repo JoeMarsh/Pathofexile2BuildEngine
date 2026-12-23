@@ -50,6 +50,23 @@ def test_snapshot_keeps_quest_flags_and_paid_set_and_drops_free_conditions(gd):
     assert "conditionShieldWallSlammed" not in _seed(gd, doc)["config"]
 
 
+def test_imported_staged_skill_is_priced_at_the_same_stages_as_training(gd):
+    def main_gem(attrs):
+        return _seed(gd, ET.fromstring(f"""
+        <PathOfBuilding>
+          <Build mainSocketGroup="1" level="92"/>
+          <Tree><Spec classId="8" ascendClassId="3" nodes="1"/></Tree>
+          <Items><ItemSet id="1"/></Items><Config><ConfigSet id="1"/></Config>
+          <Skills><SkillSet id="1"><Skill><Gem {attrs}/></Skill></SkillSet></Skills>
+        </PathOfBuilding>"""))["skills"][0]["gems"][0]
+
+    # A planner that leaves the field empty means one stage to Preview.
+    assert main_gem('nameSpec="Flameblast"')["skillStageCount"] == gd.find_gem("Flameblast").max_stages == 10
+    assert main_gem('nameSpec="Flameblast" skillStageCount="nil"')["skillStageCount"] == 10
+    assert main_gem('nameSpec="Flameblast" skillStageCount="4"')["skillStageCount"] == 4
+    assert "skillStageCount" not in main_gem('nameSpec="Shield Wall"')
+
+
 def test_native_chained_types_in_either_order_and_alternate_class_start(gd):
     cls = next(c for c in gd.classes.values() if c.name == "Huntress")
     warrior = next(c for c in gd.classes.values() if c.name == "Warrior")

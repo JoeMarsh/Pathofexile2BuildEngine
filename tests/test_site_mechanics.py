@@ -12,6 +12,7 @@ from poe2_engine.optimizer import infer_earned_config
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness
 from poe2_engine.pob_xml import decode_pob_code, encode_pob_code
 from poe2_engine.site_exporter import _fresh_site_evaluation
+from poe2_engine.research_search import experiment
 from poe2_engine.site_mechanics import apply_variant_mechanics, explain_mechanics
 from poe2_engine.verifier import restore_earned_mark_buffs, suspend_mark_buffs, witness_earned_config
 
@@ -19,6 +20,13 @@ from poe2_engine.verifier import restore_earned_mark_buffs, suspend_mark_buffs, 
 @pytest.fixture(scope="module")
 def snipe():
     return load_game_data(auto_extract=False).find_gem("Snipe")
+
+
+@pytest.fixture
+def boss_stays():
+    """The boss stays on the Shocked Ground, which no film shows yet. Without that the ground pays nothing."""
+    with experiment({"charged_mark_shocked_ground"}):
+        yield
 
 
 def mark_group(mark="Freezing Mark"):
@@ -54,7 +62,7 @@ def setup(mark="Freezing Mark", rate=1.066, **stats):
     ("Assassin's Mark", 0, {"pinBuildupAvg": 20}, True),
     ("Bloodhound's Mark", 50, {}, False),
 ])
-def test_activation_evidence(snipe, mark, rate, stats, expected):
+def test_activation_evidence(snipe, boss_stays, mark, rate, stats, expected):
     main, groups = setup(mark, rate, **stats)
     inherited = {"conditionEnemyShocked": True, "ShockStacks": 2}
     util = [mark_group(mark)]
@@ -68,7 +76,7 @@ def test_activation_evidence(snipe, mark, rate, stats, expected):
 
 
 @pytest.mark.parametrize("case", ["disabled", "support", "clear", "separate", "one_button", "unlinked", "herald"])
-def test_no_cross_group_or_inactive_credit(snipe, case):
+def test_no_cross_group_or_inactive_credit(snipe, boss_stays, case):
     main, groups = setup(rate=45)
     util = [mark_group()]
     if case == "disabled":
@@ -144,7 +152,7 @@ def test_site_cache_requires_current_variant_evidence():
 
 @pytest.mark.parametrize("name", ["Freezing Mark", "Voltaic Mark"])
 @pytest.mark.parametrize("rate,allow", [(0, False), (6.9, False), (8, True), (12, True)])
-def test_post_activation_buff_is_earned_separately_from_ground(snipe, name, rate, allow):
+def test_post_activation_buff_is_earned_separately_from_ground(snipe, boss_stays, name, rate, allow):
     util = [mark_group(name)]
     main, groups = setup(name, rate if name == "Freezing Mark" else 0,
                          electrocuteBuildupAvg=rate / 1.14 if name == "Voltaic Mark" else 0)
