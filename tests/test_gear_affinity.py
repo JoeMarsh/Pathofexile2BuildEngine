@@ -643,15 +643,15 @@ def test_poe2_055_meta_mechanics_calibration() -> None:
     assert cp_snipe is not None and cp_snipe.mechanic == "freeze"
     assert "Freeze" in gd.find_gem(cp_snipe.partner_skill).description
     assert cp_snipe.earned_config.get("conditionEnemyFrozen") is True
-    assert _default_stat_set_for_gem(snipe, has_freeze_enabler=True) == 3
-    assert _default_stat_set_for_gem(snipe, has_freeze_enabler=False) == 2
+    # Its rule for Perfect Timing is open. See test_perfect_timing_is_paid_by_one_rule.
+    assert _default_stat_set_for_gem(snipe, has_freeze_enabler=True) == 1
 
     # 4. Grenades & Essence Drain: Cluster/Explosive multi-hit counts, Oil Grenade combo, no Archmage on Chaos DoT
     cg = gd.find_gem("Cluster Grenade")
     eg = gd.find_gem("Explosive Grenade")
-    assert _default_stat_set_for_gem(cg) == 2
+    assert _default_stat_set_for_gem(cg) == 1, "the grenade itself, not one of the small ones it throws out"
     assert _compute_main_skill_count(eg, [], tree_version="0_5") == 1
-    assert _compute_main_skill_count(cg, [], tree_version="0_5") == 4
+    assert _compute_main_skill_count(cg, [], tree_version="0_5") == 1
     cp_cg = sg.resolve_combo_partner(cg, one_button=False)
     assert cp_cg is not None and cp_cg.partner_skill == "Oil Grenade"
 

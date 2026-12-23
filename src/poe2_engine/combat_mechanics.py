@@ -140,20 +140,40 @@ def last_skeleton_offerings(groups):
     return [g for g in groups if g.skewered] if skewered_army(groups) < .5 else []
 
 
+def _paid_skeletons(groups):
+    """The Skeletons whose damage is paid, their share of all paid damage, and the part of them that an Offering takes."""
+    paid = [g for g in groups if g.index == 1 or g.included_in_full_dps]
+    main = next((g for g in paid if g.index == 1 and g.skeletons), None)
+    fighting = [main] if main else [g for g in paid if g.skeletons]
+    if not fighting:
+        return None, 0.0, 0.0
+    missing = sum(g.skewered * (1.0 + fighting[0].revival_time / g.duration)
+                  for g in groups if g.skewered and g.duration > 0)
+    share = 1.0 if main else sum(g.own_dps * g.skeletons for g in fighting) / max(
+        1.0, sum(g.own_dps * max(1, g.skeletons) for g in paid))
+    return main, share, min(1.0, missing / sum(g.skeletons for g in groups))
+
+
 def skewered_army(groups):
-    """Share of the main Skeletons that fight while Offerings keep taking some of them.
+    """Share of the paid damage that is left while Offerings keep taking some of the Skeletons that deal it.
 
     Every cast skewers one or two Skeletons. They stay on the spike, where they do nothing, die when it ends and come
     back after the revival time. The spike is assumed to last its full duration, and the losses to fall evenly on all
     Skeletons. A player who spares the main Skeletons with a support gem or a setting would lose less.
+    A paid army beside another main skill, such as a Djinn, loses its own share only.
     """
-    main = next((g for g in groups if g.index == 1), None)
-    army = sum(g.skeletons for g in groups)
-    if not main or not main.skeletons or not army:
-        return 1.0
-    missing = sum(g.skewered * (1.0 + main.revival_time / g.duration)
-                  for g in groups if g.skewered and g.duration > 0)
-    return max(0.0, 1.0 - missing / army)
+    _, share, lost = _paid_skeletons(groups)
+    return 1.0 - share * lost
+
+
+def companions(groups):
+    """Share of the paid damage that Skeletons deal beside another main skill, and the radius of their attacks in metres."""
+    main, share, lost = _paid_skeletons(groups)
+    if main or share <= 0:
+        return {}
+    army = [(g.own_dps * g.skeletons, g.minion_area_radius / 10) for g in groups if g.included_in_full_dps and g.skeletons]
+    return dict(companion_share=share * (1.0 - lost) / max(1e-6, 1.0 - share * lost),
+                companion_area=sum(d * r for d, r in army) / sum(d for d, _ in army))
 
 
 BURN_TICK = 0.075  # seconds between two Ignites of Incinerate

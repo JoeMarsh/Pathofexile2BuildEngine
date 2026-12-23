@@ -33,13 +33,18 @@ def fit_offerings(
     """Leave out a second Skeleton per cast, or the whole Offering, where it costs more than it gives.
 
     Measured on 20 saved Skeleton builds. One Skeleton per cast paid from six Skeletons on, two paid from ten on but
-    never clearly more than one. A build that buffs other minions loses nothing by the second one if it lasts.
+    never clearly more than one. A build that buffs other minions loses nothing by the second one if it lasts, unless
+    it is paid for an army of Skeletons as well.
     """
     skills = list(skills)
+    army = any(
+        group.get("includeInFullDPS") and group.get("enabled", True) and group.get("gems")
+        and (gem := data.gems_by_name.get(group["gems"][0].get("name")))
+        and data.gem_has_skill_type(gem, "CreatesSkeletonMinion") for group in skills)
     for _ in range(2):  # a lone Skeleton per cast may still be affordable
         drop = []
         for idx, (have, taken, skeleton_build) in _offerings(data, skills, active_set, items).items():
-            if taken > 1 and (skeleton_build or have < 2 * taken):
+            if taken > 1 and (skeleton_build or army or have < 2 * taken):
                 gems = skills[idx]["gems"]
                 skills[idx] = {**skills[idx], "gems": [gems[0], *(g for g in gems[1:] if not _takes_another(data, g))]}
             elif have < (6 if skeleton_build else 2 * taken):

@@ -16,8 +16,9 @@ from typing import Any
 
 import networkx as nx
 
-from . import sim, trainer
+from . import mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
+from .rotation_optimizer import is_instant
 from .scoring import joint_fitness, score_evaluation
 from .support_recovery import _eligible
 from .tree_recovery import _graph, exchange_main_set_path, exchange_path, tree_issues
@@ -32,6 +33,9 @@ PER_KIND = {"affix": 10, "anoint": 6, "tree": 14, "support": 8, "pack": 4}
 ANOINT = re.compile(r"Allocates ([^\n]+)")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
+# Groups that cost no time of their own in the rotation, or that it pays for apart from the other second skills.
+OWN_TIME = ("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger", "combo (", "charge generator")
+SPARE_TRIES = 3  # Each one is priced in full.
 
 
 def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
@@ -50,6 +54,18 @@ def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
         supports=[g["name"] for g in spec["skills"][index]["gems"][1:]],
         estimated_divines=round(entry.estimated_divines + extra_divines, 6),
     )
+    if before is not None and len(spec["skills"]) < len(before["skills"]):  # Tuning adds none, it only leaves one out.
+        names = {g["gems"][0]["name"] for g in spec["skills"] if g.get("gems")}
+        gone = {g["gems"][0]["name"] for g in before["skills"] if g.get("gems")} - names
+        out.spirit_gems = [n for n in entry.spirit_gems if n not in gone]
+        if entry.combo_partner in gone:
+            out.combo_partner, out.combo_mechanic, out.partner_supports = "", "", []
+        if entry.mark_herald_groups is not None:
+            out.mark_herald_groups = mark_search.saved_sockets(spec["skills"])
+        if entry.verified_utilities:
+            out.verified_utilities = dict(entry.verified_utilities, groups=deepcopy(spec["skills"][1:]))
+        if entry.charge_setup:
+            out.charge_setup = dict(entry.charge_setup, verified_groups=deepcopy(spec["skills"][1:]))
     if before is not None:
         old = {i["slot"]: i["raw"] for i in before["items"]}
         rares = {i["slot"]: i["raw"] for i in spec["items"] if i["raw"] != old.get(i["slot"])}
@@ -223,6 +239,26 @@ def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
                     yield reach * row["dps"] / max(1.0, ev.stats.effective_dps) - 1.0, "pack", change, trial, cost
 
 
+def _spare_skills(gd, entry, spec, locked):
+    """Second skills to try the loadout without, those that only filled a place first.
+
+    Each one cast by hand takes about 5% of the time from the main skill, and a used Blink cannot dodge until it has
+    recharged. No other step ever takes one out again.
+    """
+    rank = {"defense": 0, "mobility": 0, "utility": 0, "blink": 2, "curse": 3}
+    out = []
+    for i, group in enumerate(spec["skills"]):
+        label = str(group.get("label", "")).lower()
+        gem = gd.gems_by_name.get(group["gems"][0]["name"]) if group.get("gems") else None
+        if (entry.one_button or i == int(spec.get("mainSocketGroup") or 1) - 1 or gem is None or group.get("includeInFullDPS")
+                or group.get("grantSlot") or label.startswith(OWN_TIME) or gem.name.casefold() in locked
+                or {"minion", "meta"} & set(gem.tags) or (gem.spirit_cost and gem.name != "Blink")
+                or is_instant(gd, gem.name)):
+            continue
+        out.append((rank.get(label.split(" (")[0], 1), i, gem.name))
+    return [(name, dict(spec, skills=spec["skills"][:i] + spec["skills"][i + 1:])) for _, i, name in sorted(out)]
+
+
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,
                seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the entry, rescored with `seed`, or a better edited version of it, and what was tried.
@@ -261,10 +297,40 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
 
     # Passives, anoint and affixes keep the rotation, so several can be stacked before the full pricing. A support
     # can change what the rotation earns. Test those one at a time.
-    plan = ("numbers", "supports", "numbers", "supports", "numbers")
+    def settle(spec, spent, steps, row):
+        """Price an edited loadout in full and keep it when it is better."""
+        nonlocal best, b
+        try:
+            candidate = _entry_with(gd, entry, spec, b.asc.name, spent, source)
+            restored = restore_priced_build(worker, gd, economy, candidate)
+            out, _ = reprice_entry(worker, gd, economy, candidate.to_dict(), restored=restored, **scored)
+        except Rejected as error:
+            row["status"] = f"rejected:{error}"
+            failed.update(steps)
+            return False
+        kept = out["fitness"] >= best["fitness"] + MIN_GAIN and out["hc_stress_passed"] >= best["hc_stress_passed"]
+        row.update(fitness=out["fitness"], before=best["fitness"], status="kept" if kept else "not_better")
+        if kept:
+            best, b = out, restored
+        else:
+            failed.update(steps)
+        return kept
+
+    plan = ("numbers", *(() if depth else ("skills",)), "supports", "numbers", "supports", "numbers")
     for family in plan:
         if left() < FULL_PRICE + 5:
             break
+        if family == "skills":  # The estimate below does not see the time that a second skill takes.
+            for name in [n for n, _ in _spare_skills(gd, entry, b.spec, locks)][:SPARE_TRIES]:
+                trial = dict(_spare_skills(gd, entry, b.spec, locks)).get(name)  # Of the version kept so far.
+                if left() < FULL_PRICE + 5:
+                    break
+                if trial is None:
+                    continue
+                row = dict(family=family, tried=1, steps=[f"without {name}"])
+                log.append(row)
+                settle(trial, spent, [("without", name)], row)
+            continue
         now, ev = estimate(b.spec, 0.0, None)
         if now is None:
             break
@@ -319,20 +385,8 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         row.update(steps=[f"{k} {n}" for k, n in steps], expected=round(now - first, 2))
         if not steps:
             continue
-        try:
-            candidate = _entry_with(gd, entry, spec, b.asc.name, spent + cost, source)
-            restored = restore_priced_build(worker, gd, economy, candidate)
-            out, _ = reprice_entry(worker, gd, economy, candidate.to_dict(), restored=restored, **scored)
-        except Rejected as error:
-            row["status"] = f"rejected:{error}"
-            failed.update(steps)
-            continue
-        kept = out["fitness"] >= best["fitness"] + MIN_GAIN and out["hc_stress_passed"] >= best["hc_stress_passed"]
-        row.update(fitness=out["fitness"], before=best["fitness"], status="kept" if kept else "not_better")
-        if kept:
-            best, b, spent = out, restored, spent + cost
-        else:
-            failed.update(steps)
+        if settle(spec, spent + cost, steps, row):
+            spent += cost
     # Nothing in this part of the lists helps any more. The next try on this loadout looks further down.
     exhausted = any(r["family"] == "numbers" and r.get("complete") and not r["steps"] for r in log)
     return best, dict(sim=b.sim.to_dict(), exhausted=exhausted, start=base["fitness"], end=best["fitness"], seconds=round(time.perf_counter() - start, 1),

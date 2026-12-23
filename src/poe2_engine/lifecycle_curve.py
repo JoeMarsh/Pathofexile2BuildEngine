@@ -22,6 +22,7 @@ from poe2_engine.optimizer import (
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
     infer_earned_config,
+    leaves_spirit_to_an_army,
     prune_unwitnessed_utility_groups,
 )
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
@@ -860,7 +861,7 @@ def evaluate_playstyle_variants(
             mc_v = _solve_exact_minion_count(worker, c_spec)
             set_main_skill_count(c_spec, mc_v, game_data=gd)
             ev0 = worker.evaluate_spec(c_spec)
-        elif "minion" in set(gem.tags) and gem.spirit_cost == 0:
+        if "totem" not in gem.tags and leaves_spirit_to_an_army(gem):
             _, ev_a = solve_companion_minion_army_count(worker, c_spec)
             if ev_a and ev_a.ok:
                 ev0 = ev_a

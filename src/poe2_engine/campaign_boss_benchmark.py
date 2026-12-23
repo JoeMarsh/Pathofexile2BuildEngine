@@ -44,6 +44,7 @@ from poe2_engine.leveling import _bfs_connected_prefix, _slice_ascendancy_by_poi
 from poe2_engine.optimizer import (
     _build_spec_dict,
     _solve_exact_minion_count,
+    leaves_spirit_to_an_army,
     prune_unwitnessed_utility_groups,
 )
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
@@ -1195,7 +1196,7 @@ def construct_act_checkpoint_spec(
         mc = _solve_exact_minion_count(worker, spec)
         set_main_skill_count(spec, mc, game_data=gd)
         ev = worker.evaluate_spec(spec)
-    elif "minion" in tags and active_gem.spirit_cost == 0:
+    if "totem" not in tags and leaves_spirit_to_an_army(active_gem):
         _, ev_a = solve_companion_minion_army_count(worker, spec)
         if ev_a and ev_a.ok:
             ev = ev_a

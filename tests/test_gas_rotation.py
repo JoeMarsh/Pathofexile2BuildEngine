@@ -150,6 +150,27 @@ def test_ignited_ground_pays_no_explosion_while_the_rule_is_unverified(gd):
     assert [(r.rule_id, r.allowed) for r in rows] == [("ignited_ground_gas_explosion", False)]
 
 
+def test_a_verified_trail_pays_only_its_supported_part_while_grenades_stay_unverified(gd, monkeypatch):
+    """Films show the trail setting off Gas Arrow clouds. No film shows it for a grenade."""
+    from poe2_engine import mechanic_primitives, official_credit
+    rule = mechanic_primitives.load_verified_interactions().get("ignited_ground_gas_explosion")
+    part = mechanic_primitives.RulePart
+    opened = replace(rule, status="verified", credit_blockers=(), parts=(
+        part("explosion", "eligibility", "supported"), part("grenade_explosion", "eligibility", "unresolved")))
+    monkeypatch.setattr(official_credit, "status_of", lambda rule_id: (opened, opened.status))
+    source, cloud, blast = fixtures()
+    paid, note = paid_ground_stats(gd, gd.find_gem("Gas Arrow"), source, cloud, blast)
+    assert paid.effective_dps == pytest.approx(300) and "Flamewalker" in note
+
+    def renamed(ev):
+        return replace(ev, main_skill_name="Gas Grenade", group_witnesses=[
+            replace(w, gem_name="Gas Grenade") if w.gem_name == "Gas Arrow" else w for w in ev.group_witnesses])
+    grenade = [renamed(ev) for ev in (source, cloud, blast)]
+    with official_credit.trace() as rows:
+        assert paid_ground_stats(gd, gd.find_gem("Gas Grenade"), *grenade) == (grenade[0].stats, "")
+    assert [(r.component, r.allowed) for r in rows] == [("grenade_explosion", False)]
+
+
 def test_copied_clouds_hit_one_enemy_again_and_pay_for_the_vortex(gd):
     from poe2_engine.research_search import experiment
     source, blast, args = copied(gd)

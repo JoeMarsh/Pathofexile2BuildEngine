@@ -39,6 +39,7 @@ from poe2_engine.leveling import _bfs_connected_prefix
 from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     infer_earned_config,
+    leaves_spirit_to_an_army,
     strip_rakiata_conflicting_utilities,
 )
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
@@ -593,7 +594,7 @@ def _promote_single_entry_worker(
             ev_m = worker.evaluate_spec(spec)
             if ev_m.ok:
                 ev = ev_m
-        elif "minion" in tags and gem.spirit_cost == 0:
+        if leaves_spirit_to_an_army(gem):
             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
             if ev_army is not None and ev_army.ok:
                 ev = ev_army

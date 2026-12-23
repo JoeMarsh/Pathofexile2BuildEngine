@@ -8,7 +8,7 @@ import pytest
 from poe2_engine import sim
 from poe2_engine.combat_mechanics import (
     BURN_FULL, BURN_TICK, CompoundingBurn, compounding_burn, illusion_charges, restrict_unproven_config,
-    last_skeleton_offerings, skewered_army,
+    companions, last_skeleton_offerings, skewered_army,
 )
 from poe2_engine.offering import fit_offerings, missing_offering_targets
 from poe2_engine.optimizer import (
@@ -218,6 +218,14 @@ def test_an_offering_takes_skeletons_out_of_the_army(gd, worker):
     assert skewered_army([army, other, spike]) == pytest.approx(1 - 2 * (1 + 6 / 8) / 10), "on the spike and reviving"
     assert skewered_army([replace(army, skeletons=1), other, spike]) == 0
     assert skewered_army([replace(army, skeletons=0), other, spike]) == 1, "a companion loses nothing"
+    djinn = GroupWitness(index=1, label="Main", gem_name="Navira, the Last Mirage", own_dps=3000.)
+    beside = replace(army, index=2, skeletons=4, own_dps=250., included_in_full_dps=True, minion_area_radius=20.)
+    lost = 2 * (1 + 6 / 8) / 4
+    assert skewered_army([djinn, beside, spike]) == pytest.approx(1 - .25 * lost), "only the army's quarter of the damage"
+    assert skewered_army([djinn, beside]) == skewered_army([djinn, replace(beside, included_in_full_dps=False), spike]) == 1
+    assert companions([djinn, beside]) == {"companion_share": .25, "companion_area": 2.}
+    assert companions([djinn, beside, spike])["companion_share"] == pytest.approx(.25 * (1 - lost) / (1 - .25 * lost))
+    assert companions([army, beside]) == companions([djinn]) == {}
     offering = [{"name": "Pain Offering", "level": 20, "quality": 0}]
     for supports, taken in (([], 1), ([{"name": "Danse Macabre", "level": 1, "quality": 0}], 2)):
         spec = dict(classId=1, ascendancyId=0, level=90, nodes=[], items=[], config={}, mainSocketGroup=1, skills=[
@@ -265,6 +273,8 @@ def test_the_offering_fits_the_army(gd):
     assert fit_offerings(gd, groups) == [*groups[:2], {"gems": [{"name": "Pain Offering"}]}]
     army["gems"][0]["count"] = 1
     assert fit_offerings(gd, groups) == groups[:2]
+    paid = {**army, "gems": [{"name": "Skeletal Reaver", "count": 8}], "includeInFullDPS": True}
+    assert fit_offerings(gd, [groups[0], paid, groups[2]])[2] == {"gems": [{"name": "Pain Offering"}]}, "the army fights too"
 
 
 def test_map_monsters_burn_with_the_ramp_and_other_skills_do_not(gd):
@@ -277,3 +287,15 @@ def test_map_monsters_burn_with_the_ramp_and_other_skills_do_not(gd):
     stats = SimpleNamespace(burn=burn)
     assert sim._map_burn(gd.find_gem("Incinerate"), SimpleNamespace(burn=None), stats) is burn
     assert sim._map_burn(gd.find_gem("Fireball"), stats) is None
+
+
+def test_an_army_beside_the_main_skill_keeps_its_own_reach():
+    st = replace(BuildStats.from_dict({"mana": 500.}), minion_hit_dps=1e5, minion_speed=1., average_damage=0.)
+    swarm = SimpleNamespace(archetype="minion_pack", granted_effect_id="RavenousSwarmPlayer", radius_m=4., aoe_mod=1.)
+
+    def reach(**army):
+        return sim._skill_coverage_factor(None, 1., replace(st, **army), swarm)
+
+    assert reach() == pytest.approx(6.)
+    assert reach(companion_share=.5) == pytest.approx(3.5), "half of the damage comes from attacks that hit one monster"
+    assert reach(companion_share=.5, companion_area=2.) == pytest.approx(4.75)

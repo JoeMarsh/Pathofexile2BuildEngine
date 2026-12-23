@@ -1,9 +1,14 @@
+from contextlib import closing
+
 import pytest
 
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.offering import missing_offering_targets
-from poe2_engine.optimizer import infer_earned_config
-from poe2_engine.pob_runtime import BuildStats
+from poe2_engine.optimizer import (
+    _pick_spirit_gems, _pick_utility_skill_groups, _solve_exact_minion_count, infer_earned_config,
+)
+from poe2_engine.pob_runtime import BuildStats, PoBWorker
+from poe2_engine.trainer import solve_companion_minion_army_count
 from poe2_engine.tree_optimizer import classify_weapon_set2_candidates
 from poe2_engine.verifier import witness_earned_config
 
@@ -234,3 +239,30 @@ def test_branch_baseline_and_conditional_socket_exchange(data, monkeypatch, prov
     else:
         wins = [row for row in stack if row["branch"] == "exchange" and row["status"] == "accepted"]
         assert wins[0]["before"] == 170 and wins[0]["replacing"] == "Brutality II"
+
+
+def test_ravenous_swarm_spends_the_free_spirit_on_an_army(data):
+    def army(name):
+        gem = data.find_gem(name)
+        spirit = _pick_spirit_gems(data, gem, max_spirit=190, defense_profile="es_hybrid", weapon_type="Sceptre")
+        return [g for g in _pick_utility_skill_groups(data, gem, 20, 20, max_spirit=190, spirit_gems=spirit, weapon_type="Sceptre")
+                if g["label"].startswith("Minion Army (")]
+
+    assert [g["includeInFullDPS"] for g in army("Ravenous Swarm")] == [True]
+    assert not army("Skeletal Reaver") and not army("Tamed Companion"), "they need the Spirit themselves"
+
+    groups = [{"gems": [{"name": "Ravenous Swarm", "level": 20, "quality": 0}], "includeInFullDPS": True}, *army("Ravenous Swarm")]
+    amulet = {"slot": "Amulet", "raw": "Rarity: RARE\nTest\nJade Amulet\nImplicits: 0\n+200 to Spirit"}
+    spec = dict(classId=1, ascendancyId=0, level=90, nodes=[], items=[amulet], config={}, mainSocketGroup=1, skills=groups)
+    with closing(PoBWorker()) as worker:
+        alone = worker.evaluate_spec({**spec, "skills": groups[:1]}).stats
+        assert _solve_exact_minion_count(worker, spec) == 1, "all swarms share one reservation"
+        count, ev = solve_companion_minion_army_count(worker, spec)
+    each = (alone.spirit_unreserved - ev.stats.spirit_unreserved) / count
+    assert count > 1 and 0 <= ev.stats.spirit_unreserved < each
+    assert ev.stats.effective_dps > 1.2 * alone.effective_dps
+
+
+def test_blade_of_night_gets_no_eclipse_without_a_way_into_stealth(data):
+    groups = _pick_utility_skill_groups(data, data.find_gem("Blade of Night"), 20, 20, weapon_type="Dagger")
+    assert groups and not [g for g in groups if g["gems"][0]["name"] == "Eclipse"]

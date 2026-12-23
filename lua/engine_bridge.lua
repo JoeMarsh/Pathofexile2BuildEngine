@@ -3015,6 +3015,7 @@ local function collectGroupWitnesses()
 				bladeHitRate = safeNum(gOut and (gOut.BladeHitRate)),
 				impaleApplicationsPerHit = safeNum(gOut and (gOut.ImpaleApplicationsPerHit)),
 				areaRadius = safeNum(gOut and (gOut.AreaOfEffectRadius)),
+				minionAreaRadius = safeNum(gOut and gOut.Minion and gOut.Minion.AreaOfEffectRadius),
 				areaOfEffectMod = safeNum(gOut and (gOut.AreaOfEffectMod or 1)),
 				moveSpeedMod = safeNum(gOut and (gOut.MovementSpeedMod or 1)),
 				movingSkillSpeed = safeNum(gOut and (gOut.MovementSpeedWhileUsingSkill)),

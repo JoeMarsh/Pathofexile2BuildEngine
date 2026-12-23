@@ -1,5 +1,6 @@
 """Small edits to an exact saved loadout, and the search lane that schedules them."""
 from contextlib import closing
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import pytest
@@ -142,6 +143,28 @@ def test_a_link_for_packs_is_listed_apart_from_links_for_one_enemy(gd, monkeypat
     assert "Elemental Focus > Chain III" in pack and pack["Elemental Focus > Chain III"] > .2
     assert not any("Armament" in name for name in pack)
     assert sum(e[1] == "support" for e in edits) == len(reading)
+
+
+def test_a_second_skill_can_be_left_out(gd):  # noqa: F811
+    def group(name, label, **rest):
+        return dict(label=f"{label} ({name})", enabled=True, includeInFullDPS=False, gems=[{"name": name}], **rest)
+
+    e = replace(entry(TRAP), one_button=False, combo_partner="", charge_setup=None)
+    spec = trainer.saved_priced_spec(entry(TRAP))
+    skills = [spec["skills"][0], group("Infernal Cry", "Warcry"), group("Frost Wall", "Defense"), group("Despair", "Curse"),
+              group("Shroud", "Travel"), group("Herald of Ice", "Spirit"), group("Skeletal Reaver", "Minion Army"),
+              group("Leap Slam", "Item", grantSlot="Gloves"), group("Emergency Reload", "Empower"), dict(group("Blink", ""), label="Blink")]
+    spec = dict(spec, mainSocketGroup=1, skills=skills)
+    found = tune_search._spare_skills(gd, e, spec, {"infernal cry"})
+    assert [n for n, _ in found] == ["Frost Wall", "Blink", "Despair"], "fillers first, and only skills that cost something"
+    assert [n for n, _ in tune_search._spare_skills(gd, e, spec, set())] == ["Frost Wall", "Infernal Cry", "Blink", "Despair"]
+    assert not tune_search._spare_skills(gd, replace(e, one_button=True), spec, set())
+    assert skills[2] not in found[0][1]["skills"] and len(found[0][1]["skills"]) == len(skills) - 1
+    e = replace(e, mark_herald_groups=[skills[5]], spirit_gems=["Herald of Ice"], combo_partner="Frost Wall")
+    out = tune_search._entry_with(gd, e, found[0][1], e.ascendancy_name, 0.0, spec)
+    assert out.combo_partner == "" and out.spirit_gems == ["Herald of Ice"] and out.mark_herald_groups == [skills[5]]
+    assert [g["gems"][0]["name"] for g in trainer.saved_priced_spec(out)["skills"]] == [
+        g["gems"][0]["name"] for g in found[0][1]["skills"]]
 
 
 def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811

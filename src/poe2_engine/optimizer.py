@@ -287,7 +287,6 @@ MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
     "galvanic shards": 2,   # conservative 2 chaining beam hits per burst (statSet=2 Beam)
     "shockburst shards": 2, # 1.0 renamed Galvanic Shards
     "permafrost bolts": 5,  # conservative 5 of 10 merging shotgun fragments per burst on bosses
-    "cluster grenade": 4,   # conservative 4 of 18 mini-grenade blasts overlapping on boss (statSet=2)
     "tornado": 2,
 }
 
@@ -1266,11 +1265,6 @@ def _pick_utility_skill_groups(
         if rs_gems:
             groups.append({"label": "Trigger (Resonating Shield)", "enabled": True, "includeInFullDPS": False, "gems": rs_gems})
             added_gem_names.add("resonating shield")
-    if mlow == "blade of night" and "eclipse" not in added_gem_names:
-        ec_gems = _attach_supports("Eclipse", ("Prolonged Duration II", "Cooldown Recovery II"), max_sups=2)
-        if ec_gems:
-            groups.append({"label": "Buff (Eclipse)", "enabled": True, "includeInFullDPS": False, "gems": ec_gems})
-            added_gem_names.add("eclipse")
     if mlow == "essence drain" and "contagion" not in added_gem_names:
         ct_gems = _attach_supports("Contagion", ("Magnified Area II", "Prolonged Duration II", "Unleash"), max_sups=3)
         if ct_gems:
@@ -1381,9 +1375,12 @@ def _pick_utility_skill_groups(
         # 0-Spirit Command/Summon Minions (e.g. Disciple of Varashta Djinn: Kelari, Navira, Ruzhan) leave
         # the full 200-400 Spirit pool free -> deploy a matching-element Skeletal Army alongside the Djinn!
         # (Exclude Tamed Companion, which reserves 25-47.4% of Max Spirit dynamically!)
-        if main_gem.spirit_cost == 0 and mlow != "tamed companion":
-            used_sp = sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
+        # All swarms of Ravenous Swarm share one small reservation, so it leaves the pool to an army as well.
+        if leaves_spirit_to_an_army(main_gem) and mlow != "tamed companion":
+            used_sp = main_gem.spirit_cost + sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
             avail_sp = max(0, max_spirit - used_sp)
+            if main_gem.spirit_cost:
+                avail_sp = max(45, avail_sp)  # The finished build has more Spirit than this estimate and sizes the army.
             if avail_sp >= 45:
                 army_name, army_sups = (
                     ("Skeletal Frost Mage", ("Cold Penetration", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
@@ -2263,6 +2260,13 @@ def resolve_stat_set_conditions_from_groups(
     }
 
 
+# The second part of these hits three to seven times as hard, but asks for more than a use. Three need a release with
+# Perfect Timing, whose Explosion on a Frozen target gives Snipe a third part. The final spike of Glacial Cascade needs
+# the enemy at the end of its line. Each waits for its rule.
+GATED_PARTS = {"snipe": "perfect_timing_release", "perfect strike": "perfect_timing_release",
+               "gathering storm": "perfect_timing_release", "glacial cascade": "own_parts_at_once"}
+
+
 def _default_stat_set_for_gem(
     gem: GemInfo,
     offense_profile: str = "",
@@ -2347,18 +2351,16 @@ def _default_stat_set_for_gem(
         for idx, lbl in labels:
             if "poison burst" in lbl or "burst" in lbl:
                 return idx
-    if low == "snipe":
-        want = "icy blast" if has_freeze_enabler else "explosion"
-        for idx, lbl in labels:
-            if want in lbl:
-                return idx
-        for idx, lbl in labels:
-            if "explosion" in lbl:
-                return idx
-    if low == "cluster grenade":
-        for idx, lbl in labels:
-            if "mini" in lbl:
-                return idx
+    if low in GATED_PARTS:
+        from .official_credit import allowed
+
+        rule = GATED_PARTS[low]
+        if not allowed(rule, low.replace(" ", "_"), actor=gem.name, action=gem.name, source="optimizer"):
+            return 1
+        return 3 if low == "snipe" and has_freeze_enabler else 2
+    if low == "rapid assault":
+        # Six stabs a use. The last one hits for four of the others and needs nothing. Its spearhead needs a Detonator.
+        return 3 if has_detonator else 2
     if low == "stormblast bolts":
         want = "explosion" if has_detonator else "impact"
         for idx, lbl in labels:
@@ -2447,6 +2449,11 @@ def _meta_totem_payload_gem(game_data: GameData | None, main_gem: GemInfo) -> Ge
             if g and not requires_runic_ward_pool(g):
                 return g
     return None
+
+
+def leaves_spirit_to_an_army(gem: GemInfo) -> bool:
+    """Whether the number of these Minions takes no Spirit, so that an army beside them can use what is left."""
+    return "minion" in gem.tags and (gem.spirit_cost == 0 or gem.name == "Ravenous Swarm")
 
 
 def _solve_exact_minion_count(

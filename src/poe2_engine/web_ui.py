@@ -39,6 +39,7 @@ from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     infer_earned_config,
     is_viable_main_skill,
+    leaves_spirit_to_an_army,
 )
 from poe2_engine.pob_optimizer import optimize_pob_xml
 from poe2_engine.pob_runtime import PoBWorker
@@ -1010,7 +1011,7 @@ async def api_build_pob(request: Request) -> JSONResponse:
                     ev_min = w.evaluate_spec(spec)
                     if ev_min.ok:
                         ev1 = ev_min
-                elif "minion" in gem.tags and gem.spirit_cost == 0:
+                if leaves_spirit_to_an_army(gem):
                     _army_cnt, ev_army = solve_companion_minion_army_count(w, spec)
                     if ev_army is not None and ev_army.ok:
                         ev1 = ev_army

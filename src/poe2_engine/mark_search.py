@@ -294,6 +294,22 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
     on = probe(skills, cfg)
     if not _legal(on, mark, herald) or on.main_skill_name != expected_name:
         return None
+    # As in the verifier: Shock that the skill's own hits sustain only with the earned conditions is earned as well.
+    late = not cfg.get("conditionEnemyShocked") and has_sustained_shock(
+        on.stats, boss_witnesses(on.group_witnesses, one_button), None, freeze, one_button)
+    if late:
+        lead = candidate["skills"][0]["gems"][0]
+        part = lead.get("statSet")
+        cfg["conditionEnemyShocked"] = True
+        sync_main_skill_stat_set(candidate, gem, offense_profile, game_data=gd)
+        shocked = probe(skills, cfg)
+        late = lead.get("statSet") == part and _legal(shocked, mark, herald) and shocked.main_skill_name == expected_name
+        if late:
+            on = shocked
+        else:
+            cfg.pop("conditionEnemyShocked")
+            sync_main_skill_stat_set(candidate, gem, offense_profile, game_data=gd)
+            on = probe(skills, cfg)
     shock_pct = None
     if mark == SNIPER:
         paid = evaluate_paid_boss_cycle(gem, supports, on.stats, on.group_witnesses,
@@ -307,7 +323,7 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
         period = release_period(gem, main, st.speed)
         rate = (1 / period if period else st.speed) * (1 - paid.utility_overhead_frac)
         rate *= contact_cycle(paid, on.stats).mana_throttle_mult
-        direct = has_sustained_shock(st, boss_witnesses(neutral.group_witnesses, one_button), [], freeze, one_button)
+        direct = late or has_sustained_shock(st, boss_witnesses(neutral.group_witnesses, one_button), [], freeze, one_button)
         states = sniper_states(crit, rate, "Eternal Mark" in _names(group))
         ground = bool(cfg.get("conditionEnemyShocked") and not direct and "Charged Mark" in _names(group))
         if ground:

@@ -676,7 +676,9 @@ def overlap_gain(stats: BuildStats, overlap: float) -> float:
 
 # Hits of the same use on the same enemy next to the part that is paid: rule part, paid stat set, their base damage
 # relative to that part. The client keeps the first slam at half of the second on every level.
-PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5)}
+# Tempest Flurry strikes 1, 1, 3 and 1 times in four uses. The last has 4.52 against 1.4 of base damage. The third and
+# fourth run at 65% and 55% of the speed.
+PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5), "Tempest Flurry": ("tempest_flurry", 1, 0.54)}
 
 
 def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[GroupWitness] | None) -> float:

@@ -1375,6 +1375,8 @@ def _skill_coverage_factor(
                 base += min(2.0, float(stats.fork_count) * 1.1) * forked
 
         base += _spread_reach(gem, stats, base)
+        if stats.companion_share > 0:  # Skeletons beside the main skill do not share its reach
+            base += (_burst_reach(stats.companion_area) - base) * stats.companion_share
 
     if used_geometry or _army_damage(stats):
         return min(11.0, max(1.0, base))

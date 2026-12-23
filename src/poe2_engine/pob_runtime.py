@@ -290,6 +290,8 @@ class BuildStats:
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
     minion_area_radius: float = 0.0  # of the Minion's priced skill, in PoB units of 0.1 m
+    companion_share: float = 0.0  # of the damage, dealt by a paid army of Skeletons beside the main skill
+    companion_area: float = 0.0  # radius in metres that their attacks reach on average
     minion_chains: float = 0.0
     minion_hit_chance: float = 0.0
     minion_rage_on_hit: float = 0.0
@@ -774,6 +776,7 @@ class GroupWitness:
     skeletons: int = 0  # Skeletons this group keeps
     revival_time: float = 0.0
     skewered: int = 0  # Skeletons one cast of an Offering takes
+    minion_area_radius: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "GroupWitness":
@@ -791,6 +794,7 @@ class GroupWitness:
             skeletons=max(0, int(d.get("skeletons") or 0)),
             revival_time=max(0.0, float(d.get("revivalTime") or 0)),
             skewered=max(0, int(d.get("skewered") or 0)),
+            minion_area_radius=max(0.0, float(d.get("minionAreaRadius") or 0)),
             nested_hazards=[cls.from_dict(w) for w in d.get("nestedHazards") or () if isinstance(w, dict)],
             gem_id=str(d.get("gemId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],

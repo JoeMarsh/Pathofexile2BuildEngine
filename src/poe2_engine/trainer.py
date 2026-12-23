@@ -40,6 +40,7 @@ from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     enumerate_archetypes,
     infer_earned_config,
+    leaves_spirit_to_an_army,
     optimize_partner_supports,
     optimize_spirit_gems,
     optimize_support_gems,
@@ -2508,6 +2509,7 @@ def _manual_curse_pack_spec(spec, *, imported=False):
 
 def _army_against_packs(worker, gem, spec, boss, base):
     """The `boss` evaluation of Minions with the damage they deal to ordinary monsters, which have lower resistances."""
+    from poe2_engine.combat_mechanics import companions
     from poe2_engine.rotation_optimizer import _solo_pack_config
 
     cfg = spec.get("config") or {}
@@ -2516,7 +2518,8 @@ def _army_against_packs(worker, gem, spec, boss, base):
         return None
     ratio = pack.stats.effective_dps / base.stats.effective_dps
     damage = ("effective_dps", "total_dps", "combined_dps", "minion_hit_dps")
-    return replace(boss, stats=replace(boss.stats, **{n: getattr(boss.stats, n) * ratio for n in damage}))
+    return replace(boss, stats=replace(boss.stats, **companions(boss.group_witnesses or ()),
+                                       **{n: getattr(boss.stats, n) * ratio for n in damage}))
 
 
 def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spec, one_button,
@@ -3763,8 +3766,8 @@ def _run_loadout(
             tree_sol.score = score_evaluation(
                 ev_min, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
             )
-    elif "minion" in gem.tags and gem.spirit_cost == 0 and tree_sol.evaluation.ok and utility_groups:
-        # 0-Spirit Command Minion (e.g. Disciple of Varashta Djinn): solve exact legal count for companion Minion Army!
+    if leaves_spirit_to_an_army(gem) and tree_sol.evaluation.ok and utility_groups:
+        # Djinn and other Minions that take no Spirit of their own: solve exact legal count for companion Minion Army!
         army_idx = next(
             (i for i, grp in enumerate(utility_groups) if str(grp.get("label", "")).startswith("Minion Army (") and grp.get("gems")),
             None,
@@ -7421,7 +7424,7 @@ def _export_elites(
                 ev_min = worker.evaluate_spec(spec)
                 if ev_min.ok:
                     ev1 = ev_min
-            elif "minion" in gem.tags and gem.spirit_cost == 0:
+            if leaves_spirit_to_an_army(gem):
                 _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
                 if ev_army is not None and ev_army.ok:
                     ev1 = ev_army
@@ -7976,7 +7979,7 @@ def save_multi_category_report(
                             ev_min = worker.evaluate_spec(spec)
                             if ev_min.ok:
                                 ev = ev_min
-                        elif "minion" in gem.tags and gem.spirit_cost == 0:
+                        if leaves_spirit_to_an_army(gem):
                             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
                             if ev_army is not None and ev_army.ok:
                                 ev = ev_army

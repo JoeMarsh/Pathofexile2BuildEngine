@@ -114,8 +114,10 @@ def paid_ground_stats(
                   and has_ignited_trail(gd, gd.gems_by_name.get(w.gem_name))), None)
     clouds = [w for w in cloud_ev.group_witnesses
               if w.gem_name == gem.name and w.weapon_set == base_ev.active_weapon_set]
+    # The films show clouds of Gas Arrow. A grenade's cloud is a part of its own, closed until it has a film.
+    part = "grenade_explosion" if "grenade" in gem.tags else "explosion"
     if not trail or len(clouds) != 1 or not allowed(
-            "ignited_ground_gas_explosion", "explosion", actor=trail.gem_name, action=gem.name, source="gas_rotation"):
+            "ignited_ground_gas_explosion", part, actor=trail.gem_name, action=gem.name, source="gas_rotation"):
         return st, ""
     cloud = clouds[0]
     blast = blast_ev.stats

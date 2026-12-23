@@ -671,6 +671,78 @@ def test_a_part_of_a_skill_is_paid_only_with_what_it_needs(gd):
     assert part("Falling Thunder", has_power_charges=True) == 2
     assert part("Shockwave Totem") == 1, "the totem cannot create the Jagged Ground that would erupt"
     assert part("Siege Ballista") == 2
+    assert part("Rapid Assault") == 2 and part("Rapid Assault", has_detonator=True) == 3, "one of six stabs is not a use"
+    assert part("Cluster Grenade") == 1, "the grenade itself, not one of the small ones it throws out"
+
+
+def test_perfect_timing_is_paid_by_one_rule(gd, monkeypatch):
+    from poe2_engine import official_credit
+    part = lambda name, **k: _default_stat_set_for_gem(gd.find_gem(name), **k)
+    names = ("Snipe", "Perfect Strike", "Gathering Storm", "Glacial Cascade")
+    assert [part(n, has_freeze_enabler=True) for n in names] == [1, 1, 1, 1]
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "perfect_timing_release")
+    assert [part(n) for n in names] == [2, 2, 2, 1] and part("Snipe", has_freeze_enabler=True) == 3
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
+    assert [part(n) for n in names] == [1, 1, 1, 2]
+
+
+# Skills that a plain build is paid for with less than their strongest part, and why. A new entry needs a reason.
+WEAKER_PART = {
+    "needs a prepared enemy or ground": """Blood Hunt, Boneshatter, Concussive Trap, Cross Slash, Cyclone, Earthshatter,
+        Engage, Ethereal Knives, Fangs of Frost, Fragmentation Rounds, Glacial Bolt, High Velocity Rounds, Magnetic Salvo,
+        Pestilent Volley, Shockchain Arrow, Shockwave Totem, Siphoning Strike, Wing Blast""",
+    "spends Rage or a charge": "Furious Slam, Glacial Lance, Oil Barrage",
+    "needs a Detonator": "Gas Arrow, Rapid Assault, Storm Lance, Stormblast Bolts",
+    "lands later, waits for own_second_part": """Earthquake, Explosive Spear, Ice Shards, Siege Cascade, Stormcaller Arrow,
+        Toxic Growth""",
+    "waits for perfect_timing_release": "Gathering Storm, Perfect Strike, Snipe",
+    "ends a series, waits for own_parts_at_once": "Ice Strike, Perforate, Primal Strikes, Tempest Flurry",
+    "only at the end of its reach, waits for own_parts_at_once": "Glacial Cascade",
+    "comes once per charge and not at the attack rate that Preview shows": "Stampede",
+    "another part is paid that has no base damage": "Essence Drain, Molten Forge",
+}
+# The part list holds the triggered second effect of these gems. No code can pick a part of the first one.
+UNSEEN_PARTS = {"Blade Plunge", "Blade of Night", "Bloodied Blade", "Earthrend", "Sand Scour"}
+
+
+def test_the_paid_part_is_the_strongest_or_has_a_reason(gd):
+    """Compares base damage at level 20. A wrong pick makes a whole skill look weak and the search drops it unseen."""
+    import re
+    from poe2_engine.config import POB_SRC
+    from poe2_engine.optimizer import is_viable_main_skill
+    data, effects = POB_SRC / "Data", {}
+    number = r"[^\n]*?baseMultiplier = ([\d.]+)"
+    for attribute in ("dex", "int", "str"):
+        text = (data / "Skills" / f"act_{attribute}.lua").read_text(encoding="utf-8")
+        for block in re.split(r'\nskills\["', text)[1:]:
+            name, _, block = block.partition('"]')
+            head, _, sets = block.partition("\n\tstatSets = {")
+            own = re.search(r"\n\t\t\[20\] = \{" + number, head)
+            effects[name] = parts = []
+            for part in re.split(r"\n\t\t\[\d+\] = \{\n", sets)[1:]:
+                spell = "spell_minimum_base_" in part and re.search(r"\n\t{4}\[20\] = \{ ([\d.]+), ([\d.]+)", part)
+                found = re.search(r"\n\t{4}\[20\] = \{" + number, part) or own
+                size = sum(map(float, spell.groups())) if spell else float(found[1]) if found else 0.
+                parts.append((re.search(r'label = "([^"]*)"', part)[1], 0. if '"base_deal_no_damage"' in part else size))
+    second = dict(re.findall(r'grantedEffectId = "(\w+)",\s*additionalGrantedEffectId1 = "(\w+)"',
+                             (data / "Gems.lua").read_text(encoding="utf-8")))
+    weaker, unseen, checked = set(), set(), 0
+    for gem in gd.gems_by_name.values():
+        if gem.is_support or not is_viable_main_skill(gem):
+            continue
+        labels = [s["label"] for s in gem.stat_sets or ()]
+        first = effects.get(gem.granted_effect_id, [])
+        if len(first) > 1 and [name for name, _ in first] != labels and any(size for _, size in first):
+            unseen.add(gem.name)
+        parts = next((p for p in (first, effects.get(second.get(gem.granted_effect_id), []))
+                      if len(p) > 1 and [name for name, _ in p] == labels), None)
+        if parts:
+            checked += 1
+            if max(size for _, size in parts) > 1.1 * parts[(_default_stat_set_for_gem(gem) or 1) - 1][1]:
+                weaker.add(gem.name)
+    assert checked > 80
+    assert weaker == {name.strip() for names in WEAKER_PART.values() for name in names.split(",")}
+    assert unseen == UNSEEN_PARTS
 
 
 def test_twelve_pustules_are_alive_at_most(gd):
@@ -759,6 +831,29 @@ def test_the_price_uses_the_affinity_of_the_final_build(worker, gd, monkeypatch)
                 config={"enemyIsBoss": "Pinnacle"}, skills=[group("Falling Thunder"), group("Trinity", label="Spirit (Trinity)")])
     report = verify_build_spec(worker, gd, spec, gd.find_gem("Falling Thunder"))
     assert report.witnessed_config["configResonanceCount"] == 101
+
+
+@pytest.mark.parametrize("final, paid", [(18., True), (14., False), (0., False)])
+def test_shock_is_checked_again_with_the_earned_conditions(gd, final, paid):
+    """Exposure and charges raise the chance to Shock. At 0.8 uses a second 18% keep the boss Shocked for 72% of the time."""
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.verifier import verify_build_spec
+    seen = []
+
+    def evaluate(spec, **_):
+        cfg = spec["config"]
+        seen.append(dict(cfg))
+        shocked = bool(cfg.get("conditionEnemyShocked"))
+        st = replace(BuildStats.from_dict({}), equipped_weapon1_type="Wand", life=1500, energy_shield=4000, speed=.8,
+                     effective_dps=60000. if shocked else 50000., shock_chance=final if len(seen) > 1 else min(final, 10.))
+        return EvaluationResult(ok=True, character_level=90, class_name="Witch", ascendancy_name="Infernalist",
+                                main_skill_name="Comet", used_passives=90, used_ascendancy=8, stats=st)
+
+    spec = {"nodes": [], "items": [], "mainSocketGroup": 1, "activeWeaponSet": 1, "skills": [{"gems": [{"name": "Comet"}]}]}
+    report = verify_build_spec(SimpleNamespace(evaluate_spec=evaluate), gd, spec, gd.find_gem("Comet"),
+                               run_partner_ablation=False, inspect_roundtrip_xml=False)
+    assert not seen[0].get("conditionEnemyShocked") and bool(report.witnessed_config.get("conditionEnemyShocked")) is paid
+    assert report.witnessed_effective_dps == pytest.approx((60000 if paid else 50000) * report.freeze_duty_cycle.duty_cycle_mult)
 
 
 def test_maps_decide_between_the_best_clear_skills():
@@ -1128,6 +1223,16 @@ def test_the_first_slam_of_rolling_slam_waits_for_its_rule(gd, monkeypatch):
     assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == one.realized_paid_dps, "two slams leave one Ignite"
     comet = GroupWitness(index=1, label="Main", gem_name="Comet", speed=2., stat_set=3)
     assert evaluate_paid_boss_cycle(gd.find_gem("Comet"), [], st, [comet], gd).duty_cycle_mult <= 1
+
+
+def test_the_series_of_tempest_flurry_waits_for_its_rule(gd, monkeypatch):
+    from poe2_engine import official_credit
+    gem, main = gd.find_gem("Tempest Flurry"), GroupWitness(1, "Main", "Tempest Flurry", speed=2., stat_set=1)
+    pay = lambda g=main: evaluate_paid_boss_cycle(gem, [], stats(), [g], gd).realized_paid_dps
+    one = pay()
+    assert one <= stats().effective_dps
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
+    assert pay() == pytest.approx(1.54 * one) and pay(replace(main, stat_set=2)) == one
 
 
 def test_only_the_skills_own_mana_leaves_the_throttle(gd):

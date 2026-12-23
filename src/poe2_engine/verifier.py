@@ -981,6 +981,20 @@ def verify_build_spec(
         if not ev.ok:
             return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])
 
+    # The neutral pass knows no charges, exposure or other conditions. A build whose own hits Shock for long enough only
+    # with those has earned the Shock as well, unless the skill would then deal its damage with another part.
+    part = (main_grp.get("gems") or [{}])[0].get("statSet")
+    if not witnessed_cfg.get("conditionEnemyShocked") and has_sustained_shock(
+            ev.stats, boss_witnesses(list(ev.group_witnesses or ()), one_button), None, freeze_dc, one_button):
+        witnessed_cfg["conditionEnemyShocked"] = True
+        _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+        shocked = worker.evaluate_spec(work_spec)
+        if shocked.ok and main_grp["gems"][0].get("statSet") == part:
+            ev = shocked
+        else:
+            witnessed_cfg.pop("conditionEnemyShocked")
+            _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+
     # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
     cycle = paid_detonation(ev.stats, *detonation) if detonation else None
     cycle_note = f"One release per cloud, {cycle.speed:.3f} explosions/s" if cycle else ""

@@ -37,6 +37,7 @@ from poe2_engine.optimizer import (
     _solve_exact_minion_count,
     infer_earned_config,
     is_lineage_allowed_for_tier,
+    leaves_spirit_to_an_army,
 )
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code, load_xml_or_code
@@ -1844,7 +1845,7 @@ def _export_entry_to_xml(
             ev_min = worker.evaluate_spec(spec)
             if ev_min.ok:
                 ev1 = ev_min
-        elif "minion" in gem.tags and gem.spirit_cost == 0:
+        if leaves_spirit_to_an_army(gem):
             _army_cnt, ev_army = solve_companion_minion_army_count(worker, spec)
             if ev_army is not None and ev_army.ok:
                 ev1 = ev_army

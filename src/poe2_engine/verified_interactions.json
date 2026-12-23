@@ -3715,7 +3715,7 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Spirit candidate search admits Blink. It counts no Power Charges from Lingering Illusion beside it.",
+            "note": "Spirit candidate search admits Blink. It counts no Power Charges from Lingering Illusion beside it. Tuning also prices the loadout without Blink. Of eleven strong builds one gains 1.81 points.",
             "test": "tests/test_paid_triggers.py::test_blink_replaces_the_roll_that_lingering_illusion_needs"
           },
           "inspector": {
@@ -3814,8 +3814,8 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "The imported solo, partner and combo pack calculations reprice standalone manual Elemental Weakness separately from the paid boss view in both comparisons. Multi-curse and triggered paths still require separate evidence. Paid rare damage is now supplied independently of the manual pack comparison. Test more triggered setups before attributing changes to curse timing.",
-            "test": "tests/test_pob_optimizer_curse.py::test_import_uses_paid_rare_rotation_independently_of_manual_pack_ablation"
+            "note": "The imported solo, partner and combo pack calculations reprice standalone manual Elemental Weakness separately from the paid boss view in both comparisons. Multi-curse and triggered paths still require separate evidence. Paid rare damage is now supplied independently of the manual pack comparison. Test more triggered setups before attributing changes to curse timing. Tuning prices up to three versions with one second skill less, because every skill cast by hand takes about 5% of the time.",
+            "test": "tests/test_tune_search.py::test_a_second_skill_can_be_left_out"
           }
         }
       }
@@ -5335,28 +5335,29 @@
         "kind": "skill",
         "name": "Gas Arrow and Gas Grenade"
       },
-      "summary": "Ignited ground that the player drops while moving sets off the gas clouds it touches, without a Detonator skill. The engine has the paid cycle: one cloud per shot, the walk to its edge, time and mana. It pays nothing while the rule is unverified.",
+      "summary": "Ignited ground that the player drops while moving sets off the Gas Arrow clouds it touches, without a Detonator skill. The engine has the paid cycle: one cloud per shot, the walk to its edge, time and mana. It pays nothing while the rule is unverified, and Gas Grenade asks for a part of its own.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
         "source": "PoE2 1.0 client text of Gas Arrow names a Detonator skill only: \"The cloud will detonate if hit by a Detonator Skill\". Charm data: \"Drop Ignited Ground while moving, which lasts 8 seconds\".",
-        "url": "https://www.youtube.com/watch?v=MU7l-Sujm-8",
+        "url": "https://www.youtube.com/watch?v=zhEqJPoNNBs",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Film of 22 December 2026 after patch 1.0.0c, 0:10 to 0:13: ground burns under a running Infiltrator and the clouds explode, the skill bar holds only Blazing Vortex, Gas Arrow, Frost Bomb and Elemental Weakness. Two written guides say the same. With this cycle five real Infiltrators go from 13,000 to 45,000 damage per second to 127,000 to 517,000, maps from mostly unfinished to 148 to 199 seconds. The engine paid it without a rule until 22 December 2026. None of the 50 gas builds of the two running campaigns had a trail, so no saved score changes."
+        "validation": "Films of patch 1.0 read frame by frame on 23 December 2026. Two players show single clouds that explode where only the trail can be the cause, and clouds away from the trail stay whole. A Blazing Vortex inside a cloud does nothing for 8 seconds, and Leave No Trace does not make a Gas Arrow set off its own cloud. On film a lone boss sees 2.0 and a hideout 2.2 explosions per second, the engine pays 0.98 to 1.08 for five real Infiltrators because it charges the walk for every shot. With this cycle those five go from 13,000 to 45,000 damage per second to 127,000 to 517,000, maps from mostly unfinished to 148 to 199 seconds. None of the 50 gas builds of two campaigns had a trail, so no saved score changes."
       },
       "verification_questions": [
-        "Does a gas cloud explode on ignited ground when no Detonator, no Ignite of a Hit and no burning enemy is near? One slow 1.0 clip of a single cloud would show it."
+        "Does the trail set off the cloud of a Gas Grenade as well?",
+        "What share of the explosions hits a boss that moves away?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Ask the project owner for a decision on the film and the guides. Then teach the engine Beira's Anguish as a source of the trail.",
+        "next": "Ask the project owner for a decision on the part explosion. Then teach the engine Beira's Anguish as a source of the trail and charge the walk once per life of the trail.",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Behind the gate. Only a persistent skill counts as the trail, a charm does not.",
-            "test": "tests/test_gas_rotation.py::test_ignited_ground_pays_no_explosion_while_the_rule_is_unverified"
+            "note": "Behind the gate, Gas Arrow and Gas Grenade apart. Only a persistent skill counts as the trail, a charm does not.",
+            "test": "tests/test_gas_rotation.py::test_a_verified_trail_pays_only_its_supported_part_while_grenades_stay_unverified"
           },
           "optimizer": {
             "state": "missing",
@@ -5366,6 +5367,75 @@
             "state": "missing",
             "note": "Combat Lab does not show gas set off by ground."
           }
+        }
+      },
+      "parts": {
+        "explosion": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The player's own trail (Flamewalker of Birth of Fury, or Beira's Anguish with Pragmatism) sets off the player's own Gas Arrow clouds as soon as they touch. No Detonator skill, enemy or Leave No Trace is needed. Without contact the cloud stays.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=zhEqJPoNNBs",
+              "conditions": "11:40.95, hideout without enemies, Leave No Trace not allocated, no Blazing Vortex. The arrow lands between the burning steps and the explosion starts at the trail within 0.05 s. The same at 11:46.15, 11:46.62, 11:47.07 and 11:47.52"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=zhEqJPoNNBs",
+              "conditions": "Control, 11:49.4 to 11:54: a cloud away from the trail fades after about 4 s without an explosion"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=QjVrU9OseM4",
+              "conditions": "0:36.06, Assassin, lone boss, no Blazing Vortex. The arrow lands on empty floor and the fire starts at the end of the trail. 0:33.13: a cloud that stood for 1.5 s explodes in the frame in which the newest step burns"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0HVjymZWr_8",
+              "conditions": "Control, 9:29.3 to 9:38: the player stands still, Blazing Vortices burn inside the clouds and nothing explodes"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=hn118Bfq03c",
+              "conditions": "Control, 3:03.3 to 3:06.2: Leave No Trace is allocated, a second Gas Arrow lands in the cloud and nothing explodes"
+            }
+          ]
+        },
+        "grenade_explosion": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "The same for the cloud of a Gas Grenade.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "text": "[Detonator|Detonator] skills will cause the cloud to explode in a fiery blast.",
+              "row": "ActiveSkills 708"
+            }
+          ],
+          "next": "Find a film of a grenade's cloud that touches the trail."
+        },
+        "hits_on_moving_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of explosions that hit a boss that moves away, and explosions per second while the trail already lies there.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=QjVrU9OseM4",
+              "conditions": "0:02 to 0:05 all explosions hit the boss. At 0:07, 0:10, 0:13 and 0:36 the arrow flew past it"
+            }
+          ],
+          "next": "Count hits over a whole boss fight."
         }
       }
     },
@@ -5698,6 +5768,11 @@
           "pob2": {
             "state": "partial",
             "note": "Preview gives minion life and resistances."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "All swarms of Ravenous Swarm share one reservation, so its free Spirit goes to an army as beside a Djinn. Deaths of that army are not priced.",
+            "test": "tests/test_minion_conditions.py::test_ravenous_swarm_spends_the_free_spirit_on_an_army"
           }
         },
         "next": "Source the share of attacks an army draws away from the player. A lone Companion in hardcore maps is open."
@@ -5722,7 +5797,7 @@
         "source": "PoE2 1.0 client, Steam 27491293: GrantedEffects 324, GrantedEffectStatSets 397, MonsterVarieties 1919, and the gem text of Pain Offering and Danse Macabre.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "The minion counter in 1.0 footage (https://www.youtube.com/watch?v=simovQndX4U, 0:49 to 1:06) falls with the cast, and the revival timer starts only when the spike ends. Until 22 December 2026 only the revival was charged, which overpaid 203 saved builds by 1.14 to 2.1 times. With the full absence Danse Macabre costs 19 of 20 sampled Skeleton builds more than it gives, and one Skeleton per cast pays from an army of six. Beside the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) the last spike of three casts stood 0.7 of its time, beside the Arbiter of Divinity at least 6.7 seconds. That would leave another 0.93 and is not charged. Skeletons from a sceptre count as targets, but not as part of the army.",
+        "validation": "The minion counter in 1.0 footage (https://www.youtube.com/watch?v=simovQndX4U, 0:49 to 1:06) falls with the cast, and the revival timer starts only when the spike ends. Until 22 December 2026 only the revival was charged, which overpaid 203 saved builds by 1.14 to 2.1 times. With the full absence Danse Macabre costs 19 of 20 sampled Skeleton builds more than it gives, and one Skeleton per cast pays from an army of six. Beside the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) the last spike of three casts stood 0.7 of its time, beside the Arbiter of Divinity at least 6.7 seconds. That would leave another 0.93 and is not charged. Skeletons from a sceptre count as targets, but not as part of the army. Beside another main skill the loss leaves 0.76 of Unearth's paid damage, 0.87 of Supporting Fire's, 0.86 of Navira's and 0.83 of Wild Protector's on the best saved builds.",
         "url": "https://poe2db.tw/us/Pain_Offering"
       },
       "verification_questions": [
@@ -5743,11 +5818,16 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Skeleton builds use no Danse Macabre and cast from six Skeletons on. Other minion builds need two Skeletons for each one skewered. Pasted builds are priced without an Offering that takes half the army.",
+            "note": "Skeleton builds use no Danse Macabre and cast from six Skeletons on. Other minion builds need two Skeletons for each one skewered. Pasted builds are priced without an Offering that takes half the army. No Danse Macabre beside a paid army of Skeletons either.",
             "test": "tests/test_paid_triggers.py::test_the_offering_fits_the_army"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "An army of Skeletons that is paid beside another main skill loses its own share of the damage since rules v3.18.",
+            "test": "tests/test_paid_triggers.py::test_an_offering_takes_skeletons_out_of_the_army"
           }
         },
-        "next": "Find more boss fights that show how long the spike stands. Spare Skeletons of another type can take every place on the spike (free setting \"Exclude from targeting\" or Sacrificial Lamb), worth up to 1.16 if Muster still counts them."
+        "next": "Find more boss fights that show how long the spike stands. Spare Skeletons of another type can take every place on the spike (free setting \"Exclude from targeting\" or Sacrificial Lamb), worth up to 1.16 if Muster still counts them. Find out which Skeleton the spike takes first. If the free Warriors of a sceptre can take it, part of the loss comes back."
       }
     },
     {
@@ -6057,7 +6137,7 @@
             "note": "Uses the same limit. A partial uptime earns nothing, which understates cold builds."
           }
         },
-        "next": "Credit the bonus for its share of the time. Cold Exposure from a Freeze needs the same treatment."
+        "next": "Credit the bonus for its share of the time. Cold Exposure from a Freeze needs the same treatment. Price one Snipe for each Freeze of a boss behind this rule, 2,337% in the client when it consumes Freeze."
       }
     },
     {
@@ -6333,7 +6413,7 @@
             "note": "Preview has no condition for the trigger."
           }
         },
-        "next": "Find the dash distance and a map film without Herald of Plague, then pay one burst on the opening dash behind this rule. Give the search a way to find Shroud."
+        "next": "Find the dash distance and a map film without Herald of Plague, then pay one burst on the opening dash behind this rule. Shroud takes about 0.6 seconds and its bursts save at most 0.2 seconds a pack, so the search does not look for it."
       }
     },
     {
@@ -6740,7 +6820,7 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. All angles but that of Conductive Runes are assumed.",
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack.",
             "test": "tests/test_skill_geometry_sim.py::test_every_length_in_the_client_text_has_a_shape",
             "state": "partial"
           },
@@ -7112,7 +7192,7 @@
         "kind": "skill",
         "name": "Second hit of the same use, such as Earthquake's Aftershock"
       },
-      "summary": "One use of Earthquake, Stormcaller Arrow, Explosive Spear or Siege Cascade can hit the same boss twice, the second time after a delay. The engine pays one part of a skill. Until this is verified the second hit earns nothing. A part that needs something the build does not have is not paid either.",
+      "summary": "One use of Earthquake, Stormcaller Arrow, Explosive Spear or Siege Cascade can hit the same boss twice, the second time after a delay. The engine pays one part of a skill. Until this is verified the second hit earns nothing. A part that needs something the build does not have is not paid either. Ice Shards and Toxic Growth belong to the same group.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7200,7 +7280,7 @@
         "kind": "skill",
         "name": "The other hits of that use on the same enemy, such as the first of the two slams"
       },
-      "summary": "Some skills hit one enemy more than once in a single use. The engine pays one part. Until this is verified the other parts earn nothing. Only Rolling Slam has a price, half of its second slam for the first. A second hit after a delay belongs to own_second_part.",
+      "summary": "Some skills hit one enemy more than once in a single use or in a series of uses. The engine pays one part. Until this is verified the other parts earn nothing. Rolling Slam has a price, half of its second slam for the first. So have the series of Tempest Flurry and the final spike of Glacial Cascade, which is then paid in place of its wave. A second hit after a delay belongs to own_second_part.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7294,6 +7374,44 @@
             }
           ],
           "next": "None."
+        },
+        "tempest_flurry": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "The third and fourth use of a series next to the first two. Three strikes and one with 4.52 against 1.4 of base damage.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "TempestFlurryPlayer",
+              "ids": [
+                "statset_index_for_third_animation_combo_index",
+                "statset_index_for_final_animation_combo_index"
+              ]
+            }
+          ],
+          "next": "Count the strikes of whole series on a lone boss. The best saved build gains 2.3 points."
+        },
+        "glacial_cascade": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "The final spike in place of the wave, 3.74 against 1.25 of base damage. It lands at the end of a line of 4.8 m.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "GlacialCascadePlayer",
+              "ids": [
+                "glacial_cascade_attack_final_spike_rect_length",
+                "cascade_attack_base_total_distance"
+              ]
+            }
+          ],
+          "next": "Count final spikes that hit a lone boss. The best saved build gains up to 25 points."
         }
       }
     },
@@ -8088,7 +8206,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Project owner decides on the parts stored_values and extraction. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps.",
+        "next": "Project owner decides on the parts stored_values and extraction. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps. Whirling Blades beside Ethereal Knives and Bonestorm beside Exsanguinate Impale and earn nothing by it.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -8391,6 +8509,233 @@
             "state": "partial",
             "note": "Preview raises every part. Needs the same split upstream."
           }
+        }
+      }
+    },
+    {
+      "id": "stealth_from_shroud",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Shroud"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Blade of Night|Eclipse"
+      },
+      "summary": "Shroud puts the player into Stealth. An attack from Stealth is an Ambush, which can use up Darkness and fill the Glory of Eclipse. No path of the engine pays any of this.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ShroudPlayer, KeywordPopups 1098, 1099, 1108 and 1109.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "url": "https://poe2db.tw/us/Shroud"
+      },
+      "verification_questions": [
+        "How many Blades of Night does one Stealth strengthen on 1.0 footage of a map and of a boss?",
+        "How often is Eclipse ready in a boss fight?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "The ten names that the switch for Stealth accepts do not exist in the 1.0 data, so it never fires. Pay Stealth by use, never as a permanent state."
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Blade of Night no longer gets Eclipse by default, which cannot fire without Stealth.",
+            "test": "tests/test_minion_conditions.py::test_blade_of_night_gets_no_eclipse_without_a_way_into_stealth"
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "No credit."
+          }
+        },
+        "next": "Read uses of Shroud on film, then price the Ambush by use behind this rule."
+      }
+    },
+    {
+      "id": "infernal_hounds_beside_another_skill",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Summon Infernal Hound"
+      },
+      "consumer": {
+        "kind": "archetype",
+        "name": "Infernalist"
+      },
+      "summary": "The Hounds of an Infernalist attack for free. Preview prices them and the engine leaves them out of a build with another main skill.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Preview poeengine-1.0: 5,577 for each Hound on the best Ravenous Swarm build, 1.51 times its paid damage if counted in full.",
+        "patch": "poe2_1.0",
+        "stat_ids": []
+      },
+      "verification_questions": [
+        "In what share of a boss fight and of the packs do the Hounds attack on 1.0 footage?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "No credit."
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "No credit. Counted in full it is worth 5.3 points on that build."
+          }
+        },
+        "next": "Watch the Hounds on a 1.0 film of a boss."
+      }
+    },
+    {
+      "id": "demon_magus_casts_socketed_spells",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Demon Magus"
+      },
+      "consumer": {
+        "kind": "archetype",
+        "name": "Infernalist"
+      },
+      "summary": "Vassal of K'Tash gives a Demon Magus that casts the Spells in its sockets. Preview knows the Minion with an empty skill list, so its damage is unknown.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Preview poeengine-1.0: Data/Skills/other.lua, DemonMagusPlayer, 15% more damage for each socketed skill. 96% of 2,470 indexed Ravenous Swarm Infernalists, a lead only.",
+        "patch": "poe2_1.0",
+        "stat_ids": []
+      },
+      "verification_questions": [
+        "Which Spells do players socket, and with which damage and speed does the Magus cast them?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "pob2": {
+            "state": "missing",
+            "note": "The Minion has no skills in Preview."
+          },
+          "engine": {
+            "state": "missing",
+            "note": "No credit."
+          },
+          "trainer": {
+            "state": "missing",
+            "note": "No credit."
+          }
+        },
+        "next": "Give the Minion its skills in Preview first."
+      }
+    },
+    {
+      "id": "perfect_timing_release",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "action",
+        "name": "Release of Snipe, Perfect Strike or Gathering Storm inside the Perfect Timing window"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "The strong part of that release, such as Snipe's Explosion"
+      },
+      "summary": "A release with Perfect Timing deals 3 to 7 times the damage of any other release. Until rules v3.17 the engine paid Snipe for it on every use and never paid Perfect Strike or Gathering Storm. All three now ask this rule. Until it is verified each is paid for a plain release.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: gem texts, stat sets and keyword. Base window 300 ms, Gathering Storm 400 ms. Window of Opportunity II shortens it by 35% and is linked in 17 of 19 saved Snipe builds.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "perfect_strike_timing_window_base_ms",
+          "perfectly_timed",
+          "perfect_timing_window_ms_+%"
+        ],
+        "validation": "Best saved builds at one seed, plain and timed release: Snipe 14.8 and 56.7 points, Perfect Strike 66.4 and 75.6, Gathering Storm 60.1 and 69.3.",
+        "url": "https://poe2db.tw/us/Perfect_Timing"
+      },
+      "verification_questions": [
+        "In what share of uses in a boss fight does a player release Snipe inside the window, with and without Window of Opportunity?",
+        "What is that share for Perfect Strike and Gathering Storm?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Count uses and Perfect releases in films of 1.0 boss fights. A price can then pay the share and the plain release for the rest.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "A plain release is paid. The site states the timed number of the campaign bosses next to it.",
+            "test": "tests/test_audited_prices.py::test_perfect_timing_is_paid_by_one_rule"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview shows each part on its own and assumes the release at the end of the attack time."
+          }
+        }
+      },
+      "parts": {
+        "snipe": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of Snipe uses released inside the window.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "SnipePlayer",
+              "ids": [
+                "perfect_strike_timing_window_base_ms"
+              ]
+            }
+          ],
+          "next": "Count releases on film."
+        },
+        "perfect_strike": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of Perfect Strike uses released inside the window.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "PerfectStrikePlayer",
+              "ids": [
+                "perfect_strike_timing_window_base_ms"
+              ]
+            }
+          ],
+          "next": "Count releases on film."
+        },
+        "gathering_storm": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of Gathering Storm uses released inside the window.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "GatheringStormPlayer",
+              "ids": [
+                "perfect_strike_timing_window_base_ms"
+              ]
+            }
+          ],
+          "next": "Count releases on film."
         }
       }
     }
