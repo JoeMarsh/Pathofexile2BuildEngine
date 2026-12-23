@@ -9916,6 +9916,127 @@
           "next": "Compare a trained build with 1.0 footage."
         }
       }
+    },
+    {
+      "id": "captured_monster_values",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "primitive",
+        "name": "Bind Spectre and Tame Beast"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Damage, pace and Spirit of a captured monster"
+      },
+      "summary": "Patch 1.0.0 lets the level of a Spectre or Tamed Beast raise only the base Physical Damage of its Attacks, and lowers the Spirit of weaker Spectres by up to 35%. A captured monster acts as long as its animation plays. Preview still has the older damage, Spirit and a time of one second for empty entries, so the bridge corrects all three.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Official 1.0.0 notes, client Steam 27491293 (monster.ot, animation clips), gem panels on film and poe.ninja.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "action_attack_or_cast_time_uses_animation_length"
+        ],
+        "validation": "One cast of the Vaal Skeletal Priest deals 0.74, 0.44 and 0.29 of the old damage at gem levels 10, 20 and 30, as the notes say. The best hardcore Spectre build falls from 443,613 to 70,766 damage a second. Costs of 19, 32, 39, 58 and 84 Spirit fit one line, the values between 39 and 84 can be off by 1 or 2."
+      },
+      "verification_questions": [
+        "How many seconds pass between two casts of a Spectre whose skill names no animation, such as a tamed Zekoa?",
+        "Do the projectiles of a Spectre's mortar that bounce hit further monsters of a pack, and how often does the first impact miss a boss?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Damage by level, action time and Spirit are corrected in the bridge for every build.",
+            "test": "tests/test_captured_monsters.py::test_level_scaling_reaches_only_the_physical_damage_of_attacks"
+          },
+          "trainer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The army is sized with the Spirit of 1.0.",
+            "test": "tests/test_captured_monsters.py::test_bind_spectre_costs_the_spirit_of_1_0"
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview and Official scale all damage and use the old Spirit formula."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Live builds still carry the old values until the next export."
+          }
+        },
+        "next": "Send the damage and Spirit corrections to official PoB2. Measure an arrival delay at a boss (2 to 3 seconds on film, 0.6 in the simulator) and the bounces of a mortar."
+      },
+      "parts": {
+        "level_scaling": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Spells of a captured monster and flat damage added to its Attacks do not grow with the level table.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "Fixing this means that Spectres and Tamed Beasts now deal much less damage with Spells and gain much less benefit from flat added damage to Attacks"
+            }
+          ]
+        },
+        "spirit": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "35% less up to an old cost of 50, falling evenly to nothing at 80.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "The Spirit required to summon spectres has been reduced by up to 35% for monsters with lower life and damage"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=fDGOQkRgEDM",
+              "conditions": "66 s: gem panel of a Vaal Guard at level 27, Reservation 32 Spirit, eleven summoned. 106 s: Chaos Zealot 39."
+            }
+          ]
+        },
+        "action_time": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "The clip of the skill's animation, only where it is longer than the time Preview has. For 150 of 872 pairs of monster and skill the client names no animation, there the longest action of the monster stands in.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=fDGOQkRgEDM",
+              "conditions": "78 s: panel of the Vaal Guard's grenade, attack time 1.27 s and cooldown 1.67 s, as paid."
+            }
+          ],
+          "next": "Film a Vaal Skeletal Priest, a Burdened Wretch and a tamed Zekoa for ten casts each."
+        },
+        "mortar_impacts": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "One sure hit on a boss for each cast, and bounces to 2.55 further monsters of a pack. About 69% of first impacts would hit a boss if the radius of 0.6 m is right.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=pYXA_AS2A0M",
+              "conditions": "102.5 to 116 s: Vaal Guards and Chaos Zealots at a map boss, first hits about 3 s after arrival, 78 and 92% of them standing on average."
+            }
+          ],
+          "next": "Count impacts on a lone boss and on a pack."
+        }
+      }
     }
   ]
 }

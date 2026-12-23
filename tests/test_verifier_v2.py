@@ -631,7 +631,7 @@ def test_full_catalog_spectre_support_joint_discovery_and_hotfix9_invariants(env
     assert all(not s.is_unique_boss for s in gd.spectres)
     tc_entries = [s for s in gd.spectres if s.name == "Terracotta Soldier"]
     assert tc_entries and tc_entries[0].id == "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptre"
-    assert tc_entries[0].spectre_reservation == 53.0
+    assert tc_entries[0].spectre_reservation == 37.0  # 53 before the lower Spirit costs of 1.0.0
 
     # 2. Joint Spectre x 5-Link Support + Matched Curse discovery at exact Spirit-legal army counts
     witch = gd.find_class("Witch")

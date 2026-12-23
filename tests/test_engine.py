@@ -1936,7 +1936,9 @@ def test_tamed_companion_and_summon_spectre_live_pob2_parity() -> None:
         path = nx.shortest_path(graph, sw.start_node_id, notable)
         spec_sw = _build_spec_dict(huntress, sw, 95, tc, sups_sw, [], gear_sw, path, {}, 20, 20, HONEST_BOSS_CONFIG, include_exports=True, game_data=gd)
         ev_sw = w.evaluate_spec(spec_sw)
-        assert ev_sw.ok and ev_sw.stats.effective_dps > 50_000
+        # The client names no animation for Zekoa's Pillar Slam. Its longest action (5.9 s) stands in, and even the
+        # shortest (2.3 s) would stay below the 50,000 of the one second that an empty cast time used to leave.
+        assert ev_sw.ok and ev_sw.stats.effective_dps > 20_000
         assert ev_sw.stats.spirit_unreserved >= 0
         assert "<BeastCompanion " in ev_sw.pob_xml and zekoa_id in ev_sw.pob_xml
         ev_sw_xml = w.evaluate_xml(ev_sw.pob_xml)

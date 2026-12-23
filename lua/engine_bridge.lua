@@ -26,6 +26,268 @@ do
 end
 
 local dkjson = require("dkjson")
+-- Milliseconds of one action of each captured monster (Spectre or tamed beast): the clip that its .act file names for the
+-- animation of the skill, from the rig's .amd file, Steam build 27491293. "skill usual ms@monster ...". Where the client
+-- names no animation, another action of the monster sets the skill off, so its longest action stands in as a floor. A 0
+-- marks a spell that nothing with a known length sets off (the discharge of a charged beetle): no rate, so no pay.
+local CAPTURED_ACTION_MS = [[
+ABTTProcessionBannerDrain 1000
+AzmeriFabricationDespair 1000
+AzmeriFabricationEnfeeble 1000
+AzmeriFabricationTemporalChains 1000
+AzmeriPictBowRainOfSpores 1933
+BlackStriderMassMortar 1333
+BlackStriderWebProjectile 1333
+BloodMageBloodTendrils 3000
+BoneCultistZealotFirestorm 3000
+BoneCultistZealotLightningstorm 2000
+BurdenedWretchSlam 4800
+BurdenedWretchSlamUnique 4800
+CGEAbyssCocoon3FlameGeyser 1166
+CGEArenaBeastBossSulpurGas 6766
+CGEBloodPriestBoilingBlood 2266
+CGEMudBurrowerVomit 5666
+CGEQuillCrabCausticGround 1666
+CGEQuillCrabFireGround 1666
+CGESanctifiedMonstrosityPusGround 4400
+CGESanctumBlackStriderWeb 3066
+CGEStarFishSpitCausticGround 2133
+CoffinWretchBabySoulrend1 1500
+CultistBeastSunder 2333
+DTTHellscapeStabbySkyStab 2666
+DTTKaruiBloodFeverButcherLeap 2266
+DTTMantisRatLeap 1266
+DTTParasiteSwarmLeap 1617 1033@ParasiteMonsters/ParasiteMonster02
+DTTParasiteSwarmLeapAttach 124
+DeathKnightSlamEAA 2166
+EDSAbyssMorayClanFlamethrower 1666
+EDSGolemancerReapLeft 1800
+EDSPyramidHandLightningLance 1500
+EDSShellMonsterFlamethrower 3000
+EDSShellMonsterPoisonSpray 3000
+ExpeditionGroundLaser 2000
+FarudinWarlockBugRend 1333
+FungalArtilleryMortar 1333
+GAArenaBeastBossBigSlam 1666
+GAArenaBeastBossFissureDamage 6766
+GAArenaBeastBossFissureExplosion 6766
+GAArenaBeastBossPunchLeft 6766
+GAArenaBeastBossPunchLeftEmpowered 6766
+GAArenaBeastBossPunchRight 6766
+GAArenaBeastBossPunchRightEmpowered 6766
+GAArenaBeastBossShockwave 1666
+GAArenaBeastLeapSlam 6766
+GAArenaBeastLeapSlamEnraged 6766
+GAArenaBeastLeapSlamEnragedKick 6766
+GAArenaBeastSlam 1666
+GAArenaBeastSlamEmpowered 6766
+GABlackStriderWebMortarImpact 2333
+GACenobiteBloaterSlam 4000
+GADeathKnightOverheadslamforward 2505
+GADrownedCrawlerSwipe 1170
+GAExpeditionShakariMonsterSlam 2000
+GAFigureheadSlamGhostFlame 4800
+GAFirebreatherFireSlam 0
+GAGoblinArenaBeastGroundSlash 6766
+GAGoblinArenaBeastGroundSlashLightning 6766
+GAGoblinArenaBeastHeadbutt 6766
+GAGoblinArenaBeastHeadbuttEmpowered 6766
+GAGullGoliathSlam 2333
+GAHellscapeFleshLeapImpact 2250
+GAHellscapePaleEliteSkyStab 2666
+GAIcyQuadrillaBossRectSlam 5900
+GAKaruiSpiritTurtleSlam 2433
+GAKaruiTuataraTailSlam 1766
+GAMantisRatDualStrike 1335
+GAMediumBeetleChargedSunder 2000
+GAMediumBeetleSunder 2000
+GAMudBurrowerBloodProj 5666
+GAMudBurrowerDivePush 5666
+GAMudBurrowerGoopSmallImpact 5666
+GAMudBurrowerHeadSlam 5666
+GAMudBurrowerSpraySmallImpact 5666
+GAMutewindWomanSpearStab1 1666
+GAQuadrillaBossRectSlam 5900
+GARathbreakerEnrageSlam 7000
+GASaltGolemMelee 2400
+GATwilightOfficerSmite 2166
+GATwilightOrderSoldierChargeImpact 1755
+GATwilightSoldierStab 1500
+GATwoHeadedTitanSlam 3066
+GATwoHeadedTitanStomp 2966
+GPAPorcupineAntSpikeNova 1200
+GPAPorcupineAntSpikeNovaSanctum 2266
+GPSCaveDwellerSuperProjectileSanctum 2000
+GPSPaleWalkerWave 2600
+GSAbyssCarrionWingBeamImpact 2000
+GSAbyssCocoon3BallSpitImpact 1666
+GSAbyssCocoon3BallSpitSmallImpact 1666
+GSAbyssPaleEliteBeam 2633
+GSAbyssPaleEliteSnowBallImpact 4700
+GSAbyssPitArtilleryMortarImpact 1333
+GSAbyssPrimordialMonsterScreech 2000
+GSArmourCasterVolatileExplode 3200
+GSBeetleLightningNova 0
+GSCaveDwellerSonicPulse 2266
+GSCaveDwellerSuperProjectile 2266
+GSCenobiteBloaterOnDeath 4666
+GSDesertBatZap 1000
+GSExcavatorOrbDonutExplosion 0
+GSExcavatorOrbExplosion 0
+GSExcavatorRaptorTriangleSlam 5000
+GSExpeditionBoneCultistEggExplosion 3000
+GSHellscapeDemonEliteBeamNuke 3500
+GSHellscapePaleEliteBoltImpact 2633
+GSHellscapePaleEliteOmegaBeam 2633
+GSMercurialCasterBlast 2500
+GSPlagueNymphLaser 2366
+GSProwlingShadeIceBeam 3200
+GSRaptorDefenderRailShot 3333
+GSSerpentClanAcidSpit 2000 1666@MorayClanMonster/MorayClan
+GSShrikeScreech 1866
+GSStarFishSpitImpact 2133
+GSTwilightOrderPlagueNymphLaser 2366
+GSVaalConstructSkitterbotGrenadeExplode 1000 1800@LeagueIncursionNew/Constructs/VaalConstructSkitterbotIncursion
+GSVaalZealotLightningBlast 1250
+GSWarlockRaiseBugs 4000
+GoreChargerCharge 1065
+GraveyardGhostDashToTarget 933
+GraveyardSpookyGhostExplode 2500
+HellscapeDemonFodderFaceLaser 2400
+HuhuGrubLarvaeMortar 1300
+HyenaCentaurMeleeStab 1100
+HyenaCentaurMeleeSwipe 1233
+HyenaCentaurSpearThrow 2166
+HyenaCentaurSpearThrowCliff 2166
+JellyfishNettlerArc 2000
+MAASBaronEndgameBasic 1083 1500@Baron/BaronWerewolfProwlerSummon
+MAASExpedition2ShakariBasicMelee 1700
+MAASExpedition2ShakariTailSwipe 2266
+MASExtraAttackDistance20 1500 5866@TitanWalker/TitanWalker
+MASExtraAttackDistance6 1200 2466@Anchorite/AnchoriteFlathead 1266@KaruiTuatara/KaruiTuatara_ 1233@Sanctified/Snake/SanctifiedSnake 1500@TwilightOrder/TwilightOrderExcavators/Cleaver/ExcavatorCleaver 2066@TwilightOrderStigmata/TwilightOrderStigmataAxe_ 1233@VaalHumanoids/VaalHumanoidSwordShield/VaalHumanoidSwordShield_
+MASFireConvertAltArtFireArrow 1500
+MASKelpDregCrossbow 1733
+MASKelpDregCrossbowIce 1733
+MASKelpDregCrossbowPhys 1733
+MASStatueWretchPush 4800
+MMAPorcupineAntSpikeball 1200
+MMAPorcupineAntSpikeballSanctum 2266
+MMSBaneSapling 1766
+MMSBoneRabbleMortar 1866
+MMSHellscapeDemonEliteTripleMortar 1500
+MMSVaalGuardGrenade 1500
+MMSVaalGuardOilTrap 1500
+MPAMudBurrowerBloodProj 1500
+MPAMudBurrowerGoopBigBall 1500
+MPAMudBurrowerGoopSmallBall 1500
+MPAMudBurrowerSprayProj 3500
+MPAMudBurrowerVomitProj 3500
+MPAVaalHumanoidCannon 1600
+MPSAbyssCocoon3BallSpit 1466
+MPSAbyssCocoon3BallSpitSmall 1166
+MPSAbyssPaleEliteFireball 1500
+MPSAbyssPaleEliteSnowBall 1633
+MPSAbyssPaleWalker2Fireball 2433
+MPSAbyssPitArtillery 1333
+MPSArmourCasterBasic 1200
+MPSAzmeriPictStaffProj 1933
+MPSAzmeriPictStaffProj2 2333
+MPSBloodMageBloodProjectile 2666
+MPSBoneCultistNecromancerLightning 1500
+MPSBoneCultistZealotFire 1333
+MPSBoneCultistZealotLightning 1333
+MPSBoneRabbleBurningArrow 2000
+MPSBreachEliteBoneProjectile 1416
+MPSBrineMaidenIceProjectile 1433
+MPSChaosGodTriHeadLizardBasicProjectile 2000
+MPSCrawGullSpit 1266
+MPSElectricStingRayProjectile 1466
+MPSExpeditionBoneCultistProjectiles 1333
+MPSGoblinMinerRockThrow 1500
+MPSGoblinShamanBasicProj 1100
+MPSHellscapeDemonFodderProj 1333
+MPSHellscapeFleshEliteBasicProj 1166
+MPSHellscapePaleHammerhead 1266
+MPSKaruiCasterProjectile 1500
+MPSMercurialCasterEnrage 1333
+MPSPlagueNymphRailGun 2366
+MPSRaptorDefenderExplosiveShot 2866
+MPSRedSkeletonCaster 1733
+MPSSkeletonMancerBasicProj 1650
+MPSSpearfisherSpearThrow 3166
+MPSStarfishVomit 2133
+MPSTwilightClericProjectile 1333
+MPSTwilightOrderPlagueNymphRailGun 2366
+MPSTwilightSorcerorFireball 1200
+MPSVaalBloodPriestProj 2200
+MPSVaalConstructCannon 1000
+MPSVaalHumanoidCannonNapalmMiniBlob 1600
+MPSVaalSunApparitionBasicProj 1500
+MPWAzmeriPitifulFabricationSkullThrow 1500
+MPWBlackStriderWebProjectile 2333
+MPWBlackStriderWebProjectileSanctum 3066
+MPWCleansedMonstrosityRailgun 4400
+MPWDrudgeExplosiveGrenade 1733
+MPWExpeditionArbalestProjectile 1500
+MPWExpeditionArbalestSnipe 2000
+MPWFarudinSpearThrow 3000
+MPWGoblinSpearThrow 1400
+MPWKelpDregPuncture 2666
+MPWKelpDregPunctureIce 2666
+MPWVaalSavageBlowDart 2000
+MeleeAtAnimationSpeed 1500 1633@Anchorite/AnchoriteFlathead 1450@Anchorite/AnchoriteSpawn_ 1166@ArmadilloDemon/ArmadilloDemon 1966@AscendancyBatMonster/AscendancyBat 1083@Baron/BaronWerewolfSummon 1800@BloodBathers/BloodBatherDualWield/BloodBatherDualWield 1277@BloodChieftain/MonkeyChiefJungle 1133@BloodClan/BloodClanBird 833@BloodClan/BloodClanBirdFisherman 1000@BloodClan/BloodClanCaster 1000@BloodClan/BloodClanHarpooner 1133@BloodClan/BloodClanTrapper 1033@BloodClan/BloodClanVaulter 1133@BloodClan/BloodClanVillager 1200@BloodFeverKarui/BloodFeverBoar 4000@BloodFeverKarui/BloodFeverDrunk 1283@BloodFeverKarui/BloodFeverKarui1HAxe_ 1283@BloodFeverKarui/BloodFeverKarui1HMace 1766@BloodFeverKarui/BloodFeverKarui2HAxe 1433@BloodFeverKarui/BloodFeverMedicineWoman 1266@BloodMonsters/BloodCourtesan1 1200@BloodMonsters/BloodCretin1 2500@BogBodies/BogCorpseOneHandAxe 2500@BogBodies/BogCorpseUnarmed 1333@BoneCultists/BoneCultists_Savage/BoneCultists_Savage__ 1000@BoneStalker/TombStalker1 1266@BrainWorm/DuneLurker_ 1533@Breach/BreachFodderCorruptedEliteRanger 1100@Breach/BreachFodderCorruptedEliteToothy__ 1000@BrineMaiden/BrineMaiden 1000@Bugbot/BugbotRockyNoEmerge 1067@CarrionWing/CarrionWing_ 1716@CauldronCrone/CauldronCrone 1000@CaveDweller/CaveDweller 1000@CaveDweller/CaveDwellerSanctumTrial__ 4666@Cenobite/CenobiteBloater/CenobiteBloater 1000@Cenobite/CenobiteHighborn/CenobitePawn 1666@Cenobite/CenobiteLeash/CenobiteLeash 1600@Cenobite/CenobiteSlam/CenobiteSlam 1466@Cenobite/CenobiteStoneThrower/CenobiteStoneThrower 1466@Cenobite/CenobiteSwarmUgly/CenobiteSwarm 1716@ChaosGodGorilla/ChaosGodGorilla_ 1466@ChaosGodRangedFodder/ChaosGodRangedFodder_ 1300@ChaosGodTriHeadBat/ChaosGodTri-headBat_ 2000@ChaosGodTriceratops/ChaosGodTriceratops_ 1000@ChawMongrel/ChawMongrel 1000@ChawMongrel/ChawMongrelLeashBoss 1400@ConstrictorCorpse/ConstrictorCorpse 1400@ConstrictorCorpse/ConstrictorCorpseRanged_ 1000@CrabMonsters/CrabCoconut 1599@CrazedCannibalPicts/PictBigMale 1066@Crow/CrowCarrion 1166@DeliriumTangmazu/Minions/DeliriumMinionFury 666@DeliriumTangmazu/Minions/DeliriumMinionMalice 1333@DeliriumTangmazu/Minions/DeliriumMinionRage 1300@DemonSpiders/MeleeSpider 1066@DemonSpiders/SpiderSabre 333@DrownedCrew/DrownedCrewGhost 2500@DrownedCrew/DrownedCrewSword_ 2533@DrudgeMiners/DrudgeBedrockBlaster 1200@ElectricStingray/ElectricStingray_ 1600@ElephantRhino/ElephantRhino 1000@EtchedBeetles/LargeEtchedBeetleBossMinion 1167@EtchedBeetles/MediumEtchedBeetleArmouredDull 1167@EtchedBeetles/MediumEtchedBeetleArmouredTuskWide 1800@EtchedBeetles/MediumEtchedBeetleArmouredTuskWideSanctumTrial 833@EtchedBeetles/SmallEtchedBeetleArmoured 833@EtchedBeetles/SmallEtchedBeetleArmouredDull 1400@EtchedBeetles/SmallEtchedBeetleArmouredDullSanctumScorpionBoss 1166@FallenGods/FallenGodsCrawlerFoundry_ 1600@FallenGods/FallenHooksFoundry 1333@FallenKarui/FallenKaruiArcher_______ 1733@FallenKarui/FallenKaruiOneHandMace 1724@FallenKarui/FallenKaruiShieldAxe 1750@FallenKarui/FallenKaruiTwoHandAxe 1066@FaridunLizards/FaridunLizard_ 1066@FaridunLizards/FaridunLizard_Armoured_ 666@Frog/PaleFrog1 1366@FungusZombie/FungusZombieFungalmancer 1366@FungusZombie/FungusZombieMedium 1266@Ghouls/FarudinCrawler 1266@Ghouls/Ghoul 1000@Goblins/GoblinDrummer/GoblinDrummer 1066@Goblins/GoblinMiner/GoblinMinerMining 1000@Goblins/GoblinStiltsFighter/GoblinStiltsFighter 1167@Goblins/GoblinTusker/GoblinTusker 2000@GoldenOnes/GoldenOnesTwoHandSword 1065@GoreCharger/GoreCharger 1066@GullCarrion/GullCarrion 1833@GullGoliath/GullGoliath_ 1289@GullMen/GullMen 2000@Hags/TrenchHag 1466@HarpyMonster/GullHarpy 1200@HuhuGrub/HuhuGrubLarvaeRanged1Spectre 1000@HuhuGrub/HuhuGrubLarvaeSpectre 1000@HyenaMonster/HyenaMonster 1000@HyenaMonster/HyenaMonsterHighAggro 1200@KaruiBoar/ExplosivePig 866@KaruiTuatara/KaruiTuatara_ 3000@KaruiWarriorHorn/KaruiWarriorHorn_ 2500@Knight/DeathKnight1 2500@Knight/DeathKnightNecropolisElite 1200@LeagueAbyss/Blackblood/CretinSpectre 1333@LeagueAbyss/Blackblood/RumCarrierSpectre 1000@LeagueAbyss/Fodder/HuhuGrubLarvaeLargeAbyssSpectre 1583@LeagueAbyss/Fodder/PaleWalker1/KulemaksGripSpectre 1633@LeagueAbyss/Fodder/PaleWalker3/KulemaksClutchSpectre 1633@LeagueAbyss/Fodder/PaleWalker3/KulemaksClutch_Strongbox_ 1067@LeagueAbyss/Lightless/CarrionWingAbyssSpectre 1200@LeagueAbyss/Lightless/Cocoon3Spectre 1266@LeagueAbyss/Lightless/MorayClanCasterSpectre 1266@LeagueAbyss/Lightless/SerpentClanCasterAbyssSpectre 1133@LeagueAbyss/Pit/PrimordialMonster2LargeSpectre 1133@LeagueAbyss/Pit/PrimordialMonster2Spectre 1417@LeagueAbyss/Pit/PrimordialMonster3AbyssSpectre 1966@LeagueAncestral/StandaloneNgamahu/FirebreatherStandalone 1000@LeagueAncestral/StandaloneTasalio/TrawlerStandalone_ 1200@LeagueAncestral/StandaloneTawhoa/Boar/TawhoaBoarStandalone 1400@LeagueAncestral/StandaloneTawhoa/MedicineWoman/TawhoaMedicineWomanStandalone__ 1066@LeagueAncestral/StandaloneTawhoa/Tuatata/TawhoaTuataraStandalone 1333@LeagueDelirium/DeliriumMinion1 666@LeagueDelirium/DeliriumMinion4 1166@LeagueDelirium/DeliriumMinion5_ 1166@LeagueDelirium/DeliriumMinion6_ 2500@LeagueExpeditionNew/DeathKnight/ExpeditionDeathKnight 1200@LeagueExpeditionNew/Expedition2/AntFaction/AntCarrierExpedition 1416@LeagueExpeditionNew/Expedition2/AntFaction/HoneyAntExpedition 700@LeagueExpeditionNew/Expedition2/AntFaction/NettleAntExpedition 1333@LeagueExpeditionNew/Expedition2/ArachnidFaction/TumourSpiderExpedition 1100@LeagueExpeditionNew/Expedition2/CrustaceanFaction/AnglerFishParasiteExpedition 1050@LeagueExpeditionNew/Expedition2/Fodder/PlagueMorph2Expedition_ 2000@LeagueExpeditionNew/Expedition2/Fodder/PlagueMorph3Expedition 1083@LeagueExpeditionNew/Expedition2/Fodder/PlagueNymphExpedition 1100@LeagueExpeditionNew/Expedition2/Fodder/TumourStatueSnakeExpedition 1300@LeagueExpeditionNew/Expedition2/HumanoidFaction/GoldenOnesUnarmedExpedition_ 1233@LeagueExpeditionNew/Expedition2/HumanoidFaction/IceCasterExpedition 1900@LeagueExpeditionNew/Expedition2/HumanoidFaction/MassGoldSkeletonExpedition 1666@LeagueExpeditionNew/Expedition2/ParasiteFaction/MantaRayParasiteExpedition 1166@LeagueExpeditionNew/MercurialArmour/MercurialArmourAxeShield 1417@LeagueExpeditionNew/Zombies/ExpeditionBasicZombie 1366@LeagueExpeditionNew/Zombies/ExpeditionZombieLarge 2666@LeagueHellscape/FleshFaction/HellscapeFleshElite2_ 1166@LeagueHellscape/FleshFaction/HellscapeFleshFodder2_ 1066@LeagueHellscape/PaleFaction/HellscapePaleFodder3_ 1333@LeagueIncursionNew/CommanderNew/VaalGuardSpearIncursion 1333@LeagueIncursionNew/CommanderOld/UndeadVaalGuardSpearIncursion 1000@LeagueIncursionNew/Constructs/VaalConstructPyramidIncursion 1066@LeagueIncursionNew/Doctor/DoctorIncursionTier1_ 1716@LeagueIncursionNew/Smithy/ProcessionSwordShieldIncursion 1065@LeagueIncursionNew/Thaumaturge/GoreChargerExperiment 1000@LeagueIncursionNew/Thaumaturge/SpittingSnakeExperiment 1333@LeagueIncursionNew/Thaumaturge/VaalThaumaturgeSpear 1466@LeagueIncursionNew/ViperLegionnaire/ViperLegionnaireSwordIncursion 1000@LeagueRitual/DemonFaction/CaveDweller_ 1833@LeagueRitual/DemonFaction/DemonBurrower 1000@LeagueRitual/DemonFaction/DemonMonkey 800@LeagueRitual/DemonFaction/DemonRat 1233@LeagueRitual/DemonFaction/DemonRhoa 1417@LeagueRitual/DemonFaction/PrimordialMonster3_ 1366@LeagueRitual/DryadFaction/FungalZombie/DruidicFungusZombieTree 1600@LeagueRitual/DryadFaction/HooksMonster/HooksMonster 1333@LeagueRitual/DryadFaction/RootMonster/TwigMonsterCasterRitual2 1333@LeagueRitual/DryadFaction/RootMonster/TwigMonsterCasterRitual_ 1333@LeagueRitual/DryadFaction/RootMonster/TwigMonsterMeleeRitual_ 1800@LeagueRitual/DryadFaction/SplitMonster/SplitMonsterSpectre 1333@LiquidElementals/LiquidElementalBlood 1417@MaggotHusks/MaggotHusk 2766@ManOWar/ManoWar 1100@MantisRat/MantisRat 1583@Mercenary/Infected/InfectedMercenaryAxe__ 1000@MineBat/MineBatDesertCaveNoEmerge 1000@Monkeys/Bramble/BrambleMonkey1 1266@MorayClanMonster/MorayClan 1833@MudBurrower/BrambleBurrower 833@Mutewind/MutewindWomanJavelin 1333@NecromancerRemakeBook/SpinedNecromancer 700@NettleAnt/NettleAntSummoned 1266@PaleFishman/PaleFisherman 1583@PaleWalker/PaleWalkerMirage 1633@PaleWalker/PaleWalkerShield_ 1583@PaleWalker/PaleWalkerWave 1050@ParasiteMonsters/AngerfishParasite 1666@ParasiteMonsters/MantaRayParasite 1266@ParasiteMonsters/OctopusParasite 1617@ParasiteMonsters/ParasiteMonster01 1033@ParasiteMonsters/ParasiteMonster02 1617@ParasiteMonsters/TurtleParasite__ 1166@Parasites/FishParasite 1166@Parasites/PirateFishParasite 2133@Pirates/PirateBarrel 1833@Pirates/PirateBootyBlaster 3133@Pirates/PirateCannon 1166@PitifulFabrications/PitifulFabrication03_ 1083@PlagueNymph/PlagueNymphFoundry 1083@PlagueNymph/PlagueNymph_ 1083@PlagueNymph/TwilightOrderPlagueNymph 1000@PlagueSwarm/BloodDrone 1000@PlagueSwarm/PlagueSwarm 1000@PlagueSwarm/TwilightOrderPlagueSwarm 1000@PorcupineAnt/PorcupineAntLarge 2000@PorcupineAnt/PorcupineAntLargeSanctumTrial 1000@PorcupineAnt/PorcupineAntMedium 2000@PorcupineAnt/PorcupineAntMediumSanctumTrial 1000@PorcupineAnt/PorcupineAntSmall 1399@PrisonTorturerZombieMonster/ZombieTorturer 2500@Procession/ProcessionBow 1633@Procession/ProcessionDagger 1716@Procession/ProcessionSpear_ 1675@ProwlerLeviathan/ProwlerLeviathan 2000@Quadrilla/Quadrilla 1133@RabidFeralDogMonster/RabidDog 1133@RabidFeralDogMonster/RabidDogLargeFarmlandsNoName 2500@RamGiant/RamGiant 2500@RamGiant/RamGiantQuarry 800@RatMonster/RatMonster 800@RatMonster/RatMonsterPoison__ 800@RatMonster/RatMonsterPrison 1333@RumCarrier/PaleCrawler_ 1078@Sanctified/Floppy/SanctifiedFloppy 1700@Sanctified/Monstrosity/SanctifiedMonstrosity 1100@Sanctified/Snake/SanctifiedSnake 1033@Sanctified/Writhing/SanctifiedWrithing 1800@SandGolemancer/SandGolemancer 1000@SandLeaper02/DesertLeaper1_ 1333@SaplingMonster/TwigMonsterArchnemesis 2333@ScarecrowBeast/ScarecrowBeast 1149@Sentinels/TendrilSentinel1__ 1266@SerpentClanMonster/SerpentClan1 1266@SerpentClanMonster/SerpentClanCaster 1366@SerpentHusk/SerpentHusk__ 2249@SkeletalReaper/SkeletalReaper 1333@SkeletonProwler/SkeletonProwler_ 1333@SkeletonSnake 1333@SkeletonSnake/SandSkeletonSnake 1166@SnakeFlowerMan/BloomSerpent1 1633@SnakeHulk/SnakeHulk 2366@Spiker/Spiker3SanctumTrial__ 1042@Spiker/Spiker3_ 1000@SpittingSnake/SpittingSnake 1233@StonebackRhoa/BrambleRhoa 1233@StonebackRhoa/GoblinStonebackRhoa 1233@StonebackRhoa/StonebackRhoa 1166@SummonedPhantasm/DesertPhantasm 967@TentacleDemonFemale/TentacleWhipper 1166@TerracottaGuardians/TerracottaGuardianSceptre 1166@TerracottaGuardians/TerracottaGuardianSceptreAmbush__ 1750@TheCountsEliteGuardCorrupted/MeleeVariantB/CorruptedEliteBloater 1550@TheCountsEliteGuardCorrupted/VariantA/CorruptedEliteSpear_ 1100@TheCountsEliteGuardCorrupted/VariantB/CorruptedEliteToothy 2500@TheCountsGuardEliteCorruptedMageLessCorrupted/CorruptedEliteGuard 1700@TumourMonsters/Statue07/QimarMonstrositySpectre 1333@TwigMonsters/canopy/TwigMonster 1533@TwilightOrder/TwilightOrderExcavators/Cleaver/ExcavatorCleaver 1166@TwilightOrderSoldiers/TwilightOrderOfficer_ 1166@TwilightOrderSoldiers/TwilightOrderSoldier 1000@TwilightOrderSorceror/TwilightOrderSorcerer 1200@TwilightOrderStigmata/TwilightOrderStigmataAxe_ 1433@TwilightOrderStigmata/TwilightOrderStigmataMace_ 2666@TwoheadedTitan/TwoHeadedTitan_ 1266@VaalConstructs/Golem/VaalConstructGolem 2000@VaalConstructs/Golem/VaalConstructGolemAncient 1666@VaalConstructs/Sentinel/VaalConstructSentinelGoldenNoEmerge 1666@VaalConstructs/Sentinel/VaalConstructSentinelNoEmerge_ 1000@VaalHumanoids/VaalHumanoidShieldLegs/VallHumanoidShieldLegs 1100@VaalHumanoids/VaalHumanoidSwordShield/VaalHumanoidSwordShield_ 2249@VaalMonsters/Living/BloodPriests/VaalBloodPriestFemale 2249@VaalMonsters/Living/BloodPriests/VaalBloodPriestMale 1050@VaalMonsters/Living/Minions/VaalMonkeyMinion_ 500@VaalMonsters/Living/Minions/VaalSnakeMinion 1866@VaalMonsters/Living/VaalArchivistLiving 1950@VaalMonsters/Living/VaalAxeThrower_ 1917@VaalMonsters/Living/VaalGoliathLiving_ 1166@VaalMonsters/Living/VaalGuardMortarLiving 1066@VaalMonsters/Living/VaalShapeshifter_ 1066@VaalMonsters/Living/VaalStormcaller 1733@VaalMonsters/Zealots/VaalFlayedDaggersBloodUltimatium 1433@VaalMonsters/Zealots/VaalFlayedKnifestickBloodUltimatium 1433@VaalMonsters/Zealots/VaalFlayedKnifestickChaosUltimatium 1433@VaalMonsters/Zealots/VaalFlayedKnifestickColdUltimatium 1433@VaalMonsters/Zealots/VaalFlayedKnifestickFireUltimatium 1433@VaalMonsters/Zealots/VaalFlayedKnifestickLightning__Ultimatium 1250@VaalMonsters/Zealots/VaalFlayedSpearBloodUltimatium 1733@VaalMonsters/Zealots/VaalZealotDaggersBannerPatrolSpectre 1733@VaalMonsters/Zealots/VaalZealotDaggersBlood 1733@VaalMonsters/Zealots/VaalZealotDaggersChaos 1733@VaalMonsters/Zealots/VaalZealotDaggersCold_ 1733@VaalMonsters/Zealots/VaalZealotDaggersFire 1733@VaalMonsters/Zealots/VaalZealotDaggersLightning 1866@VaalSavage/CannibalTribeShaman 1000@VaalSavage/VaalSavageBeastMaster 1000@VaalSavage/VaalSavageBrute 1866@VaalSavage/VaalSavageShaman 1400@VaalSavage/VaalSavageStalker 1483@VaseMonster/VaseMonsterSpectre 1200@VultureRegurgitator/VultureRegurgitator_ 1516@VultureZombie/VultureDemonSpectre 733@WereCat/TigerChimeral 1125@Werewolves/WerewolfMoonClan1 1166@Werewolves/WerewolfPack1 1333@WingedCreature/WingedCreature 1266@WingedFiend/CrawGull 1266@WingedFiend/WingedFiend 866@Wolves/FungalWolf1_ 866@Wolves/RottenWolf1_ 866@Wolves/Wolf1 1966@ZombieTreasureHunters/IllFatedExplorer1 2500@Zombies/CourtGuardZombieAxe 2500@Zombies/Farmer/FarmerZombieMedium 2500@Zombies/Lumberjack/LumberingDrownedDryUnarmed 2500@Zombies/Lumberjack/LumberingDrownedUnarmed 2500@Zombies/Maraketh/MarakethZombie 2500@Zombies/UpperPrison/PrisonZombieUnarmed_
+MeleeAtAnimationSpeed2 1166 1500@ChaosGodJaguar/ChaosGodJaguar_ 1167@PrisonTorturerZombieMonster/ZombieTorturer 3000@TitanWalker/TitanWalker 1866@VaalMonsters/Living/VaalGoliathLiving_
+MeleeAtAnimationSpeedBoss 2000 1544@ChaosGodOwlBoss/ChaosGodOwlBossMinion 1544@ChaosGodOwlBoss/IcyOwlBossMinion1 1544@ChaosGodOwlBoss/IcyOwlBossMinion2 1433@GreatWhiteOne/GreatWhiteOneMinion1 1433@GreatWhiteOne/GreatWhiteOneMinion2 1633@HyenaMonster/RathbreakerBossMinion1 1633@HyenaMonster/RathbreakerBossMinion2 2266@LeagueIncursionNew/MiniBosses/SoulCoreQuadrillaBoss/SoulCoreQuadrillaMinion
+MeleeAtAnimationSpeedBow 1583 1500@Skeletons/Basic/GraveSkeletonBowHusbandWife 1000@VaalMonsters/ViperLegionnaire/ViperLegionnaireBow_
+MeleeAtAnimationSpeedCold 1250 1333@LeagueAncestral/StandaloneTasalio/RiptideStandalone
+MeleeAtAnimationSpeedComboTEMP 1166 1350@BloodFeverKarui/BloodFeverHook 1416@BloodFeverKarui/BloodFeverSpear 1417@BloodMonsters/BloodCarrier1 3133@BoneCultists/BoneCultists_Beast/BoneCultistBeast 1367@Breach/BreachFodderDemonicSpikeThrower 1400@Breach/Monsters/FingerDemon/FingerDemon 1066@Breach/Monsters/HandSpider/HandSpider 1133@CageSkeleton/CageSkeleton_ 1333@CrazedCannibalPicts/PictFemaleDaggerDagger 1500@CrazedCannibalPicts/PictMaleAxe 1583@DemonSpiders/BlackStrider 2200@DemonSpiders/BlackStriderSanctumTrial 1000@FallenGods/FallenGodsStalkerFoundry_ 1016@Goblins/GoblinSpearman/GoblinSpearman 1599@Goblins/GoblinStabber 1599@Goblins/GoblinStabberNoSkull 1666@Goblins/GoblinStiltsFighter/GoblinStiltsFighter 1466@HarpyMonster/MagmaHarpy/MagmaHarpy 1466@HarpyMonster/RavenHarpyShrikeIsland 2333@IgguranRaider/BladeStalker 2333@IgguranRaider/BladeStalkerPale 2666@KaruiSpiritTortoise/SpiritTortoise_ 1833@LeagueExpeditionNew/Expedition2/Fodder/TumourStatue2Expedition 1266@LeagueExpeditionNew/Expedition2/ParasiteFaction/OctopusParasiteExpedition 1200@LeagueExpeditionNew/RatMonster/ExpeditionRat 683@LeagueHellscape/FleshFaction/HellscapeFleshFodder3_ 1050@LeagueIncursionNew/Thaumaturge/MonkeyExperiment 1833@LeagueIncursionNew/Transcended/VaalHumanoidBladeHandsIncursion 1266@LeagueIncursionNew/Transcended/VaalHumanoidStalkerIncursion 1050@Monkeys/MonkeyJungle 1000@Monkeys/MonkeyJungleTamed 1311@Mutewind/MutewindBoy 1333@Mutewind/MutewindMan2HSpear 1300@Mutewind/MutewindManDualSword 1500@Mutewind/MutewindManSpearShield_ 1641@Mutewind/MutewindWomanDualDaggerCorroded__ 1442@Mutewind/MutewindWomanDualSword 1333@Mutewind/MutewindWomanSpearCorrodedEliteSpectre_ 1333@Mutewind/MutewindWomanSpearCorroded__ 1500@Mutewind/MutewindWomanSpearShield 1000@PrisonStalker/UpperPrisonStalker 1466@Sanctified/Spider/SanctifiedSpider 1833@Sanctified/Tentacle/SanctifiedTentacle 967@ShellMonster/ShellMonster 967@ShellMonster/ShellMonsterPoison_ 1000@Stalker/Stalker 1149@Taniwha/RiverTaniwhaNoJank 1533@TheCountsEliteGuardCorrupted/Ranged/CorruptedEliteRanger_ 1333@Urchins/SlingUrchin1 1833@VaalHumanoids/VaalHumanoidBladeHands/VaalHumanoidBladeHands 1266@VaalHumanoids/VaalHumanoidStalker/VaalHumanoidStalker 1466@VaalMonsters/Living/VaalEagleKnightLiving 1750@VaalMonsters/Living/VaalOverseerLiving_ 1500@VaalMonsters/Machinarium/VaalGuards/UndeadGuardDaggers 1366@VaalMonsters/Machinarium/Wraith/ProwlingShade 766@VaalSavage/CannibalTribeDagger 1245@VaalSavage/CannibalTribeSpearMelee 2333@VaalSavage/CannibalTribeSpearThrower 1000@VaalSavage/VaalSavageBrute 766@VaalSavage/VaalSavageDagger_ 1500@VaalSavage/VaalSavageSpearMelee 799@VaalSavage/VaalSavageSpearThrower_
+MeleeAtAnimationSpeedFire 1400 2378@Goblins/Beast/FireBeastBoss/FireBeastBossMinion2 1066@Goblins/GoblinMiner/GoblinMinerTorch 1750@LeagueAncestral/StandaloneNgamahu/BlackbarkDemolisherStandalone 1166@LeagueHellscape/DemonFaction/HellscapeDemonElite1_ 900@LeagueHellscape/DemonFaction/HellscapeDemonFodder3_ 1500@MarAcolyte/MarAcolyte 2333@UndeadMarakethPriest/UndeadMarakethPriest 1250@VaalMonsters/Zealots/VaalFlayedSpearFireUltimatium 2500@Zombies/Burned/BurnedLumberjackUnarmed
+MeleeAtAnimationSpeedFireCombo35 1333
+MeleeAtAnimationSpeedLightning 1333 1166@LeagueHellscape/FleshFaction/HellscapeFleshFodder4_ 7133@TwilightOrder/TwilightOrderExcavators/Maul/ExcavatorMaulSpectre 1250@VaalMonsters/Zealots/VaalFlayedSpearLightningUltimatium_ 1250@VaalMonsters/Zealots/VaalZealotSpearLightning
+MeleeAtAnimationSpeedUnique 1466 1500@Bird2/MutantBird2Minion1 1500@Bird2/MutantBird2Minion2 1666@LeagueExpeditionNew/Expedition2/ParasiteFaction/ParasiteHostMonsterExpedition 1700@MarakethSanctumTrial/Boss/Shakari/ShakariDuoMinion 1700@MarakethSanctumTrial/Boss/Shakari/ShakariMinion1_ 1700@MarakethSanctumTrial/Boss/Shakari/ShakariMinion2 2266@Quadrilla/IcyQuadrillaBossMinion2 2266@Quadrilla/QuadrillaBossMinion1 2266@Quadrilla/QuadrillaBossMinion2
+MeleeGiantStarfishTentacle1 2133
+MeleeMudBurrowerBite 1500
+MeleeMudBurrowerLeftCleave 2000
+MeleeMudBurrowerRightCleave 2000
+MudBurrowerGoopExplode 5666
+MudBurrowerMaggotSummon 5666
+MutewindBanditWomanLeap 1666
+QuillCrabSpikeBurst 1995
+QuillCrabSpikeBurstPoison 1995
+QuillCrabSpikeBurstTropical 1995
+QuillCrabSpikeShrapnel 1995
+QuillCrabSpikeShrapnelPoison 1995
+RisenArbalestBasicProjectile 1500
+RisenArbalestRainOfArrows 2000
+RisenArbalestSnipe 2000
+SSMJellyfishNettlerMinions 2000
+SerpentClanCurse 2433
+SerpentClanTailWhip 2433
+ShellMonsterDeathMortar 3000
+ShellMonsterDeathMortarPoison 3000
+ShellMonsterFirehose 3000
+ShellMonsterSprayMortar 3000
+ShellMonsterSprayMortarPoison 3000
+SkelemancerSkelenado 3000
+SpookyGhostLightningBounce 1500
+SpookyWraithProjectileExplosionCold 2500
+TBAbyssCarrionWingBeam 2000
+TBBreachElitePaleLightningBoltSpammableLeft 1633
+TBExcavatorSceptreErraticBeam 3111
+TBHellscapePaleLightningBoltSpammableLeft 1633
+TBVaalPyramidBeam 3000 1166@VaalConstructs/Pyramid/VaalConstructPyramidAncientActivated
+TCExcavatorOrbCharge 1500
+TCHellscapePaleElite2Charge 1000
+TCRathbreakerDrivebyCharge 1300
+TCTwilghtOrderSoldierCharge 1755
+UrchinSlingProjectile 1733
+VaalBloodPriestDetonateDead 2266
+VaalBloodPriestExsanguinate 2200
+VaalBloodPriestSoulrend 3466
+VaalHumanoidShockRifle 4266
+VaalZealotLightningSpark 1250
+VaalZealotLightningSparkNova 1250
+]]
 local _initialized = false
 local _BuildExportPoE2 = nil
 local _currentJewelTemplate = nil
@@ -262,6 +524,23 @@ local function compoundIgnites()
 			return calcs -- every new build gets the same table
 		end
 		calcs.compoundsIgnites = true
+		-- 1.0.0 notes: the scaling meant for the base Physical Attack Damage of a Spectre or Tamed Beast "were instead
+		-- applying to all of their damage". Fixed, Spells and flat added damage lose about 25% at gem level 10, 55% at 20
+		-- and 70% at 30, which is the ratio of the ally and the monster damage table that Preview still pays on
+		-- everything. Reading the ally table for the weapon leaves only the server's 25% on the rest.
+		local buildMods = calcs.buildActiveSkillModList
+		function calcs.buildActiveSkillModList(env, activeSkill)
+			local name = activeSkill.activeEffect.grantedEffect.name or ""
+			if not (name:match("^Spectre") or name:match("^Companion")) then
+				return buildMods(env, activeSkill)
+			end
+			local tables = env.data
+			local monster = tables.monsterDamageTable
+			tables.monsterDamageTable = tables.monsterAllyDamageTable
+			local ok, err = pcall(buildMods, env, activeSkill)
+			tables.monsterDamageTable = monster
+			if not ok then error(err, 0) end
+		end
 		local offence = calcs.offence
 		function calcs.offence(env, actor, activeSkill)
 			local mods, cfg = activeSkill.skillModList, activeSkill.skillCfg
@@ -686,6 +965,60 @@ function ENGINE_INIT()
 		local drill = data.skills["PerforatePlayer"].statSets[2]
 		drill.baseMods = drill.baseMods or { }
 		table.insert(drill.baseMods, modLib.createMod("SkillData", "LIST", { key = both, value = true }, "", 0, 0))
+	end)
+	-- A captured monster acts for as long as its animation plays. The client's monster.ot sets
+	-- action_attack_or_cast_time_uses_animation_length = 1 for every monster, and playersummonedminionbase.ot takes it
+	-- back for summoned Minions with the remark that this "should not apply to all minions (eg spectres)". Preview knows
+	-- only the CastTime column, 1 second wherever nobody filled it, and the attack time of the monster. Only a longer
+	-- animation counts: that a shorter one speeds a monster up has not been seen.
+	pcall(function()
+		local function timed(id, ms)
+			local key, src = id .. "@" .. ms, data.skills[id]
+			if data.skills[key] or not src then return src and key end
+			local copy = { }
+			for k, v in pairs(src) do copy[k] = v end
+			local rate = src.levels and src.levels[1] and src.levels[1].attackSpeedMultiplier or 0
+			copy.statSets = { }
+			for i, set in ipairs(src.statSets) do
+				local own = { baseMods = { unpack(set.baseMods or { }) } }
+				for k, v in pairs(set) do if k ~= "baseMods" then own[k] = v end end
+				table.insert(own.baseMods, modLib.createMod("SkillData", "LIST", { key = "castTimeOverride", value = ms / (1000 + 10 * rate) }, "", 0, 0))
+				table.insert(own.baseMods, modLib.createMod("SkillData", "LIST", { key = "castTimeOverridesAttackTime", value = true }, "", 0, 0))
+				copy.statSets[i] = own
+			end
+			data.skills[key] = copy
+			return key
+		end
+		local ms, own = { }, { }
+		for line in CAPTURED_ACTION_MS:gmatch("[^\n]+") do
+			local id, usual, rest = line:match("^(%S+) (%d+)(.*)$")
+			ms[id], own[id] = usual, { }
+			for t, monster in rest:gmatch("(%d+)@(%S+)") do own[id]["Metadata/Monsters/" .. monster] = t end
+		end
+		for monster, entry in pairs(data.spectres) do
+			-- 1.0.0 notes: flat added Attack Damage now follows the strength of a Spectre or Tamed Beast as well.
+			if (entry.damage or 1) ~= 1 and not entry.damageFixup then
+				table.insert(entry.modList, modLib.createMod("AddedDamage", "MORE", (entry.damage - 1) * 100, entry.name .. " Damage Multiplier", ModFlag.Attack, 0))
+			end
+			-- 1.0.0 notes: Bind Spectre costs "up to 35%" less Spirit "for monsters with lower life and damage, scaling to no
+			-- change for monsters with very high life and damage". Gem panels: 19 (29 before), 32 (50), 39 (55), 58 (67) and 84
+			-- (84). A saving of 35% up to an old cost of 50 that falls evenly to nothing at 80 gives all five.
+			if (entry.spectreReservation or 0) > 0 and (entry.companionReservation or 0) > 0 then
+				local size = math.floor(((entry.companionReservation + 0.15) / 30) ^ 2 * 20 + 0.5) / 20
+				local cost = 50 * size ^ 0.75
+				entry.spectreReservation = math.floor(cost * math.min(1, math.max(0.65, 0.65 + 0.35 * (cost - 50) / 30)))
+			end
+			local unpaid = { }
+			for i, id in ipairs(entry.skillList or { }) do
+				local t = ms[id] and (own[id][monster] or ms[id])
+				local src = data.skills[id]
+				local attack = src and src.skillTypes and src.skillTypes[SkillType.Attack]
+				local known = src and (attack and entry.attackTime or src.castTime) or 0
+				entry.skillList[i] = t and tonumber(t) > known * 1000 and timed(id, t) or id
+				unpaid[i] = t == "0"
+			end
+			for i = #(entry.skillList or { }), 1, -1 do if unpaid[i] then table.remove(entry.skillList, i) end end
+		end
 	end)
 	pcall(ENGINE_ADJUST_PARTIAL_CONDITIONS)
 	-- Runtime shim for upstream PoB2 CrossbowAmmoSkill ManaCost wipe (`CalcOffence.lua:402 + 1435`):

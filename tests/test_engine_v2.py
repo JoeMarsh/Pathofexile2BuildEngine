@@ -271,7 +271,7 @@ def test_minion_support_legality_act1_openers_and_spectre_metadata() -> None:
     ) == "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptre"
     terracotta = next(s for s in gd.spectres if s.name == "Terracotta Soldier")
     assert terracotta.id == "Metadata/Monsters/TerracottaGuardians/TerracottaGuardianSceptre"
-    assert int(round(terracotta.spectre_reservation)) == 53
+    assert int(round(terracotta.spectre_reservation)) == 37  # 53 before the lower Spirit costs of 1.0.0
 
     spectre_entry = ArchiveEntry.from_dict({
         "archetype_key": "Infernalist__Summon Spectre",
@@ -1529,7 +1529,7 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     from poe2_engine.optimizer import default_captured_minion
 
     crag_sp = gd.resolve_captured_minion(skill_minion_name="Crag Leaper", kind="spectre")
-    assert crag_sp is not None and crag_sp.kind == "spectre" and crag_sp.spectre_reservation == 34.0
+    assert crag_sp is not None and crag_sp.kind == "spectre" and crag_sp.spectre_reservation == 22.0  # 34 before 1.0.0
     assert is_unviable_sustained_captured_minion(crag_sp)
     def_sp = default_captured_minion(gd, gd.find_gem("Summon Spectre"), "Infernalist")
     assert def_sp is not None and def_sp.recommended and def_sp.life >= 1.0 and not is_unviable_sustained_captured_minion(def_sp)
