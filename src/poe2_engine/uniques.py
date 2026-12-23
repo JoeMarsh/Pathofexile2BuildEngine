@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
-from poe2_engine.config import HONEST_BOSS_CONFIG, BudgetTier
+from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG, BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.economy import EconomySnapshot
 from poe2_engine.gear import (
@@ -20,6 +20,7 @@ from poe2_engine.gear import (
     _pick_armour_runes,
     _stat_rune_for_axis,
     cap_charms_to_belt,
+    granted_skill_level,
 )
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, PoBRuntimeError, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
@@ -298,6 +299,11 @@ def format_unique_for_pob(
     if not lines:
         return ""
     sa = _normalize_stat_axis(stat_axis)
+    if main_gem_name:
+        # Preview reads an open range as the middle, level 11. The main skill gets the level its budget pays for.
+        level = granted_skill_level(BUDGET_TIERS[tier_name].rare_tier if tier_name in BUDGET_TIERS else tier_name)
+        lines = [re.sub(rf"(Grants Skill: Level )\(\d+-\d+\)(?= {re.escape(main_gem_name)}$)", rf"\g<1>{level}", ln)
+                 for ln in lines]
 
     # Never fabricate a skill variant. Use the lowest exported roll when the
     # market only quotes the base rather than a particular gem and level.

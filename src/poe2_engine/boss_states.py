@@ -14,6 +14,10 @@ from .verifier import _probabilistic_uptime
 EXPOSURE_SUPPORTS = {"fire exposure": "ignite_chance", "lightning exposure": "shock_chance", "cold exposure": ""}
 EXPOSURE_SECONDS = SHOCK_SECONDS = CRITICAL_WEAKNESS_SECONDS = 8.0
 PRESENCE_METRES = 4.0
+# Share of the 6 seconds after a point in a 1.0 boss fight that the boss spends within 2.3 metres of where it stood.
+# Films: 41.75 of 103.5 s against ranged players and 62 of 124 s against melee players, 40% and 50%.
+# These are the low ends when the windows are drawn again at random (5% of the draws are lower).
+BOSS_ON_GROUND = {"ranged": .28, "melee": .42}
 
 
 def two_active(chance: float, hits_per_second: float, seconds: float) -> float:
@@ -60,10 +64,29 @@ def boss_in_presence(main_gem, stats) -> bool:
     return allowed("withering_presence_boss_contact", "ranged_contact")
 
 
+def shocked_ground_share(main_gem, stats) -> float:
+    """Share of the Shocked Ground of Charged Mark during which the boss stands in it. Outside it is not Shocked."""
+    if stats.cannot_shock or not allowed("charged_mark_shocked_ground", "boss_on_ground", actor=main_gem.name):
+        return 0.0
+    return BOSS_ON_GROUND["melee" if "melee" in (main_gem.tags or ()) else "ranged"]
+
+
 def armour_stays_broken(witnesses) -> bool:
-    """A second skill that Consumes the broken Armour leaves the enemy immune to it for a second (KeywordPopups 176)."""
-    return (not any(w.consumes_armour_break and w.index != 1 for w in witnesses)
-            or allowed("armour_between_consumptions", "broken_for_payoff"))
+    """Does one skill keep the boss's Armour broken for 70% of the time, counting the hits that break it again?
+
+    A second skill that Consumes the broken Armour leaves the enemy immune to it for a second (KeywordPopups 176).
+    """
+    if (any(w.consumes_armour_break and w.index != 1 for w in witnesses)
+            and not allowed("armour_between_consumptions", "broken_for_payoff")):
+        return False
+
+    def share(w) -> float:
+        rate = w.speed * w.hit_chance / 100
+        if min(w.armour_break_per_hit, rate, w.armour_break_duration) <= 0 or w.consumes_armour_break:
+            return 0.0
+        rebuild = math.ceil(w.enemy_base_armour / w.armour_break_per_hit) / rate
+        return w.armour_break_duration / (w.armour_break_duration + rebuild)
+    return not witnesses or max(map(share, witnesses)) >= .70
 
 
 def smelting_stacks(main_gem, stats, witnesses, seconds: float = 60.0) -> int:

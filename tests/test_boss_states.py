@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from poe2_engine import official_credit
-from poe2_engine.boss_states import exposure_lasts, smelting_stacks, two_active
+from poe2_engine.boss_states import armour_stays_broken, exposure_lasts, smelting_stacks, two_active
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
 from poe2_engine.sim import simulate_boss_encounter
@@ -31,8 +31,25 @@ def earned(gd, name, st, *groups):
     return cfg, {row.rule_id for row in asked}
 
 
+BREAK = dict(armour_break_duration=15.0, enemy_base_armour=8063.0)
+
+
+@pytest.fixture
+def worker_groups():
+    worker = PoBWorker()
+
+    def first(items, *names):
+        result = worker.evaluate_spec(dict(
+            classId=2, ascendancyId=0, level=90, nodes=[], items=items, mainSocketGroup=1, config={"enemyIsBoss": "Pinnacle"},
+            includeGroupWitness=True, skills=[{"gems": [{"name": n, "level": 20, "quality": 0} for n in names], "includeInFullDPS": True}]))
+        assert result.ok, result.error
+        return next(w for w in result.group_witnesses if w.index == 1)
+    yield first
+    worker.close()
+
+
 def test_smelting_counts_full_breaks_of_the_linked_skill(gd):
-    breaker = dict(armour_break_per_hit=9000.0, armour_break_duration=15.0, enemy_base_armour=8063.0)
+    breaker = dict(armour_break_per_hit=9000.0, **BREAK)
     linked = lambda **values: group("Armour Breaker", "Uruk's Smelting", **{**breaker, **values})
     stacks = lambda skill, *groups: smelting_stacks(gd.find_gem(skill), stats(), groups)
     # The enemy stays broken for 15 seconds, so the four stacks come 15.5 seconds apart.
@@ -41,6 +58,27 @@ def test_smelting_counts_full_breaks_of_the_linked_skill(gd):
     assert stacks("Shield Wall", linked(armour_break_per_hit=0.0)) == 0
     assert stacks("Shield Wall", linked(consumes_armour_break=True)) == 0
     assert stacks("Perfect Strike", group("Armour Breaker", **breaker)) == 0, "another skill's break adds nothing"
+
+
+def test_broken_armour_needs_a_measured_break_that_lasts():
+    wall = group("Shield Wall", index=1)
+    breaker = lambda amount: group("Armour Breaker", armour_break_per_hit=amount, **BREAK)
+    assert not armour_stays_broken([wall, group("Earthquake")]), "a flag without an amount"
+    assert armour_stays_broken([wall, breaker(9000.0)])
+    assert armour_stays_broken([wall, breaker(800.0)]), "11 hits, 5.5 of 20.5 seconds"
+    assert not armour_stays_broken([wall, breaker(500.0)]), "17 hits, 8.5 of 23.5 seconds"
+    assert armour_stays_broken([]), "the search has no numbers yet"
+
+
+def test_styrns_ferocity_breaks_ten_percent_of_physical_damage(worker_groups):
+    mace = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Mace\nFortified Hammer\n--------\nImplicits: 0\n"
+                                       "Adds 100 to 200 Physical Damage\n"}
+    shield = {"slot": "Weapon 2", "raw": "Rarity: RARE\nTest Shield\nEffigial Tower Shield\n--------\nImplicits: 0\n"}
+    plain, linked = (worker_groups([mace, shield], "Shield Wall", *support)
+                     for support in ((), ("Styrn's Ferocity",)))
+    assert plain.armour_break_per_hit == 0
+    landed = linked.average_damage / (linked.hit_chance / 100)
+    assert linked.armour_break_per_hit == pytest.approx(.1 * landed), "all of it is Physical here"
 
 
 def test_a_linked_exposure_needs_its_ailment():
@@ -82,7 +120,8 @@ def test_states_without_numbers_ask_their_rule(gd):
                 stats(allocatedAscNotables=["Bullseye"], canApplyCriticalWeakness=True))
     slam = group("Earthquake", "Exploit Weakness", consumes_armour_break=True)
     assert asks("armour_between_consumptions", "conditionEnemyArmourBroken", "Shield Wall", stats(canArmourBreak=True), slam)
-    cfg, _ = earned(gd, "Shield Wall", stats(canArmourBreak=True), group("Earthquake"))
+    cfg, _ = earned(gd, "Shield Wall", stats(canArmourBreak=True),
+                    group("Earthquake", armour_break_per_hit=9000.0, **BREAK))
     assert cfg["conditionEnemyArmourBroken"]
 
 

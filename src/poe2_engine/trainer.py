@@ -22,10 +22,12 @@ from poe2_engine.gear import (
     GearPlan,
     giants_blood_weapon_types,
     eligible_offense_profiles,
+    granted_skill_level,
     optimize_weapon_base_pob,
     reselect_amulet_anoint,
     synthesize_gear_plan,
 )
+from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_source
 from poe2_engine.optimizer import (
     ASCENDANCY_SKILL_SEEDS,
     _MANA_SUSTAIN_SUPPORTS,
@@ -2741,6 +2743,16 @@ def _run_loadout(
     asc = game_data.find_ascendancy(cls, asc_name)
     gem = game_data.find_gem(skill_name)
     rng = random.Random(seed)
+    item_source = None
+    if is_item_main_skill(gem):
+        # The skill comes with a unique: lock it, pay for it, and use the sockets its level has.
+        if enable_uniques and tier.allow_uniques and not tier.is_ssf:
+            item_source = item_skill_source(game_data, gem, economy, eff_max_div)
+        if not item_source:
+            raise ValueError(f"{gem.name} needs a unique item that this budget cannot equip")
+        bp_locked_uniques = [item_source, *(u for u in bp_locked_uniques if u != item_source)]
+        tier = replace(tier, support_slots=min(
+            tier.support_slots, granted_support_sockets(granted_skill_level(tier.rare_tier))))
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     asc_low = asc.name.strip().lower()
@@ -3139,6 +3151,13 @@ def _run_loadout(
         )
         if bp_resolved_uniques:
             locked_uniques_set = {str(u["name"]) for u in bp_resolved_uniques}
+    if item_source and not bp_weapon_override:
+        # Swords and daggers have no entry above. The base item says how many hands the weapon needs.
+        base = game_data.uniques_by_name[item_source].get("base")
+        bp_weapon_override = next((kind for kind, rows in game_data.bases_by_type.items()
+                                   if kind in gem.weapon_types and any(row["name"] == base for row in rows)), None)
+        if (bp_weapon_override or "").startswith("One Hand"):
+            use_giants_blood = False
 
     # A two-handed plan must survive base selection, further mutations and export.
     # Preserve ordinary one-handed dual wield as a separate candidate.
@@ -3180,6 +3199,10 @@ def _run_loadout(
     # Pre-Tree Unique Inheritance & Build-Defining Seeding (so passive tree SA builds AROUND stat-stacking/mechanical uniques!)
     if enable_uniques and tier.allow_uniques and not tier.is_ssf and tier.max_uniques >= 1:
         if bp_resolved_uniques:
+            if item_source and blueprint is None and parent_dict and parent_dict.get("budget_tier") == budget_name and rng.random() < 0.65:
+                # Keep the other uniques of the parent, which only the locked slots may displace.
+                taken = {u["slot"] for u in bp_resolved_uniques}
+                bp_resolved_uniques += [u for u in parent_dict.get("equipped_uniques") or () if u.get("slot") not in taken]
             gear = _apply_saved_uniques(
                 game_data, gear, bp_resolved_uniques[: max(tier.max_uniques, len(bp_resolved_uniques))],
                 main_skill=gem.name, tier_name=tier.name,
@@ -6447,6 +6470,7 @@ def _train_on_simulator(
     run_identity = run.identity() if run is not None else None
     worker_inputs = run.fingerprint if run is not None else None
     base_episode = int(archive.total_episodes)
+    can_equip = enable_uniques and tier.allow_uniques and not tier.is_ssf
     archetypes = enumerate_archetypes(
         game_data,
         class_filter=class_filter,
@@ -6455,6 +6479,8 @@ def _train_on_simulator(
         tag_filter=tag_filter,
         all_skills=all_skills,
         one_button=one_button,
+        item_skills=tuple(g for g in game_data.active_gems if can_equip and is_item_main_skill(g)
+                          and item_skill_source(game_data, g, economy, eff_max_div)),
     )
     arch_map: dict[str, tuple[ClassInfo, AscendancyInfo, GemInfo]] = {
         f"{asc.name}::{gem.name}": (cls, asc, gem) for cls, asc, gem in archetypes

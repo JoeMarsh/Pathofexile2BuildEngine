@@ -400,8 +400,8 @@ def _evidence(neutral, cfg, paid, ground):
     signals = []
     if cfg.get("conditionEnemyFrozen") and paid.primer_skill_name:
         signals.append(f"{paid.primer_skill_name} builds {paid.primer_buildup_rate_pct_per_sec:.1f}% Freeze/s")
-    if ground is not None and cfg.get("conditionEnemyShocked"):
-        signals.append(f"{ground:.1f}% Shocked Ground coverage")
+    if ground is not None:
+        signals.append(f"Boss on Shocked Ground for {ground:.1f}% of the hits")
     elif cfg.get("conditionEnemyShocked") and st.shock_chance:
         signals.append(f"{st.shock_chance:.1f}% direct Shock chance")
     if cfg.get("conditionEnemyIgnited") and st.ignite_chance:

@@ -8957,7 +8957,7 @@
         "kind": "skill",
         "name": "Damage against a boss that counts as Shocked"
       },
-      "summary": "An activated Mark with Charged Mark leaves Shocked Ground at the target for 6 seconds. Until rules v3.17 the engine counted a boss as Shocked for the whole fight when crits renew the ground for 70% of the time, without asking a rule. Nothing shows how long a moving boss stays on it.",
+      "summary": "An activated Mark with Charged Mark leaves Shocked Ground at the target for 6 seconds. A boss is Shocked by it only while it stands in it, and the ground adds nothing to a stronger Shock. Up to rules v3.17 the engine counted the whole fight. Now it would pay 28% of the time against ranged and 42% against melee skills, and only for Sniper's Mark. Nothing is paid while the rule is unverified.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -8968,25 +8968,25 @@
           "chance_to_trigger_shocked_ground_on_mark_activated_%",
           "support_trigger_shocked_ground_on_mark_activate"
         ],
-        "validation": "130 saved builds at 55 points or more link Charged Mark. Where the ground alone pays, it is worth 1.16 to 1.34 times the damage, mostly in league start (Rapid Shot, Maul, Fragmentation Rounds, Armour Piercing Rounds, Rend, Shred). 48 of them are paid by the ground alone. At one seed closing it costs 1.4 to 6.9 points (Rapid Shot of a Titan 80.7 to 79.3, of an Infernalist 78.8 to 73.3).",
+        "validation": "130 saved builds at 55 points or more link Charged Mark, and the ground alone pays 48 of them, mostly in league start. Closed, then at the measured low ends, then for the whole fight: Rapid Shot of a Titan 79.3, 79.7, 80.7 points, of an Infernalist 73.8, 74.9, 78.8, Maul of a Stormweaver 70.2, 70.9, 71.9 (one seed).",
         "url": "https://poe2db.tw/us/Charged_Mark"
       },
       "verification_questions": [
-        "For what share of a boss fight does the boss stand on the Shocked Ground of Charged Mark?",
-        "Does the Shock end at once when the boss leaves the ground?"
+        "In a 1.0 boss fight with Sniper's Mark and Charged Mark, for what share of the time is the boss Shocked by the ground?",
+        "Does the player's Shock Magnitude change the Shock of the ground?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Read 1.0 boss fights with Charged Mark: share of time with the Shock icon and time after leaving the ground. Then pay that share.",
+        "next": "Find a 1.0 boss fight with Sniper's Mark and Charged Mark and read the Shock icon. The other four Marks stay unpaid until then.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Shock from the ground pays nothing on a boss until the rule is verified. Shock of the player's own hits is paid as before.",
-            "test": "tests/test_mark_search.py::test_shocked_ground_of_a_mark_asks_its_rule"
+            "note": "The ground never counts as Shock for a whole fight. Its share is priced for Sniper's Mark on bosses only and pays nothing until the rule is verified. Shock of the player's own hits is paid as before.",
+            "test": "tests/test_mark_search.py::test_open_rule_pays_the_ground_only_while_the_boss_stands_on_it"
           },
           "website": {
             "state": "partial",
-            "note": "The combo card names the ground and says that moving off it can interrupt the Shock."
+            "note": "The combo card names the ground and says that moving off it can interrupt the Shock. Its words \"against a stationary target\" have to change when the rule is verified, because the share already counts a moving boss."
           }
         }
       },
@@ -9021,7 +9021,7 @@
         "boss_on_ground": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of the fight in which a pinnacle or map boss stands on the ground. Its radius is 1.4 m at level 1 of the triggered skill and 2.3 m at level 20, so a boss leaves it within a few steps.",
+          "scope": "Share of the ground's 6 seconds in which a boss stands in it. Radius 1.4 m at level 1 and 2.3 m at level 20. Time that bosses stay within 2.3 m of a point in 6 second windows: 41.75 of 103.5 s against ranged players (2 fights) and 62 of 124 s against melee players (3 fights). The code holds the low ends, 28% and 42%. This stands in for the ground itself, which was filmed with Freezing Mark only.",
           "evidence": [
             {
               "namespace": "client",
@@ -9030,9 +9030,73 @@
               "kind": "client_text",
               "row": "KeywordPopups 146",
               "text": "Shocked Ground [Shock|Shocks] those standing in it, and lasts 6 seconds by default."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=x_z7VzxWLA8",
+              "conditions": "Ranged, Azarian: 25 of 66 s in 11 windows."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=dGPT95f2H6U",
+              "conditions": "Ranged, Arbiter of Ash: 16.75 of 37.5 s in 7 windows."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=f2wklRxzi8Q",
+              "conditions": "Melee, Azarian: 41 of 72 s in 12 windows."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=YuqvRKtdjV8",
+              "conditions": "Melee, Arbiter of Divinity: 11.25 of 22 s in 4 windows."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=0KBPLyeRS_o",
+              "conditions": "Melee, Arbiter of Divinity: 9.75 of 30 s in 5 windows."
             }
           ],
-          "next": "Measure it on film."
+          "next": "Read the Shock icon in a 1.0 boss fight with Sniper's Mark and Charged Mark."
+        },
+        "leaving_the_ground": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The Shock of the ground ends as soon as the boss steps off. It does not add to another Shock, the strongest one counts.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 146",
+              "text": "Shocked Ground [Shock|Shocks] those standing in it, and lasts 6 seconds by default."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=dGPT95f2H6U",
+              "conditions": "38.75 to 44.95 s and 162.2 to 162.5 s: the 44% Shock icon goes while the ground still sparks behind the boss. Charged Mark is inferred from the 44% Shock at each Freeze."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=F_895wMk530",
+              "conditions": "21.3 to 25.5 s: the icon shows 44%, and the weaker Shock of the hits shows again afterwards."
+            }
+          ]
         }
       }
     },
@@ -9213,7 +9277,7 @@
         "kind": "state",
         "name": "Fully Broken Armour for the payoff skill"
       },
-      "summary": "A second skill with Exploit Weakness consumes the broken Armour, and the enemy is then immune to it for one second. The engine counted the Armour as broken for every hit of the main skill.",
+      "summary": "A second skill with Exploit Weakness consumes the broken Armour, and the enemy is then immune to it for one second. In ten replayed builds a Shield Wall that explodes with each such slam almost never met broken Armour, whichever comes first, so its explosions are paid against intact Armour.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -9224,20 +9288,26 @@
           "support_gem_consume_enemy_fully_broken_armour_to_gain_damage_+%_final",
           "cannot_break_armour"
         ],
-        "validation": "12 saved builds at 50 points or more: 11 Shield Walls that slam with Exploit Weakness and one Armour Breaker. The state is worth 1.23 to 1.28 times the damage on the measured leaders. At one seed closing it costs a Shield Wall 1.6 points together with Uruk's Smelting."
+        "validation": "Replay of ten saved builds in both orders, with and without the immunity: 0 to 1.3% of the explosions met broken Armour. Paid for every hit, the state would give 1.2 to 1.9 points to three Hardcore builds. Builds without Exploit Weakness pay it only if one skill keeps the Armour broken for 70% of the time, by a measured amount. 23 checked leaders reach 88 to 97%."
       },
       "verification_questions": [
-        "Do the segments of Shield Wall explode before or after the slam consumes the broken Armour?"
+        "Does the second wall in a row meet broken Armour when a warcry without Exploit Weakness sets it off between two slams?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Order slam, consumption and wall explosion on film, then pay the hits that land on broken Armour.",
+        "next": "Model several triggers of one wall with their own cooldowns. Only then does the order of slam and explosion matter: 7 of 18 or 11 of 18 filmed walls would meet broken Armour. No player with Exploit Weakness is on film yet, 9 of 2,604 Shield Wall characters use it.",
         "systems": {
           "trainer": {
             "state": "partial",
             "note": "A build whose second skill consumes the broken Armour pays its main skill against intact Armour until the rule is verified. Armour that nobody consumes is paid as before.",
-            "test": "tests/test_boss_states.py::test_states_without_numbers_ask_their_rule",
+            "test": "tests/test_armour_cycle.py::test_a_wall_never_meets_broken_armour_when_each_slam_consumes_it",
             "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "The bridge reads the amount of Styrn's Ferocity, 10% of the Physical damage of a hit. Preview only knows that the skill can break Armour.",
+            "test": "tests/test_boss_states.py::test_styrns_ferocity_breaks_ten_percent_of_physical_damage"
           }
         }
       },
@@ -9268,7 +9338,7 @@
         "broken_for_payoff": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of the main skill's damage that lands while the Armour is broken.",
+          "scope": "Share of the main skill's damage that lands while the Armour is broken. Zero when every trigger of the wall is a slam with Exploit Weakness. Open when warcries set off some of the walls.",
           "evidence": [
             {
               "namespace": "client",
@@ -9277,6 +9347,13 @@
               "kind": "client_text",
               "row": "KeywordPopups 176",
               "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=FMKabMYBYjA",
+              "conditions": "12.5 to 106.3 s, a Titan without Exploit Weakness: 18 wall explosions, 14 of them started by three warcries in turn. The marker for broken Armour shows before 15."
             }
           ],
           "next": "Frame order of one slam on film."
@@ -9659,6 +9736,92 @@
             }
           ],
           "next": "No film distance exists for these skills. Crossbow players stood within 4 metres in 13 of 17 read shots, but their skill rewards it."
+        }
+      }
+    },
+    {
+      "id": "item_granted_main_skill",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "Benevolence"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Tear Through Reality"
+      },
+      "summary": "A skill that a unique grants can be the main damage skill, but only with that unique equipped, at the level the item has and with the sockets of that level. Only the dash would be paid, once per cooldown, and not the tear in Ready Stance. While the rule is unverified the search offers no such build.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills, GrantedEffectsPerLevel and GrantedSkillSocketNumbers of Tear Through Reality. Public 1.0 builds of the Acolyte of Chayula use it.",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "Client, Preview and PoE2DB agree on 531% attack damage, 4 s cooldown and 35 mana at level 19. Preview read the open level range of the sword as 11 and ignored its Ignite line. Both are corrected."
+      },
+      "verification_questions": [
+        "Does the dash still hit when the skill is used in Ready Stance?",
+        "How often do 1.0 players press the skill on footage, and does its Ignite last until the next use?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Compare a trained build with 1.0 footage. Then check the parts, hits and cost of the other item skills before any of them joins ITEM_MAIN_SKILLS.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "The verifier refuses the skill without its item or with more supports than the item has sockets.",
+            "test": "tests/test_item_granted_main_skill.py::test_skill_needs_its_unique"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "The bridge makes the weapon's own Ignite magnitude count. Neither Preview nor Official does.",
+            "test": "tests/test_item_granted_main_skill.py::test_ignite_magnitude_of_the_weapon_counts"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Closed: the search offers the skill to no build until the rule is verified. Then it locks the cheapest unique that grants the skill and pays for it. The price is that of any roll, a level 19 one may cost more.",
+            "test": "tests/test_item_granted_main_skill.py::test_closed_rule_offers_no_such_build"
+          }
+        }
+      },
+      "parts": {
+        "level_and_sockets": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Benevolence grants the skill. The level of the item sets the damage and the number of support sockets: two from level 1, three from 10, four from 15, five from 20.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "TearThroughRealityPlayer",
+              "ids": []
+            },
+            {
+              "namespace": "preview",
+              "kind": "preview_description",
+              "revision": "41e35bb347da548efd7398d31b14945ab56e0cc5",
+              "text": "Grants Skill: Level (1-20) Tear Through Reality"
+            }
+          ]
+        },
+        "dash": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "One hit per cooldown of 4 seconds, 531% attack damage at level 19. Not seen yet: whether the dash still hits in Ready Stance and how often players use it.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 1261",
+              "text": "Dash through an enemy or target location, dealing damage as you travel."
+            }
+          ],
+          "next": "Compare a trained build with 1.0 footage."
         }
       }
     }

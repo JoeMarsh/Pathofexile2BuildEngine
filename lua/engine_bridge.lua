@@ -516,6 +516,20 @@ function ENGINE_ADJUST_PARTIAL_CONDITIONS()
 			end
 		end
 	end
+	-- "Magnitude of Ignite inflicted with this weapon" (Benevolence) asks for a weapon flag that no ailment carries, so it
+	-- never counted. Its condition already names the hand that struck.
+	local parse = modLib.parseMod
+	modLib.parseMod = function(line, ...)
+		local mods, extra = parse(line, ...)
+		if type(mods) == "table" and type(line) == "string" and line:lower():find("inflicted with this weapon", 1, true) then
+			for _, mod in ipairs(mods) do
+				if mod.name == "AilmentMagnitude" then
+					mod.flags = bit.band(mod.flags or 0, bit.bnot(ModFlag.Weapon))
+				end
+			end
+		end
+		return mods, extra
+	end
 	for line, entry in pairs(modLib.parseModCache or {}) do
 		if type(entry[1]) == "table" and (line:find("Open Weakness", 1, true) or line:find("not Poisoned", 1, true)) then
 			for _, mod in ipairs(entry[1]) do adjust(mod) end
@@ -596,6 +610,16 @@ function ENGINE_INIT()
 		data.skills["SupportControlledDestructionPlayer"].statSets[1].statMap["support_controlled_destruction_spell_damage_+%_final"] = {
 			modLib.createMod("Damage", "MORE", nil, "", bit.bor(ModFlag.Hit, ModFlag.Spell), 0),
 		}
+	end)
+	-- Styrn's Ferocity: Physical Hits against a Crushed enemy break its Armour by 10% of their damage. Preview only knows
+	-- that the supported skill can break Armour, not by how much.
+	pcall(function()
+		local map = data.skillStatMap["crushed_target_%_physical_damage_taken_as_armour_break"]
+		for _, mod in ipairs(map) do
+			if mod.name == "PhysicalDamageAsArmourBreak" then return end
+		end
+		table.insert(map, modLib.createMod("PhysicalDamageAsArmourBreak", "BASE", nil, "", 0, 0,
+			{ type = "ActorCondition", actor = "enemy", var = "Crushed" }))
 	end)
 	-- "Your Trap Limit is 5". Preview looks for the constant in the wrong table and starts at zero.
 	pcall(function()

@@ -32,6 +32,26 @@ def test_refresh_partial_reapply_consume_and_expire():
     assert state.amount == 50
 
 
+def test_consumed_armour_cannot_be_broken_for_a_second():
+    state = ArmourState(100)
+    wall, slam = hit(armour_break_per_hit=120), hit(consumes_armour_break=True)
+    assert not state.hit(0, wall)
+    assert state.hit(2, slam)
+    assert not state.hit(2, wall) and state.amount == 0, "the wall of the same instant breaks nothing"
+    assert not state.hit(2.9, wall) and not state.fully_broken(2.9)
+    assert not state.hit(3, wall) and state.fully_broken(3)
+
+
+@pytest.mark.parametrize("order", [("slam", "wall"), ("wall", "slam")])
+def test_a_wall_never_meets_broken_armour_when_each_slam_consumes_it(order):
+    parts = dict(wall=hit(armour_break_per_hit=120), slam=hit(consumes_armour_break=True))
+    state, met = ArmourState(100), dict(wall=0, slam=0)
+    for use in range(40):
+        for part in order:
+            met[part] += state.hit(use * 1.5, parts[part])
+    assert met["wall"] == 0 and met["slam"] >= 19
+
+
 def test_refresh_inherits_duration_and_prevents_further_break_until_expiry():
     state = ArmourState(100)
     source = hit(armour_break_per_hit=110, breaks_below_zero=True, armour_break_duration=18.75)

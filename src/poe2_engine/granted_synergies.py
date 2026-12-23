@@ -20,6 +20,52 @@ def _grants(gd: GameData, text: str) -> Iterator[GemInfo]:
             yield skill
 
 
+# Skills of unique items that may be the main damage skill. Each needs its own check of parts, hits and cost first.
+ITEM_MAIN_SKILLS = frozenset({"Tear Through Reality"})
+
+# GrantedSkillSocketNumbers of the client, by skill level. "Item and Ascendancy Skill socket number only increases
+# with item or player level", so a Jeweller's Orb does not help.
+_GRANTED_SOCKETS = ((20, 5), (15, 4), (10, 3), (1, 2))
+
+
+def is_item_main_skill(skill: GemInfo) -> bool:
+    return skill.from_item and skill.name in ITEM_MAIN_SKILLS
+
+
+def granted_support_sockets(level: int) -> int:
+    return next((sockets for floor, sockets in _GRANTED_SOCKETS if level >= floor), 0)
+
+
+def item_skill_source(gd: GameData, skill: GemInfo, economy: Any, max_divines: float) -> str | None:
+    """Cheapest unique in the budget whose current version grants the skill. Without the rule there is no such build."""
+    from .official_credit import allowed
+    from .uniques import _active_unique_text
+
+    if not allowed("item_granted_main_skill", "dash", actor=skill.name, source="search"):
+        return None
+
+    offers = [
+        (float(economy.price_of_unique(unique["name"], default_divines=3.0)), unique["name"])
+        for unique in gd.uniques
+        if any(m[1].strip() == skill.name.lower()
+               for m in _GRANTS_SKILL_RE.finditer(_active_unique_text(unique.get("raw") or "")))
+    ]
+    return min((offer for offer in offers if offer[0] <= max_divines), default=(0.0, None))[1]
+
+
+def item_skill_grant(items: Any, skill: GemInfo, active_set: int = 1) -> tuple[str, int] | None:
+    """Slot and level of the equipped item that grants the skill on the active weapon set."""
+    from .offering import _weapon_set
+
+    for item in items or ():
+        if _weapon_set(item.get("slot") or "") not in (0, active_set) or not item.get("enabled", True):
+            continue
+        match = re.search(rf"Grants Skill: Level (\d+) {re.escape(skill.name)}\s*$", item.get("raw") or "", re.M)
+        if match:
+            return item["slot"], int(match[1])
+    return None
+
+
 def _copy_candidate(main: GemInfo) -> bool:
     # A projectile that leaves a detonatable payload can create multiple targets
     # for the same detonator. The presence of copies alone does not grant hits.

@@ -2893,7 +2893,7 @@ def infer_earned_config(
         freeze_dc = compute_freeze_duty_cycle(
             main_gem, list(support_names), eval_stats, active, one_button=one_button
         )
-        if has_sustained_shock(eval_stats, active, utility_groups, freeze_dc, one_button):
+        if has_sustained_shock(eval_stats, active):
             cfg["conditionEnemyShocked"] = True
         else:
             cfg.pop("conditionEnemyShocked", None)
@@ -3390,6 +3390,7 @@ def _build_spec_dict(
     if one_button and skills:
         skills[0]["oneButton"] = True
     from poe2_engine.data_extractor import has_pyromantic_pact
+    from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_grant
 
     has_brutality = any("brutality" in s.name.lower() for s in supports)
     has_pyro_spec = has_pyromantic_pact(game_data, nodes)
@@ -3409,6 +3410,12 @@ def _build_spec_dict(
         and nodes
         and any(str(game_data.nodes.get(int(nid), {}).get("name", "")).strip().lower() == "chaos inoculation" for nid in nodes)
     )
+    if is_item_main_skill(main_gem):
+        # The item sets the level and the sockets, and Preview replaces quality with 0. Without the item there is no skill.
+        slot, level_of_item = item_skill_grant(gear.items, main_gem, active_weapon_set) or (None, 0)
+        gems = skills[0]["gems"]
+        gems[0].update(level=max(1, level_of_item), quality=0)
+        skills[0].update(gems=gems[:1 + granted_support_sockets(level_of_item)], enabled=bool(slot), grantSlot=slot)
     main_tags_spec = set(main_gem.tags)
     is_chan_or_totem_spec = ("channelling" in main_tags_spec) or ("totem" in main_tags_spec)
     _brutality_blocked_spirit = frozenset({
@@ -6428,13 +6435,18 @@ def enumerate_archetypes(
     all_skills: bool = False,
     one_button: bool = False,
     include_ascendancy_skills: bool = True,
+    item_skills: tuple[GemInfo, ...] | None = None,
 ) -> list[tuple[ClassInfo, AscendancyInfo, GemInfo]]:
     """Generate (Class, Ascendancy, Main Skill) tuples to screen.
 
     Automatically includes ascendancy-granted main skills (e.g. Disciple of Varashta Djinn
     minions, Pathfinder Concoctions, Smith of Kitava Manifest Weapon) bound exclusively to
     their granting ascendancy, and filters to true 1-button skills when `one_button=True`.
+    `item_skills` are skills of uniques that this budget can equip. A caller must lock the unique.
     """
+    from poe2_engine.granted_synergies import is_item_main_skill
+
+    item_skills = tuple(g for g in item_skills or () if is_viable_main_skill(g, granted=True))
     classes = list(game_data.classes.values())
     if class_filter:
         classes = [game_data.find_class(class_filter)]
@@ -6447,12 +6459,12 @@ def enumerate_archetypes(
             ascs = [a for a in ascs if a.name.lower() == ascendancy_filter.strip().lower()]
         if skill_filter:
             target_g = game_data.find_gem(skill_filter)
-            gems = [target_g]
+            gems = [target_g] if target_g in item_skills or not is_item_main_skill(target_g) else []
             granting_ascs = {aname for (aname, sname) in granted_map if sname == target_g.name}
             if granting_ascs and not ascendancy_filter:
                 ascs = [a for a in ascs if a.name in granting_ascs]
         elif all_skills or tag_filter:
-            gems = [g for g in game_data.active_gems if is_viable_main_skill(g)]
+            gems = [g for g in game_data.active_gems if is_viable_main_skill(g)] + list(item_skills)
         else:
             seed_names = DEFAULT_SKILL_SEEDS.get(cls.name, [])
             gems = [game_data.gems_by_name[n] for n in seed_names if n in game_data.gems_by_name]

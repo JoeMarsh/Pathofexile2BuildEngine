@@ -15,6 +15,8 @@ from statistics import median
 
 from .pob_runtime import GroupWitness
 
+CONSUMED_IMMUNITY_SECONDS = 1.0  # KeywordPopups 176
+
 
 @dataclass
 class ArmourState:
@@ -28,6 +30,7 @@ class ArmourState:
     first_break: float | None = None
     break_duration: float = 0.0
     protected: bool = False
+    immune_until: float = 0.0
 
     def fully_broken(self, t: float) -> bool:
         if t >= self.expiry:
@@ -49,11 +52,12 @@ class ArmourState:
             self.consumptions += 1
             self.amount = self.expiry = self.break_duration = 0.0
             self.protected = False
+            self.immune_until = t + CONSUMED_IMMUNITY_SECONDS
             return True
         if full and witness.refreshes_armour_break:
             self.expiry = t + self.break_duration
             self.protected = True
-        if self.protected:
+        if self.protected or t < self.immune_until - 1e-8:
             return full
         limit = self.base_armour * (2 if witness.breaks_below_zero else 1)
         if self.amount >= limit or witness.armour_break_per_hit <= 0:

@@ -50,24 +50,68 @@ def test_crit_consumes_mark_before_ground_and_refresh_requires_another_crit():
     assert not any(s and v for (_, s), v in sniper_states(100, .1, True).items())
 
 
-def test_shocked_ground_of_a_mark_asks_its_rule(gd):
-    """Nothing shows how long a boss stays on the ground, so only the player's own Shock counts against it."""
-    from poe2_engine.official_credit import trace
-    from poe2_engine.research_search import experiment
-    from poe2_engine.verifier import has_sustained_shock
-    ev = attack()
-    ev.stats.crit_chance, links = 60, [group(SNIPER, "Charged Mark")]
+@pytest.fixture
+def ground_price(gd, monkeypatch):
+    """Price a skill against a boss that takes 20% more damage while it is Shocked."""
+    from poe2_engine import mark_search
+    from poe2_engine.rotation_optimizer import PaidBossRotationMetrics
 
-    def shocked(**stats):
-        for key, value in stats.items():
-            setattr(ev.stats, key, value)
-        return has_sustained_shock(ev.stats, ev.group_witnesses[:2], links, None, False)
+    monkeypatch.setattr(mark_search, "evaluate_paid_boss_cycle",
+                        lambda gem, supports, st, *a, **k: PaidBossRotationMetrics(realized_paid_dps=st.effective_dps))
+
+    def price(name="Rapid Shot", support="Charged Mark", mapping=False, **stats):
+        spec = dict(skills=[group(name), group(SNIPER, support)], config=dict(enemyIsBoss="Pinnacle"))
+
+        def probe(skills, *, config, include_group_witness):
+            ev = attack()
+            ev.main_skill_name = name
+            ev.stats = BuildStats.from_dict(dict(dict(
+                speed=1, hitChance=100, critChance=100, averageDamage=100, skillFlags={"attack": True},
+                effectiveDPS=120 if config.get("conditionEnemyShocked") else 100), **stats))
+            ev.group_witnesses = [GroupWitness(1, "", name, speed=1, hit_chance=100, average_damage=100),
+                                  GroupWitness(2, "", SNIPER, is_mark=True, gems=[SNIPER, support])]
+            return ev
+        _, dps, pct, _ = measure_socket_setup(SimpleNamespace(evaluate_skills_fast=probe), gd, spec, gd.find_gem(name),
+                                              [], False, name, SNIPER, mapping=mapping)
+        return dps, pct, bool(spec["config"].get("conditionEnemyShocked"))
+    return price
+
+
+GROUND_RULE = {"charged_mark_shocked_ground"}
+
+
+def test_shocked_ground_of_a_mark_asks_its_rule(ground_price):
+    from poe2_engine.official_credit import trace
     with trace() as rows:
-        assert not shocked()
+        dps, pct, shocked = ground_price()
+    assert (pct, shocked) == (None, False) and dps == pytest.approx(100)
     assert [(r.rule_id, r.component, r.allowed) for r in rows] == [("charged_mark_shocked_ground", "boss_on_ground", False)]
-    with experiment({"charged_mark_shocked_ground"}):
-        assert shocked()
-    assert shocked(shock_chance=50)
+
+
+@pytest.mark.parametrize("name, share", [("Rapid Shot", .28), ("Maul", .42)])
+def test_open_rule_pays_the_ground_only_while_the_boss_stands_on_it(ground_price, name, share):
+    from poe2_engine.research_search import experiment
+    ground = sum(w for (_, on), w in sniper_states(100, 1, False).items() if on)
+    assert .7 < ground < 1
+    with experiment(GROUND_RULE):
+        dps, pct, shocked = ground_price(name)
+    assert dps == pytest.approx(100 + 20 * share * ground)
+    # The saved build never claims a boss that is Shocked for the whole fight.
+    assert pct == pytest.approx(100 * share * ground, abs=.05) and pct < 70 and not shocked
+
+
+@pytest.mark.parametrize("case, expected", [
+    (dict(shockChance=50), (120, None, True)),  # the player's own hits already keep the boss Shocked
+    (dict(cannotShock=True), (100, None, False)),
+    (dict(support="Eternal Mark"), (100, None, False)),
+    (dict(mapping=True), (100, None, False)),  # the share was measured on bosses
+])
+def test_shocked_ground_is_never_paid_twice_or_without_its_cause(ground_price, case, expected):
+    from poe2_engine.research_search import experiment
+    closed = ground_price(**case)
+    with experiment(GROUND_RULE):
+        opened = ground_price(**case)
+    assert opened == closed == (pytest.approx(expected[0]), *expected[1:])
 
 
 @pytest.mark.parametrize("mapping, uses", [(False, 60), (True, 30)])

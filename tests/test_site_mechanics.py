@@ -14,7 +14,9 @@ from poe2_engine.pob_xml import decode_pob_code, encode_pob_code
 from poe2_engine.site_exporter import _fresh_site_evaluation
 from poe2_engine.research_search import experiment
 from poe2_engine.site_mechanics import apply_variant_mechanics, explain_mechanics
-from poe2_engine.verifier import restore_earned_mark_buffs, suspend_mark_buffs, witness_earned_config
+from poe2_engine.verifier import (
+    _charged_mark_source, boss_witnesses, restore_earned_mark_buffs, suspend_mark_buffs, witness_earned_config,
+)
 
 
 @pytest.fixture(scope="module")
@@ -24,9 +26,13 @@ def snipe():
 
 @pytest.fixture
 def boss_stays():
-    """The boss stays on the Shocked Ground, which no film shows yet. Without that the ground pays nothing."""
+    """Open the rule. Even then the ground never counts as Shock for a whole fight."""
     with experiment({"charged_mark_shocked_ground"}):
         yield
+
+
+def activated(util, main, groups, freeze, one_button=False):
+    return bool(_charged_mark_source(util, main, boss_witnesses(groups, one_button), freeze, one_button))
 
 
 def mark_group(mark="Freezing Mark"):
@@ -51,8 +57,7 @@ def setup(mark="Freezing Mark", rate=1.066, **stats):
     ("Freezing Mark", 1.066, {}, False),
     ("Freezing Mark", 4, {}, False),  # Possible eventually, insufficient for steady ground.
     ("Freezing Mark", 50, {}, True),
-    ("Freezing Mark", 50, {"cannotShock": True}, False),
-    ("Freezing Mark", 0, {"shockChance": 50}, True),
+    ("Freezing Mark", 0, {"shockChance": 50}, False),
     ("Sniper's Mark", 0, {"critChance": 0}, False),
     ("Sniper's Mark", 0, {"averageDamage": 0}, False),
     ("Sniper's Mark", 0, {"hitChance": 0}, False),
@@ -67,18 +72,20 @@ def test_activation_evidence(snipe, boss_stays, mark, rate, stats, expected):
     inherited = {"conditionEnemyShocked": True, "ShockStacks": 2}
     util = [mark_group(mark)]
     cfg, dc = witness_earned_config(inherited, snipe, [], util, main, groups)
-    assert bool(cfg.get("conditionEnemyShocked")) is expected
+    assert activated(util, main, groups, dc) is expected
+    assert bool(cfg.get("conditionEnemyShocked")) is ("shockChance" in stats)
     assert cfg.get("conditionEnemyIgnited") and "ShockStacks" not in cfg
     if rate == 1.066:
         assert not dc.can_freeze_pinnacle
     inferred = infer_earned_config(inherited, snipe, [], util, main, group_witnesses=groups)
-    assert bool(inferred.get("conditionEnemyShocked")) is expected
+    assert bool(inferred.get("conditionEnemyShocked")) is ("shockChance" in stats)
 
 
 @pytest.mark.parametrize("case", ["disabled", "support", "clear", "separate", "one_button", "unlinked", "herald"])
 def test_no_cross_group_or_inactive_credit(snipe, boss_stays, case):
     main, groups = setup(rate=45)
     util = [mark_group()]
+    assert activated(util, main, groups, witness_earned_config({}, snipe, [], util, main, groups)[1])
     if case == "disabled":
         util[0]["enabled"] = False
     if case == "support":
@@ -92,7 +99,8 @@ def test_no_cross_group_or_inactive_credit(snipe, boss_stays, case):
     if case == "herald":
         groups[1].is_herald = True
         groups[1].shock_chance = 100
-    cfg, _ = witness_earned_config({}, snipe, [], util, main, groups, one_button=case == "one_button")
+    cfg, freeze = witness_earned_config({}, snipe, [], util, main, groups, one_button=case == "one_button")
+    assert activated(util, main, groups, freeze, case == "one_button") is False
     assert "conditionEnemyShocked" not in cfg
 
 
@@ -163,7 +171,7 @@ def test_post_activation_buff_is_earned_separately_from_ground(snipe, boss_stays
     ev.stats, ev.group_witnesses = main, groups
     restore_earned_mark_buffs(suspended, freeze, ev, False)
     assert suspended[0]["enableGlobal1"] is allow
-    assert bool(cfg.get("conditionEnemyShocked")) == (rate >= 12)
+    assert activated(util, main, groups, freeze) == (rate >= 12) and "conditionEnemyShocked" not in cfg
 
 
 def test_three_dragons_emergent_combo_requires_live_output():

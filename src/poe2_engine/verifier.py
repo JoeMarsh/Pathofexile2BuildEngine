@@ -342,24 +342,12 @@ def boss_witnesses(witnesses: list[GroupWitness], one_button: bool) -> list[Grou
     ]
 
 
-def has_sustained_shock(
-    stats: BuildStats,
-    active_witnesses: list[GroupWitness],
-    utility_groups: list[dict[str, Any]] | None,
-    freeze: FreezeDutyCycle,
-    one_button: bool,
-) -> bool:
-    """Direct Shock and triggered ground are independent routes to the same condition. The ground asks its own rule,
-    because a boss that walks off it is no longer Shocked."""
-    if stats.cannot_shock:
-        return False
-    if _probabilistic_uptime(stats.shock_chance, max(0.25, stats.speed), 8.0) >= 0.70:
-        return True
-    if any(_probabilistic_uptime(gw.shock_chance, max(0.25, gw.speed), 8.0) >= 0.70 for gw in active_witnesses):
-        return True
-    from .official_credit import allowed
-    mark = _charged_mark_source(utility_groups, stats, active_witnesses, freeze, one_button)
-    return bool(mark) and allowed("charged_mark_shocked_ground", "boss_on_ground", actor=mark, source="verifier")
+def has_sustained_shock(stats: BuildStats, active_witnesses: list[GroupWitness]) -> bool:
+    """Do the player's own hits keep a boss Shocked? Shocked Ground never does, because the boss walks off it:
+    `boss_states.shocked_ground_share`."""
+    return not stats.cannot_shock and any(
+        _probabilistic_uptime(source.shock_chance, max(0.25, source.speed), 8.0) >= 0.70
+        for source in (stats, *active_witnesses))
 
 
 def witness_earned_config(
@@ -481,7 +469,7 @@ def witness_earned_config(
             cfg["conditionEnemyChilled"] = True
 
     # Shock: witnessed >= 70% steady-state uptime over 8s Shock duration across any active non-herald group
-    if has_sustained_shock(stats, active_witnesses, utility_groups, freeze_dc, one_button):
+    if has_sustained_shock(stats, active_witnesses):
         cfg["conditionEnemyShocked"] = True
 
     # Ignite: witnessed >= 70% steady-state uptime over 4s Ignite duration across any active non-herald group
@@ -778,6 +766,7 @@ def verify_build_spec(
     if inspection_evidence is not None:
         inspection_evidence.clear()
 
+    from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_grant
     from poe2_engine.optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
 
     one_button = one_button or bool(spec.get("one_button"))
@@ -952,7 +941,7 @@ def verify_build_spec(
     # with those has earned the Shock as well, unless the skill would then deal its damage with another part.
     part = (main_grp.get("gems") or [{}])[0].get("statSet")
     if not witnessed_cfg.get("conditionEnemyShocked") and has_sustained_shock(
-            ev.stats, boss_witnesses(list(ev.group_witnesses or ()), one_button), None, freeze_dc, one_button):
+            ev.stats, boss_witnesses(list(ev.group_witnesses or ()), one_button)):
         witnessed_cfg["conditionEnemyShocked"] = True
         _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
         shocked = worker.evaluate_spec(work_spec)
@@ -1030,6 +1019,14 @@ def verify_build_spec(
     ks_low = {k.strip().lower() for k in st.allocated_keystones}
     if "hollow palm technique" in ks_low and st.has_equipped_weapon:
         _add_violation("hollow_palm_while_armed", "evict_dead_keystone:Hollow Palm Technique")
+
+    if is_item_main_skill(main_gem):
+        grant = item_skill_grant(work_spec.get("items"), main_gem, work_spec.get("activeWeaponSet", 1))
+        if not grant or main_grp.get("grantSlot") != grant[0]:
+            _add_violation(f"main_skill_without_its_item:{main_gem.name}", "equip_granting_unique")
+        elif len(main_sup_gems) > granted_support_sockets(grant[1]):
+            _add_violation(f"granted_skill_sockets:{len(main_sup_gems)}>{granted_support_sockets(grant[1])}",
+                           "remove_support")
 
     w1_classes = _normalize_weapon_classes(st.equipped_weapon1_type)
     # Validate enabled reservations on the witnessed weapon set. A disabled

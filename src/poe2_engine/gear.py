@@ -606,6 +606,11 @@ def _find_base_record(game_data: GameData, base_name: str, base_type: str | None
     return None
 
 
+def granted_skill_level(rare_tier: str) -> int:
+    """Level of a skill that an item of this gear tier grants. Level 20 needs a Perfect Flux, which has no price here."""
+    return {"endgame": 19, "mid": 18, "starter": 16, "ssf": 16, "super_budget": 14}.get(rare_tier, 8)
+
+
 def _resolve_base_implicits(
     game_data: GameData,
     base_name: str,
@@ -626,10 +631,7 @@ def _resolve_base_implicits(
     )
     # Patch 1.0 belts roll one or two slots, whatever the data says. Other sources add the rest.
     charm_slots = 2 if tier_name in ("endgame", "mid", "starter", "ssf", "super_budget") else 1
-    skill_lvl = (
-        19 if tier_name == "endgame"
-        else (18 if tier_name == "mid" else (16 if tier_name in ("starter", "ssf") else (14 if tier_name == "super_budget" else 8)))
-    )
+    skill_lvl = granted_skill_level(tier_name)
 
     out: list[str] = []
     for raw_ln in imp_raw.splitlines():

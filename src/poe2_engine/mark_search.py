@@ -9,6 +9,7 @@ from functools import lru_cache
 from itertools import product
 from typing import Any
 
+from poe2_engine.boss_states import shocked_ground_share
 from poe2_engine.config import HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
@@ -296,7 +297,7 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
         return None
     # As in the verifier: Shock that the skill's own hits sustain only with the earned conditions is earned as well.
     late = not cfg.get("conditionEnemyShocked") and has_sustained_shock(
-        on.stats, boss_witnesses(on.group_witnesses, one_button), None, freeze, one_button)
+        on.stats, boss_witnesses(on.group_witnesses, one_button))
     if late:
         lead = candidate["skills"][0]["gems"][0]
         part = lead.get("statSet")
@@ -323,40 +324,30 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
         period = release_period(gem, main, st.speed)
         rate = (1 / period if period else st.speed) * (1 - paid.utility_overhead_frac)
         rate *= contact_cycle(paid, on.stats).mana_throttle_mult
-        direct = late or has_sustained_shock(st, boss_witnesses(neutral.group_witnesses, one_button), [], freeze, one_button)
         states = sniper_states(crit, rate, "Eternal Mark" in _names(group))
-        ground = bool(cfg.get("conditionEnemyShocked") and not direct and "Charged Mark" in _names(group))
-        if ground:
-            shock_pct = round(100 * sum(w for (_, shocked), w in states.items() if shocked), 1)
-            if shock_pct < 70:
-                # The slower paid rotation may fail the verifier's initial raw-speed screen.
-                cfg.pop("conditionEnemyShocked", None)
-                cfg.pop("ShockStacks", None)
-                sync_main_skill_stat_set(candidate, gem, offense_profile, game_data=gd)
-                on = probe(skills, cfg)
-                if not _legal(on, mark, herald):
-                    return None
-                ground = False
+        # The ground adds nothing to a boss that the player's own hits keep Shocked.
+        share = 0.0
+        if "Charged Mark" in _names(group) and not mapping and not cfg.get("conditionEnemyShocked"):
+            share = shocked_ground_share(gem, on.stats)
+        if share:
+            shock_pct = round(100 * share * sum(w for (_, ground), w in states.items() if ground), 1)
     dps, snapshot = price(on, cfg)
     if not math.isfinite(dps):
         return None
     if mark == SNIPER:
-        # Distinct states can have different damage curves. Reuse an identical
-        # state when Shocked Ground is disabled or independently sustained.
-        prices = {(True, ground): dps}
+        # Distinct states can have different damage curves. Price each of them once.
+        prices = {(True, False): dps}
         weighted = 0.0
-        for (marked, shocked), weight in states.items():
-            if weight < 1e-9:
-                continue
-            key = (marked, ground and shocked)
-            if key not in prices:
-                state_cfg = dict(cfg)
-                if ground and not shocked:
-                    state_cfg.pop("conditionEnemyShocked", None)
-                    state_cfg.pop("ShockStacks", None)
-                group["gems"][0]["enableGlobal1"] = marked
-                prices[key], _ = price(probe(skills, state_cfg), state_cfg)
-            weighted += weight * prices[key]
+        for (marked, ground), weight in states.items():
+            shocked = share if ground else 0.0
+            for key, part in (((marked, True), weight * shocked), ((marked, False), weight * (1 - shocked))):
+                if part < 1e-9:
+                    continue
+                if key not in prices:
+                    state_cfg = dict(cfg, conditionEnemyShocked=True) if key[1] else cfg
+                    group["gems"][0]["enableGlobal1"] = marked
+                    prices[key], _ = price(probe(skills, state_cfg), state_cfg)
+                weighted += part * prices[key]
         group["gems"][0]["enableGlobal1"] = True
         dps = weighted
     if dps <= 0 or not math.isfinite(dps):
